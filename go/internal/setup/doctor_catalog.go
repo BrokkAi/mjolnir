@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // A catalogue longer than this, without a `models` allow-list, floods model
@@ -36,7 +35,7 @@ type CatalogsNotChecked struct {
 // Per profile id: the advertised catalogue, or why this profile's could
 // not be read.
 type CatalogsRead struct {
-	Value map[string]sessionruntime.Result[core.ProfileConfig]
+	Value map[string]Result[core.ProfileConfig]
 }
 
 func (CatalogsNotChecked) isCatalogs() {}

@@ -155,7 +155,7 @@ func TestCredentialPreparationCannotInstallAfterOwnershipOrConfigChanges(t *test
 	if inputs != owner.pollableWorkerInputs() {
 		t.Fatal("unchanged input records retain publication identity")
 	}
-	closing := map[string]struct{}{}
+	closing := closingSnapshot{}
 	for _, connected := range []bool{false, true, false} {
 		owner.publishView("active", viewWithConnection(connected))
 		if inputs != owner.pollableWorkerInputs() {
@@ -177,11 +177,11 @@ func TestCredentialPreparationCannotInstallAfterOwnershipOrConfigChanges(t *test
 		t.Fatal("a complete preparation was refused")
 	}
 	unchanged("an unchanged target set publishes nothing")
-	owner.closeRequested["active"] = struct{}{}
+	hold := owner.sessionGate.AcquireCloseKind("active", core.CloseKindClose)
 	if owner.installCredentials(inputs, closing, nil, publication, nil) {
 		t.Fatal("a preparation after a close request was complete")
 	}
-	clear(owner.closeRequested)
+	hold.Release()
 	if inputs != owner.pollableWorkerInputs() {
 		t.Fatal("clearing the close request rebuilt the worker inputs")
 	}
@@ -228,7 +228,7 @@ func TestCredentialFanoutRevalidatesOnlyTheSessionWhoseRecordChanged(t *testing.
 	}
 	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})
 	prepared := owner.pollableWorkerInputs()
-	closing := map[string]struct{}{}
+	closing := closingSnapshot{}
 	published := core.NewWatch([]core.CredentialSyncTarget{})
 	owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
 		sessions.GetMut("b").State = core.SessionStateCheckpointing
@@ -392,7 +392,7 @@ func TestInPlaceMoveFencesCredentialSyncUntilRestartedOrCleared(t *testing.T) {
 	op.InPlaceState.FenceDispatch("store-1")
 	owner.observeCommitted(commit(2, &op))
 	published := core.NewWatch([]core.CredentialSyncTarget{})
-	if owner.installCredentials(before, map[string]struct{}{}, []core.CredentialSyncTarget{target}, published, nil) {
+	if owner.installCredentials(before, closingSnapshot{}, []core.CredentialSyncTarget{target}, published, nil) {
 		t.Fatal("an in-flight preparation was accepted under the fence")
 	}
 	if len(published.Borrow()) != 0 {

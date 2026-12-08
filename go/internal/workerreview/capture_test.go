@@ -489,6 +489,8 @@ func TestPushCaptureMarksConflictsInMergedReviewBaseline(t *testing.T) {
 	testsGit(root, "commit", "-qm", "upstream conflict change")
 	mb := testsGit(root, "rev-parse", "HEAD")
 	testsGit(root, "push", "-q", "origin", "main")
+	upstreamTree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	pushTestRecordReviewed(t, root, upstreamTree, mb)
 	testsGit(root, "checkout", "-q", "feature")
 	if pushTestMergeStatus(t, root) == 0 {
 		t.Fatal("the merge did not conflict")
@@ -803,5 +805,753 @@ func TestEnsuringSessionStartWaitsForAnUnbornHeadToBeCommitted(t *testing.T) {
 	pushTestCommit(t, root, "later commit")
 	if got := pushTestStartHead(t, EnsureSessionStartHead, root, "session"); got != head {
 		t.Fatal(got)
+	}
+}
+
+// pushTestOriginID is origin_url_id(..).unwrap().
+func pushTestOriginID(t *testing.T, root string) string {
+	t.Helper()
+	id, err := originURLID(checkpoint.SystemGit{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == nil {
+		t.Fatal("origin has no stackable URL identity")
+	}
+	return *id
+}
+
+func pushTestRecordScoped(t *testing.T, root, tree, commit string, id *string) {
+	t.Helper()
+	if err := RecordReviewBaseWithScope(checkpoint.SystemGit{}, root, tree, commit, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pushTestStatus runs git without asserting success and returns its status.
+func pushTestStatus(t *testing.T, root string, args ...string) int {
+	t.Helper()
+	output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return output.Status
+}
+
+func pushTestCaptureWithMode(t *testing.T, root, start string, mode ReviewBaseMode) PushCapture {
+	t.Helper()
+	capture, err := CapturePushableCommitsWithMode(checkpoint.SystemGit{}, root, start, mode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return capture
+}
+
+func pushTestRecordStackedOverridden(t *testing.T, root, tree, commit, id string) error {
+	t.Helper()
+	if err := checkpoint.ValidateReviewRemoteID(id); err != nil {
+		return err
+	}
+	return checkpoint.PinReviewTree(checkpoint.SystemGit{}, root, "refs/mj/overridden-stacked/"+id+"/"+tree, commit)
+}
+
+func TestStackedCaptureUsesPrerequisiteEvenWhenTrackingItAndAfterItAdvances(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	initial := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	a1 := pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	empty := pushTestCapture(t, root, initial)
+	if got := pushTestBaseCommit(empty.Base); got != a1 {
+		t.Fatal(got)
+	}
+	if empty.Delta.Patch != "" {
+		t.Fatal(empty.Delta.Patch)
+	}
+	if empty.Stacked == nil {
+		t.Fatal("the empty capture is not stacked")
+	}
+	b1 := pushTestCommit(t, root, "child")
+	child := pushTestCapture(t, root, initial)
+	if got := pushTestBaseCommit(child.Base); got != a1 {
+		t.Fatal(got)
+	}
+	if child.Stacked == nil {
+		t.Fatal("the child capture is not stacked")
+	}
+	testsGit(root, "checkout", "-q", "feat-a")
+	pushTestCommit(t, root, "advanced prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-q", "feat-b")
+	advanced := pushTestCapture(t, root, initial)
+	if got := pushTestBaseCommit(advanced.Base); got != a1 {
+		t.Fatal(got)
+	}
+	if advanced.Stacked == nil {
+		t.Fatal("the advanced capture is not stacked")
+	}
+	defaultMode := pushTestCaptureWithMode(t, root, initial, ReviewBaseModeDefault)
+	if got := pushTestBaseCommit(defaultMode.Base); got != initial {
+		t.Fatal(got)
+	}
+	if defaultMode.Stacked != nil {
+		t.Fatal("the default-mode capture is stacked")
+	}
+	tree := testsGit(root, "rev-parse", b1+"^{tree}")
+	id := pushTestOriginID(t, root)
+	pushTestRecordScoped(t, root, tree, b1, &id)
+	b2 := pushTestCommit(t, root, "follow up")
+	follow := pushTestCapture(t, root, initial)
+	if got := pushTestBaseCommit(follow.Base); got != b1 {
+		t.Fatal(got)
+	}
+	if follow.Stacked == nil {
+		t.Fatal("the follow-up capture is not stacked")
+	}
+	if follow.HeadCommit != b2 {
+		t.Fatal(follow.HeadCommit)
+	}
+	full := pushTestCaptureWithMode(t, root, initial, ReviewBaseModeDefault)
+	if got := pushTestBaseCommit(full.Base); got != initial {
+		t.Fatal(got)
+	}
+	if full.Stacked != nil {
+		t.Fatal("the full capture is stacked")
+	}
+}
+
+func TestWorktreeFullBaseSurvivesAnEquivalentReviewInAnotherWorktree(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	main := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feature-one")
+	c1 := pushTestCommit(t, root, "same tree")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := RecordReviewBase(checkpoint.SystemGit{}, root, tree, c1); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(temp, "other-worktree")
+	testsGit(root, "worktree", "add", "-q", "-b", "feature-two", other, main)
+	pushTestWrite(t, filepath.Join(other, "tracked.txt"), "same tree\n")
+	testsGit(other, "add", "tracked.txt")
+	testsGit(other, "commit", "-qm", "different commit")
+	c2 := testsGit(other, "rev-parse", "HEAD")
+	if c1 == c2 {
+		t.Fatal("the commits are the same")
+	}
+	if testsGit(other, "rev-parse", "HEAD^{tree}") != tree {
+		t.Fatal("the trees differ")
+	}
+	if err := RecordReviewBase(checkpoint.SystemGit{}, other, tree, c2); err != nil {
+		t.Fatal(err)
+	}
+	pushTestCommit(t, root, "followup")
+	result := pushTestCapture(t, root, main)
+	if result.Base != PushBase(PushBaseReviewPoint{Commit: c1}) {
+		t.Fatalf("%#v", result.Base)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+	testsGit(root, "update-ref", "refs/remotes/origin/prerequisite", c1)
+	result = pushTestCapture(t, root, main)
+	if got := pushTestBaseCommit(result.Base); got != c1 {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+}
+
+func TestIncomparableFullAndStackedSelectedBasesDoNotChooseAWinner(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	main := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "full-branch")
+	full := pushTestCommit(t, root, "full review")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := RecordReviewBase(checkpoint.SystemGit{}, root, tree, full); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "checkout", "-qb", "stacked-branch", main)
+	stacked := pushTestCommit(t, root, "stacked review")
+	tree = testsGit(root, "rev-parse", "HEAD^{tree}")
+	id := pushTestOriginID(t, root)
+	pushTestRecordScoped(t, root, tree, stacked, &id)
+	refs, err := reviewedRefs(checkpoint.SystemGit{}, root, nil, &id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs.selected != nil {
+		t.Fatal(*refs.selected)
+	}
+	chosen, err := selectReviewedAncestor(checkpoint.SystemGit{}, root, &refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chosen != nil {
+		t.Fatal(*chosen)
+	}
+}
+
+func TestStackedSelectedBaseDoesNotOverwriteFullSelectedBase(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	main := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feature")
+	full := pushTestCommit(t, root, "full review")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := RecordReviewBase(checkpoint.SystemGit{}, root, tree, full); err != nil {
+		t.Fatal(err)
+	}
+	stacked := pushTestCommit(t, root, "stacked review")
+	tree = testsGit(root, "rev-parse", "HEAD^{tree}")
+	id := pushTestOriginID(t, root)
+	pushTestRecordScoped(t, root, tree, stacked, &id)
+	pushTestCommit(t, root, "followup")
+	result := pushTestCaptureWithMode(t, root, main, ReviewBaseModeDefault)
+	if result.Base != PushBase(PushBaseReviewPoint{Commit: full}) {
+		t.Fatalf("%#v", result.Base)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+}
+
+func TestRelativeRemoteURLDisablesStackedCapture(t *testing.T) {
+	for _, test := range []struct {
+		url      string
+		expected bool
+	}{
+		{"git@github.com:org/repo.git", true},
+		{"https://example.com/repo", true},
+		{"file:///tmp/repo", true},
+		{"/tmp/repo", true},
+		{"C:/repo", true},
+		{"C:\\repo", true},
+		{"file://rel", false},
+		{"./origin.git", false},
+		{"../origin.git", false},
+		{"origin.git", false},
+		{"sub/origin.git", false},
+		{"C:repo.git", false},
+		{"", false},
+	} {
+		if got := isNonRelativeRemoteURL(test.url); got != test.expected {
+			t.Fatalf("%q: %v", test.url, got)
+		}
+	}
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	main := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	pushTestCommit(t, root, "child")
+	testsGit(root, "remote", "set-url", "origin", "../origin.git")
+	result := pushTestCapture(t, root, main)
+	if got := pushTestBaseCommit(result.Base); got != main {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+}
+
+func TestInvalidRemoteHeadDisablesStackedCaptureEvenWithMainRef(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	pushTestCommit(t, root, "child")
+	// An empty target is Rust's `None`: the remote HEAD is deleted.
+	for _, target := range []string{"", "refs/remotes/origin/missing", "refs/heads/main"} {
+		if target != "" {
+			testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", target)
+		} else {
+			testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+		}
+		result := pushTestCapture(t, root, start)
+		if got := pushTestBaseCommit(result.Base); got != start {
+			t.Fatal(got)
+		}
+		if result.Stacked != nil {
+			t.Fatal("the capture is stacked")
+		}
+	}
+}
+
+func TestNonUtf8BranchAndRemoteRefsDoNotBlockCapture(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Git on macOS rejects non-UTF-8 ref names; Linux covers the byte-preserving paths")
+	}
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	main := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	prerequisite := pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	if status := pushTestStatus(t, root, "checkout", "-qb", "feature-\xff"); status != 0 {
+		t.Fatal(status)
+	}
+	pushTestCommit(t, root, "child")
+	for _, mode := range []ReviewBaseMode{ReviewBaseModeAuto, ReviewBaseModeDefault} {
+		capture := pushTestCaptureWithMode(t, root, prerequisite, mode)
+		if got := pushTestBaseCommit(capture.Base); got != main {
+			t.Fatal(got)
+		}
+		if capture.Stacked != nil {
+			t.Fatal("the capture is stacked")
+		}
+	}
+	testsGit(root, "checkout", "-qb", "utf8-feature", prerequisite)
+	pushTestCommit(t, root, "normal child")
+	remote := "refs/remotes/origin/invalid-\xff"
+	if status := pushTestStatus(t, root, "update-ref", remote, prerequisite); status != 0 {
+		t.Fatal(status)
+	}
+	if status := pushTestStatus(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", remote); status != 0 {
+		t.Fatal(status)
+	}
+	result := pushTestCapture(t, root, prerequisite)
+	if got := pushTestBaseCommit(result.Base); got != main {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+	testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	result = pushTestCapture(t, root, main)
+	if got := pushTestBaseCommit(result.Base); got != prerequisite {
+		t.Fatal(got)
+	}
+	if result.Stacked == nil {
+		t.Fatal("the capture is not stacked")
+	}
+}
+
+func TestInvalidRemoteHeadUsesMainEvenWhenSessionStartedOnPrerequisite(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	main := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	sessionStart := pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	pushTestCommit(t, root, "child")
+	for _, target := range []string{"refs/remotes/origin/missing", "refs/heads/feat-a"} {
+		testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", target)
+		for _, mode := range []ReviewBaseMode{ReviewBaseModeAuto, ReviewBaseModeDefault} {
+			result := pushTestCaptureWithMode(t, root, sessionStart, mode)
+			if got := pushTestBaseCommit(result.Base); got != main {
+				t.Fatal(got)
+			}
+			if result.Stacked != nil {
+				t.Fatal("the capture is stacked")
+			}
+			if !strings.Contains(result.Delta.Patch, "+child") {
+				t.Fatal(result.Delta.Patch)
+			}
+		}
+	}
+}
+
+func TestOverriddenRevertWithReviewedTreeRemainsUnbaselined(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feature")
+	reviewed := pushTestCommit(t, root, "reviewed")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	pushTestRecordReviewed(t, root, tree, reviewed)
+	pushTestCommit(t, root, "changed")
+	testsGit(root, "revert", "--no-edit", "HEAD")
+	overridden := testsGit(root, "rev-parse", "HEAD")
+	if err := checkpoint.RecordOverriddenTree(checkpoint.SystemGit{}, root, tree, overridden); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "push", "-q", "origin", "HEAD:refs/heads/automerge/batch")
+	pushTestCommit(t, root, "followup")
+	result := pushTestCapture(t, root, start)
+	got := pushTestBaseCommit(result.Base)
+	if got == overridden {
+		t.Fatal(got)
+	}
+	if got != reviewed {
+		t.Fatal(got)
+	}
+}
+
+func TestTrunkWithoutRemoteHeadDisablesStackedCapture(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "prerequisite")
+	pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "HEAD:refs/heads/trunk")
+	testsGit(root, "checkout", "-qb", "feature", "origin/trunk")
+	pushTestCommit(t, root, "child")
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	testsGit(root, "update-ref", "-d", "refs/remotes/origin/main")
+	result := pushTestCapture(t, root, start)
+	if got := pushTestBaseCommit(result.Base); got != start {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+}
+
+func TestFreshStackMergedWithNewDefaultKeepsPrerequisiteBoundary(t *testing.T) {
+	for _, reviewedChild := range []bool{false, true} {
+		temp := pushTestRepository(t)
+		root := filepath.Join(temp, "checkout")
+		start := testsGit(root, "rev-parse", "HEAD")
+		testsGit(root, "checkout", "-qb", "feat-a")
+		pushTestWrite(t, filepath.Join(root, "a-only"), "prerequisite\n")
+		testsGit(root, "add", "a-only")
+		testsGit(root, "commit", "-qm", "prerequisite")
+		a1 := testsGit(root, "rev-parse", "HEAD")
+		testsGit(root, "push", "-q", "origin", "feat-a")
+		testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+		pushTestWrite(t, filepath.Join(root, "b-only"), "child\n")
+		pushTestWrite(t, filepath.Join(root, "tracked.txt"), "child side\n")
+		testsGit(root, "add", "b-only", "tracked.txt")
+		testsGit(root, "commit", "-qm", "child")
+		b1 := testsGit(root, "rev-parse", "HEAD")
+		if reviewedChild {
+			tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+			id := pushTestOriginID(t, root)
+			pushTestRecordScoped(t, root, tree, b1, &id)
+		}
+		testsGit(root, "checkout", "-q", "main")
+		pushTestWrite(t, filepath.Join(root, "m-only"), "default\n")
+		pushTestWrite(t, filepath.Join(root, "tracked.txt"), "default side\n")
+		testsGit(root, "add", "m-only", "tracked.txt")
+		testsGit(root, "commit", "-qm", "default advance")
+		m1 := testsGit(root, "rev-parse", "HEAD")
+		testsGit(root, "push", "-q", "origin", "main")
+		testsGit(root, "checkout", "-q", "feat-b")
+		if pushTestStatus(t, root, "merge", "origin/main") == 0 {
+			t.Fatal("the merge did not conflict")
+		}
+		pushTestWrite(t, filepath.Join(root, "tracked.txt"), "resolved\n")
+		testsGit(root, "add", "tracked.txt")
+		testsGit(root, "commit", "-qm", "resolve")
+		result := pushTestCapture(t, root, start)
+		expected := a1
+		if reviewedChild {
+			expected = b1
+		}
+		if got := pushTestBaseCommit(result.Base); got != expected {
+			t.Fatal(got)
+		}
+		if !slices.Equal(result.Delta.MergedIn, []string{m1}) {
+			t.Fatal(result.Delta.MergedIn)
+		}
+		if result.Stacked == nil {
+			t.Fatal("the capture is not stacked")
+		}
+		files := pushTestFilePaths(result)
+		if slices.Contains(files, "a-only") || slices.Contains(files, "m-only") {
+			t.Fatal(files)
+		}
+		if slices.Contains(files, "b-only") == reviewedChild {
+			t.Fatal(files)
+		}
+		if !strings.Contains(result.Delta.Patch, "+resolved") {
+			t.Fatal(result.Delta.Patch)
+		}
+		if !reviewedChild {
+			old, err := CapturePushableCommits(versionGit{"2.38.0"}, root, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := pushTestBaseCommit(old.Base); got != m1 {
+				t.Fatal(got)
+			}
+			if old.Stacked != nil {
+				t.Fatal("the old-Git capture is stacked")
+			}
+			if old.Delta.PushReviewWarning != nil {
+				t.Fatal(*old.Delta.PushReviewWarning)
+			}
+			if !strings.Contains(old.Delta.Patch, "+child") || !strings.Contains(old.Delta.Patch, "+resolved") {
+				t.Fatal(old.Delta.Patch)
+			}
+		}
+	}
+}
+
+func TestStackedBaselineIsNotReusedAfterOriginURLChanges(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	prerequisite := pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	b1 := pushTestCommit(t, root, "child")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	id := pushTestOriginID(t, root)
+	pushTestRecordScoped(t, root, tree, b1, &id)
+	pushTestCommit(t, root, "followup")
+	newOrigin := filepath.Join(temp, "another.git")
+	testsGit(temp, "init", "--bare", "-q", "-b", "main", newOrigin)
+	testsGit(root, "push", "-q", newOrigin, "refs/heads/main:refs/heads/main", "refs/heads/feat-a:refs/heads/feat-a")
+	testsGit(root, "remote", "set-url", "origin", newOrigin)
+	testsGit(root, "fetch", "-q", "--prune", "origin")
+	testsGit(root, "remote", "set-head", "origin", "--auto")
+	result := pushTestCapture(t, root, start)
+	if got := pushTestBaseCommit(result.Base); got != prerequisite {
+		t.Fatal(got)
+	}
+	if result.Stacked == nil {
+		t.Fatal("the capture is not stacked")
+	}
+	_, _, err := SetReviewBase(checkpoint.SystemGit{}, root, b1)
+	if err == nil || !strings.Contains(err.Error(), "different remote URL") || !strings.Contains(err.Error(), `base: "default"`) {
+		t.Fatal(err)
+	}
+	third := filepath.Join(temp, "third.git")
+	testsGit(temp, "init", "--bare", "-q", "-b", "main", third)
+	testsGit(root, "push", "-q", third, "refs/heads/main:refs/heads/main")
+	testsGit(root, "remote", "set-url", "origin", third)
+	testsGit(root, "fetch", "-q", "--prune", "origin")
+	testsGit(root, "remote", "set-head", "origin", "--auto")
+	result = pushTestCapture(t, root, start)
+	if got := pushTestBaseCommit(result.Base); got != start {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+	testsGit(root, "remote", "remove", "origin")
+	_, _, err = SetReviewBase(checkpoint.SystemGit{}, root, b1)
+	if err == nil || !strings.Contains(err.Error(), "different remote URL") || !strings.Contains(err.Error(), `base: "default"`) {
+		t.Fatal(err)
+	}
+	_, _, err = SetReviewBase(checkpoint.SystemGit{}, root, "HEAD")
+	if err == nil || !strings.Contains(err.Error(), "call request_review first") {
+		t.Fatal(err)
+	}
+}
+
+func TestRevertedRemoteTreeDoesNotInheritAFullReviewReceipt(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	reviewed := pushTestCommit(t, root, "reviewed")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	pushTestRecordReviewed(t, root, tree, reviewed)
+	pushTestCommit(t, root, "later change")
+	testsGit(root, "revert", "--no-edit", "HEAD")
+	reverted := testsGit(root, "rev-parse", "HEAD")
+	if reviewed == reverted {
+		t.Fatal("the revert is the reviewed commit")
+	}
+	if testsGit(root, "rev-parse", "HEAD^{tree}") != tree {
+		t.Fatal("the revert changed the tree")
+	}
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	pushTestCommit(t, root, "child")
+	result := pushTestCapture(t, root, start)
+	if got := pushTestBaseCommit(result.Base); got != reverted {
+		t.Fatal(got)
+	}
+	if result.Stacked == nil {
+		t.Fatal("the capture is not stacked")
+	}
+}
+
+func TestStackedConflictReviewsOnlyTheResolutionWithBothReceiptTiers(t *testing.T) {
+	for _, reviewPrerequisite := range []bool{false, true} {
+		temp := pushTestRepository(t)
+		root := filepath.Join(temp, "checkout")
+		start := testsGit(root, "rev-parse", "HEAD")
+		testsGit(root, "checkout", "-qb", "feat-a")
+		a1 := pushTestCommit(t, root, "prerequisite")
+		testsGit(root, "push", "-q", "origin", "feat-a")
+		testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+		b1 := pushTestCommit(t, root, "branch change")
+		bTree := testsGit(root, "rev-parse", "HEAD^{tree}")
+		pushTestRecordReviewed(t, root, bTree, b1)
+		testsGit(root, "checkout", "-q", "feat-a")
+		a2 := pushTestCommit(t, root, "prerequisite change")
+		aTree := testsGit(root, "rev-parse", "HEAD^{tree}")
+		testsGit(root, "push", "-q", "origin", "feat-a")
+		if reviewPrerequisite {
+			pushTestRecordReviewed(t, root, aTree, a2)
+		}
+		testsGit(root, "checkout", "-q", "feat-b")
+		if pushTestStatus(t, root, "merge", "origin/feat-a") == 0 {
+			t.Fatal("the merge did not conflict")
+		}
+		pushTestWrite(t, filepath.Join(root, "tracked.txt"), "resolved\n")
+		testsGit(root, "add", "tracked.txt")
+		testsGit(root, "commit", "-qm", "resolve")
+		captured := pushTestCapture(t, root, start)
+		if merged, ok := captured.Base.(PushBaseMergedReviewPoint); !ok || merged.Commit != b1 || merged.MergeBase != a2 {
+			t.Fatalf("%#v", captured.Base)
+		}
+		if (captured.Stacked != nil) == reviewPrerequisite {
+			t.Fatal(captured.Stacked)
+		}
+		if !strings.Contains(captured.Delta.Patch, "+resolved") {
+			t.Fatal(captured.Delta.Patch)
+		}
+		if len(captured.Delta.Files) != 1 {
+			t.Fatal(captured.Delta.Files)
+		}
+		old, err := CapturePushableCommits(versionGit{"2.38.0"}, root, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mergeBase, ok := old.Base.(PushBaseMergeBase); !ok || mergeBase.Commit != a2 {
+			t.Fatalf("%#v", old.Base)
+		}
+		if old.Delta.PushReviewWarning != nil {
+			t.Fatal(*old.Delta.PushReviewWarning)
+		}
+		if !strings.Contains(old.Delta.Patch, "+resolved") {
+			t.Fatal(old.Delta.Patch)
+		}
+		if a1 == a2 {
+			t.Fatal("the prerequisite did not change")
+		}
+	}
+}
+
+func TestMultipleBoundariesRequireAReviewedPointCoveringTheOthers(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feat-a")
+	pushTestCommit(t, root, "prerequisite")
+	a2 := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "push", "-q", "origin", "feat-a")
+	testsGit(root, "checkout", "-q", "main")
+	pushTestWrite(t, filepath.Join(root, "default-only"), "default\n")
+	testsGit(root, "add", "default-only")
+	testsGit(root, "commit", "-qm", "advance default")
+	m1 := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "push", "-q", "origin", "main")
+	testsGit(root, "checkout", "-qb", "feat-b", start)
+	testsGit(root, "merge", "-q", "--no-edit", "origin/main")
+	b1 := pushTestCommit(t, root, "branch change")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	pushTestRecordReviewed(t, root, tree, b1)
+	if pushTestStatus(t, root, "merge", "origin/feat-a") == 0 {
+		t.Fatal("the merge did not conflict")
+	}
+	pushTestWrite(t, filepath.Join(root, "tracked.txt"), "resolved\n")
+	testsGit(root, "add", "tracked.txt")
+	testsGit(root, "commit", "-qm", "resolve")
+	result := pushTestCapture(t, root, start)
+	if merged, ok := result.Base.(PushBaseMergedReviewPoint); !ok || merged.Commit != b1 || merged.MergeBase != a2 {
+		t.Fatalf("%#v", result.Base)
+	}
+	if result.Stacked == nil {
+		t.Fatal("the capture is not stacked")
+	}
+	if !strings.Contains(result.Delta.Patch, "+resolved") {
+		t.Fatal(result.Delta.Patch)
+	}
+	if len(result.Delta.Files) != 1 {
+		t.Fatal(result.Delta.Files)
+	}
+
+	// Two independently published feature tips without a review point covering
+	// the other boundary cannot establish a safe stacked base.
+	testsGit(root, "checkout", "-qb", "feat-c", start)
+	pushTestWrite(t, filepath.Join(root, "third-only"), "third\n")
+	testsGit(root, "add", "third-only")
+	testsGit(root, "commit", "-qm", "third")
+	testsGit(root, "push", "-q", "origin", "feat-c")
+	testsGit(root, "checkout", "-qb", "unreviewed", start)
+	testsGit(root, "merge", "-q", "--no-edit", "origin/feat-a")
+	testsGit(root, "merge", "-q", "--no-edit", "origin/feat-c")
+	result = pushTestCapture(t, root, start)
+	if got := pushTestBaseCommit(result.Base); got != start {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+	if m1 == start {
+		t.Fatal("the default branch did not advance")
+	}
+}
+
+func TestPublishedBatchContainingUnbaselinedOverrideDoesNotHideIt(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	initial := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feature")
+	b1 := pushTestCommit(t, root, "overridden")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := checkpoint.RecordOverriddenTree(checkpoint.SystemGit{}, root, tree, b1); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "push", "-q", "origin", "HEAD:refs/heads/automerge/batch-1")
+	pushTestCommit(t, root, "later")
+	result := pushTestCapture(t, root, initial)
+	if got := pushTestBaseCommit(result.Base); got != initial {
+		t.Fatal(got)
+	}
+	if result.Stacked != nil {
+		t.Fatal("the capture is stacked")
+	}
+	if !strings.Contains(result.Delta.Patch, "+later") {
+		t.Fatal(result.Delta.Patch)
+	}
+}
+
+func TestStackedOverrideBaselineStaysStackedAndCannotHideFullBaseline(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	testsGit(root, "checkout", "-qb", "feature")
+	full := pushTestCommit(t, root, "full")
+	fullTree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := RecordReviewBase(checkpoint.SystemGit{}, root, fullTree, full); err != nil {
+		t.Fatal(err)
+	}
+	stacked := pushTestCommit(t, root, "stacked")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	for _, invalid := range []string{"", "../other", "ABC", "bad/ref"} {
+		if err := RecordReviewBaseWithScope(checkpoint.SystemGit{}, root, tree, stacked, &invalid); err == nil {
+			t.Fatalf("%q was accepted as a review remote identity", invalid)
+		}
+		if err := pushTestRecordStackedOverridden(t, root, tree, stacked, invalid); err == nil {
+			t.Fatalf("%q was accepted as an override remote identity", invalid)
+		}
+	}
+	id := pushTestOriginID(t, root)
+	if err := pushTestRecordStackedOverridden(t, root, tree, stacked, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetReviewBase(checkpoint.SystemGit{}, root, stacked); err != nil {
+		t.Fatal(err)
+	}
+	if got := testsGit(root, "rev-parse", "refs/mj/reviewed-stacked/"+id+"/"+tree); got != stacked {
+		t.Fatal(got)
+	}
+	if pushTestStatus(t, root, "show-ref", "--verify", "--quiet", "refs/mj/reviewed/"+tree) == 0 {
+		t.Fatal("the stacked baseline was recorded as a full review")
+	}
+	_, _, found, err := LaterReviewBase(checkpoint.SystemGit{}, root, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("a later review base was found")
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -40,11 +39,7 @@ func (e delegationExports) CloseSubagentRequest(ctx context.Context, sessionID s
 	return e.RuntimeState.CloseSubagentRequest2(ctx, sessionID, parent, request)
 }
 
-func (e delegationExports) SubagentParkRunning(sessionID string) bool {
-	return e.RuntimeState.SubagentParkRunning2(sessionID)
-}
-
-func (e delegationExports) ParkSubagent(ctx context.Context, sessionID string) (controller.ParkOutcome, error) {
+func (e delegationExports) ParkSubagent(ctx context.Context, sessionID string) (core.ParkOutcome, error) {
 	return e.RuntimeState.ParkSubagent2(ctx, sessionID)
 }
 

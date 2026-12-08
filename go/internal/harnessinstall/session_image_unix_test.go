@@ -242,6 +242,9 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 		if strings.Contains(text, ImageRecipeDir) || strings.Contains(text, "mise install") {
 			t.Fatal(text)
 		}
+		if !strings.Contains(text, "apt-get install -y --no-install-recommends jq ripgrep") {
+			t.Fatal(text)
+		}
 		for _, kind := range core.HarnessKindAll {
 			if !strings.Contains(text, "dev.mj.harnesses."+kind.ID()+"=") {
 				t.Fatalf("%s lacks a label", kind)

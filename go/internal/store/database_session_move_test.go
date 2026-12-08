@@ -270,7 +270,7 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 	closing := record
 	closing.State = core.SessionStateClosing
 	dtOK(t, SaveSuspensionIntentWithOrigins(&closing, nil, &core.SuspendConsent{},
-		map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}, false, nil))
+		map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}, false, nil, core.CloseKindSuspend))
 	dtTrue(t, dtMust(MoveHasCloseRequest(record.ID, "move-second")))
 	dtOK(t, RollbackSuspensionAcceptance(&record, false))
 	rolledBack := dtMust(LoadSessionRecord(record.ID))
@@ -768,6 +768,9 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	record.DraftInput = "a concurrent draft"
 	moveTestSaveSession(t, path, &record)
 	connection := moveTestOpen(t, path)
+	if _, err := connection.Exec("UPDATE sessions SET close_kind='close' WHERE session_id=?1", record.ID); err != nil {
+		t.Fatal(err)
+	}
 	intent := moveTestOperation(&record)
 	moveTestSave(t, connection, &intent)
 	if _, err := connection.Exec(`CREATE TRIGGER refuse_move_message BEFORE UPDATE OF last_error ON sessions
@@ -796,6 +799,13 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err != nil {
 		t.Fatal(err)
 	}
+	var closeKind *string
+	if err := connection.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", record.ID).Scan(&closeKind); err != nil {
+		t.Fatal(err)
+	}
+	if closeKind != nil {
+		t.Fatalf("a failed move leaves close kind %q", *closeKind)
+	}
 	connection.Close()
 	restored, err := LoadStateFrom(path)
 	if err != nil {
@@ -820,6 +830,52 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 		t.Fatalf("stored intent = %+v", loaded)
 	}
 }
+
+func TestStoppedMoveSourcePreservesSuspendKindUntilResume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "move-close.sqlite")
+	child := session("child", "project")
+	child.State = core.SessionStateStopped
+	moveTestSaveSession(t, path, &child)
+	parent := session("parent", "project")
+	moveTestSaveSession(t, path, &parent)
+	connection := moveTestOpen(t, path)
+	for _, statement := range []string{
+		"INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','child','{}')",
+		"UPDATE sessions SET close_kind='suspend' WHERE session_id='child'",
+	} {
+		if _, err := connection.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kind := func() *string {
+		t.Helper()
+		var stored *string
+		if err := connection.QueryRow("SELECT close_kind FROM sessions WHERE session_id='child'").Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	if err := saveResumedSessionTo(path, &child, nil); err != nil {
+		t.Fatal(err)
+	}
+	if stored := kind(); stored == nil || *stored != "suspend" {
+		t.Fatalf("close kind %v", stored)
+	}
+	suspend := core.CloseKindSuspend
+	disposition := core.RecipientDispositionOf(ptrTo(core.SessionStateStopped), &suspend, nil, false, true, false)
+	if disposition != core.RecipientDispositionResumable {
+		t.Fatalf("disposition %v", disposition)
+	}
+	child.State = core.SessionStateRunning
+	if err := saveResumedSessionTo(path, &child, nil); err != nil {
+		t.Fatal(err)
+	}
+	if stored := kind(); stored != nil {
+		t.Fatalf("close kind %q after resume", *stored)
+	}
+}
+
+func ptrTo[T any](value T) *T { return &value }
 
 func TestCommittedMovesFollowPhaseChangesAndCascadingDeletion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")

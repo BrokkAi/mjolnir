@@ -28,7 +28,7 @@ func TestGoldenRootHelpMatchesTheRustBuild(t *testing.T) {
 	unsetHelpEnvironment(t)
 	for flag, golden := range map[string]string{"--help": "root-help.golden", "-h": "root-help-short.golden"} {
 		var stdout, stderr bytes.Buffer
-		if code := Main([]string{flag}, &stdout, &stderr); code != 0 {
+		if code := Main([]string{flag}, &stdout, &stderr, DaemonHooks{}); code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr.String())
 		}
 		assertGolden(t, golden, stdout.String())
@@ -37,7 +37,7 @@ func TestGoldenRootHelpMatchesTheRustBuild(t *testing.T) {
 
 func TestGoldenUnknownCommandMatchesTheRustBuild(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := Main([]string{"nosuch"}, &stdout, &stderr); code != 2 {
+	if code := Main([]string{"nosuch"}, &stdout, &stderr, DaemonHooks{}); code != 2 {
 		t.Fatalf("exit %d", code)
 	}
 	assertGolden(t, "unknown-command.golden", stderr.String())
@@ -71,7 +71,7 @@ func TestGoldenHelpOfEveryCommandMatchesTheRustBuild(t *testing.T) {
 		} {
 			t.Run(strings.Join(invocation.args, " "), func(t *testing.T) {
 				var stdout, stderr bytes.Buffer
-				if code := Main(invocation.args, &stdout, &stderr); code != 0 {
+				if code := Main(invocation.args, &stdout, &stderr, DaemonHooks{}); code != 0 {
 					t.Fatalf("exit %d: %s", code, stderr.String())
 				}
 				assertGolden(t, invocation.golden, stdout.String())
@@ -152,7 +152,7 @@ func TestGoldenFailedCommandsReportTheirErrorsAsTheRustBuild(t *testing.T) {
 			parsed, err := parseCommandLine(test.args)
 			check(t, err)
 			var stderr bytes.Buffer
-			result := runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash, nil)
+			result := runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash, nil, DaemonHooks{})
 			if code := reportError(&stderr, result); code != 1 {
 				t.Fatalf("exit %d: %s", code, stderr.String())
 			}

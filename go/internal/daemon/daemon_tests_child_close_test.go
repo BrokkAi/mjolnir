@@ -222,9 +222,35 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 		}
 		parkedMust(t, state.ReviewHost().Shutdown(ctx))
 	} else {
+		foreground := state.sessionGate().Reserve(core.LatchRelaySession)
 		closeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		parkedMust(t, state.CloseSubagentRequest(closeCtx, core.LatchRelaySession, parentID, "close-child"))
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- state.CloseSubagentRequest(closeCtx, core.LatchRelaySession, parentID, "close-child")
+		}()
+		registered := time.Now().Add(10 * time.Second)
+		for !state.CloseIsRequested(core.LatchRelaySession) {
+			if time.Now().After(registered) {
+				t.Fatal("the close was never registered")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if current, found, err := store.LoadSessionState(core.LatchRelaySession); err != nil || !found || current != core.SessionStateRunning {
+			t.Fatalf("stored state = %v (found %v, err %v), want Running", current, found, err)
+		}
+		kind, held := state.sessionGate().CloseKind(core.LatchRelaySession)
+		if !held || kind != core.CloseKindClose {
+			t.Fatalf("gate close = %v (held %v), want Close", kind, held)
+		}
+		if !core.SubmissionFence(core.RecipientDispositionLive, &kind, core.RelayCommandClearContext{}).Refuse {
+			t.Fatal("a live child under a close takes no command")
+		}
+		foreground.Release()
+		parkedMust(t, <-closeDone)
+		if _, held := state.sessionGate().CloseKind(core.LatchRelaySession); held {
+			t.Fatal("the completed close still holds the gate")
+		}
 	}
 	parkedMust(t, channels.Shutdown.Shutdown(ctx))
 	stored := parkedLoadState(t)
@@ -390,7 +416,7 @@ func TestChildCloseYieldsHandoffAndReplaysItsDurableRequestWithTheFinalJournal(t
 		pendingCtx, abort := context.WithCancel(ctx)
 		defer abort()
 		pending := childCloseResult(func() error {
-			_, err := backend.executeSubagentToolDurableWithPeer(pendingCtx, parentID, request, false)
+			_, err := backend.executeSubagentToolDurableWithPeer(pendingCtx, parentID, request, core.PeerEvidenceFromMailbox(false), nil)
 			return err
 		})
 		childCloseWait(t, 10*time.Second, 10*time.Millisecond, "the durable child close must release upgrade admission", func() bool {
@@ -477,7 +503,7 @@ func TestChildCloseYieldsHandoffAndReplaysItsDurableRequestWithTheFinalJournal(t
 	}
 	replaying := make(chan replayed, 1)
 	go func() {
-		result, err := backend.executeSubagentToolDurableWithPeer(ctx, parentID, request, false)
+		result, err := backend.executeSubagentToolDurableWithPeer(ctx, parentID, request, core.PeerEvidenceFromMailbox(false), nil)
 		replaying <- replayed{result, err}
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -498,7 +524,7 @@ func TestChildCloseYieldsHandoffAndReplaysItsDurableRequestWithTheFinalJournal(t
 	if closed.result.result.IsError {
 		t.Fatalf("%s", closed.result.result.Message)
 	}
-	repeated, err := backend.executeSubagentToolDurableWithPeer(ctx, parentID, request, false)
+	repeated, err := backend.executeSubagentToolDurableWithPeer(ctx, parentID, request, core.PeerEvidenceFromMailbox(false), nil)
 	parkedMust(t, err)
 	if !reflect.DeepEqual(closed.result.result, repeated.result) {
 		t.Fatalf("repeated result = %+v, want %+v", repeated.result, closed.result.result)

@@ -1050,9 +1050,20 @@ func TestOrchestratorPlacementExcludesHarnessesWithoutDelegationTools(t *testing
 		scheduledSub("grok-1", core.HarnessKindGrok, "grok-4", nil, nil, []client.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
 		scheduledSub("muse-1", core.HarnessKindMuse, "muse", nil, nil, []client.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
 		scheduledSub("codex-1", core.HarnessKindCodex, "gpt-5.4", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, now+3600)}, nil, false),
+		// More headroom than codex-1, but behind a 5-hour window.
+		scheduledSub("claude-1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{shortWindow(100, now+3600), weekWindow(100, now+3600)}, nil, false),
 	}
+	delegating := []*ScheduledCandidate{candidates[3], candidates[4]}
 	RankScheduledCandidates(&candidates, &ctx)
-	if ids := scheduledIDs(candidates); !slices.Equal(ids, []string{"codex-1"}) {
+	if ids := scheduledIDs(candidates); !slices.Equal(ids, []string{"codex-1", "claude-1"}) {
+		t.Fatalf("%v", ids)
+	}
+	// Only orchestrators avoid the 5-hour pool; a child takes the headroom.
+	childCtx := ctx
+	childCtx.Placement = PlacementChild
+	child := delegating
+	RankScheduledCandidates(&child, &childCtx)
+	if ids := scheduledIDs(child); !slices.Equal(ids, []string{"claude-1", "codex-1"}) {
 		t.Fatalf("%v", ids)
 	}
 }

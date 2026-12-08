@@ -117,11 +117,21 @@ func buildMJ(into *mjBuild) error {
 	}
 	const buildid = "github.com/BrokkAi/mjolnir/go/internal/buildid"
 	executable := filepath.Join(directory, "mj")
-	command := exec.Command("go", "build", "-buildvcs=false", "-tags", "mjtesthooks",
-		"-ldflags", fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.buildCommitTime=%s' -X '%s.workerInputsID=%s'",
-			buildid, revision, buildid, commitTime, buildid, inputs),
-		"-o", executable, "./cmd/mj")
+	ldflags := fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.buildCommitTime=%s' -X '%s.workerInputsID=%s'",
+		buildid, revision, buildid, commitTime, buildid, inputs)
+	args := []string{"build", "-buildvcs=false", "-tags", "mjtesthooks"}
+	if os.Getenv("MJ_GO_DEV") == "1" {
+		args = append(args, "-gcflags=all=-N -l -dwarf=false")
+		ldflags = "-w " + ldflags
+	}
+	args = append(args, "-ldflags", ldflags, "-o", executable, "./cmd/mj")
+	command := exec.Command("go", args...)
 	command.Dir = module
+	if os.Getenv("MJ_GO_DEV") == "1" {
+		if _, ok := os.LookupEnv("GOGC"); !ok {
+			command.Env = append(os.Environ(), "GOGC=400")
+		}
+	}
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("build mj: %w\n%s", err, output)
 	}

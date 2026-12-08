@@ -17,7 +17,8 @@ func TargetProfileHome(locator *core.TargetsTargetLocator, sessionID string, pro
 func TargetProfileHomeForKind(locator *core.TargetsTargetLocator, sessionID string, kind core.HarnessKind) string {
 	root := removableProfileRootForKind(locator, sessionID, kind)
 	if kind.NestedHome() {
-		return core.Text(core.Join(root, kind.ProductLeaf()))
+		os := locator.HostOS()
+		return core.TextForSSH(os, core.JoinForSSH(os, root, kind.ProductLeaf()))
 	}
 	return root
 }
@@ -53,7 +54,12 @@ func sessionProfileRoot(locator *core.TargetsTargetLocator, sessionID string) st
 		return core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).ProfilesDir(), sessionID))
 	case core.TargetsTargetLocatorLocalBare:
 		return LocalNestedProfileRoot(sessionID)
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorSshBare:
+		if locator.SSH.Os.IsWindows() {
+			return `.local\share\hel\profiles\` + sessionID
+		}
+		return ".local/share/hel/profiles/" + sessionID
+	case core.TargetsTargetLocatorAwsEc2:
 		return ".local/share/hel/profiles/" + sessionID
 	default:
 		return "/var/lib/hel/profiles/" + sessionID

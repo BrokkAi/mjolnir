@@ -1,9 +1,9 @@
 // Tests of the Go-only crate-target table in logging.go.
 
-package workerbin
+package logfmt
 
 import (
-	"os"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,37 +14,56 @@ import (
 // instead, which no RUST_LOG directive written for the Rust build selects.
 func TestEveryGoPackageLogsUnderItsRustCrateName(t *testing.T) {
 	root := filepath.Join("..", "..")
+	found := 0
 	for _, parent := range []string{"internal", "cmd"} {
-		entries, err := os.ReadDir(filepath.Join(root, parent))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			files, err := filepath.Glob(filepath.Join(root, parent, entry.Name(), "*.go"))
+		err := filepath.WalkDir(filepath.Join(root, parent), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
-				t.Fatal(err)
+				return err
+			}
+			if !entry.IsDir() {
+				return nil
+			}
+			name := entry.Name()
+			if path != filepath.Join(root, parent) &&
+				(name == "testdata" || name == "assets" || name == "data" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			files, err := filepath.Glob(filepath.Join(path, "*.go"))
+			if err != nil {
+				return err
 			}
 			production := false
 			for _, file := range files {
 				production = production || !strings.HasSuffix(file, "_test.go")
 			}
 			if !production {
-				continue
+				return nil
 			}
-			local := parent + "/" + entry.Name()
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			found++
+			local := filepath.ToSlash(relative)
 			if _, ok := goPackageCrates[local]; !ok {
 				t.Errorf("%s has no Rust crate in goPackageCrates", local)
 			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
+	}
+	if found < len(goPackageCrates)/2 {
+		t.Fatalf("found only %d packages under internal and cmd; the walk is not reaching them", found)
 	}
 	// mj-cli is the binary `mj`: its records are `mj::...`, not `mj_cli`.
 	for function, crate := range map[string]string{
 		"github.com/BrokkAi/mjolnir/go/internal/cli.run":                   "mj",
 		"github.com/BrokkAi/mjolnir/go/internal/mjimport.(*Importer).Run":  "mj_import",
 		"github.com/BrokkAi/mjolnir/go/internal/workerstaging.stageWorker": "mj_worker_staging",
+		"github.com/BrokkAi/mjolnir/go/internal/logfmt.Handle":             "mj_worker",
+		"github.com/BrokkAi/mjolnir/go/internal/daemonfeed.NewFeed":        "mj_daemon",
 	} {
 		if got := goPackageCrate(function); got != crate {
 			t.Errorf("%s logs under %q, want %q", function, got, crate)

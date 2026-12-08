@@ -5,7 +5,7 @@
 // tracing-subscriber becomes log/slog: StartControllerLog installs the
 // process-wide slog default writing tracing's fmt lines (no ANSI) behind
 // RUST_LOG's EnvFilter. The handler and filter are the worker's
-// (workerbin.NewTracingHandler), so both kinds of process write the same
+// (logfmt.NewTracingHandler), so both kinds of process write the same
 // lines.
 
 package client
@@ -28,7 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
+	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
 )
 
 const retainedLogs = 10
@@ -278,7 +278,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 		return nil, err
 	}
 	filter, filterError := envFilter("info")
-	handler, err := workerbin.NewTracingHandler(filter, writer)
+	handler, err := logfmt.NewTracingHandler(filter, writer)
 	if err != nil {
 		return nil, fmt.Errorf("install Mjolnir log subscriber: %w", err)
 	}
@@ -312,10 +312,10 @@ func envFilter(defaultFilter string) (filter string, filterError *string) {
 		return defaultFilter, nil
 	}
 	if !utf8.ValidString(value) {
-		reason := "environment variable was not valid unicode: " + workerbin.RustOsStrDebug(value)
+		reason := "environment variable was not valid unicode: " + core.RustOsStrDebug(value)
 		return defaultFilter, &reason
 	}
-	if _, err := workerbin.NewTracingHandler(value, nil); err != nil {
+	if _, err := logfmt.NewTracingHandler(value, nil); err != nil {
 		reason := err.Error()
 		return defaultFilter, &reason
 	}

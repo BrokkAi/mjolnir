@@ -1,0 +1,175 @@
+// Go-only guard: the Go packages' imports mirror the Rust crates' Cargo
+// dependencies, so a Go edge with no Cargo counterpart is a regression.
+
+package logfmt
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// forbiddenImport is a package that must not reach another package.
+type forbiddenImport struct {
+	from string
+	to   string
+	// direct limits the rule to imports written in from itself, for a pair
+	// that Cargo also joins through other crates.
+	direct bool
+	why    string
+}
+
+var forbiddenImports = []forbiddenImport{
+	{
+		from: "internal/client", to: "internal/workerbin",
+		why: "mj-client does not depend on mj-worker-bin; share logging through internal/logfmt",
+	},
+	{
+		from: "internal/client", to: "internal/worker",
+		why: "mj-client does not depend on mj-worker",
+	},
+	{
+		from: "internal/setup", to: "internal/sessionruntime", direct: true,
+		why: "mj-setup does not depend on mj-session-runtime; setup has its own Result",
+	},
+	{
+		from: "internal/cli", to: "internal/daemon",
+		why: "cli must not import daemon; shared poller types live in internal/daemonfeed and daemon operations go behind cli.DaemonHooks",
+	},
+	{
+		from: "internal/daemonfeed", to: "internal/controller",
+		why: "daemonfeed must stay off controller so cli and controller do not couple through it",
+	},
+	{
+		from: "internal/daemonfeed", to: "internal/daemon",
+		why: "daemonfeed is shared by cli and daemon and must not depend back on daemon",
+	},
+	{
+		from: "internal/daemonfeed", to: "internal/cli",
+		why: "daemonfeed is imported by cli and must not depend back on cli",
+	},
+}
+
+// allowedDirectImports caps the direct workspace imports of narrow shared
+// packages so new edges (such as daemonfeed -> store) cannot creep in and
+// erode the build split.
+var allowedDirectImports = map[string][]string{
+	"internal/logfmt": {
+		"internal/core",
+	},
+	"internal/daemonfeed": {
+		"internal/client",
+		"internal/core",
+		"internal/sessionruntime",
+		"internal/targets",
+	},
+}
+
+const workspaceImportPrefix = "github.com/BrokkAi/mjolnir/go/"
+
+// workspaceImports is the import graph of every production file under
+// internal and cmd, whatever its build tags, so a Darwin- or Windows-only
+// import is caught on a Linux runner too. Keys and values are package
+// directories relative to go/ (`internal/client`).
+func workspaceImports(t *testing.T) map[string][]string {
+	t.Helper()
+	root := filepath.Join("..", "..")
+	graph := map[string][]string{}
+	for _, parent := range []string{"internal", "cmd"} {
+		top := filepath.Join(root, parent)
+		err := filepath.WalkDir(top, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			name := entry.Name()
+			if entry.IsDir() {
+				if path != top && (name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			relative, err := filepath.Rel(root, filepath.Dir(path))
+			if err != nil {
+				return err
+			}
+			from := filepath.ToSlash(relative)
+			for _, spec := range file.Imports {
+				imported, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					return err
+				}
+				if to, ok := strings.CutPrefix(imported, workspaceImportPrefix); ok && !slices.Contains(graph[from], to) {
+					graph[from] = append(graph[from], to)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return graph
+}
+
+// shortestImportChain is the shortest path from one package to another along
+// imports, or nil when there is none.
+func shortestImportChain(graph map[string][]string, from, to string) []string {
+	previous := map[string]string{from: ""}
+	queue := []string{from}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, next := range graph[current] {
+			if _, seen := previous[next]; seen {
+				continue
+			}
+			previous[next] = current
+			if next == to {
+				chain := []string{to}
+				for at := current; at != ""; at = previous[at] {
+					chain = append([]string{at}, chain...)
+				}
+				return chain
+			}
+			queue = append(queue, next)
+		}
+	}
+	return nil
+}
+
+func TestForbiddenImportBoundaries(t *testing.T) {
+	graph := workspaceImports(t)
+	if len(graph["internal/client"]) == 0 || len(graph["internal/setup"]) == 0 || len(graph["internal/cli"]) == 0 || len(graph["internal/daemonfeed"]) == 0 {
+		t.Fatalf("the import graph is missing expected packages; the walk is not reaching them")
+	}
+	for _, rule := range forbiddenImports {
+		if rule.direct {
+			if slices.Contains(graph[rule.from], rule.to) {
+				t.Errorf("%s imports %s: %s", rule.from, rule.to, rule.why)
+			}
+			continue
+		}
+		if chain := shortestImportChain(graph, rule.from, rule.to); chain != nil {
+			t.Errorf("%s reaches %s: %s\n\t%s", rule.from, rule.to, rule.why, strings.Join(chain, " -> "))
+		}
+	}
+	for pkg, allowed := range allowedDirectImports {
+		for _, dep := range graph[pkg] {
+			if !slices.Contains(allowed, dep) {
+				t.Errorf("%s directly imports %s, outside its allowed workspace imports %v", pkg, dep, allowed)
+			}
+		}
+	}
+}

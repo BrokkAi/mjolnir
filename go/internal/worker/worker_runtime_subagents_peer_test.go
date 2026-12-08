@@ -314,7 +314,8 @@ func TestLostPeerAckAfterTargetVanishedReportsUnknown(t *testing.T) {
 
 // An explicit refusal of the idempotent resubmit proves the target never
 // accepted the first attempt, so Milestone 2's withdrawal runs.
-func TestExplicitResubmitRefusalWithdrawsTheLostAckSend(t *testing.T) {
+// A refusal of a resubmit cannot resolve the first lost acknowledgement.
+func TestExplicitResubmitRefusalPreservesTheLostAckSend(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepDropConnection{})
 	setPeerCheckpointBarrier(t, peer)
@@ -323,18 +324,21 @@ func TestExplicitResubmitRefusalWithdrawsTheLostAckSend(t *testing.T) {
 	endpoint.presence = unavailablePresence(pair.parentRoot)
 
 	reply := peerCall(t, endpoint, peerSendRequest("request-6", peerTestChildID, "keep going"))
-	if reply["accepted"] != false {
+	if reply["accepted"] != true {
 		t.Fatalf("%v", reply)
 	}
-	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable" {
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable_outcome_unknown" {
 		t.Fatalf("%v", payload)
 	}
 	peerQueueState(endpoint, func(state *queueState) {
-		if len(state.requests) != 0 {
-			t.Fatal("the safe refusal withdraws")
+		if _, queued := state.requests["request-6"]; !queued {
+			t.Fatal("the request stays queued")
 		}
-		if len(state.unconfirmedSendOrder) != 0 || len(state.answeredWithoutAck) != 0 {
-			t.Fatalf("%+v", state)
+		if !peerHas(state.peerDeliveryUnconfirmed, "request-6") {
+			t.Fatal("the lost acknowledgement stays unconfirmed")
+		}
+		if !peerHas(state.answeredWithoutAck, "request-6") {
+			t.Fatal("the caller is answered without an acknowledgement")
 		}
 	})
 	if first, second := peer.nextAttempt(t), peer.nextAttempt(t); first.commandID != second.commandID {
@@ -732,7 +736,7 @@ func TestClaimIsRefusedDuringAPeerSendAndReturnsTheRouteAfter(t *testing.T) {
 		t.Fatalf("expected the peer slot: %+v", reclaim)
 	}
 	guard := reclaim.guard
-	subagentsMust(t, endpoint.commitPeerMailboxRoute("claimed-during-send"))
+	subagentsMust(t, endpoint.commitPeerMailboxRoute("claimed-during-send", send.eventKey))
 
 	_, err = endpoint.claimRequests([]string{"claimed-during-send"})
 	var inFlight *claimRequestsPeerSendInFlight
@@ -744,7 +748,7 @@ func TestClaimIsRefusedDuringAPeerSendAndReturnsTheRouteAfter(t *testing.T) {
 			t.Fatal("a refused claim must not mutate the queue")
 		}
 	})
-	body := claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"})
+	body := claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"}, core.RelayProtocolVersion)
 	refusal, ok := body.(core.RelayResponseBodyError)
 	if !ok {
 		t.Fatalf("expected a retryable refusal: %#v", body)
@@ -760,7 +764,51 @@ func TestClaimIsRefusedDuringAPeerSendAndReturnsTheRouteAfter(t *testing.T) {
 		!slices.Equal(claims.peerAcceptedRequestIDs, []string{"claimed-during-send"}) {
 		t.Fatalf("the committed route travels with the claim: %+v", claims)
 	}
-	body = claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"})
+	if claims.peerEventKeys["claimed-during-send"] != send.eventKey {
+		t.Fatalf("peer event keys = %v, want %s", claims.peerEventKeys, send.eventKey)
+	}
+	queueFile := filepath.Join(pair.parentRoot, subagentQueue)
+	readStored := func() queueState {
+		var stored queueState
+		data, err := os.ReadFile(queueFile)
+		subagentsMust(t, err)
+		subagentsMust(t, json.Unmarshal(data, &stored))
+		return stored
+	}
+	if readStored().peerMailboxEventKeys["claimed-during-send"] != send.eventKey {
+		t.Fatal("the event key was not persisted")
+	}
+	body = claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"}, core.RelayProtocolVersion)
+	old := claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"}, core.RelayPeerDeliveryEvidenceProtocol-1)
+	encode := func(value any) string {
+		encoded, err := json.Marshal(value)
+		subagentsMust(t, err)
+		return string(encoded)
+	}
+	if strings.Contains(encode(old), "peer_may_have_delivered_request_ids") ||
+		strings.Contains(encode(old), "peer_event_keys") {
+		t.Fatalf("an older protocol receives the delivery evidence: %s", encode(old))
+	}
+	if !strings.Contains(encode(body), "peer_may_have_delivered_request_ids") ||
+		!strings.Contains(encode(body), send.eventKey) {
+		t.Fatalf("the delivery evidence is missing: %s", encode(body))
+	}
+	subagentsMust(t, endpoint.clearPeerDeliveryUnconfirmed("claimed-during-send"))
+	refused, err := endpoint.claimRequests([]string{"claimed-during-send"})
+	subagentsMust(t, err)
+	if !slices.Equal(refused.peerAcceptedRequestIDs, []string{"claimed-during-send"}) ||
+		len(refused.peerMayHaveDeliveredRequestIDs) != 0 {
+		t.Fatalf("%+v", refused)
+	}
+	t.Cleanup(func() {
+		_, err := endpoint.Complete(core.SubagentToolResult{
+			RequestID: "claimed-during-send", CompletedAtMs: 1, IsError: false, Message: "done",
+		})
+		subagentsMust(t, err)
+		if _, kept := readStored().peerMailboxEventKeys["claimed-during-send"]; kept {
+			t.Fatal("completion keeps the event key")
+		}
+	})
 	ok2, isOk := body.(core.RelayResponseBodyOk)
 	payload, isClaimed := ok2.Payload.(core.RelayResponsePayloadSubagentRequestsClaimed)
 	if !isOk || !isClaimed {
@@ -821,7 +869,7 @@ func TestACrashedSenderKeepsTheMailboxRouteAndNeverWithdraws(t *testing.T) {
 		t.Fatal("the child resolves")
 	}
 	outcome, err := submitPeerMailboxWithCommit(t.Context(), &send.target, &send.event, nil,
-		func() error { return endpoint.commitPeerMailboxRoute("crash-route") })
+		func() error { return endpoint.commitPeerMailboxRoute("crash-route", send.eventKey) })
 	subagentsMust(t, err)
 	if outcome != (peerSubmitLostAck{}) {
 		t.Fatalf("%#v", outcome)
@@ -871,11 +919,11 @@ func TestWaitingForTheDaemonYieldsWhileAPeerSendIsInFlight(t *testing.T) {
 	endpoint.presence = openDaemonPresenceWithGrace(pair.parentRoot, 0)
 	_, err = endpoint.enqueue(peerSendRequest("peer-busy", peerTestChildID, "keep going"))
 	subagentsMust(t, err)
-	subagentsMust(t, endpoint.commitPeerMailboxRoute("peer-busy"))
 	send, ok := endpoint.localPeer.prepareSendMessage(peerTestChildID, "peer-busy", "keep going", 7)
 	if !ok {
 		t.Fatal("the child resolves")
 	}
+	subagentsMust(t, endpoint.commitPeerMailboxRoute("peer-busy", send.eventKey))
 	reclaim, err := endpoint.reclaimPeerSend("peer-busy", &send)
 	subagentsMust(t, err)
 	if reclaim.claim != peerSendClaimAcquired {
@@ -1166,4 +1214,90 @@ func TestAcceleratedReplyMatchesTheDaemonDeliveryBoundaryShape(t *testing.T) {
 	if payload["note"] != "If the recipient is working, delivery is deferred until its current turn ends." {
 		t.Fatalf("%v", payload)
 	}
+}
+
+func TestRefusedRetryPreservesPriorLostAckEvidence(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepAcceptThenDrop{}, peerStepRefuse{})
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	request := peerSendRequest("lost-then-refused", peerTestChildID, "keep going")
+	_, err = endpoint.enqueue(request)
+	subagentsMust(t, err)
+	send, ok := endpoint.localPeer.prepareSendMessage(peerTestChildID, "lost-then-refused", "keep going", 7)
+	if !ok {
+		t.Fatal("the child resolves")
+	}
+	first, err := submitPeerMailboxWithCommit(t.Context(), &send.target, &send.event, nil,
+		func() error { return endpoint.commitPeerMailboxRoute("lost-then-refused", send.eventKey) })
+	subagentsMust(t, err)
+	if first != (peerSubmitLostAck{}) {
+		t.Fatalf("%#v", first)
+	}
+	served, client := subagentsStartCall(t, endpoint, request)
+	peer.nextAttempt(t)
+	peer.nextAttempt(t)
+	var claim claimedSubagentRequests
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		claim, err = endpoint.claimRequests([]string{"lost-then-refused"})
+		var inFlight *claimRequestsPeerSendInFlight
+		if err == nil {
+			break
+		}
+		if !errors.As(err, &inFlight) {
+			t.Fatalf("unexpected claim error: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the claim stayed refused")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !slices.Equal(claim.peerMayHaveDeliveredRequestIDs, []string{"lost-then-refused"}) {
+		t.Fatalf("%+v", claim)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if !peerHas(state.peerDeliveryUnconfirmed, "lost-then-refused") {
+			t.Fatal("the refusal cleared the earlier lost acknowledgement")
+		}
+	})
+	_, err = endpoint.Complete(subagentsTestDone("lost-then-refused"))
+	subagentsMust(t, err)
+	subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	peer.shutdown()
+}
+
+func TestFirstPeerRefusalClearsUnconfirmedDelivery(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepRefuse{})
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	served, client := subagentsStartCall(t, endpoint, peerSendRequest("first-refusal", peerTestChildID, "hello"))
+	peer.nextAttempt(t)
+	var claim claimedSubagentRequests
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		claim, err = endpoint.claimRequests([]string{"first-refusal"})
+		var inFlight *claimRequestsPeerSendInFlight
+		if err == nil {
+			break
+		}
+		if !errors.As(err, &inFlight) {
+			t.Fatalf("unexpected claim error: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the claim stayed refused")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !slices.Equal(claim.peerAcceptedRequestIDs, []string{"first-refusal"}) ||
+		len(claim.peerMayHaveDeliveredRequestIDs) != 0 {
+		t.Fatalf("%+v", claim)
+	}
+	_, err = endpoint.Complete(subagentsTestDone("first-refusal"))
+	subagentsMust(t, err)
+	subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	peer.shutdown()
 }

@@ -16,6 +16,8 @@
 #   MJ_BUILD_COMMIT_TIME  that commit's Unix time (git log -1 --format=%ct)
 #   MJ_WORKER_INPUTS_ID   40-digit worker input digest, overriding Git's
 #   MJ_BUILD_CHANNEL      "release" for a release build
+#   MJ_GO_OPTIMIZE        set to 1 for an optimized build with full DWARF,
+#                         even when MJ_BUILD_CHANNEL is not "release"
 #   MJ_DAEMON_IMAGE       the daemon image the build names, overriding the channel
 #
 # Test-harness aid, with no Rust counterpart:
@@ -141,7 +143,21 @@ printf '{"Replace":{%s:%s}}\n' \
 # mj and mj-worker are pure Go. The optional mj-voice-worker sidecar needs cgo
 # (malgo) and lives in its own module, go/voice-worker; build it separately with
 #   go -C voice-worker build -o ../bin/mj-voice-worker .
-CGO_ENABLED=0 go build -buildvcs=true -overlay "$stamp/overlay.json" -ldflags "${ldflags[*]}" -o bin/ ./cmd/...
+build_flags=(-buildvcs=true -overlay "$stamp/overlay.json")
+optimize=false
+if $release || [[ "${MJ_GO_OPTIMIZE-}" == 1 ]]; then
+	optimize=true
+fi
+if ! $optimize; then
+	build_flags+=(-gcflags="all=-N -l -dwarf=false")
+	ldflags+=(-w)
+fi
+build_flags+=(-ldflags "${ldflags[*]}" -o bin/ ./cmd/...)
+if $optimize; then
+	CGO_ENABLED=0 go build "${build_flags[@]}"
+else
+	CGO_ENABLED=0 GOGC="${GOGC:-400}" go build "${build_flags[@]}"
+fi
 
 if [[ -n "${executable_time_from-}" ]]; then
 	for command in cmd/*/; do

@@ -81,6 +81,17 @@ type pollableWorkerInputs struct {
 	moves   core.SnapshotMap[string, core.MoveOperation]
 }
 
+// closingSnapshot is Rust's `ClosingSnapshot`.
+type closingSnapshot struct {
+	effective map[string]core.CloseKind
+	gate      map[string]core.CloseKind
+}
+
+// equal is Rust's derived `PartialEq`; an absent and an empty map are equal.
+func (s closingSnapshot) equal(other closingSnapshot) bool {
+	return maps.Equal(s.effective, other.effective) && maps.Equal(s.gate, other.gate)
+}
+
 type workerInputsPublication struct {
 	records core.StateState
 	moves   core.SnapshotMap[string, core.MoveOperation]
@@ -99,20 +110,31 @@ func moveFencesInPlaceCredentials(op *core.MoveOperation) bool {
 func (p *pollableWorkerInputs) sessionIsCurrent(owner *runtimeStateOwner, sessionID string) bool {
 	// Credentials use the session's route and its ancestor chain. Unrelated
 	// record changes must not invalidate a session already admitted to sync.
-	if _, found := slices.BinarySearch(p.ids, sessionID); !found || owner.workerIsOwned(sessionID) {
-		return false
-	}
-	if _, closing := owner.closeRequested[sessionID]; closing {
-		return false
-	}
+	facts := p.sessionFacts(owner, sessionID)
+	return core.DeliverySessionAdmission(&facts).IsAdmitted()
+}
+
+// What the daemon knows of the session, read once from its committed state.
+// `target_admission` decides from these facts alone.
+func (p *pollableWorkerInputs) sessionFacts(owner *runtimeStateOwner, sessionID string) core.TargetFacts {
+	facts := core.TargetFactsCurrent()
+	_, facts.Listed = slices.BinarySearch(p.ids, sessionID)
+	facts.WorkerOwned = owner.workerIsOwned(sessionID)
+	_, facts.Closing = owner.inProgressCloseKind(sessionID)
 	move := p.moves.GetShared(sessionID)
 	var committedMove *core.MoveOperation
 	if committed := owner.committed(); committed != nil {
 		committedMove = committed.Moves.GetShared(sessionID)
 	}
-	if !sharedValuesEqual(move, committedMove) || (move != nil && moveFencesInPlaceCredentials(move)) {
-		return false
-	}
+	facts.MoveChanged = !sharedValuesEqual(move, committedMove)
+	facts.MoveFenced = move != nil && moveFencesInPlaceCredentials(move)
+	facts.RecordsChanged = !p.recordsAreCurrent(owner, sessionID)
+	return facts
+}
+
+// The session's environment owner, its record and its ancestors' records and
+// configuration are the ones the targets were published from.
+func (p *pollableWorkerInputs) recordsAreCurrent(owner *runtimeStateOwner, sessionID string) bool {
 	state := &owner.controllerField.State
 	environmentOwner, hasEnvironmentOwner := p.records.EnvironmentOwnerID(sessionID)
 	currentOwner, hasCurrentOwner := state.EnvironmentOwnerID(sessionID)
@@ -233,7 +255,7 @@ type runtimeStateOwner struct {
 	configSnapshot   core.SharedSnapshot[core.Config]
 	lifecycle        map[string]*activeLifecycle
 	lifecycleIntents map[string][]*arcIdentity
-	closeRequested   map[string]struct{}
+	sessionGate      *core.RecoveryGate
 	indexes          recordIndexes
 	sessions         core.SnapshotMap[string, client.RuntimeSessionView]
 	// The transcript tail of every view in `sessions` that has a projection.
@@ -251,7 +273,7 @@ type runtimeStateOwner struct {
 	store            storeState
 	credentialInputs *struct {
 		V0 *pollableWorkerInputs
-		V1 map[string]struct{}
+		V1 closingSnapshot
 	}
 	workerInputs *workerInputsPublication
 	// Told when a reviewer child's session ends, so an open review does not
@@ -318,13 +340,13 @@ func (storeStateBootstrap) isStoreState()   {}
 func (storeStateCurrent) isStoreState()     {}
 func (storeStateUnavailable) isStoreState() {}
 
-func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing map[string]struct{}, targetsArg []core.CredentialSyncTarget, publication *core.Watch[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
-	complete := r.pollableWorkerInputs() == inputs && maps.Equal(r.closeRequested, closing)
+func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing closingSnapshot, targetsArg []core.CredentialSyncTarget, publication *core.Watch[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
+	complete := r.pollableWorkerInputs() == inputs && r.closingSessions().equal(closing)
 	if !complete && len(targetsArg) == 0 {
 		return false
 	}
 	targetsArg = slices.DeleteFunc(targetsArg, func(target core.CredentialSyncTarget) bool {
-		if _, isClosing := closing[target.SessionID]; isClosing {
+		if _, isClosing := closing.effective[target.SessionID]; isClosing {
 			return true
 		}
 		return !complete && !inputs.sessionIsCurrent(r, target.SessionID)
@@ -340,8 +362,8 @@ func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, clo
 	}
 	r.credentialInputs = &struct {
 		V0 *pollableWorkerInputs
-		V1 map[string]struct{}
-	}{V0: inputs, V1: maps.Clone(closing)}
+		V1 closingSnapshot
+	}{V0: inputs, V1: closingSnapshot{effective: maps.Clone(closing.effective), gate: maps.Clone(closing.gate)}}
 	// The owner lock serializes every writer of the publication, so the
 	// comparison and the replacement see the same value.
 	if !slices.EqualFunc(publication.Borrow(), targetsArg, func(a, b core.CredentialSyncTarget) bool { return reflect.DeepEqual(a, b) }) {
@@ -357,12 +379,93 @@ func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, clo
 
 func (r *runtimeStateOwner) projectedRecords() core.SnapshotMap[string, core.SessionRecord] {
 	records := r.controllerField.State.Sessions
-	for id := range r.closeRequested {
-		if record := records.GetMut(id); record != nil && record.State != core.SessionStateStopped {
-			record.State = core.SessionStateClosing
+	for id, kind := range r.closingSessions().effective {
+		if record := records.GetShared(id); record != nil {
+			projected := projectedSessionState(record.State, &kind)
+			if projected != record.State {
+				records.GetMut(id).State = projected
+			}
 		}
 	}
 	return records
+}
+
+// projectedSessionState is Rust's `projected_session_state`.
+func projectedSessionState(state core.SessionState, closeKind *core.CloseKind) core.SessionState {
+	if closeKind != nil && (*closeKind == core.CloseKindSuspend || *closeKind == core.CloseKindClose) {
+		switch state {
+		case core.SessionStateStopped, core.SessionStateDestroying, core.SessionStateDestroyedWithDataLoss, core.SessionStateLost:
+			return state
+		case core.SessionStateProvisioning, core.SessionStateStartupCleanup, core.SessionStateRunning,
+			core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateParked,
+			core.SessionStateClosing, core.SessionStateError:
+			return core.SessionStateClosing
+		}
+		panic(fmt.Sprintf("unclassified session state %v", state))
+	}
+	return state
+}
+
+// inProgressCloseKind is the close intent in progress for the session, from
+// its durable record and the gate's in-flight hold.
+func (r *runtimeStateOwner) inProgressCloseKind(id string) (core.CloseKind, bool) {
+	var state *core.SessionState
+	if record := r.controllerField.State.Sessions.GetShared(id); record != nil {
+		current := record.State
+		state = &current
+	}
+	var durable *core.CloseKind
+	if kind, ok := r.controllerField.State.CloseKinds.Get(id); ok {
+		durable = &kind
+	}
+	var inFlight *core.CloseKind
+	if kind, ok := r.sessionGate.CloseKind(id); ok {
+		inFlight = &kind
+	}
+	return core.InProgressCloseKind(state, durable, inFlight)
+}
+
+// allowsLiveSubmissionWithClose is Rust's `allows_live_submission_with_close`.
+func (r *runtimeStateOwner) allowsLiveSubmissionWithClose(id string, activeClose *core.CloseKind) bool {
+	record := r.controllerField.State.Sessions.GetShared(id)
+	if record == nil {
+		return false
+	}
+	var durable *core.CloseKind
+	if kind, ok := r.controllerField.State.CloseKinds.Get(id); ok {
+		durable = &kind
+	}
+	state := record.State
+	_, isSubagent := r.controllerField.State.Subagents.Get(id)
+	// resume_with_parent only distinguishes two non-live Stopped outcomes.
+	return activeClose == nil &&
+		core.RecipientDispositionOf(&state, durable, activeClose, record.Archived, isSubagent, false) == core.RecipientDispositionLive
+}
+
+func (r *runtimeStateOwner) allowsLiveSubmission(id string) bool {
+	var active *core.CloseKind
+	if kind, ok := r.sessionGate.CloseKind(id); ok {
+		active = &kind
+	}
+	return r.allowsLiveSubmissionWithClose(id, active)
+}
+
+// closingSessions is Rust's `closing_sessions`.
+func (r *runtimeStateOwner) closingSessions() closingSnapshot {
+	gate := r.sessionGate.CloseSnapshot()
+	effective := map[string]core.CloseKind{}
+	consider := func(id string) {
+		if kind, ok := r.inProgressCloseKind(id); ok {
+			effective[id] = kind
+		}
+	}
+	for id := range r.indexes.closing.Keys() {
+		consider(id)
+	}
+	for id := range gate {
+		consider(id)
+	}
+	return closingSnapshot{effective: effective, gate: gate}
 }
 
 func (r *runtimeStateOwner) committed() *store.CommittedState {
@@ -570,7 +673,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		controllerField:     controllerArg,
 		lifecycle:           map[string]*activeLifecycle{},
 		lifecycleIntents:    map[string][]*arcIdentity{},
-		closeRequested:      map[string]struct{}{},
+		sessionGate:         core.NewRecoveryGate(),
 		indexes:             indexes,
 		relaySessions:       map[string]struct{}{},
 		backgroundPolicies:  map[string]backgroundPolicyState{},
@@ -633,8 +736,9 @@ func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID stri
 		return
 	}
 	active.phase = lifecyclePhaseCompleted{value: result}
-	if active.kind == lifecycleKindSuspend {
-		delete(r.closeRequested, sessionID)
+	if active.closeHold != nil {
+		active.closeHold.Release()
+		active.closeHold = nil
 	}
 	if active.moveGuard != nil {
 		active.moveGuard.Close()
@@ -696,6 +800,7 @@ func (r *runtimeStateOwner) pollableWorkerInputs() *pollableWorkerInputs {
 	if publication := r.workerInputs; publication != nil &&
 		slices.Equal(publication.inputs.ids, ids) &&
 		reflect.DeepEqual(publication.inputs.config, r.controllerField.Config) &&
+		snapshotMapUnchanged(publication.records.CloseKinds, r.controllerField.State.CloseKinds) &&
 		snapshotMapUnchanged(publication.records.Sessions, r.controllerField.State.Sessions) &&
 		snapshotMapUnchanged(publication.records.Subagents, r.controllerField.State.Subagents) &&
 		snapshotMapUnchanged(publication.records.EnvironmentOwners, r.controllerField.State.EnvironmentOwners) &&
@@ -703,6 +808,7 @@ func (r *runtimeStateOwner) pollableWorkerInputs() *pollableWorkerInputs {
 		return publication.inputs
 	}
 	records := core.NewStateState()
+	records.CloseKinds = r.controllerField.State.CloseKinds
 	moves := core.NewSnapshotMap[string, core.MoveOperation]()
 	state := &r.controllerField.State
 	for _, id := range ids {
@@ -756,28 +862,32 @@ func (r *RuntimeState) credentialSyncSkips(profileID string, fanout bool, caused
 			if present(id) {
 				continue
 			}
-			var reason string
 			record := owner.controllerField.State.Sessions.GetShared(id)
-			_, closing := owner.closeRequested[id]
-			_, hasProfile := owner.controllerField.Config.Profiles[profileID]
+			facts := core.TargetFactsCurrent()
 			switch {
 			case record == nil:
-				reason = "session record is absent"
+				facts.Record = core.RecordFactsAbsent
 			case record.LastProfile != profileID:
-				reason = "session changed profiles"
+				facts.Record = core.RecordFactsOtherProfile
 			case record.State == core.SessionStateDisconnected:
-				reason = "session is disconnected"
+				facts.Record = core.RecordFactsDisconnected
 			case !sessionruntime.SessionTargetIsPollable(record):
-				reason = "session has no pollable worker"
-			case closing:
-				reason = "session is closing"
-			case owner.workerIsOwned(id):
-				reason = "lifecycle operation owns the worker"
-			case !hasProfile:
-				reason = "profile is missing"
+				facts.Record = core.RecordFactsNotPollable
 			default:
-				reason = "no published credential target for this worker's staged home and route"
+				facts.Record = core.RecordFactsPresent
 			}
+			_, facts.Closing = owner.inProgressCloseKind(id)
+			facts.WorkerOwned = owner.workerIsOwned(id)
+			_, hasProfile := owner.controllerField.Config.Profiles[profileID]
+			facts.ProfileMissing = !hasProfile
+			// The caller asks about sessions that are not in the published
+			// list.
+			facts.Published = false
+			admission := core.TargetAdmissionOf(&facts)
+			if admission.Deferral == nil {
+				panic("an unpublished target is never admitted")
+			}
+			reason := admission.Deferral.Reason()
 			skips = append(skips, sessionruntime.CredentialSyncSkip{SessionID: id, Reason: reason})
 		}
 		return skips
@@ -819,17 +929,18 @@ func (r *RuntimeState) credentialTargetIsCurrent(target *core.CredentialSyncTarg
 			return verdict{}
 		}
 		prepared, closing := owner.credentialInputs.V0, owner.credentialInputs.V1
-		if _, isClosing := closing[target.SessionID]; isClosing || !prepared.sessionIsCurrent(owner, target.SessionID) {
-			return verdict{}
+		facts := prepared.sessionFacts(owner, target.SessionID)
+		if _, isClosing := closing.effective[target.SessionID]; isClosing {
+			facts.Closing = true
 		}
 		session := owner.controllerField.State.Sessions.GetShared(target.SessionID)
-		if session == nil || !r.sessionManager.CredentialWakes.ProfileIsCurrent(session, &owner.controllerField.Config, target.SkipsLoginFileSync) {
-			return verdict{}
-		}
+		facts.OwnershipCurrent = session != nil &&
+			r.sessionManager.CredentialWakes.ProfileIsCurrent(session, &owner.controllerField.Config, target.SkipsLoginFileSync)
 		published := r.credentialTargets.Borrow()
-		return verdict{current: slices.ContainsFunc(published, func(candidate core.CredentialSyncTarget) bool {
+		facts.Published = slices.ContainsFunc(published, func(candidate core.CredentialSyncTarget) bool {
 			return reflect.DeepEqual(candidate, *target)
-		})}
+		})
+		return verdict{current: core.TargetAdmissionOf(&facts).IsAdmitted()}
 	})
 	return answer.current, answer.err
 }

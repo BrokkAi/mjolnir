@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -44,6 +45,30 @@ type ProjectMemoryTurnSnapshotTaken struct {
 func (ProjectMemoryTurnSnapshotBusy) isProjectMemoryTurnSnapshotResult()   {}
 func (ProjectMemoryTurnSnapshotInSync) isProjectMemoryTurnSnapshotResult() {}
 func (ProjectMemoryTurnSnapshotTaken) isProjectMemoryTurnSnapshotResult()  {}
+
+// ProjectMemoryTurnManifestResult is the worker's protocol-111 turn Snapshot
+// outcome: manifests, not trees. A sealed interface over
+// ProjectMemoryTurnManifestBusy, ProjectMemoryTurnManifestInSync and
+// ProjectMemoryTurnManifestTaken.
+//
+//sumtype:decl
+type ProjectMemoryTurnManifestResult interface{ isProjectMemoryTurnManifestResult() }
+
+// ProjectMemoryTurnManifestBusy: the worker is busy; try later.
+type ProjectMemoryTurnManifestBusy struct{}
+
+// ProjectMemoryTurnManifestInSync: the replica is in sync with the baseline.
+type ProjectMemoryTurnManifestInSync struct{}
+
+// ProjectMemoryTurnManifestTaken (Rust's `Manifest`): the frozen snapshot's
+// manifests.
+type ProjectMemoryTurnManifestTaken struct {
+	Manifest core.ProjectMemoryTurnManifest
+}
+
+func (ProjectMemoryTurnManifestBusy) isProjectMemoryTurnManifestResult()   {}
+func (ProjectMemoryTurnManifestInSync) isProjectMemoryTurnManifestResult() {}
+func (ProjectMemoryTurnManifestTaken) isProjectMemoryTurnManifestResult()  {}
 
 // memoryCancelled waits until cancel (nil: never) is done.
 func memoryCancelled(ctx context.Context) {
@@ -757,6 +782,140 @@ func (c *RelayClient) ProjectMemoryTurnSnapshot(ctx context.Context, absorbed *s
 	return taken, nil
 }
 
+// SupportsProjectMemoryDelta is whether the worker syncs turns by manifest
+// and file contents.
+func (c *RelayClient) SupportsProjectMemoryDelta() bool {
+	return c.protocolVersion >= core.RelayProjectMemoryDeltaProtocol
+}
+
+// ProjectMemoryTurnManifest freezes the worker's turn snapshot and reads its
+// manifests.
+func (c *RelayClient) ProjectMemoryTurnManifest(ctx context.Context, absorbed *string, headVersion core.TreeVersion) (ProjectMemoryTurnManifestResult, error) {
+	if ctx.Err() != nil {
+		return nil, errMemoryCancelled
+	}
+	started, err := c.beginMemoryTransfer(ctx, core.ProjectMemoryTransferActionBeginTurnManifest{Absorbed: absorbed, HeadVersion: headVersion})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errMemoryCancelled
+		}
+		return nil, err
+	}
+	switch started.(type) {
+	case core.ProjectMemoryTransferResultBusy:
+		return ProjectMemoryTurnManifestBusy{}, nil
+	case core.ProjectMemoryTransferResultInSync:
+		return ProjectMemoryTurnManifestInSync{}, nil
+	default:
+	}
+	bytes, err := c.downloadMemoryPages(ctx, started)
+	if err != nil {
+		return nil, err
+	}
+	taken, err := relayBlocking(ctx, "decode project-memory turn manifest task failed", func() (ProjectMemoryTurnManifestTaken, error) {
+		var manifest core.ProjectMemoryTurnManifest
+		if err := core.DecodeGzipJSON(bytes, &manifest); err != nil {
+			return ProjectMemoryTurnManifestTaken{}, err
+		}
+		if err := core.ValidateManifest(manifest.Base); err != nil {
+			return ProjectMemoryTurnManifestTaken{}, err
+		}
+		if manifest.Tree != nil {
+			if err := core.ValidateManifest(*manifest.Tree); err != nil {
+				return ProjectMemoryTurnManifestTaken{}, err
+			}
+		}
+		return ProjectMemoryTurnManifestTaken{Manifest: manifest}, nil
+	})
+	if ctx.Err() != nil {
+		return nil, errMemoryCancelled
+	}
+	if err != nil {
+		return nil, err
+	}
+	return taken, nil
+}
+
+// ReadProjectMemoryTurnBlobs reads the contents behind digests from the
+// worker's frozen snapshot. Every requested digest must come back, each
+// matching its content.
+func (c *RelayClient) ReadProjectMemoryTurnBlobs(ctx context.Context, id string, digests []string) (map[string]string, error) {
+	blobs := map[string]string{}
+	if len(digests) == 0 {
+		return blobs, nil
+	}
+	perRequest, err := core.ProjectMemoryReadBlobsMaxDigests(c.protocolVersion, c.requestIDFor(math.MaxUint64), id)
+	if err != nil {
+		return nil, err
+	}
+	for start := 0; start < len(digests); start += perRequest {
+		chunk := digests[start:min(start+perRequest, len(digests))]
+		if ctx.Err() != nil {
+			return nil, errMemoryCancelled
+		}
+		started, err := c.beginMemoryTransfer(ctx, core.ProjectMemoryTransferActionReadTurnBlobs{ID: id, Digests: slices.Clone(chunk)})
+		if ctx.Err() != nil {
+			return nil, errMemoryCancelled
+		}
+		if err != nil {
+			return nil, err
+		}
+		bytes, err := c.downloadMemoryPages(ctx, started)
+		if err != nil {
+			return nil, err
+		}
+		requested := slices.Clone(chunk)
+		batch, err := relayBlocking(ctx, "decode project-memory blob batch task failed", func() (map[string]string, error) {
+			var batch core.ProjectMemoryBlobBatch
+			if err := core.DecodeGzipJSON(bytes, &batch); err != nil {
+				return nil, err
+			}
+			if err := core.VerifyBlobBatch(batch.Blobs); err != nil {
+				return nil, err
+			}
+			for _, digest := range requested {
+				if _, ok := batch.Blobs[digest]; !ok {
+					return nil, fmt.Errorf("worker omitted requested project-memory content %s", digest)
+				}
+			}
+			return batch.Blobs, nil
+		})
+		if ctx.Err() != nil {
+			return nil, errMemoryCancelled
+		}
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(blobs, batch)
+	}
+	return blobs, nil
+}
+
+// DeliverProjectMemoryDelta delivers the merged tree as a manifest plus the
+// contents the worker lacks. Returns the worker's delivery outcome.
+func (c *RelayClient) DeliverProjectMemoryDelta(ctx context.Context, id string, delta core.ProjectMemoryDeliverDelta, version core.TreeVersion) (core.ProjectMemoryDeliveryOutcome, error) {
+	if ctx.Err() != nil {
+		return "", errMemoryCancelled
+	}
+	bytes, err := relayBlocking(ctx, "encode project-memory delta task failed", func() ([]byte, error) {
+		return core.EncodeGzipJSON(delta)
+	})
+	if ctx.Err() != nil {
+		return "", errMemoryCancelled
+	}
+	if err != nil {
+		return "", err
+	}
+	result, err := c.uploadProjectMemoryBytes(ctx, core.ProjectMemoryUploadKindDeliverDelta{ID: id, Version: version}, bytes)
+	if err != nil {
+		return "", err
+	}
+	if delivered, ok := result.(core.ProjectMemoryTransferResultDelivered); ok {
+		return delivered.Outcome, nil
+	}
+	return "", errors.New("relay returned an unexpected project-memory delivery response")
+}
+
 // FenceProjectMemorySnapshot: a successful Snapshot fences an earlier
 // uncertain delivery under the worker's memory I/O semaphore. The new handout
 // needs no page download.
@@ -764,7 +923,12 @@ func (c *RelayClient) FenceProjectMemorySnapshot(ctx context.Context, absorbed *
 	if ctx.Err() != nil {
 		return errMemoryCancelled
 	}
-	started, err := c.beginMemoryTransfer(ctx, core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: absorbed, HeadVersion: headVersion})
+	var action core.ProjectMemoryTransferAction = core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: absorbed, HeadVersion: headVersion}
+	if c.SupportsProjectMemoryDelta() {
+		// Same fence, without compressing two whole trees to discard them.
+		action = core.ProjectMemoryTransferActionBeginTurnManifest{Absorbed: absorbed, HeadVersion: headVersion}
+	}
+	started, err := c.beginMemoryTransfer(ctx, action)
 	if err != nil {
 		if ctx.Err() != nil {
 			return errMemoryCancelled
@@ -879,6 +1043,13 @@ func (c *RelayClient) uploadProjectMemory(ctx context.Context, kind core.Project
 	if err != nil {
 		return nil, err
 	}
+	return c.uploadProjectMemoryBytes(ctx, kind, bytes)
+}
+
+// uploadProjectMemoryBytes pages already serialized upload bytes and commits
+// them.
+func (c *RelayClient) uploadProjectMemoryBytes(ctx context.Context, kind core.ProjectMemoryUploadKind, bytes []byte) (core.ProjectMemoryTransferResult, error) {
+	protocol := c.protocolVersion
 	// The counter's type bounds the actual ID width for every page.
 	chunkBytes, err := core.ProjectMemoryTransferRequestChunkBytes(protocol, c.requestIDFor(math.MaxUint64))
 	if err != nil {

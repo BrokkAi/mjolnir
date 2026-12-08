@@ -542,18 +542,19 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						if _, closing := closingActions[action.SessionID]; !closing {
 							requestPhoneActionCancellation(action.SessionID, actionSessions, actionCancellations)
 						}
-						daemonRuntime.RequestClose(action.SessionID)
 					}
 				// A force close runs even while a graceful close for the
 				// same session is still in flight; that stuck close is
 				// exactly what it is meant to take over.
 				case server.ControllerActionDestroy:
 					requestPhoneActionCancellation(action.SessionID, actionSessions, actionCancellations)
-					daemonRuntime.RequestClose(action.SessionID)
 				default:
 				}
 				sessionID, hasSession, refusal := admitPhoneAction(request.Action, activeActions, actionSessions, actionCancellations)
 				if refusal != nil {
+					if suspend, isSuspend := request.Action.(server.ControllerActionSuspend); isSuspend {
+						slog.Info("suspend refused", "session_id", suspend.SessionID, "outcome", fmt.Sprintf("%v", refusal))
+					}
 					if !request.Reply.Send(refusal) {
 						slog.Debug("phone action refusal reply dropped after client disconnect")
 					}
@@ -581,6 +582,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					upgradeWork, admissionErr = core.UpgradeActivity("web action")
 				}
 				if admissionErr != nil {
+					if suspend, isSuspend := action.(server.ControllerActionSuspend); isSuspend {
+						slog.Info("suspend refused", "session_id", suspend.SessionID, "error", admissionErr)
+					}
 					reply.Send(server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(admissionErr.Error())})
 					continue
 				}
@@ -713,14 +717,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if owned, found := actionSessions[actionID]; found {
 					delete(actionSessions, actionID)
 					sessionID = &owned
-				}
-				for _, closingID := range closingActions {
-					if closingID == actionID {
-						if sessionID != nil {
-							daemonRuntime.ClearCloseRequest(*sessionID)
-						}
-						break
-					}
 				}
 				for id, closingID := range closingActions {
 					if closingID == actionID {

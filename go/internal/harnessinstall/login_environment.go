@@ -50,7 +50,9 @@ var loginEnvironmentCache struct {
 
 // InitializeFromParent: the worker's internal re-exec passes a resolved
 // environment explicitly. Seed the cache before starting its runtime, without
-// another shell startup.
+// another shell startup. Only that re-exec may call this: a process
+// environment is not a login environment, so tests resolve through Resolve
+// like every other launch.
 func InitializeFromParent() error {
 	environment := LoginEnvironmentEnvironment{}
 	for _, entry := range os.Environ() {

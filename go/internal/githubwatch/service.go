@@ -124,21 +124,9 @@ func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, targ
 // handoff keeps the original subscription cutoff.
 func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, target string, requestedAtMs *int64) (GithubSubscribeResult, error) {
 	snapshot := host.GithubWatchSnapshot()
-	if !snapshot.Enabled {
-		return GithubSubscribeResult{}, errors.New("GitHub Watch is disabled in Mjolnir configuration.")
-	}
-	session := snapshot.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return GithubSubscribeResult{}, errors.New("session not found")
-	}
-	if session.State == core.SessionStateDestroyedWithDataLoss {
-		return GithubSubscribeResult{}, errors.New("session was destroyed")
-	}
-	if session.NoGithubEvents {
-		return GithubSubscribeResult{}, errors.New("session has --no-github-events enabled")
-	}
-	if !isSubscriptionOwner(&snapshot.State, session) {
-		return GithubSubscribeResult{}, errors.New("subagents cannot own GitHub subscriptions")
+	session, err := checkedSubscriptionOwner(&snapshot, sessionID)
+	if err != nil {
+		return GithubSubscribeResult{}, err
 	}
 	target = strings.TrimSpace(target)
 	normalized := target
@@ -171,19 +159,12 @@ func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, ta
 		}
 		owner, repo = repositories[0].Owner, repositories[0].Repo
 	}
-	type clearState struct {
-		state store.SessionClearState
-		ok    bool
-	}
-	clear, err := blockingDB(func() (clearState, error) {
-		state, ok, err := store.LoadSessionClearState(sessionID)
-		return clearState{state: state, ok: ok}, err
-	})
+	clear, err := requestClearState(sessionID, requestedAtMs)
 	if err != nil {
 		return GithubSubscribeResult{}, err
 	}
-	if !clear.ok {
-		return GithubSubscribeResult{}, errors.New("session not found")
+	if clear.beforeClear {
+		return GithubSubscribeResult{}, errors.New(requestedBeforeClear)
 	}
 	// Captured before hydration (preferring the durable request timestamp so
 	// a replay after a daemon handoff keeps the original cutoff), so
@@ -242,7 +223,7 @@ func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, ta
 		URL:          item.URL,
 		SubscribedAt: subscribedAt,
 	}
-	reg := registration(owner, repo, session, clear.state.ClearOrdinal, item, store.GithubSubscriptionRoleParticipant, subscribedAt, nil)
+	reg := registration(owner, repo, session, clear.ordinal, item, store.GithubSubscriptionRoleParticipant, subscribedAt, nil)
 	committed, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) })
 	if err != nil {
 		return GithubSubscribeResult{}, err
@@ -251,6 +232,200 @@ func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, ta
 		return GithubSubscribeResult{}, errors.New("session was cleared or closed before the subscription could be saved")
 	}
 	return result, nil
+}
+
+const requestedBeforeClear = "this gh_subscribe request was made before the conversation was cleared, so it was not applied; call gh_subscribe again to subscribe"
+
+// requestClear is the clear state a gh_subscribe request registers under, for
+// both forms.
+type requestClear struct {
+	// ordinal is the session's current clear ordinal, which the store
+	// re-checks in the transaction that saves the subscription.
+	ordinal uint64
+	// beforeClear: the request was queued before the session's last /clear. A
+	// request replayed by a later daemon must not install a subscription from
+	// the cleared conversation.
+	beforeClear bool
+}
+
+func requestClearState(sessionID string, requestedAtMs *int64) (requestClear, error) {
+	type clearState struct {
+		state store.SessionClearState
+		ok    bool
+	}
+	clear, err := blockingDB(func() (clearState, error) {
+		state, ok, err := store.LoadSessionClearState(sessionID)
+		return clearState{state: state, ok: ok}, err
+	})
+	if err != nil {
+		return requestClear{}, err
+	}
+	if !clear.ok {
+		return requestClear{}, errors.New("session not found")
+	}
+	beforeClear := requestedAtMs != nil && *requestedAtMs > 0 && clear.state.ClearBoundaryMs != nil &&
+		*requestedAtMs < *clear.state.ClearBoundaryMs
+	return requestClear{ordinal: clear.state.ClearOrdinal, beforeClear: beforeClear}, nil
+}
+
+// checkedSubscriptionOwner is the session a subscription may be registered
+// for.
+func checkedSubscriptionOwner(snapshot *GithubWatchSnapshot, sessionID string) (*core.SessionRecord, error) {
+	if !snapshot.Enabled {
+		return nil, errors.New("GitHub Watch is disabled in Mjolnir configuration.")
+	}
+	session := snapshot.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, errors.New("session not found")
+	}
+	if session.State == core.SessionStateDestroyedWithDataLoss {
+		return nil, errors.New("session was destroyed")
+	}
+	if session.NoGithubEvents {
+		return nil, errors.New("session has --no-github-events enabled")
+	}
+	if !isSubscriptionOwner(&snapshot.State, session) {
+		return nil, errors.New("subagents cannot own GitHub subscriptions")
+	}
+	return session, nil
+}
+
+// GithubQuerySubscribeResult is a query subscription as registered for a
+// session.
+type GithubQuerySubscribeResult struct {
+	// SubscriptionID is `ghq-<id>`; pass it to gh_unsubscribe.
+	SubscriptionID string `json:"subscription_id"`
+	Repository     string `json:"repository"`
+	// Query is the canonical query text, which is what the subscription
+	// stores.
+	Query          string `json:"query"`
+	Interpretation string `json:"interpretation"`
+}
+
+// SubscribeSessionQuery subscribes a session to a GitHub search query over
+// one of its own GitHub repositories. query is search text or a github.com
+// search URL; follow also follows each reported item's comments. Nothing is
+// requested from GitHub: the repositories the session lists are already
+// polled with its credentials. requestID and requestedAtMs are the
+// delegation request's, which a replay of the request repeats.
+func SubscribeSessionQuery(ctx context.Context, host GithubWatchHost, sessionID, query string, follow bool, requestID string, requestedAtMs *int64) (GithubQuerySubscribeResult, error) {
+	snapshot := host.GithubWatchSnapshot()
+	session, err := checkedSubscriptionOwner(&snapshot, sessionID)
+	if err != nil {
+		return GithubQuerySubscribeResult{}, err
+	}
+	if session.NoGithubCredentials {
+		return GithubQuerySubscribeResult{}, errors.New("this session was started with --no-github-credentials, so it cannot subscribe to GitHub queries: Mjolnir reads the repository with its own GitHub credentials. Start a session without --no-github-credentials to use queries; gh_subscribe(target) still works for public items.")
+	}
+	repositories := sessionGithubRepositories(session)
+	var defaultRepo *DefaultRepo
+	if len(repositories) == 1 {
+		defaultRepo = &DefaultRepo{Owner: repositories[0].Owner, Repo: repositories[0].Repo}
+	}
+	parsed, err := ParseGithubQuery(query, defaultRepo)
+	if err != nil {
+		return GithubQuerySubscribeResult{}, err
+	}
+	owner, repo := parsed.Owner(), parsed.Repo()
+	if !slices.Contains(repositories, ownerRepo{Owner: owner, Repo: repo}) {
+		listed := "none"
+		if len(repositories) != 0 {
+			names := make([]string, 0, len(repositories))
+			for _, entry := range repositories {
+				names = append(names, entry.Owner+"/"+entry.Repo)
+			}
+			listed = strings.Join(names, ", ")
+		}
+		return GithubQuerySubscribeResult{}, fmt.Errorf("query subscriptions cover this session's GitHub repositories (%s); %s/%s is not one of them. Start a session on %s/%s to watch it.",
+			listed, owner, repo, owner, repo)
+	}
+	clear, err := requestClearState(sessionID, requestedAtMs)
+	if err != nil {
+		return GithubQuerySubscribeResult{}, err
+	}
+	normalized := parsed.Normalized()
+	request := store.NewGithubQuerySubscription{
+		SessionID:            sessionID,
+		Owner:                owner,
+		Repo:                 repo,
+		Follow:               follow,
+		ClearOrdinal:         clear.ordinal,
+		RequestID:            requestID,
+		RequestedBeforeClear: clear.beforeClear,
+		Query:                normalized,
+	}
+	saved, err := blockingDB(func() (store.GithubQuerySaved, error) { return store.InsertGithubQuerySubscription(request) })
+	if err != nil {
+		return GithubQuerySubscribeResult{}, err
+	}
+	var id int64
+	switch saved := saved.(type) {
+	case store.GithubQuerySavedSaved:
+		id = saved.ID
+	case store.GithubQuerySavedSessionCleared:
+		return GithubQuerySubscribeResult{}, errors.New("session was cleared or closed before the subscription could be saved")
+	case store.GithubQuerySavedRequestedBeforeClear:
+		return GithubQuerySubscribeResult{}, errors.New(requestedBeforeClear)
+	}
+	return GithubQuerySubscribeResult{
+		SubscriptionID: fmt.Sprintf("ghq-%d", id),
+		Repository:     owner + "/" + repo,
+		Query:          normalized,
+		Interpretation: parsed.Interpretation(),
+	}, nil
+}
+
+// GithubQuerySubscriptionView is one session's query subscription.
+type GithubQuerySubscriptionView struct {
+	SubscriptionID string  `json:"subscription_id"`
+	Repository     string  `json:"repository"`
+	Query          string  `json:"query"`
+	Interpretation *string `json:"interpretation"`
+	Follow         bool    `json:"follow"`
+}
+
+// ListSessionQueries is the session's query subscriptions, oldest first.
+func ListSessionQueries(sessionID string) ([]GithubQuerySubscriptionView, error) {
+	subscriptions, err := blockingDB(func() ([]store.GithubQuerySubscription, error) {
+		return store.ListGithubQuerySubscriptions(sessionID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	views := make([]GithubQuerySubscriptionView, 0, len(subscriptions))
+	for _, subscription := range subscriptions {
+		view := GithubQuerySubscriptionView{
+			SubscriptionID: fmt.Sprintf("ghq-%d", subscription.ID),
+			Repository:     subscription.Owner + "/" + subscription.Repo,
+			Query:          subscription.Query,
+			Follow:         subscription.Follow,
+		}
+		if parsed, err := ParseGithubQuery(subscription.Query, nil); err == nil {
+			interpretation := parsed.Interpretation()
+			view.Interpretation = &interpretation
+		}
+		views = append(views, view)
+	}
+	return views, nil
+}
+
+// UnsubscribeSessionQuery cancels one of the session's query subscriptions.
+// subscriptionID is the `ghq-<id>` that subscribing returned.
+func UnsubscribeSessionQuery(sessionID, subscriptionID string) error {
+	trimmed := strings.TrimFunc(subscriptionID, unicode.IsSpace)
+	rest, hasPrefix := strings.CutPrefix(trimmed, "ghq-")
+	id, parseErr := strconv.ParseInt(rest, 10, 64)
+	if !hasPrefix || parseErr != nil {
+		return errors.New("expected a subscription id such as ghq-1; gh_subscriptions lists them")
+	}
+	cancelled, err := blockingDB(func() (bool, error) { return store.DeleteGithubQuerySubscription(sessionID, id) })
+	if err != nil {
+		return err
+	}
+	if !cancelled {
+		return fmt.Errorf("this session has no GitHub query subscription %s", trimmed)
+	}
+	return nil
 }
 
 // formatSecondsZ is chrono's `to_rfc3339_opts(SecondsFormat::Secs, true)` of
@@ -1041,7 +1216,7 @@ func acquireRepository(ctx context.Context, owner, repo, from string, until *str
 			progress = store.GithubFeedProgressReconciled{Through: through}
 		}
 		if _, err := blockingDB(func() (struct{}, error) {
-			return struct{}{}, store.RecordGithubPage(owner, repo, items, progress)
+			return struct{}{}, store.RecordGithubPage(owner, repo, items, progress, newQueryMatcher())
 		}); err != nil {
 			return err
 		}
@@ -1441,7 +1616,84 @@ func parseGithubItem(value any) (store.GithubSeenItem, bool) {
 	body, _ := jsonStr(jsonIndex(value, "body"))
 	author, _ := jsonStr(jsonIndex(jsonIndex(value, "user"), "login"))
 	url, _ := jsonStr(jsonIndex(value, "html_url"))
-	return store.GithubSeenItem{Number: number, Kind: kind, Title: title, Body: body, Author: author, URL: url, CreatedAt: createdAt, UpdatedAt: updatedAt}, true
+	var facets *store.GithubItemFacets
+	if state, ok := jsonStr(jsonIndex(value, "state")); ok {
+		facets = &store.GithubItemFacets{
+			Open:      state == "open",
+			Labels:    names(jsonIndex(value, "labels"), "name"),
+			Assignees: names(jsonIndex(value, "assignees"), "login"),
+		}
+	}
+	return store.GithubSeenItem{Number: number, Kind: kind, Title: title, Body: body, Author: author, URL: url, CreatedAt: createdAt, UpdatedAt: updatedAt, Facets: facets}, true
+}
+
+// names is the field of each object in a JSON array; a bare string is its own
+// name.
+func names(array any, field string) []string {
+	entries, ok := array.([]any)
+	if !ok {
+		return nil
+	}
+	var collected []string
+	for _, entry := range entries {
+		if text, ok := jsonStr(entry); ok {
+			collected = append(collected, text)
+		} else if text, ok := jsonStr(jsonIndex(entry, field)); ok {
+			collected = append(collected, text)
+		}
+	}
+	return collected
+}
+
+// queryMatcher evaluates stored queries inside the write transaction that
+// records an item. Each subscription's text is parsed once. One that no
+// longer parses is reported and skipped, never deleted.
+type queryMatcher struct {
+	parsed map[int64]*GithubQuery
+}
+
+func newQueryMatcher() *queryMatcher {
+	return &queryMatcher{parsed: map[int64]*GithubQuery{}}
+}
+
+func (m *queryMatcher) Matches(subscription *store.GithubQuerySubscription, item *store.GithubSeenItem) *bool {
+	query, seen := m.parsed[subscription.ID]
+	if !seen {
+		parsed, err := ParseGithubQuery(subscription.Query, nil)
+		if err != nil {
+			slog.Warn("stored GitHub query no longer parses; skipping it",
+				"subscription", subscription.ID, "error", err.Error())
+		} else {
+			query = &parsed
+		}
+		m.parsed[subscription.ID] = query
+	}
+	if query == nil {
+		return nil
+	}
+	state := itemState(item)
+	if state == nil {
+		return nil
+	}
+	matched := query.Matches(state)
+	return &matched
+}
+
+// itemState is an item as a query sees it; nil for an item stored without
+// its facets.
+func itemState(item *store.GithubSeenItem) *GithubItemState {
+	if item.Facets == nil {
+		return nil
+	}
+	return &GithubItemState{
+		Kind:      itemKindFromWatch(item.Kind),
+		Open:      item.Facets.Open,
+		Author:    item.Author,
+		Labels:    item.Facets.Labels,
+		Assignees: item.Facets.Assignees,
+		Title:     item.Title,
+		Body:      item.Body,
+	}
 }
 
 func itemKindFromWatch(kind string) core.GithubItemKind {

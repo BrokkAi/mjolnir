@@ -45,6 +45,10 @@ func SharedContentSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare,
 		core.TargetsTargetLocatorSshPodman,
 		core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer:
+		// A Windows host has no shared profile store to offer.
+		if locator.SSH != nil && locator.SSH.Os.IsWindows() {
+			return nil
+		}
 		return locator.SSH
 	default:
 		return nil

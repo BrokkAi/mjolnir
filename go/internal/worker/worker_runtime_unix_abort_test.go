@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 // abortTestWaitTimeout bounds every wait for an observable state.
@@ -363,7 +362,6 @@ func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 // cancels the restart. Since Rust a96f4a824 the coordinator publishes the
 // launch when it applies the reload, so the request has no later await.
 func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	var storeID string

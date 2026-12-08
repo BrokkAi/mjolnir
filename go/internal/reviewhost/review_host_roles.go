@@ -14,7 +14,7 @@ import (
 func (s *HostState) RunOne(key ReviewKey, request core.ReviewRequest) {
 	switch request := request.(type) {
 	case core.ReviewRequestCaptureDelta:
-		s.ReviewStep(key, client.ReviewerActionCaptureDelta{}, func(outcome Result[client.ReviewerOutcome]) ReviewStep {
+		s.ReviewStep(key, client.ReviewerActionCaptureDelta{Repositories: nil, DefaultBase: false}, func(outcome Result[client.ReviewerOutcome]) ReviewStep {
 			if outcome.Err == nil {
 				if delta, ok := outcome.Value.(client.ReviewerOutcomeDelta); ok {
 					return ReviewStepDelta{Result: Result[[]core.RepoDelta]{Value: delta.Repositories}}

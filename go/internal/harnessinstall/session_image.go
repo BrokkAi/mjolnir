@@ -409,8 +409,22 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 	return stage.String(), copies.String(), labels, nil
 }
 
+// sessionBasePackages are the tools the default session image installs for
+// agent shell commands. Keep this list small: the image is also used for
+// targets that need no project toolchain.
+var sessionBasePackages = []string{"jq", "ripgrep"}
+
+// sessionBasePackageLayer is the extra package layer for the session base.
+// The published base is Debian-based (`buildpack-deps:noble`), so this uses
+// apt.
+func sessionBasePackageLayer() string {
+	return "RUN apt-get update \\\n    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " +
+		strings.Join(sessionBasePackages, " ") + " \\\n    && rm -rf /var/lib/apt/lists/*\n"
+}
+
 // SessionBaseContainerfile is a generic base image baking every pinned
-// harness, with no project layers.
+// harness, with no project layers. The published session base is
+// Debian-based, so the extra package layer uses apt-get.
 func SessionBaseContainerfile(base *ImageBase, platform string) (string, error) {
 	if !strings.Contains(base.Reference, "@sha256:") || strings.ContainsAny(base.Reference, "\r\n") {
 		return "", errors.New("base image must be pinned by digest")
@@ -444,5 +458,6 @@ func SessionBaseContainerfile(base *ImageBase, platform string) (string, error) 
 	if workdir == "" {
 		workdir = "/"
 	}
-	return fmt.Sprintf("%sFROM %s\nUSER root\n%s%sUSER %s\nWORKDIR %s\n", stage, base.Reference, copies, labels, userLine, harnessJSONString(workdir)), nil
+	packages := sessionBasePackageLayer()
+	return fmt.Sprintf("%sFROM %s\nUSER root\n%s%s%sUSER %s\nWORKDIR %s\n", stage, base.Reference, copies, packages, labels, userLine, harnessJSONString(workdir)), nil
 }

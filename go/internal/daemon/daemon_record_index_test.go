@@ -3,10 +3,47 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestClosingMembershipTracksBootstrapAndTransitions(t *testing.T) {
+	before := core.NewStateState()
+	for _, entry := range []struct {
+		id    string
+		state core.SessionState
+	}{
+		{"closing", core.SessionStateClosing},
+		{"destroying", core.SessionStateDestroying},
+		{"running", core.SessionStateRunning},
+	} {
+		before.Sessions.Insert(entry.id, ownerTestSession(entry.id, "workspace", entry.state))
+	}
+	indexes := recordIndexesBootstrap(&before)
+	members := func() []string { return slices.Sorted(indexes.closing.Keys()) }
+	if got := members(); !slices.Equal(got, []string{"closing", "destroying"}) {
+		t.Fatalf("closing = %v, want [closing destroying]", got)
+	}
+	after := core.NewStateState()
+	for id, record := range before.Sessions.All() {
+		after.Sessions.Insert(id, *record)
+	}
+	after.Sessions.GetMut("closing").State = core.SessionStateStopped
+	after.Sessions.GetMut("destroying").State = core.SessionStateRunning
+	after.Sessions.GetMut("running").State = core.SessionStateClosing
+	after.Sessions.Insert("new", ownerTestSession("new", "workspace", core.SessionStateDestroying))
+	indexes.apply(&before, &after)
+	if got := members(); !slices.Equal(got, []string{"new", "running"}) {
+		t.Fatalf("closing = %v, want [new running]", got)
+	}
+	empty := core.NewStateState()
+	indexes.apply(&after, &empty)
+	if !indexes.closing.IsEmpty() {
+		t.Fatal("the closing index is not empty")
+	}
+}
 
 func TestTransitionsMoveMembershipAndDeletionRemovesEveryReference(t *testing.T) {
 	before := core.NewStateState()

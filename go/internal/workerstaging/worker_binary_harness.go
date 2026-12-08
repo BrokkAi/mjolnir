@@ -66,6 +66,22 @@ func BridgeLaunch(harness core.HarnessKind, policy core.ExecutionPolicy) (string
 func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile, executor core.CommandExecutor) error {
 	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
 		ssh := core.SshTargetFromSshConnection(&sshBare.SSH)
+		if ssh.Os.IsWindows() {
+			// A Windows session takes its harness from the host as it is
+			// (`HarnessRuntimePolicyAmbient`), so only Git is checked, after
+			// the harness is known to have a Windows launch at all.
+			if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
+				return err
+			}
+			if _, err := targets.ExecuteChecked(executor, core.SSHWindowsDirectCommand(
+				core.SshTrafficClassControl,
+				&ssh,
+				[]string{"git", "--version"},
+			).WithPurpose("preflight remote Git")); err != nil {
+				return fmt.Errorf("Git is missing or unusable on the Windows target; install Git for Windows: %w", err)
+			}
+			return nil
+		}
 		if _, err := targets.ExecuteChecked(executor, targets.SSHLoginScript(&ssh,
 			"git --version >/dev/null || { echo 'Git is missing or unusable; install Git and, on macOS, the Xcode Command Line Tools on the target' >&2; exit 1; }",
 		).WithPurpose("preflight remote Git")); err != nil {
@@ -212,7 +228,7 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	case core.HarnessKindDsh:
 		// Stage only the SDK composition patch, never sessions or credentials.
 		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{"dsh-home/profiles/sdk/cordis.patch.yml", false}}
+		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, false}}
 	case core.HarnessKindMcode:
 	}
 	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})

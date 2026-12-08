@@ -7,6 +7,7 @@ package checkpoint
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,9 @@ import (
 
 // Hard-won: #1762: external source paths may contain non-UTF-8 bytes.
 func TestExternalNonUTF8WorktreeRestoresAndRawExcludesIt(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Git on macOS rejects non-UTF-8 worktree paths; Linux covers the capture path")
+	}
 	root := newSnapRepo(t)
 	outside := filepath.Join(root.temp, "outside-\xff")
 	output := snapMust(fileGit{}.Run(root.checkout, &GitCommand{
@@ -265,5 +269,80 @@ func TestUntrackedSymlinkTargetChangeInvalidatesShownDiscardConsent(t *testing.T
 		filepath.Join(root.temp, "symlink-pack"), consent, nil)
 	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestRecordedOriginResolutionPreservesFileURLDotSegments(t *testing.T) {
+	checkout := "/srv/session/checkout"
+	origin := "file:///srv/session/../origin.git"
+	resolved, err := ResolveRecordedOrigin(origin, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, ok := resolved.(RecordedOriginLocal)
+	if !ok {
+		t.Fatal("expected a local origin")
+	}
+	if local.Origin.URL != origin {
+		t.Fatalf("url %q", local.Origin.URL)
+	}
+	if local.Origin.Path != "/srv/session/../origin.git" {
+		t.Fatalf("path %q", local.Origin.Path)
+	}
+}
+
+func TestRecordedOriginResolutionNormalizesALegacyRelativePath(t *testing.T) {
+	checkout := "/srv/a/b/final"
+	resolved, err := ResolveRecordedOrigin("../../../origin.git", checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, ok := resolved.(RecordedOriginLocal)
+	if !ok {
+		t.Fatal("expected a local origin")
+	}
+	if local.Origin.URL != "/srv/origin.git" {
+		t.Fatalf("url %q", local.Origin.URL)
+	}
+	if local.Origin.Path != "/srv/origin.git" {
+		t.Fatalf("path %q", local.Origin.Path)
+	}
+}
+
+func TestRecordedOriginPreservesASpellingOutsideTheCheckout(t *testing.T) {
+	temp := t.TempDir()
+	checkout := filepath.Join(temp, "checkout")
+	snapMustDo(os.Mkdir(checkout, 0o755))
+	real := filepath.Join(temp, "real")
+	snapMustDo(os.Mkdir(real, 0o755))
+	snapMustDo(os.Mkdir(filepath.Join(real, "origin.git"), 0o755))
+	snapMustDo(os.Symlink(real, filepath.Join(temp, "link")))
+	spelling := temp + "/link/../real/origin.git"
+	got, err := recordedOrigin(checkout, spelling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != spelling {
+		t.Fatalf("%q != %q", got, spelling)
+	}
+}
+
+func TestRestoreAnchorsALegacyRelativeOriginAtTheFinalCheckout(t *testing.T) {
+	r := newSnapRepo(t)
+	snapshot := r.capture(CheckoutOwnershipManaged())
+	// This generation predates absolute recording. The checkout does not
+	// exist yet while the staging clone is restored, so resolution must be
+	// anchored at the path where the clone will be published.
+	legacy := "../../../origin.git"
+	snapshot.Metadata.OriginURL = &legacy
+	finalRoot := filepath.Join(r.temp, "a/b/final")
+	staging := filepath.Join(r.temp, "stage")
+	snapGit(r.temp, "init", "--quiet", staging)
+	snapMust(RestoreWorkspaceSnapshotAt(fileGit{}, snapshot, staging, finalRoot))
+	if got, want := snapGit(staging, "config", "--get", "remote.origin.url"), filepath.Join(r.temp, "origin.git"); got != want {
+		t.Fatalf("%q != %q", got, want)
+	}
+	if got := snapGit(staging, "rev-parse", "HEAD"); got != snapshot.Metadata.Head.Commit {
+		t.Fatalf("%q != %q", got, snapshot.Metadata.Head.Commit)
 	}
 }

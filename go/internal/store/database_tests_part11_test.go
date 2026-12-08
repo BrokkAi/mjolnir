@@ -2492,3 +2492,65 @@ func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T)
 	dtTrue(t, errors.As(dtErr(t, err), &superseded))
 	dtEqual(t, dtMust(LoadMaterializedSession("session-1")), before)
 }
+
+func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T) {
+	const child = "MJ_TEST_PERMANENT_CHILD_CLOSE"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("database::tests",
+			"TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	_ = InstallIsolatedTestWriter()
+	parent := session("parent", "project")
+	dtOK(t, SaveSession(&parent))
+	for _, step := range []struct {
+		id       string
+		initial  core.SessionState
+		expected core.SessionState
+	}{
+		{"disconnected", core.SessionStateDisconnected, core.SessionStateDisconnected},
+		{"checkpointing", core.SessionStateCheckpointing, core.SessionStateCheckpointing},
+		{"borrower", core.SessionStateParked, core.SessionStateDestroying},
+		{"owner", core.SessionStateParked, core.SessionStateClosing},
+		{"error", core.SessionStateError, core.SessionStateError},
+		{"closing", core.SessionStateClosing, core.SessionStateClosing},
+		{"stopped", core.SessionStateStopped, core.SessionStateStopped},
+	} {
+		record := session(step.id, "project")
+		record.State = step.initial
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + step.id}
+		dtOK(t, SaveSession(&record))
+		connection := dtOpen(t, DatabasePath())
+		relation := testSubagent("parent", step.id)
+		relation.ResumeWithParent = true
+		encoded, err := json.Marshal(relation)
+		dtOK(t, err)
+		dtExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,'parent',?1,?2)", step.id, string(encoded))
+		if step.id == "borrower" {
+			dtExec(t, connection, "UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", step.id)
+		}
+		dtOK(t, RecordPermanentChildCloseIntent(step.id))
+		var expectedKind *core.CloseKind
+		if step.expected == core.SessionStateDestroying || step.expected == core.SessionStateStopped {
+			kind := core.CloseKindClose
+			expectedKind = &kind
+		}
+		for range 2 {
+			snapshot := dtMust(ActorSubmissionCheck(step.id, nil))
+			dtTrue(t, snapshot.State != nil && *snapshot.State == step.expected, step.id)
+			dtEqual(t, snapshot.CloseKind, expectedKind, step.id)
+			dtTrue(t, !snapshot.ResumeWithParent, step.id)
+			if expectedKind == nil {
+				loaded := dtMust(LoadSessionRecord(step.id))
+				dtOK(t, SaveLifecycleSession(loaded))
+			}
+		}
+	}
+	rolledBack := dtMust(LoadSessionRecord("closing"))
+	rolledBack.State = core.SessionStateError
+	dtOK(t, SaveLifecycleSession(rolledBack))
+	dtEqual(t, dtMust(ActorSubmissionCheck("closing", nil)).CloseKind, (*core.CloseKind)(nil))
+}

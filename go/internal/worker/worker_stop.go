@@ -105,10 +105,17 @@ func WorkerStopLiveness(root string) (Liveness, error) {
 }
 
 func workerControlSocketExists(root string) bool {
-	info, err := os.Stat(filepath.Join(root, "control.sock"))
+	socket := filepath.Join(root, "control.sock")
 	if runtime.GOOS == "windows" {
-		return err == nil
+		// The descriptor is ready only when its recorded owner is the
+		// worker holding this root.
+		holder, birth, ok := recordedWorkerWithBirth(root)
+		if !ok {
+			return false
+		}
+		return socketDescriptorOwnedBy(socket, holder, birth)
 	}
+	info, err := os.Stat(socket)
 	return err == nil && info.Mode()&fs.ModeSocket != 0
 }
 
@@ -141,20 +148,35 @@ func holderWithin(root string, wait time.Duration) (uint32, bool, error) {
 // process with that pid is the one that wrote it. A pid alone is not an
 // identity.
 func recordedWorker(root string) (uint32, bool) {
+	pid, _, ok := recordedWorkerWithBirth(root)
+	return pid, ok
+}
+
+// rawStartupRecord is the pid and process birth the startup record names,
+// whether or not that process is still the one that wrote it.
+func rawStartupRecord(root string) (uint32, string, bool) {
 	data, err := os.ReadFile(filepath.Join(root, core.WorkerStartupFile))
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	var record struct {
 		Pid          *uint32 `json:"pid"`
 		ProcessBirth *string `json:"process_birth"`
 	}
 	if json.Unmarshal(data, &record) != nil || record.Pid == nil || record.ProcessBirth == nil {
-		return 0, false
+		return 0, "", false
 	}
-	birth, err := core.ProcessBirthIdentity(*record.Pid)
-	if err != nil || birth != *record.ProcessBirth {
-		return 0, false
+	return *record.Pid, *record.ProcessBirth, true
+}
+
+func recordedWorkerWithBirth(root string) (uint32, string, bool) {
+	pid, birth, ok := rawStartupRecord(root)
+	if !ok {
+		return 0, "", false
 	}
-	return *record.Pid, true
+	current, err := core.ProcessBirthIdentity(pid)
+	if err != nil || current != birth {
+		return 0, "", false
+	}
+	return pid, birth, true
 }

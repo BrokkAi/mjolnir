@@ -24,7 +24,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -246,7 +245,13 @@ func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck
 				continue
 			}
 			ssh := core.SshTargetFromSshConnection(&bare.SSH)
-			command := strictSSHValidationCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
+			var command core.CommandSpec
+			if ssh.Os.IsWindows() {
+				// A probe already refuses an unknown host key.
+				command = core.SSHWindowsDirectProbeCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
+			} else {
+				command = strictSSHValidationCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
+			}
 			results = append(results, gitVersionCheck("git.ssh-bare."+id, ssh.Destination, command, executor))
 		}
 	}
@@ -919,7 +924,16 @@ func configGapRemediation(self configGap) string {
 
 // What a dependent check works from: the loaded configuration (Value), or why
 // there is none (Err, always a [configGap]).
-type configStatus = sessionruntime.Result[*core.Config]
+type configStatus = Result[*core.Config]
+
+// Result is Rust's `Result<T>` where it travels through a channel or a field:
+// the value or the error that stands for the failure. It is setup's own, so
+// setup does not import sessionruntime (mj-setup does not depend on
+// mj-session-runtime).
+type Result[T any] struct {
+	Value T
+	Err   error
+}
 
 // What a check reports when the configuration came from a newer Mjolnir.
 //
@@ -1392,7 +1406,7 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 			continue
 		}
 		results = append(results, workerSourceCheck(checkID, title, prerequisite.Triple,
-			sessionruntime.Result[workerstaging.WorkerBinaryAvailability]{Value: prerequisite.Availability, Err: prerequisite.Err}))
+			Result[workerstaging.WorkerBinaryAvailability]{Value: prerequisite.Availability, Err: prerequisite.Err}))
 	}
 	return results
 }
@@ -1424,7 +1438,7 @@ func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch
 	triple := arch + "-unknown-linux-musl"
 	availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
 	check := workerSourceCheck("worker."+id, title, triple,
-		sessionruntime.Result[workerstaging.WorkerBinaryAvailability]{Value: availability, Err: err})
+		Result[workerstaging.WorkerBinaryAvailability]{Value: availability, Err: err})
 	provenance := "a configured image"
 	if releaseImage {
 		provenance = "the development image published from master"
@@ -1440,7 +1454,7 @@ func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch
 	return check
 }
 
-func workerSourceCheck(checkID string, title string, triple string, source sessionruntime.Result[workerstaging.WorkerBinaryAvailability]) DoctorCheck {
+func workerSourceCheck(checkID string, title string, triple string, source Result[workerstaging.WorkerBinaryAvailability]) DoctorCheck {
 	if source.Err != nil {
 		return DoctorCheckFixable(
 			checkID,
@@ -1500,11 +1514,11 @@ func AppleContainerRuntimeCheck(platform *targets.ApplePlatform, executor core.C
 	return appleContainerObservationCheck(
 		"runtime.apple-container",
 		"Apple container runtime",
-		sessionruntime.Result[targets.AppleContainerObservation]{Value: observation, Err: err},
+		Result[targets.AppleContainerObservation]{Value: observation, Err: err},
 	)
 }
 
-func appleContainerObservationCheck(id string, title string, observation sessionruntime.Result[targets.AppleContainerObservation]) DoctorCheck {
+func appleContainerObservationCheck(id string, title string, observation Result[targets.AppleContainerObservation]) DoctorCheck {
 	if observation.Err != nil {
 		return DoctorCheckFixable(
 			id, title, "Could not check Apple container: "+alternate(observation.Err),

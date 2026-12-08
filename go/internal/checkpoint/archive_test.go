@@ -2027,9 +2027,14 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 			}
 			reviewed := "refs/mj/reviewed/" + gitLine(source, "rev-parse", "HEAD^{tree}")
 			overridden := strings.Replace(reviewed, "refs/mj/reviewed/", "refs/mj/overridden/", 1)
+			stackedReviewed := strings.Replace(reviewed, "refs/mj/reviewed/", "refs/mj/reviewed-stacked/abc/", 1)
+			stackedOverridden := strings.Replace(reviewed, "refs/mj/reviewed/", "refs/mj/overridden-stacked/abc/", 1)
 			start := fmt.Sprintf("refs/mj/session-start/%s/%s",
 				digestBytes([]byte("moving")), digestBytes([]byte(mainScope)))
-			refs := [][2]string{{reviewed, head}, {overridden, head}, {start, head}, {nonCommitTip, point}}
+			refs := [][2]string{
+				{reviewed, head}, {overridden, head}, {stackedReviewed, head}, {stackedOverridden, head},
+				{start, head}, {nonCommitTip, point},
+			}
 			for _, ref := range refs {
 				git(source, "update-ref", ref[0], ref[1])
 			}
@@ -2071,6 +2076,8 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 			later := gitLine(destination, "rev-parse", "HEAD")
 			git(destination, "update-ref", reviewed, later)
 			git(destination, "update-ref", overridden, later)
+			git(destination, "update-ref", stackedReviewed, later)
+			git(destination, "update-ref", stackedOverridden, later)
 			git(destination, "update-ref", start, later)
 			otherStart := fmt.Sprintf("refs/mj/session-start/%s/other", digestBytes([]byte("other")))
 			git(destination, "update-ref", otherStart, later)
@@ -2089,7 +2096,10 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 			if _, err := restoreGitSnapshotForSession(SystemGit{}, destination, &conflicting, archiveRef("moving"), true); err != nil {
 				t.Fatal(err)
 			}
-			for _, ref := range [][2]string{{reviewed, later}, {overridden, later}, {start, head}, {otherStart, later}} {
+			for _, ref := range [][2]string{
+				{reviewed, later}, {overridden, later}, {stackedReviewed, later}, {stackedOverridden, later},
+				{start, head}, {otherStart, later},
+			} {
 				if got := gitLine(destination, "rev-parse", ref[0]); got != ref[1] {
 					t.Fatalf("%s = %q, want %q", ref[0], got, ref[1])
 				}
@@ -2123,6 +2133,11 @@ func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
 	commitFile(t, linked, "reviewed.txt", []byte("reviewed\n"), "reviewed")
 	reviewed := gitLine(linked, "rev-parse", "HEAD")
 	git(linked, "update-ref", PushReviewBaseRef(scope), reviewed)
+	stackedBase, err := PushReviewBaseStackedRef(scope, "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(linked, "update-ref", stackedBase, reviewed)
 	snapshot, err := CollectGitSnapshot(SystemGit{}, linked, &GitCollectionSpec{
 		ID:                  "repo",
 		RelativeDestination: "repo",
@@ -2147,6 +2162,14 @@ func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
 	if got := gitLine(destination, "rev-parse", relocatedBase); got != reviewed {
 		t.Fatalf("relocated base %q", got)
 	}
+	relocatedStacked, err := PushReviewBaseStackedRef(mainScope, "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gitLine(destination, "rev-parse", relocatedStacked); got != reviewed {
+		t.Fatalf("relocated stacked base %q", got)
+	}
+	git(destination, "update-ref", relocatedStacked, base)
 	// A selection already made in the destination belongs to that worktree.
 	git(destination, "update-ref", relocatedBase, base)
 	if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
@@ -2154,6 +2177,9 @@ func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
 	}
 	if got := gitLine(destination, "rev-parse", relocatedBase); got != base {
 		t.Fatalf("relocated base %q after restore", got)
+	}
+	if got := gitLine(destination, "rev-parse", relocatedStacked); got != base {
+		t.Fatalf("relocated stacked base %q after restore", got)
 	}
 }
 

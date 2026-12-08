@@ -180,6 +180,11 @@ func (c *Controller) DeploymentCapacityTargets() []core.DeploymentCapacityTarget
 		case core.TargetTemplateSshBare, core.TargetTemplateSshPodman, core.TargetTemplateSshDocker,
 			core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
 			ssh := templateSSH(template)
+			// The capacity probe is a POSIX script; a Windows host is
+			// not sampled.
+			if ssh.Os.IsWindows() {
+				continue
+			}
 			entry := sshHosts[ssh.Host]
 			if entry == nil {
 				entry = &deploymentCapacityTargetsHostProbes{}

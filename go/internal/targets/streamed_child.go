@@ -121,6 +121,12 @@ func (c *ProxyChild) StartKill() error {
 	}
 	if err := c.child.Process.Kill(); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
+			// The operating system has reaped the child, but done is the one
+			// record of the exit that TryWait and Wait read, and the waiting
+			// goroutine publishes it a few instructions later. Answer from that
+			// record so a caller that asks TryWait next never sees the child
+			// still running.
+			<-c.done
 			return errExitedProcess
 		}
 		return err
@@ -243,6 +249,12 @@ func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*Pr
 			command.Path = resolved
 			command.Err = nil
 		}
+	}
+	if socket, ok := core.SSHChildSocket(spec); ok {
+		if command.Env == nil {
+			command.Env = proxyEnvironment(spec)
+		}
+		command.Env = append(command.Env, "SSH_AUTH_SOCK="+socket)
 	}
 	if spec.Cwd != nil {
 		command.Dir = *spec.Cwd

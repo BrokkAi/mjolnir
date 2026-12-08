@@ -87,9 +87,10 @@ const (
 )
 
 type lifecycleAdmissionOptions struct {
-	queued     bool
-	mode       admissionMode
-	acceptance lifecycleAcceptance
+	queued         bool
+	mode           admissionMode
+	acceptance     lifecycleAcceptance
+	permanentClose bool
 }
 
 // A lifecycle's work with its closure and future types erased. The
@@ -173,7 +174,7 @@ func (r *RuntimeState) startOrJoinLifecycleControlled(ctx context.Context, sessi
 }
 
 func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (lifecycleWatch, error) {
-	started, err := r.admitLifecycleMode(ctx, sessionID, kind, start, nil, admissionModeReplay, boxedLifecycleWork(work))
+	started, err := r.admitLifecycleMode(ctx, sessionID, kind, start, nil, admissionModeReplay, false, boxedLifecycleWork(work))
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +185,18 @@ func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kin
 }
 
 func (r *RuntimeState) admitPreparedLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (startedLifecycle, error) {
-	return r.admitLifecycleMode(ctx, sessionID, kind, start, acceptance, admissionModeFreshRequest, boxedLifecycleWork(work))
+	return r.admitLifecycleMode(ctx, sessionID, kind, start, acceptance, admissionModeFreshRequest, false, boxedLifecycleWork(work))
+}
+
+// admitPermanentCloseLifecycle admits a close of a sub-agent that is for good:
+// it joins only another permanent close, and holds the Close intent from
+// acceptance.
+func (r *RuntimeState) admitPermanentCloseLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, replay bool, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (startedLifecycle, error) {
+	mode := admissionModeFreshRequest
+	if replay {
+		mode = admissionModeReplay
+	}
+	return r.admitLifecycleMode(ctx, sessionID, kind, start, acceptance, mode, true, boxedLifecycleWork(work))
 }
 
 // handoffNotStartedRefusal is what a queued request that yields to a waiting
@@ -277,7 +289,17 @@ type lifecycleHolder struct {
 // Arrival order lives with the lifecycle registry (`lifecycle_intents`): a
 // request queues its ticket, the first ticket may be admitted, and a
 // destroy goes ahead of ordinary first-come requests.
-func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, mode admissionMode, work lifecycleWork) (startedLifecycle, error) {
+func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, mode admissionMode, permanentClose bool, work lifecycleWork) (startedLifecycle, error) {
+	started, err := r.admitLifecycleModeInner(ctx, sessionID, kind, start, acceptance, mode, permanentClose, work)
+	// A suspend refused here never reaches the lifecycle task, whose
+	// completion logs the refusals that happen after admission.
+	if err != nil && kind == lifecycleKindSuspend {
+		slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "error", errorChainText(err))
+	}
+	return started, err
+}
+
+func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, mode admissionMode, permanentClose bool, work lifecycleWork) (startedLifecycle, error) {
 	revisions := r.revisions.subscribe()
 	defer revisions.Close()
 	ticket := new(arcIdentity)
@@ -294,7 +316,13 @@ func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string,
 			_, intended := owner.lifecycleIntents[sessionID]
 			if mode == admissionModeHousekeepingPark {
 				active, running := owner.lifecycle[sessionID]
-				if intended || (running && active.isRunning()) {
+				admission := core.ParkAdmissionOf(&core.ParkAdmissionInput{
+					Owner: &core.OwnerFacts{
+						IntentQueued:     intended,
+						LifecycleRunning: running && active.isRunning(),
+					},
+				})
+				if _, admitted := admission.(core.ParkAdmissionAdmit); !admitted {
 					return &parkDeferred{}
 				}
 			}
@@ -336,7 +364,7 @@ func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string,
 			childClose := kind == lifecycleKindSuspend && owner.controller().State.Subagents.ContainsKey(sessionID)
 			if active, ok := owner.lifecycle[sessionID]; ok && active.isRunning() {
 				identical := active.isJoinable() &&
-					active.checkRequest(sessionID, kind, start.requestKey, start.resumeWorkspaceID, childClose) == nil
+					active.checkRequest(sessionID, kind, start.requestKey, start.resumeWorkspaceID, childClose, permanentClose) == nil
 				decision := core.MoveMachineAdmit(core.AdmissionInput{
 					Request:         request,
 					Identical:       identical,
@@ -347,9 +375,10 @@ func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string,
 				})
 				if decision == core.ContendedAdmissionJoin {
 					started, err := r.admitLifecycleLocked(owner, sessionID, kind, start, lifecycleAdmissionOptions{
-						queued:     waited && yieldsToDrain,
-						mode:       mode,
-						acceptance: acceptance,
+						queued:         waited && yieldsToDrain,
+						mode:           mode,
+						acceptance:     acceptance,
+						permanentClose: permanentClose,
 					}, work)
 					return admissionStep{admitted: true, started: started}, err
 				}
@@ -375,9 +404,10 @@ func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string,
 			}
 			if first {
 				started, err := r.admitLifecycleLocked(owner, sessionID, kind, start, lifecycleAdmissionOptions{
-					queued:     waited && yieldsToDrain,
-					mode:       mode,
-					acceptance: acceptance,
+					queued:         waited && yieldsToDrain,
+					mode:           mode,
+					acceptance:     acceptance,
+					permanentClose: permanentClose,
 				}, work)
 				return admissionStep{admitted: true, started: started}, err
 			}
@@ -474,7 +504,7 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 // admitLifecycleLocked registers the lifecycle and starts it, under the
 // owner lock the caller holds, or joins the identical one already running.
 func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, sessionID string, kind lifecycleKind, start lifecycleStart, options lifecycleAdmissionOptions, work lifecycleWork) (startedLifecycle, error) {
-	queued, mode, acceptance := options.queued, options.mode, options.acceptance
+	queued, mode, acceptance, permanentClose := options.queued, options.mode, options.acceptance, options.permanentClose
 	origin, resumeWorkspaceID, requestKey, control := start.origin, start.resumeWorkspaceID, start.requestKey, start.control
 	phase, moveOperationID, deferrableAdmission, holdsThroughDrain := start.phase, start.moveOperationID, start.deferrableAdmission, start.holdsThroughDrain
 	// Shutdown closes the session gate before snapshotting this registry
@@ -486,6 +516,15 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	var supersededRestartIntent *string
 	if err := lifecycleOwner.ensureAvailable(); err != nil {
 		return startedLifecycle{}, err
+	}
+	// The wake is decided here, under the lock that orders it against a
+	// close's registration. The caller's earlier snapshot is only an early
+	// answer: a close can register between the two.
+	if kind == lifecycleKindUnpark {
+		_, closing := lifecycleOwner.inProgressCloseKind(sessionID)
+		if core.UnparkAdmissionOf(&core.UnparkAdmissionInput{CloseRequested: closing}) != core.UnparkAdmissionAdmit {
+			return startedLifecycle{}, core.RefusalPrecondition(fmt.Sprintf("sub-agent %s is closing; its worker was not started", sessionID))
+		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
 		return startedLifecycle{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation")
@@ -503,6 +542,11 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	var durable *core.SessionState
 	if state, ok := durableSessionState(lifecycleOwner.controller(), sessionID); ok {
 		durable = &state
+	}
+	if kind == lifecycleKindResume {
+		if _, closing := lifecycleOwner.inProgressCloseKind(sessionID); closing {
+			return startedLifecycle{}, core.RefusalPrecondition("session is closing; retry Resume after close completes")
+		}
 	}
 	// Every close of a child has the same effect. Startup recovery
 	// has no caller key, while a replay has its durable MCP key; they
@@ -527,7 +571,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		existing.isRunning(),
 		mode == admissionModeFreshRequest,
 		existing.kind == kind,
-		optionalStringsEqual(existing.requestKey, requestKey),
+		optionalStringsEqual(existing.requestKey, requestKey) && (!permanentClose || existing.permanentClose),
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
 	)
 	if completedOtherRequest {
@@ -545,7 +589,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 	}
 	if active := lifecycle[sessionID]; active != nil && !completedOtherRequest {
-		if err := active.checkRequest(sessionID, kind, requestKey, resumeWorkspaceID, childClose); err != nil {
+		if err := active.checkRequest(sessionID, kind, requestKey, resumeWorkspaceID, childClose, permanentClose); err != nil {
 			return startedLifecycle{}, err
 		}
 		var destroyAdmission *core.UpgradeWork
@@ -568,31 +612,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// every way out of this function that does not register it.
 	var held lifecycleReleases
 	defer held.releaseAll()
-	// The registry lock and gate decision together serialize Park
-	// against both lifecycle operations and worker replacement.
-	var parkAdmission *core.ForegroundAdmission
-	var parkMemory *core.ProjectMemorySyncGuard
-	if mode == admissionModeHousekeepingPark {
-		admission, refusal := r.sessionGate().TryEnterForeground(sessionID, "park", origin)
-		if refusal != nil {
-			return startedLifecycle{}, &parkDeferred{}
-		}
-		held.add(admission.Release)
-		parkAdmission = admission
-		restart, err := store.LoadWorkerRestart(sessionID)
-		if err != nil {
-			return startedLifecycle{}, err
-		}
-		if restart != nil {
-			return startedLifecycle{}, &parkDeferred{}
-		}
-		memory, ok := r.sessionGate().ProjectMemorySyncSlot(sessionID).TryExclusive()
-		if !ok {
-			return startedLifecycle{}, &parkDeferred{}
-		}
-		held.add(memory.Release)
-		parkMemory = memory
-	}
 	// A destroy is waited for by a stop or handoff, up to a bound;
 	// other lifecycles hold the handoff until they finish.
 	// The operation's own id is also what a failure reports as its
@@ -646,8 +665,59 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		// the end of the block.
 		defer queuedCreate.Release()
 	}
+	// The registry lock and the admission decision together serialize Park
+	// against lifecycle operations and worker replacement. A park never
+	// preempts a worker owner, it defers. `ParkAdmissionOf` decides after each
+	// fact, and a fact is read only once the earlier ones passed: the gate,
+	// then the durable intent, then the memory slot, then handoff admission.
+	var parkAdmission *core.ForegroundAdmission
+	var parkMemory *core.ProjectMemorySyncGuard
 	var admitted *core.UpgradeWork
-	if !resumable {
+	switch {
+	case resumable:
+	case mode == admissionModeHousekeepingPark:
+		defers := func(worker core.WorkerOwnerFacts) bool {
+			_, admits := core.ParkAdmissionOf(&core.ParkAdmissionInput{Worker: worker}).(core.ParkAdmissionAdmit)
+			return !admits
+		}
+		var facts core.WorkerOwnerFacts
+		gate, refusal := r.sessionGate().TryEnterForeground(sessionID, "park", origin)
+		gateAdmits := refusal == nil
+		facts.GateAdmits = &gateAdmits
+		if gateAdmits {
+			held.add(gate.Release)
+		}
+		if defers(facts) {
+			return startedLifecycle{}, &parkDeferred{}
+		}
+		restart, err := store.LoadWorkerRestart(sessionID)
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		restartIntent := restart != nil
+		facts.RestartIntent = &restartIntent
+		if defers(facts) {
+			return startedLifecycle{}, &parkDeferred{}
+		}
+		memory, memoryFree := r.sessionGate().ProjectMemorySyncSlot(sessionID).TryExclusive()
+		facts.MemorySlotFree = &memoryFree
+		if memoryFree {
+			held.add(memory.Release)
+		}
+		if defers(facts) {
+			return startedLifecycle{}, &parkDeferred{}
+		}
+		work, workErr := admit()
+		draining := workErr != nil
+		facts.Draining = &draining
+		if workErr == nil {
+			held.add(work.Release)
+		}
+		if defers(facts) || workErr != nil {
+			return startedLifecycle{}, &parkDeferred{}
+		}
+		parkAdmission, parkMemory, admitted = gate, memory, work
+	default:
 		work, err := admit()
 		if err != nil {
 			return startedLifecycle{}, err
@@ -708,7 +778,13 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	}
 	progress := newLifecycleProgress()
 	progress.stallProgressChanged = stallProgressChanged
+	var closeHold *core.CloseKindGuard
+	if kind == lifecycleKindSuspend && permanentClose && immediateAcceptance {
+		closeHold = r.sessionGate().AcquireCloseKind(sessionID, core.CloseKindClose)
+	}
 	lifecycle[sessionID] = &activeLifecycle{
+		closeHold:             closeHold,
+		permanentClose:        permanentClose,
 		origin:                origin,
 		moveOperationID:       moveOperationID,
 		restartIntent:         nil,
@@ -730,9 +806,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		moveGuard:         moveGuard,
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),
-	}
-	if mode == admissionModeFreshRequest && kind == lifecycleKindSuspend && immediateAcceptance {
-		lifecycleOwner.closeRequested[sessionID] = struct{}{}
 	}
 	r.publishRevision()
 	receipt := client.LifecycleReceipt{SessionID: sessionID, OperationID: operationReference}
@@ -1007,6 +1080,11 @@ func (t *lifecycleTask) run() {
 			return struct{}{}
 		})
 		switch {
+		case !lifecycleWasAccepted && failure.refusal != nil && kind == lifecycleKindSuspend:
+			// Every suspend refusal, whether the daemon's own checks or the
+			// worker's idle reservation refused it, so its reason can be read
+			// from the log afterward.
+			slog.Info("suspend refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
 		case !lifecycleWasAccepted && failure.refusal != nil:
 			slog.Debug("lifecycle operation refused", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", failure.detail)
 		case kind == lifecycleKindArchiveStopped:
@@ -1073,14 +1151,14 @@ func (t *lifecycleTask) run() {
 	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.completeLifecycle(sessionID, t.operationReference, result)
-		// Waiters and state readers cross the same completion
-		// boundary; the channel is notification, not ownership.
+		// Waiters and state readers cross the same completion boundary.
 		t.parkMemory.Release()
 		foregroundHold.Release()
 		published := result
 		t.resultTx.SendReplace(&published)
 		return struct{}{}
 	})
+	state.publishRevision()
 	releaseStartupEnqueue()
 	// Keep the notice under upgrade admission, but publish the
 	// result first: the relay actor can queue submissions
@@ -1343,7 +1421,7 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	start := lifecycleStartRequest("", nil, nil)
 	start.requestKey = nil
 	start.origin = core.LifecycleOriginAutomatic
-	started, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindPark, start, nil, admissionModeHousekeepingPark, boxedLifecycleWork(work))
+	started, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindPark, start, nil, admissionModeHousekeepingPark, false, boxedLifecycleWork(work))
 	if err != nil {
 		return nil, err
 	}

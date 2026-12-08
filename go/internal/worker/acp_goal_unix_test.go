@@ -20,7 +20,6 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -178,7 +177,6 @@ func goalAwaitStopped(t *testing.T, requests chan<- CommandRequest, events <-cha
 
 // Hard-won: 5c9e20e: guarded Codex identity rejection uses invalidRequest.
 func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	type reopenKind int
 	const (
 		reopenQueuedWork reopenKind = iota
@@ -633,7 +631,6 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 }
 
 func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude} {
 		for _, foreground := range []bool{false, true} {
 			root := t.TempDir()

@@ -23,7 +23,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -117,6 +116,11 @@ func ProbeMachine(machineID core.MachineID, machine core.Machine, executor core.
 	case core.MachineAwsEc2:
 		return MachineProbe{}, false
 	case core.MachineSsh:
+		// The probe is a POSIX script, and a Windows machine runs a bare
+		// harness only: there is nothing for it to find.
+		if machine.SSH.Os.IsWindows() {
+			return MachineProbe{}, false
+		}
 		outcome = probeSSHMachine(&machine.SSH, executor)
 	default:
 		panic(fmt.Sprintf("unknown machine %T", machine))
@@ -371,9 +375,14 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 	platform, platformErr := machinesProbePlatform(&target, recorded)
 	var bare RuntimeProbe
 	if platformErr == nil {
-		system := "Linux"
-		if platform.Os == targets.TargetOsDarwin {
+		var system string
+		switch platform.Os {
+		case targets.TargetOsLinux:
+			system = "Linux"
+		case targets.TargetOsDarwin:
 			system = "macOS"
+		case targets.TargetOsWindows:
+			system = "Windows"
 		}
 		bare = RuntimeProbe{
 			Kind:   RuntimeKindBare,
@@ -427,12 +436,12 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 			Remediation: &remediation,
 		}
 	}
-	var observation sessionruntime.Result[targets.AppleContainerObservation]
+	var observation Result[targets.AppleContainerObservation]
 	if platformErr == nil {
 		observed, err := targets.ObserveSSHAppleContainerOnPlatform(&target, platform, recorded)
-		observation = sessionruntime.Result[targets.AppleContainerObservation]{Value: observed, Err: err}
+		observation = Result[targets.AppleContainerObservation]{Value: observed, Err: err}
 	} else {
-		observation = sessionruntime.Result[targets.AppleContainerObservation]{Value: targets.AppleContainerObservation{
+		observation = Result[targets.AppleContainerObservation]{Value: targets.AppleContainerObservation{
 			Kind:   targets.AppleContainerObservationUnsupportedPlatform,
 			Detail: alternate(platformErr),
 		}}

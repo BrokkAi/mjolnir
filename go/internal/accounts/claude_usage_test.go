@@ -185,22 +185,35 @@ func TestCliUsageRefusesAPercentageItCannotInterpret(t *testing.T) {
 }
 
 // Hard-won: #1485: discarded native failures hid the reason while raw Axios output can expose tokens.
+// The messages are what Claude Code 2.1.326, the pin, prints
+// (`.agents/docs/login-model/claude-refresh-failure-output.md`); the refusals
+// are #1832. Only HTTP 400, 401, 403 and the consumed-token warning refuse.
 func TestRefreshFailureCategoriesNeverDiscloseNativeOutput(t *testing.T) {
-	for _, failure := range []struct{ message, category string }{
-		{"Login failed: Request failed with status code 400", ": HTTP 400 rejection"},
-		{"AxiosError: Request failed with status code 401", ": HTTP 401 rejection"},
-		{"Login failed: Request failed with status code 403", ": HTTP 403 rejection"},
-		{"Login failed: getaddrinfo ENOTFOUND private.example", ": DNS lookup failure"},
-		{"Login failed: getaddrinfo EAI_AGAIN private.example", ": DNS lookup failure"},
-		{"Login failed: connect ECONNREFUSED 127.0.0.1:8443", ": network connection refused"},
+	for _, failure := range []struct {
+		message, category string
+		refusal           RefusalKind
+	}{
+		{"Couldn't log in: Request failed with status code 400", ": HTTP 400 rejection", RefusalKindHTTP{Status: 400}},
+		{"Couldn't log in: Request failed with status code 401", ": HTTP 401 rejection", RefusalKindHTTP{Status: 401}},
+		{"Couldn't log in: Request failed with status code 403", ": HTTP 403 rejection", RefusalKindHTTP{Status: 403}},
+		{"Couldn't log in: getaddrinfo ENOTFOUND private.example", ": DNS lookup failure", nil},
+		{"Couldn't log in: getaddrinfo EAI_AGAIN private.example", ": DNS lookup failure", nil},
+		{"Couldn't log in: connect ECONNREFUSED 127.0.0.1:8443", ": network connection refused", nil},
 		{
 			"Private organization refused sign-in\nThe refresh token in CLAUDE_CODE_OAUTH_REFRESH_TOKEN was used for this attempt and cannot be used again; issue a new one to retry.",
 			": native sign-in policy refusal after token exchange",
+			RefusalKindSignInPolicy{},
 		},
-		{"Login failed: Request failed with status code 4010", ""},
-		{"Login failed: provider sent private response 401", ""},
-		{"Login failed: unknown private failure", ""},
-		{"Login failed: Request failed with status code 500", ""},
+		{"Couldn't log in: Request failed with status code 4010", "", nil},
+		{"Couldn't log in: provider sent private response 401", "", nil},
+		{"Couldn't log in: unknown private failure", "", nil},
+		// A server error is retried, not a refusal.
+		{"Couldn't log in: Request failed with status code 500", "", nil},
+		{"Couldn't log in: Request failed with status code 503", "", nil},
+		// The prefixes of older CLIs, which the launcher prefers when they are
+		// installed on the host.
+		{"Login failed: Request failed with status code 400", ": HTTP 400 rejection", RefusalKindHTTP{Status: 400}},
+		{"AxiosError: Request failed with status code 403", ": HTTP 403 rejection", RefusalKindHTTP{Status: 403}},
 	} {
 		// Simulate Axios's token-bearing request dump and independent
 		// stdout, including arbitrary bytes that must never be echoed.
@@ -213,7 +226,11 @@ func TestRefreshFailureCategoriesNeverDiscloseNativeOutput(t *testing.T) {
 				stdout, stderr = dump, sentinel
 			}
 			err := successfulRefreshOutput(core.CommandOutput{Status: 7, Stdout: stdout, Stderr: stderr})
-			want := ClaudeUsageErrorRefresh{Value: "Claude auth login exited with status 7" + failure.category}
+			text := "Claude auth login exited with status 7" + failure.category
+			var want error = ClaudeUsageErrorRefresh{Value: text}
+			if failure.refusal != nil {
+				want = ClaudeUsageErrorRefreshRefused{Kind: failure.refusal, Value: text}
+			}
 			if err != want {
 				t.Fatalf("classification must return only fixed text for %q: %v", failure.message, err)
 			}
@@ -221,7 +238,7 @@ func TestRefreshFailureCategoriesNeverDiscloseNativeOutput(t *testing.T) {
 	}
 	if err := successfulRefreshOutput(core.CommandOutput{
 		Status: 0,
-		Stdout: []byte("Login failed: Request failed with status code 401"),
+		Stdout: []byte("Couldn't log in: Request failed with status code 401"),
 		Stderr: []byte("SECRET_SUCCESS_SENTINEL"),
 	}); err != nil {
 		t.Fatal(err)
@@ -669,7 +686,11 @@ func TestConcurrentQuotaReadersReuseTheTokenRenewedUnderClaudesLock(t *testing.T
 		_, err := claudeQueryWith(t.Context(), home, map[string]string{}, usageURL, executor)
 		first <- err
 	}()
-	<-blocked.started
+	select {
+	case <-blocked.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fake renewal never started")
+	}
 	second := make(chan error, 1)
 	go func() {
 		_, err := claudeQueryWith(t.Context(), home, map[string]string{}, usageURL, executor)
@@ -706,7 +727,11 @@ func TestCancellingAQuotaReaderKeepsItsRefreshLockUntilTheChildFinishes(t *testi
 		_, err := claudeQueryWith(ctx, home, map[string]string{}, "http://127.0.0.1:1/unused", blocked.executor())
 		task <- err
 	}()
-	<-blocked.started
+	select {
+	case <-blocked.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fake renewal never started")
+	}
 	cancel()
 	if err := <-task; !errors.Is(err, context.Canceled) {
 		t.Fatalf("the reader was cancelled: %v", err)
@@ -1153,5 +1178,707 @@ func TestALockedKeychainStartsNoRenewal(t *testing.T) {
 	}
 	if outcome != (GrantRefreshNotRefreshable{}) {
 		t.Fatalf("%#v", outcome)
+	}
+}
+
+// claudeLoginDueInAnHour is a login whose access token expires in an hour,
+// with the one scope the exchange needs.
+func claudeLoginDueInAnHour(refresh string) jsonvalue.Object {
+	login := claudeCredentials("access-1", &refresh, core.EpochMillis()+3_600_000)
+	claudeSetOAuth(login, "scopes", []any{"user:inference"})
+	return login
+}
+
+// claudeFailingLogin is a `claude auth login` that fails with stderr and
+// counts its starts.
+type claudeFailingLogin struct {
+	stderr string
+	mu     sync.Mutex
+	starts []string
+}
+
+func (f *claudeFailingLogin) run(command *core.CommandSpec) (core.CommandOutput, error) {
+	f.mu.Lock()
+	f.starts = append(f.starts, command.Env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"])
+	f.mu.Unlock()
+	return core.CommandOutput{Status: 1, Stderr: []byte(f.stderr)}, nil
+}
+
+func (f *claudeFailingLogin) seen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.starts)
+}
+
+func (f *claudeFailingLogin) executor() *claudeFakeExecutor {
+	return &claudeFakeExecutor{execute: f.run}
+}
+
+// claudeScheduledCheck is a scheduled check of the slot at home.
+func claudeScheduledCheck(ctx context.Context, home string, executor core.CommandExecutor) (GrantRefresh, error) {
+	return RefreshGrantIfDue(ctx, LoginSourceFile{Home: home}, map[string]string{}, executor,
+		ClaudeLauncherProgram{Value: "claude"}, core.NewGate(),
+		GrantRefreshTrigger{NowMs: core.EpochMillis(), RejectedLogins: map[string]struct{}{}})
+}
+
+// claudeWaitUntil waits for something another goroutine does, for at most 10
+// s, and fails naming it: a regression then fails the test instead of
+// hanging it.
+func claudeWaitUntil(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// claudeRelease parks a fake renewal until Release, which every exit runs, a
+// failed assertion included: a blocked worker left waiting would hang the
+// test run instead of letting the test fail.
+type claudeRelease struct {
+	open chan struct{}
+	once sync.Once
+}
+
+func newClaudeRelease(t *testing.T) *claudeRelease {
+	release := &claudeRelease{open: make(chan struct{})}
+	t.Cleanup(release.Release)
+	return release
+}
+
+func (r *claudeRelease) Release() { r.once.Do(func() { close(r.open) }) }
+
+// claudeGatedLogin is a `claude auth login` that waits to be released before
+// it fails.
+type claudeGatedLogin struct {
+	claudeFailingLogin
+	release *claudeRelease
+}
+
+func (g *claudeGatedLogin) run(command *core.CommandSpec) (core.CommandOutput, error) {
+	g.mu.Lock()
+	g.starts = append(g.starts, command.Env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"])
+	g.mu.Unlock()
+	<-g.release.open
+	return core.CommandOutput{Status: 1, Stderr: []byte(g.stderr)}, nil
+}
+
+func (g *claudeGatedLogin) executor() *claudeFakeExecutor {
+	return &claudeFakeExecutor{execute: g.run}
+}
+
+// claudeExpiringLogin is a `claude auth login` that writes a login which
+// expires soon, waits to be released, and on later starts writes a login good
+// for an hour.
+type claudeExpiringLogin struct {
+	claudeFailingLogin
+	home    string
+	release *claudeRelease
+}
+
+func (e *claudeExpiringLogin) run(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.mu.Lock()
+	e.starts = append(e.starts, command.Env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"])
+	first := len(e.starts) == 1
+	e.mu.Unlock()
+	now := core.EpochMillis()
+	login := claudeCredentials("third", quotaStr("refresh-3"), now+3_600_000)
+	if first {
+		login = claudeCredentials("second", quotaStr("refresh-2"), now+150)
+	}
+	body, err := jsonvalue.Marshal(login)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	if err := os.WriteFile(filepath.Join(e.home, ".credentials.json"), body, 0o666); err != nil {
+		return core.CommandOutput{}, err
+	}
+	if first {
+		<-e.release.open
+	}
+	return core.CommandOutput{}, nil
+}
+
+func (e *claudeExpiringLogin) executor() *claudeFakeExecutor {
+	return &claudeFakeExecutor{execute: e.run}
+}
+
+// claudeRefusedHTTP400 is what the owner records for a refused exchange.
+var claudeRefusedHTTP400 = GrantRefreshRefused{Kind: RefusalKindHTTP{Status: 400}}
+
+const claudeRefusal400 = "Couldn't log in: Request failed with status code 400\n"
+
+// #1832: the provider's refusal of a refresh token (HTTP 400, 401 or 403)
+// stops every path that could spend it, until the stored login changes. The
+// scheduled check and the usage query renew through one owner per login slot,
+// and two homes that are one directory are one slot.
+func TestARefusedRefreshTokenStopsEveryRenewalPathUntilTheLoginChanges(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	write := func(refresh string) { claudeWriteCredentials(t, home, claudeLoginDueInAnHour(refresh)) }
+	write("refresh-1")
+	login := &claudeFailingLogin{stderr: claudeRefusal400}
+	executor := login.executor()
+	scheduled := func(home string) (GrantRefresh, error) {
+		return claudeScheduledCheck(t.Context(), home, executor)
+	}
+	usage := func(home string) error {
+		_, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, "http://127.0.0.1:1/usage", home,
+			map[string]string{}, executor, quotaStr("access-1"), ClaudeLauncherProgram{Value: "claude"})
+		return err
+	}
+	expectRefused := func(home string) {
+		t.Helper()
+		got, err := scheduled(home)
+		if err != nil || got != GrantRefresh(claudeRefusedHTTP400) {
+			t.Fatalf("%v, %v", got, err)
+		}
+	}
+	// The first path to see the refusal records it; the exchange ran once.
+	expectRefused(home)
+	if len(login.seen()) != 1 {
+		t.Fatal(login.seen())
+	}
+	// The scheduled check, the usage query and the same home under another
+	// name send nothing.
+	expectRefused(home)
+	expectRefused(alias)
+	err := usage(home)
+	if refused, ok := err.(ClaudeUsageErrorRefreshRefused); !ok || refused.Kind != RefusalKind(RefusalKindHTTP{Status: 400}) {
+		t.Fatalf("%#v", err)
+	}
+	if _, ok := usage(alias).(ClaudeUsageErrorRefreshRefused); !ok {
+		t.Fatal("the alias was not refused")
+	}
+	if len(login.seen()) != 1 {
+		t.Fatal(login.seen())
+	}
+	// A different login is a different refresh token: it is tried.
+	write("refresh-2")
+	expectRefused(home)
+	if !slices.Equal(login.seen(), []string{"refresh-1", "refresh-2"}) {
+		t.Fatal(login.seen())
+	}
+}
+
+// #1832: the renewal owner outlives a caller that is cancelled. `claude auth
+// login` keeps running and holding the native locks, and the refusal it meets
+// is recorded by the work itself, so the next check sends nothing.
+func TestACancelledCallerDoesNotLoseTheRefusalItsExchangeMeets(t *testing.T) {
+	home := t.TempDir()
+	claudeWriteCredentials(t, home, claudeLoginDueInAnHour("refresh-1"))
+	release := newClaudeRelease(t)
+	login := &claudeGatedLogin{claudeFailingLogin: claudeFailingLogin{stderr: claudeRefusal400}, release: release}
+	ctx, cancel := context.WithCancel(t.Context())
+	caller := make(chan error, 1)
+	go func() {
+		_, err := claudeScheduledCheck(ctx, home, login.executor())
+		caller <- err
+	}()
+	claudeWaitUntil(t, "the fake renewal never started", func() bool { return len(login.seen()) > 0 })
+	// The caller is cancelled while the exchange runs.
+	cancel()
+	if err := <-caller; !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	// The exchange still runs, then meets the refusal.
+	release.Release()
+	// The next check waits for the slot, finds the refusal recorded, and sends
+	// nothing.
+	next := make(chan struct {
+		found GrantRefresh
+		err   error
+	}, 1)
+	go func() {
+		found, err := claudeScheduledCheck(t.Context(), home, login.executor())
+		next <- struct {
+			found GrantRefresh
+			err   error
+		}{found, err}
+	}()
+	select {
+	case result := <-next:
+		if result.err != nil || result.found != GrantRefresh(claudeRefusedHTTP400) {
+			t.Fatalf("%v, %v", result.found, result.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the next check never finished")
+	}
+	if !slices.Equal(login.seen(), []string{"refresh-1"}) {
+		t.Fatal(login.seen())
+	}
+}
+
+// A usage request that waited for the slot while another renewal held it
+// judges the login it then reads by the clock after the wait. The renewal left
+// a login that expired during the wait: a clock read before the wait would call
+// it current and send an expired token.
+func TestAUsageRequestJudgesTheLoginByTheClockAfterWaitingForTheSlot(t *testing.T) {
+	home := t.TempDir()
+	claudeWriteCredentials(t, home, claudeCredentials("old", quotaStr("refresh-1"), 1))
+	release := newClaudeRelease(t)
+	login := &claudeExpiringLogin{home: home, release: release}
+	holder := make(chan error, 1)
+	go func() {
+		_, err := claudeScheduledCheck(t.Context(), home, login.executor())
+		holder <- err
+	}()
+	claudeWaitUntil(t, "the fake renewal never started", func() bool { return len(login.seen()) > 0 })
+	usageURL, server := spawnClaudeUsageServer(t, false)
+	request := make(chan error, 1)
+	go func() {
+		_, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, usageURL, home, map[string]string{},
+			login.executor(), quotaStr("second"), ClaudeLauncherProgram{Value: "claude"})
+		request <- err
+	}()
+	// The endpoint refused the holder's login ("second"), so the request needs
+	// an exchange and waits for the slot long enough for that login to expire.
+	waited := false
+	select {
+	case err := <-request:
+		t.Fatalf("the usage request did not wait for the slot: %v", err)
+	case <-time.After(400 * time.Millisecond):
+		waited = true
+	}
+	release.Release()
+	if !waited {
+		t.Fatal("the usage request did not wait for the slot")
+	}
+	if err := <-request; err != nil {
+		t.Fatal(err)
+	}
+	// The holder's own check fails: the login it wrote expired meanwhile.
+	if err := <-holder; err == nil {
+		t.Fatal("the holder's check succeeded")
+	}
+	if seen := server.seen(); !slices.Equal(seen, []string{"Bearer third"}) {
+		t.Fatalf("authorizations = %q", seen)
+	}
+	if !slices.Equal(login.seen(), []string{"refresh-1", "refresh-2"}) {
+		t.Fatal(login.seen())
+	}
+}
+
+// A read that needs no exchange does not wait for the exclusive renewal: a
+// scheduled renewal is parked inside its exchange, and a usage probe on a
+// login whose access token is still valid answers at once with it.
+func TestAProbeOnAValidLoginDoesNotWaitForARunningRenewal(t *testing.T) {
+	home := t.TempDir()
+	claudeWriteCredentials(t, home, claudeLoginDueInAnHour("refresh-1"))
+	release := newClaudeRelease(t)
+	login := &claudeGatedLogin{claudeFailingLogin: claudeFailingLogin{stderr: claudeRefusal400}, release: release}
+	holder := make(chan struct {
+		found GrantRefresh
+		err   error
+	}, 1)
+	go func() {
+		found, err := claudeScheduledCheck(t.Context(), home, login.executor())
+		holder <- struct {
+			found GrantRefresh
+			err   error
+		}{found, err}
+	}()
+	claudeWaitUntil(t, "the fake renewal never started", func() bool { return len(login.seen()) > 0 })
+	usageURL, server := spawnClaudeUsageServer(t, false)
+	probe := make(chan error, 1)
+	go func() {
+		_, err := claudeQueryWith(t.Context(), home, map[string]string{}, usageURL, login.executor())
+		probe <- err
+	}()
+	select {
+	case err := <-probe:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the probe waited for the running renewal")
+	}
+	if seen := server.seen(); !slices.Equal(seen, []string{"Bearer access-1"}) {
+		t.Fatalf("authorizations = %q", seen)
+	}
+	release.Release()
+	result := <-holder
+	if _, ok := result.found.(GrantRefreshRefused); !ok || result.err != nil {
+		t.Fatalf("%v, %v", result.found, result.err)
+	}
+}
+
+// Upgrade admission covers the exchange subprocess alone: while the reread
+// after it is parked (on macOS a `security` call that can wait on a Keychain
+// prompt), nothing holds the daemon's handoff.
+func TestAdmissionEndsWhenTheExchangeIsReapedNotAfterTheReread(t *testing.T) {
+	directory := t.TempDir()
+	mac := newClaudeFakeMac(t, directory, 0, claudeOneHourMs)
+	release := newClaudeRelease(t)
+	var reads atomic.Int32
+	var parked atomic.Bool
+	// The Keychain parks the third read: the one after the exchange.
+	security := &claudeFakeExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "security" && reads.Add(1) == 3 {
+			parked.Store(true)
+			<-release.open
+		}
+		return mac.run(command)
+	}}
+	gate := core.NewGate()
+	renewal := make(chan struct {
+		found GrantRefresh
+		err   error
+	}, 1)
+	go func() {
+		found, err := RefreshGrantIfDue(t.Context(),
+			LoginSourceKeychain{LockMarker: filepath.Join(directory, ".credentials.json"), Security: security},
+			map[string]string{}, &claudeFakeExecutor{execute: mac.run}, ClaudeLauncherProgram{Value: "claude"}, gate,
+			GrantRefreshTrigger{NowMs: core.EpochMillis(), RejectedLogins: map[string]struct{}{}})
+		renewal <- struct {
+			found GrantRefresh
+			err   error
+		}{found, err}
+	}()
+	claudeWaitUntil(t, "the reread after the exchange never began", parked.Load)
+	if len(mac.runs()) != 1 {
+		t.Fatal("exchanged")
+	}
+	if labels := gate.ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("%v", labels)
+	}
+	release.Release()
+	result := <-renewal
+	if renewed, ok := result.found.(GrantRefreshRenewed); !ok || !renewed.ByThisCall || result.err != nil {
+		t.Fatalf("%v, %v", result.found, result.err)
+	}
+}
+
+// A reader that observed the stored login before another caller recorded a
+// refusal for the login that replaced it must not end that refusal when it
+// resumes: its observation is stale. The record's version is what tells it so.
+// Both stale observations are tried: of the login it read (A), and of the
+// login being missing.
+func TestAStaleReadCannotEndANewerRefusal(t *testing.T) {
+	for _, staleReadIsAbsence := range []bool{false, true} {
+		directory := t.TempDir()
+		mac := newClaudeFakeMac(t, directory, 0, claudeOneHourMs)
+		release := newClaudeRelease(t)
+		var reads atomic.Int32
+		var parked atomic.Bool
+		// The Keychain finishes its first read and then holds the reader before
+		// it returns: the reader's observation goes stale while it waits.
+		held := &claudeFakeExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			first := reads.Add(1) == 1
+			var answer core.CommandOutput
+			if staleReadIsAbsence && first {
+				answer = core.CommandOutput{Status: 44}
+			} else {
+				var err error
+				if answer, err = mac.run(command); err != nil {
+					return core.CommandOutput{}, err
+				}
+			}
+			if first {
+				parked.Store(true)
+				<-release.open
+			}
+			return answer, nil
+		}}
+		var exchanges atomic.Int32
+		refusing := &claudeFakeExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program == "security" {
+				return mac.run(command)
+			}
+			exchanges.Add(1)
+			return core.CommandOutput{Status: 1, Stderr: []byte(claudeRefusal400)}, nil
+		}}
+		marker := filepath.Join(directory, ".credentials.json")
+		check := func(security core.CommandExecutor) (GrantRefresh, error) {
+			return RefreshGrantIfDue(t.Context(), LoginSourceKeychain{LockMarker: marker, Security: security},
+				map[string]string{}, refusing, ClaudeLauncherProgram{Value: "claude"}, core.NewGate(),
+				GrantRefreshTrigger{NowMs: core.EpochMillis(), RejectedLogins: map[string]struct{}{}})
+		}
+		// The reader reads and is held.
+		reader := make(chan struct{})
+		go func() {
+			defer close(reader)
+			_, _ = check(held)
+		}()
+		claudeWaitUntil(t, "the held read never began", parked.Load)
+		// The login it did not see replaces the one it read, and another caller
+		// has it refused.
+		mac.mu.Lock()
+		mac.login = claudeCredentials("access-b", quotaStr("refresh-b"), core.EpochMillis()+claudeOneHourMs)
+		mac.mu.Unlock()
+		macExecutor := &claudeFakeExecutor{execute: mac.run}
+		if found, err := check(macExecutor); err != nil || found != GrantRefresh(claudeRefusedHTTP400) {
+			t.Fatalf("%v, %v", found, err)
+		}
+		if exchanges.Load() != 1 {
+			t.Fatal(exchanges.Load())
+		}
+		// The reader resumes with its stale observation and changes nothing.
+		release.Release()
+		<-reader
+		// The refusal stands: the next check sends nothing.
+		if found, err := check(macExecutor); err != nil || found != GrantRefresh(claudeRefusedHTTP400) {
+			t.Fatalf("%v, %v", found, err)
+		}
+		if exchanges.Load() != 1 {
+			t.Fatalf("stale absence: %v: %d", staleReadIsAbsence, exchanges.Load())
+		}
+	}
+}
+
+// #1832: the refusal ends with a login that is confirmed missing. The person
+// signs out after the refusal; signing in again with the same refresh token is
+// tried, because the record ended with the sign-out. A read that merely fails
+// keeps the refusal, because the refused token may still be stored: nothing is
+// sent when the login is readable again.
+func TestASignOutEndsTheRefusalAndAFailedReadKeepsIt(t *testing.T) {
+	home := t.TempDir()
+	marker := filepath.Join(home, ".credentials.json")
+	claudeWriteCredentials(t, home, claudeLoginDueInAnHour("refresh-1"))
+	login := &claudeFailingLogin{stderr: claudeRefusal400}
+	executor := login.executor()
+	check := func() (GrantRefresh, error) { return claudeScheduledCheck(t.Context(), home, executor) }
+	expectRefused := func() {
+		t.Helper()
+		if found, err := check(); err != nil || found != GrantRefresh(claudeRefusedHTTP400) {
+			t.Fatalf("%v, %v", found, err)
+		}
+	}
+	expectRefused()
+	// The file cannot be read (here a directory stands in its place): the
+	// stored login may be there still, so the refusal stays.
+	saved, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(marker, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(); err == nil {
+		t.Fatal("a directory read as a login")
+	}
+	// Not valid JSON is a failed read too.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("{not json"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(); err == nil {
+		t.Fatal("invalid JSON read as a login")
+	}
+	// The person's login is back, still refused, with nothing sent again.
+	if err := os.WriteFile(marker, saved, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	expectRefused()
+	if len(login.seen()) != 1 {
+		t.Fatal(login.seen())
+	}
+	// The login is confirmed missing: the refusal ends.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := check(); err != nil || found != GrantRefresh(GrantRefreshNotRefreshable{}) {
+		t.Fatalf("%v, %v", found, err)
+	}
+	// The same refresh token signed in again is tried.
+	if err := os.WriteFile(marker, saved, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	expectRefused()
+	if len(login.seen()) != 2 {
+		t.Fatal(login.seen())
+	}
+	// The same refresh token with a corrected client ID is another exchange:
+	// one new attempt, and then it waits again.
+	corrected, err := jsonvalue.Parse(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeSetOAuth(corrected.(jsonvalue.Object), "clientId", "corrected-client")
+	claudeWriteCredentials(t, home, corrected)
+	expectRefused()
+	expectRefused()
+	if len(login.seen()) != 3 {
+		t.Fatal(login.seen())
+	}
+	// An omitted client ID and an empty one send the same request: the
+	// rewrite is not a change.
+	oauth, _ := corrected.(jsonvalue.Object).Get("claudeAiOauth")
+	withoutClient := jsonvalue.Object{}
+	for _, member := range oauth.(jsonvalue.Object) {
+		if member.Key != "clientId" {
+			withoutClient = append(withoutClient, member)
+		}
+	}
+	corrected = jsonvalue.Object{{Key: "claudeAiOauth", Value: withoutClient}}
+	claudeWriteCredentials(t, home, corrected)
+	expectRefused()
+	if len(login.seen()) != 4 {
+		t.Fatal(login.seen())
+	}
+	claudeSetOAuth(corrected.(jsonvalue.Object), "clientId", "")
+	claudeWriteCredentials(t, home, corrected)
+	expectRefused()
+	if len(login.seen()) != 4 {
+		t.Fatal(login.seen())
+	}
+	// The usage probe is the only one to see a sign-out between scheduled
+	// checks: it reads the login through the same owner, which ends the record,
+	// so the restored grant is tried once.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	_, probeErr := claudeQueryWith(t.Context(), home, map[string]string{}, "http://127.0.0.1:1/unused", executor)
+	if _, ok := probeErr.(ClaudeUsageErrorNotSignedIn); !ok {
+		t.Fatalf("%#v", probeErr)
+	}
+	claudeWriteCredentials(t, home, corrected)
+	expectRefused()
+	if len(login.seen()) != 5 {
+		t.Fatal(login.seen())
+	}
+}
+
+// A server error, a DNS failure or a refused connection is not the provider
+// refusing the token: the next check tries it again.
+func TestATransientRenewalFailureIsRetried(t *testing.T) {
+	for _, stderr := range []string{
+		"Couldn't log in: Request failed with status code 503\n",
+		"Couldn't log in: getaddrinfo ENOTFOUND api.anthropic.com\n",
+		"Couldn't log in: connect ECONNREFUSED 127.0.0.1:443\n",
+	} {
+		home := t.TempDir()
+		claudeWriteCredentials(t, home, claudeLoginDueInAnHour("refresh-1"))
+		login := &claudeFailingLogin{stderr: stderr}
+		for range 2 {
+			_, err := claudeScheduledCheck(t.Context(), home, login.executor())
+			if _, ok := err.(ClaudeUsageErrorRefresh); !ok {
+				t.Fatalf("%#v", err)
+			}
+		}
+		if len(login.seen()) != 2 {
+			t.Fatalf("%s: %v", stderr, login.seen())
+		}
+	}
+}
+
+// A probe exchanges at most once: when the owner renewed an expired login for
+// it and the endpoint still answers 403, the usage error is returned and the
+// replacement refresh token is left alone.
+func TestAProbeThatRenewedTheLoginDoesNotExchangeAgainOnA403(t *testing.T) {
+	home := t.TempDir()
+	claudeWriteCredentials(t, home, claudeCredentials("old", quotaStr("refresh"), 1))
+	refresh := &claudeRefreshExecutor{
+		t:           t,
+		home:        home,
+		replacement: claudeCredentials("fresh", quotaStr("rotated"), core.EpochMillis()+3_600_000),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		response.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	_, err := claudeQueryWith(t.Context(), home, map[string]string{}, server.URL+"/usage", refresh.executor())
+	if _, ok := err.(ClaudeUsageErrorLoginExpired); !ok {
+		t.Fatalf("%#v", err)
+	}
+	if len(refresh.recorded()) != 1 {
+		t.Fatal(refresh.recorded())
+	}
+}
+
+// An expired login with no refresh token is reported as expired by the owner,
+// whatever the endpoint would say: the probe sends no request.
+func TestAnExpiredLoginWithoutARefreshTokenAsksTheEndpointNothing(t *testing.T) {
+	home := t.TempDir()
+	claudeWriteCredentials(t, home, claudeCredentials("expired", nil, 1))
+	usageURL, server := spawnClaudeUsageServer(t, false)
+	refresh := &claudeRefreshExecutor{t: t, home: home}
+	_, err := claudeQueryWith(t.Context(), home, map[string]string{}, usageURL, refresh.executor())
+	if _, ok := err.(ClaudeUsageErrorLoginExpired); !ok {
+		t.Fatalf("%#v", err)
+	}
+	if seen := server.seen(); len(seen) != 0 {
+		t.Fatal(seen)
+	}
+}
+
+// A usage request that the API refused finds, on its first read, a valid
+// replacement login: one without a refresh token, and one with a refresh token
+// but no expiry. It uses it as it finds it; nothing is exchanged.
+func TestAUsageRequestUsesAValidReplacementOnItsFirstRead(t *testing.T) {
+	accessOnly := claudeCredentials("fresh", nil, core.EpochMillis()+60_000)
+	noExpiry := jsonvalue.Object{{Key: "claudeAiOauth", Value: jsonvalue.Object{
+		{Key: "accessToken", Value: "fresh"},
+		{Key: "scopes", Value: []any{"user:profile", "user:inference"}},
+		{Key: "refreshToken", Value: "refresh"},
+	}}}
+	for _, replacement := range []jsonvalue.Object{accessOnly, noExpiry} {
+		home := t.TempDir()
+		claudeWriteCredentials(t, home, replacement)
+		usageURL, server := spawnClaudeUsageServer(t, false)
+		refresh := &claudeRefreshExecutor{t: t, home: home}
+		// The token the API refused, before the replacement.
+		if _, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, usageURL, home, map[string]string{},
+			refresh.executor(), quotaStr("old"), ClaudeLauncherProgram{Value: "claude"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(refresh.recorded()) != 0 {
+			t.Fatal(refresh.recorded())
+		}
+		if seen := server.seen(); !slices.Equal(seen, []string{"Bearer fresh"}) {
+			t.Fatalf("authorizations = %q", seen)
+		}
+	}
+}
+
+// A usage request found the login expired and waits for the native lock.
+// Meanwhile another writer replaces it with a valid login that holds no
+// refresh token. The request uses it: nothing is exchanged, and the probe does
+// not fail.
+func TestAUsageRequestUsesAValidReplacementThatCannotRefresh(t *testing.T) {
+	home := t.TempDir()
+	marker := filepath.Join(home, ".credentials.json")
+	claudeWriteCredentials(t, home, claudeCredentials("old", quotaStr("refresh"), 1))
+	held, err := core.CredentialWriteGuardAcquire(t.Context(), core.HarnessKindClaude, marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := &claudeRefreshExecutor{t: t, home: home}
+	usageURL, server := spawnClaudeUsageServer(t, false)
+	query := make(chan error, 1)
+	go func() {
+		_, err := claudeQueryWith(t.Context(), home, map[string]string{}, usageURL, refresh.executor())
+		query <- err
+	}()
+	select {
+	case err := <-query:
+		t.Fatalf("the request waits for the native lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	claudeWriteCredentials(t, home, claudeCredentials("fresh", nil, core.EpochMillis()+60_000))
+	held.Release()
+	if err := <-query; err != nil {
+		t.Fatal(err)
+	}
+	if len(refresh.recorded()) != 0 {
+		t.Fatal(refresh.recorded())
+	}
+	if seen := server.seen(); !slices.Equal(seen, []string{"Bearer fresh"}) {
+		t.Fatalf("authorizations = %q", seen)
 	}
 }

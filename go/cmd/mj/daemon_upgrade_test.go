@@ -364,6 +364,9 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
          DROP TRIGGER subagent_accounting_kind_update;
          DROP TABLE subagent_accounting;
          DROP TABLE session_turn_selections;
+         DROP TABLE IF EXISTS github_query_subscriptions;
+         DROP TABLE IF EXISTS github_query_requests;
+         DROP TABLE IF EXISTS github_query_cancellations;
          DROP TABLE IF EXISTS github_watch_subscriptions;
          DROP TABLE IF EXISTS github_watch_self_actions;
          DROP TABLE IF EXISTS github_watch_tool_cursors;
@@ -387,6 +390,7 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
          ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
          ALTER TABLE sessions ADD COLUMN container_memory TEXT;
          ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;
+         ALTER TABLE sessions DROP COLUMN close_kind;
          DELETE FROM schema_migrations WHERE version > 43;
          UPDATE schema_compatibility SET minimum_compatible_version = 43;
          PRAGMA user_version = 43;`)
@@ -394,6 +398,20 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// describedBuild is the version and short revision a startup notice names,
+// without the commit and build times. Take it from the production formatter so
+// a version of a different length, or a different revision abbreviation, still
+// matches.
+func describedBuild(t *testing.T, published string) string {
+	t.Helper()
+	identity, err := client.BuildIdentityParse(published)
+	if err != nil {
+		t.Fatalf("this test's build identities parse: %v", err)
+	}
+	first, _, _ := strings.Cut(identity.Describe(), ", ")
+	return first
 }
 
 // sameReleaseBuild is the `build_version` a daemon of this release publishes
@@ -1073,10 +1091,10 @@ func TestOlderSameReleaseClientsKeepANewerOrUnorderedDaemon(t *testing.T) {
 					t.Fatalf("%s: %s", test.daemonBuild, outcome.log)
 				}
 				// Both builds are named.
-				if !strings.Contains(outcome.log, test.daemonBuild[:15]) {
+				if !strings.Contains(outcome.log, describedBuild(t, test.daemonBuild)) {
 					t.Fatal(outcome.log)
 				}
-				if !strings.Contains(outcome.log, mjExecutable(t).buildID()[:15]) {
+				if !strings.Contains(outcome.log, describedBuild(t, mjExecutable(t).buildID())) {
 					t.Fatal(outcome.log)
 				}
 			}

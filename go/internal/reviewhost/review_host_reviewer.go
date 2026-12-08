@@ -176,7 +176,7 @@ func prepareBlocking(ctx context.Context, work func() error) error {
 //
 // The caller cancels preparation by cancelling ctx. The error is a
 // StartRefusal.
-func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope) (prepared Prepared, failure error) {
+func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope, defaultBase bool) (prepared Prepared, failure error) {
 	{
 		stage := stages.enter(sessionID, "checking the session's project source")
 		err := prepareBlocking(ctx, func() error { return environment.ReviewRefusal(sessionID) })
@@ -235,7 +235,10 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// reviewer, and capture refusals go straight back to the caller.
 	stage = stages.enter(sessionID, "capturing the change set through the worker")
 	outcome, err := afterBackgroundWork(ctx, control.SessionGate, sessionID, deadline, func(ctx context.Context) (client.ReviewerOutcome, error) {
-		return handle.Reviewer(ctx, client.ReviewerActionCaptureDelta{Repositories: repositories})
+		return handle.Reviewer(ctx, client.ReviewerActionCaptureDelta{
+			Repositories: repositories,
+			DefaultBase:  defaultBase && protocol >= core.RelayStackedReviewProtocol,
+		})
 	})
 	stage.release()
 	if err != nil {
@@ -247,7 +250,11 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	}
 	captured := delta.Repositories
 	if len(captured) == 0 || !slices.ContainsFunc(captured, func(delta core.RepoDelta) bool { return !sameOptional(delta.BaseCommit, delta.HeadCommit) }) {
-		return Prepared{}, StartRefusal("nothing to review because base == HEAD")
+		message := "nothing to review because base == HEAD"
+		if slices.ContainsFunc(captured, func(delta core.RepoDelta) bool { return delta.Stacked != nil }) {
+			message = "nothing to review because base == HEAD; pass base: \"default\" to review against the default branch"
+		}
+		return Prepared{}, StartRefusal(message)
 	}
 	if review.TreesUnchanged(captured) {
 		return Prepared{

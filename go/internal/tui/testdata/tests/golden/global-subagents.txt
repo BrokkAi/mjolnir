@@ -1,6 +1,6 @@
 === global task choices (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
@@ -8,8 +8,8 @@
 │› ■ ACP pretty name  │ sub-agents.                                                                                  │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │ Maximum concurrent children       8                                                          │                     │
-│  │                  │   Primary and orchestrator        0 entries  ›                                               │  ───────────────────╯
-│                     │   Straightforward                 0 entries  ›                                               │  ────────── ◇   ⋯───╮
+│  │                  │   Primary and orchestrator        0 entries  ›                                               │                     │
+│                     │   Straightforward                 0 entries  ›                                               │                     │
 │                     │   Subtle                          0 entries  ›                                               │                     │
 │                     │   Oracle                          0 entries  ›                                               │                     │
 │                     │                                                                                              │                     │
@@ -41,8 +41,8 @@
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === partly configured row rejected (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
@@ -50,8 +50,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 Select a model ▾                        —                              Remove            │  ───────────────────╯
-│                     │                                                                                              │  ────────── ◇   ⋯───╮
+│  │                  │   1 Select a model ▾                        —                              Remove            │                     │
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -83,8 +83,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === straightforward (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
@@ -92,8 +92,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 shared ▾                                high ▾                         Remove            │  ───────────────────╯
-│                     │   2 smarter ▾                               Default (Harness default) ▾    Remove            │  ────────── ◇   ⋯───╮
+│  │                  │   1 shared ▾                                high ▾                         Remove            │                     │
+│                     │   2 smarter ▾                               Default (Harness default) ▾    Remove            │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -125,8 +125,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === subtle (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Subtle                                                               │                     │
@@ -134,8 +134,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 smarter ▾                               high ▾                         Remove            │  ───────────────────╯
-│                     │                                                                                              │  ────────── ◇   ⋯───╮
+│  │                  │   1 smarter ▾                               high ▾                         Remove            │                     │
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -167,8 +167,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === oracle (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Oracle                                                               │                     │
@@ -176,8 +176,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 smarter ▾                               high ▾                         Remove            │  ───────────────────╯
-│                     │                                                                                              │  ────────── ◇   ⋯───╮
+│  │                  │   1 smarter ▾                               high ▾                         Remove            │                     │
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -209,8 +209,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === cleared choice (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
@@ -218,8 +218,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name  │ sub-agents.                                                                                  │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │ Maximum concurrent children       8                                                          │                     │
-│  │                  │   Primary and orchestrator        0 entries  ›                                               │  ───────────────────╯
-│                     │   Straightforward                 0 entries  ›                                               │  ────────── ◇   ⋯───╮
+│  │                  │   Primary and orchestrator        0 entries  ›                                               │                     │
+│                     │   Straightforward                 0 entries  ›                                               │                     │
 │                     │   Subtle                          1 entry  ›                                                 │                     │
 │                     │   Oracle                          1 entry  ›                                                 │                     │
 │                     │                                                                                              │                     │
@@ -251,8 +251,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === invalid save keeps draft and reports validation (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
@@ -260,8 +260,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name  │ sub-agents.                                                                                  │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │ Maximum concurrent children       8                                                          │                     │
-│  │                  │   Primary and orchestrator        0 entries  ›                                               │  ───────────────────╯
-│                     │   Straightforward                 0 entries  ›                                               │  ────────── ◇   ⋯───╮
+│  │                  │   Primary and orchestrator        0 entries  ›                                               │                     │
+│                     │   Straightforward                 0 entries  ›                                               │                     │
 │                     │   Subtle                          1 entry  ›                                                 │                     │
 │                     │   Oracle                          1 entry  ›                                                 │                     │
 │                     │                                                                                              │                     │

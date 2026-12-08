@@ -329,3 +329,479 @@ func TestCredentialInstallReportsTheNewerFileFoundAfterWaitingForNativeLock(t *t
 		t.Fatal("the newer login was overwritten")
 	}
 }
+
+// deltaConnection drives the worker's transfer handler directly, as one relay
+// connection.
+type deltaConnection struct {
+	t        *testing.T
+	memory   core.ProjectMemoryLaunchConfig
+	transfer connectionProjectMemoryTransfer
+	tools    *core.ToolsInFlight
+}
+
+const deltaRequestID = "relay-ffffffffffffffff-18446744073709551615"
+
+func newDeltaConnection(t *testing.T, directory string, tree core.ProjectMemorySnapshot) *deltaConnection {
+	t.Helper()
+	memory := core.ProjectMemoryLaunchConfig{
+		ProjectKey:      "test",
+		Root:            filepath.Join(directory, "replica"),
+		BaselineRoot:    filepath.Join(directory, "baseline"),
+		RepositoryRoots: map[string]string{},
+	}
+	for _, root := range []string{memory.BaselineRoot, memory.Root} {
+		if err := core.RenderMemoryTree(root, &tree, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &deltaConnection{t: t, memory: memory, tools: &core.ToolsInFlight{}}
+}
+
+func (c *deltaConnection) step(action core.ProjectMemoryTransferAction) (core.ProjectMemoryTransferResult, error) {
+	c.t.Helper()
+	payload, err := applyProjectMemoryTransferRequest(&c.memory, &c.transfer, action, deltaRequestID, core.RelayProtocolVersion, c.tools)
+	if err != nil {
+		return nil, err
+	}
+	transfer, ok := payload.(core.RelayResponsePayloadProjectMemoryTransfer)
+	if !ok {
+		c.t.Fatalf("unexpected payload %#v", payload)
+	}
+	return transfer.Result, nil
+}
+
+// download reads every page of the download started announced.
+func (c *deltaConnection) download(started core.ProjectMemoryTransferResult) ([]byte, int) {
+	c.t.Helper()
+	announced, ok := started.(core.ProjectMemoryTransferResultSnapshotStarted)
+	if !ok {
+		c.t.Fatalf("no download started: %#v", started)
+	}
+	var bytes []byte
+	pages := 0
+	for {
+		result, err := c.step(core.ProjectMemoryTransferActionReadSnapshotPage{
+			TransferID: announced.TransferID,
+			Offset:     uint64(len(bytes)),
+		})
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		page, ok := result.(core.ProjectMemoryTransferResultSnapshotPage)
+		if !ok {
+			c.t.Fatalf("not a page: %#v", result)
+		}
+		chunk, err := base64.StdEncoding.DecodeString(page.Chunk)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		bytes = append(bytes, chunk...)
+		pages++
+		if page.NextOffset != uint64(len(bytes)) {
+			c.t.Fatalf("next offset %d, have %d bytes", page.NextOffset, len(bytes))
+		}
+		if page.Complete {
+			if announced.TotalBytes != uint64(len(bytes)) {
+				c.t.Fatalf("announced %d bytes, read %d", announced.TotalBytes, len(bytes))
+			}
+			return bytes, pages
+		}
+	}
+}
+
+func (c *deltaConnection) manifest(head core.ProjectMemorySnapshot) *core.ProjectMemoryTurnManifest {
+	c.t.Helper()
+	started, err := c.step(core.ProjectMemoryTransferActionBeginTurnManifest{HeadVersion: head.Version()})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, inSync := started.(core.ProjectMemoryTransferResultInSync); inSync {
+		return nil
+	}
+	bytes, _ := c.download(started)
+	var manifest core.ProjectMemoryTurnManifest
+	if err := core.DecodeGzipJSON(bytes, &manifest); err != nil {
+		c.t.Fatal(err)
+	}
+	return &manifest
+}
+
+func (c *deltaConnection) blobs(id string, digests []string) (map[string]string, int, error) {
+	c.t.Helper()
+	started, err := c.step(core.ProjectMemoryTransferActionReadTurnBlobs{ID: id, Digests: digests})
+	if err != nil {
+		return nil, 0, err
+	}
+	bytes, pages := c.download(started)
+	var batch core.ProjectMemoryBlobBatch
+	if err := core.DecodeGzipJSON(bytes, &batch); err != nil {
+		c.t.Fatal(err)
+	}
+	return batch.Blobs, pages, nil
+}
+
+func (c *deltaConnection) deliverDelta(id string, version core.TreeVersion, delta core.ProjectMemoryDeliverDelta) (core.ProjectMemoryTransferResult, error) {
+	c.t.Helper()
+	bytes, err := core.EncodeGzipJSON(delta)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	result, err := c.step(core.ProjectMemoryTransferActionBeginUpload{
+		Kind:       core.ProjectMemoryUploadKindDeliverDelta{ID: id, Version: version},
+		TotalBytes: uint64(len(bytes)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	started, ok := result.(core.ProjectMemoryTransferResultUploadStarted)
+	if !ok {
+		c.t.Fatal("upload did not start")
+	}
+	capacity, err := core.ProjectMemoryTransferRequestChunkBytes(core.RelayProtocolVersion, deltaRequestID)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	offset := uint64(0)
+	for start := 0; start < len(bytes); start += capacity {
+		chunk := bytes[start:min(start+capacity, len(bytes))]
+		if _, err := c.step(core.ProjectMemoryTransferActionAppendUpload{
+			TransferID: started.TransferID,
+			Offset:     offset,
+			Chunk:      base64.StdEncoding.EncodeToString(chunk),
+		}); err != nil {
+			return nil, err
+		}
+		offset += uint64(len(chunk))
+	}
+	return c.step(core.ProjectMemoryTransferActionCommitUpload{TransferID: started.TransferID})
+}
+
+func (c *deltaConnection) replica() core.ProjectMemorySnapshot {
+	c.t.Helper()
+	store := core.NewProjectMemoryStore(c.memory.Root)
+	snapshot, err := store.Snapshot()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return snapshot
+}
+
+func (c *deltaConnection) baseline() core.ProjectMemorySnapshot {
+	c.t.Helper()
+	store := core.NewProjectMemoryStore(c.memory.BaselineRoot)
+	snapshot, err := store.Snapshot()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return snapshot
+}
+
+func deltaIncompressible(length int) string {
+	state := uint64(0x9e37_79b9_7f4a_7c15)
+	out := make([]byte, length)
+	for index := range out {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		out[index] = byte('!' + state%90)
+	}
+	return string(out)
+}
+
+func deltaMemoryTree(files map[string]string) core.ProjectMemorySnapshot {
+	return core.ProjectMemorySnapshot{Files: files}
+}
+
+func deltaDelivered(result core.ProjectMemoryTransferResult, err error) bool {
+	if err != nil {
+		return false
+	}
+	delivered, ok := result.(core.ProjectMemoryTransferResultDelivered)
+	return ok && delivered.Outcome == core.ProjectMemoryDeliveryOutcomeDelivered
+}
+
+func TestTurnManifestServesOnlyItsFrozenSnapshotAcrossPagesAndBusyProbes(t *testing.T) {
+	temp := t.TempDir()
+	big := deltaIncompressible(10 * 1024 * 1024)
+	base := deltaMemoryTree(map[string]string{
+		"/a.md":   strings.Repeat("alpha\n", 20_000),
+		"/b.md":   "bravo\n",
+		"/big.md": big,
+	})
+	worker := newDeltaConnection(t, temp, base)
+	head := deltaMemoryTree(map[string]string{"/other.md": "canonical moved\n"})
+
+	// Nothing frozen yet.
+	if _, _, err := worker.blobs("any", []string{core.FileContentDigest("x")}); err == nil {
+		t.Fatal("blobs of a missing snapshot were served")
+	}
+
+	// A local edit and an addition make the replica differ from `base`.
+	if err := os.WriteFile(filepath.Join(worker.memory.Root, "a.md"), []byte(strings.Repeat("alpha local\n", 20_000)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worker.memory.Root, "new.md"), []byte("new\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	local := deltaMemoryTree(map[string]string{
+		"/a.md":   strings.Repeat("alpha local\n", 20_000),
+		"/b.md":   "bravo\n",
+		"/big.md": big,
+		"/new.md": "new\n",
+	})
+	manifest := worker.manifest(head)
+	if manifest == nil {
+		t.Fatal("the worker is behind head")
+	}
+	if !reflect.DeepEqual(manifest.Base, base.Manifest()) {
+		t.Fatalf("base manifest %v", manifest.Base)
+	}
+	if manifest.Tree == nil || !reflect.DeepEqual(*manifest.Tree, local.Manifest()) {
+		t.Fatalf("tree manifest %v", manifest.Tree)
+	}
+
+	// A busy probe is refused and keeps the frozen snapshot usable.
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	worker.tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	busy, err := worker.step(core.ProjectMemoryTransferActionBeginTurnManifest{HeadVersion: head.Version()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isBusy := busy.(core.ProjectMemoryTransferResultBusy); !isBusy {
+		t.Fatalf("result = %#v", busy)
+	}
+	worker.tools.RetireOwner(core.ForegroundOwnerUnowned{})
+
+	// Only the frozen contents are served, by exact digest, and a page
+	// sequence larger than one relay frame reassembles.
+	edited := core.FileContentDigest(local.Files["/a.md"])
+	blobs, pages, err := worker.blobs(manifest.ID, []string{edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blobs[edited] != local.Files["/a.md"] {
+		t.Fatal("the edited blob differs")
+	}
+	if pages < 1 {
+		t.Fatalf("pages = %d", pages)
+	}
+	bigDigest := core.FileContentDigest(big)
+	blobs, pages, err = worker.blobs(manifest.ID, []string{bigDigest, bigDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blobs) != 1 {
+		t.Fatalf("repeated digests are served once, got %d", len(blobs))
+	}
+	if blobs[bigDigest] != big {
+		t.Fatal("the big blob differs")
+	}
+	if pages <= 1 {
+		t.Fatalf("a 10 MiB blob must span relay frames, got %d", pages)
+	}
+	if _, _, err := worker.blobs(manifest.ID, []string{core.FileContentDigest("never seen")}); err == nil {
+		t.Fatal("a digest outside the snapshot was served")
+	}
+	if _, _, err := worker.blobs(manifest.ID, []string{"not-a-digest"}); err == nil {
+		t.Fatal("a malformed digest was served")
+	}
+	if _, _, err := worker.blobs("another-handout", []string{edited}); err == nil {
+		t.Fatal("another handout's blobs were served")
+	}
+
+	// Abort drops the snapshot.
+	started, err := worker.step(core.ProjectMemoryTransferActionReadTurnBlobs{
+		ID:      manifest.ID,
+		Digests: []string{core.FileContentDigest(big)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	announced, ok := started.(core.ProjectMemoryTransferResultSnapshotStarted)
+	if !ok {
+		t.Fatalf("no download: %#v", started)
+	}
+	if _, err := worker.step(core.ProjectMemoryTransferActionAbort{TransferID: announced.TransferID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := worker.blobs(manifest.ID, []string{core.FileContentDigest(big)}); err == nil {
+		t.Fatal("an aborted snapshot served blobs")
+	}
+}
+
+func TestAPurePullSendsOneManifestAndAppliesADeltaThatReusesFrozenContents(t *testing.T) {
+	temp := t.TempDir()
+	base := deltaMemoryTree(map[string]string{
+		"/a.md":    strings.Repeat("alpha\n", 20_000),
+		"/b.md":    "bravo\n",
+		"/gone.md": "gone\n",
+	})
+	worker := newDeltaConnection(t, temp, base)
+	// Canonical changed one file, deleted another and added one.
+	merged := deltaMemoryTree(map[string]string{
+		"/a.md":     strings.Repeat("alpha\n", 20_000),
+		"/b.md":     "bravo changed elsewhere\n",
+		"/added.md": "added elsewhere\n",
+	})
+
+	manifest := worker.manifest(merged)
+	if manifest == nil {
+		t.Fatal("the worker is behind head")
+	}
+	if manifest.Tree != nil {
+		t.Fatal("no local edit: one manifest")
+	}
+	if !reflect.DeepEqual(manifest.Base, base.Manifest()) {
+		t.Fatalf("base manifest %v", manifest.Base)
+	}
+
+	// The delta carries only contents the worker does not already hold.
+	known := base.ContentBlobs()
+	blobs := map[string]string{}
+	for _, text := range merged.Files {
+		if _, held := known[core.FileContentDigest(text)]; !held {
+			blobs[core.FileContentDigest(text)] = text
+		}
+	}
+	if len(blobs) != 2 {
+		t.Fatalf("blobs = %d", len(blobs))
+	}
+	delta := core.ProjectMemoryDeliverDelta{Manifest: merged.Manifest(), Blobs: blobs}
+	if !deltaDelivered(worker.deliverDelta(manifest.ID, merged.Version(), delta)) {
+		t.Fatal("the delta was not delivered")
+	}
+	if !reflect.DeepEqual(worker.replica(), merged) {
+		t.Fatalf("replica = %v", worker.replica())
+	}
+
+	// The spent snapshot cannot serve contents again, and the worker is now
+	// in sync with the head it was delivered.
+	if _, _, err := worker.blobs(manifest.ID, []string{core.FileContentDigest("bravo\n")}); err == nil {
+		t.Fatal("a spent snapshot served blobs")
+	}
+	if worker.manifest(merged) != nil {
+		t.Fatal("the worker is not in sync")
+	}
+}
+
+func TestADeltaThatDoesNotVerifyIsRefusedWithoutTouchingTheReplica(t *testing.T) {
+	temp := t.TempDir()
+	base := deltaMemoryTree(map[string]string{"/a.md": "alpha\n", "/b.md": "bravo\n"})
+	head := deltaMemoryTree(map[string]string{"/a.md": "alpha elsewhere\n", "/b.md": "bravo\n"})
+	merged := head
+	blob := func(text string) map[string]string { return map[string]string{core.FileContentDigest(text): text} }
+	honest := core.ProjectMemoryDeliverDelta{Manifest: merged.Manifest(), Blobs: blob("alpha elsewhere\n")}
+	worker := newDeltaConnection(t, temp, base)
+	untouchedReplica, untouchedBaseline := worker.replica(), worker.baseline()
+
+	for _, tc := range []struct {
+		name    string
+		delta   core.ProjectMemoryDeliverDelta
+		version core.TreeVersion
+	}{
+		{
+			"a blob that does not match its digest",
+			core.ProjectMemoryDeliverDelta{
+				Manifest: honest.Manifest,
+				Blobs:    map[string]string{core.FileContentDigest("alpha elsewhere\n"): "tampered\n"},
+			},
+			merged.Version(),
+		},
+		{
+			"a manifest digest nobody supplied",
+			core.ProjectMemoryDeliverDelta{Manifest: honest.Manifest, Blobs: map[string]string{}},
+			merged.Version(),
+		},
+		{
+			"a path that escapes the memory tree",
+			core.ProjectMemoryDeliverDelta{
+				Manifest: core.ProjectMemoryManifest{"/../escape.md": core.FileContentDigest("alpha elsewhere\n")},
+				Blobs:    honest.Blobs,
+			},
+			merged.Version(),
+		},
+		{
+			"a declared version the tree does not have",
+			honest,
+			core.TreeVersion(strings.Repeat("0", 64)),
+		},
+	} {
+		manifest := worker.manifest(head)
+		if manifest == nil {
+			t.Fatalf("%s: the worker is behind head", tc.name)
+		}
+		if _, err := worker.deliverDelta(manifest.ID, tc.version, tc.delta); err == nil {
+			t.Fatalf("%s was accepted", tc.name)
+		}
+		if !reflect.DeepEqual(worker.replica(), untouchedReplica) || !reflect.DeepEqual(worker.baseline(), untouchedBaseline) {
+			t.Fatalf("%s changed the worker", tc.name)
+		}
+		// The snapshot is spent: a retry starts from a fresh manifest.
+		if _, _, err := worker.blobs(manifest.ID, []string{core.FileContentDigest("alpha\n")}); err == nil {
+			t.Fatalf("%s: a spent snapshot served blobs", tc.name)
+		}
+	}
+
+	// A handout from another snapshot is refused before any bytes move.
+	worker.manifest(head)
+	if _, err := worker.deliverDelta("someone-else", merged.Version(), honest); err == nil {
+		t.Fatal("a handout mismatch was accepted")
+	}
+
+	// The same delta is accepted once it is the snapshot's own.
+	manifest := worker.manifest(head)
+	if manifest == nil {
+		t.Fatal("the worker is behind head")
+	}
+	if !deltaDelivered(worker.deliverDelta(manifest.ID, merged.Version(), honest)) {
+		t.Fatal("the honest delta was not delivered")
+	}
+	if !reflect.DeepEqual(worker.replica(), merged) {
+		t.Fatalf("replica = %v", worker.replica())
+	}
+}
+
+func TestADeltaUploadIsRefusedAfterTheReplicaIsSwapped(t *testing.T) {
+	temp := t.TempDir()
+	base := deltaMemoryTree(map[string]string{"/a.md": "alpha\n"})
+	head := deltaMemoryTree(map[string]string{"/a.md": "alpha elsewhere\n"})
+	worker := newDeltaConnection(t, temp, base)
+	manifest := worker.manifest(head)
+	if manifest == nil {
+		t.Fatal("the worker is behind head")
+	}
+	delta := core.ProjectMemoryDeliverDelta{
+		Manifest: head.Manifest(),
+		Blobs:    map[string]string{core.FileContentDigest("alpha elsewhere\n"): "alpha elsewhere\n"},
+	}
+
+	// An in-place reload gives the connection a different replica.
+	original := worker.memory
+	other := filepath.Join(temp, "other")
+	worker.memory.Root = filepath.Join(other, "replica")
+	worker.memory.BaselineRoot = filepath.Join(other, "baseline")
+	for _, root := range []string{worker.memory.Root, worker.memory.BaselineRoot} {
+		if err := core.RenderMemoryTree(root, &base, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := worker.deliverDelta(manifest.ID, head.Version(), delta); err == nil {
+		t.Fatal("a swapped replica must refuse the delta")
+	}
+	if !reflect.DeepEqual(worker.replica(), base) {
+		t.Fatalf("replica = %v", worker.replica())
+	}
+	if _, _, err := worker.blobs(manifest.ID, []string{core.FileContentDigest("alpha\n")}); err == nil {
+		t.Fatal("a swapped replica drops the frozen snapshot")
+	}
+
+	// The original replica was never written.
+	worker.memory = original
+	if !reflect.DeepEqual(worker.replica(), base) {
+		t.Fatalf("replica = %v", worker.replica())
+	}
+}

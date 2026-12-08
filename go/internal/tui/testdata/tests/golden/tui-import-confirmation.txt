@@ -1,14 +1,14 @@
 === scratch repository excluded from workspace (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │hel ───────                                                                                                           │
 │› ■ ACP pre                                                                                                           │
 │  Stopped    ╭ × Confirm import ───────────────────────────────────────────────────────────────────────╮              │
-│  │ No mess  │These checkouts have uncommitted changes:                                                │  ────────────╯
-│  │          │/work/repo — 1 tracked change · 2 untracked paths                                        │  ─── ◇   ⋯───╮
+│  │ No mess  │These checkouts have uncommitted changes:                                                │              │
+│  │          │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
 │             │                                                                                         │              │
 │             │These scratch repositories are in temporary directories and stay outside the import:     │              │
 │             │/tmp/mj-golden-scratch                                                                   │              │
@@ -31,16 +31,16 @@
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 
 === daemon registration cannot be cancelled (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› ■ ACP pretty name               ◇ ⋯ ││                                                                              │
+│› ■ ACP pretty name               ◇ ⋯ ││                               ✦  M J O L N I R                               │
 │  Stopped                                                                                                             │
-│  │ No mess                                                                                               ────────────╯
-│  │          ╭ × Importing session · progress 1/? ─────────────────────────────────────────────────────╮  ─── ◇   ⋯───╮
+│  │ No mess                                                                                                           │
+│  │          ╭ × Importing session · progress 1/? ─────────────────────────────────────────────────────╮              │
 │             │Imported session                                                                         │              │
 │             │                                                                                         │              │
 │             │Registering on the daemon — cannot be cancelled.                                         │              │

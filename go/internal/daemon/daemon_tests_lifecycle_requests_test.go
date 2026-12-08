@@ -283,8 +283,9 @@ func TestSuspendAcceptanceSurvivesClientDisconnectDuringCheckpoint(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal("the checkpoint never started")
 	}
-	if !state.CloseIsRequested("session-1") {
-		t.Fatal("the Suspend is not holding the session's close")
+	// This synthetic lifecycle has not persisted a suspension intent.
+	if state.CloseIsRequested("session-1") {
+		t.Fatal("the synthetic Suspend registered a close it never persisted")
 	}
 	type completed struct {
 		completion client.LifecycleCompletion

@@ -226,8 +226,9 @@ By default Mjolnir sends recent prompt and reply text to Jev, a hosted classifie
 ## Bring in a session from another tool (optional)
 
 The Import tab of the session dialog (`prefix+g`) and `mj import` adopt a
-session you started directly in Claude Code, Codex, Kimi Code, Grok Build, or
-Muse Code. OpenCode sessions use a SQLite store that is not importable yet, and DSH sessions are not importable yet either. Import leaves
+session you started directly in Claude Code, Codex, Kimi Code, Grok Build,
+Muse Code, OpenCode, DSH, or Antigravity CLI. OpenCode imports SQLite sessions,
+and DSH imports dsh-acp session records. Import leaves
 your repository unchanged. For a bare Git project, the dialog shows any
 uncommitted changes and offers **Create isolated checkout**. Select it to
 resume in a clean managed clone, or clear it to use the original checkout

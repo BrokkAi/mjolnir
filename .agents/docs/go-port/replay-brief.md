@@ -6,6 +6,14 @@ rules (which Go package replaces which Rust library, naming, serde, tests).
 This brief adds the rules for one job: bringing `go/` forward by replaying the
 Rust commits it has not seen yet.
 
+Rust's mj-cli glob-imports mj_daemon::pollers. In Go, any newly used
+pollers type or helper referenced by cli belongs in go/internal/daemonfeed,
+which imports only client, core, sessionruntime, and targets among workspace
+packages. Operations requiring daemon-private state go behind cli.DaemonHooks,
+wired by go/cmd/mj. Never add an internal/cli to internal/daemon import;
+a CI test enforces this boundary. The logfmt package is also an exception to
+the one-package-per-crate rule.
+
 ## What a replay is
 
 `go/RUST_TARGET` names the Rust commit the Go build is meant to match

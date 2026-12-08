@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -198,6 +197,12 @@ type workerCommandRun struct {
 // workerCommandPrepareHarness prepares an exact managed harness without
 // starting a session worker.
 type workerCommandPrepareHarness struct {
+	config string
+}
+
+// workerCommandLaunch launches a detached native worker (Windows only).
+type workerCommandLaunch struct {
+	root   string
 	config string
 }
 
@@ -422,6 +427,7 @@ func (workerCommandBuildID) isWorkerCommand()                {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandLaunch) isWorkerCommand()                 {}
 func (workerCommandProxy) isWorkerCommand()                  {}
 func (workerCommandAcpSupervisor) isWorkerCommand()          {}
 func (workerCommandExportCheckpoint) isWorkerCommand()       {}
@@ -465,40 +471,28 @@ var testHookEnvironment = []string{
 }
 
 func writeWorkerExitRecord(root string, reason string) {
-	writeWorkerExitRecordDetails(root, reason, nil, nil)
-}
-
-// writeWorkerExitRecordDetails writes the exit record, plus the sentence a
-// refusal wants the person who asked to read.
-//
-// A worker refuses before it has a control socket, so this file is its only
-// way to say anything. The controller lifts `refusal` back onto the error
-// chain, which turns the failure into a 409 carrying this text instead of a
-// generic 500.
-func writeWorkerExitRecordDetails(
-	root string,
-	reason string,
-	refusal *string,
-	startupFailure *core.WorkerHarnessStartupFailure,
-) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return
 	}
-	if err := worker.WriteWithRecentLog(root, reason, refusal, startupFailure, core.StderrWriter().RecentLog()); err != nil {
+	if err := worker.WriteWithRecentLog(root, reason, nil, nil, core.StderrWriter().RecentLog()); err != nil {
 		core.DiagnosticStderr("Mjolnir: could not write worker exit record: %v", err)
 	}
 }
 
-// lastWordsRoot is the root installWorkerLastWords recorded; empty before.
-var lastWordsRoot string
+// lastWordsRoot and lastWordsGate are what installWorkerLastWords recorded.
+var (
+	lastWordsRoot string
+	lastWordsGate worker.ExitRecordGate
+)
 
 // installWorkerLastWords makes a panic leave its message in root's exit
 // record (Rust's panic hook). Go has no process-wide panic hook: the
 // goroutine that may panic defers recordWorkerLastWords, which records the
 // panic and raises it again. The hook never chains to a default handler
 // that writes elsewhere: stderr is a disk-backed worker log.
-func installWorkerLastWords(root string) {
+func installWorkerLastWords(root string, gate worker.ExitRecordGate) {
 	lastWordsRoot = root
+	lastWordsGate = gate
 }
 
 // recordWorkerLastWords is the deferred half of installWorkerLastWords: it
@@ -512,7 +506,8 @@ func recordWorkerLastWords() {
 	reason := "panic: " + core.PanicMessage(recovered)
 	core.DiagnosticStderr("%s", reason)
 	if lastWordsRoot != "" {
-		writeWorkerExitRecord(lastWordsRoot, reason)
+		root := lastWordsRoot
+		lastWordsGate.RecordOnceNonblocking(func() { writeWorkerExitRecord(root, reason) })
 	}
 	panic(recovered)
 }
@@ -616,12 +611,17 @@ func Main() int {
 	exitRoot := ""
 	if owner != nil {
 		exitRoot = owner.Root()
-		installWorkerLastWords(exitRoot)
-		worker.RecordStartupStep(exitRoot, "start")
+		installWorkerLastWords(exitRoot, owner.ExitGate())
 	}
 	err = func() error {
 		if exitRoot != "" {
 			defer recordWorkerLastWords()
+			// The job comes before the startup record, so a failure to
+			// create it leaves no stale record of a started worker.
+			if err := setupWorkerJob(); err != nil {
+				return err
+			}
+			worker.RecordStartupStep(exitRoot, "start")
 		}
 		return runWorker(parsed, exitRoot, owner)
 	}()
@@ -638,18 +638,11 @@ func Main() int {
 		core.DiagnosticStderr("%s", refused)
 		return checkpoint.ExportRefusedExitCode
 	}
-	if err != nil {
-		slog.Error("Mjolnir worker exited with an error", "error", err.Error())
-		if exitRoot != "" {
-			var refusal *string
-			if found, ok := core.RefusalOf(err); ok {
-				message := found.Message()
-				refusal = &message
-			}
-			writeWorkerExitRecordDetails(exitRoot, worker.WorkerExitReason(err), refusal, harnessStartupFailure(err))
-		}
-	} else if exitRoot != "" {
-		writeWorkerExitRecord(exitRoot, "worker stopped")
+	// Errors from the worker run itself are recorded by RunDaemonOwned before
+	// it disconnects its clients; this covers the rest, serialized through
+	// the same exit gate.
+	if owner != nil {
+		recordWorkerExit(owner, err)
 	}
 	// Rust drops the root's ownership as main returns, before it reports.
 	if owner != nil {
@@ -659,6 +652,20 @@ func Main() int {
 		return reportMainError(err)
 	}
 	return 0
+}
+
+// recordWorkerExit writes the worker's exit record for result, unless one
+// was already written. An exportRefused is a precondition the caller can
+// fix and has its own exit path, so it leaves no record.
+func recordWorkerExit(owner *worker.WorkerRootOwner, result error) {
+	var refused exportRefused
+	switch {
+	case result == nil:
+		owner.ExitGate().RecordOnce(func() { writeWorkerExitRecord(owner.Root(), "worker stopped") })
+	case errors.As(result, &refused):
+	default:
+		owner.RecordExitError(result)
+	}
 }
 
 // runInspectRoot answers `worker inspect-root` on standard output, before any
@@ -700,20 +707,6 @@ func runInspectRoot(inspect workerCommandInspectRoot) int {
 			Error string `json:"error"`
 		}{err.Error()}), 1)
 	}
-}
-
-// harnessStartupFailure is the WorkerHarnessStartupFailure err carries, if
-// any.
-func harnessStartupFailure(err error) *core.WorkerHarnessStartupFailure {
-	var failure core.WorkerHarnessStartupFailure
-	if errors.As(err, &failure) {
-		return &failure
-	}
-	var pointer *core.WorkerHarnessStartupFailure
-	if errors.As(err, &pointer) && pointer != nil {
-		return pointer
-	}
-	return nil
 }
 
 // reportMainError prints err as Rust prints the error a `main` returns
@@ -783,6 +776,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandLaunch:
+		return launchDetachedWorker(command)
 	case workerCommandProxy:
 		return worker.Proxy(ctx, command.root)
 	case workerCommandDiscoverConfig:
@@ -796,6 +791,10 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		config, err := worker.DiscoverProfileConfig(ctx, spec)
 		if err != nil {
+			// The caller reads stdout for the reason it may show; the log on
+			// stderr stays diagnostics.
+			core.DiagnosticStdout("%v", err)
+			_ = os.Stdout.Sync()
 			return err
 		}
 		return printJSONLine(config)
@@ -804,7 +803,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		return worker.RunACPSupervisor(ctx, spec)
+		return finishAcpSupervisor(worker.RunACPSupervisor(ctx, spec))
 	case workerCommandAuthorizedKeys:
 		switch keys := command.command.(type) {
 		case authorizedKeysCommandInstall:

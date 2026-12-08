@@ -36,6 +36,9 @@ const workerSweep time.Duration = 5 * time.Second
 // rest of that trait is complete.
 type mailboxRecipients interface {
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	// ChildParkSnapshot is the recipient's record and whether it is parked or
+	// parking, read together.
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool)
 	UnparkSubagent(ctx context.Context, sessionID string) error
 }
 
@@ -402,7 +405,26 @@ func deliverSessionEventsWithMachine(ctx context.Context, state mailboxRecipient
 			}
 			return wait.Key, true
 		}
-		switch outcome := delivery.(type) {
+		sweep, isSweep := delivery.(sweepDeliveryDelivery)
+		if closed, isClosed := delivery.(sweepDeliveryClosed); isClosed {
+			committed, err := commitClosedRefusal(ctx, machine, sessionID, closed.reason)
+			switch {
+			case err != nil:
+				slog.Warn("closed recipient settlement failed; delivery will retry",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", errorChainText(err))
+				return entry.EventKey, true
+			case committed:
+				noteSettled(sessionID, entry.EventKey, createdAtMs, "settled")
+			default:
+				noteWaiting(sessionID, entry.EventKey, createdAtMs, "recipient reopened; delivery will retry", nil)
+				return entry.EventKey, true
+			}
+			continue
+		}
+		if !isSweep {
+			panic(fmt.Sprintf("unknown sweep delivery %T", delivery))
+		}
+		switch outcome := sweep.value.(type) {
 		case store.MailboxEventDeliveryAccepted:
 			persist, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultAccepted{Ordinal: outcome.Value}})).(core.DeliveryEffectPersistRow)
 			if !ok {
@@ -472,22 +494,65 @@ func deliverSessionEventsWithMachine(ctx context.Context, state mailboxRecipient
 				"session_id", sessionID, "event_key", entry.EventKey, "reason", outcome.Value)
 			noteSettled(sessionID, entry.EventKey, createdAtMs, "settled")
 		default:
-			panic(fmt.Sprintf("unknown mailbox event delivery %T", delivery))
+			panic(fmt.Sprintf("unknown mailbox event delivery %T", sweep.value))
 		}
 	}
 	return "", false
+}
+
+// commitClosedRefusal persists the refusal of a closed recipient, once the
+// row still says the recipient is closed. It answers whether the row settled:
+// false means the recipient reopened, and the delivery retries.
+func commitClosedRefusal(ctx context.Context, machine *core.RecipientDelivery, sessionID string, reason string) (bool, error) {
+	persist, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultFailed{Reason: reason}})).(core.DeliveryEffectPersistRow)
+	if !ok {
+		panic("closed refusal must persist a row")
+	}
+	failed, ok := persist.Event.(core.RowEventFailed)
+	if !ok {
+		panic("closed refusal must persist a row")
+	}
+	settled, workErr, taskErr := mailboxBlocking(ctx, func() (bool, error) {
+		return store.SettleMailboxEventIfClosed(sessionID, persist.Key, failed.Reason)
+	})
+	var err error
+	switch {
+	case taskErr != nil:
+		err = fmt.Errorf("closed mailbox settlement task failed: %w", taskErr)
+	case workErr != nil:
+		err = workErr
+	}
+	if err == nil && settled {
+		core.DeliveryStep(machine, core.DeliveryEventRowCommitted{})
+	} else {
+		core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+	}
+	return settled && err == nil, err
+}
+
+// sweepDelivery is how one delivery attempt of a sweep ended: as the store
+// reports it, or because the recipient is closed for good.
+//
+//sumtype:decl
+type sweepDelivery interface{ isSweepDelivery() }
+
+type sweepDeliveryDelivery struct{ value store.MailboxEventDelivery }
+
+type sweepDeliveryClosed struct{ reason string }
+
+func (sweepDeliveryDelivery) isSweepDelivery() {}
+func (sweepDeliveryClosed) isSweepDelivery()   {}
+
+func sweepOf(delivery store.MailboxEventDelivery) sweepDelivery {
+	return sweepDeliveryDelivery{value: delivery}
 }
 
 // Rust notes: param 6 pattern `(command_id, attempt_id)`
 func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients, sessions *sessionruntime.SessionManagerControl, sessionID string, event core.MailboxEvent, unparkParked bool, machine *core.RecipientDelivery, commandIDAttemptID struct {
 	V0 string
 	V1 string
-}) (store.MailboxEventDelivery, error) {
+}) (sweepDelivery, error) {
 	commandID, attemptID := commandIDAttemptID.V0, commandIDAttemptID.V1
-	record, known := state.SessionRecord(sessionID)
-	if !known {
-		return mailboxDeliveryPending("the daemon has no record of the session"), nil
-	}
 	moving := false
 	switch event.Body.(type) {
 	case core.MailboxEventBodySessionMessage, core.MailboxEventBodyParentMessage:
@@ -507,9 +572,15 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		moving = active
 	default:
 	}
+	// Classified after the Move lookup, in one owner read, so a park that
+	// finished meanwhile is not mistaken for a running child.
+	record, life, known := state.ChildParkSnapshot(sessionID)
+	if !known {
+		return sweepOf(mailboxDeliveryPending("the daemon has no record of the session")), nil
+	}
 	observation := core.DeliveryEventRecipientObserved{
 		Moving: moving,
-		Parked: record.State == core.SessionStateParked,
+		Parked: life.WantsWake(),
 		Unpark: unparkParked,
 	}
 	var wake error
@@ -519,14 +590,14 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	}
 	switch observed[0].(type) {
 	case core.DeliveryEffectHoldMoving:
-		return mailboxDeliveryPending("the session is moving"), nil
+		return sweepOf(mailboxDeliveryPending("the session is moving")), nil
 	case core.DeliveryEffectHoldParked:
-		return mailboxDeliveryPending("the session is parked"), nil
+		return sweepOf(mailboxDeliveryPending("the session is parked")), nil
 	case core.DeliveryEffectUnpark:
 		wake = state.UnparkSubagent(ctx, sessionID)
 		refreshed, found := state.SessionRecord(sessionID)
 		if !found {
-			return mailboxDeliveryPending("the daemon has no record of the session"), nil
+			return sweepOf(mailboxDeliveryPending("the daemon has no record of the session")), nil
 		}
 		record = refreshed
 	case core.DeliveryEffectProceed:
@@ -534,29 +605,54 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		core.DeliveryEffectDeferred, core.DeliveryEffectHold, core.DeliveryEffectRefuse:
 		panic("recipient observation has one effect")
 	}
-	cause := "Child startup failed"
-	if record.LastError != nil {
-		cause = *record.LastError
+	snapshot, workErr, taskErr := mailboxBlocking(ctx, func() (store.ActorSubmissionSnapshot, error) {
+		return store.ActorSubmissionCheck(sessionID, nil)
+	})
+	if taskErr != nil {
+		return nil, fmt.Errorf("recipient disposition check task failed: %w", taskErr)
 	}
-	detail := cause
-	if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); parentMessage {
-		detail = fmt.Sprintf("%s. %s", cause, core.FailedChildCloseGuidance)
+	if workErr != nil {
+		return nil, workErr
 	}
-	// A failed child that must be unparked is refused, as it was before the
-	// readiness event carried the recipient's disposition.
-	disposition := core.RecipientDispositionOf(&record.State, nil, nil, record.Archived, false, false)
-	if record.State == core.SessionStateError && unparkParked {
-		disposition = core.RecipientDispositionClosedForGood
+	var disposition core.RecipientDisposition
+	if snapshot.State != nil {
+		disposition = core.RecipientDispositionOf(snapshot.State, snapshot.CloseKind, nil, snapshot.Archived, snapshot.IsSubagent, snapshot.ResumeWithParent)
+	} else {
+		current := record.State
+		disposition = core.RecipientDispositionOf(&current, nil, nil, record.Archived, false, false)
+	}
+	effectiveState := record.State
+	if snapshot.State != nil {
+		effectiveState = *snapshot.State
+	}
+	var detail string
+	if effectiveState == core.SessionStateError || effectiveState == core.SessionStateStartupCleanup {
+		cause := "Child startup failed"
+		if record.LastError != nil {
+			cause = *record.LastError
+		}
+		detail = cause
+		if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); parentMessage {
+			detail = fmt.Sprintf("%s. %s", cause, core.FailedChildCloseGuidance)
+		}
+	} else {
+		detail = "recipient closed before delivery was confirmed"
+	}
+	refuseClosed := unparkParked
+	switch event.Body.(type) {
+	case core.MailboxEventBodyParentMessage, core.MailboxEventBodySessionMessage:
+		refuseClosed = true
+	default:
 	}
 	readiness := core.DeliveryStep(machine, core.DeliveryEventRecipientReady{
-		State:        record.State,
+		State:        effectiveState,
 		Disposition:  disposition,
-		RefuseClosed: unparkParked,
+		RefuseClosed: refuseClosed,
 		Failure:      detail,
 	})
 	if len(readiness) == 1 {
 		if refuse, ok := readiness[0].(core.DeliveryEffectRefuse); ok {
-			return store.MailboxEventDeliveryFailed{Value: refuse.Reason}, nil
+			return sweepDeliveryClosed{reason: refuse.Reason}, nil
 		}
 	}
 	if wake != nil {
@@ -567,7 +663,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	}
 	switch effect := readiness[0].(type) {
 	case core.DeliveryEffectHold:
-		return store.MailboxEventDeliveryPending{Value: effect.Reason}, nil
+		return sweepOf(store.MailboxEventDeliveryPending{Value: effect.Reason}), nil
 	case core.DeliveryEffectProceed:
 	case core.DeliveryEffectSubmit, core.DeliveryEffectPersistRow, core.DeliveryEffectWait, core.DeliveryEffectReady,
 		core.DeliveryEffectDeferred, core.DeliveryEffectRefuse, core.DeliveryEffectHoldMoving, core.DeliveryEffectHoldParked,
@@ -580,7 +676,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		return nil, err
 	}
 	if handle == nil {
-		return mailboxDeliveryPending("the session manager does not hold the session"), nil
+		return sweepOf(mailboxDeliveryPending("the session manager does not hold the session")), nil
 	}
 	view := handle.View.Borrow()
 	protocol := store.PublishedWorkerRelayProtocol(&view)
@@ -608,9 +704,9 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	}
 	switch effect := workerObserved[0].(type) {
 	case core.DeliveryEffectRefuse:
-		return store.MailboxEventDeliveryFailed{Value: effect.Reason}, nil
+		return sweepOf(store.MailboxEventDeliveryFailed{Value: effect.Reason}), nil
 	case core.DeliveryEffectHold:
-		return store.MailboxEventDeliveryPending{Value: effect.Reason}, nil
+		return sweepOf(store.MailboxEventDeliveryPending{Value: effect.Reason}), nil
 	case core.DeliveryEffectProceed:
 	case core.DeliveryEffectSubmit, core.DeliveryEffectPersistRow, core.DeliveryEffectWait, core.DeliveryEffectReady,
 		core.DeliveryEffectDeferred, core.DeliveryEffectHoldMoving, core.DeliveryEffectHoldParked, core.DeliveryEffectUnpark:
@@ -627,7 +723,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		return nil, workErr
 	}
 	if !started {
-		return store.MailboxEventDeliveryDiscarded{}, nil
+		return sweepOf(store.MailboxEventDeliveryDiscarded{}), nil
 	}
 	recorded := core.DeliveryStep(machine, core.DeliveryEventAttemptRecorded{})
 	if len(recorded) != 1 {
@@ -646,11 +742,11 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 			}
 			var refusal sessionruntime.SubmitRefusalCode
 			if errors.As(err, &refusal) && refusal.Code == core.RelayErrorCodeInvalidRequest {
-				return store.MailboxEventDeliveryFailed{Value: "The child's quota stop was superseded by newer work."}, nil
+				return sweepOf(store.MailboxEventDeliveryFailed{Value: "The child's quota stop was superseded by newer work."}), nil
 			}
 			return nil, err
 		}
-		return store.MailboxEventDeliveryAccepted{Value: ordinal}, nil
+		return sweepOf(store.MailboxEventDeliveryAccepted{Value: ordinal}), nil
 	}
 	if protocol == nil {
 		panic("worker protocol was checked")
@@ -660,7 +756,10 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	if err != nil && timedOut(timeout, ctx, err) {
 		return nil, errors.New("mailbox command acknowledgement timed out")
 	}
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	return sweepOf(result), nil
 }
 
 // timedOut reports whether err is the delivery timeout expiring, not the

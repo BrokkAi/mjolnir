@@ -542,22 +542,27 @@ func lifecycleOwnsWorkerTarget(kind lifecycleKind, state *core.SessionState) boo
 }
 
 // Whether an operation admitted on a record in this durable state starts
-// committed, so that nothing can cancel it ([`LifecycleControl`]).
-//
-// A failed startup's teardown must finish. A close or a Restart admitted on a
-// record that already says `Destroying` was past its point of no return
-// before this daemon started: its checkpoint is sealed, or a child's final
-// conversation is durable, and stopping cleanup now only strands the target.
+// committed, so that nothing can cancel it ([`LifecycleControl`]). The rule is
+// `move_machine::lifecycle_starts_committed`, which `admit` and the models use.
 func lifecycleStartsCommitted(kind lifecycleKind, state *core.SessionState) bool {
-	if kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup {
-		return true
-	}
+	var commitKind core.CommitKind
 	switch kind {
-	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
-		return state != nil && *state == core.SessionStateDestroying
+	case lifecycleKindPark:
+		commitKind = core.CommitKindPark
+	case lifecycleKindCleanup:
+		commitKind = core.CommitKindCleanup
+	case lifecycleKindStartupCleanup:
+		commitKind = core.CommitKindStartupCleanup
+	case lifecycleKindSuspend:
+		commitKind = core.CommitKindSuspend
+	case lifecycleKindRestart:
+		commitKind = core.CommitKindRestart
+	case lifecycleKindUpgradeContainer:
+		commitKind = core.CommitKindUpgradeContainer
 	default:
-		return false
+		commitKind = core.CommitKindOther
 	}
+	return core.LifecycleStartsCommitted(commitKind, state != nil && *state == core.SessionStateDestroying)
 }
 
 // How a stop request has to be carried out, given the durable record.
@@ -641,6 +646,8 @@ func newLifecycleProgress() lifecycleProgress {
 }
 
 type activeLifecycle struct {
+	permanentClose  bool
+	closeHold       *core.CloseKindGuard
 	origin          core.LifecycleOrigin
 	moveOperationID *string
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
@@ -707,10 +714,10 @@ func (a *activeLifecycle) isJoinable() bool {
 	return a.isRunning() && !a.control.cancelAccepted()
 }
 
-func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool) error {
+func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool, permanentClose bool) error {
 	sameRequest := (a.requestKey == nil) == (key == nil) && (key == nil || *a.requestKey == *key)
 	sameWorkspace := workspace == nil || (a.resumeWorkspaceID != nil && *a.resumeWorkspaceID == *workspace)
-	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace, true) {
+	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace, !permanentClose || a.permanentClose) {
 	case core.JoinDecisionDifferentRequest:
 		return fmt.Errorf("another lifecycle request with different selections is already running for session %s", sessionID)
 	case core.JoinDecisionDifferentOperation:
@@ -858,7 +865,7 @@ type daemonLifecycleResultMove struct {
 }
 
 type daemonLifecycleResultPark struct {
-	value controller.ParkOutcome
+	value core.ParkOutcome
 }
 
 func (daemonLifecycleResultDone) isDaemonLifecycleResult()            {}

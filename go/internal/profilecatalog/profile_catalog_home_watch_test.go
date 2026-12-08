@@ -10,7 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,9 +18,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func pollHome(t *testing.T, home string, previous *homeFiles) homeFiles {
+func pollHome(t *testing.T, home string, kind core.HarnessKind, previous *homeFiles) homeFiles {
 	t.Helper()
-	files, ok := pollHomeFiles(home, previous)
+	files, ok := pollHomeFiles(home, kind, previous)
 	if !ok {
 		t.Fatal("the home could not be polled")
 	}
@@ -29,8 +29,8 @@ func pollHome(t *testing.T, home string, previous *homeFiles) homeFiles {
 
 func TestHomeWatchDigestTracksContentNotMetadata(t *testing.T) {
 	home := t.TempDir()
-	absent := pollHome(t, home, nil)
-	unchanged := pollHome(t, home, &absent)
+	absent := pollHome(t, home, core.HarnessKindCodex, nil)
+	unchanged := pollHome(t, home, core.HarnessKindCodex, &absent)
 	if absent.digest != unchanged.digest {
 		t.Fatal("no edit, no change")
 	}
@@ -39,7 +39,7 @@ func TestHomeWatchDigestTracksContentNotMetadata(t *testing.T) {
 	if err := os.WriteFile(config, []byte("model = \"one\"\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	written := pollHome(t, home, &absent)
+	written := pollHome(t, home, core.HarnessKindCodex, &absent)
 	if absent.digest == written.digest {
 		t.Fatal("a new catalog input is an edit")
 	}
@@ -47,22 +47,89 @@ func TestHomeWatchDigestTracksContentNotMetadata(t *testing.T) {
 	if err := os.WriteFile(config, []byte("model = \"one\"\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if written.digest != pollHome(t, home, &written).digest {
+	if written.digest != pollHome(t, home, core.HarnessKindCodex, &written).digest {
 		t.Fatal("rewriting identical content is metadata, not an edit")
 	}
 
 	if err := os.WriteFile(config, []byte("model = \"two\"\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if written.digest == pollHome(t, home, &written).digest {
+	if written.digest == pollHome(t, home, core.HarnessKindCodex, &written).digest {
 		t.Fatal("changed content is an edit")
 	}
 
 	if err := os.Remove(config); err != nil {
 		t.Fatal(err)
 	}
-	if written.digest == pollHome(t, home, &written).digest {
+	if written.digest == pollHome(t, home, core.HarnessKindCodex, &written).digest {
 		t.Fatal("a deleted input is an edit")
+	}
+}
+
+func TestHomeWatchTellsMissingUnreadableAndRegularInputsApart(t *testing.T) {
+	home := t.TempDir()
+	patch := filepath.Join(home, core.DshSdkProfilePatchPath)
+	if err := os.MkdirAll(filepath.Dir(patch), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(patch, []byte("plugins: []\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	setModified(t, patch, time.Now().Add(-2*recentEditWindow))
+	kind := core.HarnessKindDsh
+	index := slices.Index(kind.CatalogInputPaths(), core.DshSdkProfilePatchPath)
+	if index < 0 {
+		t.Fatal("DSH does not watch its SDK patch")
+	}
+	read := pollHome(t, home, kind, nil)
+	if read.inputs[index].kind != watchedRegular {
+		t.Fatalf("%+v", read.inputs[index])
+	}
+
+	// The state an unreadable pass left. The file is old and its stat
+	// matches, so only an unreadable input never being reused brings the
+	// content back once its permissions are fixed.
+	unreadable := homeFiles{inputs: slices.Clone(read.inputs), digest: read.digest}
+	unreadable.inputs[index] = watchedInput{kind: watchedUnreadable}
+	unreadable.digest = homeDigest(kind, unreadable.inputs)
+	repaired := pollHome(t, home, kind, &unreadable)
+	if repaired.inputs[index] != read.inputs[index] {
+		t.Fatalf("%+v != %+v", repaired.inputs[index], read.inputs[index])
+	}
+	if repaired.digest == unreadable.digest {
+		t.Fatal("repairing the input did not change the digest")
+	}
+	if repaired.digest != read.digest {
+		t.Fatal("the repaired digest differs from the first read")
+	}
+
+	// A directory in the file's place is unreadable, digests apart from the
+	// file and from nothing at all, and stays so until it goes.
+	if err := os.Remove(patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(patch, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	directoryState := pollHome(t, home, kind, &read)
+	if directoryState.inputs[index] != (watchedInput{kind: watchedUnreadable}) {
+		t.Fatalf("%+v", directoryState.inputs[index])
+	}
+	if directoryState.digest == read.digest {
+		t.Fatal("a directory digests like the file")
+	}
+	if pollHome(t, home, kind, &directoryState).digest != directoryState.digest {
+		t.Fatal("an unchanged directory is an edit")
+	}
+	if err := os.Remove(patch); err != nil {
+		t.Fatal(err)
+	}
+	missing := pollHome(t, home, kind, &directoryState)
+	if missing.inputs[index] != (watchedInput{kind: watchedMissing}) {
+		t.Fatalf("%+v", missing.inputs[index])
+	}
+	if missing.digest == directoryState.digest || missing.digest == read.digest {
+		t.Fatal("a missing input digests like another state")
 	}
 }
 
@@ -73,11 +140,15 @@ func TestHomeWatchRehashCatchesASameSizeRewriteWithAnUnchangedStat(t *testing.T)
 	if err := os.WriteFile(config, []byte("model = \"one\"\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	first := pollHome(t, home, nil)
-	if first.inputs[0].stat == nil || !first.inputs[0].stat.hasMtime {
-		t.Fatalf("the first poll recorded no mtime: %+v", first.inputs[0].stat)
+	first := pollHome(t, home, core.HarnessKindCodex, nil)
+	if first.inputs[0].kind != watchedRegular {
+		t.Fatal("the written file is a regular input")
 	}
-	storedMtime := time.Unix(0, first.inputs[0].stat.mtime)
+	stat := first.inputs[0].stat
+	if !stat.hasMtime {
+		t.Fatalf("the first poll recorded no mtime: %+v", stat)
+	}
+	storedMtime := time.Unix(0, stat.mtime)
 
 	// A rewrite that keeps the byte length and restores the mtime is
 	// invisible to the stat; only the recency re-hash catches it, the way a
@@ -86,9 +157,9 @@ func TestHomeWatchRehashCatchesASameSizeRewriteWithAnUnchangedStat(t *testing.T)
 		t.Fatal(err)
 	}
 	setModified(t, config, storedMtime)
-	rewritten := pollHome(t, home, &first)
-	if !reflect.DeepEqual(first.inputs[0].stat, rewritten.inputs[0].stat) {
-		t.Fatalf("stat %+v, want %+v", rewritten.inputs[0].stat, first.inputs[0].stat)
+	rewritten := pollHome(t, home, core.HarnessKindCodex, &first)
+	if rewritten.inputs[0].kind != watchedRegular || rewritten.inputs[0].stat != stat {
+		t.Fatalf("stat %+v, want %+v", rewritten.inputs[0], stat)
 	}
 	if first.digest == rewritten.digest {
 		t.Fatal("a same-size rewrite with an unchanged stat is still an edit")

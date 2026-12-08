@@ -16,7 +16,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -188,7 +187,8 @@ func sshBareChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		ssh := core.SshTargetFromSshConnection(&bare.SSH)
 		check, reachable := sshBareCheck(id, &ssh, executor)
 		found = append(found, check)
-		if reachable {
+		// A Windows session has no `gh` rules to check.
+		if reachable && !ssh.Os.IsWindows() {
 			found = append(found, githubAccessCheck(
 				"github.ssh-bare."+id,
 				"GitHub access from target "+id,
@@ -857,7 +857,7 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, execut
 	}
 
 	observation, err := targets.ObserveSSHAppleContainer(ssh, executor)
-	check := appleContainerObservationCheck(checkID, title, sessionruntime.Result[targets.AppleContainerObservation]{Value: observation, Err: err})
+	check := appleContainerObservationCheck(checkID, title, Result[targets.AppleContainerObservation]{Value: observation, Err: err})
 	if (check.Status != CheckStatusReady && check.Status != CheckStatusWarning) ||
 		(!smoke && check.Status == CheckStatusWarning) {
 		return check

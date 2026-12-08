@@ -9515,7 +9515,8 @@ func TestReserveSuspendRecheckRejectsSpoiledOrCancelledCut(t *testing.T) {
 		}
 		switch row {
 		case 0:
-			if _, ok := reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn); !ok {
+			if reason, ok := reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn); !ok ||
+				reason.Detail == nil || *reason.Detail != "relay state changed while suspend was checking the session" {
 				t.Fatalf("%#v", reservation.Refused)
 			}
 		case 1:
@@ -9523,7 +9524,8 @@ func TestReserveSuspendRecheckRejectsSpoiledOrCancelledCut(t *testing.T) {
 				t.Fatalf("%#v", reservation.Refused)
 			}
 		default:
-			if _, ok := reservation.Refused.(core.SuspendBusyReasonActiveCheckpointBarrier); !ok {
+			if reason, ok := reservation.Refused.(core.SuspendBusyReasonActiveCheckpointBarrier); !ok ||
+				reason.Detail == nil || *reason.Detail != "this suspend reservation was already cancelled or released; a new mj suspend starts a fresh request" {
 				t.Fatalf("%#v", reservation.Refused)
 			}
 		}
@@ -9552,8 +9554,57 @@ func TestReserveSuspendRecheckRefusesBufferedTurnBeforeBarrierReady(t *testing.T
 	if !ok || reservation.Ordinal != nil {
 		t.Fatalf("%#v", second)
 	}
-	if _, ok := reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn); !ok {
+	if reason, ok := reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn); !ok || reason.Detail == nil {
 		t.Fatalf("%#v", reservation.Refused)
+	}
+}
+
+// Hard-won: #1846: idle sessions refused suspend while the last turn's assessment stayed Pending or Failed.
+func TestReserveSuspendAcceptsAnIdleSessionWithAnUnclassifiedAssessment(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		temp := t.TempDir()
+		relay := readySuspendRelay(temp)
+		submitRelay(relay, "user-turn", prompt("Do the work."))
+		rtMust(relay.ClaimPendingCommands(true))
+		finishPrompt(relay, "user-turn")
+		rtNoErr(relay.preparePendingAssessment())
+		if failed {
+			pending, ok := relay.PendingRepliedVerdict()
+			if !ok {
+				t.Fatal("no verdict is pending")
+			}
+			rtNoErr(relay.failTurnAssessment(pending.Generation, "classifier_error"))
+		}
+		expected := core.StatusPending
+		if failed {
+			expected = core.StatusFailed
+		}
+		if relay.snapshot.Assessment.Status != expected {
+			t.Fatalf("failed=%v: status %v", failed, relay.snapshot.Assessment.Status)
+		}
+		if !relay.OperationalState().RetryAssessmentPending {
+			t.Fatalf("failed=%v: no assessment retry is pending", failed)
+		}
+
+		response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveSuspendIdle{CommandID: "suspend-command"}))
+		body, ok := response.Body.(core.RelayResponseBodyOk)
+		if !ok {
+			t.Fatalf("failed=%v: %#v", failed, response)
+		}
+		reservation, ok := body.Payload.(core.RelayResponsePayloadSuspendReservation)
+		if !ok || reservation.Ordinal == nil || reservation.Refused != nil {
+			t.Fatalf("failed=%v: %#v", failed, response)
+		}
+		// The assessment stays in the durable snapshot for the resumed worker.
+		if relay.snapshot.Assessment.Status != expected {
+			t.Fatalf("failed=%v: status %v", failed, relay.snapshot.Assessment.Status)
+		}
+		relay.Shutdown()
+		reopened := rtMust(DurableRelayOpen(temp, session, "test"))
+		if reopened.snapshot.Assessment.Status != expected {
+			t.Fatalf("failed=%v: reopened status %v", failed, reopened.snapshot.Assessment.Status)
+		}
+		reopened.Shutdown()
 	}
 }
 
@@ -9604,12 +9655,20 @@ func TestReserveSuspendRefusesEachBusyStateWithoutMutation(t *testing.T) {
 		}
 		matches := false
 		switch row {
-		case 0, 6, 9:
-			_, matches = reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn)
+		case 0:
+			var turn core.SuspendBusyReasonRunningOrStartingTurn
+			turn, matches = reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn)
+			matches = matches && turn.Detail != nil && *turn.Detail == "execution is not idle"
+		case 6, 9:
+			var turn core.SuspendBusyReasonRunningOrStartingTurn
+			turn, matches = reservation.Refused.(core.SuspendBusyReasonRunningOrStartingTurn)
+			matches = matches && turn.Detail != nil
 		case 1:
 			_, matches = reservation.Refused.(core.SuspendBusyReasonBackgroundTask)
 		case 2, 10:
-			_, matches = reservation.Refused.(core.SuspendBusyReasonUnknownBackgroundWork)
+			var unknown core.SuspendBusyReasonUnknownBackgroundWork
+			unknown, matches = reservation.Refused.(core.SuspendBusyReasonUnknownBackgroundWork)
+			matches = matches && unknown.Detail != nil
 		case 3:
 			_, matches = reservation.Refused.(core.SuspendBusyReasonQueuedPrompts)
 		case 4:
