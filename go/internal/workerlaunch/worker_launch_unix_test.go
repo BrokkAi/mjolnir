@@ -6,14 +6,21 @@
 package workerlaunch
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
@@ -667,5 +674,229 @@ wire_api = "responses"
 	workerLaunchMust(t, err)
 	if movedLaunch.InitialModel != nil {
 		t.Fatalf("moved initial model = %q, want none", *movedLaunch.InitialModel)
+	}
+}
+
+// windowsLaunchHost is a Windows host that answers the platform probe,
+// accepts every command, and keeps the profile archive `tar.exe` would
+// unpack (Rust's WindowsHost).
+type windowsLaunchHost struct {
+	core.CommandExecutorDefaults
+	mu      sync.Mutex
+	archive []byte
+	launch  []byte
+}
+
+func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	// The controller host's Keychain is not the fake target. Answer a login
+	// read as an absent item (security's exit status 44) so staging takes the
+	// no-login path instead of failing on whatever the machine running the
+	// tests holds.
+	if command.Program == "security" {
+		return core.CommandOutput{Status: 44}, nil
+	}
+	line := ""
+	if len(command.Args) > 0 {
+		line = command.Args[len(command.Args)-1]
+	}
+	script, _ := core.DecodePowershellCommand(line)
+	stdout := []byte{}
+	if strings.Contains(script, "DefaultShell") {
+		stdout = []byte("Windows AMD64")
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	bytes, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	line := ""
+	if len(command.Args) > 0 {
+		line = command.Args[len(command.Args)-1]
+	}
+	// Both uploads are PowerShell scripts that run `tar.exe` on stdin.
+	script, err := core.DecodePowershellCommand(line)
+	if err != nil {
+		script = line
+	}
+	h.mu.Lock()
+	switch {
+	case strings.Contains(script, "& $tar -xf - -C $d"):
+		// The worker's private files, as a plain tar.
+		h.launch = bytes
+	case strings.Contains(script, "& $tar -xzf - -C $d"):
+		// The profile, as a gzipped tar (a worker upload is `-C $up`).
+		h.archive = bytes
+	}
+	h.mu.Unlock()
+	return h.Execute(command)
+}
+
+func (h *windowsLaunchHost) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return h.Execute(command)
+}
+
+func (h *windowsLaunchHost) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return h.Execute(command)
+}
+
+func (h *windowsLaunchHost) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return h.Execute(command)
+}
+
+func (h *windowsLaunchHost) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return h.ExecuteWithStdin(command, input)
+}
+
+func (*windowsLaunchHost) CancellationRequestedWithoutDeadline() bool { return false }
+
+func (*windowsLaunchHost) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+// A Windows worker binds no helper sockets, so a staged profile must not name
+// any: the mailbox hook, the review MCP and the Kimi history MCP would each
+// point the harness at a server that is not there.
+func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testing.T) {
+	const test = "TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi"
+	const marker = "MJ_TEST_WINDOWS_STAGING"
+	if _, ok := os.LookupEnv(marker); !ok {
+		dir := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
+			Env(marker, "1").
+			IsolatedStore(dir).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	ctx := context.Background()
+	for index, kind := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindKimi} {
+		dir := t.TempDir()
+		profileHome := filepath.Join(dir, "profile")
+		workerLaunchMkdirAll(t, profileHome)
+		// The user's own settings and server list, which staging keeps.
+		workerLaunchWriteFile(t, filepath.Join(profileHome, "settings.json"), `{"model":"mine"}`)
+		workerLaunchWriteFile(t, filepath.Join(profileHome, "mcp.json"), `{"mcpServers":{"mine":{}}}`)
+		config := core.DefaultConfig().WithLocalTargets()
+		config.Profiles["agent"] = core.NewHarnessProfile(kind, profileHome)
+		ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}
+		template := core.TargetTemplateSshBare{
+			SSH:             ssh,
+			Permissions:     core.PermissionModeGuardian,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+		config.Targets["winbox"] = template
+		id := fmt.Sprintf("%02d666666666666666666666666666666", index)
+		sshTarget := core.SshTargetFromSshConnection(&ssh)
+		workspace := workerLaunchValue[string](t)(core.WorkspaceFor(&core.TargetsTargetTemplate{
+			Kind:            core.TargetsTargetTemplateSshBare,
+			SSH:             &sshTarget,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}, id))
+		session := store.CheckpointTestSession(id)
+		session.LastProfile = "agent"
+		session.HarnessKind = kind
+		session.NativeSessionID = nil
+		project := `C:\Users\dev\repo`
+		session.ProjectDirectory = &project
+		session.TargetTemplateID = "winbox"
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		session.TargetRuntime = &runtime
+		session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace, WorkerID: nil}
+		workerLaunchMust(t, store.SaveSession(&session))
+		state := workerLaunchValue[core.StateState](t)(store.LoadState())
+		backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &sshTarget, Workspace: workspace}
+		root := workerLaunchValue[string](t)(core.WorkerRoot(&backend, id))
+		host := &windowsLaunchHost{}
+		store.WorkerTestScope(ctx, id, func(ctx context.Context) struct{} {
+			_, err := PrepareWorkerFiles(ctx, &config, &state, id, &backend, root, host, workerstaging.LaunchHistoryStored{})
+			workerLaunchMust(t, err)
+			return struct{}{}
+		})
+
+		// The profile arrives as one archive, unpacked into the session's
+		// profile home.
+		if host.archive == nil {
+			t.Fatal("a profile archive")
+		}
+		unpacked := map[string]string{}
+		gz, err := gzip.NewReader(bytes.NewReader(host.archive))
+		workerLaunchMust(t, err)
+		entries := tar.NewReader(gz)
+		for {
+			header, err := entries.Next()
+			if err == io.EOF {
+				break
+			}
+			workerLaunchMust(t, err)
+			body, _ := io.ReadAll(entries)
+			unpacked[strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")] = string(body)
+		}
+		for _, text := range []string{unpacked["settings.json"], unpacked["mcp.json"]} {
+			for _, helper := range []string{"mailbox-hook", "memory-mcp", "MJOLNIR_MAILBOX_HOOK", "hel.exe", "control.sock"} {
+				if strings.Contains(text, helper) {
+					t.Fatalf("%v staged %s: %s", kind, helper, text)
+				}
+			}
+		}
+		own := unpacked["mcp.json"]
+		if kind == core.HarnessKindClaude {
+			own = unpacked["settings.json"]
+		}
+		if !strings.Contains(own, "mine") {
+			t.Fatalf("%v lost the user's own settings: %q", kind, own)
+		}
+		// The launch file says the same, in Windows spelling.
+		if host.launch == nil {
+			t.Fatal("a launch file")
+		}
+		var launchBody []byte
+		private := tar.NewReader(bytes.NewReader(host.launch))
+		for {
+			header, err := private.Next()
+			if err == io.EOF {
+				break
+			}
+			workerLaunchMust(t, err)
+			if header.Name == "launch.json" {
+				launchBody, _ = io.ReadAll(private)
+			}
+		}
+		launchPath := filepath.Join(dir, "launch.json")
+		workerLaunchMust(t, os.WriteFile(launchPath, launchBody, 0o666))
+		launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(launchPath))
+		if launch.AgentMailboxesEnabled || launch.ReviewerLaunch != nil {
+			t.Fatalf("%v: mailboxes or a reviewer launch", kind)
+		}
+		if launch.ProjectMemory != nil {
+			t.Fatalf("%v: project memory", kind)
+		}
+		// The harness's own executable on `PATH`, never `sh -c`.
+		command, args := "kimi", []string{"acp"}
+		if kind == core.HarnessKindClaude {
+			command, args = "claude-agent-acp", []string{}
+		}
+		if launch.BridgeCommand != command {
+			t.Fatalf("%v: bridge command %q", kind, launch.BridgeCommand)
+		}
+		if !slices.Equal(launch.BridgeArgs, args) {
+			t.Fatalf("%v: bridge args %q", kind, launch.BridgeArgs)
+		}
+		// No Mjolnir MCP server or launch record exists to mark.
+		for _, name := range []string{core.SessionMessageMCPEnv, core.SessionRawLaunchRecordEnv} {
+			if _, present := launch.Environment[name]; present {
+				t.Fatalf("%s is set", name)
+			}
+		}
+		if launch.HarnessRuntime != core.HarnessRuntimePolicyAmbient {
+			t.Fatalf("%v: harness runtime %v", kind, launch.HarnessRuntime)
+		}
+		if launch.Cwd != `C:\Users\dev\repo` {
+			t.Fatalf("%v: cwd %q", kind, launch.Cwd)
+		}
+		if want := `.local\share\hel\profiles\` + id; launch.HarnessHome != want {
+			t.Fatalf("%v: harness home %q, want %q", kind, launch.HarnessHome, want)
+		}
 	}
 }

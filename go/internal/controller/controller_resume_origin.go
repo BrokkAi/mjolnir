@@ -341,18 +341,26 @@ func deferredMailCommandsFromMailboxBody(mailbox *core.CanonicalMailbox) []struc
 	return commands
 }
 
-func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool) error {
+func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+	V0 core.CanonicalMailbox
+	V1 uint64
+}) error {
+	var mirror *store.MirrorMailboxSeed
+	if mirrorMailbox != nil {
+		mirror = &store.MirrorMailboxSeed{Mailbox: &mirrorMailbox.V0, Ordinal: mirrorMailbox.V1}
+	}
 	build := projectionBuild
 	if build == nil {
 		var queue *[]core.MaterializedQueuedPrompt
 		if discardQueuedPrompts && !preserveMoveQueue {
 			queue = &[]core.MaterializedQueuedPrompt{}
 		}
-		advanced, err := store.AdvanceProjectionGenerationIfFrontier(
+		advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
 			sessionID,
 			canonicalSession.EventFrontier,
 			canonicalSession.EventFrontierDigest,
 			queue,
+			mirror,
 		)
 		if err != nil {
 			return err
@@ -378,10 +386,7 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	if discardQueuedPrompts && !preserveMoveQueue {
 		restoredProjection.QueuedPrompts = []core.MaterializedQueuedPrompt{}
 	}
-	if preserveMoveQueue {
-		return store.SaveMoveMaterializedSession(&restoredProjection)
-	}
-	return store.SaveMaterializedSession(&restoredProjection)
+	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveMoveQueue, mirror)
 }
 
 func rawConversionPreviewForBody(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.RawConversionPreview, error) {

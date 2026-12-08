@@ -169,7 +169,7 @@ func (a *ApiBackend) liveOracle(ctx context.Context, primaryID string) (string, 
 }
 
 func (a *ApiBackend) askLiveOracle(ctx context.Context, oracleID string, question string, request *core.SubagentToolRequest) (any, error) {
-	if _, err := a.deliverToOwnChild(ctx, oracleID, question, request.RequestID, request.CreatedAtMs, false); err != nil {
+	if _, err := a.deliverToOwnChild(ctx, oracleID, question, request.RequestID, request.CreatedAtMs, core.PeerEvidenceFromMailbox(false)); err != nil {
 		return nil, err
 	}
 	return jsonvalue.Object{

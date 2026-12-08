@@ -31,18 +31,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
 
-func supervisorEnvironment(spec *AcpSupervisorSpec, inherited map[string]string) map[string]string {
-	environment := make(map[string]string, len(inherited)+len(spec.Environment))
-	maps.Copy(environment, inherited)
-	maps.Copy(environment, spec.Environment)
-	// Remove exclusions after the merge so a target's login environment
-	// cannot reintroduce a variable already stripped from the spec (#1160).
-	for _, name := range spec.ExcludedEnvironment {
-		delete(environment, name)
-	}
-	return environment
-}
-
 // finalizeSessionBridge refreshes the accepted model and the
 // temporary-directory record for the session bridge that is about to start.
 func finalizeSessionBridge(launch *LaunchSpec) error {
@@ -155,28 +143,43 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
-	delete(spec.Environment, core.FastinoKeyEnvironment)
-	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
+	removeEnvKey(spec.Environment, core.FastinoKeyEnvironment)
+	environment, err := loginEnvironmentWith(ctx, spec.Environment)
 	if err != nil {
 		return nil, err
+	}
+	excludeFromHarnessEnvironment(harness, spec.ExcludedEnvironment, environment, spec.Environment)
+	for _, name := range spec.ExcludedEnvironment {
+		removeEnvKey(spec.Environment, name)
+	}
+	applyEnvOverrides(environment, spec.Environment)
+	removeEnvKey(environment, core.FastinoKeyEnvironment)
+	for _, name := range spec.ExcludedEnvironment {
+		removeEnvKey(environment, name)
+	}
+	// Resolve relative PATH entries against the same directory the bridge uses.
+	for name, path := range environment {
+		if !envKeyMatches(name, "PATH") {
+			continue
+		}
+		cwd, err := filepath.Abs(spec.Cwd)
+		if err != nil {
+			return nil, err
+		}
+		path, err := resolveRelativePathEntries(path, cwd)
+		if err != nil {
+			return nil, err
+		}
+		removeEnvKey(environment, name)
+		environment[name] = path
+		removeEnvKey(spec.Environment, name)
+		spec.Environment[name] = path
+		break
 	}
 	if linkCache {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
 			return nil, err
 		}
-	}
-	excludeFromHarnessEnvironment(harness, spec.ExcludedEnvironment, environment, spec.Environment)
-	for _, name := range spec.ExcludedEnvironment {
-		delete(environment, name)
-	}
-	// Resolve relative PATH entries against the same directory the bridge uses.
-	if path, ok := environment["PATH"]; ok {
-		path, err := resolveRelativePathEntries(path, spec.Cwd)
-		if err != nil {
-			return nil, err
-		}
-		environment["PATH"] = path
-		spec.Environment["PATH"] = path
 	}
 	launch := &PreparedHarnessLaunch{}
 	// The image's harnesses bring their own Node.js; only a source that may

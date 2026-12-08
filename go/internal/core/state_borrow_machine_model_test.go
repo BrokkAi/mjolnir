@@ -1,0 +1,2427 @@
+// Port of mj-core/src/state/borrow_machine/model.rs.
+//
+// Bounded model of borrowers, the registration gate, idle leases and the
+// idle verdict, run under every ordering of registrations, suspend-blocker
+// repair, file uploads, wakes, prompts, replacements and crashes.
+//
+// The durable store (bmStore) is separate from the volatile world (bmWorld):
+// a daemon crash keeps the first and drops the daemon-memory parts of the
+// second (gate, admissions, leases, running operations). Worker processes
+// survive a daemon crash. Every decision that production makes with the pure
+// functions is made here with the same functions: AdmitGate,
+// AdmitRegistration, SlotAvailable, BorrowersToFence, FenceKindOf, IdleFor
+// and ReservationBarrier. Mutants replace one decision with the defect a past
+// fix removed.
+//
+// Not modelled, and why: handoff draining only refuses new operations (a
+// refusal changes no state); a lost reply to ReserveIdle or ReleaseCheckpoint
+// ends on the same path as any failed step, because every failure drops the
+// connection and the worker cancels its barrier, so the model's abort path
+// covers them.
+
+package core
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// bmN is the parent (index 0) and two borrower slots.
+const bmN = 3
+
+const bmNowMs int64 = 1_000_000
+
+type bmMutant int
+
+const (
+	bmMutantNone bmMutant = iota
+	// 3cd915963: registration and repair do not exclude each other.
+	bmMutantNoRegistrationGate
+	// 7a6b0eb91: a reviewer's registration skips the gate.
+	bmMutantReviewerBypassesGate
+	// edc556e73: an errored borrower that still holds its target is treated
+	// as quiescent.
+	bmMutantErroredBorrowerQuiescent
+	// ca6fa2a7f: a borrower's state is read before its admission is held.
+	bmMutantRecordReadBeforeAdmission
+	// ca6fa2a7f: repair fences only the parent.
+	bmMutantRepairIgnoresBorrowers
+	// Before 5a6a9028e: a repair started on a borrower fences that session's
+	// own borrowers (none) instead of the workspace owner's.
+	bmMutantFenceFromRequester
+	// b398b2d6a: repair checks the published verdict and holds no barrier.
+	bmMutantVerdictInsteadOfLease
+	// 95d83357d: the request owns the repair's guards, and a disconnect drops
+	// them while the edit still runs.
+	bmMutantGuardsDroppedOnDisconnect
+	// A lease marker survives a crash.
+	bmMutantLeaseMarkerSurvivesCrash
+	// The first prompt commits in a second transaction.
+	bmMutantSplitRegistration
+	// The cap is checked before the registration write, not inside it.
+	bmMutantCapCheckedBeforeWrite
+	// 8043956a3: an idle durable goal counts as work in flight.
+	bmMutantIdleGoalIsWork
+	// b8d19a95f: a running native task is not read as work.
+	bmMutantNativeTaskIgnored
+	// 70fd2d39c: confirming an accepted legacy barrier submits a fresh one.
+	bmMutantConfirmWithFreshBarrier
+	// The one-live-oracle rule is not checked.
+	bmMutantOracleRuleDropped
+	// The container-upgrade fence is not checked.
+	bmMutantUpgradeFenceDropped
+	// Resuming a stopped borrower does not take the registration gate.
+	bmMutantResumeSkipsGate
+	// A borrower resume takes the registration gate's read side but drops it
+	// before its commit takes effect.
+	bmMutantResumeReleasesGuardEarly
+	// An abort forgets to drop the connections of the leases it holds.
+	bmMutantAbortSkipsRelease
+	// After a lost reply the daemon keeps the connection, so the barrier it
+	// never learned of stays.
+	bmMutantLostReplyKeepsConnection
+	// An upload takes no barrier.
+	bmMutantUploadSkipsLease
+)
+
+var bmMutantNames = [...]string{
+	"None", "NoRegistrationGate", "ReviewerBypassesGate", "ErroredBorrowerQuiescent",
+	"RecordReadBeforeAdmission", "RepairIgnoresBorrowers", "FenceFromRequester",
+	"VerdictInsteadOfLease", "GuardsDroppedOnDisconnect", "LeaseMarkerSurvivesCrash",
+	"SplitRegistration", "CapCheckedBeforeWrite", "IdleGoalIsWork", "NativeTaskIgnored",
+	"ConfirmWithFreshBarrier", "OracleRuleDropped", "UpgradeFenceDropped", "ResumeSkipsGate",
+	"ResumeReleasesGuardEarly", "AbortSkipsRelease", "LostReplyKeepsConnection", "UploadSkipsLease",
+}
+
+func (m bmMutant) String() string { return bmMutantNames[m] }
+
+type bmRec struct {
+	state     SessionState
+	hasTarget bool
+	kind      SubagentKind
+	// prompt: the first prompt was committed with the registration.
+	prompt bool
+}
+
+// bmOptRec is Option<Rec>; the zero value is None.
+type bmOptRec struct {
+	some bool
+	rec  bmRec
+}
+
+func bmSomeRec(rec bmRec) bmOptRec { return bmOptRec{some: true, rec: rec} }
+
+// bmOptU8 is Option<u8>; the zero value is None.
+type bmOptU8 struct {
+	some bool
+	v    uint8
+}
+
+func bmSomeU8(v uint8) bmOptU8 { return bmOptU8{some: true, v: v} }
+
+// bmOptRecord is Option<(SessionState, bool)>; the zero value is None.
+type bmOptRecord struct {
+	some      bool
+	state     SessionState
+	hasTarget bool
+}
+
+func (r bmOptRecord) withTarget() *RecordWithTarget {
+	if !r.some {
+		return nil
+	}
+	return &RecordWithTarget{State: r.state, HasTarget: r.hasTarget}
+}
+
+// bmStore is what the database says. A lease is never in it, except under
+// LeaseMarkerSurvivesCrash.
+type bmStore struct {
+	rec         [bmN]bmOptRec
+	leaseMarker [bmN]bool
+	// upgrading: a member of the environment is recreating its container.
+	upgrading bool
+}
+
+// bmAdm is who holds a session's foreground admission.
+type bmAdm uint8
+
+const (
+	bmAdmFree bmAdm = iota
+	// bmAdmEdit: a repair or an upload.
+	bmAdmEdit
+	bmAdmWake
+	bmAdmReplace
+)
+
+type bmEdit uint8
+
+const (
+	bmEditRepair bmEdit = iota
+	bmEditUpload
+)
+
+func (e bmEdit) String() string { return [...]string{"Repair", "Upload"}[e] }
+
+type bmPhase uint8
+
+const (
+	bmPhaseLocked bmPhase = iota
+	bmPhaseAdmitting
+	bmPhaseLeasing
+	bmPhaseEditing
+	bmPhaseDone
+	// bmPhaseReleasing: the worker has released the barriers; the daemon has
+	// not heard yet.
+	bmPhaseReleasing
+)
+
+// bmOp is the running repair or upload.
+type bmOp struct {
+	kind      bmEdit
+	phase     bmPhase
+	holdsGate bool
+	// requester is the session the repair was asked for. For a borrower this
+	// is not the workspace owner.
+	requester uint8
+	targets   [bmN]uint8
+	count     uint8
+	cursor    uint8
+	// recs are the records as the repair read them.
+	recs          [bmN]bmOptRecord
+	enumerated    [bmN]bool
+	guardsDropped bool
+	// leased: the sessions whose barrier this operation knows it holds.
+	leased [bmN]bool
+	// failed: the reply for this session's barrier was lost: the worker holds
+	// it, the daemon does not know.
+	failed bmOptU8
+}
+
+type bmRegKind uint8
+
+const (
+	bmRegFree bmRegKind = iota
+	// bmRegBegun: holding the gate's read side (when guarded); capOK is the
+	// cap check made before the write, used only by CapCheckedBeforeWrite.
+	bmRegBegun
+	// bmRegSent: the commit request took effect (or was refused) and its
+	// outcome is in flight. slot is the child's slot when it was committed.
+	bmRegSent
+	// bmRegReplied: the caller heard the commit succeed and publishes the
+	// child (slot is set).
+	bmRegReplied
+)
+
+type bmReg struct {
+	kind    bmRegKind
+	sk      SubagentKind
+	guarded bool
+	capOK   bool
+	slot    bmOptU8
+}
+
+// bmRepPhase is where a worker replacement's lease stands (the other lease
+// flavour).
+type bmRepPhase uint8
+
+const (
+	// bmRepGranted: the worker granted the barrier; the reply is in flight.
+	bmRepGranted bmRepPhase = iota
+	bmRepHeld
+	// bmRepFailed: the reply was lost: the worker holds the barrier, the
+	// daemon does not know.
+	bmRepFailed
+	// bmRepReleased: the worker released the barrier; the reply is in flight.
+	bmRepReleased
+)
+
+// bmRep is Option<Rep>; the zero value is None.
+type bmRep struct {
+	some    bool
+	session uint8
+	phase   bmRepPhase
+}
+
+type bmWake uint8
+
+const (
+	bmWakeOff bmWake = iota
+	// bmWakeChecked: the cap was checked against the state at that moment.
+	bmWakeChecked
+	bmWakeAdmitted
+	// bmWakeSent: the commit request took effect (or was refused) and its
+	// outcome is in flight.
+	bmWakeSent
+)
+
+// bmResuming is a borrower resume, from taking the registration gate's read
+// side to the reply of its commit.
+type bmResuming struct {
+	// state: 0 Off, 1 Begun, 2 Sent.
+	state uint8
+	// guard says whether the read side is held.
+	guard bool
+}
+
+const (
+	bmResumeOff   uint8 = 0
+	bmResumeBegun uint8 = 1
+	bmResumeSent  uint8 = 2
+)
+
+// bmRequest is every request that crosses a process boundary: the receiver
+// acts on it in one transition, and its outcome then sits in flight until a
+// reply step delivers it to the caller or a lost-reply or crash step drops
+// it. A request has no other way to reach its caller, so none can skip its
+// reply phase, whether it succeeded or was refused. Ordered as Rust's derived
+// Ord: variant, then payload.
+type bmRequest struct {
+	kind bmRequestKind
+	idx  uint8
+}
+
+type bmRequestKind uint8
+
+const (
+	// bmReqGrant: the worker's answer to an idle-barrier request for a
+	// session.
+	bmReqGrant bmRequestKind = iota
+	bmReqRelease
+	bmReqReplaceGrant
+	bmReqReplaceRelease
+	// bmReqRegister: the store's answer to a registration commit in slot idx.
+	bmReqRegister
+	bmReqWake
+	bmReqResume
+)
+
+type bmOutcome uint8
+
+const (
+	bmOutcomeDone bmOutcome = iota
+	bmOutcomeRefused
+)
+
+type bmFlight struct {
+	request bmRequest
+	outcome bmOutcome
+}
+
+// bmFlights are the outcomes on their way to their callers, sorted. They are
+// kept as a string of three bytes per flight so the state stays comparable.
+type bmFlights string
+
+func (f bmFlights) len() int { return len(f) / 3 }
+
+func (f bmFlights) at(i int) bmFlight {
+	return bmFlight{request: bmRequest{kind: bmRequestKind(f[3*i]), idx: f[3*i+1]}, outcome: bmOutcome(f[3*i+2])}
+}
+
+func (f bmFlights) list() []bmFlight {
+	out := make([]bmFlight, f.len())
+	for i := range out {
+		out[i] = f.at(i)
+	}
+	return out
+}
+
+func bmFlightsOf(list []bmFlight) bmFlights {
+	var b strings.Builder
+	for _, flight := range list {
+		b.WriteByte(byte(flight.request.kind))
+		b.WriteByte(flight.request.idx)
+		b.WriteByte(byte(flight.outcome))
+	}
+	return bmFlights(b.String())
+}
+
+func bmFlightLess(a, b bmFlight) bool {
+	if a.request.kind != b.request.kind {
+		return a.request.kind < b.request.kind
+	}
+	if a.request.idx != b.request.idx {
+		return a.request.idx < b.request.idx
+	}
+	return a.outcome < b.outcome
+}
+
+type bmWorld struct {
+	readers uint8
+	writer  bool
+	regs    [2]bmReg
+	adm     [bmN]bmAdm
+	// lease is the worker's barrier for the session: the fence.
+	lease [bmN]bool
+	// held: the daemon knows it holds the session's lease: it heard the reply.
+	held [bmN]bool
+	// dropped: the daemon dropped the connection; the worker has not yet
+	// cancelled the barrier.
+	dropped [bmN]bool
+	turn    [bmN]bool
+	queued  [bmN]bool
+	// inflight: the worker's journal holds an in-flight prompt for the
+	// session: its durable relay state, which survives a worker crash.
+	inflight [bmN]bool
+	alive    [bmN]bool
+	task     [bmN]bool
+	goal     [bmN]bool
+	wake     [bmN]bmWake
+	resume   [bmN]bmResuming
+	flights  bmFlights
+	op       bmOp
+	opSome   bool
+	// replacing is the worker replacement in flight.
+	replacing        bmRep
+	firedDaemonCrash bool
+	firedWorkerCrash bool
+	// lostReplies: which request kinds had a reply lost, and with which
+	// outcome: see bmLostBit.
+	lostReplies uint16
+	// resumedAfterCrash: a turn the crash interrupted ran again after the
+	// restart.
+	resumedAfterCrash       bool
+	registrationOverCap     bool
+	wakeOverCap             bool
+	woken                   bool
+	shapeConflict           bool
+	registeredDuringUpgrade bool
+	refusedOracle           bool
+	refusedUpgrade          bool
+}
+
+type bmBudget struct {
+	crash, workerCrash, regs, wakes, parks, prompts, ops, replace, resume, disconnect, upgrades uint8
+	// lost: replies the environment may lose.
+	lost uint8
+	// connDrop: lease connections that fail while the worker lives. Not one
+	// of the faults every scenario fires: only the known-defect scenarios use
+	// it.
+	connDrop uint8
+}
+
+type bmState struct {
+	store  bmStore
+	world  bmWorld
+	budget bmBudget
+}
+
+type bmActionKind uint8
+
+const (
+	bmRegisterBegin bmActionKind = iota
+	bmRegisterCommit
+	bmRegisterFinish
+	bmStartupDone
+	bmEditBegin
+	bmEditEnumerate
+	bmEditAdmit
+	// bmEditLease: a fence that needs no barrier, or an observed verdict.
+	bmEditLease
+	// bmEditGrant: the worker grants the barrier.
+	bmEditGrant
+	bmEditStart
+	bmEditDone
+	// bmEditNotice: the upload's poll finds its barrier gone.
+	bmEditNotice
+	// bmEditReleaseApply: the worker releases the barriers.
+	bmEditReleaseApply
+	bmEditAbort
+	bmCancelBarrier
+	// bmConnectionDrop: the connection a held lease uses fails; the worker
+	// lives and cancels the barrier.
+	bmConnectionDrop
+	bmWakeCheck
+	bmWakeAdmit
+	bmWakeCommit
+	bmPark
+	bmTeardown
+	bmResumeBegin
+	bmResumeCommit
+	bmPrompt
+	bmTurnEnds
+	bmTaskEnds
+	bmReplaceBegin
+	bmReplaceAbort
+	bmReplaceEnd
+	bmWorkerCrash
+	bmWorkerRecover
+	bmDaemonCrash
+	// bmDeliver: a reply reaches its caller.
+	bmDeliver
+	// bmLose: a reply is lost on the way; the caller sees an error.
+	bmLose
+	bmClientDisconnect
+	bmUpgradeBegin
+	bmUpgradeEnd
+)
+
+var bmActionNames = [...]string{
+	"RegisterBegin", "RegisterCommit", "RegisterFinish", "StartupDone", "EditBegin",
+	"EditEnumerate", "EditAdmit", "EditLease", "EditGrant", "EditStart", "EditDone",
+	"EditNotice", "EditReleaseApply", "EditAbort", "CancelBarrier", "ConnectionDrop",
+	"WakeCheck", "WakeAdmit", "WakeCommit", "Park", "Teardown", "ResumeBegin", "ResumeCommit",
+	"Prompt", "TurnEnds", "TaskEnds", "ReplaceBegin", "ReplaceAbort", "ReplaceEnd",
+	"WorkerCrash", "WorkerRecover", "DaemonCrash", "Deliver", "Lose", "ClientDisconnect",
+	"UpgradeBegin", "UpgradeEnd",
+}
+
+type bmAction struct {
+	kind bmActionKind
+	// sk is RegisterBegin's kind.
+	sk SubagentKind
+	// i is the slot, session or index the action names.
+	i int
+	// edit is EditBegin's kind.
+	edit bmEdit
+	// flag is TurnEnds' spawns_task.
+	flag bool
+	// req is Deliver's and Lose's request.
+	req bmRequest
+}
+
+func (a bmAction) String() string {
+	name := bmActionNames[a.kind]
+	switch a.kind {
+	case bmRegisterBegin:
+		return fmt.Sprintf("%s(%s)", name, a.sk)
+	case bmEditBegin:
+		return fmt.Sprintf("%s(%v, %d)", name, a.edit, a.i)
+	case bmTurnEnds:
+		return fmt.Sprintf("%s(%d, %v)", name, a.i, a.flag)
+	case bmDeliver, bmLose:
+		return fmt.Sprintf("%s(%v)", name, a.req)
+	case bmRegisterCommit, bmRegisterFinish, bmStartupDone, bmCancelBarrier, bmConnectionDrop,
+		bmWakeCheck, bmWakeAdmit, bmWakeCommit, bmPark, bmTeardown, bmResumeBegin, bmResumeCommit,
+		bmPrompt, bmTaskEnds, bmReplaceBegin, bmWorkerCrash, bmWorkerRecover:
+		return fmt.Sprintf("%s(%d)", name, a.i)
+	case bmEditEnumerate, bmEditAdmit, bmEditLease, bmEditGrant, bmEditStart, bmEditDone,
+		bmEditNotice, bmEditReleaseApply, bmEditAbort, bmReplaceAbort, bmReplaceEnd,
+		bmDaemonCrash, bmClientDisconnect, bmUpgradeBegin, bmUpgradeEnd:
+		return name
+	}
+	panic("unclassified borrow action")
+}
+
+type bmSlots [2]bmOptRec
+
+type bmBorrow struct {
+	mutant  bmMutant
+	harness HarnessKind
+	cap     int
+	// wakeCapInCommit: production checks the cap before the wake commits,
+	// against a separately loaded snapshot. true is the proposed fix: the
+	// commit decides.
+	wakeCapInCommit bool
+	// resumeReachable: whether a stopped borrower can be resumed. The resume
+	// attaches the borrower to the owner's checkout, so it takes the
+	// registration gate's read side and is refused while a repair holds it.
+	resumeReachable bool
+	uploads         bool
+	// kinds: the kinds of child a registration may ask for.
+	kinds []SubagentKind
+	init  []bmSlots
+	// goalSlot: which borrower slot starts with an idle durable goal (-1 for
+	// none).
+	goalSlot int
+	budget   bmBudget
+}
+
+func bmRecOf(state SessionState, kind SubagentKind) bmRec {
+	return bmRec{state: state, hasTarget: state != SessionStateStopped, kind: kind, prompt: true}
+}
+
+func bmID(index int) string { return [...]string{"p", "b1", "b2"}[index] }
+
+// bmFaults is the environment faults every scenario allows, and no other
+// action. A scenario switches on the actions it needs and may raise a fault,
+// but never lower one: InitStates refuses a model that does.
+func bmFaults() bmBudget {
+	return bmBudget{crash: 1, workerCrash: 1, lost: 1}
+}
+
+type bmScenario func(bmMutant) *bmBorrow
+
+func bmNewScenario(mutant bmMutant, init []bmSlots, actions func(*bmBudget)) *bmBorrow {
+	// Every scenario starts with each environment fault once; actions adds
+	// what the scenario does. InitStates refuses a model with a fault at
+	// zero, so no scenario or test can turn one off.
+	budget := bmFaults()
+	actions(&budget)
+	return &bmBorrow{
+		mutant:   mutant,
+		harness:  HarnessKindClaude,
+		cap:      1,
+		kinds:    []SubagentKind{SubagentKindWorker},
+		init:     init,
+		goalSlot: 0,
+		budget:   budget,
+	}
+}
+
+// bmGate: registration of workers and reviewers against repair.
+func bmGate(mutant bmMutant) *bmBorrow {
+	model := bmNewScenario(mutant, []bmSlots{
+		// Two free slots: competing registrations.
+		{},
+	}, func(b *bmBudget) {
+		b.regs = 2
+		b.ops = 1
+	})
+	model.kinds = []SubagentKind{SubagentKindWorker, SubagentKindReviewer}
+	return model
+}
+
+// bmRegistration: the registration fences that need no repair: one live
+// oracle and the container-upgrade fence.
+func bmRegistration(mutant bmMutant) *bmBorrow {
+	model := bmNewScenario(mutant, []bmSlots{{}}, func(b *bmBudget) {
+		b.regs = 2
+		b.upgrades = 1
+	})
+	model.kinds = []SubagentKind{SubagentKindWorker, SubagentKindOracle}
+	return model
+}
+
+// bmRepairScenario: what a repair fences: running, parked and errored
+// borrowers, direct prompts, tasks, wakes, replacements, a worker crash and a
+// daemon crash.
+func bmRepairScenario(mutant bmMutant) *bmBorrow {
+	worker := SubagentKindWorker
+	model := bmNewScenario(mutant,
+		[]bmSlots{{bmSomeRec(bmRecOf(SessionStateRunning, worker)), bmSomeRec(bmRecOf(SessionStateParked, worker))}},
+		func(b *bmBudget) {
+			b.ops = 1
+			b.prompts = 1
+			b.wakes = 1
+			b.replace = 1
+		})
+	// Room for a wake next to the running borrower.
+	model.cap = 2
+	return model
+}
+
+// bmErrored: an errored borrower that still holds its target, and a free
+// slot: a repair refuses the first and a registration can commit next to it.
+func bmErrored(mutant bmMutant) *bmBorrow {
+	worker := SubagentKindWorker
+	return bmNewScenario(mutant,
+		[]bmSlots{{bmSomeRec(bmRecOf(SessionStateError, worker)), {}}},
+		func(b *bmBudget) {
+			b.regs = 1
+			b.ops = 1
+		})
+}
+
+// bmCap: the live-worker cap: wakes, parks and registrations.
+func bmCap(mutant bmMutant) *bmBorrow {
+	worker := SubagentKindWorker
+	return bmNewScenario(mutant,
+		[]bmSlots{
+			{bmSomeRec(bmRecOf(SessionStateParked, worker)), bmSomeRec(bmRecOf(SessionStateParked, worker))},
+			{},
+		},
+		func(b *bmBudget) {
+			b.regs = 2
+			b.wakes = 2
+			b.parks = 1
+		})
+}
+
+// bmResume: a stopped borrower resumed around a repair.
+func bmResume(mutant bmMutant) *bmBorrow {
+	stopped := bmRec{state: SessionStateStopped, hasTarget: false, kind: SubagentKindWorker, prompt: true}
+	model := bmNewScenario(mutant, []bmSlots{{bmSomeRec(stopped), {}}}, func(b *bmBudget) {
+		b.ops = 1
+		b.resume = 1
+	})
+	model.resumeReachable = true
+	return model
+}
+
+// bmUpload: a file upload next to a running sibling. The upload's lease is
+// scoped to the target session: it keeps a file from appearing in the middle
+// of that session's own turn. Siblings see an upload like any other
+// concurrent edit, so the upload takes neither the registration gate nor
+// sibling leases, by design (fencing the checkout would refuse uploads
+// whenever any sibling runs).
+func bmUpload(mutant bmMutant) *bmBorrow {
+	worker := SubagentKindWorker
+	model := bmNewScenario(mutant,
+		[]bmSlots{{bmSomeRec(bmRecOf(SessionStateRunning, worker)), bmSomeRec(bmRecOf(SessionStateParked, worker))}},
+		func(b *bmBudget) {
+			b.ops = 1
+			b.prompts = 1
+			b.wakes = 1
+			b.regs = 1
+		})
+	model.uploads = true
+	// Room for a wake next to the running borrower.
+	model.cap = 2
+	return model
+}
+
+func (m *bmBorrow) durable(store *bmStore) WorkspaceDurable {
+	parent := store.rec[0]
+	if !parent.some {
+		panic("the parent exists")
+	}
+	durable := WorkspaceDurable{
+		ParentState:          parent.rec.state,
+		ParentHasTarget:      parent.rec.hasTarget,
+		EnvironmentUpgrading: store.upgrading,
+		LiveWorkerCap:        m.cap,
+	}
+	for index := 1; index < bmN; index++ {
+		slot := store.rec[index]
+		if !slot.some {
+			continue
+		}
+		if slot.rec.kind == SubagentKindOracle && slot.rec.state.CanReceiveChildWork() {
+			durable.OracleLive = true
+		}
+		kind := slot.rec.kind
+		durable.Members = append(durable.Members, Member{
+			ID:        bmID(index),
+			State:     slot.rec.state,
+			Kind:      &kind,
+			Borrows:   true,
+			HasTarget: slot.rec.hasTarget,
+		})
+	}
+	return durable
+}
+
+func bmIndex(name string) int {
+	index := slices.Index([]string{"p", "b1", "b2"}, name)
+	if index < 0 {
+		panic("a model session id")
+	}
+	return index
+}
+
+// facts: the facts the worker reports for session.
+func (m *bmBorrow) facts(world *bmWorld, session int) ActivityFacts {
+	background := true
+	facts := DefaultActivityFacts()
+	facts.GoalSynchronized = true
+	facts.BackgroundWorkKnown = &background
+	if world.turn[session] {
+		facts.Execution = RelayExecutionStateRunning
+		started := bmNowMs - 1
+		facts.PromptStartedAtMs = &started
+	}
+	if world.queued[session] {
+		facts.QueuedCommands = 1
+	}
+	facts.CheckpointBarrier = world.lease[session]
+	facts.GoalActive = world.goal[session]
+	if m.mutant == bmMutantIdleGoalIsWork && world.goal[session] {
+		facts.GoalRunning = true
+	}
+	if world.task[session] && m.mutant != bmMutantNativeTaskIgnored {
+		facts.BackgroundCommands = 1
+		started := bmNowMs - 1
+		facts.BackgroundStartedAtMs = &started
+	}
+	return facts
+}
+
+func (m *bmBorrow) idle(world *bmWorld, session int) bool {
+	facts := m.facts(world, session)
+	context := NewIdleContext(m.harness, WorkerReplacementOther)
+	return IdleFor(&facts, &context, bmNowMs).IsIdle()
+}
+
+func (m *bmBorrow) liveWorkers(store *bmStore) int {
+	durable := m.durable(store)
+	return len(LiveSlots(&durable, nil))
+}
+
+// endOp ends a repair or upload on the daemon's side: its admissions and gate
+// go, and it drops the connection of every barrier it holds or never learned
+// it was granted. The worker cancels a barrier when it sees the connection
+// close (CancelBarrier), not before.
+func (m *bmBorrow) endOp(world *bmWorld) {
+	if !world.opSome {
+		return
+	}
+	op := world.op
+	world.op = bmOp{}
+	world.opSome = false
+	for slot := 0; slot < int(op.count); slot++ {
+		target := int(op.targets[slot])
+		if world.adm[target] == bmAdmEdit {
+			world.adm[target] = bmAdmFree
+		}
+		unknownToDaemon := op.failed.some && op.failed.v == op.targets[slot]
+		heldByOp := op.leased[target]
+		var forgets bool
+		switch m.mutant {
+		case bmMutantAbortSkipsRelease:
+			forgets = heldByOp
+		case bmMutantLostReplyKeepsConnection:
+			forgets = unknownToDaemon
+		default:
+			forgets = false
+		}
+		if (heldByOp || unknownToDaemon) && !forgets && world.lease[target] {
+			world.dropped[target] = true
+		}
+		if heldByOp && (!forgets || unknownToDaemon) {
+			world.held[target] = false
+		}
+	}
+	if op.holdsGate {
+		world.writer = false
+	}
+}
+
+// bmDropLease: the barrier goes away; a prompt queued behind it starts.
+func bmDropLease(world *bmWorld, session int) {
+	if world.lease[session] {
+		world.lease[session] = false
+		if world.queued[session] {
+			world.queued[session] = false
+			world.turn[session] = world.alive[session]
+		}
+	}
+}
+
+// bmSend: a request took effect at its receiver: its outcome is in flight.
+func bmSend(world *bmWorld, request bmRequest, outcome bmOutcome) {
+	list := append(world.flights.list(), bmFlight{request: request, outcome: outcome})
+	slices.SortStableFunc(list, func(a, b bmFlight) int {
+		switch {
+		case bmFlightLess(a, b):
+			return -1
+		case bmFlightLess(b, a):
+			return 1
+		}
+		return 0
+	})
+	world.flights = bmFlightsOf(list)
+}
+
+// complete is what a caller does with the outcome of its request: it arrives
+// (delivered) or the reply is lost and the caller sees an error. This is the
+// only way an outcome, success or refusal, reaches its caller.
+func (m *bmBorrow) complete(world *bmWorld, store *bmStore, flight bmFlight, delivered bool) {
+	request := flight.request
+	switch {
+	case request.kind == bmReqGrant && flight.outcome == bmOutcomeDone:
+		if !world.opSome {
+			return
+		}
+		op := &world.op
+		if delivered {
+			target := int(request.idx)
+			world.held[target] = true
+			op.leased[target] = true
+			if m.mutant == bmMutantLeaseMarkerSurvivesCrash {
+				store.leaseMarker[target] = true
+			}
+			op.cursor++
+		} else {
+			// The worker holds a barrier the daemon never learned of.
+			op.failed = bmSomeU8(request.idx)
+		}
+	case request.kind == bmReqGrant || request.kind == bmReqRelease:
+		// A refused grant or the release's reply: the operation ends.
+		m.endOp(world)
+		store.leaseMarker = [bmN]bool{}
+	case request.kind == bmReqReplaceGrant && flight.outcome == bmOutcomeDone:
+		if !world.replacing.some {
+			return
+		}
+		if delivered {
+			world.replacing.phase = bmRepHeld
+			world.held[world.replacing.session] = true
+		} else {
+			world.replacing.phase = bmRepFailed
+		}
+	case request.kind == bmReqReplaceGrant || request.kind == bmReqReplaceRelease:
+		if world.replacing.some {
+			index := int(world.replacing.session)
+			world.replacing = bmRep{}
+			world.adm[index] = bmAdmFree
+			world.held[index] = false
+		}
+	case request.kind == bmReqRegister:
+		r := int(request.idx)
+		reg := world.regs[r]
+		if reg.kind != bmRegSent {
+			return
+		}
+		if flight.outcome == bmOutcomeDone && reg.slot.some && delivered {
+			world.regs[r] = bmReg{kind: bmRegReplied, guarded: reg.guarded, slot: reg.slot}
+		} else {
+			// A refusal, or a commit whose reply was lost: the caller sees an
+			// error and lets go of the gate. A committed child is left to
+			// startup recovery.
+			if reg.guarded {
+				world.readers--
+			}
+			world.regs[r] = bmReg{}
+		}
+	case request.kind == bmReqWake:
+		index := int(request.idx)
+		world.adm[index] = bmAdmFree
+		world.wake[index] = bmWakeOff
+	case request.kind == bmReqResume:
+		index := int(request.idx)
+		if world.resume[index].state == bmResumeSent {
+			if world.resume[index].guard {
+				world.readers--
+			}
+			world.resume[index] = bmResuming{}
+		}
+	default:
+		panic("unclassified borrow request")
+	}
+}
+
+// bmFenceRole: the session being repaired and the workspace owner keep the
+// original refusal texts; the others are sub-agents.
+func bmFenceRole(op *bmOp, target int) FenceRole {
+	if target == 0 || target == int(op.requester) {
+		return FenceRoleParent
+	}
+	return FenceRoleBorrower
+}
+
+func (m *bmBorrow) fence(op *bmOp, target int) (FenceKind, FenceRefusal) {
+	fence, refusal := FenceKindOf(op.recs[target].withTarget(), bmFenceRole(op, target))
+	if m.mutant == bmMutantErroredBorrowerQuiescent {
+		if notFenceable, ok := refusal.(FenceRefusalNotFenceable); ok && notFenceable.State == SessionStateError {
+			return FenceKindAdmissionOnly, nil
+		}
+	}
+	return fence, refusal
+}
+
+func (m *bmBorrow) gateAdmits(world *bmWorld, kind SubagentKind) bool {
+	gate := RegistrationGateOpen
+	if world.writer {
+		gate = RegistrationGateRepairing
+	}
+	return AdmitGate(gate, kind) == nil
+}
+
+// registrationSkipsGate: the registration does not even take the gate's read
+// side.
+func (m *bmBorrow) registrationSkipsGate(kind SubagentKind) bool {
+	return m.mutant == bmMutantReviewerBypassesGate && kind == SubagentKindReviewer
+}
+
+// registrationIgnoresWriter: the registration takes the read side but does
+// not look at the writer.
+func (m *bmBorrow) registrationIgnoresWriter(kind SubagentKind) bool {
+	return m.mutant == bmMutantNoRegistrationGate || m.registrationSkipsGate(kind)
+}
+
+func (m *bmBorrow) InitStates() []bmState {
+	if m.budget.crash == 0 || m.budget.workerCrash == 0 || m.budget.lost == 0 {
+		panic("a scenario may not disable a fault: daemon crash, worker crash or lost reply")
+	}
+	var states []bmState
+	for _, slots := range m.init {
+		var recSlots [bmN]bmOptRec
+		recSlots[0] = bmSomeRec(bmRecOf(SessionStateRunning, SubagentKindWorker))
+		recSlots[1] = slots[0]
+		recSlots[2] = slots[1]
+		var alive, goal [bmN]bool
+		alive[0] = true
+		for index := 1; index < bmN; index++ {
+			alive[index] = recSlots[index].some &&
+				(recSlots[index].rec.state == SessionStateRunning || recSlots[index].rec.state == SessionStateError)
+		}
+		if m.goalSlot >= 0 && recSlots[m.goalSlot+1].some && recSlots[m.goalSlot+1].rec.state == SessionStateRunning {
+			goal[m.goalSlot+1] = true
+		}
+		states = append(states, bmState{
+			store:  bmStore{rec: recSlots},
+			world:  bmWorld{alive: alive, goal: goal},
+			budget: m.budget,
+		})
+	}
+	return states
+}
+
+func (m *bmBorrow) Actions(s bmState) []bmAction {
+	var out []bmAction
+	w := &s.world
+	b := &s.budget
+	store := &s.store
+	// Registration.
+	hasFreeReg := w.regs[0].kind == bmRegFree || w.regs[1].kind == bmRegFree
+	if b.regs > 0 && hasFreeReg {
+		for _, kind := range m.kinds {
+			if m.gateAdmits(w, kind) || m.registrationIgnoresWriter(kind) {
+				out = append(out, bmAction{kind: bmRegisterBegin, sk: kind})
+			}
+		}
+	}
+	for r, reg := range w.regs {
+		switch reg.kind {
+		// The store decides at the commit; the caller only sees the outcome
+		// in a reply.
+		case bmRegBegun:
+			out = append(out, bmAction{kind: bmRegisterCommit, i: r})
+		case bmRegReplied:
+			out = append(out, bmAction{kind: bmRegisterFinish, i: r})
+		case bmRegSent, bmRegFree:
+		}
+	}
+	for index := 1; index < bmN; index++ {
+		if w.adm[index] == bmAdmFree && store.rec[index].some &&
+			store.rec[index].rec.state == SessionStateProvisioning && store.rec[index].rec.prompt {
+			out = append(out, bmAction{kind: bmStartupDone, i: index})
+		}
+	}
+	// Repair and upload.
+	switch {
+	case !w.opSome:
+		if b.ops > 0 {
+			// A repair can be asked for the owner or for a borrower.
+			for requester := 0; requester < bmN; requester++ {
+				askable := requester == 0 || (store.rec[requester].some &&
+					(store.rec[requester].rec.state == SessionStateRunning || store.rec[requester].rec.state == SessionStateParked))
+				if askable &&
+					w.adm[requester] == bmAdmFree &&
+					!w.writer &&
+					(w.readers == 0 || m.mutant == bmMutantNoRegistrationGate) &&
+					!(w.replacing.some && int(w.replacing.session) == requester) {
+					out = append(out, bmAction{kind: bmEditBegin, edit: bmEditRepair, i: requester})
+				}
+			}
+			if m.uploads {
+				for target := 0; target < bmN; target++ {
+					running := store.rec[target].some && store.rec[target].rec.state == SessionStateRunning && w.alive[target]
+					if running && w.adm[target] == bmAdmFree {
+						out = append(out, bmAction{kind: bmEditBegin, edit: bmEditUpload, i: target})
+					}
+				}
+			}
+		}
+	default:
+		op := &w.op
+		grantInFlight := false
+		for i := 0; i < w.flights.len(); i++ {
+			if w.flights.at(i).request.kind == bmReqGrant {
+				grantInFlight = true
+			}
+		}
+		switch {
+		case op.phase == bmPhaseLocked:
+			out = append(out, bmAction{kind: bmEditEnumerate})
+		case op.phase == bmPhaseAdmitting:
+			target := int(op.targets[op.cursor])
+			if w.adm[target] == bmAdmFree {
+				out = append(out, bmAction{kind: bmEditAdmit})
+			} else {
+				out = append(out, bmAction{kind: bmEditAbort})
+			}
+		case op.phase == bmPhaseLeasing && op.failed.some:
+			out = append(out, bmAction{kind: bmEditAbort})
+		// The request is in flight: only its reply moves the op.
+		case op.phase == bmPhaseLeasing && grantInFlight:
+		case op.phase == bmPhaseLeasing && op.cursor < op.count:
+			target := int(op.targets[op.cursor])
+			barrierFree := m.mutant == bmMutantVerdictInsteadOfLease ||
+				(m.mutant == bmMutantUploadSkipsLease && op.kind == bmEditUpload)
+			fence, refusal := m.fence(op, target)
+			switch {
+			case refusal != nil:
+				out = append(out, bmAction{kind: bmEditAbort})
+			case fence == FenceKindAdmissionOnly:
+				out = append(out, bmAction{kind: bmEditLease})
+			case barrierFree:
+				if w.alive[target] && m.idle(w, target) {
+					out = append(out, bmAction{kind: bmEditLease})
+				} else {
+					out = append(out, bmAction{kind: bmEditAbort})
+				}
+			default:
+				out = append(out, bmAction{kind: bmEditGrant})
+			}
+		case op.phase == bmPhaseLeasing:
+			out = append(out, bmAction{kind: bmEditStart})
+		case op.phase == bmPhaseEditing:
+			out = append(out, bmAction{kind: bmEditDone})
+			target := int(op.targets[0])
+			if op.kind == bmEditUpload && op.leased[target] && !w.lease[target] {
+				out = append(out, bmAction{kind: bmEditNotice})
+			}
+		case op.phase == bmPhaseDone:
+			out = append(out, bmAction{kind: bmEditReleaseApply})
+		case op.phase == bmPhaseReleasing:
+			// The release is in flight: only its reply moves the op.
+		}
+	}
+	if m.mutant == bmMutantGuardsDroppedOnDisconnect && b.disconnect > 0 && w.opSome &&
+		!w.op.guardsDropped && (w.op.phase == bmPhaseLeasing || w.op.phase == bmPhaseEditing) {
+		out = append(out, bmAction{kind: bmClientDisconnect})
+	}
+	// Wake.
+	for index := 1; index < bmN; index++ {
+		parked := store.rec[index].some && store.rec[index].rec.state == SessionStateParked
+		switch w.wake[index] {
+		case bmWakeOff:
+			if parked && b.wakes > 0 {
+				durable := m.durable(store)
+				starting := bmID(index)
+				if SlotAvailable(&durable, SubagentKindWorker, &starting) == nil {
+					out = append(out, bmAction{kind: bmWakeCheck, i: index})
+				}
+			}
+		case bmWakeChecked:
+			if w.adm[index] == bmAdmFree {
+				out = append(out, bmAction{kind: bmWakeAdmit, i: index})
+			}
+		case bmWakeAdmitted:
+			out = append(out, bmAction{kind: bmWakeCommit, i: index})
+		case bmWakeSent:
+		}
+	}
+	// Everything else the borrowers and workers do on their own.
+	for index := 1; index < bmN; index++ {
+		if !store.rec[index].some {
+			continue
+		}
+		rec := store.rec[index].rec
+		running := rec.state == SessionStateRunning && w.alive[index]
+		if running && b.parks > 0 && w.adm[index] == bmAdmFree &&
+			!w.turn[index] && !w.task[index] && !w.lease[index] {
+			out = append(out, bmAction{kind: bmPark, i: index})
+		}
+		if rec.state == SessionStateError && rec.hasTarget && w.adm[index] == bmAdmFree {
+			out = append(out, bmAction{kind: bmTeardown, i: index})
+		}
+		if m.resumeReachable && b.resume > 0 && w.resume[index].state == bmResumeOff &&
+			rec.state == SessionStateStopped &&
+			(m.gateAdmits(w, SubagentKindWorker) || m.mutant == bmMutantResumeSkipsGate) {
+			out = append(out, bmAction{kind: bmResumeBegin, i: index})
+		}
+		if w.resume[index].state == bmResumeBegun {
+			out = append(out, bmAction{kind: bmResumeCommit, i: index})
+		}
+	}
+	for session := 0; session < bmN; session++ {
+		if !store.rec[session].some {
+			continue
+		}
+		rec := store.rec[session].rec
+		running := rec.state == SessionStateRunning && w.alive[session]
+		if running && b.prompts > 0 {
+			if w.lease[session] {
+				if !w.queued[session] {
+					out = append(out, bmAction{kind: bmPrompt, i: session})
+				}
+			} else if !w.turn[session] {
+				out = append(out, bmAction{kind: bmPrompt, i: session})
+			}
+		}
+		if w.turn[session] {
+			out = append(out, bmAction{kind: bmTurnEnds, i: session, flag: false})
+			out = append(out, bmAction{kind: bmTurnEnds, i: session, flag: true})
+		}
+		if w.task[session] {
+			out = append(out, bmAction{kind: bmTaskEnds, i: session})
+		}
+		if running && b.workerCrash > 0 {
+			out = append(out, bmAction{kind: bmWorkerCrash, i: session})
+		}
+		if !w.alive[session] && rec.state == SessionStateRunning && w.adm[session] == bmAdmFree {
+			out = append(out, bmAction{kind: bmWorkerRecover, i: session})
+		}
+	}
+	for session := 0; session < bmN; session++ {
+		if w.dropped[session] {
+			out = append(out, bmAction{kind: bmCancelBarrier, i: session})
+		}
+		if b.connDrop > 0 && w.held[session] && w.lease[session] {
+			out = append(out, bmAction{kind: bmConnectionDrop, i: session})
+		}
+	}
+	// A worker replacement (park, upgrade, restart) holds a lease of the
+	// other flavour.
+	switch {
+	case !w.replacing.some:
+		if b.replace > 0 {
+			for index := 1; index < bmN; index++ {
+				running := store.rec[index].some && store.rec[index].rec.state == SessionStateRunning && w.alive[index]
+				if running && w.adm[index] == bmAdmFree {
+					out = append(out, bmAction{kind: bmReplaceBegin, i: index})
+				}
+			}
+		}
+	case w.replacing.phase == bmRepFailed:
+		out = append(out, bmAction{kind: bmReplaceAbort})
+	case w.replacing.phase == bmRepHeld:
+		out = append(out, bmAction{kind: bmReplaceEnd})
+	default:
+		// A request is in flight: only its reply moves the replacement.
+	}
+	// Replies on their way.
+	for i := 0; i < w.flights.len(); i++ {
+		flight := w.flights.at(i)
+		out = append(out, bmAction{kind: bmDeliver, req: flight.request})
+		if b.lost > 0 {
+			out = append(out, bmAction{kind: bmLose, req: flight.request})
+		}
+	}
+	if b.upgrades > 0 && !store.upgrading {
+		out = append(out, bmAction{kind: bmUpgradeBegin})
+	}
+	if store.upgrading {
+		out = append(out, bmAction{kind: bmUpgradeEnd})
+	}
+	if b.crash > 0 {
+		out = append(out, bmAction{kind: bmDaemonCrash})
+	}
+	return out
+}
+
+func bmU8(index int) uint8 { return uint8(index) }
+
+func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
+	n := s
+	w := &n.world
+	store := &n.store
+	b := &n.budget
+	switch action.kind {
+	case bmRegisterBegin:
+		slot := -1
+		for i := range w.regs {
+			if w.regs[i].kind == bmRegFree {
+				slot = i
+				break
+			}
+		}
+		if slot < 0 {
+			return bmState{}, false
+		}
+		b.regs--
+		guarded := !m.registrationSkipsGate(action.sk)
+		if guarded {
+			w.readers++
+		}
+		durable := m.durable(&s.store)
+		capOK := SlotAvailable(&durable, action.sk, nil) == nil
+		w.regs[slot] = bmReg{kind: bmRegBegun, sk: action.sk, guarded: guarded, capOK: capOK}
+	case bmRegisterCommit:
+		// The store decides; the outcome goes back in a reply.
+		r := action.i
+		reg := w.regs[r]
+		if reg.kind != bmRegBegun {
+			return bmState{}, false
+		}
+		registrant := Registrant{Kind: reg.sk, Borrows: true}
+		current := m.durable(store)
+		switch AdmitRegistration(&current, RegistrationGateOpen, registrant).(type) {
+		case BorrowRefusalOracleAlreadyLive:
+			w.refusedOracle = true
+		case BorrowRefusalContainerUpgrading:
+			w.refusedUpgrade = true
+		default:
+		}
+		durable := m.durable(store)
+		if m.mutant == bmMutantCapCheckedBeforeWrite {
+			durable.LiveWorkerCap = int(^uint(0) >> 1)
+		}
+		if m.mutant == bmMutantOracleRuleDropped {
+			durable.OracleLive = false
+		}
+		if m.mutant == bmMutantUpgradeFenceDropped {
+			durable.EnvironmentUpgrading = false
+		}
+		free := -1
+		for index := 1; index < bmN; index++ {
+			if !store.rec[index].some {
+				free = index
+				break
+			}
+		}
+		admitted := AdmitRegistration(&durable, RegistrationGateOpen, registrant) == nil &&
+			(m.mutant != bmMutantCapCheckedBeforeWrite || reg.capOK)
+		outcome := bmOutcomeRefused
+		var slot bmOptU8
+		if free >= 0 && admitted {
+			prompt := m.mutant != bmMutantSplitRegistration
+			store.rec[free] = bmSomeRec(bmRec{state: SessionStateProvisioning, hasTarget: true, kind: reg.sk, prompt: prompt})
+			if m.liveWorkers(store) > m.cap {
+				w.registrationOverCap = true
+			}
+			if store.upgrading {
+				w.registeredDuringUpgrade = true
+			}
+			outcome = bmOutcomeDone
+			slot = bmSomeU8(bmU8(free))
+		}
+		bmSend(w, bmRequest{kind: bmReqRegister, idx: bmU8(r)}, outcome)
+		w.regs[r] = bmReg{kind: bmRegSent, guarded: reg.guarded, slot: slot}
+	case bmRegisterFinish:
+		r := action.i
+		reg := w.regs[r]
+		if reg.kind != bmRegReplied {
+			return bmState{}, false
+		}
+		if m.mutant == bmMutantSplitRegistration {
+			// The first prompt is a second write, after the child.
+			slot := int(reg.slot.v)
+			if store.rec[slot].some {
+				store.rec[slot].rec.prompt = true
+			}
+		}
+		if reg.guarded {
+			w.readers--
+		}
+		w.regs[r] = bmReg{}
+	case bmStartupDone:
+		index := action.i
+		if !store.rec[index].some {
+			return bmState{}, false
+		}
+		store.rec[index].rec.state = SessionStateRunning
+		w.alive[index] = true
+	case bmEditBegin:
+		target := action.i
+		b.ops--
+		if action.edit == bmEditRepair {
+			w.adm[target] = bmAdmEdit
+			w.writer = true
+			if !store.rec[target].some {
+				return bmState{}, false
+			}
+			requested := store.rec[target].rec
+			var recs [bmN]bmOptRecord
+			recs[target] = bmOptRecord{some: true, state: requested.state, hasTarget: requested.hasTarget}
+			var targets [bmN]uint8
+			targets[0] = bmU8(target)
+			w.op = bmOp{
+				kind:      action.edit,
+				phase:     bmPhaseLocked,
+				holdsGate: true,
+				requester: bmU8(target),
+				targets:   targets,
+				count:     1,
+				cursor:    1,
+				recs:      recs,
+			}
+			w.opSome = true
+		} else {
+			// An upload fences only the session it writes to.
+			w.adm[target] = bmAdmEdit
+			if !store.rec[target].some {
+				return bmState{}, false
+			}
+			rec := store.rec[target].rec
+			var recs [bmN]bmOptRecord
+			recs[target] = bmOptRecord{some: true, state: rec.state, hasTarget: rec.hasTarget}
+			var targets [bmN]uint8
+			targets[0] = bmU8(target)
+			w.op = bmOp{
+				kind:      action.edit,
+				phase:     bmPhaseLeasing,
+				holdsGate: false,
+				requester: bmU8(target),
+				targets:   targets,
+				count:     1,
+				cursor:    0,
+				recs:      recs,
+			}
+			w.opSome = true
+		}
+	case bmEditEnumerate:
+		if !w.opSome {
+			return bmState{}, false
+		}
+		op := &w.op
+		durable := m.durable(store)
+		requester := int(op.requester)
+		// The workspace owner decides the fence set: its active borrowers,
+		// and the owner itself when it is not the session being repaired.
+		// FenceFromRequester asks the requester.
+		var ids []string
+		switch {
+		case m.mutant == bmMutantRepairIgnoresBorrowers:
+		case m.mutant == bmMutantFenceFromRequester && requester != 0:
+		default:
+			ids = BorrowersToFence(&durable)
+		}
+		if requester != 0 && m.mutant != bmMutantFenceFromRequester {
+			ids = append(ids, bmID(0))
+		}
+		ids = slices.DeleteFunc(ids, func(candidate string) bool { return candidate == bmID(requester) })
+		op.targets = [bmN]uint8{}
+		op.targets[0] = op.requester
+		op.count = 1
+		for _, name := range ids {
+			index := bmIndex(name)
+			op.targets[op.count] = bmU8(index)
+			op.count++
+			op.enumerated[index] = true
+			// RecordReadBeforeAdmission keeps this early read.
+			op.recs[index] = bmRecordOf(store.rec[index])
+		}
+		if op.count > 1 {
+			op.phase = bmPhaseAdmitting
+			op.cursor = 1
+		} else {
+			op.phase = bmPhaseLeasing
+			op.cursor = 0
+		}
+	case bmEditAdmit:
+		if !w.opSome {
+			return bmState{}, false
+		}
+		op := &w.op
+		target := int(op.targets[op.cursor])
+		w.adm[target] = bmAdmEdit
+		if m.mutant != bmMutantRecordReadBeforeAdmission {
+			op.recs[target] = bmRecordOf(store.rec[target])
+		}
+		op.cursor++
+		if op.cursor == op.count {
+			op.phase = bmPhaseLeasing
+			op.cursor = 0
+		}
+	case bmEditLease:
+		// A fence with no barrier: parked, quiescent, or (under a mutant) an
+		// observed verdict.
+		if !w.opSome {
+			return bmState{}, false
+		}
+		w.op.cursor++
+	case bmEditGrant:
+		if !w.opSome {
+			return bmState{}, false
+		}
+		targetU8 := w.op.targets[w.op.cursor]
+		target := int(targetU8)
+		// The worker decides, atomically with the barrier.
+		outcome := bmOutcomeRefused
+		if w.alive[target] && m.idle(w, target) {
+			w.lease[target] = true
+			outcome = bmOutcomeDone
+		}
+		bmSend(w, bmRequest{kind: bmReqGrant, idx: targetU8}, outcome)
+	case bmEditStart:
+		if !w.opSome {
+			return bmState{}, false
+		}
+		w.op.phase = bmPhaseEditing
+	case bmEditDone, bmEditNotice:
+		// A notice is the upload's poll finding its barrier gone: it cancels
+		// the transfer and releases.
+		if !w.opSome {
+			return bmState{}, false
+		}
+		w.op.phase = bmPhaseDone
+	case bmEditReleaseApply:
+		if !w.opSome {
+			return bmState{}, false
+		}
+		op := &w.op
+		op.phase = bmPhaseReleasing
+		targets := make([]int, op.count)
+		for slot := range targets {
+			targets[slot] = int(op.targets[slot])
+		}
+		leased := op.leased
+		for _, target := range targets {
+			if leased[target] {
+				bmDropLease(w, target)
+			}
+		}
+		// The worker has released; the outcome is on its way.
+		bmSend(w, bmRequest{kind: bmReqRelease}, bmOutcomeDone)
+	case bmEditAbort:
+		m.endOp(w)
+		store.leaseMarker = [bmN]bool{}
+	case bmConnectionDrop:
+		b.connDrop--
+		// The worker sees the connection close and cancels the barrier;
+		// commands queued behind it start. The daemon has not found out.
+		bmDropLease(w, action.i)
+	case bmCancelBarrier:
+		w.dropped[action.i] = false
+		bmDropLease(w, action.i)
+	case bmClientDisconnect:
+		b.disconnect--
+		if !w.opSome {
+			return bmState{}, false
+		}
+		op := &w.op
+		op.guardsDropped = true
+		holdsGate := op.holdsGate
+		op.holdsGate = false
+		targets := make([]int, op.count)
+		for slot := range targets {
+			targets[slot] = int(op.targets[slot])
+		}
+		leased := op.leased
+		op.leased = [bmN]bool{}
+		for _, target := range targets {
+			if w.adm[target] == bmAdmEdit {
+				w.adm[target] = bmAdmFree
+			}
+			if leased[target] {
+				if w.lease[target] {
+					w.dropped[target] = true
+				}
+				w.held[target] = false
+			}
+		}
+		if holdsGate {
+			w.writer = false
+		}
+	case bmWakeCheck:
+		b.wakes--
+		w.wake[action.i] = bmWakeChecked
+	case bmWakeAdmit:
+		w.adm[action.i] = bmAdmWake
+		w.wake[action.i] = bmWakeAdmitted
+	case bmWakeCommit:
+		// The store decides; the outcome goes back in a reply.
+		index := action.i
+		refused := store.upgrading
+		if !refused && m.wakeCapInCommit {
+			durable := m.durable(store)
+			starting := bmID(index)
+			refused = SlotAvailable(&durable, SubagentKindWorker, &starting) != nil
+		}
+		outcome := bmOutcomeDone
+		if refused {
+			// The container is being upgraded, or the cap is full: the
+			// child stays parked.
+			outcome = bmOutcomeRefused
+		} else {
+			if !store.rec[index].some {
+				return bmState{}, false
+			}
+			store.rec[index].rec.state = SessionStateRunning
+			w.alive[index] = true
+			w.woken = true
+			if m.liveWorkers(store) > m.cap {
+				w.wakeOverCap = true
+			}
+		}
+		bmSend(w, bmRequest{kind: bmReqWake, idx: bmU8(index)}, outcome)
+		w.wake[index] = bmWakeSent
+	case bmUpgradeBegin:
+		b.upgrades--
+		store.upgrading = true
+	case bmUpgradeEnd:
+		store.upgrading = false
+	case bmPark:
+		index := action.i
+		b.parks--
+		if !store.rec[index].some {
+			return bmState{}, false
+		}
+		store.rec[index].rec.state = SessionStateParked
+		w.alive[index] = false
+	case bmTeardown:
+		index := action.i
+		if !store.rec[index].some {
+			return bmState{}, false
+		}
+		store.rec[index].rec.hasTarget = false
+		w.alive[index] = false
+		w.turn[index] = false
+		w.task[index] = false
+	case bmResumeBegin:
+		index := action.i
+		b.resume--
+		// The gate admitted the resume; it holds the read side until its
+		// commit's reply arrives. ResumeSkipsGate never took it, and
+		// ResumeReleasesGuardEarly lets go at once.
+		guard := m.mutant != bmMutantResumeSkipsGate && m.mutant != bmMutantResumeReleasesGuardEarly
+		if guard {
+			w.readers++
+		}
+		w.resume[index] = bmResuming{state: bmResumeBegun, guard: guard}
+	case bmResumeCommit:
+		index := action.i
+		if w.resume[index].state != bmResumeBegun {
+			return bmState{}, false
+		}
+		guard := w.resume[index].guard
+		if !store.rec[index].some {
+			return bmState{}, false
+		}
+		store.rec[index].rec.state = SessionStateProvisioning
+		store.rec[index].rec.hasTarget = true
+		bmSend(w, bmRequest{kind: bmReqResume, idx: bmU8(index)}, bmOutcomeDone)
+		w.resume[index] = bmResuming{state: bmResumeSent, guard: guard}
+	case bmPrompt:
+		session := action.i
+		b.prompts--
+		if w.lease[session] {
+			w.queued[session] = true
+		} else {
+			w.turn[session] = true
+		}
+	case bmTurnEnds:
+		w.turn[action.i] = false
+		w.task[action.i] = action.flag
+	case bmTaskEnds:
+		w.task[action.i] = false
+	case bmReplaceBegin:
+		index := action.i
+		b.replace--
+		// The worker decides, atomically with the barrier.
+		w.adm[index] = bmAdmReplace
+		outcome := bmOutcomeRefused
+		if m.idle(w, index) {
+			w.lease[index] = true
+			outcome = bmOutcomeDone
+		}
+		w.replacing = bmRep{some: true, session: bmU8(index), phase: bmRepGranted}
+		bmSend(w, bmRequest{kind: bmReqReplaceGrant}, outcome)
+		if outcome == bmOutcomeDone && w.goal[index] {
+			// The legacy-goal path: BeginCheckpoint first, then a
+			// confirmation under the same command ID.
+			reason := "idle worker replacement"
+			var accepted RelayCommand = RelayCommandBeginCheckpoint{Reason: &reason, PreservesUncertainSteering: false}
+			var offered RelayCommand
+			if m.mutant != bmMutantConfirmWithFreshBarrier {
+				offered = accepted
+			}
+			confirmed := ReservationBarrier(offered, RelayCheckpointUncertainSteeringProtocol)
+			if !reflect.DeepEqual(confirmed, accepted) {
+				w.shapeConflict = true
+			}
+		}
+	case bmReplaceAbort:
+		// The daemon gives up and drops the connection; the barrier it never
+		// learned of is cancelled when the worker sees that.
+		if !w.replacing.some {
+			return bmState{}, false
+		}
+		index := int(w.replacing.session)
+		w.replacing = bmRep{}
+		w.adm[index] = bmAdmFree
+		if m.mutant != bmMutantLostReplyKeepsConnection && w.lease[index] {
+			w.dropped[index] = true
+		}
+	case bmReplaceEnd:
+		// The worker releases the barrier; the outcome is on its way.
+		if !w.replacing.some {
+			return bmState{}, false
+		}
+		w.replacing.phase = bmRepReleased
+		bmDropLease(w, int(w.replacing.session))
+		bmSend(w, bmRequest{kind: bmReqReplaceRelease}, bmOutcomeDone)
+	case bmWorkerCrash:
+		session := action.i
+		b.workerCrash--
+		w.firedWorkerCrash = true
+		w.alive[session] = false
+		// The turn dies with the process; the journal keeps the prompt that
+		// was in flight.
+		w.inflight[session] = w.turn[session]
+		w.turn[session] = false
+		w.task[session] = false
+		// A barrier is in the worker's memory: the crash takes it.
+		w.lease[session] = false
+		// A barrier that was waiting to be cancelled is gone too.
+		w.dropped[session] = false
+	case bmWorkerRecover:
+		session := action.i
+		w.alive[session] = true
+		// The relay's own recovery decides what the journal leaves to run;
+		// nothing holds a barrier after a crash, so it starts.
+		runs := bmRestartRecovery(w.inflight[session], w.queued[session])
+		if runs && w.inflight[session] {
+			w.resumedAfterCrash = true
+		}
+		w.inflight[session] = false
+		w.queued[session] = false
+		w.turn[session] = runs
+	case bmDeliver, bmLose:
+		at := -1
+		list := w.flights.list()
+		for i, flight := range list {
+			if flight.request == action.req {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			return bmState{}, false
+		}
+		flight := list[at]
+		w.flights = bmFlightsOf(slices.Delete(list, at, at+1))
+		if action.kind == bmDeliver {
+			m.complete(w, store, flight, true)
+		} else {
+			b.lost--
+			w.lostReplies |= bmLostBit(flight.request, flight.outcome)
+			m.complete(w, store, flight, false)
+		}
+	case bmDaemonCrash:
+		b.crash--
+		w.firedDaemonCrash = true
+		w.readers = 0
+		w.writer = false
+		w.regs = [2]bmReg{}
+		w.op = bmOp{}
+		w.opSome = false
+		w.replacing = bmRep{}
+		w.wake = [bmN]bmWake{}
+		w.resume = [bmN]bmResuming{}
+		// Replies to a caller that is gone are never heard.
+		w.flights = ""
+		for session := 0; session < bmN; session++ {
+			w.adm[session] = bmAdmFree
+			w.held[session] = false
+			// Every connection closes; the worker cancels each barrier when
+			// it sees that.
+			if w.lease[session] {
+				w.dropped[session] = true
+			}
+		}
+	default:
+		panic("unclassified borrow action")
+	}
+	return n, true
+}
+
+func bmRecordOf(slot bmOptRec) bmOptRecord {
+	if !slot.some {
+		return bmOptRecord{}
+	}
+	return bmOptRecord{some: true, state: slot.rec.state, hasTarget: slot.rec.hasTarget}
+}
+
+func (m *bmBorrow) ValueKey(s bmState) any { return s }
+
+func (m *bmBorrow) Key(s bmState) string { return fmt.Sprintf("%#v", s) }
+
+// bmEditFenced: while a repair edits, every active member of the workspace is
+// held still: its foreground admission is held by the repair, it is leased,
+// parked or has no live worker, and none runs a turn.
+func bmEditFenced(s bmState) bool {
+	if !s.world.opSome {
+		return true
+	}
+	op := &s.world.op
+	if op.kind != bmEditRepair || op.phase != bmPhaseEditing {
+		return true
+	}
+	for index := 0; index < bmN; index++ {
+		slot := s.store.rec[index]
+		if !slot.some || !slot.rec.state.IsActive() {
+			continue
+		}
+		w := &s.world
+		if !(w.adm[index] == bmAdmEdit &&
+			(w.lease[index] || slot.rec.state == SessionStateParked || !w.alive[index]) &&
+			!w.turn[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+// bmSettled: nothing is held: the gate is free, no operation runs, every
+// admission is free and no lease survives.
+func bmSettled(s bmState) bool {
+	w := &s.world
+	for _, reg := range w.regs {
+		if reg.kind != bmRegFree {
+			return false
+		}
+	}
+	for index := 0; index < bmN; index++ {
+		if w.adm[index] != bmAdmFree || w.lease[index] || w.held[index] || w.dropped[index] ||
+			w.resume[index].state != bmResumeOff || w.wake[index] != bmWakeOff || s.store.leaseMarker[index] {
+			return false
+		}
+	}
+	return w.readers == 0 && !w.writer && !w.opSome && !w.replacing.some && w.flights.len() == 0 && !s.store.upgrading
+}
+
+// bmLostBit: one bit per request kind and outcome, set when a reply of that
+// kind is lost on the way to its caller.
+func bmLostBit(request bmRequest, outcome bmOutcome) uint16 {
+	kind := uint16(request.kind)
+	if outcome == bmOutcomeRefused {
+		kind += 7
+	}
+	return 1 << kind
+}
+
+func (m *bmBorrow) Properties() []ModelProperty[bmState] {
+	regCommitted := func(s bmState) bool {
+		for _, reg := range s.world.regs {
+			if (reg.kind == bmRegSent && reg.slot.some) || reg.kind == bmRegReplied {
+				return true
+			}
+		}
+		return false
+	}
+	activeRepairPhase := func(op *bmOp) bool {
+		return op.kind == bmEditRepair &&
+			(op.phase == bmPhaseAdmitting || op.phase == bmPhaseLeasing || op.phase == bmPhaseEditing)
+	}
+	lostWitness := func(name string, request bmRequest, outcome bmOutcome) ModelProperty[bmState] {
+		return ModelSometimesProperty(name, func(s bmState) bool {
+			return s.world.lostReplies&bmLostBit(request, outcome) != 0
+		})
+	}
+	oracleLive := func(s bmState) int {
+		count := 0
+		for index := 1; index < bmN; index++ {
+			slot := s.store.rec[index]
+			if slot.some && slot.rec.kind == SubagentKindOracle && slot.rec.state.CanReceiveChildWork() {
+				count++
+			}
+		}
+		return count
+	}
+	all := []ModelProperty[bmState]{
+		ModelAlwaysProperty("registration_excluded_from_repair", func(s bmState) bool {
+			if !s.world.opSome || !activeRepairPhase(&s.world.op) {
+				return true
+			}
+			op := &s.world.op
+			for index := 1; index < bmN; index++ {
+				slot := s.store.rec[index]
+				if slot.some && slot.rec.state.IsActive() && !op.enumerated[index] && index != int(op.requester) {
+					return false
+				}
+			}
+			return true
+		}),
+		// The fence set is the workspace owner and every active sibling,
+		// whichever session the repair was asked for.
+		ModelAlwaysProperty("repair_fence_set_is_owner_and_siblings", func(s bmState) bool {
+			if !s.world.opSome || !activeRepairPhase(&s.world.op) {
+				return true
+			}
+			op := &s.world.op
+			for index := 0; index < bmN; index++ {
+				if index == int(op.requester) {
+					continue
+				}
+				slot := s.store.rec[index]
+				if !slot.some || !slot.rec.state.IsActive() {
+					continue
+				}
+				if !slices.Contains(op.targets[:op.count], bmU8(index)) {
+					return false
+				}
+			}
+			return true
+		}),
+		ModelAlwaysProperty("no_edit_while_registering", func(s bmState) bool {
+			return !s.world.opSome || s.world.op.kind != bmEditRepair || s.world.op.phase != bmPhaseEditing ||
+				s.world.readers == 0
+		}),
+		ModelAlwaysProperty("repair_fences_checkout", bmEditFenced),
+		ModelAlwaysProperty("upload_fences_its_target", func(s bmState) bool {
+			w := &s.world
+			if !w.opSome || w.op.kind != bmEditUpload || w.op.phase != bmPhaseEditing {
+				return true
+			}
+			target := int(w.op.targets[0])
+			// Fenced by its barrier, or by having no worker; the admission
+			// keeps a restarted worker from starting until the write ends.
+			return w.adm[target] == bmAdmEdit && (w.lease[target] || !w.alive[target]) && !w.turn[target]
+		}),
+		// A lease the daemon knows it holds keeps the session's admission.
+		ModelAlwaysProperty("lease_implies_admission", func(s bmState) bool {
+			for index := 0; index < bmN; index++ {
+				if s.world.held[index] && s.world.adm[index] != bmAdmEdit && s.world.adm[index] != bmAdmReplace {
+					return false
+				}
+			}
+			return true
+		}),
+		// A barrier the daemon does not hold (its reply was lost) stays only
+		// until the daemon drops the connection and the worker cancels it: it
+		// is never forgotten.
+		ModelAlwaysProperty("orphaned_barrier_is_cancelled", func(s bmState) bool {
+			w := &s.world
+			for index := 0; index < bmN; index++ {
+				indexU8 := bmU8(index)
+				if !w.lease[index] || w.held[index] || w.dropped[index] ||
+					(w.opSome && w.op.failed.some && w.op.failed.v == indexU8) {
+					continue
+				}
+				inFlight := false
+				for i := 0; i < w.flights.len(); i++ {
+					flight := w.flights.at(i)
+					if flight.request == (bmRequest{kind: bmReqGrant, idx: indexU8}) && flight.outcome == bmOutcomeDone {
+						inFlight = true
+					}
+				}
+				if inFlight || (w.replacing.some && int(w.replacing.session) == index &&
+					(w.replacing.phase == bmRepGranted || w.replacing.phase == bmRepFailed)) {
+					continue
+				}
+				return false
+			}
+			return true
+		}),
+		ModelAlwaysProperty("lease_only_when_quiet", func(s bmState) bool {
+			for index := 0; index < bmN; index++ {
+				if s.world.lease[index] && (s.world.turn[index] || s.world.task[index]) {
+					return false
+				}
+			}
+			return true
+		}),
+		ModelAlwaysProperty("no_durable_lease", func(s bmState) bool {
+			return s.world.opSome || !slices.Contains(s.store.leaseMarker[:], true)
+		}),
+		ModelAlwaysProperty("registration_within_cap", func(s bmState) bool { return !s.world.registrationOverCap }),
+		ModelAlwaysProperty("one_live_oracle", func(s bmState) bool { return oracleLive(s) <= 1 }),
+		ModelAlwaysProperty("no_registration_during_upgrade", func(s bmState) bool { return !s.world.registeredDuringUpgrade }),
+		ModelAlwaysProperty("wake_within_cap", func(s bmState) bool { return !s.world.wakeOverCap }),
+		ModelAlwaysProperty("provisioning_has_first_prompt", func(s bmState) bool {
+			// Between the child's write and its prompt's write the
+			// registration is still in flight; once it is not, the child has
+			// its prompt or does not exist.
+			if regCommitted(s) {
+				return true
+			}
+			for index := 1; index < bmN; index++ {
+				slot := s.store.rec[index]
+				if slot.some && slot.rec.state == SessionStateProvisioning && !slot.rec.prompt {
+					return false
+				}
+			}
+			return true
+		}),
+		ModelAlwaysProperty("confirm_keeps_barrier", func(s bmState) bool { return !s.world.shapeConflict }),
+		ModelAlwaysProperty("idle_verdicts_agree", func(s bmState) bool {
+			for index := 0; index < bmN; index++ {
+				facts := m.facts(&s.world, index)
+				context := NewIdleContext(m.harness, WorkerReplacementOther)
+				verdict := IdleFor(&facts, &context, bmNowMs)
+				if verdict.IsIdle() != SafeToReplaceFor(&facts, m.harness, WorkerReplacementOther) ||
+					verdict.IsIdle() != (len(ReplacementBlockers(&facts, m.harness, WorkerReplacementOther)) == 0) {
+					return false
+				}
+			}
+			return true
+		}),
+		ModelAlwaysProperty("borrow_settles", func(s bmState) bool {
+			return !modelIsTerminal(m, s) || bmSettled(s)
+		}),
+		ModelSometimesProperty("upload_notices_a_lost_barrier", func(s bmState) bool {
+			w := &s.world
+			return w.opSome && w.op.kind == bmEditUpload && w.op.phase == bmPhaseDone &&
+				w.held[w.op.targets[0]] && !w.lease[w.op.targets[0]]
+		}),
+		lostWitness("reply_lost_grant", bmRequest{kind: bmReqGrant}, bmOutcomeDone),
+		lostWitness("reply_lost_release", bmRequest{kind: bmReqRelease}, bmOutcomeDone),
+		lostWitness("reply_lost_replace_grant", bmRequest{kind: bmReqReplaceGrant}, bmOutcomeDone),
+		lostWitness("reply_lost_replace_release", bmRequest{kind: bmReqReplaceRelease}, bmOutcomeDone),
+		lostWitness("reply_lost_register", bmRequest{kind: bmReqRegister}, bmOutcomeDone),
+		lostWitness("reply_lost_wake", bmRequest{kind: bmReqWake}, bmOutcomeDone),
+		lostWitness("reply_lost_resume", bmRequest{kind: bmReqResume}, bmOutcomeDone),
+		lostWitness("refusal_lost_grant", bmRequest{kind: bmReqGrant}, bmOutcomeRefused),
+		lostWitness("refusal_lost_replace_grant", bmRequest{kind: bmReqReplaceGrant}, bmOutcomeRefused),
+		lostWitness("refusal_lost_register", bmRequest{kind: bmReqRegister}, bmOutcomeRefused),
+		lostWitness("refusal_lost_wake", bmRequest{kind: bmReqWake}, bmOutcomeRefused),
+		ModelSometimesProperty("daemon_crash_fired", func(s bmState) bool { return s.world.firedDaemonCrash }),
+		ModelSometimesProperty("worker_crash_fired", func(s bmState) bool { return s.world.firedWorkerCrash }),
+		ModelSometimesProperty("interrupted_turn_resumes", func(s bmState) bool { return s.world.resumedAfterCrash }),
+		ModelSometimesProperty("lost_reply_leaves_a_barrier", func(s bmState) bool {
+			w := &s.world
+			for index := 0; index < bmN; index++ {
+				if w.lease[index] && !w.held[index] && w.opSome && w.op.failed.some {
+					return true
+				}
+			}
+			return false
+		}),
+		ModelSometimesProperty("oracle_registration_refused", func(s bmState) bool { return s.world.refusedOracle }),
+		ModelSometimesProperty("upgrade_registration_refused", func(s bmState) bool { return s.world.refusedUpgrade }),
+		ModelSometimesProperty("goal_session_is_leasable", func(s bmState) bool {
+			for index := 0; index < bmN; index++ {
+				if s.world.lease[index] && s.world.goal[index] {
+					return true
+				}
+			}
+			return false
+		}),
+		ModelSometimesProperty("repair_edits", func(s bmState) bool {
+			return s.world.opSome && s.world.op.kind == bmEditRepair && s.world.op.phase == bmPhaseEditing
+		}),
+		ModelSometimesProperty("repair_on_a_borrower_edits", func(s bmState) bool {
+			return s.world.opSome && s.world.op.kind == bmEditRepair && s.world.op.phase == bmPhaseEditing &&
+				s.world.op.requester != 0
+		}),
+		ModelSometimesProperty("repair_leases_a_borrower", func(s bmState) bool {
+			if !s.world.opSome || s.world.op.kind != bmEditRepair || s.world.op.phase != bmPhaseEditing {
+				return false
+			}
+			for index := 1; index < bmN; index++ {
+				if s.world.lease[index] {
+					return true
+				}
+			}
+			return false
+		}),
+		ModelSometimesProperty("repair_edits_with_a_parked_borrower", func(s bmState) bool {
+			if !s.world.opSome || s.world.op.kind != bmEditRepair || s.world.op.phase != bmPhaseEditing {
+				return false
+			}
+			for index := 1; index < bmN; index++ {
+				if s.store.rec[index].some && s.store.rec[index].rec.state == SessionStateParked {
+					return true
+				}
+			}
+			return false
+		}),
+		ModelSometimesProperty("registration_commits", regCommitted),
+		ModelSometimesProperty("prompt_queues_behind_barrier", func(s bmState) bool {
+			return slices.Contains(s.world.queued[:], true)
+		}),
+		ModelSometimesProperty("wake_commits", func(s bmState) bool { return s.world.woken }),
+		ModelSometimesProperty("upload_writes", func(s bmState) bool {
+			return s.world.opSome && s.world.op.kind == bmEditUpload && s.world.op.phase == bmPhaseEditing
+		}),
+	}
+	var wanted []string
+	switch m.mutant {
+	case bmMutantNone:
+		return all
+	case bmMutantNoRegistrationGate:
+		wanted = []string{"registration_excluded_from_repair", "no_edit_while_registering"}
+	case bmMutantReviewerBypassesGate:
+		wanted = []string{"registration_excluded_from_repair"}
+	case bmMutantErroredBorrowerQuiescent, bmMutantRecordReadBeforeAdmission, bmMutantRepairIgnoresBorrowers,
+		bmMutantVerdictInsteadOfLease, bmMutantGuardsDroppedOnDisconnect:
+		wanted = []string{"repair_fences_checkout"}
+	case bmMutantFenceFromRequester:
+		wanted = []string{"repair_fence_set_is_owner_and_siblings"}
+	case bmMutantLeaseMarkerSurvivesCrash:
+		wanted = []string{"no_durable_lease"}
+	case bmMutantSplitRegistration:
+		wanted = []string{"provisioning_has_first_prompt"}
+	case bmMutantCapCheckedBeforeWrite:
+		wanted = []string{"registration_within_cap"}
+	case bmMutantIdleGoalIsWork:
+		wanted = []string{"goal_session_is_leasable"}
+	case bmMutantNativeTaskIgnored:
+		wanted = []string{"lease_only_when_quiet"}
+	case bmMutantConfirmWithFreshBarrier:
+		wanted = []string{"confirm_keeps_barrier"}
+	case bmMutantOracleRuleDropped:
+		wanted = []string{"one_live_oracle"}
+	case bmMutantResumeSkipsGate, bmMutantResumeReleasesGuardEarly:
+		wanted = []string{"registration_excluded_from_repair"}
+	case bmMutantAbortSkipsRelease:
+		wanted = []string{"lease_implies_admission", "borrow_settles"}
+	case bmMutantLostReplyKeepsConnection:
+		wanted = []string{"orphaned_barrier_is_cancelled", "borrow_settles"}
+	case bmMutantUploadSkipsLease:
+		wanted = []string{"upload_fences_its_target"}
+	case bmMutantUpgradeFenceDropped:
+		wanted = []string{"no_registration_during_upgrade"}
+	default:
+		panic("unclassified borrow mutant")
+	}
+	return modelKeepNamed(all, wanted...)
+}
+
+// bmRestartRecovery is what the worker's journal leaves to run after a
+// restart, decided by the relay's own recovery: DispatchRecover picks the
+// in-flight prompt, DispatchStep interrupts it with reason WorkerRestarted
+// (which queues a restart continuation at the front of the queue), the
+// observation is applied to the snapshot, and ApplySessionRestarted settles
+// the rest. It returns whether a command is left queued, which the worker
+// starts as soon as no barrier holds it back.
+func bmRestartRecovery(inFlight, queued bool) bool {
+	snapshot := NewRelaySnapshot("model")
+	add := func(id string, state RelayDispatchState, ordinal uint64) {
+		snapshot.Dispatches[id] = RelayDispatchRecord{
+			Command: RelayCommandPrompt{Prompt: assessmentText("work")},
+			State:   state,
+		}
+		snapshot.HandledCommands[id] = HandledRelayCommand{AcceptedOrdinal: ordinal}
+	}
+	if inFlight {
+		add("turn", RelayDispatchStateInFlight, 1)
+	}
+	if queued {
+		add("queued", RelayDispatchStateQueued, 2)
+		snapshot.QueuedPrompts = append(snapshot.QueuedPrompts, QueuedRelayPrompt{CommandID: "queued", CreatedAtMs: 0})
+	}
+	snapshot.LatestOrdinal = 2
+	machine, effects := DispatchRecover(DispatchSnapshotOwned(DeepClone(snapshot)))
+	recovery, ok := effects[len(effects)-1].(DispatchEffectRecoveryCommands)
+	if !ok {
+		panic("recovery lists the in-flight commands")
+	}
+	for _, id := range recovery.CommandIDs {
+		DispatchStep(&machine, DispatchEventRecoverCommand{CommandID: id})
+		interrupted := DispatchStep(&machine, DispatchEventInterrupt{
+			CommandID: id,
+			Reason:    OutcomeReasonWorkerRestarted,
+			Message:   "worker restarted",
+		})
+		last, ok := interrupted[len(interrupted)-1].(DispatchEffectInterrupted)
+		if !ok || last.Err != nil {
+			panic("recovery interrupts the command")
+		}
+		record, ok := last.Decision.(InterruptDecisionRecord)
+		if !ok {
+			panic("recovery interrupts the command")
+		}
+		stateful, ok := RelayObservationStateful(record.Observation)
+		if !ok {
+			panic("a stateful observation")
+		}
+		ordinal := snapshot.LatestOrdinal + 1
+		if err := snapshot.ApplyStatefulObservation(stateful, ordinal, 0, "digest"); err != nil {
+			panic(fmt.Sprintf("the interruption applies: %v", err))
+		}
+		snapshot.AdvanceFrontier(ordinal, "digest")
+	}
+	snapshot.ApplySessionRestarted()
+	return len(snapshot.QueuedPrompts) != 0
+}
+
+// bmKnownDefects are properties that production does not satisfy yet; each
+// has a known-defect test below and a variant that fixes it.
+var bmKnownDefects = []string{"wake_within_cap"}
+
+// bmRequiredWitnesses are the reachability witnesses a scenario must reach,
+// besides the three faults every scenario must fire. A scenario that silently
+// disables one of them fails its own test.
+func bmRequiredWitnesses(name string) []string {
+	switch name {
+	case "gate":
+		return []string{"registration_commits", "lost_reply_leaves_a_barrier"}
+	case "registration":
+		return []string{"registration_commits", "oracle_registration_refused", "upgrade_registration_refused"}
+	case "errored":
+		return []string{"registration_commits", "lost_reply_leaves_a_barrier"}
+	case "fence":
+		return []string{
+			"interrupted_turn_resumes",
+			"repair_edits",
+			"repair_on_a_borrower_edits",
+			"repair_leases_a_borrower",
+			"repair_edits_with_a_parked_borrower",
+			"prompt_queues_behind_barrier",
+			"goal_session_is_leasable",
+			"wake_commits",
+			"lost_reply_leaves_a_barrier",
+		}
+	case "cap":
+		return []string{"registration_commits", "wake_commits"}
+	case "upload":
+		return []string{"upload_writes", "upload_notices_a_lost_barrier", "lost_reply_leaves_a_barrier"}
+	}
+	return nil
+}
+
+// faultWitnesses are the fault witnesses this scenario must reach, derived
+// from what it can do: both crashes, a lost reply for each kind of request it
+// can send, and a lost refusal for each kind that can be refused. Adding a
+// request to a scenario's budget adds its witness.
+func (m *bmBorrow) faultWitnesses() []string {
+	b := &m.budget
+	anyInit := func(state SessionState) bool {
+		for _, slots := range m.init {
+			for _, slot := range slots {
+				if slot.some && slot.rec.state == state {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	witnesses := []string{"daemon_crash_fired", "worker_crash_fired"}
+	if b.ops > 0 {
+		witnesses = append(witnesses, "reply_lost_grant", "reply_lost_release")
+		if b.prompts > 0 {
+			witnesses = append(witnesses, "refusal_lost_grant")
+		}
+	}
+	if b.replace > 0 {
+		witnesses = append(witnesses, "reply_lost_replace_grant", "reply_lost_replace_release")
+		if b.prompts > 0 {
+			witnesses = append(witnesses, "refusal_lost_replace_grant")
+		}
+	}
+	if b.regs > 0 {
+		freeSlot, full := false, false
+		for _, slots := range m.init {
+			if !slots[0].some || !slots[1].some {
+				freeSlot = true
+			}
+			if slots[0].some && slots[1].some {
+				full = true
+			}
+		}
+		if freeSlot {
+			witnesses = append(witnesses, "reply_lost_register")
+		}
+		// A full workspace, a second oracle, or an upgrade refuses.
+		if full || (b.regs >= 2 && slices.Contains(m.kinds, SubagentKindOracle)) || b.upgrades > 0 {
+			witnesses = append(witnesses, "refusal_lost_register")
+		}
+	}
+	// A wake needs a parked child and room under the cap.
+	wakeable := false
+	for _, slots := range m.init {
+		parked, live := false, 0
+		for _, slot := range slots {
+			if !slot.some {
+				continue
+			}
+			if slot.rec.state == SessionStateParked {
+				parked = true
+			}
+			if slot.rec.state.HasLiveWorker() {
+				live++
+			}
+		}
+		if parked && live < m.cap {
+			wakeable = true
+		}
+	}
+	if b.wakes > 0 && wakeable {
+		witnesses = append(witnesses, "reply_lost_wake")
+		if b.upgrades > 0 {
+			witnesses = append(witnesses, "refusal_lost_wake")
+		}
+	}
+	if m.resumeReachable && b.resume > 0 && anyInit(SessionStateStopped) {
+		witnesses = append(witnesses, "reply_lost_resume")
+	}
+	return witnesses
+}
+
+// bmRun is a single-threaded breadth-first search: deterministic, shortest
+// paths.
+func bmRun(model *bmBorrow) *ModelChecker[bmState, bmAction] {
+	return modelCheck(model, 0)
+}
+
+// bmCheckScenario: every property holds on one scenario, except the known
+// defect (the wake cap race), and the scenario reaches its witnesses and
+// fires every fault.
+func bmCheckScenario(t *testing.T, name string, scenario bmScenario) {
+	t.Helper()
+	started := time.Now()
+	model := scenario(bmMutantNone)
+	modelAssertAcyclic(t, model)
+	properties := model.Properties()
+	faults := model.faultWitnesses()
+	checker := bmRun(model)
+	for _, property := range properties {
+		if property.Expectation == ModelAlways && !slices.Contains(bmKnownDefects, property.Name) {
+			checker.AssertNoDiscovery(t, property.Name)
+		}
+	}
+	for _, witness := range append(faults, bmRequiredWitnesses(name)...) {
+		if _, ok := checker.Discovery(witness); !ok {
+			t.Errorf("scenario %s never reaches %s", name, witness)
+		}
+	}
+	t.Logf("%s: %d states, %d unique, %v", name, checker.StateCount(), checker.UniqueStateCount(), time.Since(started))
+}
+
+// The model relies on the relay's recovery leaving an interrupted turn as a
+// queued continuation. If that changes, the model must change with it.
+func TestARestartLeavesAnInterruptedTurnQueued(t *testing.T) {
+	if !bmRestartRecovery(true, false) {
+		t.Error("an interrupted turn is not left queued")
+	}
+	if !bmRestartRecovery(false, true) {
+		t.Error("a queued command is not left queued")
+	}
+	if bmRestartRecovery(false, false) {
+		t.Error("nothing in the journal leaves a command queued")
+	}
+}
+
+// No scenario or test can turn a fault off: the model refuses to start.
+func TestAModelWithAFaultOffIsRefused(t *testing.T) {
+	model := bmGate(bmMutantNone)
+	model.budget.lost = 0
+	defer func() {
+		message, _ := recover().(string)
+		if !strings.Contains(message, "may not disable a fault") {
+			t.Errorf("InitStates panicked with %q, want a refusal to disable a fault", message)
+		}
+	}()
+	model.InitStates()
+	t.Error("InitStates accepted a model with a fault off")
+}
+
+func TestBorrowMachineRegistrationScenario(t *testing.T) {
+	bmCheckScenario(t, "registration", bmRegistration)
+}
+
+func TestBorrowMachineGateScenario(t *testing.T) {
+	bmCheckScenario(t, "gate", bmGate)
+}
+
+func TestBorrowMachineFenceScenario(t *testing.T) {
+	bmCheckScenario(t, "fence", bmRepairScenario)
+}
+
+func TestBorrowMachineErroredScenario(t *testing.T) {
+	bmCheckScenario(t, "errored", bmErrored)
+}
+
+func TestBorrowMachineCapScenario(t *testing.T) {
+	bmCheckScenario(t, "cap", bmCap)
+}
+
+func TestBorrowMachineUploadScenario(t *testing.T) {
+	bmCheckScenario(t, "upload", bmUpload)
+}
+
+func TestBorrowMachineResumeScenario(t *testing.T) {
+	bmCheckScenario(t, "resume", bmResume)
+}
+
+// One mutant per catalogued defect that a pure decision can express. Each
+// runs on the smallest scenario that can show it.
+func TestBorrowMachineMutants(t *testing.T) {
+	for _, c := range []struct {
+		mutant   bmMutant
+		scenario bmScenario
+		property string
+	}{
+		{bmMutantNoRegistrationGate, bmGate, "registration_excluded_from_repair"},
+		{bmMutantNoRegistrationGate, bmGate, "no_edit_while_registering"},
+		{bmMutantReviewerBypassesGate, bmGate, "registration_excluded_from_repair"},
+		{bmMutantErroredBorrowerQuiescent, bmErrored, "repair_fences_checkout"},
+		{bmMutantRecordReadBeforeAdmission, bmRepairScenario, "repair_fences_checkout"},
+		{bmMutantRepairIgnoresBorrowers, bmRepairScenario, "repair_fences_checkout"},
+		{bmMutantFenceFromRequester, bmRepairScenario, "repair_fence_set_is_owner_and_siblings"},
+		{bmMutantAbortSkipsRelease, bmRepairScenario, "lease_implies_admission"},
+		{bmMutantLostReplyKeepsConnection, bmRepairScenario, "orphaned_barrier_is_cancelled"},
+		{bmMutantAbortSkipsRelease, bmRepairScenario, "borrow_settles"},
+		{bmMutantUploadSkipsLease, bmUpload, "upload_fences_its_target"},
+		{bmMutantVerdictInsteadOfLease, bmRepairScenario, "repair_fences_checkout"},
+		{bmMutantLeaseMarkerSurvivesCrash, bmRepairScenario, "no_durable_lease"},
+		{bmMutantSplitRegistration, bmGate, "provisioning_has_first_prompt"},
+		{bmMutantCapCheckedBeforeWrite, bmCap, "registration_within_cap"},
+		{bmMutantNativeTaskIgnored, bmRepairScenario, "lease_only_when_quiet"},
+		{bmMutantConfirmWithFreshBarrier, bmRepairScenario, "confirm_keeps_barrier"},
+		{bmMutantOracleRuleDropped, bmRegistration, "one_live_oracle"},
+		{bmMutantResumeReleasesGuardEarly, bmResume, "registration_excluded_from_repair"},
+		{bmMutantResumeSkipsGate, bmResume, "registration_excluded_from_repair"},
+		{bmMutantUpgradeFenceDropped, bmRegistration, "no_registration_during_upgrade"},
+	} {
+		checker := bmRun(c.scenario(c.mutant))
+		t.Logf("%v -> %s: %v", c.mutant, c.property, checker.AssertAnyDiscovery(t, c.property).IntoActions())
+	}
+}
+
+// 95d83357d: the request owns the guards; a disconnect drops them while the
+// edit still runs.
+func TestGuardsDroppedOnDisconnectMutant(t *testing.T) {
+	model := bmRepairScenario(bmMutantGuardsDroppedOnDisconnect)
+	model.budget.disconnect = 1
+	checker := bmRun(model)
+	t.Logf("GuardsDroppedOnDisconnect: %v", checker.AssertAnyDiscovery(t, "repair_fences_checkout").IntoActions())
+}
+
+// 8043956a3: an idle goal read as work stops the session being leased. The
+// property is a reachability witness, so the mutant makes it unreachable.
+func TestIdleGoalIsWorkMutant(t *testing.T) {
+	bmRun(bmRepairScenario(bmMutantIdleGoalIsWork)).AssertNoDiscovery(t, "goal_session_is_leasable")
+	bmRun(bmRepairScenario(bmMutantNone)).AssertAnyDiscovery(t, "goal_session_is_leasable")
+}
+
+// b8d19a95f at the verdict itself, for the harness whose provider state
+// matters: Antigravity with a running native task.
+func TestNativeTaskMutantForAntigravity(t *testing.T) {
+	model := bmRepairScenario(bmMutantNativeTaskIgnored)
+	model.harness = HarnessKindAntigravity
+	checker := bmRun(model)
+	t.Logf("NativeTaskIgnored (Antigravity): %v", checker.AssertAnyDiscovery(t, "lease_only_when_quiet").IntoActions())
+}
+
+// Known defect: a wake checks the live-worker cap against a separately loaded
+// snapshot, and the commit that makes the child Running does not check it
+// again. Two concurrent wakes both pass. The variant that checks inside the
+// commit has no counterexample.
+func TestKnownDefectWakeCapRace(t *testing.T) {
+	model := bmCap(bmMutantNone)
+	model.budget.regs = 0
+	model.budget.parks = 0
+	fixed := *model
+	t.Logf("wake cap race: %v", bmRun(model).AssertAnyDiscovery(t, "wake_within_cap").IntoActions())
+	fixed.wakeCapInCommit = true
+	bmRun(&fixed).AssertNoDiscovery(t, "wake_within_cap")
+}
+
+// Known defect: a repair never looks at its leases again after it holds them.
+// When a lease's connection fails while the worker lives, the worker cancels
+// the barrier and starts what was queued behind it, and the repair goes on
+// editing. See the report.
+func TestKnownDefectConnectionDropUnfencesARepair(t *testing.T) {
+	model := bmRepairScenario(bmMutantNone)
+	// Narrow the other actions, not the faults, so the counterexample reads
+	// short: every fault stays on.
+	model.budget.connDrop = 1
+	model.budget.wakes = 0
+	model.budget.replace = 0
+	t.Logf("connection drop during repair: %v", bmRun(model).AssertAnyDiscovery(t, "repair_fences_checkout").IntoActions())
+}
+
+// The upload polls its barrier every 250 ms, so it notices a lost barrier and
+// stops, but a prompt queued behind the barrier starts a turn before the poll
+// runs. The window is the poll interval.
+func TestKnownDefectConnectionDropOpensAWindowInAnUpload(t *testing.T) {
+	model := bmUpload(bmMutantNone)
+	model.budget.connDrop = 1
+	model.budget.wakes = 0
+	model.budget.regs = 0
+	t.Logf("connection drop during upload: %v", bmRun(model).AssertAnyDiscovery(t, "upload_fences_its_target").IntoActions())
+}
+
+// Deeper budgets: a repair and an upload in one run, with a registration and a
+// park, in one scenario with a free slot. Rust: #[ignore = "deeper budgets;
+// run with --ignored"]; it runs when MJ_RUN_IGNORED_TESTS=1 asks for it.
+func TestBorrowMachineModelDeep(t *testing.T) {
+	if os.Getenv("MJ_RUN_IGNORED_TESTS") != "1" {
+		t.Skip("deeper budgets; run with MJ_RUN_IGNORED_TESTS=1, as Rust's --ignored")
+	}
+	model := bmRepairScenario(bmMutantNone)
+	model.uploads = true
+	// One running borrower and a free slot; no wakes or replacements, so the
+	// faults can repeat.
+	model.init = []bmSlots{{bmSomeRec(bmRecOf(SessionStateRunning, SubagentKindWorker)), {}}}
+	model.budget.regs = 1
+	model.budget.parks = 1
+	model.budget.wakes = 0
+	model.budget.replace = 0
+	model.budget.ops = 2
+	properties := model.Properties()
+	faults := model.faultWitnesses()
+	checker := bmRun(model)
+	for _, witness := range append(faults, "registration_commits", "upload_writes", "repair_edits") {
+		if _, ok := checker.Discovery(witness); !ok {
+			t.Errorf("the deeper run never reaches %s", witness)
+		}
+	}
+	for _, property := range properties {
+		if property.Expectation == ModelAlways && !slices.Contains(bmKnownDefects, property.Name) {
+			checker.AssertNoDiscovery(t, property.Name)
+		}
+	}
+	t.Logf("states: %d total, %d unique", checker.StateCount(), checker.UniqueStateCount())
+}

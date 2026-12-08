@@ -18,7 +18,7 @@ func (r *RuntimeState) joinLifecycle(sessionID string, kind lifecycleKind, key s
 			return nil, err
 		}
 		active, ok := owner.lifecycle[sessionID]
-		if !ok || !active.isJoinable() || active.checkRequest(sessionID, kind, &key, nil, false) != nil {
+		if !ok || !active.isJoinable() || active.checkRequest(sessionID, kind, &key, nil, false, false) != nil {
 			return nil, nil
 		}
 		var destroyAdmission *core.UpgradeWork

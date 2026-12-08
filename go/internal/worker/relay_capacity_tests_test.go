@@ -577,6 +577,98 @@ func TestClassificationTransportBackoffAndDiagnosticsSurviveRestart(t *testing.T
 	}
 }
 
+// A background refresh asks about processes the stored judgment never saw, so
+// a failed refresh must not leave that judgment describing them.
+func TestAFailedBackgroundRefreshNeverAppliesTheOldJudgmentToTheNewProcesses(t *testing.T) {
+	task := func(id string) AirTaskFixture {
+		return AirTaskFixture{TaskID: id, Description: "Waiting for " + id}
+	}
+	for _, reason := range []string{"request_failed", "classifier_rejected"} {
+		root := t.TempDir()
+		relay := capacityOpen(t, root)
+		verdictSetAirTasks(t, relay, []AirTaskFixture{task("first")})
+		capacityStart(t, relay, "original-prompt")
+		capacityFinish(t, relay, "original-prompt", "All done.", "EndTurn")
+		capacityPrepare(t, relay)
+		pending, ok := relay.PendingRepliedVerdict()
+		if !ok {
+			t.Fatal("no verdict is pending")
+		}
+		// The classifier judged the one listed process unneeded.
+		capacityApplyGlide(t, relay, pending.Generation, glideAnswer("finished", &[3]float64{0.0, 1.0, 0.0}))
+		answered := core.DeepClone(*relay.snapshot.Assessment)
+		if answered.Action == nil || *answered.Action != core.AssessmentActionFinished {
+			t.Fatalf("action = %v", answered.Action)
+		}
+		if needed := relay.ActivityFacts().BackgroundNeeded; needed == nil || *needed {
+			t.Fatalf("background needed = %v", needed)
+		}
+		// A second process the judgment did not see asks for a refresh.
+		verdictSetAirTasks(t, relay, []AirTaskFixture{task("first"), task("second")})
+		capacityPrepare(t, relay)
+		refresh, ok := relay.PendingRepliedVerdict()
+		if !ok {
+			t.Fatal("no refresh is pending")
+		}
+		if relay.snapshot.Assessment.Status != core.StatusPending {
+			t.Fatalf("status = %v", relay.snapshot.Assessment.Status)
+		}
+		if err := relay.failTurnAssessment(refresh.Generation, reason); err != nil {
+			t.Fatal(err)
+		}
+		failed := core.DeepClone(*relay.snapshot.Assessment)
+		if reason == "request_failed" {
+			// A retryable failure backs off like any other.
+			if failed.Status != core.StatusFailed || failed.RetryAtMs == nil {
+				t.Fatalf("failed = %+v", failed)
+			}
+		} else {
+			// A refusal for good keeps the action and records its reason, and
+			// leaves the new inventory unjudged.
+			if failed.Status != core.StatusAssessed ||
+				journalTestJSON(t, failed.Action) != journalTestJSON(t, answered.Action) ||
+				failed.Reason != "classifier_rejected" || failed.RetryAtMs != nil || failed.Glide != nil {
+				t.Fatalf("failed = %+v", failed)
+			}
+		}
+		// Either way the old judgment does not describe the new processes, and
+		// a following pass neither reapplies it nor asks again.
+		for range 3 {
+			capacityPrepare(t, relay)
+			if _, again := relay.PendingRepliedVerdict(); again {
+				t.Fatal("a failed refresh was asked again")
+			}
+			if relay.ActivityFacts().BackgroundNeeded != nil {
+				t.Fatal("the old judgment still describes the new processes")
+			}
+			state := relay.OperationalState()
+			if state.Quiet().IsYes() {
+				t.Fatal("the session is quiet while the new process is unjudged")
+			}
+		}
+		if reason == "classifier_rejected" {
+			// A restart forgets which turn was asked. The stored reason says
+			// the refusal was final, so the turn's decision is neither cleared
+			// nor asked again.
+			relay.Shutdown()
+			relay = capacityOpen(t, root)
+			verdictSetAirTasks(t, relay, []AirTaskFixture{task("first"), task("second")})
+			capacityPrepare(t, relay)
+			after := core.DeepClone(*relay.snapshot.Assessment)
+			if journalTestJSON(t, after.Action) != journalTestJSON(t, answered.Action) ||
+				journalTestJSON(t, after.Attention) != journalTestJSON(t, answered.Attention) ||
+				journalTestJSON(t, after.QuestionMessage) != journalTestJSON(t, answered.QuestionMessage) ||
+				after.Reason != "classifier_rejected" || after.Status != core.StatusAssessed {
+				t.Fatalf("after = %+v", after)
+			}
+			if _, again := relay.PendingRepliedVerdict(); again {
+				t.Fatal("a final refusal was asked again after a restart")
+			}
+		}
+		relay.Shutdown()
+	}
+}
+
 func TestACheckpointSeedPreservesPendingAssessmentAndFullAuthorization(t *testing.T) {
 	source := t.TempDir()
 	relay := capacityOpen(t, source)

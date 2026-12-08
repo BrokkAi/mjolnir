@@ -27,16 +27,10 @@ const parkTimeout time.Duration = 120 * time.Second
 // Preparation may download a harness; it holds no daemon handoff admission.
 const unparkTimeout time.Duration = 600 * time.Second
 
-func startupWorkerIsTerminal(state *core.SessionState) bool {
-	if state == nil {
-		return true
-	}
-	switch *state {
-	case core.SessionStateError, core.SessionStateLost, core.SessionStateStopped, core.SessionStateDestroyedWithDataLoss:
-		return true
-	default:
-		return false
-	}
+// childParkView classifies a child's record with the registry's park fact read
+// alongside it. This is the only production call of `core.ChildLifeOf`.
+func childParkView(record core.SessionRecord, parkRunning bool, closeRequested bool) (core.SessionRecord, core.ChildLife) {
+	return record, core.ChildLifeOf(record.State, parkRunning, closeRequested)
 }
 
 func startupWorkerStopped(ctx context.Context, sessionID string) (bool, error) {
@@ -46,12 +40,11 @@ func startupWorkerStopped(ctx context.Context, sessionID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if record == nil {
-		return true, nil
+	var facts *core.RecordWithTarget
+	if record != nil {
+		facts = &core.RecordWithTarget{State: record.State, HasTarget: record.Target != nil}
 	}
-	// A readiness failure can record Error while the worker still holds its target.
-	state := record.State
-	return startupWorkerIsTerminal(&state) && (state != core.SessionStateError || record.Target == nil), nil
+	return core.StartupRejectionOf(&core.StartupRejectionInput{Record: facts}) == core.StartupRejectionAlreadyStopped, nil
 }
 
 func (r *RuntimeState) installReportBackend(backend *ApiBackend) {
@@ -154,7 +147,7 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 // Park a sub-agent whose turn ended and whose parent was told. A child
 // that has work in flight or queued, or that is no longer running, is
 // left as it is. Any failure leaves the child running; the caller logs it.
-func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string) (controller.ParkOutcome, error) {
+func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string) (core.ParkOutcome, error) {
 	return r.stopIdleSubagent(ctx, childSessionID, nil)
 }
 
@@ -180,12 +173,12 @@ func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID str
 		if err != nil {
 			return false, err
 		}
-		switch outcome {
-		case controller.ParkOutcomeParked:
-		case controller.ParkOutcomeBusy:
+		switch core.StartupSettlementOf(outcome) {
+		case core.StartupSettlementPublishFailure:
+		case core.StartupSettlementLeaveRunning:
 			slog.Info("child worker took work before startup rejection settled", "session_id", childSessionID)
 			return false, nil
-		case controller.ParkOutcomeNotRunning:
+		case core.StartupSettlementConfirmStopped:
 			confirmed, err := startupWorkerStopped(ctx, childSessionID)
 			if err != nil {
 				return false, err
@@ -211,13 +204,13 @@ func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID str
 }
 
 // parkOutcomeName is Rust's `{:?}` of a park outcome.
-func parkOutcomeName(outcome controller.ParkOutcome) string {
+func parkOutcomeName(outcome core.ParkOutcome) string {
 	switch outcome {
-	case controller.ParkOutcomeParked:
+	case core.ParkOutcomeParked:
 		return "Parked"
-	case controller.ParkOutcomeBusy:
+	case core.ParkOutcomeBusy:
 		return "Busy"
-	case controller.ParkOutcomeNotRunning:
+	case core.ParkOutcomeNotRunning:
 		return "NotRunning"
 	}
 	return fmt.Sprintf("ParkOutcome(%d)", int(outcome))
@@ -225,27 +218,32 @@ func parkOutcomeName(outcome controller.ParkOutcome) string {
 
 // The park lifecycle: stop an idle child's worker and record it
 // `Parked`, or `Error` with `failure`.
-func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string) (controller.ParkOutcome, error) {
+func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string) (core.ParkOutcome, error) {
 	housekeeping := failure == nil
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 		// A park is short and not cancellable: a close that asks for
 		// the child waits for it instead, so it never finds a worker
 		// stopped under a record that still says running.
-		if state.CloseIsRequested(sessionID) {
-			return daemonLifecycleResultPark{value: controller.ParkOutcomeNotRunning}, nil
-		}
 		// The parent may have answered the child while its turn was
 		// ending; the message is in the outbox before the worker has
 		// it, so the park decision, serialized here, sees it. A
 		// failed start has no task to lose.
+		undelivered := false
 		if failure == nil {
-			undelivered, err := blocking(ctx, func() (bool, error) { return store.ChildHasUndeliveredMail(sessionID) })
+			var err error
+			undelivered, err = blocking(ctx, func() (bool, error) { return store.ChildHasUndeliveredMail(sessionID) })
 			if err != nil {
 				return nil, err
 			}
-			if undelivered {
-				return daemonLifecycleResultPark{value: controller.ParkOutcomeBusy}, nil
+		}
+		if decision := core.ParkPrecheck(state.CloseIsRequested(sessionID), failure != nil, undelivered); decision != nil {
+			outcome, isOutcome := core.ParkDecisionOutcome(decision)
+			if !isOutcome {
+				panic("a precheck decision is an outcome")
 			}
+			return daemonLifecycleResultPark{value: outcome}, nil
+		}
+		if failure == nil {
 			// The park refuses while the harness tracks background
 			// commands. The gate is open (the parent was told and its
 			// grace turn is over, or nothing is alive) and no message of
@@ -260,7 +258,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			return nil, err
 		}
 		executor := core.CancellableProcessExecutorWithTimeout(parkTimeout)
-		var outcome controller.ParkOutcome
+		var outcome core.ParkOutcome
 		if failure == nil {
 			outcome, err = loaded.ParkSubagentWorker(ctx, &sessionAdmission, sessionID, executor, &state.sessionManager, nil)
 		} else {
@@ -283,9 +281,9 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		var deferred *parkDeferred
 		if housekeeping && errors.As(err, &deferred) {
 			slog.Debug("parking deferred while worker lifecycle is busy", "session_id", childSessionID)
-			return controller.ParkOutcomeBusy, nil
+			return core.ParkOutcomeBusy, nil
 		}
-		return controller.ParkOutcomeNotRunning, err
+		return core.ParkOutcomeNotRunning, err
 	}
 	r.publishRevision()
 	parked, ok := result.(daemonLifecycleResultPark)
@@ -302,7 +300,7 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 	// lifecycle operation; waiting for it keeps a `send_message` that raced
 	// the park from failing.
 	r.waitForSubagentPark(ctx, childSessionID)
-	if state, found := r.SessionState(childSessionID); found && state == core.SessionStateParked {
+	if _, life, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
 		if _, err := r.runLifecycle(ctx, childSessionID, lifecycleKindUnpark,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
@@ -324,24 +322,27 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 	return nil
 }
 
-func (r *RuntimeState) childParkSnapshot(child string) (*core.SessionRecord, bool) {
+// ChildParkSnapshot is the child's record and its `ChildLife`, read together
+// under the runtime owner lock with the registered close intent, which can
+// precede the durable close: the one place a child is classified as parked or
+// parking, so a caller never pairs a record with a registry read from a
+// different moment.
+func (r *RuntimeState) ChildParkSnapshot(child string) (core.SessionRecord, core.ChildLife, bool) {
 	type snapshot struct {
-		record  *core.SessionRecord
-		running bool
+		record core.SessionRecord
+		life   core.ChildLife
+		found  bool
 	}
 	found := withOwner(r, func(owner *runtimeStateOwner) snapshot {
-		var record *core.SessionRecord
-		if session, ok := owner.controller().State.Sessions.Get(child); ok {
-			record = &session
+		record, ok := owner.controller().State.Sessions.Get(child)
+		if !ok {
+			return snapshot{}
 		}
-		return snapshot{record: record, running: owner.subagentParkRunning(child)}
+		_, closing := owner.inProgressCloseKind(child)
+		record, life := childParkView(record, owner.subagentParkRunning(child), closing)
+		return snapshot{record: record, life: life, found: true}
 	})
-	return found.record, found.running
-}
-
-// Whether a park of this child has started and not finished.
-func (r *RuntimeState) SubagentParkRunning(child string) bool {
-	return withOwner(r, func(owner *runtimeStateOwner) bool { return owner.subagentParkRunning(child) })
+	return found.record, found.life, found.found
 }
 
 // Wait for a park of this child that is still running, if there is one.

@@ -1,4 +1,4 @@
-// Tests of mj-daemon/src/pollers/feed.rs's `FeedSource for watch::Receiver`
+// Tests of mj-daemon/src/pollers/feed.rs's `daemonfeed.FeedSource for watch::Receiver`
 // (Rust has none): the receiver must read each publication once, must not
 // lose one to a cancelled wait, and must see its sender go away.
 
@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 )
 
 func TestAWatchFeedReadsEachPublicationOnceAndLosesNoneToACancelledWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		watch := core.NewWatch(0)
-		source := NewWatchSource(watch)
-		feed := NewFeed[int](source)
+		source := daemonfeed.NewWatchSource(watch)
+		feed := daemonfeed.NewFeed[int](source)
 
 		// The value the source was made over is seen already.
 		if value, ok := source.PollNow(); ok {

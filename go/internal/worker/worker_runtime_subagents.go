@@ -211,7 +211,14 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 		}
 		// The utility tool's rule is written only while the launch offers
 		// it, so a stale one is dropped first.
-		allow = slices.DeleteFunc(allow, func(rule any) bool { return rule == any("mcp__mj-util__gh_subscribe") })
+		githubRules := make([]string, 0, len(core.GithubSubscribeTools))
+		for _, tool := range core.GithubSubscribeTools {
+			githubRules = append(githubRules, fmt.Sprintf("mcp__%s__%s", core.UtilMCPServer, tool))
+		}
+		allow = slices.DeleteFunc(allow, func(rule any) bool {
+			text, ok := rule.(string)
+			return ok && slices.Contains(githubRules, text)
+		})
 		var rules []string
 		if role != nil {
 			for _, tool := range role.ToolNames(oracle, orchestratorsEnabled) {
@@ -224,7 +231,7 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 			}
 		}
 		if githubSubscribe {
-			rules = append(rules, "mcp__mj-util__gh_subscribe")
+			rules = append(rules, githubRules...)
 		}
 		for _, rule := range rules {
 			if !slices.ContainsFunc(allow, func(existing any) bool { return jsonvalue.Equal(existing, rule) }) {
@@ -1403,6 +1410,9 @@ type queueState struct {
 	// the first SubmitPeerMailbox byte; the daemon must never use the legacy
 	// prompt route for them, even before it publishes the target's protocol.
 	peerMailboxRoutedRequests map[string]struct{}
+	// peerMailboxEventKeys maps a mailbox-routed request to the event key
+	// its peer attempt used.
+	peerMailboxEventKeys map[string]string
 	// peerDeliveryUnconfirmed are requests whose SubmitPeerMailbox may have
 	// reached the target but whose acceptance is not confirmed. Persisted
 	// atomically with peerMailboxRoutedRequests before the frame is written;
@@ -1434,6 +1444,7 @@ type queueStateWire struct {
 	AnsweredWithoutAck         []string                            `json:"answered_without_ack"`
 	PeerAcceptedRequests       []string                            `json:"peer_accepted_requests"`
 	PeerMailboxRoutedRequests  []string                            `json:"peer_mailbox_routed_requests"`
+	PeerMailboxEventKeys       map[string]string                   `json:"peer_mailbox_event_keys"`
 	PeerDeliveryUnconfirmed    []string                            `json:"peer_delivery_unconfirmed"`
 	UnconfirmedSendOrder       map[string][][2]string              `json:"unconfirmed_send_order"`
 	PendingLocalReviewRequests []string                            `json:"pending_local_review_requests"`
@@ -1454,6 +1465,7 @@ func defaultQueueState() queueState {
 		answeredWithoutAck:         map[string]struct{}{},
 		peerAcceptedRequests:       map[string]struct{}{},
 		peerMailboxRoutedRequests:  map[string]struct{}{},
+		peerMailboxEventKeys:       map[string]string{},
 		peerDeliveryUnconfirmed:    map[string]struct{}{},
 		peerSendInFlight:           map[string]struct{}{},
 		unconfirmedSendOrder:       map[string][][2]string{},
@@ -1582,8 +1594,10 @@ const (
 // queued, plus which of them are already committed to the peer mailbox
 // route.
 type claimedSubagentRequests struct {
-	claimed                []string
-	peerAcceptedRequestIDs []string
+	claimed                        []string
+	peerAcceptedRequestIDs         []string
+	peerMayHaveDeliveredRequestIDs []string
+	peerEventKeys                  map[string]string
 }
 
 // claimRequestsPeerSendInFlight is why a claim could not be answered: a peer
@@ -1819,6 +1833,7 @@ func (s *queueState) clone() queueState {
 		answeredWithoutAck:         subagentsCloneMap(s.answeredWithoutAck),
 		peerAcceptedRequests:       subagentsCloneMap(s.peerAcceptedRequests),
 		peerMailboxRoutedRequests:  subagentsCloneMap(s.peerMailboxRoutedRequests),
+		peerMailboxEventKeys:       subagentsCloneMap(s.peerMailboxEventKeys),
 		peerDeliveryUnconfirmed:    subagentsCloneMap(s.peerDeliveryUnconfirmed),
 		peerSendInFlight:           subagentsCloneMap(s.peerSendInFlight),
 		unconfirmedSendOrder:       subagentsCloneSendOrder(s.unconfirmedSendOrder),
@@ -1859,12 +1874,16 @@ func (s queueState) MarshalJSON() ([]byte, error) {
 		AnsweredWithoutAck:         subagentsSortedSet(s.answeredWithoutAck),
 		PeerAcceptedRequests:       subagentsSortedSet(s.peerAcceptedRequests),
 		PeerMailboxRoutedRequests:  subagentsSortedSet(s.peerMailboxRoutedRequests),
+		PeerMailboxEventKeys:       s.peerMailboxEventKeys,
 		PeerDeliveryUnconfirmed:    subagentsSortedSet(s.peerDeliveryUnconfirmed),
 		UnconfirmedSendOrder:       s.unconfirmedSendOrder,
 		PendingLocalReviewRequests: subagentsSortedSet(s.pendingLocalReviewRequests),
 	}
 	if wire.UnconfirmedSendOrder == nil {
 		wire.UnconfirmedSendOrder = map[string][][2]string{}
+	}
+	if wire.PeerMailboxEventKeys == nil {
+		wire.PeerMailboxEventKeys = map[string]string{}
 	}
 	if wire.Requests == nil {
 		wire.Requests = map[string]core.SubagentToolRequest{}
@@ -1909,6 +1928,7 @@ func (s *queueState) UnmarshalJSON(data []byte) error {
 	for _, id := range wire.PeerMailboxRoutedRequests {
 		state.peerMailboxRoutedRequests[id] = struct{}{}
 	}
+	maps.Copy(state.peerMailboxEventKeys, wire.PeerMailboxEventKeys)
 	for _, id := range wire.PeerDeliveryUnconfirmed {
 		state.peerDeliveryUnconfirmed[id] = struct{}{}
 	}
@@ -2393,9 +2413,12 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 	if output == nil {
 		output = reportable.LastAssistantMessage
 	}
-	reportSource := "last_message"
-	if reportable.HandbackMessage != nil {
+	var reportSource string
+	switch reportable.Source {
+	case core.FinishSourceHandback:
 		reportSource = "handback"
+	case core.FinishSourceLastMessage:
+		reportSource = "last_message"
 	}
 	taskName := info.SessionID
 	if info.TaskName != nil {
@@ -2432,12 +2455,24 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 	core.Spawn(func() struct{} {
 		defer releaseRequestMutation(guard)
 		outcome := submitPeerMailboxToParent(context.Background(), local, &event, afterEventKeys)
-		accepted, ok := outcome.(peerSubmitAccepted)
-		if !ok {
-			// A refusal or an unreachable parent means the daemon still owes
-			// this report.
+		var finishOutcome core.PeerOutcome
+		switch outcome := outcome.(type) {
+		case peerSubmitAccepted:
+			finishOutcome = core.PeerOutcomeAccepted{Ordinal: outcome.ordinal}
+		case peerSubmitExplicitFallback:
+			finishOutcome = core.PeerOutcomeNotAccepted{}
+		case peerSubmitLostAck:
+			finishOutcome = core.PeerOutcomeLostAck{}
+		default:
+			panic(fmt.Sprintf("unclassified peer submit outcome %T", outcome))
+		}
+		_, effects := core.PeerFinishStep(core.PeerFinishStateSubmitted{}, finishOutcome)
+		// A refusal or an unreachable parent means the daemon still owes this
+		// report.
+		if len(effects) != 1 {
 			return struct{}{}
 		}
+		accepted := peerSubmitAccepted{ordinal: effects[0].RecordReceipt}
 		endpoint.confirmParentPredecessors(parentID, afterEventKeys)
 		if endpoint.relay != nil {
 			if err := endpoint.relay.recordLocalFinish(
@@ -2956,19 +2991,38 @@ func (e *SubagentEndpoint) claimRequests(requestIDs []string) (claimedSubagentRe
 			peerAccepted = append(peerAccepted, id)
 		}
 	}
+	peerMayHaveDelivered := []string{}
+	for _, id := range claimed {
+		_, accepted := next.peerAcceptedRequests[id]
+		_, unconfirmed := next.peerDeliveryUnconfirmed[id]
+		if accepted || unconfirmed {
+			peerMayHaveDelivered = append(peerMayHaveDelivered, id)
+		}
+	}
+	peerEventKeys := map[string]string{}
+	for _, id := range claimed {
+		if key, ok := next.peerMailboxEventKeys[id]; ok {
+			peerEventKeys[id] = key
+		}
+	}
 	if !maps.Equal(next.claimedRequests, state.claimedRequests) {
 		if err := e.persist(&next); err != nil {
 			return claimedSubagentRequests{}, err
 		}
 		*state = next
 	}
-	return claimedSubagentRequests{claimed: claimed, peerAcceptedRequestIDs: peerAccepted}, nil
+	return claimedSubagentRequests{
+		claimed:                        claimed,
+		peerAcceptedRequestIDs:         peerAccepted,
+		peerMayHaveDeliveredRequestIDs: peerMayHaveDelivered,
+		peerEventKeys:                  peerEventKeys,
+	}, nil
 }
 
 // commitPeerMailboxRoute durably commits this request to the mailbox route
 // before the first SubmitPeerMailbox byte is written. The caller holds the
 // peer-send guard, so no daemon claim can race this write.
-func (e *SubagentEndpoint) commitPeerMailboxRoute(requestID string) error {
+func (e *SubagentEndpoint) commitPeerMailboxRoute(requestID, eventKey string) error {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
@@ -2978,9 +3032,11 @@ func (e *SubagentEndpoint) commitPeerMailboxRoute(requestID string) error {
 	next := state.clone()
 	_, routed := next.peerMailboxRoutedRequests[requestID]
 	_, unconfirmed := next.peerDeliveryUnconfirmed[requestID]
+	previousKey, keyed := next.peerMailboxEventKeys[requestID]
 	next.peerMailboxRoutedRequests[requestID] = struct{}{}
 	next.peerDeliveryUnconfirmed[requestID] = struct{}{}
-	if !routed || !unconfirmed {
+	next.peerMailboxEventKeys[requestID] = eventKey
+	if !routed || !unconfirmed || !keyed || previousKey != eventKey {
 		if err := e.persist(&next); err != nil {
 			return err
 		}
@@ -3100,6 +3156,7 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	removeUnconfirmedSend(&next, requestID)
 	_, removedRoute := next.peerMailboxRoutedRequests[requestID]
 	delete(next.peerMailboxRoutedRequests, requestID)
+	delete(next.peerMailboxEventKeys, requestID)
 	_, removedUnconfirmed := next.peerDeliveryUnconfirmed[requestID]
 	delete(next.peerDeliveryUnconfirmed, requestID)
 	_, removedReview := next.pendingLocalReviewRequests[requestID]
@@ -3141,14 +3198,6 @@ func (e *SubagentEndpoint) answerUnavailableAfterTargetRefusal(requestID, tool s
 		return unavailableReplyCompleted{result: result}, nil
 	}
 	if !presence.isQueueUnavailableNow() {
-		if _, unconfirmed := state.peerDeliveryUnconfirmed[requestID]; unconfirmed {
-			next := state.clone()
-			delete(next.peerDeliveryUnconfirmed, requestID)
-			if err := e.persist(&next); err != nil {
-				return nil, err
-			}
-			*state = next
-		}
 		return unavailableReplyStillConnected{}, nil
 	}
 	if _, accepted := state.peerAcceptedRequests[requestID]; accepted {
@@ -3157,13 +3206,11 @@ func (e *SubagentEndpoint) answerUnavailableAfterTargetRefusal(requestID, tool s
 	seconds := presence.queueUnavailableSeconds()
 	_, claimed := state.claimedRequests[requestID]
 	_, answered := state.answeredWithoutAck[requestID]
-	// The explicit refusal resolves the delivery uncertainty: no target
-	// accepted the event, so only a daemon claim or a previous answer still
-	// forbids withdrawal.
+	// A retry refusal cannot resolve an earlier lost acknowledgement.
 	next := state.clone()
-	_, changed := next.peerDeliveryUnconfirmed[requestID]
-	delete(next.peerDeliveryUnconfirmed, requestID)
-	if claimed || answered {
+	changed := false
+	_, deliveryUnconfirmed := next.peerDeliveryUnconfirmed[requestID]
+	if claimed || answered || deliveryUnconfirmed {
 		if !answered {
 			next.answeredWithoutAck[requestID] = struct{}{}
 			changed = true
@@ -3182,6 +3229,7 @@ func (e *SubagentEndpoint) answerUnavailableAfterTargetRefusal(requestID, tool s
 	removeUnconfirmedSend(&next, requestID)
 	_, removedRoute := next.peerMailboxRoutedRequests[requestID]
 	delete(next.peerMailboxRoutedRequests, requestID)
+	delete(next.peerMailboxEventKeys, requestID)
 	_, removedReview := next.pendingLocalReviewRequests[requestID]
 	delete(next.pendingLocalReviewRequests, requestID)
 	if changed || removed || removedRoute || removedReview ||
@@ -3260,9 +3308,12 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			guard, afterEventKeys = reclaim.guard, reclaim.afterEventKeys
 		}
 		defer guard.release()
+		e.state.mu.Lock()
+		_, priorUnconfirmed := e.state.state.peerDeliveryUnconfirmed[requestID]
+		e.state.mu.Unlock()
 		attempt := peerSendAttempt{requestID: requestID, send: &plan.send, afterEventKeys: afterEventKeys}
 		outcome, err := submitPeerMailboxWithCommit(ctx, &attempt.send.target, &attempt.send.event, attempt.afterEventKeys,
-			func() error { return e.commitPeerMailboxRoute(requestID) })
+			func() error { return e.commitPeerMailboxRoute(requestID, attempt.send.eventKey) })
 		if err != nil {
 			// The route commitment could not be persisted, so the submit
 			// frame was never written. Keep the daemon route.
@@ -3277,11 +3328,11 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			return e.finishAcceptedPeerSend(attempt.requestID, attempt.send, attempt.afterEventKeys, outcome.mailboxDelivery, waiter)
 		case peerSubmitExplicitFallback:
 			if outcome.targetRefused {
-				// The target proved it never accepted the committed event;
-				// only the delivery uncertainty is cleared, the mailbox
-				// route stays for the daemon's catch-up.
-				if err := e.clearPeerDeliveryUnconfirmed(requestID); err != nil {
-					return subagentAnswer{}, err
+				// A refusal cannot disprove an earlier unconfirmed send.
+				if !priorUnconfirmed {
+					if err := e.clearPeerDeliveryUnconfirmed(requestID); err != nil {
+						return subagentAnswer{}, err
+					}
 				}
 			}
 			// Otherwise connect or hello failed before commit: ordinary
@@ -3553,7 +3604,7 @@ func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *pe
 	presence := e.presence
 	resubmit := peerSendAttempt{requestID: requestID, send: attempt.send, afterEventKeys: reclaim.afterEventKeys}
 	outcome, err := submitPeerMailboxWithCommit(ctx, &resubmit.send.target, &resubmit.send.event, resubmit.afterEventKeys,
-		func() error { return e.commitPeerMailboxRoute(requestID) })
+		func() error { return e.commitPeerMailboxRoute(requestID, resubmit.send.eventKey) })
 	if err == nil {
 		switch outcome := outcome.(type) {
 		case peerSubmitAccepted:
@@ -3832,6 +3883,7 @@ func (e *SubagentEndpoint) storeResultWith(state *queueState, result core.Subage
 	delete(next.pendingLocalReviewRequests, requestID)
 	delete(next.peerAcceptedRequests, requestID)
 	delete(next.peerMailboxRoutedRequests, requestID)
+	delete(next.peerMailboxEventKeys, requestID)
 	delete(next.peerDeliveryUnconfirmed, requestID)
 	// A caller answered without an acknowledgement (an accelerated send or
 	// an outcome-unknown refusal) never returns to acknowledge the reply.

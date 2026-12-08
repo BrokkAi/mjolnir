@@ -93,7 +93,7 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			if destination != nil {
 				profile = &destination.LastProfile
 			}
-			result, err := tx.Exec(`UPDATE sessions SET state='running', last_error=NULL, updated_at=?2,
+			result, err := tx.Exec(`UPDATE sessions SET state='running', close_kind=NULL, last_error=NULL, updated_at=?2,
                          last_profile=COALESCE(?3, last_profile)
                      WHERE session_id=?1 AND state='parked'
                        AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)`,
@@ -353,16 +353,24 @@ func FailSubagentUnparkWithRollback(ctx context.Context, sessionID, operationID 
 		state, detail = core.SessionStateError, failure.Value
 	}
 	_, err = submitDatabaseWrite("fail_subagent_unpark", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.Begin()
+		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		result, err := tx.Exec(`UPDATE sessions SET state=?5, last_error=?3, updated_at=?4
+		archive := false
+		if state == core.SessionStateError {
+			hasCheckpoint, err := hasCheckpointWith(tx, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			archive = !hasCheckpoint
+		}
+		result, err := tx.Exec(`UPDATE sessions SET state=?5, last_error=?3, updated_at=?4, archived=CASE WHEN ?6 THEN 1 ELSE archived END
              WHERE session_id=?1 AND state='running'
              AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2)
              AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)`,
-			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr())
+			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -370,6 +378,11 @@ func FailSubagentUnparkWithRollback(ctx context.Context, sessionID, operationID 
 			return struct{}{}, err
 		} else if settled != 1 {
 			return struct{}{}, errors.New("failed wake no longer owns the running child")
+		}
+		if archive {
+			if _, err := settleRecipientMailboxWith(tx, sessionID, detail+". "+core.FailedChildCloseGuidance, core.UnattemptedDispositionFail); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if state == core.SessionStateParked && rollback != nil {
 			if err := updateUnparkDestination(tx, rollback); err != nil {

@@ -1409,3 +1409,57 @@ func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A retired login of another profile or harness is kept whatever the
+// destination holds: the identity settles it before anything at the
+// destination is read, so a destination that cannot be read (a regular file
+// where the login's directory should be) does not fail the reload.
+func TestReloadCommitARetiredLoginOfAnotherIdentityNeverReadsTheDestination(t *testing.T) {
+	root := t.TempDir()
+	candidate := filepath.Join(root, "candidate")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(candidate, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "credentials"), []byte("not a directory"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	ownership := []byte(`{"version":3,"session_id":"session","profile_id":"destination","bundle_id":"bundle","target_template_id":"target"}`)
+	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), ownership, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	launch := launchConfig(home)
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	record := retiredLoginRecord{
+		OperationID: "move",
+		StoreID:     "store",
+		Login: &core.RetiredLoginSnapshot{
+			ID:                "move",
+			ProfileID:         "source",
+			Harness:           core.HarnessKindKimi,
+			StoreID:           "store",
+			LoginRelativePath: "credentials/kimi-code.json",
+			Bytes:             []byte(`{"expires_at":1}`),
+		},
+	}
+	manifest := core.ReloadCandidateManifest{
+		OperationID:       "move",
+		ExpectedStoreID:   "store",
+		CandidateID:       "candidate",
+		Harness:           core.HarnessKindCodex,
+		TargetProfileHome: home,
+		ClearPaths:        []string{},
+		ProtectedPaths:    []string{},
+	}
+	if err := reconcileRetiredLogin(candidate, home, &record, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(home, "credentials")); got != "not a directory" {
+		t.Fatal(got)
+	}
+}

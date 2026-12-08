@@ -214,6 +214,12 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 	}
 	if findings, isFindings := verdict.(core.ReviewVerdictFindings); isFindings && verdict.IsComplete() {
 		owner.Part.RecordFindingsRound(roots, key.ReviewID)
+		baseCommits := map[string]string{}
+		for _, delta := range deltas {
+			if delta.BaseCommit != nil {
+				baseCommits[delta.Root] = *delta.BaseCommit
+			}
+		}
 		trees := map[string][2]string{}
 		for _, delta := range deltas {
 			head := ""
@@ -223,9 +229,11 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 			trees[delta.Root] = [2]string{delta.CurrentTree, head}
 		}
 		owner.Part.ReplaceFindings(core.PushFindingsRecord{
-			ReviewID:  key.ReviewID,
-			Trees:     trees,
-			Synthesis: findings.Synthesis,
+			ReviewID:    key.ReviewID,
+			BaseCommits: baseCommits,
+			Trees:       trees,
+			Stacked:     stackedByRoot(deltas),
+			Synthesis:   findings.Synthesis,
 		})
 	}
 	if recorded {
@@ -393,6 +401,18 @@ func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdi
 	return events
 }
 
+// stackedByRoot maps each repository to the published prerequisite its
+// review base was stacked on.
+func stackedByRoot(deltas []core.RepoDelta) map[string]string {
+	stacked := map[string]string{}
+	for _, delta := range deltas {
+		if delta.Stacked != nil {
+			stacked[delta.Root] = *delta.Stacked
+		}
+	}
+	return stacked
+}
+
 // RecordApproval is the worker's part of a verdict: record an approved tree as
 // reviewed. A worker that refuses it for good turns the verdict into a
 // failure.
@@ -415,7 +435,7 @@ func RecordApproval(ctx context.Context, completion PushCompletion) (Approval, e
 	defer stop()
 	stopOnCancel := context.AfterFunc(cancellation.Context(), stop)
 	defer stopOnCancel()
-	_, err := PushAction(recording, completion.Control, completion.SessionID, client.ReviewerActionRecordReviewed{Trees: trees})
+	_, err := PushAction(recording, completion.Control, completion.SessionID, client.ReviewerActionRecordReviewed{Trees: trees, Stacked: stackedByRoot(completion.Deltas)})
 	if err == nil {
 		return Approval{Verdict: completion.Verdict, Recorded: true}, nil
 	}

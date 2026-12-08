@@ -36,7 +36,7 @@ func TestFullStderrKeepsWorkerDiagnosticsAliveAndPanicRecordsTheTail(t *testing.
 		if _, err := os.Stderr.Write([]byte("ENOSPC probe\n")); !errors.Is(err, syscall.ENOSPC) {
 			t.Fatalf("writing to /dev/full returned %v", err)
 		}
-		installWorkerLastWords(root)
+		installWorkerLastWords(root, worker.NewExitRecordGate())
 		if err := installStderrLogging(); err != nil {
 			t.Fatal(err)
 		}

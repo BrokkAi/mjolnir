@@ -2,7 +2,7 @@
 
 // Background feeds for the control surfaces. Everything here runs off the
 // event loop and reports back over a channel; the loop that consumes them
-// never blocks. See Feed for the wait-then-drain shape they all share.
+// never blocks. See daemonfeed.Feed for the wait-then-drain shape they all share.
 //
 // Rust's `pub use` items of this module (`QUOTA_REFRESH_INTERVAL`, the
 // controller's lifecycle and quota types, ...) are not re-declared; Go

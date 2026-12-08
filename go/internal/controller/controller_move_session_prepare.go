@@ -22,12 +22,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-// Rust at 1087a9799 has no Windows-target check here: the later
-// `ensure_supported_on_windows_target` call that opens this function and
-// MoveSessionManagedControlledWithAdmission arrived with Windows bare-SSH
-// support after the pinned commit.
 func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
+	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
+		return none, err
+	}
 	source := c.State.Sessions.GetShared(selection.SessionID)
 	if source == nil {
 		return none, errors.New("unknown session")
@@ -499,13 +498,13 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 }
 
 // Publish acceptance only after the existing Move intent is committed.
-//
-// Rust at 1087a9799 has no Windows-target check here either (see
-// PrepareMoveSessionControlled).
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
 }, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func()) (core.MoveOutcome, error) {
+	if err := c.EnsureSupportedOnWindowsTarget(request.Preparation.Selection.SessionID, request.Preparation.Selection.TargetTemplateID, "move"); err != nil {
+		return core.MoveOutcome{}, err
+	}
 	return store.RunAdmitted(ctx, admission, request.Preparation.Selection.SessionID, func(ctx context.Context) (core.MoveOutcome, error) {
 		none := core.MoveOutcome{}
 		prepared := &request.Preparation

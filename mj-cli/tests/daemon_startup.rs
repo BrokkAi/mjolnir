@@ -3083,6 +3083,9 @@ if owner == 'login':
         .stdout(std::process::Stdio::null())
         .stderr(fs::File::create(storage.path().join("login-daemon.log")).unwrap());
     let mut daemon = command.spawn().unwrap();
+    // Where the scenario is, for the report if it times out.
+    let progress = std::sync::Mutex::new("opening the preparation login".to_owned());
+    let note = |text: String| *progress.lock().unwrap() = text;
     let deadline = Instant::now() + Duration::from_secs(30);
     let data = storage.path().join("data");
     let (metadata, endpoint) = loop {
@@ -3116,6 +3119,7 @@ if owner == 'login':
                     .open_login_terminal("preparation".into(), 80, 24)
                     .await
                     .unwrap();
+                note("the preparation login is open; waiting for its helper".into());
                 eprintln!("login ending={ending}: waiting for helper readiness");
                 // Hard-won: #1607: on macOS the daemon's own Node probes connected first and
                 // were taken for the login's helper, which nothing then killed.
@@ -3136,6 +3140,7 @@ if owner == 'login':
                     eprintln!("login ending={ending}: helper {pid} belongs to the daemon");
                     other_probes.push(stream);
                 };
+                note("the preparation helper is connected; ending the login".into());
                 eprintln!("login ending={ending}: helper connected");
                 assert_eq!(
                     unsafe { libc::getpgid(pid) },
@@ -3159,9 +3164,12 @@ if owner == 'login':
                 let mut byte = [0];
                 assert_eq!(helper.read(&mut byte).await.unwrap(), 0);
                 let _ = helper.get_mut().write_all(b"write").await;
+                note("the preparation helper saw EOF; waiting for its group to exit".into());
                 eprintln!("login ending={ending}: helper EOF received");
+                // Poll rather than spin: a spinning test thread competes for CPU
+                // with the very cleanup it waits for.
                 while unsafe { libc::kill(-pid, 0) } == 0 {
-                    tokio::task::yield_now().await;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 assert!(
                     !after_cancel.exists(),
@@ -3176,6 +3184,7 @@ if owner == 'login':
                 if disconnect {
                     fs::write(home.join("cancel"), "").unwrap();
                 }
+                note(format!("fixture mode {mode}: opening the terminal"));
                 let mut terminal = client
                     .open_login_terminal("fixture".into(), 80, 24)
                     .await
@@ -3186,7 +3195,15 @@ if owner == 'login':
                         .await
                         .unwrap()
                     {
-                        TerminalOutput::Bytes(bytes) => transcript.extend(bytes),
+                        TerminalOutput::Bytes(bytes) => {
+                            transcript.extend(bytes);
+                            let tail = &transcript[transcript.len().saturating_sub(40)..];
+                            note(format!(
+                                "fixture mode {mode}: waiting for the prompt; {} bytes so far, ending {:?}",
+                                transcript.len(),
+                                String::from_utf8_lossy(tail)
+                            ));
+                        }
                         other => panic!(
                             "login failed before prompt: {other:?}; {}",
                             String::from_utf8_lossy(&transcript)
@@ -3197,6 +3214,7 @@ if owner == 'login':
                     }
                 }
                 if disconnect {
+                    note(format!("fixture mode {mode}: prompt seen; reading the harness child's pid"));
                     let child: i32 = fs::read_to_string(home.join("child"))
                         .unwrap()
                         .parse()
@@ -3204,12 +3222,15 @@ if owner == 'login':
                     if mode == 1 {
                         // Fill the PTY input while the harness is not reading;
                         // disconnect must still reach the process-group owner.
+                        note(format!("fixture mode {mode}: sending 128 KiB of input the harness does not read"));
                         terminal.send_input(TerminalInput::Bytes(vec![b'x'; 131072]))
                         .await
                         .unwrap();
                     }
                     if mode == 2 {
+                        note(format!("fixture mode {mode}: preparing the daemon upgrade"));
                         prepare_upgrade(&metadata).await;
+                        note(format!("fixture mode {mode}: upgrade prepared; waiting for the terminal to end"));
                         loop {
                             match terminal.next_output().await {
                                 Ok(TerminalOutput::Failed(message)) => {
@@ -3229,6 +3250,7 @@ if owner == 'login':
                     }
                     let input = terminal.input();
                     drop(terminal);
+                    note(format!("fixture mode {mode}: terminal dropped; waiting for harness child {child} to die"));
                     loop {
                         #[cfg(target_os = "linux")]
                         let alive = fs::read_to_string(format!("/proc/{child}/stat"))
@@ -3241,11 +3263,13 @@ if owner == 'login':
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     if mode == 1 {
+                        note(format!("fixture mode {mode}: child gone; checking the closed terminal refuses input"));
                         let error = input.send_input(TerminalInput::Bytes(vec![b'x'])).await.unwrap_err();
                         assert_eq!(error.downcast::<HttpApiError>().unwrap().status, 404);
                     }
                 } else {
                     assert!(transcript.len() > 131072);
+                    note(format!("fixture mode {mode}: prompt seen; sending the resize and the code"));
                     terminal.send_input(TerminalInput::Resize {
                             cols: 100,
                             rows: 40,
@@ -3255,6 +3279,7 @@ if owner == 'login':
                     terminal.send_input(TerminalInput::Bytes(b"daemon-code\n".to_vec()))
                     .await
                     .unwrap();
+                    note(format!("fixture mode {mode}: code sent; waiting for the login to exit"));
                     loop {
                         match terminal.next_output()
                             .await
@@ -3284,23 +3309,26 @@ if owner == 'login':
         .unwrap_or_else(|_| {
             // Say which helpers ran and what is still alive: a helper that
             // outlives its login is the failure this test exists to catch.
-            let processes = Command::new("ps")
-                .args(["-axo", "pid,ppid,pgid,stat,command"])
-                .output()
-                .map(|output| {
-                    String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .filter(|line| {
-                            ["preparation.py", " login ", "daemon-run", "PID"]
-                                .iter()
-                                .any(|name| line.contains(name))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
+            // List all of the user's processes: one can change parent or group
+            // before this report runs, so any selection rule can miss the
+            // one that stalled. Names only: other programs' arguments can
+            // hold secrets, and this text lands in CI logs.
+            let uid = unsafe { libc::geteuid() }.to_string();
+            let ps = Command::new("ps")
+                .args(["-u", &uid, "-o", "pid=,ppid=,pgid=,stat=,wchan=,comm="])
+                .output();
+            let (listing, ps_problem) = match &ps {
+                Ok(output) => (
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    // A ps that rejects a column says so here; the listing
+                    // alone would not show that it is incomplete.
+                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                ),
+                Err(error) => (String::new(), format!("could not run ps: {error}")),
+            };
             panic!(
-                "daemon login integration timed out in ending {ending}\nhelpers started:\n{}\nprocesses:\n{processes}",
+                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses owned by the test user (pid ppid pgid stat wchan name):\n{listing}\nps stderr: {ps_problem}",
+                progress.lock().unwrap(),
                 fs::read_to_string(&helper_trace).unwrap_or_default()
             )
         });

@@ -132,6 +132,27 @@ func (s *RepliedVerdictState) judgeBackground(generation uint64, needed *bool) {
 	s.background = &repliedVerdictBackground{generation: generation, needed: *needed}
 }
 
+// assessmentActionReason is why an assessment holds this action.
+func assessmentActionReason(action core.AssessmentAction) string {
+	switch action {
+	case core.AssessmentActionRetryProvider:
+		return "server_retry_armed"
+	case core.AssessmentActionRecoverQuota:
+		return "quota_resolution_required"
+	case core.AssessmentActionAwaitInput:
+		return "user_input_required"
+	case core.AssessmentActionFinished:
+		return "work_finished"
+	case core.AssessmentActionWait:
+		return "background_work_pending"
+	case core.AssessmentActionUncertain, core.AssessmentActionContinue:
+		// Continue is legacy: stored assessments may carry it, but nothing
+		// acts on it, so it reads as uncertain.
+		return "assessment_uncertain"
+	}
+	panic(fmt.Sprintf("unclassified assessment action %q", action))
+}
+
 // glideAttention marks a non-question turn important when GLiDE's attention
 // axis says so. Only applyGlideAssessment uses it.
 func glideAttention(glide *core.Probabilities, action core.AssessmentAction) *core.AssessmentAttention {
@@ -348,7 +369,11 @@ func (r *DurableRelay) reaskBackgroundAfterRestart() error {
 		return nil
 	}
 	current := r.snapshot.Assessment
-	if current == nil || !current.Current() || current.Status != core.StatusAssessed {
+	// A finished failure keeps its action and has no glide. Asking again
+	// would clear that action, so the new processes stay unjudged until the
+	// next turn.
+	if current == nil || !current.Current() || current.Status != core.StatusAssessed ||
+		core.TurnAssessmentFinalFailure(current.Reason) {
 		return nil
 	}
 	turn := TurnAssessmentIdentity{TurnID: current.TurnID, CompletedOrdinal: current.CompletedOrdinal}
@@ -547,6 +572,11 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 		a.Glide = &glide
 		a.Status = core.StatusAssessed
 		a.RetryAtMs = nil
+		// The kept action's own reason, not the refresh request's.
+		a.Reason = "assessment_uncertain"
+		if a.Action != nil {
+			a.Reason = assessmentActionReason(*a.Action)
+		}
 		if err := r.storeAssessment(a); err != nil {
 			return "", err
 		}
@@ -567,21 +597,11 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 		switch action {
 		case core.AssessmentActionRetryProvider:
 			a.Status = core.StatusScheduled
-			reason = "server_retry_armed"
 		case core.AssessmentActionRecoverQuota:
 			a.Status = core.StatusDeferred
-			reason = "quota_resolution_required"
-		case core.AssessmentActionAwaitInput:
-			reason = "user_input_required"
-		case core.AssessmentActionFinished:
-			reason = "work_finished"
-		case core.AssessmentActionWait:
-			reason = "background_work_pending"
 		default:
-			// Continue is legacy: stored assessments may carry it, but
-			// nothing acts on it, so it reads as uncertain.
-			reason = "assessment_uncertain"
 		}
+		reason = assessmentActionReason(action)
 	}
 	a.Reason = reason
 	if err := r.storeAssessment(a); err != nil {
@@ -613,18 +633,24 @@ func (r *DurableRelay) failTurnAssessment(ordinal uint64, reason string) error {
 		return nil
 	}
 	a := *current
-	if reason == "classifier_unavailable" {
-		a.Status = core.StatusAssessed
-	} else {
-		a.Status = core.StatusFailed
-	}
 	if a.Failures < math.MaxUint32 {
 		a.Failures++
 	}
-	backoff := min(int64(60_000)*(int64(1)<<min(max(a.Failures, 1)-1, 3)), 300_000)
-	retryAt := core.SaturatingAddInt64(core.EpochMillis(), backoff)
-	a.RetryAtMs = &retryAt
 	a.Reason = reason
+	if core.TurnAssessmentFinalFailure(reason) {
+		a.Status = core.StatusAssessed
+		a.RetryAtMs = nil
+		a.Glide = nil
+	} else {
+		if reason == "classifier_unavailable" {
+			a.Status = core.StatusAssessed
+		} else {
+			a.Status = core.StatusFailed
+		}
+		backoff := min(int64(60_000)*(int64(1)<<min(max(a.Failures, 1)-1, 3)), 300_000)
+		retryAt := core.SaturatingAddInt64(core.EpochMillis(), backoff)
+		a.RetryAtMs = &retryAt
+	}
 	r.repliedVerdict.lastGeneration = nil
 	return r.storeAssessment(a)
 }

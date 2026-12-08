@@ -7,9 +7,12 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -39,6 +42,44 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	}
 	gate := core.NewRecoveryGate()
 	var repairWaiting *core.RefusalCause
+	beforeFence := func() uint64 {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return relay.relay.LatestOrdinal()
+	}()
+	hold := gate.AcquireCloseKind(core.LeasedRelaySession, core.CloseKindClose)
+	_, fencedErr := SubmitActorCommand(ctx, gate, &target, &connection, "fenced-prompt", smPrompt("must not send"), &repairWaiting)
+	var notSent NotSent
+	if fencedErr == nil || !errors.As(fencedErr, &notSent) {
+		t.Fatalf("a fenced submission was not reported as not sent: %v", fencedErr)
+	}
+	if fenceFailure := SubmitFailureOf(fencedErr); fenceFailure.Failure.Unconfirmed || fenceFailure.Failure.Refused {
+		t.Fatalf("failure = %+v", fenceFailure)
+	}
+	updates, _ := CoalescedUpdateChannel()
+	updates.SessionGate = gate
+	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	reply, answered := NewOneshot[SubmitReply]()
+	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
+		QueuedAt:  time.Now(),
+		CommandID: "fenced-delivery",
+		Command:   smPrompt("must not send"),
+		Reply:     reply,
+	}, viewTx, updates, &repairWaiting)
+	if answer, err := answered.Recv(ctx); err != nil || answer.Failure == nil {
+		t.Fatalf("a fenced delivery was accepted: %v, %v", answer, err)
+	}
+	if connection == nil {
+		t.Fatal("local fencing must preserve the relay connection")
+	}
+	func() {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		if got := relay.relay.LatestOrdinal(); got != beforeFence {
+			t.Fatalf("latest ordinal %d, want %d", got, beforeFence)
+		}
+	}()
+	hold.Release()
 	queuedID := strings.Repeat("q", 128)
 	refusedID := strings.Repeat("r", 128)
 	command := smPrompt("do the work")

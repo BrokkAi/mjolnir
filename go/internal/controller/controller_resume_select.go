@@ -13,18 +13,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	neturl "net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Rust: `From<&SessionMirrorRecord> for SelectedMirror`.
@@ -613,22 +614,6 @@ func validateMirrorRestoreLocationOf(session *core.SessionRecord, config *core.C
 	return validateMirrorGitPreflight(directory, manifest, worktree, destination, retainedOwner, session.TargetTemplateID, executor)
 }
 
-// Rust: `Url::to_file_path` of a `file:` origin; false for any other URL.
-func fileURLToPath(origin string) (string, bool) {
-	parsed, ok := core.ParseURL(origin)
-	if !ok {
-		return "", false
-	}
-	url, err := neturl.Parse(parsed.String())
-	if err != nil || url.Scheme != "file" || (url.Host != "" && !strings.EqualFold(url.Host, "localhost")) {
-		return "", false
-	}
-	if url.Path == "" {
-		return "/", true
-	}
-	return url.Path, true
-}
-
 func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	if retained, ok := origin.(snapshotOriginRetained); ok {
 		noRemote := fmt.Errorf("this repository has no remote; resume on %s", retained.ownerName)
@@ -652,19 +637,8 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		return nil
 	}
 	configured := origin.(snapshotOriginConfigured).value
-	networkError := core.ValidateNetworkURL(configured)
-	if networkError == nil {
+	if core.ValidateNetworkURL(configured) == nil {
 		return nil
-	}
-	var path string
-	var found bool
-	if strings.HasPrefix(configured, "file:") {
-		path, found = fileURLToPath(configured)
-	} else if filepath.IsAbs(configured) || !strings.Contains(configured, ":") {
-		path, found = configured, true
-	}
-	if !found {
-		return networkError
 	}
 	noNetworkRemote := errors.New("this project has no network remote; resume on the target that holds it")
 	if worktree == nil {
@@ -673,26 +647,63 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	if destination == nil || !destination.SameLocation(worktree.Target) {
 		return noNetworkRemote
 	}
-	if !filepath.IsAbs(path) {
-		path = core.Normalize(filepath.Join(worktree.WorktreeRoot, path))
+	resolved, err := checkpoint.ResolveRecordedOrigin(configured, worktree.WorktreeRoot)
+	if err != nil {
+		return err
 	}
-	check := func(directory string, args []string) error {
-		command := managedGitCommand(core.SshTrafficClassControl, destination, directory, args, "check local checkpoint source")
+	local, isLocal := resolved.(checkpoint.RecordedOriginLocal)
+	if !isLocal {
+		panic("network origins return before this point")
+	}
+	// Probe through the clone transport, from the same working directory the
+	// restore clone uses. This applies Git's insteadOf rules and resolves `..`
+	// and file URLs exactly as the clone will; `rev-parse` could instead
+	// discover an enclosing repository when the origin path became a plain
+	// directory.
+	probe := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		destination,
+		"git",
+		[]string{"ls-remote", "--", local.Origin.URL},
+	).WithPurpose("check local checkpoint source")
+	output, err := executor.Execute(&probe)
+	if err != nil {
+		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)
+	}
+	if len(prerequisites) != 0 {
+		command := managedGitCommand(
+			core.SshTrafficClassControl,
+			destination,
+			local.Origin.Path,
+			[]string{"cat-file", "--batch-check=%(objectname) %(objecttype)"},
+			"check local checkpoint objects",
+		)
+		command = command.WithSensitiveStdin([]byte(strings.Join(prerequisites, "\n") + "\n"))
 		output, err := executor.Execute(&command)
 		if err != nil {
 			return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
 		}
 		if output.Status != 0 {
-			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", directory)
+			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)
 		}
-		return nil
-	}
-	if err := check(path, []string{"rev-parse", "--git-dir"}); err != nil {
-		return err
-	}
-	for _, object := range prerequisites {
-		if err := check(path, []string{"cat-file", "-e", object}); err != nil {
-			return err
+		if !utf8.Valid(output.Stdout) {
+			return errors.New("decode git cat-file --batch-check output: invalid UTF-8")
+		}
+		answers := rustLines(string(output.Stdout))
+		if len(answers) != len(prerequisites) {
+			return fmt.Errorf("git cat-file answered %d of %d checkpoint objects", len(answers), len(prerequisites))
+		}
+		var missing []string
+		for index, answer := range answers {
+			if strings.HasSuffix(answer, " missing") || strings.HasSuffix(answer, " ambiguous") {
+				missing = append(missing, prerequisites[index])
+			}
+		}
+		if len(missing) != 0 {
+			return fmt.Errorf("checkpoint source %s is missing required Git objects: %s; restore access or use --without-checkpoint or destroy", local.Origin.Path, strings.Join(missing, ", "))
 		}
 	}
 	return nil

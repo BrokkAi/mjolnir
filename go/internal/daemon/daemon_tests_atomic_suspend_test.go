@@ -201,7 +201,8 @@ func (s *atomicSuspendStandIn) reservation(request *core.RelayRequestEnvelope, c
 		description := "fixture monitor"
 		refused = core.SuspendBusyReasonLiveMonitor{Count: 1, Description: &description}
 	case s.spoiled.Load():
-		refused = core.SuspendBusyReasonRunningOrStartingTurn{}
+		detail := "relay state changed while suspend was checking the session"
+		refused = core.SuspendBusyReasonRunningOrStartingTurn{Detail: &detail}
 	}
 	if refused == nil {
 		if *ownsBarrier == nil {
@@ -459,7 +460,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 	}
 	record.NoProjectMemory = true
-	if scenario == "borrow-monitor" || scenario == "borrow-sealed" {
+	if scenario == "borrow-monitor" || scenario == "borrow-sealed" || scenario == "child-closing" {
 		parent := record
 		parent.ID = "borrow-parent"
 		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(filepath.Dir(root), parent.ID)}
@@ -470,6 +471,8 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		record.ManagedWorktree = nil
 		if scenario == "borrow-sealed" {
 			record.State = core.SessionStateClosing
+		} else if scenario == "child-closing" {
+			record.State = core.SessionStateRunning
 		} else {
 			record.State = core.SessionStateError
 		}
@@ -549,7 +552,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	if scenario == "mail" {
 		pair.install(t, &suspendReservationTestHook)
 	}
-	if scenario == "closing" {
+	if scenario == "closing" || scenario == "child-closing" {
 		pair.install(t, &suspendAfterClosingTestHook)
 	}
 	if scenario == "startup" || scenario == "late-mail" || scenario == "spoiled" {
@@ -574,7 +577,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		shown = core.UntrackedConsent{Kind: core.ConsentShown, Shown: items}
 	}
 	withoutCheckpoint := scenario == "spoiled" || scenario == "startup" || scenario == "closing" ||
-		scenario == "late-mail" || scenario == "error-monitor"
+		scenario == "child-closing" || scenario == "late-mail" || scenario == "error-monitor"
 	consent := core.SuspendConsent{
 		DiscardUntracked:    shown,
 		WithoutCheckpoint:   withoutCheckpoint,
@@ -630,10 +633,43 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		standIn.spoiled.Store(true)
 		state.startupEnqueue.Unlock()
 	}
+	if scenario == "child-closing" {
+		pair.waitReached(t)
+		if got, found, err := store.LoadSessionState(id); err != nil || !found || got != core.SessionStateClosing {
+			t.Fatalf("stored state = %v (found %v, err %v), want Closing", got, found, err)
+		}
+		if kind, held := state.InProgressCloseKind(id); !held || kind != core.CloseKindClose {
+			t.Fatalf("in-progress close = %v (held %v), want Close", kind, held)
+		}
+		activeClose, held := state.sessionGate().CloseKind(id)
+		if !held || activeClose != core.CloseKindClose {
+			t.Fatalf("gate close = %v (held %v), want Close", activeClose, held)
+		}
+		decision := core.SubmissionFence(core.RecipientDispositionResumable, &activeClose, core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{}})
+		if !decision.Refuse || decision.Reason != core.SubmissionFenceReasonClosingForGood {
+			t.Fatalf("the fence answers %+v, want a refusal of a close for good", decision)
+		}
+		abortSuspend()
+		notifyOne(pair.resume)
+		suspendAfterClosingTestHook.Store(nil)
+		shutdown()
+		return
+	}
 	if scenario == "closing" {
 		pair.waitReached(t)
 		if got, known := state.SessionState(id); !known || got != core.SessionStateClosing {
 			t.Fatalf("session state = %v (known %v), want Closing", got, known)
+		}
+		if !state.CloseIsRequested(id) {
+			t.Fatal("the accepted suspend registered no close")
+		}
+		if _, held := state.sessionGate().CloseKind(id); held {
+			t.Fatal("a plain suspend holds the gate")
+		}
+		if stored, err := store.LoadState(); err != nil {
+			t.Fatal(err)
+		} else if stored.CloseKinds.ContainsKey(id) {
+			t.Fatal("a plain suspend persisted a close kind")
 		}
 		for _, late := range []struct {
 			key  string

@@ -395,10 +395,10 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 		return core.SubagentRecord{}, err
 	}
 	defer upgradeWork.Release()
-	if !request.Orchestrator {
+	if core.RegistrationIsGated(request.Orchestrator) {
 		if gate := r.borrowerRegistrationGate(request.ParentSessionID); gate != nil {
 			if _, acquired := gate.TryRLock(); !acquired {
-				return core.SubagentRecord{}, core.RefusalPrecondition("Cannot start a sub-agent while suspend blockers are being repaired on its workspace.")
+				return core.SubagentRecord{}, core.RefusalPrecondition(core.RepairRefusal(request.Kind).Error())
 			}
 			// Held through `finishSubagentRegistration`, which publishes the
 			// child through `ReloadController` and cleans up newly registered

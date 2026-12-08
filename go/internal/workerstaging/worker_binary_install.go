@@ -222,17 +222,25 @@ type SharedLogin struct {
 // every other target, for a harness that cannot share one, and for a
 // profile that signs in some other way than the harness's login file.
 func SharedProfileLogin(profile *core.HarnessProfile, backend *core.TargetsTargetLocator) *SharedLogin {
-	if !(core.HostRunsWorkers &&
-		backend.Kind == core.TargetsTargetLocatorLocalBare &&
-		profile.Kind.SharesLocalLogin() &&
-		profile.AuthScheme().UsesNativeLoginFile()) {
-		return nil
-	}
 	// A relative link would resolve against the worker's home, not the
 	// directory the profile home is relative to; without an absolute path
 	// the worker keeps a copy.
 	file, err := core.AbsolutePath(profile.AuthenticationMarker())
 	if err != nil {
+		return nil
+	}
+	target := core.TargetKindOther
+	if backend.Kind == core.TargetsTargetLocatorLocalBare {
+		target = core.TargetKindLocalBare
+	}
+	if core.LoginCustody(
+		profile.Kind,
+		core.HostRunsWorkers,
+		target,
+		core.LoginSchemeOf(profile.AuthScheme()),
+		core.LinkObservationToBeStaged{},
+		file,
+	) != core.CustodyLinkedToProfile {
 		return nil
 	}
 	return &SharedLogin{Name: profile.Kind.CredentialFileName(), File: file}
@@ -1143,6 +1151,9 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		}
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+		if ssh := WindowsHost(locator); ssh != nil {
+			return installWorkerOverWindowsSSH(executor, ssh, workerRoot, profileHome, launchConfig, ownership, profileStage)
+		}
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	default:
 	}

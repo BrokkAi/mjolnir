@@ -349,12 +349,13 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []client.Runtime
 // clone of every record, which is what a poll wants.
 func (r *RuntimeState) SessionState(sessionID string) (core.SessionState, bool) {
 	return withOwner2(r, func(owner *runtimeStateOwner) (core.SessionState, bool) {
-		if _, closing := owner.closeRequested[sessionID]; closing {
-			return core.SessionStateClosing, true
-		}
 		record := owner.controller().State.Sessions.GetShared(sessionID)
 		if record == nil {
 			return "", false
+		}
+		closeKind, closing := owner.inProgressCloseKind(sessionID)
+		if closing {
+			return projectedSessionState(record.State, &closeKind), true
 		}
 		return record.State, true
 	})

@@ -299,7 +299,7 @@ func (r *RuntimeState) harnessFailureRecord(id string) (string, bool) {
 		if active, ok := owner.lifecycle[id]; ok && active.isRunning() {
 			return "", false
 		}
-		if _, closing := owner.closeRequested[id]; closing {
+		if _, closing := owner.inProgressCloseKind(id); closing {
 			return "", false
 		}
 		record := owner.controller().State.Sessions.GetShared(id)
@@ -409,13 +409,17 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 				legacyWorkerNotice = &notice
 			}
 			replacement := core.WorkerReplacementAutomaticUpgrade
-			upgradeQuiet := operational.SafeToReplaceFor(session.HarnessKind, replacement)
+			// One verdict at one instant answers both questions: whether the
+			// worker is quiet and, when it is not, why.
+			idleContext := core.NewIdleContext(session.HarnessKind, replacement)
+			verdict := operational.IdleFor(&idleContext, core.EpochMillis())
+			upgradeQuiet := verdict.IsIdle()
 			// A busy session is not replaced, and that needs no comment.
 			// An idle one that is still not replaceable would otherwise
 			// be skipped without a trace (B-5).
 			var idleReplacementBlockers []string
 			if core.CanSubmit(&facts) && !upgradeQuiet {
-				idleReplacementBlockers = core.ReplacementBlockers(&facts, session.HarnessKind, replacement)
+				idleReplacementBlockers = slices.Clone(verdict.Reasons)
 			}
 			if len(idleReplacementBlockers) > 0 {
 				previous, known := owner.backgroundPolicies[sessionID]

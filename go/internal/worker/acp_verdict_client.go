@@ -74,6 +74,70 @@ func isGlideSizeRefusal(status int, body []byte) bool {
 		(status == http.StatusBadRequest && code == "input_too_long")
 }
 
+// glideRefusal is the proxy's refusal of a classification request, kept
+// typed so callers can tell one that a retry cannot fix. It carries a summary
+// of what was sent, never message text.
+type glideRefusal struct {
+	status       int
+	code         string
+	body         string
+	messages     int
+	userBytes    int
+	requestBytes int
+}
+
+func newGlideRefusal(status int, payload []byte, history *core.ContextHistory, requestBytes int) *glideRefusal {
+	code := "unknown"
+	if value, err := jsonvalue.Parse(payload); err == nil {
+		failure, _ := acpFeaturesGet(value, "error")
+		if text, ok := failure.(string); ok {
+			code = text
+		} else if inner, _ := acpFeaturesGet(failure, "code"); inner != nil {
+			if text, ok := inner.(string); ok {
+				code = text
+			}
+		}
+	}
+	userBytes := 0
+	for _, message := range history.Messages {
+		if message.Role == "user" {
+			userBytes += len(message.Text)
+		}
+	}
+	return &glideRefusal{
+		status:       status,
+		code:         code,
+		body:         fromUTF8Lossy(payload),
+		messages:     len(history.Messages),
+		userBytes:    userBytes,
+		requestBytes: requestBytes,
+	}
+}
+
+// isFinal: the proxy says this request itself is bad, so resending it cannot
+// succeed: `invalid_evidence` or `invalid_json`, or a size refusal that
+// reaches here once nothing smaller exists. Every other failure may clear
+// later (a key fixed at the proxy, a provider error, a rate limit, a 5xx),
+// so it retries with backoff.
+func (r *glideRefusal) isFinal() bool {
+	return (r.status == http.StatusBadRequest && (r.code == "invalid_evidence" || r.code == "invalid_json")) ||
+		isGlideSizeRefusal(r.status, []byte(r.body))
+}
+
+func (r *glideRefusal) Error() string {
+	return fmt.Sprintf("GLiDE verdict HTTP %s: %s", verdictStatusDisplay(r.status), r.body)
+}
+
+// finalGlideRefusal is the refusal behind err when retrying the same
+// evidence cannot help.
+func finalGlideRefusal(err error) *glideRefusal {
+	var refusal *glideRefusal
+	if errors.As(err, &refusal) && refusal.isFinal() {
+		return refusal
+	}
+	return nil
+}
+
 // hostedProxy is the hosted classifier proxy. It holds the provider keys, so
 // every classifier request goes through it.
 const hostedProxy = "https://mj-jev-proxy.eng-admin-a63.workers.dev"
@@ -189,6 +253,8 @@ func (a *VerdictAttempt) diagnosticOutcome(outcome, reason string) (string, stri
 		return "stale", "A newer turn or user action superseded this assessment."
 	case reason == "request_failed":
 		return "failed", "Jev request failed; mj kept the runtime status."
+	case reason == "classifier_rejected":
+		return "failed", "Jev refused this evidence for good; mj stopped retrying and kept the runtime status."
 	case reason == "structured_request_open":
 		return "suppressed", "The harness has a question open for the person; mj kept the turn waiting for the answer."
 	case outcome == "discarded":
@@ -784,8 +850,15 @@ func (c VerdictClient) askGlideLogged(
 		slog.Info("GLiDE classification received", "target", "mj_jev", "session", session,
 			"generation", generation, "probabilities", fmt.Sprintf("%+v", answer))
 	} else {
-		slog.Warn("GLiDE classification failed", "target", "mj_jev", "session", session,
-			"generation", generation, "error", err.Error())
+		if refusal := finalGlideRefusal(err); refusal != nil {
+			slog.Warn("GLiDE refused the request; a retry cannot fix it, so the assessment is final",
+				"target", "mj_jev", "session", session, "generation", generation,
+				"status", refusal.status, "code", refusal.code, "messages", refusal.messages,
+				"user_bytes", refusal.userBytes, "request_bytes", refusal.requestBytes)
+		} else {
+			slog.Warn("GLiDE classification failed", "target", "mj_jev", "session", session,
+				"generation", generation, "error", err.Error())
+		}
 	}
 	return attempt, answer, err
 }
@@ -848,7 +921,7 @@ func (c VerdictClient) postGlide(
 				continue
 			}
 		}
-		return nil, fmt.Errorf("GLiDE verdict HTTP %s: %s", verdictStatusDisplay(status), fromUTF8Lossy(payload))
+		return nil, newGlideRefusal(status, payload, &history, len(body))
 	}
 }
 

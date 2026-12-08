@@ -18,6 +18,7 @@ type recordIndexes struct {
 	pollable      members
 	active        members
 	running       members
+	closing       members
 	workspaces    groups
 	profiles      groups
 	targets       groups
@@ -83,6 +84,12 @@ func (r *recordIndexes) recordChanged(id string, before *core.SessionRecord, aft
 		id,
 		before != nil && before.State == core.SessionStateRunning,
 		after != nil && after.State == core.SessionStateRunning,
+	)
+	changeMember(
+		&r.closing,
+		id,
+		before != nil && (before.State == core.SessionStateClosing || before.State == core.SessionStateDestroying),
+		after != nil && (after.State == core.SessionStateClosing || after.State == core.SessionStateDestroying),
 	)
 	changeGroup(&r.workspaces, id, optionalField(before, func(record *core.SessionRecord) string { return record.WorkspaceID }),
 		optionalField(after, func(record *core.SessionRecord) string { return record.WorkspaceID }))

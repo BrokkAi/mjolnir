@@ -300,10 +300,9 @@ func (h *ManagedSessionHandle) DeliverMailboxEvent(ctx context.Context, event co
 		return store.MailboxEventDeliveryDiscarded{}, nil
 	case store.MailboxDeliveryStateFailed:
 		return store.MailboxEventDeliveryFailed{Value: state.Value}, nil
-	case store.MailboxDeliveryStateAccepted:
-		return store.MailboxEventDeliveryAccepted{Value: state.Value}, nil
 	default:
-		// Pending.
+		// Pending, or Accepted: only the actor returns acceptance after relay
+		// catch-up; an error may leave a pre-/clear receipt in SQLite.
 		if !failure.Failure.Unconfirmed && !failure.Failure.Refused {
 			return store.MailboxEventDeliveryPending{Value: failure.Failure.Message}, nil
 		}
@@ -483,11 +482,16 @@ func (j *claimSubagentRequestsJob) Run(ctx context.Context, relay *RelayClient) 
 	if relay.ProtocolVersion() < core.RelayColocatedP2PProtocol {
 		result.Value = client.SubagentRequestClaim{Unsupported: true}
 	} else {
-		claimed, peerAccepted, err := relay.ClaimSubagentRequests(ctx, j.requestIDs)
+		claim, err := relay.ClaimSubagentRequests(ctx, j.requestIDs)
 		if err != nil {
 			result.Err = errors.New(err.Error())
 		} else {
-			result.Value = client.SubagentRequestClaim{Claimed: claimed, PeerAcceptedRequestIDs: peerAccepted}
+			result.Value = client.SubagentRequestClaim{
+				Claimed:                        claim.Claimed,
+				PeerAcceptedRequestIDs:         claim.PeerAcceptedRequestIDs,
+				PeerMayHaveDeliveredRequestIDs: claim.PeerMayHaveDeliveredRequestIDs,
+				PeerEventKeys:                  claim.PeerEventKeys,
+			}
 		}
 	}
 	j.reply.Send(result)
@@ -550,6 +554,9 @@ func (p PendingRelaySubmit) Wait(ctx context.Context) (uint64, error) {
 	}
 	failure := reply.Failure
 	result := errors.New(failure.Failure.Message)
+	if failure.submissionFenced {
+		result = fmt.Errorf("%w: %w", SubmissionFenced{}, result)
+	}
 	if failure.Code != nil {
 		result = fmt.Errorf("%w: %w", SubmitRefusalCode{Code: *failure.Code}, result)
 	}

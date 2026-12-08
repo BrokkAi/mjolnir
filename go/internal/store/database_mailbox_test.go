@@ -3,12 +3,15 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -104,6 +107,9 @@ func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
 	if err := SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
+	if PromoteDurableCloseKind("target") == nil {
+		t.Fatal("a running session cannot be promoted to a permanent close")
+	}
 	parent := session("parent", "project")
 	if err := SaveSession(&parent); err != nil {
 		t.Fatal(err)
@@ -132,7 +138,7 @@ func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
 	closing.State = core.SessionStateClosing
 	save := func(required bool) error {
 		keep := false
-		return SaveSuspensionIntentWithOrigins(&closing, nil, nil, nil, required, &keep)
+		return SaveSuspensionIntentWithOrigins(&closing, nil, nil, nil, required, &keep, core.CloseKindClose)
 	}
 	state := func() core.SessionState {
 		t.Helper()
@@ -173,6 +179,62 @@ func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
 	if state() != core.SessionStateClosing {
 		t.Fatalf("state = %v", state())
 	}
+	if err := SetSubagentResumeWithParent("target", true); err != nil {
+		t.Fatal(err)
+	}
+	closeKind := func() *string {
+		t.Helper()
+		var kind *string
+		if err := connection.QueryRow("SELECT close_kind FROM sessions WHERE session_id='target'").Scan(&kind); err != nil {
+			t.Fatal(err)
+		}
+		return kind
+	}
+	expectKind := func(want *string) {
+		t.Helper()
+		got := closeKind()
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Fatalf("close kind %v, want %v", got, want)
+		}
+	}
+	suspend, closed := "suspend", "close"
+	// Durable intent begins with the post-commit Destroying transition.
+	destroying := record
+	destroying.State = core.SessionStateDestroying
+	if err := SaveLifecycleSessionWithCloseKind(&destroying, core.CloseKindSuspend); err != nil {
+		t.Fatal(err)
+	}
+	expectKind(&suspend)
+	// Even if SuspendPending cleared resume_with_parent before recovery settled
+	// the child, SaveClosedSession preserves the persisted durable Suspend.
+	if err := SetSubagentResumeWithParent("target", false); err != nil {
+		t.Fatal(err)
+	}
+	suspended := record
+	suspended.State = core.SessionStateStopped
+	if err := SaveClosedSession(&suspended); err != nil {
+		t.Fatal(err)
+	}
+	expectKind(&suspend)
+	if err := SetSubagentResumeWithParent("target", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := PromoteDurableCloseKind("target"); err != nil {
+		t.Fatal(err)
+	}
+	if resume() {
+		t.Fatal("a permanent close clears the resume flag")
+	}
+	stopped := record
+	stopped.State = core.SessionStateStopped
+	if err := SaveSuspendedSession(&stopped); err != nil {
+		t.Fatal(err)
+	}
+	expectKind(&closed)
+	if err := SaveCheckpointRollback(&record); err != nil {
+		t.Fatal(err)
+	}
+	expectKind(nil)
 }
 
 // Hard-won: #1765: closing and mailbox admission must share the writer transaction.
@@ -239,7 +301,7 @@ func TestMailboxClosingRefusesNewMessagesButPreservesRetries(t *testing.T) {
 func TestStoppedChildPruningPreservesOutstandingAttemptForReceipt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	record := session("child", "project")
-	record.State = core.SessionStateStopped
+	record.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -257,6 +319,7 @@ func TestStoppedChildPruningPreservesOutstandingAttemptForReceipt(t *testing.T) 
 	if started, err := beginMailboxAttemptWith(connection, "subagent-message-attempt", "command", "attempt"); err != nil || !started {
 		t.Fatalf("begin attempt = %v, %v", started, err)
 	}
+	mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped',close_kind='close' WHERE session_id=?1", record.ID)
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		t.Fatal(err)
@@ -284,6 +347,7 @@ func TestStoppedChildPruningPreservesOutstandingAttemptForReceipt(t *testing.T) 
 func TestStartupCleanupSkipsInvalidRowsAndSettlesValidParentMail(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	record := session("child", "project")
+	record.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +391,7 @@ func TestStartupCleanupSkipsInvalidRowsAndSettlesValidParentMail(t *testing.T) {
 func TestOutstandingAttemptIsUncertainAndRestoreFencesItsLateReceipt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	record := session("child", "project")
+	record.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -937,6 +1002,13 @@ func TestRowsOfAGoneSessionCannotOutliveIt(t *testing.T) {
 	mailboxTestExec(t, connection, "DELETE FROM sessions WHERE session_id='deleted'")
 	mailboxTestExec(t, connection, "UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id='destroyed'")
 	for _, gone := range []string{"deleted", "destroyed", "never-existed"} {
+		state, reason, err := mailboxDeliveryStateAndUncertaintyWith(connection, gone, "missing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state != (MailboxDeliveryStatePending{}) || reason == nil || *reason != core.DestroyedDeliveryUncertainty {
+			t.Fatalf("%s: state %#v reason %v", gone, state, reason)
+		}
 		var count int64
 		if err := connection.QueryRow("SELECT (SELECT count(*) FROM mailbox_outbox WHERE target_session_id=?1)+(SELECT count(*) FROM github_watch_subscriptions WHERE session_id=?1)", gone).Scan(&count); err != nil {
 			t.Fatal(err)
@@ -951,6 +1023,9 @@ func TestRowsOfAGoneSessionCannotOutliveIt(t *testing.T) {
 		if changed, err := result.RowsAffected(); err != nil || changed != 0 {
 			t.Fatalf("%s: inserted %d, %v", gone, changed, err)
 		}
+	}
+	if _, _, err := mailboxDeliveryStateAndUncertaintyWith(connection, "kept", "missing"); err == nil {
+		t.Fatal("a live session's missing row is an error")
 	}
 	var watches int64
 	if err := connection.QueryRow("SELECT count(*) FROM github_watch_items").Scan(&watches); err != nil {
@@ -974,7 +1049,7 @@ func TestClearGithubSubscriptionsCommitsWithProjectionAndReplayPreservesNewerInt
 		t.Fatal(err)
 	}
 	defer c.Close()
-	mailboxTestExec(t, c, "INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',1,'issue','t','u','c'),('a','b',2,'issue','t','u','c'); INSERT INTO github_watch_subscriptions VALUES ('a','b',1,'cleared','creator','c'),('a','b',2,'cleared','participant','c'),('a','b',2,'other','creator','c');")
+	mailboxTestExec(t, c, "INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',1,'issue','t','u','c'),('a','b',2,'issue','t','u','c'); INSERT INTO github_watch_subscriptions VALUES ('a','b',1,'cleared','creator','c'),('a','b',2,'cleared','participant','c'),('a','b',2,'other','creator','c'); INSERT INTO github_query_subscriptions(session_id,owner,repo,follow,clear_ordinal,created_at,query) VALUES ('cleared','a','b',0,0,'c','q'),('other','a','b',0,0,'c','q');")
 	count := func(query string) int64 {
 		t.Helper()
 		var value int64
@@ -997,6 +1072,12 @@ func TestClearGithubSubscriptionsCommitsWithProjectionAndReplayPreservesNewerInt
 	}
 	if got := count("SELECT count(*) FROM github_watch_subscriptions WHERE session_id='cleared'"); got != 0 {
 		t.Fatalf("cleared subscriptions %d", got)
+	}
+	if got := count("SELECT count(*) FROM github_query_subscriptions WHERE session_id='cleared'"); got != 0 {
+		t.Fatalf("cleared query subscriptions %d", got)
+	}
+	if got := count("SELECT count(*) FROM github_query_subscriptions WHERE session_id='other'"); got != 1 {
+		t.Fatalf("other query subscriptions %d", got)
 	}
 	mailboxTestExec(t, c, "INSERT INTO github_watch_subscriptions VALUES ('a','b',2,'cleared','participant','c')")
 	empty := core.MaterializedSessionEmpty("cleared")
@@ -1110,4 +1191,1080 @@ func recordTestReceipt(connection Queryer, key, command string, ordinal uint64) 
 		return err
 	}
 	return applyRowEvent(connection, key, core.RowEventAccepted{CommandID: command, Ordinal: ordinal, AttemptID: "test-attempt"})
+}
+
+// settleFailedParentMessagesWith is Rust's test-only settle_failed_parent_messages_with.
+func settleFailedParentMessagesWith(conn Queryer, record *core.SessionRecord) error {
+	reason := "child startup failed and was archived; queued message was not delivered"
+	if failure := terminalParentMessageFailure(record.State, record.LastError, true); failure != nil {
+		reason = *failure
+	}
+	_, err := settleRecipientMailboxWith(conn, record.ID, reason, core.UnattemptedDispositionFail)
+	return err
+}
+
+// reofferMirrorMailboxEventsWith is Rust's test-only
+// reoffer_mirror_mailbox_events_with.
+func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}, fieldsOrdinal int64) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cut := mirrorMailboxCut{retained: retained, delivered: map[string]uint64{}, fieldsOrdinal: fieldsOrdinal}
+	if err := reofferMirrorMailboxEventsInTx(tx, sessionID, &cut, true); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// mailboxIsolatedChild re-runs the calling test in an isolated store and
+// reports whether this process is that child.
+func mailboxIsolatedChild(t *testing.T, name, variable string, environment ...string) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(variable); ok {
+		_ = InstallIsolatedTestWriter()
+		return true
+	}
+	isolated := targets.NewIsolatedTest(targets.TestName("database::mailbox::tests", name)).Env(variable, "1")
+	for index := 0; index+1 < len(environment); index += 2 {
+		isolated = isolated.Env(environment[index], environment[index+1])
+	}
+	isolated.IsolatedStore(t.TempDir()).Run()
+	return false
+}
+
+func mailboxTestParentEvent(key string) core.MailboxEvent {
+	return core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+}
+
+func mailboxTestSessionEvent(key, source string) core.MailboxEvent {
+	return core.MailboxEvent{Key: key, Source: source, Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "sender", Title: "sender"}, Text: "hello"}}
+}
+
+func mailboxTestOpenDefault(t *testing.T) *Connection {
+	t.Helper()
+	connection, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { connection.Close() })
+	return connection
+}
+
+func mailboxTestMust(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mailboxTestEnqueueDefault(t *testing.T, event core.MailboxEvent, target string, unpark bool) Enqueued {
+	t.Helper()
+	result, err := EnqueueMailboxEvent(event.Key, target, mailboxTestEventJSON(t, event), true, unpark)
+	mailboxTestMust(t, err)
+	return result
+}
+
+func mailboxTestEnqueuePeer(t *testing.T, event core.MailboxEvent, target string, unpark bool, request string) Enqueued {
+	t.Helper()
+	result, err := EnqueuePeerMailboxEvent(event.Key, target, mailboxTestEventJSON(t, event), true, unpark, request)
+	mailboxTestMust(t, err)
+	return result
+}
+
+func mailboxTestStateAndUncertainty(t *testing.T, session, key string) (MailboxDeliveryState, *string) {
+	t.Helper()
+	state, uncertainty, err := MailboxDeliveryStateAndUncertainty(session, key)
+	mailboxTestMust(t, err)
+	return state, uncertainty
+}
+
+func mailboxTestRow(t *testing.T, conn Queryer, key string) *core.OutboxRow {
+	t.Helper()
+	row, err := readOutboxRow(conn, key)
+	mailboxTestMust(t, err)
+	if row == nil {
+		t.Fatalf("outbox row %s is missing", key)
+	}
+	return row
+}
+
+func mailboxTestCount(t *testing.T, conn Queryer, query string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	mailboxTestMust(t, conn.QueryRow(query, args...).Scan(&count))
+	return count
+}
+
+func TestMailboxClosedSettlementRechecksRecipientAndPreservesAttemptUncertainty(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxClosedSettlementRechecksRecipientAndPreservesAttemptUncertainty", "MJ_TEST_CLOSED_MAILBOX_SETTLEMENT") {
+		return
+	}
+	for _, mode := range []string{"running", "provisioning", "closed", "attempted"} {
+		record := session(mode, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		event := mailboxTestSessionEvent("session-message-"+mode, "session_message")
+		mailboxTestEnqueueDefault(t, event, mode, false)
+		record.State = core.SessionStateStopped
+		mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
+		if mode == "attempted" {
+			connection := mailboxTestOpenDefault(t)
+			if started, err := beginMailboxAttemptWith(connection, event.Key, "command", "peer"); err != nil || !started {
+				t.Fatalf("begin attempt = %v, %v", started, err)
+			}
+		}
+		if mode == "running" || mode == "provisioning" {
+			record.State = core.SessionStateRunning
+			if mode == "provisioning" {
+				record.State = core.SessionStateProvisioning
+			}
+			mailboxTestMust(t, SaveResumedSession(&record, nil))
+		}
+		settled, err := SettleMailboxEventIfClosed(mode, event.Key, "closed for good")
+		mailboxTestMust(t, err)
+		state, uncertainty := mailboxTestStateAndUncertainty(t, mode, event.Key)
+		switch mode {
+		case "running", "provisioning":
+			if settled || state != (MailboxDeliveryStatePending{}) || uncertainty != nil {
+				t.Fatalf("%s: %v %#v %v", mode, settled, state, uncertainty)
+			}
+		case "closed":
+			if !settled || state != (MailboxDeliveryStateFailed{Value: "closed for good"}) {
+				t.Fatalf("%s: %v %#v", mode, settled, state)
+			}
+		default:
+			if !settled || state != (MailboxDeliveryStatePending{}) || uncertainty == nil {
+				t.Fatalf("%s: %v %#v %v", mode, settled, state, uncertainty)
+			}
+		}
+		if mode == "closed" {
+			if settled, err := SettleMailboxEventIfClosed(mode, "missing", "closed"); err != nil || !settled {
+				t.Fatalf("missing event: %v, %v", settled, err)
+			}
+		}
+	}
+}
+
+func TestMailboxProjectedPeerReceiptsConvergeInBothOrders(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxProjectedPeerReceiptsConvergeInBothOrders", "MJ_TEST_PROJECTED_PEER_RECEIPT_ORDER") {
+		return
+	}
+	for _, order := range []string{"project-first", "discard-first", "catchup-first"} {
+		record := session(order, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		event := mailboxTestParentEvent("subagent-message-" + order)
+		project := func() {
+			t.Helper()
+			sender := "parent"
+			mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+				core.MaterializedMailboxDeliveryEventAccepted{EventKey: event.Key, SenderSessionID: &sender, FromParent: true, Ordinal: 17}}}
+			if _, err := applyProjectionEventTest(DatabasePath(), order, 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if order == "project-first" {
+			project()
+		}
+		if order == "discard-first" {
+			mailboxTestExec(t, mailboxTestOpenDefault(t), "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES (?1,?2,?3,1)", order, event.Key, MailboxClearedReason)
+		}
+		if order == "catchup-first" {
+			mailboxTestEnqueuePeer(t, event, order, true, "peer")
+		}
+		record.State = core.SessionStateStopped
+		mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
+		if order == "catchup-first" {
+			if _, uncertainty := mailboxTestStateAndUncertainty(t, order, event.Key); uncertainty == nil {
+				t.Fatal("the closed recipient's attempt is uncertain until its receipt projects")
+			}
+			project()
+		} else {
+			mailboxTestEnqueuePeer(t, event, order, true, "peer")
+		}
+		state, uncertainty := mailboxTestStateAndUncertainty(t, order, event.Key)
+		var expected MailboxDeliveryState = MailboxDeliveryStateAccepted{Value: 17}
+		if order == "discard-first" {
+			expected = MailboxDeliveryStateDiscarded{}
+		}
+		if state != expected || uncertainty != nil {
+			t.Fatalf("%s: %#v %v", order, state, uncertainty)
+		}
+		if pending, err := PendingMailboxEvents(10); err != nil || len(pending) != 0 {
+			t.Fatalf("%s: pending %v, %v", order, pending, err)
+		}
+		if attempts := mailboxTestCount(t, mailboxTestOpenDefault(t), "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1", event.Key); attempts != 0 {
+			t.Fatalf("%s: attempts %d", order, attempts)
+		}
+	}
+}
+
+func TestMirrorRestoreReconcilesUncertainMailFromTheCut(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMirrorRestoreReconcilesUncertainMailFromTheCut", "MJ_TEST_MIRROR_UNCERTAIN_MAIL") {
+		return
+	}
+	for _, mode := range []string{"delivered", "pending", "absent"} {
+		record := session(mode, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		event := mailboxTestSessionEvent("session-message-"+mode, "session")
+		mailboxTestEnqueuePeer(t, event, mode, false, mode)
+		record.State = core.SessionStateStopped
+		mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
+		if _, uncertainty := mailboxTestStateAndUncertainty(t, mode, event.Key); uncertainty == nil {
+			t.Fatalf("%s: the closed recipient's attempt is uncertain", mode)
+		}
+		mailbox := core.CanonicalMailbox{}
+		switch mode {
+		case "delivered":
+			mailbox.DeliveredEventKeys = map[string]uint64{event.Key: 19}
+		case "pending":
+			mailbox.PendingEvents = append(mailbox.PendingEvents, event)
+		}
+		mailboxTestMust(t, ReofferMirrorMailboxEvents(mode, &mailbox, 20))
+		row := mailboxTestRow(t, mailboxTestOpenDefault(t), event.Key)
+		if row.AttemptID != nil || row.UncertainReason != nil {
+			t.Fatalf("%s: row %+v", mode, row)
+		}
+		if mode == "delivered" {
+			state, uncertainty := mailboxTestStateAndUncertainty(t, mode, event.Key)
+			if state != (MailboxDeliveryStateAccepted{Value: 19}) || uncertainty != nil {
+				t.Fatalf("%s: %#v %v", mode, state, uncertainty)
+			}
+			if undelivered, err := SessionHasUndeliveredMailboxEvents(mode); err != nil || undelivered {
+				t.Fatalf("%s: undelivered %v, %v", mode, undelivered, err)
+			}
+		} else {
+			if row.Accepted {
+				t.Fatalf("%s: accepted", mode)
+			}
+			if undelivered, err := SessionHasUndeliveredMailboxEvents(mode); err != nil || !undelivered {
+				t.Fatalf("%s: undelivered %v, %v", mode, undelivered, err)
+			}
+		}
+	}
+}
+
+func TestMailboxClosureReconcilesLegacyProjectedReceipts(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxClosureReconcilesLegacyProjectedReceipts", "MJ_TEST_LEGACY_PROJECTED_CLOSURE") {
+		return
+	}
+	for _, method := range []string{"close", "fail", "prune", "single"} {
+		for _, attempted := range []bool{false, true} {
+			id := fmt.Sprintf("%s-%t", method, attempted)
+			record := session(id, "project")
+			record.State = core.SessionStateRunning
+			mailboxTestMust(t, SaveSession(&record))
+			event := mailboxTestParentEvent("subagent-message-" + id)
+			mailboxTestEnqueueDefault(t, event, id, true)
+			if attempted {
+				if started, err := BeginMailboxAttempt(event.Key, "command", "attempt"); err != nil || !started {
+					t.Fatalf("begin attempt = %v, %v", started, err)
+				}
+			}
+			connection := mailboxTestOpenDefault(t)
+			mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,17,1)", id, event.Key)
+			if method == "close" {
+				record.State = core.SessionStateStopped
+				mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
+				if !attempted {
+					if settled, err := SettleMailboxEventIfClosed(id, event.Key, "closed"); err != nil || !settled {
+						t.Fatalf("%s: settled %v, %v", id, settled, err)
+					}
+				}
+			} else {
+				mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id=?1", id)
+				switch method {
+				case "single":
+					if settled, err := SettleMailboxEventIfClosed(id, event.Key, "closed"); err != nil || !settled {
+						t.Fatalf("%s: settled %v, %v", id, settled, err)
+					}
+				default:
+					disposition := core.UnattemptedDispositionPrune
+					if method == "fail" {
+						disposition = core.UnattemptedDispositionFail
+					}
+					if _, err := settleRecipientMailboxWith(connection, id, "closed", disposition); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			state, uncertainty := mailboxTestStateAndUncertainty(t, id, event.Key)
+			if state != (MailboxDeliveryStateAccepted{Value: 17}) || uncertainty != nil {
+				t.Fatalf("%s: %#v %v", id, state, uncertainty)
+			}
+			row := mailboxTestRow(t, connection, event.Key)
+			if row.AcceptedOrdinal == nil || *row.AcceptedOrdinal != 17 || row.AttemptID != nil {
+				t.Fatalf("%s: row %+v", id, row)
+			}
+		}
+	}
+}
+
+func TestMailboxPeerCatchupRepairsLegacyFailedReceipts(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxPeerCatchupRepairsLegacyFailedReceipts", "MJ_TEST_LEGACY_PEER_FAILURE") {
+		return
+	}
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&parent))
+	for _, mode := range []string{"archived", "running", "cleared", "projected-discard"} {
+		record := session(mode, "project")
+		record.State = core.SessionStateRunning
+		relation := testSubagent("parent", mode)
+		mailboxTestMust(t, SaveSubagentSession(&record, &relation))
+		event := mailboxTestParentEvent("subagent-message-" + mode)
+		mailboxTestEnqueueDefault(t, event, mode, true)
+		if mode == "archived" {
+			record.State = core.SessionStateError
+			boom := "boom"
+			record.LastError = &boom
+			mailboxTestMust(t, SaveStartupCleanupOutcome(&record, true))
+		} else {
+			reason := "child startup failed: boom"
+			if mode == "cleared" {
+				reason = MailboxClearedReason
+			}
+			mailboxTestExec(t, mailboxTestOpenDefault(t), "UPDATE mailbox_outbox SET accepted_at='legacy', failure=?2 WHERE event_key=?1", event.Key, reason)
+		}
+		if mode == "projected-discard" {
+			mailboxTestExec(t, mailboxTestOpenDefault(t), "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES (?1,?2,?3,1)", mode, event.Key, MailboxClearedReason)
+		}
+		if result := mailboxTestEnqueuePeer(t, event, mode, true, mode); result != (EnqueuedAlreadyQueued{}) {
+			t.Fatalf("%s: %#v", mode, result)
+		}
+		connection := mailboxTestOpenDefault(t)
+		row := mailboxTestRow(t, connection, event.Key)
+		if mode == "cleared" || mode == "projected-discard" {
+			if row.Failure == nil || *row.Failure != MailboxClearedReason || row.AttemptID != nil {
+				t.Fatalf("%s: row %+v", mode, row)
+			}
+			if state, err := MailboxDeliveryStateOf(mode, event.Key); err != nil || state != (MailboxDeliveryStateDiscarded{}) {
+				t.Fatalf("%s: %#v, %v", mode, state, err)
+			}
+		} else {
+			if row.Failure != nil || row.AttemptID == nil || *row.AttemptID != mode {
+				t.Fatalf("%s: row %+v", mode, row)
+			}
+			if mode == "archived" {
+				if row.UncertainReason == nil || *row.UncertainReason != "child startup failed: boom" {
+					t.Fatalf("%s: uncertainty %v", mode, row.UncertainReason)
+				}
+			} else if row.UncertainReason != nil {
+				t.Fatalf("%s: uncertainty %v", mode, row.UncertainReason)
+			}
+			if row.Accepted != (mode == "archived") {
+				t.Fatalf("%s: accepted %v", mode, row.Accepted)
+			}
+		}
+	}
+}
+
+func TestMailboxStartupFailureReceiptPreservesCauseInBothOrders(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxStartupFailureReceiptPreservesCauseInBothOrders", "MJ_TEST_STARTUP_FAILURE_RECEIPT_ORDER") {
+		return
+	}
+	for _, state := range []core.SessionState{core.SessionStateError, core.SessionStateStartupCleanup} {
+		for _, cleanupFirst := range []bool{false, true} {
+			id := fmt.Sprintf("child-%s-%t", state, cleanupFirst)
+			record := session(id, "project")
+			record.State = core.SessionStateProvisioning
+			mailboxTestMust(t, SaveSession(&record))
+			event := mailboxTestParentEvent("subagent-message-" + id)
+			if !cleanupFirst {
+				if result := mailboxTestEnqueueDefault(t, event, id, true); result != (EnqueuedInserted{}) {
+					t.Fatalf("%s: %#v", id, result)
+				}
+			}
+			record.State = state
+			cause := "checkout missing"
+			record.LastError = &cause
+			mailboxTestMust(t, SaveStartupCleanupOutcome(&record, true))
+			if cleanupFirst {
+				_, err := EnqueueMailboxEvent(event.Key, id, mailboxTestEventJSON(t, event), true, true)
+				if err == nil || !strings.Contains(err.Error(), "child startup failed: checkout missing") {
+					t.Fatalf("%s: enqueue error %v", id, err)
+				}
+			}
+			delivery, err := MailboxDeliveryStateOf(id, event.Key)
+			if err != nil || delivery != (MailboxDeliveryStateFailed{Value: "child startup failed: checkout missing"}) {
+				t.Fatalf("%s: %#v, %v", id, delivery, err)
+			}
+		}
+	}
+}
+
+func TestMailboxAttemptAdmissionSerializesWithPermanentClose(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxAttemptAdmissionSerializesWithPermanentClose", "MJ_TEST_MAILBOX_ATTEMPT_CLOSE_ORDER") {
+		return
+	}
+	for _, attemptFirst := range []bool{false, true} {
+		id := "close-first"
+		if attemptFirst {
+			id = "attempt-first"
+		}
+		record := session(id, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		event := mailboxTestSessionEvent("session-message-"+id, "session_message")
+		mailboxTestEnqueueDefault(t, event, id, false)
+		if attemptFirst {
+			if started, err := BeginMailboxAttempt(event.Key, "command", "attempt"); err != nil || !started {
+				t.Fatalf("begin attempt = %v, %v", started, err)
+			}
+		}
+		record.State = core.SessionStateStopped
+		mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
+		if !attemptFirst {
+			if started, err := BeginMailboxAttempt(event.Key, "command", "attempt"); err != nil || started {
+				t.Fatalf("a closed recipient admits no attempt: %v, %v", started, err)
+			}
+		}
+		state, uncertain := mailboxTestStateAndUncertainty(t, id, event.Key)
+		if attemptFirst {
+			if state != (MailboxDeliveryStatePending{}) || uncertain == nil {
+				t.Fatalf("%s: %#v %v", id, state, uncertain)
+			}
+		} else {
+			if _, failed := state.(MailboxDeliveryStateFailed); !failed || uncertain != nil {
+				t.Fatalf("%s: %#v %v", id, state, uncertain)
+			}
+			if count := mailboxTestCount(t, mailboxTestOpenDefault(t), "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1", event.Key); count != 0 {
+				t.Fatalf("%s: attempts %d", id, count)
+			}
+		}
+	}
+}
+
+func TestMailboxPeerReplayAndCloseIntentTransactions(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxPeerReplayAndCloseIntentTransactions", "MJ_TEST_PEER_CLOSE_INTENTS", "MJ_INSTANCE", "peer-close-intents") {
+		return
+	}
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&parent))
+	create := func(id string) (core.SessionRecord, core.MailboxEvent, string) {
+		t.Helper()
+		record := session(id, "project")
+		record.State = core.SessionStateRunning
+		relation := testSubagent("parent", id)
+		mailboxTestMust(t, SaveSubagentSession(&record, &relation))
+		event := mailboxTestParentEvent("subagent-message-" + id)
+		json := mailboxTestEventJSON(t, event)
+		if result := mailboxTestEnqueuePeer(t, event, id, true, id); result != (EnqueuedInserted{}) {
+			t.Fatalf("%s: %#v", id, result)
+		}
+		return record, event, json
+	}
+	record, event, json := create("receipt")
+	command := core.MailboxCommandID(event.Key)
+	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(event.Key, command, 42, "receipt"))
+	if result, err := EnqueuePeerMailboxEvent(event.Key, record.ID, json, true, true, "receipt"); err != nil || result != (EnqueuedAlreadyQueued{}) {
+		t.Fatalf("replay: %#v, %v", result, err)
+	}
+	connection := mailboxTestOpenDefault(t)
+	if count := mailboxTestCount(t, connection, "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1", event.Key); count != 0 {
+		t.Fatalf("attempts %d", count)
+	}
+	if state, err := MailboxDeliveryStateOf(record.ID, event.Key); err != nil || state != (MailboxDeliveryStateAccepted{Value: 42}) {
+		t.Fatalf("state %#v, %v", state, err)
+	}
+	for _, mode := range []string{"intent", "permanent", "lifecycle", "promote", "closed", "suspended"} {
+		record, event, _ := create(mode)
+		record.State = core.SessionStateClosing
+		switch mode {
+		case "intent":
+			keep := false
+			mailboxTestMust(t, SaveSuspensionIntentWithOrigins(&record, nil, nil, nil, false, &keep, core.CloseKindClose))
+		case "permanent":
+			mailboxTestMust(t, SaveLifecycleSession(&record))
+			mailboxTestMust(t, RecordPermanentChildCloseIntent(record.ID))
+		default:
+			mailboxTestMust(t, SaveLifecycleSession(&record))
+		}
+		key := event.Key
+		snapshot, err := ActorSubmissionCheck(record.ID, &key)
+		mailboxTestMust(t, err)
+		if snapshot.State == nil || *snapshot.State != core.SessionStateClosing || snapshot.CloseKind != nil {
+			t.Fatalf("%s: snapshot %+v", mode, snapshot)
+		}
+		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, event.Key)
+		if state != (MailboxDeliveryStatePending{}) || uncertainty != nil {
+			t.Fatalf("%s: %#v %v", mode, state, uncertainty)
+		}
+		record.State = core.SessionStateDestroying
+		if mode == "suspended" {
+			record.State = core.SessionStateStopped
+		}
+		switch mode {
+		case "promote":
+			mailboxTestMust(t, SaveLifecycleSessionWithCloseKind(&record, core.CloseKindSuspend))
+			if _, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, event.Key); uncertainty != nil {
+				t.Fatalf("%s: a suspend keeps the mail resumable", mode)
+			}
+			mailboxTestMust(t, PromoteDurableCloseKind(record.ID))
+		case "closed":
+			mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
+		case "suspended":
+			mailboxTestMust(t, SaveSuspendedSessionWithCloseKind(&record, core.CloseKindClose))
+		default:
+			mailboxTestMust(t, SaveLifecycleSessionWithCloseKind(&record, core.CloseKindClose))
+		}
+		state, uncertainty = mailboxTestStateAndUncertainty(t, record.ID, event.Key)
+		if state != (MailboxDeliveryStatePending{}) || uncertainty == nil {
+			t.Fatalf("%s: %#v %v", mode, state, uncertainty)
+		}
+	}
+	parked, event, _ := create("parked-borrower")
+	parked.State = core.SessionStateParked
+	mailboxTestMust(t, SaveLifecycleSession(&parked))
+	var committed atomic.Bool
+	keep := false
+	_, err := SaveSuspensionIntentWithOriginsWithCommit(&parked, nil, nil, nil, false, &keep, core.CloseKindClose, func() error {
+		committed.Store(true)
+		return nil
+	})
+	mailboxTestMust(t, err)
+	if !committed.Load() {
+		t.Fatal("the commit callback did not run")
+	}
+	key := event.Key
+	snapshot, err := ActorSubmissionCheck(parked.ID, &key)
+	mailboxTestMust(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateDestroying || snapshot.CloseKind == nil || *snapshot.CloseKind != core.CloseKindClose {
+		t.Fatalf("parked snapshot %+v", snapshot)
+	}
+	if _, uncertainty := mailboxTestStateAndUncertainty(t, parked.ID, event.Key); uncertainty == nil {
+		t.Fatal("parked: destroying settles the attempt as uncertain")
+	}
+
+	failed, event, _ := create("archive-error")
+	failed.State = core.SessionStateError
+	mailboxTestMust(t, SaveLifecycleSession(&failed))
+	mailboxTestMust(t, SetSessionArchived(failed.ID, true))
+	state, uncertainty := mailboxTestStateAndUncertainty(t, failed.ID, event.Key)
+	if state != (MailboxDeliveryStatePending{}) || uncertainty == nil {
+		t.Fatalf("archive-error: %#v %v", state, uncertainty)
+	}
+
+	suspended, event, _ := create("archive-suspended")
+	suspended.State = core.SessionStateStopped
+	mailboxTestMust(t, SetSubagentResumeWithParent(suspended.ID, true))
+	mailboxTestMust(t, SaveSuspendedSessionWithCloseKind(&suspended, core.CloseKindSuspend))
+	mailboxTestMust(t, SetSessionArchived(suspended.ID, true))
+	state, uncertainty = mailboxTestStateAndUncertainty(t, suspended.ID, event.Key)
+	if state != (MailboxDeliveryStatePending{}) || uncertainty != nil {
+		t.Fatalf("archive-suspended: %#v %v", state, uncertainty)
+	}
+
+	missing, event, _ := create("target-missing")
+	mailboxTestExec(t, connection, "DELETE FROM session_checkpoints WHERE session_id=?1", missing.ID)
+	if lost, changed, err := MarkSessionTargetMissing(missing.ID, "target lost", "2026-01-01T00:00:00Z"); err != nil || !changed || lost != core.SessionStateLost {
+		t.Fatalf("target missing: %v %v %v", lost, changed, err)
+	}
+	if _, uncertainty := mailboxTestStateAndUncertainty(t, missing.ID, event.Key); uncertainty == nil {
+		t.Fatal("target-missing: the lost recipient's attempt is uncertain")
+	}
+
+	unready, event, _ := create("archived-unready")
+	mailboxTestMust(t, SetSessionArchived(unready.ID, true))
+	if failedRecord, err := FailUnreadySession(unready.ID, "worker failed", core.SessionStateRunning, unready.UpdatedAt); err != nil || failedRecord == nil {
+		t.Fatalf("fail unready: %v, %v", failedRecord, err)
+	}
+	if _, uncertainty := mailboxTestStateAndUncertainty(t, unready.ID, event.Key); uncertainty == nil {
+		t.Fatal("archived-unready: the failed recipient's attempt is uncertain")
+	}
+
+	legacy, event, _ := create("legacy-child")
+	legacy.State = core.SessionStateStopped
+	mailboxTestMust(t, SetSubagentResumeWithParent(legacy.ID, true))
+	mailboxTestMust(t, SaveLifecycleSession(&legacy))
+	if _, uncertainty := mailboxTestStateAndUncertainty(t, legacy.ID, event.Key); uncertainty != nil {
+		t.Fatal("legacy-child: a resumable child keeps its mail")
+	}
+	mailboxTestMust(t, SetSubagentResumeWithParent(legacy.ID, false))
+	if _, uncertainty := mailboxTestStateAndUncertainty(t, legacy.ID, event.Key); uncertainty == nil {
+		t.Fatal("legacy-child: a closed child's attempt is uncertain")
+	}
+}
+
+func TestMailboxSettlementHandlesAttemptedNonMessagesInFailAndPruneModes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("settlement", "project")
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &record))
+	connection, err := open(path)
+	mailboxTestMust(t, err)
+	defer connection.Close()
+	for _, step := range []struct {
+		mode     core.UnattemptedDisposition
+		name     string
+		state    string
+		kind     *string
+		archived bool
+	}{
+		{core.UnattemptedDispositionFail, "Fail", "error", nil, true},
+		{core.UnattemptedDispositionPrune, "Prune", "stopped", func() *string { kind := "close"; return &kind }(), false},
+	} {
+		mailboxTestExec(t, connection, "UPDATE sessions SET state='running',close_kind=NULL,archived=0 WHERE session_id=?1", record.ID)
+		attempted, pending := "attempted-"+step.name, "pending-"+step.name
+		mailboxTestEnqueue(t, connection, record.ID, attempted)
+		mailboxTestEnqueue(t, connection, record.ID, pending)
+		if started, err := beginMailboxAttemptWith(connection, attempted, "command", "attempt"); err != nil || !started {
+			t.Fatalf("begin attempt = %v, %v", started, err)
+		}
+		original := *mailboxTestRow(t, connection, pending)
+		mailboxTestExec(t, connection, "UPDATE sessions SET state=?2,close_kind=?3,archived=?4 WHERE session_id=?1", record.ID, step.state, step.kind, step.archived)
+		if _, err := settleRecipientMailboxWith(connection, record.ID, "closed", step.mode); err != nil {
+			t.Fatal(err)
+		}
+		attemptedRow := mailboxTestRow(t, connection, attempted)
+		if attemptedRow.UncertainReason == nil || attemptedRow.Failure != nil {
+			t.Fatalf("%s: attempted row %+v", step.name, attemptedRow)
+		}
+		if !reflect.DeepEqual(*mailboxTestRow(t, connection, pending), original) {
+			t.Fatalf("%s: the unattempted row changed", step.name)
+		}
+	}
+}
+
+func TestMailboxSettlementPreservesHistoryAndResumableRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("settlement", "project")
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &record))
+	connection, err := open(path)
+	mailboxTestMust(t, err)
+	defer connection.Close()
+	keys := []string{"accepted", "uncertain", "pending", "attempted"}
+	for _, key := range keys {
+		mailboxTestEnqueue(t, connection, record.ID, key)
+	}
+	mailboxTestMust(t, recordTestReceipt(connection, "accepted", "command", 3))
+	if _, err := beginMailboxAttemptWith(connection, "uncertain", "command", "old"); err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestMust(t, writeRowDecision(connection, "uncertain", core.RowDecisionUncertain{Reason: "original"}))
+	if _, err := beginMailboxAttemptWith(connection, "attempted", "command", "attempt"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() []core.OutboxRow {
+		rows := make([]core.OutboxRow, 0, len(keys))
+		for _, key := range keys {
+			rows = append(rows, *mailboxTestRow(t, connection, key))
+		}
+		return rows
+	}
+	before := snapshot()
+	settle := func() int {
+		t.Helper()
+		removed, err := settleRecipientMailboxWith(connection, record.ID, "closed", core.UnattemptedDispositionKeep)
+		mailboxTestMust(t, err)
+		return removed
+	}
+	if settle() != 0 {
+		t.Fatal("a live recipient settles nothing")
+	}
+	mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped',close_kind='suspend' WHERE session_id=?1", record.ID)
+	if settle() != 0 {
+		t.Fatal("a resumable recipient settles nothing")
+	}
+	if !reflect.DeepEqual(before, snapshot()) {
+		t.Fatal("a resumable recipient's rows changed")
+	}
+	mailboxTestExec(t, connection, "UPDATE sessions SET close_kind='close' WHERE session_id=?1", record.ID)
+	settle()
+	for index, key := range keys[:3] {
+		if !reflect.DeepEqual(*mailboxTestRow(t, connection, key), before[index]) {
+			t.Fatalf("%s changed", key)
+		}
+	}
+	if mailboxTestRow(t, connection, "attempted").UncertainReason == nil {
+		t.Fatal("the attempted row did not become uncertain")
+	}
+}
+
+func TestPermanentChildCloseSurvivesParentSuspendIntent(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestPermanentChildCloseSurvivesParentSuspendIntent", "MJ_TEST_PERMANENT_CHILD_SUSPEND") {
+		return
+	}
+	parent := session("parent", "project")
+	mailboxTestMust(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateClosing
+	mailboxTestMust(t, SaveSession(&child))
+	connection := mailboxTestOpenDefault(t)
+	relation := testSubagent("parent", "child")
+	relation.ResumeWithParent = true
+	encoded, err := json.Marshal(relation)
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	child.State = core.SessionStateDestroying
+	mailboxTestMust(t, SaveLifecycleSessionWithCloseKind(&child, core.CloseKindClose))
+	snapshot, err := ActorSubmissionCheck("child", nil)
+	mailboxTestMust(t, err)
+	if snapshot.ResumeWithParent {
+		t.Fatal("a permanent close clears the resume flag")
+	}
+	yes := true
+	for _, resume := range []*bool{&yes, nil} {
+		mailboxTestMust(t, SaveSuspensionIntentWithOrigins(&child, nil, nil, nil, false, resume, core.CloseKindSuspend))
+		snapshot, err := ActorSubmissionCheck("child", nil)
+		mailboxTestMust(t, err)
+		if snapshot.CloseKind == nil || *snapshot.CloseKind != core.CloseKindClose || snapshot.ResumeWithParent {
+			t.Fatalf("snapshot %+v", snapshot)
+		}
+	}
+}
+
+func TestOwningCloseKindIsPersistedOnlyAfterCommit(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestOwningCloseKindIsPersistedOnlyAfterCommit", "MJ_TEST_OWNING_CLOSE_KIND_SETTLEMENT") {
+		return
+	}
+	for _, step := range []struct {
+		id   string
+		kind core.CloseKind
+	}{{"suspend", core.CloseKindSuspend}, {"close", core.CloseKindClose}} {
+		record := session(step.id, "project")
+		record.State = core.SessionStateError
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + step.id}
+		mailboxTestMust(t, SaveSession(&record))
+		record.State = core.SessionStateClosing
+		mailboxTestMust(t, SaveLifecycleSession(&record))
+		snapshot, err := ActorSubmissionCheck(step.id, nil)
+		mailboxTestMust(t, err)
+		if snapshot.CloseKind != nil {
+			t.Fatalf("%s: closing records no close kind: %v", step.id, *snapshot.CloseKind)
+		}
+		for _, state := range []core.SessionState{core.SessionStateDestroying, core.SessionStateStopped} {
+			record.State = state
+			mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, step.kind))
+			snapshot, err := ActorSubmissionCheck(step.id, nil)
+			mailboxTestMust(t, err)
+			if snapshot.CloseKind == nil || *snapshot.CloseKind != step.kind {
+				t.Fatalf("%s %s: close kind %v", step.id, state, snapshot.CloseKind)
+			}
+		}
+	}
+}
+
+func TestParkedBorrowerMailboxRefusalPrecedesCloseCommit(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestParkedBorrowerMailboxRefusalPrecedesCloseCommit", "MJ_TEST_PARKED_MAIL_BEFORE_COMMIT") {
+		return
+	}
+	parent := session("parent", "project")
+	mailboxTestMust(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateParked
+	mailboxTestMust(t, SaveSession(&child))
+	connection := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, connection, "UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id='child'")
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('pending','child','{}',1,0,'now')")
+	var committed atomic.Bool
+	_, err := SaveSuspensionIntentWithOriginsWithCommit(&child, nil, nil, nil, true, nil, core.CloseKindClose, func() error {
+		committed.Store(true)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("undelivered mail must refuse the close")
+	}
+	if committed.Load() {
+		t.Fatal("the commit callback ran before the refusal")
+	}
+	snapshot, err := ActorSubmissionCheck("child", nil)
+	mailboxTestMust(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateParked || snapshot.CloseKind != nil {
+		t.Fatalf("snapshot %+v", snapshot)
+	}
+}
+
+func TestPeerCatchupAndRecipientTransitionCommute(t *testing.T) {
+	for _, step := range []struct {
+		state, kind string
+		archived    bool
+		uncertain   bool
+		child       bool
+	}{
+		{"stopped", "suspend", false, false, false},
+		{"stopped", "suspend", false, false, true},
+		{"stopped", "close", false, true, true},
+		{"destroying", "close", false, true, false},
+		{"error", "close", true, true, false},
+	} {
+		var firstRow *core.OutboxRow
+		for _, transitionFirst := range []bool{false, true} {
+			path := filepath.Join(t.TempDir(), "store.sqlite3")
+			record := session("child", "project")
+			record.State = core.SessionStateRunning
+			mailboxTestMust(t, SaveSessionTo(path, &record))
+			if step.child {
+				parent := session("parent", "project")
+				mailboxTestMust(t, SaveSessionTo(path, &parent))
+			}
+			connection, err := open(path)
+			mailboxTestMust(t, err)
+			if step.child {
+				mailboxTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','request','{"resume_with_parent":true}')`)
+			}
+			event := mailboxTestParentEvent("subagent-message-peer")
+			tx, err := connection.BeginWith(TransactionImmediate)
+			mailboxTestMust(t, err)
+			transition := func() {
+				t.Helper()
+				mailboxTestExec(t, tx, "UPDATE sessions SET state=?2,close_kind=?3,archived=?4 WHERE session_id=?1", record.ID, step.state, step.kind, step.archived)
+				if _, err := settleRecipientMailboxWith(tx, record.ID, "closed", core.UnattemptedDispositionKeep); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if transitionFirst {
+				transition()
+			}
+			peerRequest := "peer-request"
+			enqueued, err := enqueueMailboxEventWithAttempt(tx, event.Key, record.ID, mailboxTestEventJSON(t, event), true, true, &peerRequest)
+			mailboxTestMust(t, err)
+			if enqueued != (EnqueuedInserted{}) {
+				t.Fatalf("enqueued %#v", enqueued)
+			}
+			if !transitionFirst {
+				transition()
+			}
+			if !step.uncertain {
+				if removed, err := pruneStoppedChildrenWith(tx); err != nil || removed != 0 {
+					t.Fatalf("pruned %d, %v", removed, err)
+				}
+			}
+			row := mailboxTestRow(t, tx, event.Key)
+			if row.AttemptID == nil || *row.AttemptID != "peer-request" {
+				t.Fatalf("attempt %v", row.AttemptID)
+			}
+			if (row.UncertainReason != nil) != step.uncertain {
+				t.Fatalf("%s %s, transition first=%v: uncertainty %v", step.state, step.kind, transitionFirst, row.UncertainReason)
+			}
+			if row.Failure != nil {
+				t.Fatalf("failure %v", *row.Failure)
+			}
+			if firstRow != nil {
+				if !reflect.DeepEqual(row, firstRow) {
+					t.Fatalf("%s %s: the two orders differ: %+v vs %+v", step.state, step.kind, row, firstRow)
+				}
+			} else {
+				firstRow = row
+			}
+			mailboxTestMust(t, tx.Commit())
+			connection.Close()
+		}
+	}
+}
+
+func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether", "MJ_TEST_ATOMIC_MIRROR_PROJECTION_MAILBOX") {
+		return
+	}
+	for _, mode := range []string{"matching", "replace", "replace-absent"} {
+		record := session(mode, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		connection := mailboxTestOpenDefault(t)
+		if mode == "replace-absent" {
+			mailboxTestExec(t, connection, "DELETE FROM materialized_sessions WHERE session_id=?1", mode)
+		} else {
+			empty := core.MaterializedSessionEmpty(mode)
+			mailboxTestMust(t, SaveMaterializedSession(&empty))
+		}
+		oldGeneration, _, err := ReadProjectionGenerationIfPresent(mode)
+		mailboxTestMust(t, err)
+		event := mailboxTestParentEvent("subagent-message-" + mode)
+		mailboxTestEnqueuePeer(t, event, mode, true, "peer")
+		mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(event.Key, core.MailboxCommandID(event.Key), 26, "peer"))
+		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,26,1)", mode, event.Key)
+		mailbox := core.CanonicalMailbox{}
+		projection := core.MaterializedSessionEmpty(mode)
+		if mode != "matching" {
+			projection.AppliedEventOrdinal = 2
+			projection.AppliedEventDigest = EventDigest(2)
+		}
+		restore := func() (bool, error) {
+			if mode == "matching" {
+				return AdvanceProjectionGenerationIfFrontierWithMirror(mode, 0, core.RelayEventGenesisDigest, nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+			}
+			return true, SaveRestoredMaterializedSession(&projection, false, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+		}
+		accepted := func() {
+			t.Helper()
+			if state, err := MailboxDeliveryStateOf(mode, event.Key); err != nil || state != (MailboxDeliveryStateAccepted{Value: 26}) {
+				t.Fatalf("%s: %#v, %v", mode, state, err)
+			}
+		}
+		if mode == "matching" {
+			advanced, err := AdvanceProjectionGenerationIfFrontierWithMirror(mode, 99, EventDigest(99), nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+			mailboxTestMust(t, err)
+			if advanced {
+				t.Fatal("a frontier mismatch advanced the generation")
+			}
+			if generation, err := ReadProjectionGeneration(mode); err != nil || generation != oldGeneration {
+				t.Fatalf("generation %d, %v", generation, err)
+			}
+			accepted()
+		}
+		mailboxTestExec(t, connection, "CREATE TRIGGER test_fail_mail_restore BEFORE DELETE ON mailbox_delivery_state BEGIN SELECT RAISE(ABORT,'injected restore failure'); END")
+		if _, err := restore(); err == nil {
+			t.Fatalf("%s: the injected failure did not fail the restore", mode)
+		}
+		generation, _, err := ReadProjectionGenerationIfPresent(mode)
+		mailboxTestMust(t, err)
+		if generation != oldGeneration {
+			t.Fatalf("%s: generation %d after rollback", mode, generation)
+		}
+		accepted()
+		if !mailboxTestExistsReceipt(t, connection, mode, event.Key) {
+			t.Fatalf("%s: the rolled-back restore lost the receipt", mode)
+		}
+		mailboxTestExec(t, connection, "DROP TRIGGER test_fail_mail_restore")
+		if ok, err := restore(); err != nil || !ok {
+			t.Fatalf("%s: restore %v, %v", mode, ok, err)
+		}
+		if generation, err := ReadProjectionGeneration(mode); err != nil || generation != oldGeneration+1 {
+			t.Fatalf("%s: generation %d, %v", mode, generation, err)
+		}
+		loaded, err := LoadMaterializedSession(mode)
+		mailboxTestMust(t, err)
+		wantOrdinal := uint64(2)
+		if mode == "matching" {
+			wantOrdinal = 0
+		}
+		if loaded == nil || loaded.AppliedEventOrdinal != wantOrdinal {
+			t.Fatalf("%s: applied ordinal %+v", mode, loaded)
+		}
+		if state, err := MailboxDeliveryStateOf(mode, event.Key); err != nil || state != (MailboxDeliveryStatePending{}) {
+			t.Fatalf("%s: %#v, %v", mode, state, err)
+		}
+		if mailboxTestExistsReceipt(t, connection, mode, event.Key) {
+			t.Fatalf("%s: the restore kept the receipt", mode)
+		}
+		_, err = ApplyProjectionEvent(mode, oldGeneration, 1, core.RelayEventGenesisDigest, EventDigest(1), &core.MaterializedSessionMutation{})
+		var superseded *ProjectionSupersededError
+		if !errors.As(err, &superseded) {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
+
+func mailboxTestExistsReceipt(t *testing.T, connection Queryer, session, key string) bool {
+	t.Helper()
+	var exists bool
+	mailboxTestMust(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2)", session, key).Scan(&exists))
+	return exists
+}
+
+func TestMirrorRestoreFencesOldProjectionBeforeReofferingPeerMail(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMirrorRestoreFencesOldProjectionBeforeReofferingPeerMail", "MJ_TEST_MIRROR_MAIL_PROJECTION_FENCE") {
+		return
+	}
+	for _, existing := range []bool{false, true} {
+		id := "absent-generation"
+		if existing {
+			id = "existing-generation"
+		}
+		record := session(id, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		connection := mailboxTestOpenDefault(t)
+		mailboxTestExec(t, connection, "DELETE FROM materialized_sessions WHERE session_id=?1", id)
+		if existing {
+			mailboxTestExec(t, connection, "INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,4)", id)
+		}
+		stale, _, err := ReadProjectionGenerationIfPresent(id)
+		mailboxTestMust(t, err)
+		if want := map[bool]uint64{false: 0, true: 4}[existing]; stale != want {
+			t.Fatalf("%s: stale generation %d", id, stale)
+		}
+		event := mailboxTestParentEvent("subagent-message-" + id)
+		mailboxTestEnqueuePeer(t, event, id, true, "peer-attempt")
+		mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(event.Key, core.MailboxCommandID(event.Key), 26, "peer-attempt"))
+		mailboxTestMust(t, reofferMirrorMailboxEventsWith(connection, id, map[string]struct{}{}, 20))
+		if generation, err := ReadProjectionGeneration(id); err != nil || generation != stale+1 {
+			t.Fatalf("%s: generation %d, %v", id, generation, err)
+		}
+		if state, uncertainty := mailboxTestStateAndUncertainty(t, id, event.Key); state != (MailboxDeliveryStatePending{}) || uncertainty != nil {
+			t.Fatalf("%s: %#v %v", id, state, uncertainty)
+		}
+		mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+			core.MaterializedMailboxDeliveryEventAccepted{EventKey: event.Key, FromParent: true, Ordinal: 26}}}
+		_, err = ApplyProjectionEvent(id, stale, 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation)
+		var superseded *ProjectionSupersededError
+		if !errors.As(err, &superseded) {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if state, uncertainty := mailboxTestStateAndUncertainty(t, id, event.Key); state != (MailboxDeliveryStatePending{}) || uncertainty != nil {
+			t.Fatalf("%s: %#v %v", id, state, uncertainty)
+		}
+		if mailboxTestExistsReceipt(t, connection, id, event.Key) {
+			t.Fatalf("%s: the superseded projection left a receipt", id)
+		}
+	}
+}
+
+func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup", "MJ_TEST_MIRROR_PROJECTED_RECEIPT_CUT") {
+		return
+	}
+	record := session("recipient", "project")
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&record))
+	entries := []struct {
+		key     string
+		ordinal uint64
+	}{{"pre-cut", 10}, {"post-cut-retained", 25}, {"post-cut-lost", 26}, {"post-cut-discarded", 27}}
+	var deliveries []core.MaterializedMailboxDeliveryEvent
+	for _, entry := range entries {
+		deliveries = append(deliveries, core.MaterializedMailboxDeliveryEventAccepted{EventKey: entry.key, FromParent: true, Ordinal: entry.ordinal})
+	}
+	mutation := core.MaterializedSessionMutation{MailboxDeliveries: deliveries}
+	if _, err := applyProjectionEventTest(DatabasePath(), record.ID, 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation); err != nil {
+		t.Fatal(err)
+	}
+	connection := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key='post-cut-discarded'", record.ID, MailboxClearedReason)
+	mailboxTestMust(t, reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{"post-cut-retained": {}}, 20))
+	preserved := mailboxTestColumn(t, connection, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key", record.ID)
+	if !reflect.DeepEqual(preserved, []string{"post-cut-discarded", "post-cut-retained", "pre-cut"}) {
+		t.Fatalf("preserved %v", preserved)
+	}
+	for _, entry := range entries {
+		event := mailboxTestParentEvent(entry.key)
+		mailboxTestEnqueuePeer(t, event, record.ID, true, "peer")
+	}
+	for _, expected := range []struct {
+		key   string
+		state MailboxDeliveryState
+	}{
+		{"pre-cut", MailboxDeliveryStateAccepted{Value: 10}},
+		{"post-cut-retained", MailboxDeliveryStateAccepted{Value: 25}},
+		{"post-cut-lost", MailboxDeliveryStatePending{}},
+		{"post-cut-discarded", MailboxDeliveryStateDiscarded{}},
+	} {
+		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, expected.key)
+		if state != expected.state || uncertainty != nil {
+			t.Fatalf("%s: %#v %v", expected.key, state, uncertainty)
+		}
+	}
+	pending, err := PendingMailboxEvents(10)
+	mailboxTestMust(t, err)
+	if len(pending) != 1 || pending[0].EventKey != "post-cut-lost" {
+		t.Fatalf("pending %+v", pending)
+	}
+}
+
+func mailboxTestColumn(t *testing.T, conn Queryer, query string, args ...any) []string {
+	t.Helper()
+	values, err := valuesQueryMap(conn, query, args, func(rows *sql.Rows) (string, error) {
+		var value string
+		err := rows.Scan(&value)
+		return value, err
+	})
+	mailboxTestMust(t, err)
+	return values
 }
