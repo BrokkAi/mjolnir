@@ -323,6 +323,22 @@ pub enum MailboxEventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
     },
+    /// An item entered the result set of a session's GitHub query subscription.
+    GithubQueryMatch {
+        /// `ghq-<id>`.
+        subscription_id: String,
+        /// The normalized query text the session subscribed with.
+        query: String,
+        item_kind: GithubItemKind,
+        number: u64,
+        title: String,
+        author: String,
+        body: String,
+        /// A new item, not an existing one that now matches.
+        created: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+    },
     ParentMessage {
         text: String,
     },
@@ -382,6 +398,7 @@ impl MailboxEventBody {
                 ..
             } => crate::relay::RELAY_FOLLOWED_LIFECYCLE_PROTOCOL,
             Self::GithubPullRequestLifecycle { .. } => crate::relay::RELAY_LEGACY_MAILBOX_PROTOCOL,
+            Self::GithubQueryMatch { .. } => crate::relay::RELAY_GITHUB_QUERY_MATCH_PROTOCOL,
         }
     }
 }
@@ -839,6 +856,49 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
                 short_first_line(body, 96)
             );
             (header, Some(body.clone()), None, transcript_line)
+        }
+        MailboxEventBody::GithubQueryMatch {
+            subscription_id,
+            query,
+            item_kind,
+            number,
+            title,
+            author,
+            body,
+            created,
+            repo,
+        } => {
+            let phrase = item_kind_phrase(*item_kind);
+            let reference = item_reference(repo.as_deref(), *number);
+            let title = escape_untrusted(title);
+            let header = if *created {
+                format!(
+                    "New {phrase} {reference} matches your GitHub query {subscription_id}: \"{title}\""
+                )
+            } else {
+                let mut capitalized = phrase.to_owned();
+                capitalized[..1].make_ascii_uppercase();
+                format!(
+                    "{capitalized} {reference} now matches your GitHub query {subscription_id}: \"{title}\""
+                )
+            };
+            let opened = format!("Opened by {}.", escape_untrusted(author));
+            let body = if body.is_empty() {
+                opened
+            } else {
+                format!("{opened}\n{body}")
+            };
+            let context = format!(
+                "You subscribed with gh_subscribe(query: {}). Cancel with gh_unsubscribe(\"{subscription_id}\").",
+                quoted_title(query)
+            );
+            let mut capitalized = phrase.to_owned();
+            capitalized[..1].make_ascii_uppercase();
+            let transcript_line = format!(
+                "{capitalized} {reference} matches {subscription_id}: {}",
+                short_first_line(&title, 96)
+            );
+            (header, Some(body), Some(context), transcript_line)
         }
         MailboxEventBody::GithubPullRequestLifecycle {
             change,
@@ -1437,6 +1497,28 @@ mod tests {
                 actor: "unknown".into(),
                 recipient: LifecycleRecipient::Creator,
                 repo: None,
+            }),
+            event(MailboxEventBody::GithubQueryMatch {
+                subscription_id: "ghq-1".into(),
+                query: "repo:BrokkAi/mjolnir is:issue label:bug".into(),
+                item_kind: GithubItemKind::Issue,
+                number: 1840,
+                title: "Crash when resizing <window>".into(),
+                author: "alice".into(),
+                body: "The window crashes on resize.\nSteps: <resize it>.".into(),
+                created: true,
+                repo: None,
+            }),
+            event(MailboxEventBody::GithubQueryMatch {
+                subscription_id: "ghq-2".into(),
+                query: "repo:acme/widgets is:pr label:\"needs review\"".into(),
+                item_kind: GithubItemKind::PullRequest,
+                number: 77,
+                title: "Speed up the parser".into(),
+                author: "bob".into(),
+                body: String::new(),
+                created: false,
+                repo: Some("acme/widgets".into()),
             }),
             MailboxEvent {
                 key: "parent-message".into(),
