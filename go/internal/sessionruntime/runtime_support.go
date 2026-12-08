@@ -328,8 +328,11 @@ type watchState[T any] struct {
 	// senderClosed is set by WatchSender.Close.
 	senderClosed bool
 	receivers    int
-	// noReceivers is closed when the last receiver is dropped.
-	noReceivers chan struct{}
+	// noReceivers is closed when the last receiver is dropped, and replaced
+	// by an open channel when a new receiver subscribes after that
+	// (tokio's `Sender::closed` completes again for each such lapse).
+	noReceivers       chan struct{}
+	noReceiversClosed bool
 }
 
 // NewWatch is `watch::channel(initial)`.
@@ -344,6 +347,10 @@ func (s *WatchSender[T]) Subscribe() *WatchReceiver[T] {
 	st := s.state
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.noReceiversClosed {
+		st.noReceivers = make(chan struct{})
+		st.noReceiversClosed = false
+	}
 	st.receivers++
 	return &WatchReceiver[T]{state: st, seen: st.version}
 }
@@ -419,7 +426,11 @@ func (s *WatchSender[T]) IsClosed() bool {
 
 // Closed is closed once every receiver was dropped (`Sender::closed`). A
 // sender with no receiver yet reports closed immediately.
-func (s *WatchSender[T]) Closed() <-chan struct{} { return s.state.noReceivers }
+func (s *WatchSender[T]) Closed() <-chan struct{} {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+	return s.state.noReceivers
+}
 
 // Close is Rust dropping the sender: receivers' Changed fails once they have
 // seen the last value.
@@ -518,8 +529,9 @@ func (r *WatchReceiver[T]) Close() {
 	}
 	r.dropped = true
 	st.receivers--
-	if st.receivers == 0 {
+	if st.receivers == 0 && !st.noReceiversClosed {
 		close(st.noReceivers)
+		st.noReceiversClosed = true
 	}
 }
 
