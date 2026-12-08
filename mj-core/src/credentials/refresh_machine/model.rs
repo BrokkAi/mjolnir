@@ -94,6 +94,9 @@ enum Mutant {
     /// A transient failure leaves the notice of a login that has since been
     /// replaced standing: the check that failed does not republish it.
     TransientKeepsStaleNotice,
+    /// The unlocked first read does not go through the same decision as the
+    /// reread: a valid replacement found there fails the usage query.
+    FirstReadRejectsReplacement,
     /// A valid login without a refresh token, written by another process, is
     /// not reused: the usage query that waited for the lock fails.
     RejectsAccessOnlyReplacement,
@@ -947,6 +950,15 @@ impl Login {
             admission,
             reread.as_ref(),
         );
+        // The first read is not asked: a usage query rejects a valid login it
+        // finds already replaced, refreshable or not.
+        if self.mutant == Mutant::FirstReadRejectsReplacement
+            && usage
+            && reread.is_none()
+            && decision == RefreshDecision::Reuse
+        {
+            return RefreshDecision::Wait { due_at_ms: None };
+        }
         // The old behaviour: a replacement without a refresh token is nothing
         // to use, even when its access token is good.
         if self.mutant == Mutant::RejectsAccessOnlyReplacement
@@ -1157,12 +1169,12 @@ impl Login {
         w.owner_refused[r]
     }
 
-    /// Whether a usage query on daemon 0 renews the login now: it found it
-    /// expired.
-    fn wants_usage(&self, s: &State) -> Option<Grant> {
+    /// What a usage query on daemon 0 does with the login it reads: use it,
+    /// renew it, or find nothing it can use.
+    fn usage_read(&self, s: &State) -> Option<(Grant, RefreshDecision)> {
         let w = &s.world;
         let rs = &w.refreshers[0];
-        if rs.step != Step::Idle || s.budget.usage == 0 || s.budget.spends == 0 {
+        if rs.step != Step::Idle || s.budget.usage == 0 {
             return None;
         }
         let first = w.canon?;
@@ -1171,15 +1183,15 @@ impl Login {
         } else {
             Admission::Open
         };
-        (self.decision(
+        let decision = self.decision(
             first,
             admission,
             None,
             w.now,
             true,
             self.refused_for(w, 0, true),
-        ) == RefreshDecision::Lock)
-            .then_some(first)
+        );
+        Some((first, decision))
     }
 
     fn send(w: &mut World, flight: Flight) {
@@ -1487,7 +1499,7 @@ impl Model for Login {
             if r == 0 && b.logouts > 0 && w.canon.is_some() {
                 out.push(Action::Logout);
             }
-            if r == 0 && self.wants_usage(s).is_some() {
+            if r == 0 && self.usage_read(s).is_some() {
                 out.push(Action::WakeUsage);
             }
             if r != CLI && b.handoffs > 0 && !rs.draining {
@@ -1625,14 +1637,26 @@ impl Model for Login {
                 w.refreshers[r].cancelled = true;
             }
             Action::WakeUsage => {
-                let first = self.wants_usage(last)?;
+                let (first, decision) = self.usage_read(last)?;
                 b.usage -= 1;
-                w.refreshers[0].cancelled = false;
-                w.refreshers[0].step = Step::Wanting {
-                    seen: first,
-                    at: w.now,
-                    usage: true,
-                };
+                match decision {
+                    RefreshDecision::Lock => {
+                        w.refreshers[0].cancelled = false;
+                        w.refreshers[0].step = Step::Wanting {
+                            seen: first,
+                            at: w.now,
+                            usage: true,
+                        };
+                    }
+                    // The login read cannot serve the request, though its
+                    // access token is good.
+                    RefreshDecision::Wait { .. }
+                        if self.env.expiry_ms(first) > self.env.now_ms(w.now) =>
+                    {
+                        w.usage_failed_on_valid_login = true;
+                    }
+                    _ => {}
+                }
             }
             Action::WakeDeferred(r) => {
                 let _ = self.wants_refresh(last, r)?;
@@ -2621,6 +2645,47 @@ fn login_refresh_machine_reuses_a_replacement_that_cannot_refresh() {
     ] {
         assert_eq!(decide(reread), RefreshDecision::Wait { due_at_ms: None });
     }
+    // The first, unlocked read goes through the same decision. A caller that
+    // needs a token now (the usage rule) takes a usable login as it finds it,
+    // refreshable or not, with an expiry or without one.
+    let read = |facts: GrantFacts| refresh_decision(rule, &facts, 100, Admission::Open, None);
+    assert_eq!(
+        read(facts(false, 1_000, Refusal::None)),
+        RefreshDecision::Reuse
+    );
+    assert_eq!(
+        read(GrantFacts {
+            expires_at_ms: None,
+            ..facts(true, 0, Refusal::None)
+        }),
+        RefreshDecision::Reuse
+    );
+    // Expired, refused or absent: nothing it can serve with.
+    for unusable in [
+        facts(false, 50, Refusal::None),
+        facts(false, 1_000, Refusal::Refused),
+        GrantFacts {
+            access_present: false,
+            ..facts(false, 1_000, Refusal::None)
+        },
+    ] {
+        assert_eq!(read(unusable), RefreshDecision::Wait { due_at_ms: None });
+    }
+    // A caller that renews ahead of expiry does not take a login that is not due.
+    let scheduled = RefreshRule {
+        use_now: false,
+        ..rule
+    };
+    assert_eq!(
+        refresh_decision(
+            scheduled,
+            &facts(false, 1_000, Refusal::None),
+            100,
+            Admission::Open,
+            None
+        ),
+        RefreshDecision::Wait { due_at_ms: None }
+    );
     // The caller had no reason to renew: nothing to reuse either.
     let current = facts(true, 1_000, Refusal::None);
     assert_eq!(
@@ -2814,6 +2879,11 @@ fn mutants() -> Vec<MutantCase> {
             Mutant::UnreadableLoginClearsRecord,
             "notice_follows_the_refusal_record",
             |m| Login::signout(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::FirstReadRejectsReplacement,
+            "usage_uses_a_valid_replacement",
+            |m| Login::access_only(HarnessKind::Claude, m),
         ),
         (
             Mutant::TransientKeepsStaleNotice,
@@ -3178,6 +3248,7 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::VanishedLoginKeepsRecord,
         Mutant::UnreadableLoginClearsRecord,
         Mutant::RejectsAccessOnlyReplacement,
+        Mutant::FirstReadRejectsReplacement,
         Mutant::TransientKeepsStaleNotice,
         Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,

@@ -108,6 +108,10 @@ pub struct RefreshRule {
     /// Whether a login with exactly `lead` left is due (Claude), or only one
     /// with less (Codex, Kimi, Muse).
     pub inclusive: bool,
+    /// The caller needs a token it can use now (a usage request), not a
+    /// renewal ahead of expiry: a login read that is not due is then used when
+    /// its access token is usable, refreshable or not.
+    pub use_now: bool,
 }
 
 /// Claude access tokens last 8 hours (observed: `expiresAt` is the issue time
@@ -138,6 +142,7 @@ impl RefreshRule {
         lifetime_divisor: None,
         unit_ms: 1,
         inclusive: true,
+        use_now: true,
     };
 
     /// The milliseconds ahead of expiry at which a login whose access token
@@ -162,24 +167,28 @@ impl HarnessKind {
                 lifetime_divisor: None,
                 unit_ms: 1,
                 inclusive: true,
+                use_now: false,
             }),
             Self::Codex => Some(RefreshRule {
                 minimum_lead_ms: ms(CODEX_MINIMUM_REFRESH_MARGIN),
                 lifetime_divisor: Some(10),
                 unit_ms: 1,
                 inclusive: false,
+                use_now: false,
             }),
             Self::Kimi => Some(RefreshRule {
                 minimum_lead_ms: ms(KIMI_MINIMUM_REFRESH_MARGIN),
                 lifetime_divisor: Some(2),
                 unit_ms: 1000,
                 inclusive: false,
+                use_now: false,
             }),
             Self::Muse | Self::MuseNative => Some(RefreshRule {
                 minimum_lead_ms: ms(MUSE_REFRESH_AHEAD),
                 lifetime_divisor: None,
                 unit_ms: 1000,
                 inclusive: false,
+                use_now: false,
             }),
             Self::Grok | Self::Antigravity | Self::OpenCode | Self::Dsh | Self::Mcode => None,
         }
@@ -321,7 +330,14 @@ pub fn refresh_decision(
     };
     let Some(locked) = reread else {
         return if !due(rule, first, now_ms) {
-            wait(first)
+            // A caller that needs a usable token takes the login it read when
+            // its access token serves, whether or not it can be refreshed and
+            // whether or not it names an expiry.
+            if rule.use_now && first.access_usable(now_ms) {
+                RefreshDecision::Reuse
+            } else {
+                wait(first)
+            }
         } else if first.refresh_already_refused() {
             RefreshDecision::Refused
         } else if admission == Admission::Draining {

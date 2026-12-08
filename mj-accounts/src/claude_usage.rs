@@ -868,8 +868,15 @@ async fn renew_slot(
             due_at_ms: Some(due_at_ms),
         } => return Ok(Found::Current { due_at_ms }),
         RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind())),
+        // A usage request takes a login it can use as it finds it.
+        RefreshDecision::Reuse => {
+            return Ok(Found::Renewed {
+                by_this_call: false,
+                credentials,
+            });
+        }
         RefreshDecision::Lock => {}
-        RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
+        RefreshDecision::Defer(_) | RefreshDecision::Exchange => {
             return Err(ClaudeUsageError::Refresh(
                 "the renewal decision skipped the lock".into(),
             ));
@@ -2853,6 +2860,52 @@ Last 7d · 5966 requests · 78 sessions
             ["Bearer fresh", "Bearer fresh"]
         );
         server.abort();
+    }
+
+    /// A usage request that the API refused finds, on its first read, a valid
+    /// replacement login: one without a refresh token, and one with a refresh
+    /// token but no expiry. It uses it as it finds it; nothing is exchanged.
+    #[tokio::test]
+    async fn a_usage_request_uses_a_valid_replacement_on_its_first_read() {
+        let access_only = credentials("fresh", None, mj_core::clock::epoch_millis() + 60_000);
+        let mut no_expiry = credentials("fresh", Some("refresh"), 0);
+        no_expiry["claudeAiOauth"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expiresAt");
+        for replacement in [access_only, no_expiry] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                home.path().join(".credentials.json"),
+                serde_json::to_vec(&replacement).unwrap(),
+            )
+            .unwrap();
+            let commands = Arc::new(Mutex::new(Vec::new()));
+            let (usage_url, server_state, server) = spawn_usage_server(false).await;
+            refresh_and_retry(
+                &reqwest::Client::new(),
+                &usage_url,
+                home.path().to_path_buf(),
+                HashMap::new(),
+                Arc::new(RefreshExecutor {
+                    home: home.path().to_path_buf(),
+                    replacement: None,
+                    status: 0,
+                    commands: commands.clone(),
+                }),
+                // The token the API refused, before the replacement.
+                Some("old".into()),
+                ClaudeLauncher::Program(PathBuf::from("claude")),
+            )
+            .await
+            .unwrap();
+            assert!(commands.lock().unwrap().is_empty());
+            assert_eq!(
+                server_state.authorizations.lock().unwrap().as_slice(),
+                ["Bearer fresh"]
+            );
+            server.abort();
+        }
     }
 
     /// A usage request found the login expired and waits for the native lock.
