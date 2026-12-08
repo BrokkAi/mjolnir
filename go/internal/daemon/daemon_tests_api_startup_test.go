@@ -306,6 +306,15 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 	}
 	manager := newTestRemoteManager(t, "session-1")
 	state := testRuntimeStateWithManager(t, manager)
+	// The runtime state was created before the bubble, so it started the
+	// review host's persistence lane here. That lane finishes its restart
+	// sweep through the process-wide writer; the bubble replaces the writer
+	// with one whose channels belong to the bubble, which a goroutine
+	// outside it must not send on. Stop the lane while the seeding writer is
+	// still installed. This test does not review anything.
+	if err := state.ReviewHost().Shutdown(t.Context()); err != nil {
+		t.Fatalf("shut the review host down before the bubble's writer: %v", err)
+	}
 	first, err := store.NextStartupDelivery(childID)
 	if err != nil {
 		t.Fatal(err)

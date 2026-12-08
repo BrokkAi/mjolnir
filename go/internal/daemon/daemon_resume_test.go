@@ -2168,6 +2168,24 @@ func resumeWaitForCleanupRemoval(t *testing.T, root string, result lifecycleWatc
 	}
 }
 
+// resumeWaitForCleanupProcessesGone waits for the processes the fake removal
+// command recorded to vanish. The cancelled command's group gets SIGKILL and
+// its leader is reaped, but a descendant can still be observed for a moment
+// while the pending signal is delivered, so one immediate sample cannot
+// distinguish that from a process the shutdown left behind.
+func resumeWaitForCleanupProcessesGone(t *testing.T, pids []uint32) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for _, pid := range pids {
+		for client.ProcessIsAlive(pid) {
+			if time.Now().After(deadline) {
+				t.Fatalf("process %d of the removal command survived the shutdown", pid)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
 // resumeArchivableStoppedSession gives the stopped deferred-cleanup session a
 // conversation and a checkpoint archive, an old update time and a project
 // directory, so the archive job selects it.
@@ -2375,11 +2393,7 @@ func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *te
 	if notices := resumeNoticeTexts(state); len(notices) != 0 {
 		t.Fatalf("notices = %v, want none", notices)
 	}
-	for _, pid := range pids {
-		if client.ProcessIsAlive(pid) {
-			t.Fatalf("process %d of the removal command survived the shutdown", pid)
-		}
-	}
+	resumeWaitForCleanupProcessesGone(t, pids)
 	retained := resumeDurableRecord(t, id)
 	if retained == nil || retained.State != core.SessionStateStopped {
 		t.Fatalf("retained session = %+v, want Stopped", retained)

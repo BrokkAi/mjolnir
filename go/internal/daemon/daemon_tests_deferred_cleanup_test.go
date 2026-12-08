@@ -107,11 +107,7 @@ func TestDeferredCleanupYieldsHandoffReapsRemovalAndRetriesOnStartup(t *testing.
 	if _, err := waitLifecycleOutcome(ctx, result); err != nil {
 		t.Fatalf("the interrupted cleanup reported a failure: %v", err)
 	}
-	for _, pid := range pids {
-		if client.ProcessIsAlive(pid) {
-			t.Fatalf("process %d of the removal command survived the shutdown", pid)
-		}
-	}
+	resumeWaitForCleanupProcessesGone(t, pids)
 	// The recorded parent is the local removal command owned by the
 	// cancellable executor; signal zero is an existence probe.
 	if len(pids) == 0 {
