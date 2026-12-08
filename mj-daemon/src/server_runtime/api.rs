@@ -79,7 +79,7 @@ pub type SessionStateSource = Arc<dyn Fn(&str) -> Option<SessionState> + Send + 
 pub enum GithubSubscription {
     /// One issue or pull request.
     Item { target: String },
-    /// Every item that enters a GitHub search.
+    /// Every new item that matches a GitHub search.
     Query { query: String, follow: bool },
 }
 

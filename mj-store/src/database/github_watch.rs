@@ -2,7 +2,7 @@
 
 use super::*;
 use mj_core::github_item::GithubEventKind;
-use mj_core::mailbox::{GithubQueryChange, LifecycleRecipient, MailboxEvent, MailboxEventBody};
+use mj_core::mailbox::{LifecycleRecipient, MailboxEvent, MailboxEventBody};
 
 pub(super) fn clear_github_subscriptions_with(
     connection: &Connection,
@@ -49,27 +49,6 @@ pub struct GithubRepoCursor {
     pub updated_at: String,
     pub watch_started_at: String,
     pub reconciled_through: String,
-    /// Where the one-time read of the repository's whole history stops: the
-    /// main feed's cursor when a query subscription first needed the history.
-    /// `None` until then.
-    pub history_until: Option<String>,
-    /// How far the history read has got. With `history_until`, the point to
-    /// resume from; a restart at `history_until` reads that second again.
-    pub history_through: Option<String>,
-    /// The history read finished its range. Reaching `history_until` is not
-    /// enough: items tied at that time may remain on later pages.
-    pub history_complete: bool,
-}
-
-impl GithubRepoCursor {
-    /// The range the history read still has to cover, as `(from, until)`.
-    pub fn history_remaining(&self) -> Option<(&str, &str)> {
-        let (until, through) = self
-            .history_until
-            .as_deref()
-            .zip(self.history_through.as_deref())?;
-        (!self.history_complete).then_some((through, until))
-    }
 }
 
 /// What the feed says about an item beyond its text: the state a query tests.
@@ -116,20 +95,13 @@ pub struct NewGithubQuerySubscription {
     pub query: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GithubQuerySubscribed {
-    pub id: i64,
-    /// Whether the repository's history was already read, so matching started.
-    pub active: bool,
-}
-
 /// Decides, inside the write transaction that stores an item, whether the item
-/// is in the result set of a stored query. The store does not know the query
-/// language; the caller supplies it.
+/// matches a stored query. The store does not know the query language; the
+/// caller supplies it.
 pub trait GithubQueryMatcher: Send {
-    /// `None` when the subscription's query cannot be evaluated for this item,
-    /// either because the stored text no longer parses or because the item has
-    /// no facets. The subscription is then skipped for the item.
+    /// `None` when the subscription cannot be evaluated for this item: its text
+    /// no longer parses, its session no longer lists the repository, or the item
+    /// has no facets. The subscription is then skipped for the item.
     fn matches(
         &mut self,
         subscription: &GithubQuerySubscription,
@@ -212,9 +184,9 @@ pub fn github_repo_cursor(owner: &str, repo: &str) -> Result<GithubRepoCursor> {
             params![owner, repo, now],
         )?;
         Ok(connection.query_row(
-            "SELECT updated_at, watch_started_at, reconciled_through, history_until, history_through, history_complete FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
+            "SELECT updated_at, watch_started_at, reconciled_through FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
             params![owner, repo],
-            |row| Ok(GithubRepoCursor { updated_at: row.get(0)?, watch_started_at: row.get(1)?, reconciled_through: row.get(2)?, history_until: row.get(3)?, history_through: row.get(4)?, history_complete: row.get(5)? }),
+            |row| Ok(GithubRepoCursor { updated_at: row.get(0)?, watch_started_at: row.get(1)?, reconciled_through: row.get(2)? }),
         )?)
     })
 }
@@ -222,19 +194,13 @@ pub fn github_repo_cursor(owner: &str, repo: &str) -> Result<GithubRepoCursor> {
 pub enum GithubFeedProgress {
     Main(String),
     Reconciled(String),
-    /// The one-time read of the whole history. `complete` only when the range
-    /// has been read to its end.
-    History {
-        through: String,
-        complete: bool,
-    },
 }
 
 /// Recording never depends on classification or delivery. Each page is durable.
 ///
-/// The page's items, its cursor, and every query-subscription decision it
-/// causes are one transaction, so a page is either part of a subscription's
-/// baseline or compared against it, never both and never neither.
+/// The page's items, its cursor, and every query report it causes are one
+/// transaction, so a subscription saved concurrently either finds the page's
+/// items in its own scan or is seen by the page's write, never neither.
 pub fn record_github_page(
     owner: String,
     repo: String,
@@ -249,31 +215,19 @@ pub fn record_github_page(
         for item in &items {
             enqueued |= write_seen_item(&tx, &owner, &repo, item, &subscriptions, &mut matcher)?;
         }
-        match progress {
-            GithubFeedProgress::Main(through) => {
-                tx.execute(
-                    "UPDATE github_watch_cursors SET updated_at=?3 WHERE owner=?1 AND repo=?2
-                     AND julianday(updated_at) <= julianday(?3)",
-                    params![owner, repo, through],
-                )?;
-            }
-            GithubFeedProgress::Reconciled(through) => {
-                tx.execute(
-                    "UPDATE github_watch_cursors SET reconciled_through=?3 WHERE owner=?1 AND repo=?2
-                     AND julianday(reconciled_through) <= julianday(?3)",
-                    params![owner, repo, through],
-                )?;
-            }
-            GithubFeedProgress::History { through, complete } => {
-                tx.execute(
-                    "UPDATE github_watch_cursors SET history_through=?3,
-                         history_complete = history_complete OR ?4
-                     WHERE owner=?1 AND repo=?2 AND history_until IS NOT NULL
-                     AND (history_through IS NULL OR julianday(history_through) <= julianday(?3))",
-                    params![owner, repo, through, complete],
-                )?;
-            }
-        }
+        let (sql, through) = match progress {
+            GithubFeedProgress::Main(through) => (
+                "UPDATE github_watch_cursors SET updated_at=?3 WHERE owner=?1 AND repo=?2
+                 AND julianday(updated_at) <= julianday(?3)",
+                through,
+            ),
+            GithubFeedProgress::Reconciled(through) => (
+                "UPDATE github_watch_cursors SET reconciled_through=?3 WHERE owner=?1 AND repo=?2
+                 AND julianday(reconciled_through) <= julianday(?3)",
+                through,
+            ),
+        };
+        tx.execute(sql, params![owner, repo, through])?;
         tx.commit()?;
         Ok(enqueued)
     })?;
@@ -281,17 +235,6 @@ pub fn record_github_page(
         crate::mailbox_outbox::notify_mailbox_outbox_changed();
     }
     Ok(())
-}
-
-fn history_is_complete(tx: &Connection, owner: &str, repo: &str) -> Result<bool> {
-    Ok(tx
-        .query_row(
-            "SELECT history_complete FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
-            params![owner, repo],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false))
 }
 
 fn query_subscriptions_for_repository(
@@ -377,38 +320,11 @@ fn load_seen_item_in(
         .optional()?)
 }
 
-/// How `item` came to match `subscription`, if it did so just now. `previous` is
-/// the item's stored state before this write. Nothing is dropped for lack of
-/// information: an item whose earlier state is unknown is reported as new when
-/// it was created after the subscription, and as unconfirmed otherwise.
-fn query_change(
-    matcher: &mut dyn GithubQueryMatcher,
-    subscription: &GithubQuerySubscription,
-    item: &GithubSeenItem,
-    previous: Option<&GithubSeenItem>,
-) -> Option<GithubQueryChange> {
-    if earlier(&item.updated_at, &subscription.created_at)
-        || matcher.matches(subscription, item) != Some(true)
-    {
-        return None;
-    }
-    let before = previous
-        .filter(|previous| previous.facets.is_some())
-        .and_then(|previous| matcher.matches(subscription, previous));
-    match before {
-        Some(true) => None,
-        Some(false) => Some(GithubQueryChange::Entered),
-        None if earlier(&item.created_at, &subscription.created_at) => {
-            Some(GithubQueryChange::Unconfirmed)
-        }
-        None => Some(GithubQueryChange::New),
-    }
-}
-
-/// Store an item's newest state and decide, against its previous state, which
-/// query subscriptions of the repository it has just entered. Pending ones
-/// count too: the history read is what makes their baseline complete, not what
-/// switches them on. Returns whether mail was queued.
+/// Store an item's newest state and report it to each query subscription of the
+/// repository that it is new to: created at or after the subscription, and
+/// matching the stored state. Nothing earlier is consulted; the event key names
+/// the subscription and item, so each is reported once. Returns whether mail was
+/// queued.
 fn write_seen_item(
     tx: &Connection,
     owner: &str,
@@ -417,11 +333,6 @@ fn write_seen_item(
     subscriptions: &[GithubQuerySubscription],
     matcher: &mut dyn GithubQueryMatcher,
 ) -> Result<bool> {
-    let previous = if subscriptions.is_empty() {
-        None
-    } else {
-        load_seen_item_in(tx, owner, repo, item.number)?
-    };
     let stored = tx.execute(
         "INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -462,25 +373,34 @@ fn write_seen_item(
     }
     let mut enqueued = false;
     for subscription in subscriptions {
-        if let Some(change) = query_change(matcher, subscription, item, previous.as_ref()) {
-            enqueued |= deliver_query_match(tx, subscription, item, change)?;
+        if is_new_match(matcher, subscription, item) {
+            enqueued |= deliver_query_match(tx, subscription, item)?;
         }
     }
     Ok(enqueued)
 }
 
+/// Whether `item` was created at or after the subscription and matches it.
+fn is_new_match(
+    matcher: &mut dyn GithubQueryMatcher,
+    subscription: &GithubQuerySubscription,
+    item: &GithubSeenItem,
+) -> bool {
+    !earlier(&item.created_at, &subscription.created_at)
+        && matcher.matches(subscription, item) == Some(true)
+}
+
 /// Queue the match for the subscribing session, and with `follow` register the
-/// item as `gh_subscribe(target)` would. The event key names the item's state,
-/// so replaying the commit cannot deliver one match twice.
+/// item as `gh_subscribe(target)` would. The event key names the subscription
+/// and item, so a re-read or a replayed commit cannot report one twice.
 fn deliver_query_match(
     tx: &Connection,
     subscription: &GithubQuerySubscription,
     item: &GithubSeenItem,
-    change: GithubQueryChange,
 ) -> Result<bool> {
     let key = format!(
-        "github-query:{}:{}/{}#{}:{}",
-        subscription.id, subscription.owner, subscription.repo, item.number, item.updated_at
+        "github-query:{}:{}/{}#{}",
+        subscription.id, subscription.owner, subscription.repo, item.number
     );
     let body = &item.body[..item
         .body
@@ -499,7 +419,6 @@ fn deliver_query_match(
             title: item.title.clone(),
             author: item.author.clone(),
             body: body.to_owned(),
-            change,
             repo: Some(format!("{}/{}", subscription.owner, subscription.repo)),
         },
         true,
@@ -530,16 +449,14 @@ fn deliver_query_match(
 }
 
 /// Save a query subscription for a session that has not been cleared or closed,
-/// or return the session's identical one. The first subscription in a
-/// repository starts the history read. In the same transaction, report the
-/// stored items that changed since `created_at` and match now, which a feed
-/// page committed between the cutoff and this insert would otherwise have
-/// skipped.
+/// or return the id of the session's identical one. In the same transaction,
+/// report the stored items created at or after `created_at` that match now: a
+/// feed page can commit such an item between the cutoff and this insert.
 pub fn insert_github_query_subscription(
     new: NewGithubQuerySubscription,
     mut matcher: impl GithubQueryMatcher + 'static,
-) -> Result<Option<GithubQuerySubscribed>> {
-    let (subscribed, enqueued) = submit_database_write(
+) -> Result<Option<i64>> {
+    let (id, enqueued) = submit_database_write(
         "insert_github_query_subscription",
         move |connection| {
             let tx = connection.transaction()?;
@@ -554,18 +471,6 @@ pub fn insert_github_query_subscription(
             if !live {
                 return Ok((None, false));
             }
-            tx.execute(
-                "INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
-                 VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING",
-                params![new.owner, new.repo, Utc::now().to_rfc3339()],
-            )?;
-            // The first subscription that needs the history starts its read.
-            tx.execute(
-                "UPDATE github_watch_cursors SET history_until=updated_at, history_through=?3
-                 WHERE owner=?1 AND repo=?2 AND history_until IS NULL",
-                params![new.owner, new.repo, GITHUB_HISTORY_START],
-            )?;
-            let active = history_is_complete(&tx, &new.owner, &new.repo)?;
             // The same request again, such as a replay after a daemon handoff,
             // finds the subscription it made.
             let existing = tx
@@ -576,9 +481,8 @@ pub fn insert_github_query_subscription(
                     |row| row.get(0),
                 )
                 .optional()?;
-            if let Some(id) = existing {
-                tx.commit()?;
-                return Ok((Some(GithubQuerySubscribed { id, active }), false));
+            if existing.is_some() {
+                return Ok((existing, false));
             }
             tx.execute(
                 "INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, query)
@@ -605,7 +509,7 @@ pub fn insert_github_query_subscription(
             let items = {
                 let mut statement = tx.prepare(&format!(
                     "SELECT {SEEN_ITEM_COLUMNS} FROM {SEEN_ITEM_JOIN}
-                     WHERE i.owner=?1 AND i.repo=?2 AND julianday(i.updated_at) >= julianday(?3)
+                     WHERE i.owner=?1 AND i.repo=?2 AND julianday(i.created_at) >= julianday(?3)
                      ORDER BY i.number"
                 ))?;
                 statement
@@ -621,46 +525,28 @@ pub fn insert_github_query_subscription(
             };
             let mut enqueued = false;
             for item in &items {
-                // An item stored without facets cannot be tested; the feed
-                // rewrites it with them on its next change.
-                if let Some(change) = query_change(&mut matcher, &subscription, item, None) {
-                    enqueued |= deliver_query_match(&tx, &subscription, item, change)?;
+                if is_new_match(&mut matcher, &subscription, item) {
+                    enqueued |= deliver_query_match(&tx, &subscription, item)?;
                 }
             }
-            let id = subscription.id;
             tx.commit()?;
-            Ok((Some(GithubQuerySubscribed { id, active }), enqueued))
+            Ok((Some(subscription.id), enqueued))
         },
     )?;
     if enqueued {
         crate::mailbox_outbox::notify_mailbox_outbox_changed();
     }
-    Ok(subscribed)
+    Ok(id)
 }
 
-/// The first instant the history read asks GitHub for. GitHub's issues
-/// endpoint returns no items for a `since` anywhere on 1970-01-01 (verified
-/// 2026-12-07), so the read starts before GitHub's launch in 2008, which no
-/// item can precede.
-const GITHUB_HISTORY_START: &str = "2007-01-01T00:00:00Z";
-
-/// The session's query subscriptions, each with whether its repository's
-/// history is read, which is the one thing that makes a subscription active.
-pub fn list_github_query_subscriptions(
-    session_id: &str,
-) -> Result<Vec<(GithubQuerySubscription, bool)>> {
+pub fn list_github_query_subscriptions(session_id: &str) -> Result<Vec<GithubQuerySubscription>> {
     let connection = open_reader(&database_path())?;
     let mut statement = connection.prepare(
-        "SELECT s.id, s.session_id, s.owner, s.repo, s.follow, s.created_at, s.query,
-                COALESCE(c.history_complete, 0)
-         FROM github_query_subscriptions s
-         LEFT JOIN github_watch_cursors c ON c.owner=s.owner AND c.repo=s.repo
-         WHERE s.session_id=?1 ORDER BY s.id",
+        "SELECT id, session_id, owner, repo, follow, created_at, query
+         FROM github_query_subscriptions WHERE session_id=?1 ORDER BY id",
     )?;
     statement
-        .query_map([session_id], |row| {
-            Ok((query_subscription_from_row(row)?, row.get(7)?))
-        })?
+        .query_map([session_id], query_subscription_from_row)?
         .map(|row| row.map_err(Into::into))
         .collect()
 }
@@ -673,23 +559,6 @@ pub fn delete_github_query_subscription(session_id: String, id: i64) -> Result<b
             params![id, session_id],
         )? > 0)
     })
-}
-
-/// The repositories whose history read was asked for and is not finished, with
-/// the sessions that hold a query subscription there.
-pub fn load_github_history_pending() -> Result<Vec<(String, String, String)>> {
-    let connection = open_reader(&database_path())?;
-    let mut statement = connection.prepare(
-        "SELECT DISTINCT s.owner, s.repo, s.session_id
-         FROM github_query_subscriptions s
-         JOIN github_watch_cursors c ON c.owner=s.owner AND c.repo=s.repo
-         WHERE c.history_until IS NOT NULL AND c.history_complete = 0
-         ORDER BY s.owner, s.repo, s.session_id",
-    )?;
-    statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .map(|row| row.map_err(Into::into))
-        .collect()
 }
 
 /// Every repository with a query subscription and the sessions that hold one.

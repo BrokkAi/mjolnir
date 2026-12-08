@@ -503,8 +503,8 @@ pub enum SubagentToolAction {
         ls: bool,
     },
     ListProfiles,
-    /// Follow one issue or pull request (`target`), or every item that enters
-    /// a GitHub search (`query`, with `follow` also following each match).
+    /// Follow one issue or pull request (`target`), or every new item that
+    /// matches a GitHub search (`query`, with `follow` also following each match).
     /// Exactly one of `target` and `query` is set.
     SubscribeGithub {
         #[serde(default, skip_serializing_if = "Option::is_none")]

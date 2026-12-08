@@ -449,6 +449,20 @@ impl Builder {
     }
 }
 
+/// Whether the feed's `login` is the author a query names. GitHub's search
+/// names an app `app/<slug>`, while the feed reports its bot login `<slug>[bot]`.
+fn is_author(wanted: &str, login: &str) -> bool {
+    match wanted
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("app/"))
+    {
+        Some(_) => login
+            .strip_suffix("[bot]")
+            .is_some_and(|slug| slug.eq_ignore_ascii_case(&wanted[4..])),
+        None => wanted.eq_ignore_ascii_case(login),
+    }
+}
+
 fn has(list: &[String], name: &str) -> bool {
     list.iter().any(|item| item.eq_ignore_ascii_case(name))
 }
@@ -489,11 +503,11 @@ impl GithubQuery {
         if self
             .author
             .as_ref()
-            .is_some_and(|author| !author.eq_ignore_ascii_case(&item.author))
+            .is_some_and(|author| !is_author(author, &item.author))
             || self
                 .not_authors
                 .iter()
-                .any(|a| a.eq_ignore_ascii_case(&item.author))
+                .any(|author| is_author(author, &item.author))
         {
             return false;
         }
@@ -813,6 +827,10 @@ mod tests {
                 ),
             ),
             (
+                "bot item",
+                state(Issue, true, "Dependabot[bot]", &[], &[], "Bump deps", ""),
+            ),
+            (
                 "unicode case",
                 state(Issue, true, "dave", &[], &[], "İstanbul trip", ""),
             ),
@@ -856,6 +874,10 @@ mod tests {
             "NAÏVE",
             "İstanbul",
             "İSTANBUL",
+            "author:app/dependabot",
+            "-author:app/DEPENDABOT",
+            "author:dependabot",
+            "author:dependabot[bot]",
             "panic layout",
             "is:issue is:open label:bug crash",
             "stack",

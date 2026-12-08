@@ -28,7 +28,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) First design implemented in commits da4cde027, d45614e51, 175fc776e, 823dd833b (query language, mailbox event and relay protocol 110, store and watcher, tool surface).
 - [x] (2026-12-07) Review round 1 fixes (d496f966d), live-check fix for the history start date (5d6e0327b), review round 2 fixes (c781fb92c).
 - [x] (2026-12-07) Review round 3 was not clean; design check with the user; the user chose the simplified design (Decision Log, first entry).
-- [ ] Milestone 7: simplify to the user's chosen design (own repositories, items created after subscribing), and fix `author:app/<slug>`.
+- [x] (2026-12-07) Milestone 7: simplified to the user's chosen design (own repositories, items created after subscribing); `author:app/<slug>` fixed.
 - [ ] Milestone 6: review; merge upstream; compile; push to `origin/master`.
 
 

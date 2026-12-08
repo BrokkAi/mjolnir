@@ -96,11 +96,11 @@ fn request(_: &Path, _: &UtilMcpRpcRequest) -> Result<UtilMcpRpcResponse> {
 fn definition(name: &str) -> Value {
     let (description, properties, required) = match name {
         "gh_subscribe" => (
-            "Subscribe this session to GitHub activity. Give exactly one of `target` or `query`. With `target`, you are notified of future comments, reviews, and pull request state changes (merged, closed, reopened) on that issue or pull request — the same notifications delivered for items this session creates. With `query`, you are notified once each time an issue or pull request in one repository starts to match a GitHub search (it is new, or it changes so that it now matches, for example gains a label or is reopened); existing matches are not reported. A query supports repo:owner/name, is:issue, is:pr, is:open, is:closed, author:, -author:, assignee:, -assignee:, no:assignee, label: (repeat for all, or comma-separate for any), -label:, no:label, in:title, in:body, plain words and \"quoted phrases\" matched as whole words in the title and body; anything else, including org:, milestone:, created:, OR and comment text, is refused. With `follow`, each matching item is also followed for comments as `target` would. A query subscription lasts until you cancel it with gh_unsubscribe; gh_subscriptions lists them.",
+            "Subscribe this session to GitHub activity. Give exactly one of `target` or `query`. With `target`, you are notified of future comments, reviews, and pull request state changes (merged, closed, reopened) on that issue or pull request — the same notifications delivered for items this session creates. With `query`, you are notified once for each issue or pull request created after you subscribe, the first time it matches a GitHub search of one of this session's GitHub repositories (a new issue that gains a matching label later is reported then); items that existed when you subscribed are never reported, and other repositories are refused. A query supports repo:owner/name, is:issue, is:pr, is:open, is:closed, author:, -author:, assignee:, -assignee:, no:assignee, label: (repeat for all, or comma-separate for any), -label:, no:label, in:title, in:body, plain words and \"quoted phrases\" matched as whole words in the title and body; anything else, including org:, milestone:, created:, OR and comment text, is refused. With `follow`, each reported item is also followed for comments as `target` would. A query subscription lasts until you cancel it with gh_unsubscribe; gh_subscriptions lists them.",
             json!({
                 "target":{"type":"string","description":"GitHub issue or pull request URL (e.g. https://github.com/owner/repo/pull/123), owner/repo#123, or #123 when this session has a single GitHub repository."},
-                "query":{"type":"string","description":"GitHub issue search text such as `is:issue label:bug crash`, or a github.com issues or pulls search URL copied from the browser. Uses repo:owner/name, or this session's single GitHub repository when omitted."},
-                "follow":{"type":"boolean","default":false,"description":"With `query`: also follow each matching item for comments and state changes."}
+                "query":{"type":"string","description":"GitHub issue search text such as `is:issue label:bug crash`, or a github.com issues or pulls search URL copied from the browser. Uses repo:owner/name naming one of this session's GitHub repositories, or the session's single GitHub repository when omitted."},
+                "follow":{"type":"boolean","default":false,"description":"With `query`: also follow each reported item for comments and state changes."}
             }),
             vec![],
         ),
@@ -110,7 +110,7 @@ fn definition(name: &str) -> Value {
             vec!["subscription_id"],
         ),
         "gh_subscriptions" => (
-            "List this session's GitHub query subscriptions and whether each is active or still reading the repository's existing issues.",
+            "List this session's GitHub query subscriptions.",
             json!({}),
             vec![],
         ),

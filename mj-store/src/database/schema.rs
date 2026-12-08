@@ -4366,9 +4366,6 @@ PRAGMA user_version=171;"#)?;
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute_batch(&format!(r#"
             CREATE TABLE github_seen_item_facets(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, updated_at TEXT NOT NULL, state TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, PRIMARY KEY(owner, repo, number)) STRICT;
-            ALTER TABLE github_watch_cursors ADD COLUMN history_until TEXT;
-            ALTER TABLE github_watch_cursors ADD COLUMN history_through TEXT;
-            ALTER TABLE github_watch_cursors ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0;
             CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, query TEXT NOT NULL) STRICT;
             CREATE INDEX github_query_subscriptions_session ON github_query_subscriptions(session_id);
             CREATE INDEX github_query_subscriptions_repo ON github_query_subscriptions(owner, repo);
@@ -5366,7 +5363,7 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
 }
 
 /// Rewinds revision 187 in a current-schema database: the query subscription
-/// and facet tables, the history columns, and the widened session triggers.
+/// and facet tables and the widened session triggers.
 /// Does nothing to a store that already has that shape.
 #[cfg(test)]
 pub(super) fn restore_pre187_github_query(connection: &Connection) {
@@ -5390,15 +5387,6 @@ pub(super) fn restore_pre187_github_query(connection: &Connection) {
              DROP TABLE IF EXISTS github_seen_item_facets;",
         )
         .unwrap();
-    for column in ["history_until", "history_through", "history_complete"] {
-        if legacy_schema::table_has_column(connection, "github_watch_cursors", column).unwrap() {
-            connection
-                .execute_batch(&format!(
-                    "ALTER TABLE github_watch_cursors DROP COLUMN {column};"
-                ))
-                .unwrap();
-        }
-    }
     if table_exists("github_watch_subscriptions") {
         connection
             .execute_batch(&format!(
@@ -7841,7 +7829,7 @@ mod reader_tests {
     }
 
     /// Revision 187 is breaking: a revision-186 daemon is refused, and the new
-    /// tables and columns leave existing rows alone.
+    /// tables leave existing rows alone.
     #[test]
     fn revision_187_adds_github_query_state_beside_existing_watch_rows() {
         let directory = tempfile::tempdir().unwrap();
@@ -7850,39 +7838,25 @@ mod reader_tests {
         let seeded = Connection::open(&path).unwrap();
         seeded
             .execute_batch(
-                "INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
-                     VALUES ('acme', 'repo', 'u', 's', 'r');
-                 INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
+                "INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
                      VALUES ('acme', 'repo', 7, 'issue', 'kept', 'https://example.com/7', 'alice', 'body', 'c', 'u');",
             )
             .unwrap();
         drop(seeded);
         stamp_schema_version(&path, CLOSE_KIND_REVISION);
-        let connection = Connection::open(&path).unwrap();
-        assert!(
-            !legacy_schema::table_has_column(&connection, "github_watch_cursors", "history_until")
-                .unwrap()
-        );
-        drop(connection);
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(state.ensure_supported_by(CLOSE_KIND_REVISION).is_err());
-        let (title, history_until, history_through): (String, Option<String>, Option<String>) =
-            connection
-                .query_row(
-                    "SELECT i.title, c.history_until, c.history_through
-                     FROM github_seen_items i JOIN github_watch_cursors c USING(owner, repo)
-                     WHERE i.number = 7",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .unwrap();
-        assert_eq!(
-            (title.as_str(), history_until, history_through),
-            ("kept", None, None)
-        );
+        let title: String = connection
+            .query_row(
+                "SELECT title FROM github_seen_items WHERE number = 7",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "kept");
         for table in ["github_seen_item_facets", "github_query_subscriptions"] {
             let rows: i64 = connection
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
