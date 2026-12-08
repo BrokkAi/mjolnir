@@ -154,8 +154,10 @@ func reclaimed(outcome PurgeSessionOutcome) uint64 {
 		return outcome.BytesReclaimed
 	case PurgeSessionOutcomeDryRunWouldPurge:
 		return outcome.BytesReclaimed
+	case PurgeSessionOutcomeSkipped, PurgeSessionOutcomeAborted:
+		return 0
 	}
-	return 0
+	panic(fmt.Sprintf("unclassified purge outcome %T", outcome))
 }
 
 func ensureAdmission(admission *core.SessionAdmission, sessionID string) error {
