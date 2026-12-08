@@ -70,7 +70,7 @@ func TestIdenticalLabelsWithNewIdentitiesDoNotActivateTheReplacement(t *testing.
 
 func TestADisabledRowBetweenClicksBreaksThePair(t *testing.T) {
 	form := listForm()
-	form.controls[0].rowEnabled = []bool{true, false, true}
+	form.core.controls[0].rowEnabled = []bool{true, false, true}
 	now := time.Now()
 	clickAt(&form, 0, now)
 	requireAction(t, clickAt(&form, 1, now), nil)
@@ -181,7 +181,7 @@ func TestPointerReleaseOutsideOrAfterDisappearanceNeverActivates(t *testing.T) {
 
 func TestMetadataUpdatesPreserveCursorMapsAndPressedControls(t *testing.T) {
 	form := scopeForm()
-	form.registerWithCursorMap(1, ControlKindTextField{}, uv.Rect(0, 0, 5, 1), true, []cursorStop{{x: 0, offset: 0}, {x: 3, offset: 4}})
+	form.core.registerWithCursorMap(uint8(1), ControlKindTextField{}, uv.Rect(0, 0, 5, 1), true, []cursorStop{{x: 0, offset: 0}, {x: 3, offset: 4}})
 	form.Handle(formMouseDown(1, 1))
 	form.BeginUpdate()
 	form.Declare(1, ControlKindTextField{})
@@ -211,8 +211,8 @@ func TestCaptureSurvivesMetadataReconciliationBeforeRedraw(t *testing.T) {
 
 func TestChangedListMetadataDropsObsoleteRowMappings(t *testing.T) {
 	form := NewForm[uint8]()
-	form.registerWithRows(
-		1,
+	form.core.registerWithRows(
+		uint8(1),
 		ControlKindChoiceList{Len: 2, Selected: 0},
 		uv.Rect(0, 0, 4, 2),
 		true,
@@ -407,7 +407,7 @@ func TestGoldenPathFieldCompletion(t *testing.T) {
 	clicked := completingPath()
 	clickForm := pathForm(2, true)
 	pathFieldGoldenBuffer(&clicked, &clickForm, 40, 14, 1)
-	control := clickForm.control(1)
+	control := clickForm.core.control(uint8(1))
 	if control == nil {
 		t.Fatal("path field registration")
 	}
@@ -437,8 +437,8 @@ func TestGoldenPathFieldCompletion(t *testing.T) {
 // Hard-won: 20b5749a: an open popup let a click activate the control it covered.
 func TestOpenPopupTakesClicksOverALaterControlItCovers(t *testing.T) {
 	form := NewForm[uint8]()
-	form.registerCombobox(
-		1,
+	form.core.registerCombobox(
+		uint8(1),
 		ControlKindComboBox{Len: 3, Selected: 0, Expanded: true},
 		uv.Rect(0, 0, 8, 1),
 		true,

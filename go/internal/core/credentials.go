@@ -197,12 +197,15 @@ func ReadGithubToken(path string) (GithubTokenSnapshot, *string, error) {
 	if err := refuseSymlinkedToken("GitHub token", path); err != nil {
 		return GithubTokenSnapshot{}, nil, err
 	}
-	bytes, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return GithubTokenSnapshotAbsent(), nil, nil
-	}
+	fileKind, bytes, err := ReadRegularFile(path)
 	if err != nil {
 		return GithubTokenSnapshot{}, nil, fmt.Errorf("read GitHub token %s: %w", path, err)
+	}
+	if fileKind == RegularFileAbsent {
+		return GithubTokenSnapshotAbsent(), nil, nil
+	}
+	if fileKind == RegularFileNotRegular {
+		return GithubTokenSnapshot{}, nil, fmt.Errorf("GitHub token %s is not a regular file", path)
 	}
 	token, err := ValidateGithubToken(bytes)
 	if err != nil {
@@ -264,12 +267,15 @@ func ReadClaudeOauthToken(path string) (string, bool, error) {
 	if err := refuseSymlinkedToken("Claude setup token", path); err != nil {
 		return "", false, err
 	}
-	bytes, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
-	}
+	fileKind, bytes, err := ReadRegularFile(path)
 	if err != nil {
 		return "", false, fmt.Errorf("read Claude setup token %s: %w", path, err)
+	}
+	if fileKind == RegularFileAbsent {
+		return "", false, nil
+	}
+	if fileKind == RegularFileNotRegular {
+		return "", false, fmt.Errorf("Claude setup token %s is not a regular file", path)
 	}
 	token, err := ValidateClaudeOauthToken(bytes)
 	if err != nil {
@@ -761,12 +767,15 @@ func Reconcile(canonical, session *CredentialSnapshot) SyncAction {
 // snapshot rather than an error. A directory or unreadable file is an error
 // worth surfacing.
 func ReadCredentialFile(kind HarnessKind, path string) (CredentialSnapshot, []byte, error) {
-	bytes, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return CredentialSnapshotAbsent(), []byte{}, nil
-	}
+	fileKind, bytes, err := ReadRegularFile(path)
 	if err != nil {
 		return CredentialSnapshot{}, nil, fmt.Errorf("read credentials %s: %w", path, err)
+	}
+	if fileKind == RegularFileAbsent {
+		return CredentialSnapshotAbsent(), []byte{}, nil
+	}
+	if fileKind == RegularFileNotRegular {
+		return CredentialSnapshot{}, nil, fmt.Errorf("credentials %s are not a regular file", path)
 	}
 	return CredentialSnapshotOf(kind, bytes), bytes, nil
 }
@@ -2457,8 +2466,8 @@ func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	bytes, err := os.ReadFile(path)
-	if absent(err) {
+	fileKind, bytes, err := ReadRegularFile(path)
+	if absent(err) || (err == nil && fileKind != RegularFileBytes) {
 		return nil, nil
 	}
 	return bytes, err

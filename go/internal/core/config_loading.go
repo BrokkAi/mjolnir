@@ -799,7 +799,7 @@ func SyncDirectory(path string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	directory, err := os.Open(path)
+	directory, err := openSyncDirectory(path)
 	if err == nil {
 		err = directory.Sync()
 		directory.Close()

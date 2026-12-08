@@ -26,7 +26,6 @@ import (
 	"weak"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -309,104 +308,6 @@ for line in sys.stdin:
 		if text.String() != strings.Repeat("live output ", 12000) {
 			t.Fatalf("%v: the relayed text is %d bytes", harness, text.Len())
 		}
-	}
-}
-
-// acpTestsFionread is the FIONREAD ioctl: Linux's TIOCINQ, or the BSD value.
-var acpTestsFionread = func() uint {
-	if goruntime.GOOS == "linux" {
-		return 0x541B
-	}
-	return 0x4004667F
-}()
-
-// Hard-won: #1515: a cancelled spawn_blocking read still held Tokio runtime shutdown.
-func TestAStalledLoginReadDoesNotHoldRuntimeShutdown(t *testing.T) {
-	home := t.TempDir()
-	path := filepath.Join(home, ".credentials.json")
-	gate := stalledReadFile(path)
-	// Keep the read blocked until the shutdown result is known. Release it on
-	// failure too, so the fixture never strands its reader.
-	defer gate.Close()
-	if _, err := gate.Write([]byte("{")); err != nil {
-		t.Fatal(err)
-	}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	exited := make(chan error, 1)
-	go func() {
-		_, err := readClaudeLoginFingerprint(ctx, path)
-		exited <- err
-	}()
-	testSupportWaitFor("login reader to consume the FIFO header", func() struct{} {
-		for {
-			bytes, err := unix.IoctlGetInt(int(gate.Fd()), acpTestsFionread)
-			if err != nil {
-				panic(err)
-			}
-			if bytes == 0 {
-				return struct{}{}
-			}
-			goruntime.Gosched()
-		}
-	})
-	if err, returned := acpTestsTryRecv(exited); returned {
-		t.Fatalf("the gated read returned: %v", err)
-	}
-	stop()
-	select {
-	case <-exited:
-	case <-time.After(ioTimeout):
-		t.Fatal("a stalled credential read held runtime shutdown")
-	}
-}
-
-// Hard-won: #1515: supplemental credential evidence became a prerequisite for every prompt.
-func TestAPromptDoesNotWaitForAStalledLoginObservation(t *testing.T) {
-	home := t.TempDir()
-	path := filepath.Join(home, ".credentials.json")
-	gate := stalledReadFile(path)
-	defer gate.Close()
-	observationContext, abortObservation := context.WithCancel(context.Background())
-	defer abortObservation()
-	observation := make(chan error, 1)
-	go func() {
-		_, err := readClaudeLoginFingerprint(observationContext, path)
-		observation <- err
-	}()
-	client, bridgeStream := acpTestsDuplex(64 * 1024)
-	identity := &ClaudeLoginIdentity{}
-	prompts := make(chan int, 1)
-	go func() { prompts <- scriptedBridge(t, bridgeStream, filepath.Join(home, "harness-login"), identity) }()
-	requests := make(chan CommandRequest, 4)
-	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
-	spec := silentBridgeSpec(core.StallPolicy{})
-	spec.Harness = core.HarnessKindClaude
-	spec.LoginIdentity = identity
-	spec.Environment["CLAUDE_CONFIG_DIR"] = home
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-	defer driver.abort()
-	requests <- acpTestsPromptRequest("native-work", "work")
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		finished, ok := event.(core.RuntimeEventPromptFinished)
-		return ok && finished.RequestID == "native-work" && finished.StopReason == "error" &&
-			finished.Diagnostic != nil && finished.Diagnostic.LoginFingerprint == nil
-	})
-	close(requests)
-	if _, err := driver.wait(t, ioTimeout, "timed out waiting for prompt dispatch with unavailable credential evidence"); err != nil {
-		t.Fatal(err)
-	}
-	client.Close()
-	if count := acpTestsReceive(t, prompts, ioTimeout, "the bridge ends with its input"); count != 1 {
-		t.Fatalf("the harness must receive the prompt without waiting for metadata: %d prompts", count)
-	}
-	if err, returned := acpTestsTryRecv(observation); returned {
-		t.Fatalf("the stalled observation returned before it was aborted: %v", err)
-	}
-	abortObservation()
-	if err := acpTestsReceive(t, observation, ioTimeout, "the aborted observation returns"); err == nil {
-		t.Fatal("an aborted observation reports its cancellation")
 	}
 }
 

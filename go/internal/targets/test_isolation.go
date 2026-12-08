@@ -14,6 +14,7 @@ package targets
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,28 @@ import (
 // has no ignored tests; a Go port of a Rust `#[ignore]` case runs when this
 // is set and skips otherwise (Rust: libtest's `--ignored`).
 const IncludeIgnoredEnv = "MJ_TEST_INCLUDE_IGNORED"
+
+// globalLogChildEnvironment marks the child GlobalLogInIsolatedChild runs.
+const globalLogChildEnvironment = "MJ_GLOBAL_LOG_TEST_CHILD"
+
+// GlobalLogInIsolatedChild installs a global log handler in a child running
+// only the named test, so the log also has what other goroutines say.
+// Returns true in the child and false after the child passes.
+//
+// module and test name the test as TestName takes them; storeRoot is the
+// child's temporary store (Rust: a `tempfile::tempdir()`, which a Go test
+// takes from t.TempDir()).
+func GlobalLogInIsolatedChild(module string, test string, storeRoot string, handler slog.Handler) bool {
+	if os.Getenv(globalLogChildEnvironment) == "" {
+		NewIsolatedTest(TestName(module, test)).
+			Env(globalLogChildEnvironment, "1").
+			IsolatedStore(storeRoot).
+			Run()
+		return false
+	}
+	slog.SetDefault(slog.New(handler))
+	return true
+}
 
 // TestName is the name that selects one test of this binary, given its
 // module path (Rust: the `--exact` name from `module_path!()`).
