@@ -175,17 +175,6 @@ pub fn target_syncs_github_token(target: Option<&mj_core::state::TargetLocator>)
     target.is_some()
 }
 
-/// Revalidate a copied target while holding background admission: a lifecycle
-/// may have completed since the dashboard published its target list.
-pub fn credential_sync_target_is_current(
-    config: &Config,
-    mut state: State,
-    candidate: &CredentialSyncTarget,
-) -> bool {
-    state.sessions.retain(|id, _| id == &candidate.session_id);
-    credential_sync_targets(config, &state).contains(candidate)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

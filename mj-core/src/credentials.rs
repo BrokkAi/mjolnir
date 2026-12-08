@@ -15,7 +15,14 @@
 //! never enter the durable event stream or a checkpoint archive. Fingerprints
 //! and freshness timestamps are not secret and may appear in logs.
 
+mod delivery_machine;
 mod locking;
+pub use delivery_machine::{
+    Admission, CompletionFacts, Deferral, IntentFacts, LoginEnd, LoginReply, LoginStep, LoginView,
+    PinnedReading, RecordFacts, RefusalEvidence, RetryDecision, RetryFacts, TargetFacts,
+    desired_login, locked_evidence, login_step, refusal_verdict, retry_intent, retry_owner,
+    session_admission, session_copy_action, target_admission,
+};
 pub use locking::{
     CLAUDE_REFRESH_LOCK_WAIT, CredentialInstall, CredentialWriteGuard,
     canonical_login_is_replaced_by, install_credentials_if_newer, install_session_credentials,
@@ -1602,75 +1609,33 @@ impl RejectedLogins {
         current: Option<&LoginFingerprint>,
         actor_connected: bool,
     ) -> LoginFailureVerdict {
-        use LoginFailureVerdict::*;
         let Some(failure) = self
             .failures
             .get(&cause.session_id)
             .and_then(|session| session.get(&cause.ordinal))
             .filter(|failure| failure.matches(profile_id, cause))
         else {
-            return Unrefused {
+            return LoginFailureVerdict::Unrefused {
                 reason: "credential reconciliation has no result for this turn".into(),
             };
         };
-        let delivery = self.delivery_state(profile_id, &cause.session_id);
-        if delivery == Some(LoginDeliveryState::Pending) {
-            return Deciding;
-        }
-        // A view that predates the failed turn cannot say whether the worker
-        // owes its retry, and a connected actor that has published nothing
-        // since it connected will. The first publication follows without any
-        // worker action. A publication that carries no login, or one under
-        // another profile (the session moved after the failure), is still a
-        // publication: it resolves below, never here.
-        let published = self.held_logins.get(&cause.session_id);
-        if published.map_or(actor_connected, |view| {
-            view.observed_through < cause.ordinal
-        }) {
-            return Deciding;
-        }
-        // Only a view under the failed turn's profile speaks for its retry.
-        let observed = published.filter(|view| view.profile_id == profile_id);
-        let Some(conclusion) = &failure.conclusion else {
-            return Deciding;
-        };
-        let renewed = |delivery: Option<LoginDeliveryState>| {
-            let Some(failed) = failure.fingerprint.as_deref() else {
-                return Renewed;
-            };
-            let Some(worker) = observed.filter(|view| view.retry_intent.as_deref() == Some(failed))
-            else {
-                return Renewed;
-            };
-            // The delivery is no longer pending. Either the worker holds a
-            // login other than the rejected one and will submit, or the
-            // delivery ended without delivering and nothing else ends this.
-            match worker.held.as_deref() {
-                Some(held) if held != failed => RetryOwed,
-                _ => Unrefused {
-                    reason: match delivery {
-                        Some(LoginDeliveryState::Concluded { reason }) => {
-                            format!("the renewed login was not delivered to the worker: {reason}")
-                        }
-                        _ => "no delivery of the renewed login to the worker is recorded".into(),
-                    },
-                },
-            }
-        };
-        if let (Some(failed), Some(LoginFingerprint::AccessToken(current))) =
-            (&failure.fingerprint, current)
-            && failed != current
-        {
-            return renewed(delivery);
-        }
-        let verdict = match conclusion {
-            LoginConclusion::Refused(refused) => self.wake_verdict(refused, current),
-            conclusion => conclusion.verdict(),
-        };
-        match verdict {
-            Renewed => renewed(delivery),
-            verdict => verdict,
-        }
+        delivery_machine::hold_verdict(&delivery_machine::HoldFacts {
+            failed: failure.fingerprint.as_deref(),
+            conclusion: failure.conclusion.as_ref(),
+            delivery: self.delivery_state(profile_id, &cause.session_id),
+            view: self
+                .held_logins
+                .get(&cause.session_id)
+                .map(|view| delivery_machine::ViewFacts {
+                    observed_through: view.observed_through,
+                    same_profile: view.profile_id == profile_id,
+                    held: view.held.as_deref(),
+                    retry_intent: view.retry_intent.as_deref(),
+                }),
+            actor_connected,
+            cause_ordinal: cause.ordinal,
+            current,
+        })
     }
 
     pub fn wake_verdict(
@@ -1678,13 +1643,7 @@ impl RejectedLogins {
         staged: &LoginFingerprint,
         current: Option<&LoginFingerprint>,
     ) -> LoginFailureVerdict {
-        match current {
-            Some(current) if current == staged => LoginFailureVerdict::Refused,
-            Some(_) => LoginFailureVerdict::Renewed,
-            None => LoginFailureVerdict::Unrefused {
-                reason: "the current profile login could not be identified".into(),
-            },
-        }
+        delivery_machine::staged_login_verdict(staged, current)
     }
 
     /// Why a new session on this profile would fail to sign in, while its
