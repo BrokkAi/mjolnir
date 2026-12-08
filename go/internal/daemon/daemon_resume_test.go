@@ -1872,13 +1872,25 @@ func TestAGracefulStopWaitsForADestroyInFlight(t *testing.T) {
 	// stopped, the stretch a Codex parent's destroy was in when the restart
 	// came.
 	release := make(chan struct{})
+	started := make(chan struct{})
 	holding, err := state.startOrJoinLifecycle(ctx, parentID, lifecycleKindResume,
 		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(started)
 			<-release
 			return daemonLifecycleResultDone{}, nil
 		})
 	resumeMust(t, err)
 	defer holding.Close()
+	// Rust's current-thread test runtime runs the resume's task, which takes
+	// the session's admission, before the destroy task it spawns next. Goroutines
+	// run in parallel, so the test waits for the same fact: the destroy then
+	// finds the operation holding the parent instead of preempting one still
+	// waiting for admission.
+	select {
+	case <-started:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the earlier operation never started holding the parent")
+	}
 	destroy := make(chan error, 1)
 	go func() { destroy <- state.ForceDestroySession(ctx, parentID, controller.BranchDispositionKeep) }()
 	deadline := time.Now().Add(20 * time.Second)
