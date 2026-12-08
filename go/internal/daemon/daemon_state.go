@@ -163,7 +163,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		workspacesTx:          workspacesTx,
 		sessionManager:        sessionManager,
 		ownerField:            owner,
-		rejectedLogins:        controller.NewMutex(core.RejectedLogins{}),
+		rejectedLogins:        &sessionruntime.DeliveryRegistry{},
 		credentialTargets:     core.NewWatch([]core.CredentialSyncTarget{}),
 		availabilityRequested: controller.NewNotify(),
 		recentLaunch:          recentLaunch,

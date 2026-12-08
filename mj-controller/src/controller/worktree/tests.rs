@@ -84,7 +84,10 @@ fn copy_source_origin_refs_preserves_only_valid_origin_head() {
             assert_eq!(output.status, 1, "target={target:?}");
         }
     }
-    #[cfg(unix)]
+    // APFS rejects non-UTF-8 file names with EILSEQ, so this fixture can only
+    // be laid down on Unix filesystems that store names as bytes. Linux
+    // covers the byte-preserving ref copy this exercises.
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStringExt;
         let refs_dir = source.path().join(".git/refs/remotes/origin");

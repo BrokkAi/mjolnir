@@ -1724,6 +1724,17 @@ mod tests {
             &self,
             command: &mj_core::targets::CommandSpec,
         ) -> Result<mj_core::targets::CommandOutput> {
+            // The controller host's Keychain is not the fake target. Answer a
+            // login read as an absent item (security's exit status 44) so
+            // staging takes the no-login path instead of failing on whatever
+            // the machine running the tests holds.
+            if command.program == "security" {
+                return Ok(mj_core::targets::CommandOutput {
+                    status: 44,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                });
+            }
             let line = command.args.last().cloned().unwrap_or_default();
             let script = mj_core::targets::decode_powershell_command(&line).unwrap_or_default();
             self.commands.lock().unwrap().push(if script.is_empty() {

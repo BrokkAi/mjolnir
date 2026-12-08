@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -102,7 +101,7 @@ func (c *CredentialSyncSignalTracker) drainDue(now time.Time) []struct {
 	return drained
 }
 
-func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credentialSync *core.CredentialSyncHandle, rejected *controller.Mutex[core.RejectedLogins], now time.Time) {
+func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credentialSync *core.CredentialSyncHandle, rejected *sessionruntime.DeliveryRegistry, now time.Time) {
 	for _, due := range tracker.drainDue(now) {
 		profileID, cause := due.V0, due.V1
 		logins := rejected.Lock()

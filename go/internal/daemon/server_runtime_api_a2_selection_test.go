@@ -129,7 +129,7 @@ func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *r
 	backend = backend.withQuotaReports(controller.NewMutex(quotas))
 	backend = backend.withQuotaPublications(updates)
 	backend = backend.withQuotaRefresh(refreshes)
-	backend = backend.WithRejectedLogins(controller.NewMutex(core.RejectedLogins{}))
+	backend = backend.WithRejectedLogins(&sessionruntime.DeliveryRegistry{})
 	return &backend, exports
 }
 
