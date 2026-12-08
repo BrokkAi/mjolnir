@@ -18,9 +18,11 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
 
 - [x] (2026-12-08 01:30Z) Read-only reconnaissance by three child agents: a map of the Claude login life cycle, a map of the other harnesses and the shared profile-store machinery, and a catalogue of 87 fixed defects. Committed in `.agents/docs/login-model/`.
 - [x] (2026-12-08 01:50Z) Plan written.
-- [ ] Milestone L1: refresh and canonical replacement (single refresher, newest-wins install, lock slots).
+- [x] (2026-12-08) Milestone L1 subset landed on `origin/master` at `a618b6bb2` (overridden commit `1755f9b43`) after six review rounds: `refresh_decision` with one rule per harness, `install_outcome`, `lock_slot` (Codex's `auth.json.lock` recorded as data only), the clock fix, and the refresh model with 22 tests. Mjolnir does not take Codex's commit lock (#1839). Known defects filed: #1824, #1830, #1831, #1832 (being fixed), #1839; model limit #1841.
+- [ ] L1 follow-up: #1832 rebuilt on one Claude refresher per login slot with the stop-until-change rule (in progress in `.mj/worktrees/login-retry`).
 - [ ] Milestone L2: delivery, refusal and retry (each worker holds the current login; a refusal needs evidence; who retries an auth-failed turn).
-- [ ] Milestone L3: custody and harvest (copy or link, harvest on every stop path, retired-login receipts, reload recovery for the login).
+- [x] (2026-12-08) Milestone L3 subset landed at `a9b965595`: custody extraction, custody model (28 tests), four regression fixes; model limits #1834; EC2 limit #1829.
+- [ ] L3 follow-up: harvest rebuilt with a read permit and a durable pending-harvest receipt adopted by the coordinator (#1833, in progress in `.mj/worktrees/login-harvest`).
 - [x] (2026-12-08) Milestone L4: Codex 0.170.0 source read (`.agents/docs/login-model/codex-auth-behaviour.md`) and end-to-end check `tests/e2e/codex_linked_login.py` landed at `438099514` after seven review rounds; remaining test-fidelity findings recorded in #1827 under the user's approval. Linked sharing is still safe: Codex saves by temp file and rename after resolving the symlink, rereads before a forced refresh, and takes a cross-process `auth.json.lock` (a 5 s polled try-lock) for the commit only, never the exchange.
 - [ ] Parent integration: review, land each milestone, check CI.
 
@@ -180,3 +182,4 @@ Revision note (2026-12-08): recorded L4's landing, the Codex try-lock finding an
 Revision note (2026-12-08): recorded the L3 check-in decision to land the clean subset and rebuild the harvest with a read permit (#1833).
 Revision note (2026-12-08): recorded L3's subset landing and the L1 check-in decision to rebuild #1832 on one refresher per login slot.
 Revision note (2026-12-08): recorded dropping the Codex commit lock (#1839) and the stop-until-change rule for #1832.
+Revision note (2026-12-08): recorded the L1 and L3 subset landings and their follow-ups.
