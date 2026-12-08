@@ -179,3 +179,96 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		t.Fatal(err)
 	}
 }
+
+func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testing.T) {
+	const child = "MJ_TEST_UNPARK_UNAVAILABLE_MAIL"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail",
+		)).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	if err := SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewRecoveryGate()
+	for _, checkpoint := range []bool{false, true} {
+		id := "unrecoverable"
+		if checkpoint {
+			id = "recoverable"
+		}
+		record := session(id, "project")
+		record.State = core.SessionStateParked
+		record.Checkpoint = nil
+		relation := testSubagent(parent.ID, id)
+		if err := SaveSubagentSession(&record, &relation); err != nil {
+			t.Fatal(err)
+		}
+		if checkpoint {
+			if _, err := PublishGeneration(id, 1, 1, "fixture", "{}", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerReplacement)
+		if refusal != nil {
+			t.Fatalf("worker replacement refused for %s: %+v", id, refusal)
+		}
+		permit, err := WorkerPermitAcquire(context.Background(), id, attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := WorkerRestartIntent{OperationID: permit.OperationID(), Target: record.Target, DesiredBuild: "fixture"}
+		ctx := permit.ScopeBlocking(context.Background())
+		if err := BeginSubagentUnpark(ctx, id, &intent, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		event := func(suffix string) core.MailboxEvent {
+			return mailboxTestParentEvent("subagent-message-" + id + "-" + suffix)
+		}
+		unattempted, attempted := event("unattempted"), event("attempted")
+		if _, err := EnqueueMailboxEvent(unattempted.Key, id, mailboxTestEventJSON(t, unattempted), true, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnqueuePeerMailboxEvent(attempted.Key, id, mailboxTestEventJSON(t, attempted), true, true, "peer"); err != nil {
+			t.Fatal(err)
+		}
+		if err := FailSubagentUnpark(ctx, id, intent.OperationID, SubagentUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := LoadSessionRecord(id)
+		if err != nil || stored == nil {
+			t.Fatalf("load %s: %v, %v", id, stored, err)
+		}
+		if stored.State != core.SessionStateError || stored.Archived == checkpoint {
+			t.Fatalf("%s: state %s archived %v", id, stored.State, stored.Archived)
+		}
+		state, uncertain, err := MailboxDeliveryStateAndUncertainty(id, attempted.Key)
+		if err != nil || state != (MailboxDeliveryStatePending{}) || (uncertain != nil) == checkpoint {
+			t.Fatalf("%s: attempted %#v %v, %v", id, state, uncertain, err)
+		}
+		state, uncertain, err = MailboxDeliveryStateAndUncertainty(id, unattempted.Key)
+		if err != nil || uncertain != nil {
+			t.Fatalf("%s: unattempted %#v %v, %v", id, state, uncertain, err)
+		}
+		if checkpoint {
+			if state != (MailboxDeliveryStatePending{}) {
+				t.Fatalf("%s: unattempted %#v", id, state)
+			}
+		} else {
+			failed, ok := state.(MailboxDeliveryStateFailed)
+			if !ok || !strings.Contains(failed.Value, core.FailedChildCloseGuidance) {
+				t.Fatalf("%s: expected failed unattempted mail: %#v", id, state)
+			}
+		}
+		permit.Release()
+		attempt.Release()
+	}
+}

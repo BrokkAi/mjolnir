@@ -1518,6 +1518,26 @@ func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
 	saveToolAt(t, worker.ID, "gh issue comment 10 -R acme/repo --body old", "https://github.com/acme/repo/issues/10#issuecomment-1", "completed", 1_767_225_630_000)
 	item := seenGithubItem(t, 10, "item", "2025-01-01T00:00:00Z", false)
 	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	// The session subscribes to a query before it clears, in a request that a
+	// later daemon may replay.
+	subscriber := owner
+	withProjectRepo(&subscriber, "acme", "repo")
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	for _, number := range []uint64{10, 11} {
+		fake.items = append(fake.items, githubItem(number, number, "item", "2025-01-01T00:00:00Z", false))
+	}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	state := core.NewStateState()
+	state.Sessions.Insert(owner.ID, subscriber)
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	host := &subscribeHost{state: state, config: config, enabled: true}
+	ctx := context.Background()
+	beforeClear, afterClear := int64(1_767_225_601_000), int64(1_767_225_603_000)
+	first := must(SubscribeSessionQuery(ctx, host, owner.ID, "is:issue", false, "made-before", &beforeClear))
 	stale := registration("acme", "repo", &owner, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)
 	clear := core.MaterializedSessionMutation{
 		ClearMailbox: true,
@@ -1533,6 +1553,22 @@ func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
 	assertTrue(t, !must(store.CommitGithubWatchRegistration(stale)), "a registration from before the clear must be refused")
 	mustNil(t, scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &owner))
 	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "a worker action from before the clear must not subscribe")
+	// A request queued before the clear and replayed after it installs
+	// nothing, in either form, unless it already made its subscription.
+	refused := "this gh_subscribe request was made before the conversation was cleared, so it was not applied; call gh_subscribe again to subscribe"
+	_, err := SubscribeSessionQuery(ctx, host, owner.ID, "is:issue", false, "never-made", &beforeClear)
+	assertTrue(t, err != nil && err.Error() == refused, "a replayed query request: ", err)
+	_, err = SubscribeSessionAt(ctx, host, owner.ID, "acme/repo#11", &beforeClear)
+	assertTrue(t, err != nil && err.Error() == refused, "a replayed item request: ", err)
+	replayed := must(SubscribeSessionQuery(ctx, host, owner.ID, "is:issue", false, "made-before", &beforeClear))
+	assertEqual(t, replayed.SubscriptionID, first.SubscriptionID, "a request that already produced its subscription returns it")
+	assertTrue(t, len(must(ListSessionQueries(owner.ID))) == 0)
+	assertTrue(t, len(githubSubscriptions(t, 11)) == 0)
+	// A request made after the clear is applied.
+	must(SubscribeSessionQuery(ctx, host, owner.ID, "is:issue", false, "after", &afterClear))
+	must(SubscribeSessionAt(ctx, host, owner.ID, "acme/repo#11", &afterClear))
+	assertTrue(t, len(must(ListSessionQueries(owner.ID))) == 1)
+	assertTrue(t, len(githubSubscriptions(t, 11)) == 1)
 }
 
 func TestTransientHydrationFailureKeepsToolCursorForRetry(t *testing.T) {
@@ -1717,4 +1753,334 @@ func TestOwnershipFollowsWorkerAncestryAndRejectsCyclesAndReviewers(t *testing.T
 	state.Subagents.GetMut("worker").ParentSessionID = "worker"
 	_, ok = resolveSubscriptionOwner(&state, "worker")
 	assertTrue(t, !ok, "a cycle has no subscription owner")
+}
+
+const (
+	queryBefore = "2025-06-01T00:00:00Z"
+	queryAfter  = "2090-01-01T00:00:00Z"
+)
+
+func queryItem(number uint64, labels []string, createdAt, updatedAt string, pullRequest bool) map[string]any {
+	item := githubItem(number, number, fmt.Sprintf("Item %d", number), createdAt, pullRequest)
+	item["updated_at"] = updatedAt
+	item["state"] = "open"
+	entries := []any{}
+	for _, name := range labels {
+		entries = append(entries, map[string]any{"name": name})
+	}
+	item["labels"] = entries
+	item["assignees"] = []any{}
+	return item
+}
+
+// queryFixture is a live session in acme/repo whose feed cursor starts after
+// the old items, so only items updated later are read by the feed.
+type queryFixture struct {
+	t       *testing.T
+	fake    *fakeGithub
+	host    *subscribeHost
+	session core.SessionRecord
+	server  *httptest.Server
+}
+
+func startQueryFixture(t *testing.T, sessionID string) *queryFixture {
+	t.Helper()
+	cursor := "2026-01-01T00:00:00Z"
+	return startQueryFixtureWithCursor(t, sessionID, &cursor)
+}
+
+// startQueryFixtureWithCursor: cursor is when the repository was last polled;
+// nil if it never was.
+func startQueryFixtureWithCursor(t *testing.T, sessionID string, cursor *string) *queryFixture {
+	t.Helper()
+	session := store.TestSession(sessionID, "project")
+	session.State = core.SessionStateRunning
+	withProjectRepo(&session, "acme", "repo")
+	mustNil(t, store.SaveSession(&session))
+	if cursor != nil {
+		must(store.GithubRepoCursorFor("acme", "repo"))
+		mustNil(t, store.SeedGithubRepoStart("acme", "repo", *cursor))
+	}
+	fake := newFakeGithub(t)
+	api, server := startFakeGithub(t, fake)
+	t.Cleanup(server.Close)
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	return &queryFixture{t: t, fake: fake, host: &subscribeHost{state: state, config: config, enabled: true}, session: session, server: server}
+}
+
+func (f *queryFixture) add(item map[string]any) {
+	f.fake.mu.Lock()
+	defer f.fake.mu.Unlock()
+	f.fake.items = append(f.fake.items, item)
+}
+
+func (f *queryFixture) update(number uint64, change func(item map[string]any)) {
+	f.fake.mu.Lock()
+	defer f.fake.mu.Unlock()
+	for _, item := range f.fake.items {
+		if item["number"].(uint64) == number {
+			change(item)
+			return
+		}
+	}
+	f.t.Fatalf("no item %d", number)
+}
+
+var queryRequests atomic.Int64
+
+// subscribe is a subscribe request of its own, as each tool call is.
+func (f *queryFixture) subscribe(query string, follow bool) GithubQuerySubscribeResult {
+	return f.subscribeAs(fmt.Sprintf("request-%d", queryRequests.Add(1)-1), query, follow)
+}
+
+// subscribeAs is the delegation request requestID, which a replay repeats.
+func (f *queryFixture) subscribeAs(requestID, query string, follow bool) GithubQuerySubscribeResult {
+	f.t.Helper()
+	return must(SubscribeSessionQuery(context.Background(), f.host, f.session.ID, query, follow, requestID, nil))
+}
+
+func (f *queryFixture) poll() {
+	f.t.Helper()
+	mustNil(f.t, pollCycle(context.Background(), f.host, f.host.GithubWatchSnapshot()))
+}
+
+// reported is the numbers of the items reported to the session so far, in
+// order.
+func (f *queryFixture) reported() []uint64 {
+	f.t.Helper()
+	type entry struct {
+		key    string
+		number uint64
+	}
+	var events []entry
+	for _, pending := range pendingMailboxEvents(f.t, 100) {
+		if pending.TargetSessionID != f.session.ID || !strings.HasPrefix(pending.EventKey, "github-query:") {
+			continue
+		}
+		event := decodeMailboxEvent(f.t, pending.EventJSON)
+		match, ok := event.Body.(core.MailboxEventBodyGithubQueryMatch)
+		if !ok {
+			f.t.Fatalf("not a query match: %#v", event.Body)
+		}
+		events = append(events, entry{pending.EventKey, match.Number})
+	}
+	slices.SortFunc(events, func(a, b entry) int { return strings.Compare(a.key, b.key) })
+	numbers := []uint64{}
+	for _, e := range events {
+		numbers = append(numbers, e.number)
+	}
+	return numbers
+}
+
+func TestQuerySubscriptionReportsEachNewItemOnceWhenItFirstMatches(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	fixture := startQueryFixture(t, "query-new")
+	result := fixture.subscribe("is:issue label:bug", false)
+	assertEqual(t, result.SubscriptionID, "ghq-1")
+	assertEqual(t, result.Repository, "acme/repo")
+	assertEqual(t, result.Query, "repo:acme/repo is:issue label:bug")
+	assertEqual(t, result.Interpretation, "issues in acme/repo with label \"bug\"")
+	// Existing items that match, gain the label, or are edited after
+	// subscribing are not new, so they are never reported.
+	fixture.add(queryItem(1, []string{"bug"}, queryBefore, "2090-01-01T00:00:01Z", false))
+	fixture.add(queryItem(2, []string{"bug"}, queryBefore, "2090-01-01T00:00:02Z", false))
+	fixture.poll()
+	assertTrue(t, len(fixture.reported()) == 0, "reported ", fixture.reported())
+	// A new match is reported once; later changes to it are not.
+	fixture.add(queryItem(4, []string{"bug"}, "2090-01-01T00:00:03Z", "2090-01-01T00:00:03Z", false))
+	// A new item that does not match when opened and gains the label later is
+	// reported at that point.
+	fixture.add(queryItem(5, nil, "2090-01-01T00:00:04Z", "2090-01-01T00:00:04Z", false))
+	fixture.add(queryItem(6, []string{"bug"}, "2090-01-01T00:00:04Z", "2090-01-01T00:00:04Z", true))
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{4}), "reported ", fixture.reported())
+	fixture.update(5, func(item map[string]any) {
+		for key := range item {
+			delete(item, key)
+		}
+		for key, value := range queryItem(5, []string{"bug"}, "2090-01-01T00:00:04Z", "2090-01-01T00:00:05Z", false) {
+			item[key] = value
+		}
+	})
+	fixture.update(4, func(item map[string]any) { item["updated_at"] = "2090-01-01T00:00:06Z" })
+	fixture.poll()
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{4, 5}), "reported ", fixture.reported())
+}
+
+func TestQuerySubscriptionsCoverOnlyTheSessionsOwnRepositories(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	fixture := startQueryFixture(t, "query-scope")
+	for _, query := range []string{
+		"repo:other/repo is:issue",
+		"https://github.com/other/repo/issues?q=is%3Aissue",
+	} {
+		_, err := SubscribeSessionQuery(context.Background(), fixture.host, fixture.session.ID, query, false, "refused", nil)
+		assertTrue(t, err != nil && err.Error() == "query subscriptions cover this session's GitHub repositories (acme/repo); other/repo is not one of them. Start a session on other/repo to watch it.", err)
+	}
+	// A session without GitHub credentials is refused too: the feed is read
+	// with Mjolnir's own.
+	state := fixture.host.state
+	record := state.Sessions.GetMut(fixture.session.ID)
+	record.NoGithubCredentials = true
+	host := &subscribeHost{state: state, config: fixture.host.config, enabled: true}
+	_, err := SubscribeSessionQuery(context.Background(), host, fixture.session.ID, "is:issue", false, "refused", nil)
+	assertTrue(t, err != nil && strings.HasPrefix(err.Error(),
+		"this session was started with --no-github-credentials, so it cannot subscribe to GitHub queries:"), err)
+	assertTrue(t, len(must(ListSessionQueries(fixture.session.ID))) == 0)
+}
+
+// cutoffOf is the subscription's cutoff, as the store saved it.
+func cutoffOf(t *testing.T, fixture *queryFixture) string {
+	t.Helper()
+	return must(store.ListGithubQuerySubscriptions(fixture.session.ID))[0].CreatedAt
+}
+
+// The cutoff is the later of the clock and the feed cursor, and the feed
+// reads everything after its cursor, so these three cursors cover the cases.
+
+func TestAnUnpolledRepositoryGetsItsCursorWhenAQuerySubscribes(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	fixture := startQueryFixtureWithCursor(t, "query-unpolled", nil)
+	fixture.subscribe("is:issue label:bug", false)
+	cutoff := cutoffOf(t, fixture)
+	// Subscribing created the cursor, at the cutoff; the first poll does not.
+	assertEqual(t, must(store.GithubRepoCursorFor("acme", "repo")).UpdatedAt, cutoff)
+	// Created in the cutoff's second, before the first poll.
+	fixture.add(queryItem(1, []string{"bug"}, cutoff, cutoff, false))
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{1}), "reported ", fixture.reported())
+}
+
+func TestAStaleCursorDoesNotReportItemsCreatedBeforeSubscribing(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	hourAgo := formatSecondsZ(time.Now().Add(-time.Hour))
+	fixture := startQueryFixtureWithCursor(t, "query-stale", &hourAgo)
+	// The catch-up read returns this one, which existed before subscribing.
+	halfHourAgo := formatSecondsZ(time.Now().Add(-30 * time.Minute))
+	fixture.add(queryItem(1, []string{"bug"}, halfHourAgo, halfHourAgo, false))
+	fixture.subscribe("is:issue label:bug", false)
+	cutoff := cutoffOf(t, fixture)
+	assertTrue(t, timestampPrecedes(hourAgo, cutoff))
+	fixture.add(queryItem(2, []string{"bug"}, cutoff, cutoff, false))
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{2}), "reported ", fixture.reported())
+}
+
+func TestACursorAheadOfTheClockSetsTheCutoff(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	// Feed items dated a minute ahead, as with a GitHub clock ahead of ours.
+	ahead := formatSecondsZ(time.Now().Add(time.Minute))
+	fixture := startQueryFixtureWithCursor(t, "query-ahead", &ahead)
+	// Stored by the feed before the subscription, created at the cursor.
+	atCutoff := parsedGithubItem(t, queryItem(1, []string{"bug"}, ahead, ahead, false))
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", atCutoff))
+	fixture.subscribe("is:issue label:bug", false)
+	assertEqual(t, cutoffOf(t, fixture), ahead)
+	fixture.add(queryItem(1, []string{"bug"}, ahead, ahead, false))
+	// Created before the cutoff, but returned by the same read.
+	before := formatSecondsZ(time.Now().Add(30 * time.Second))
+	fixture.add(queryItem(2, []string{"bug"}, before, ahead, false))
+	fixture.poll()
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{1}), "the item at the cutoff is reported once by the next read: ", fixture.reported())
+}
+
+func TestQuerySubscriptionWithFollowDeliversCommentsOnTheMatch(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	fixture := startQueryFixture(t, "query-follow")
+	fixture.subscribe("is:issue label:bug", true)
+	fixture.add(queryItem(20, []string{"bug"}, queryAfter, queryAfter, false))
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{20}), "reported ", fixture.reported())
+	subscribers := must(store.LoadGithubWatchSubscriptions("acme", "repo", 20))
+	assertTrue(t, len(subscribers) == 1)
+	assertEqual(t, subscribers[0].SessionID, fixture.session.ID)
+	assertEqual(t, subscribers[0].Role, store.GithubSubscriptionRoleParticipant)
+	later := "2090-01-01T00:00:10Z"
+	commented := "2090-01-01T00:00:20Z"
+	fixture.update(20, func(item map[string]any) { item["updated_at"] = later })
+	fixture.fake.mu.Lock()
+	fixture.fake.timelines[20] = []map[string]any{{"event": "commented", "id": 5, "created_at": commented,
+		"user": map[string]any{"login": "other"}, "body": "me too"}}
+	fixture.fake.mu.Unlock()
+	fixture.poll()
+	delivered := false
+	for _, entry := range pendingMailboxEvents(t, 100) {
+		if entry.TargetSessionID == fixture.session.ID && strings.HasPrefix(entry.EventKey, "github:acme/repo#20:comment:5") {
+			delivered = true
+		}
+	}
+	assertTrue(t, delivered, "the comment on the followed match is delivered")
+	// Reading the matching item again does not register it again, which would
+	// move its timeline cursor back to the item's `updated_at`.
+	timelineAt := func() string { return must(store.LoadGithubWatches("acme", "repo"))[0].TimelineAt }
+	assertEqual(t, timelineAt(), commented)
+	// Read again straight away, before any timeline poll could restore it.
+	item := parsedGithubItem(t, queryItem(20, []string{"bug"}, queryAfter, later, false))
+	mustNil(t, store.RecordGithubPage("acme", "repo", []store.GithubSeenItem{item}, store.GithubFeedProgressMain{Through: later}, newQueryMatcher()))
+	assertEqual(t, timelineAt(), commented)
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{20}), "reported ", fixture.reported())
+}
+
+func TestUnsubscribingStopsQueryMatchesAndOnlyTheOwnerCan(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	fixture := startQueryFixture(t, "query-cancel")
+	first := fixture.subscribeAs("request-first", "is:issue label:bug", false)
+	// Asking again in another request finds the same one.
+	again := fixture.subscribe("is:issue label:bug", false)
+	assertEqual(t, again.SubscriptionID, first.SubscriptionID)
+	listed := must(ListSessionQueries(fixture.session.ID))
+	assertTrue(t, len(listed) == 1)
+	assertEqual(t, listed[0].SubscriptionID, first.SubscriptionID)
+	assertTrue(t, UnsubscribeSessionQuery("someone-else", first.SubscriptionID) != nil)
+	assertTrue(t, UnsubscribeSessionQuery(fixture.session.ID, "ghq-99") != nil)
+	assertTrue(t, UnsubscribeSessionQuery(fixture.session.ID, "7") != nil)
+	mustNil(t, UnsubscribeSessionQuery(fixture.session.ID, first.SubscriptionID))
+	// A replay after a lost reply cancels again and still succeeds, but
+	// neither another session nor an id never handed out is cancelled.
+	mustNil(t, UnsubscribeSessionQuery(fixture.session.ID, first.SubscriptionID))
+	assertTrue(t, UnsubscribeSessionQuery("someone-else", first.SubscriptionID) != nil)
+	assertTrue(t, UnsubscribeSessionQuery(fixture.session.ID, "ghq-99") != nil)
+	assertTrue(t, len(must(ListSessionQueries(fixture.session.ID))) == 0)
+	fixture.add(queryItem(30, []string{"bug"}, queryAfter, queryAfter, false))
+	fixture.poll()
+	assertTrue(t, len(fixture.reported()) == 0, "reported ", fixture.reported())
+	// A replay of the first request, after the daemon handed off before its
+	// reply was recorded and the subscription was cancelled, returns the
+	// original outcome and creates nothing.
+	replayed := fixture.subscribeAs("request-first", "is:issue label:bug", false)
+	assertEqual(t, replayed.SubscriptionID, first.SubscriptionID)
+	assertTrue(t, len(must(ListSessionQueries(fixture.session.ID))) == 0)
+	fixture.add(queryItem(31, []string{"bug"}, queryAfter, queryAfter, false))
+	fixture.poll()
+	assertTrue(t, len(fixture.reported()) == 0, "reported ", fixture.reported())
+	// The id of a cancelled subscription is not reused, and a request of its
+	// own for the same query is a new subscription.
+	second := fixture.subscribeAs("request-second", "is:issue label:bug", false)
+	assertEqual(t, second.SubscriptionID, "ghq-2")
 }

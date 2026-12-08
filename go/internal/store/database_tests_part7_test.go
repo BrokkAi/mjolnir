@@ -26,9 +26,10 @@ func TestOldReviewRowsLoadWithoutFindingsAndRecoveryKeepsNewFindings(t *testing.
 	dtEqual(t, len(state.PushFindings), 0)
 	dtEqual(t, len(state.OpenReviews), 0)
 	state.PushFindings = []core.PushFindingsRecord{{
-		ReviewID:  "review-1",
-		Trees:     map[string][2]string{"/workspace/app": {"tree-1", "head-1"}},
-		Synthesis: "fix the regression",
+		BaseCommits: map[string]string{"/workspace/app": "base-1"},
+		ReviewID:    "review-1",
+		Trees:       map[string][2]string{"/workspace/app": {"tree-1", "head-1"}},
+		Synthesis:   "fix the regression",
 	}}
 	state.OpenReviews = []core.OpenReview{{Active: dtPtr("interrupted")}}
 	dtOK(t, saveTurnReviewStateIn(database, "session-1", &state))
