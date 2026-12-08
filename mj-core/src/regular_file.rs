@@ -14,7 +14,9 @@ use std::path::Path;
 /// What reading one path found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RegularFile {
-    /// Nothing is there (including a link to nothing).
+    /// Nothing is there (including a link to nothing). A path whose parent is
+    /// not a directory is an error, not absent: it means the path is broken,
+    /// not that the file is missing.
     Absent,
     /// Something is there that is not a regular file once links are resolved: a
     /// FIFO, a socket, a device or a directory. It was not read.
@@ -36,12 +38,7 @@ pub fn read_regular_file(path: &Path) -> io::Result<RegularFile> {
     }
     let mut file = match options.open(path) {
         Ok(file) => file,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(RegularFile::Absent);
         }
         Err(error) if open_refused_for_not_being_a_file(path, &error) => {

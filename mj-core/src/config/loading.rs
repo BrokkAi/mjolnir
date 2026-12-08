@@ -625,33 +625,54 @@ pub fn create_owner_only_directory(directory: &Path) -> Result<()> {
         .with_context(|| format!("create {}", directory.display()))
 }
 
-/// Create `directory` and every missing parent, and make each directory that
-/// was created durable: the directory itself and its entry in its parent, so a
-/// crash cannot leave a credential written below them with no way to reach it.
-/// `owner_only` creates them as [`create_owner_only_directory`] does. Used for
-/// the directories a credential write goes into.
+/// Create `directory` and every missing parent, and make the whole path
+/// durable: each directory and its entry in its parent, so a crash cannot leave
+/// a credential written below them with no way to reach it. `owner_only`
+/// creates them as [`create_owner_only_directory`] does. Used for the
+/// directories a credential write goes into.
+///
+/// Every directory on the path is synced on every call, not only the ones this
+/// call created: another writer may have created one a moment ago and not
+/// synced it yet, and a retry after a failed sync must sync again. These writes
+/// are rare, so the extra directory syncs cost nothing that matters. The walk
+/// stops at an ancestor this process may not open: it can always read the
+/// directories it creates, so such a directory was not created by it.
 pub fn create_directories_durably(directory: &Path, owner_only: bool) -> Result<()> {
-    let mut missing = Vec::new();
-    let mut at = directory;
-    while !at.as_os_str().is_empty() && !at.exists() {
-        missing.push(at);
-        match at.parent() {
-            Some(parent) => at = parent,
-            None => break,
-        }
-    }
     if owner_only {
         create_owner_only_directory(directory)?;
     } else {
         fs::create_dir_all(directory).with_context(|| format!("create {}", directory.display()))?;
     }
-    for created in missing.into_iter().rev() {
-        sync_directory(created)?;
-        if let Some(parent) = created
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            sync_directory(parent)?;
+    #[cfg(unix)]
+    {
+        let mut at = Some(directory);
+        while let Some(current) = at {
+            // A relative path's last parent is the empty path: the working
+            // directory, as `atomic_write_with_parent` treats it.
+            let current = if current.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                current
+            };
+            match File::open(current) {
+                Ok(handle) => handle
+                    .sync_all()
+                    .with_context(|| format!("sync directory {}", current.display()))?,
+                Err(error)
+                    if current != directory
+                        && error.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    break;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("sync directory {}", current.display()));
+                }
+            }
+            if current == Path::new(".") {
+                break;
+            }
+            at = current.parent();
         }
     }
     Ok(())

@@ -2066,11 +2066,14 @@ pub fn read_copied_login(kind: HarnessKind, home: &Path) -> Result<Option<Vec<u8
             Err(error) => return Err(error.into()),
         }
     }
-    // The walk above already skipped anything that was not a regular file; a
-    // path swapped since then is skipped the same way.
-    match crate::regular_file::read_regular_file(&path)? {
-        RegularFile::Bytes(bytes) => Ok(Some(bytes)),
-        RegularFile::Absent | RegularFile::NotRegular => Ok(None),
+    // The walk above already skipped anything that was not a regular file, or a
+    // component that was not a directory; a path swapped since then is skipped
+    // the same way.
+    match crate::regular_file::read_regular_file(&path) {
+        Ok(RegularFile::Bytes(bytes)) => Ok(Some(bytes)),
+        Ok(RegularFile::Absent | RegularFile::NotRegular) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
