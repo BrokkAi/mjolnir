@@ -261,7 +261,7 @@ fn resolve_directory_roots(
             .with_context(|| format!("resolve project directory {}", path.display()))?
     } else {
         anyhow::ensure!(
-            crate::target_path::is_absolute(path),
+            crate::target_path::is_absolute(path) || crate::target_path::is_windows_absolute(path),
             "remote project directory must be absolute"
         );
         path.to_owned()
@@ -312,7 +312,7 @@ fn resolve_directory_roots(
     let mut roots = text.lines();
     let checkout_root = roots.next().context("Git omitted the checkout root")?;
     anyhow::ensure!(
-        crate::target_path::is_absolute_on_host_or_target(Path::new(checkout_root)),
+        crate::target_path::is_project_absolute(Path::new(checkout_root)),
         "Git returned a non-absolute checkout root: {checkout_root}"
     );
     let checkout_root = if host.is_none() {
@@ -863,6 +863,13 @@ mod tests {
     #[test]
     fn remote_directory_resolution_supports_subdirectories_and_linked_checkouts() {
         for (selected, output, checkout, repository) in [
+            // A Windows host's Git prints drive paths with `/`.
+            (
+                r"C:\work\repo\sub",
+                "C:/work/repo\nC:/work/repo/.git\n",
+                "C:/work/repo",
+                "C:/work/repo",
+            ),
             (
                 "/projects/app/subdir",
                 "/projects/app\n/projects/app/.git\n",

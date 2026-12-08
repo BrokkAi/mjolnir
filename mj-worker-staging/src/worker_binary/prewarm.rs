@@ -24,7 +24,10 @@ pub fn shared_content_ssh(locator: &targets::TargetLocator) -> Option<&SshTarget
         | targets::TargetLocator::SshHostBare { ssh, .. }
         | targets::TargetLocator::SshPodman { ssh, .. }
         | targets::TargetLocator::SshDocker { ssh, .. }
-        | targets::TargetLocator::SshAppleContainer { ssh, .. } => Some(ssh),
+        | targets::TargetLocator::SshAppleContainer { ssh, .. } => {
+            // A Windows host has no shared profile store to offer.
+            Some(ssh).filter(|ssh| !ssh.os.is_windows())
+        }
         _ => None,
     }
 }

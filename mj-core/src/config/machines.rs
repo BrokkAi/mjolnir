@@ -448,6 +448,9 @@ pub fn resolve_target(
             Machine::Local { .. } => Ok(TargetTemplate::LocalPodman {
                 container: with_cache(container),
             }),
+            Machine::Ssh { ssh, .. } if ssh.os.is_windows() => {
+                bail!("target {id:?}: a Windows SSH machine runs a bare harness only")
+            }
             Machine::Ssh { ssh, .. } => Ok(TargetTemplate::SshPodman {
                 ssh: ssh.clone(),
                 container: with_cache(container),
@@ -460,6 +463,9 @@ pub fn resolve_target(
             Machine::Local { .. } => Ok(TargetTemplate::LocalDocker {
                 container: with_cache(container),
             }),
+            Machine::Ssh { ssh, .. } if ssh.os.is_windows() => {
+                bail!("target {id:?}: a Windows SSH machine runs a bare harness only")
+            }
             Machine::Ssh { ssh, .. } => Ok(TargetTemplate::SshDocker {
                 ssh: ssh.clone(),
                 container: with_cache(container),
@@ -472,6 +478,9 @@ pub fn resolve_target(
             Machine::Local { .. } => Ok(TargetTemplate::AppleContainer {
                 container: with_cache(container),
             }),
+            Machine::Ssh { ssh, .. } if ssh.os.is_windows() => {
+                bail!("target {id:?}: a Windows SSH machine runs a bare harness only")
+            }
             Machine::Ssh { ssh, .. } => Ok(TargetTemplate::SshAppleContainer {
                 ssh: ssh.clone(),
                 container: with_cache(container),
@@ -483,6 +492,9 @@ pub fn resolve_target(
         StoredTarget::Nitro { container, .. } => match &machine {
             Machine::Local { .. } => {
                 bail!("target {id:?}: a Nitro sandbox runs on an SSH machine, not on this machine")
+            }
+            Machine::Ssh { ssh, .. } if ssh.os.is_windows() => {
+                bail!("target {id:?}: a Windows SSH machine runs a bare harness only")
             }
             Machine::Ssh { ssh, .. } => Ok(TargetTemplate::SshNitro {
                 ssh: ssh.clone(),

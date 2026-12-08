@@ -73,7 +73,7 @@ pub fn store_project_location(location: &ProjectLocation) -> Result<()> {
                 &location.repository_root,
             ]
             .iter()
-            .all(|path| mj_core::target_path::is_absolute_on_host_or_target(path)),
+            .all(|path| mj_core::target_path::is_project_absolute(path)),
         "project location on {:?} must contain absolute directory, checkout, and repository paths",
         location.host
     );

@@ -41,6 +41,7 @@ pub fn podman_install_fixture() -> PodmanInstallFixture {
             ssh: SshTarget {
                 destination: "user@example.test".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             container_id: "a".repeat(64),
             workspace_storage: Default::default(),

@@ -349,6 +349,7 @@ impl Controller {
         SessionRecord,
         Option<mj_checkpoint::mirror::TransientArchive>,
     )> {
+        self.ensure_supported_on_windows_target(&record.id, None, "checkpoint")?;
         let mut record = record.clone();
         let selection = crate::controller::resume::select_restore_source(
             &record,

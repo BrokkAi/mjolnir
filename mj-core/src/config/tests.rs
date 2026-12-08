@@ -2093,6 +2093,7 @@ fn raw_ssh_permissions_are_required_and_podman_rejects_them() {
         user: None,
         identity_file: None,
         extra_args: Vec::new(),
+        os: Default::default(),
     };
     config.targets = BTreeMap::from([
         (
@@ -2133,6 +2134,7 @@ fn raw_ssh_permissions_are_required_and_podman_rejects_them() {
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             workspace_prefix: default_named_machine_prefix(),
             build_cache: None,
@@ -2214,6 +2216,52 @@ fn version_seven_profiles_upgrade_enabled_and_disabled_round_trips_explicitly() 
     let disabled = fs::read_to_string(&path).unwrap();
     assert!(disabled.contains("enabled = false"), "{disabled}");
     assert!(!Config::load_from(&path).unwrap().profiles["work"].enabled);
+}
+
+/// A Windows SSH machine runs a bare harness: every container runtime on it is
+/// refused when the file loads, and a template built another way fails
+/// validation.
+#[test]
+fn a_windows_ssh_machine_accepts_only_a_bare_runtime() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let file = |runtime: &str| {
+        format!(
+            "version = {CONFIG_VERSION}\n[machines.win]\nkind = \"ssh\"\nhost = \"win.test\"\nos = \"windows\"\n\
+             [targets.t]\nmachine = \"win\"\n{runtime}\n"
+        )
+    };
+    fs::write(&path, file("kind = \"bare\"")).unwrap();
+    let config = Config::load_from(&path).unwrap();
+    assert!(config.targets["t"].ssh_host_os().is_windows());
+    for kind in ["podman", "docker", "apple-container", "nitro"] {
+        fs::write(&path, file(&format!("kind = \"{kind}\"\nimage = \"a:1\""))).unwrap();
+        let error = Config::load_from(&path).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("a Windows SSH machine runs a bare harness only"),
+            "{kind}: {error:#}"
+        );
+    }
+    // A template that never went through a machine is checked too.
+    let mut config = Config::default();
+    let ssh = SshConnection {
+        host: "win.test".into(),
+        user: None,
+        identity_file: None,
+        extra_args: Vec::new(),
+        os: SshHostOs::Windows,
+    };
+    config.targets.insert(
+        "direct".into(),
+        TargetTemplate::SshPodman {
+            ssh,
+            container: serde_json::from_value(serde_json::json!({})).unwrap(),
+        },
+    );
+    assert!(
+        format!("{:#}", config.validate().unwrap_err())
+            .contains("a Windows SSH machine runs a bare harness only")
+    );
 }
 
 /// A runtime switched off stays configured and off through every save, so
@@ -4294,6 +4342,7 @@ fn container_gpu_and_shm_target_validation_and_retention() {
         user: None,
         identity_file: None,
         extra_args: vec![],
+        os: Default::default(),
     };
     for target in [
         TargetTemplate::AppleContainer {

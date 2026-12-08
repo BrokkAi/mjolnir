@@ -1812,6 +1812,11 @@ impl Controller {
         selection: MoveSelection,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<MovePreparation> {
+        self.ensure_supported_on_windows_target(
+            &selection.session_id,
+            selection.target_template_id.as_deref(),
+            "move",
+        )?;
         let mut selection = selection;
         let source = self
             .state
@@ -2336,6 +2341,11 @@ impl Controller {
         manager: &SessionManagerControl,
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MoveOutcome> {
+        self.ensure_supported_on_windows_target(
+            &request.preparation.selection.session_id,
+            request.preparation.selection.target_template_id.as_deref(),
+            "move",
+        )?;
         crate::worker_lifecycle::run_admitted(admission, &request.preparation.selection.session_id.clone(), async {
         let prepared = &request.preparation;
         let id = prepared.selection.session_id.clone();

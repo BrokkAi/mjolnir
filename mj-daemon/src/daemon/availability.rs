@@ -618,6 +618,7 @@ mod tests {
             user: None,
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         };
         let machine = Machine::Ssh {
             ssh: ssh.clone(),

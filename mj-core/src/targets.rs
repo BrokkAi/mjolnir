@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use crate::config::SshHostOs;
 use crate::config::{HarnessKind, ImagePullPolicy};
 
 mod diagnostics;
@@ -233,6 +234,10 @@ pub struct CommandSpec {
     /// Executor-local, never persisted in command plans.
     #[serde(skip)]
     pub warn_on_stderr: bool,
+    /// Which operating system's command line this is (see
+    /// [`windows_ssh`]). Executor-local, never persisted in command plans.
+    #[serde(skip)]
+    pub(crate) windows: windows_ssh::WindowsCommand,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<std::path::PathBuf>,
     pub purpose: String,
@@ -322,6 +327,7 @@ impl CommandSpec {
             clear_env: false,
             sensitive_output: false,
             warn_on_stderr: false,
+            windows: windows_ssh::WindowsCommand::Generic,
             cwd: None,
             purpose: String::new(),
             stage: None,
@@ -498,6 +504,8 @@ impl CommandSpec {
             });
         };
         let ssh = &request.target;
+        // Before the lease, the spawn, and any read of a caller's stream.
+        self.refuse_unsupported_host(ssh.os)?;
         let _waiting = BlockingOperation::start(
             &format!(
                 "lease SSH connection to {} for {}",
@@ -521,7 +529,17 @@ impl CommandSpec {
         if self.keep_stdin_open && self.program == "ssh" {
             ssh::configure_stdin_lifetime(&mut command.args);
         }
-        if self.program != "ssh" {
+        // A Windows command line is not POSIX shell text: it takes no `sh -c`
+        // gzip wrapper. Its start marker is printed the Windows way (see
+        // `windows_line_with_start_marker`).
+        let windows = self.is_windows_command();
+        if windows {
+            ensure!(
+                !self.ssh_gzip_stdin && !self.ssh_gzip_stdout,
+                "SSH gzip is not supported on Windows targets: {}",
+                self.purpose
+            );
+        } else if self.program != "ssh" {
             command.ssh_gzip_stdin = false;
             command.ssh_gzip_stdout = false;
         } else if let Some(line) = command.args.last_mut() {
@@ -533,7 +551,11 @@ impl CommandSpec {
             && self.program == "ssh"
             && let Some(line) = command.args.last_mut()
         {
-            *line = with_start_marker(line);
+            *line = if windows {
+                self.windows_line_with_start_marker(line)?
+            } else {
+                with_start_marker(line)
+            };
             command.ssh_start_marker = true;
         }
         Ok(SessionCommand {
@@ -635,6 +657,26 @@ pub(crate) mod fake_ssh {
         /// `run-then-255` (runs the command, then fails like a dropped
         /// connection). Attempts past the plan just run.
         pub(crate) fn new(plan: &[&str]) -> Self {
+            Self::with_runner(plan, r#"exec sh -c "$last""#)
+        }
+
+        /// A fake whose host is Windows: `cmd.exe` prints the start marker with
+        /// `echo`, so its line ends in `\r\n`. The command it runs counts its
+        /// stdin (`wc -c`), and only a line that starts with the `echo` marker
+        /// is accepted.
+        pub(crate) fn windows(plan: &[&str]) -> Self {
+            Self::with_runner(
+                plan,
+                r#"case "$last" in
+      "echo MJOLNIR-SSH-SESSION-STARTED& "*) ;;
+      *) echo "no start marker: $last" >&2; exit 97 ;;
+    esac
+    printf 'MJOLNIR-SSH-SESSION-STARTED\r\n'
+    exec wc -c"#,
+            )
+        }
+
+        fn with_runner(plan: &[&str], runner: &str) -> Self {
             let directory = tempfile::tempdir().expect("fake ssh directory");
             let script = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -661,9 +703,10 @@ case "$(sed -n "$((count + 1))p" "$dir/plan")" in
     sh -c "$last"
     echo 'Read from remote host fake-host: Connection reset by peer' >&2
     exit 255 ;;
-  *) exec sh -c "$last" ;;
+  *) RUNNER ;;
 esac
-"#;
+"#
+            .replace("RUNNER", runner);
             let path = directory.path().join("ssh");
             fs::write(&path, script).unwrap();
             fs::write(directory.path().join("plan"), plan.join("\n")).unwrap();
@@ -672,11 +715,30 @@ esac
             Self { directory }
         }
 
+        /// A direct command on the fake Windows host (see [`Self::windows`]).
+        pub(crate) fn windows_command(&self, args: &[&str]) -> CommandSpec {
+            let ssh = SshTarget {
+                destination: "fake-host".to_owned(),
+                ssh_args: Vec::new(),
+                os: SshHostOs::Windows,
+            };
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let mut command = ssh_windows_direct_command(SshTrafficClass::Control, &ssh, &args)
+                .purpose("run through the fake Windows ssh");
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env.insert(
+                "PATH".to_owned(),
+                format!("{}:{path}", self.directory.path().display()),
+            );
+            command
+        }
+
         /// An `ssh` session command for `remote` on the fake host.
         pub(crate) fn command(&self, remote: &[&str]) -> CommandSpec {
             let ssh = SshTarget {
                 destination: "fake-host".to_owned(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             };
             let mut command = ssh_command(SshTrafficClass::Control, &ssh, remote)
                 .purpose("run through the fake ssh");
@@ -2022,8 +2084,10 @@ fn stream_command_with_stdin(
         // Pipe writes can block forever when a remote helper stops reading.
         // Keep the writer off the supervising thread so cancellation can kill
         // the process group and thereby close the blocked pipe.
+        // Only a command that promised a start marker is waited for.
+        let start_gate = gate.filter(|_| command.expects_ssh_start_marker());
         let input_writer = scope.spawn(move || -> Result<bool> {
-            if let Some(gate) = gate {
+            if let Some(gate) = start_gate {
                 match gate.wait_blocking(is_cancelled) {
                     StartWait::Started => {}
                     // The session ended without starting. Nothing was read,
@@ -4122,6 +4186,10 @@ pub struct SshTarget {
     pub destination: String,
     #[serde(default)]
     pub ssh_args: Vec<String>,
+    /// The host's operating system. Only a bare runtime reaches a `Windows`
+    /// host; every generic SSH command builder refuses one.
+    #[serde(default, skip_serializing_if = "SshHostOs::is_posix")]
+    pub os: SshHostOs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4336,6 +4404,16 @@ pub fn command_over_ssh(
 }
 
 impl TargetLocator {
+    /// The operating system of the host this locator's commands run on. Only
+    /// a bare SSH runtime can name `Windows` (see
+    /// [`TargetConversionError::WindowsHostNeedsBareRuntime`]).
+    pub fn host_os(&self) -> SshHostOs {
+        match self {
+            Self::SshBare { ssh, .. } => ssh.os,
+            _ => SshHostOs::Posix,
+        }
+    }
+
     pub fn container_endpoint(&self) -> Option<ContainerEndpoint<'_>> {
         let (ssh, container_id) = match self {
             Self::LocalPodman { container_id, .. }
@@ -4537,9 +4615,10 @@ pub fn workspace_for(template: &TargetTemplate, session_id: &str) -> Result<Stri
             bail!("container targets use the session's recorded container workspace")
         }
         TargetTemplate::SshBare {
-            workspace_prefix, ..
+            ssh,
+            workspace_prefix,
         } => {
-            validate_workspace_prefix(workspace_prefix)?;
+            validate_workspace_prefix_for(ssh.os, workspace_prefix)?;
             // Interpret a leading "~/" as home-relative. Remote commands are
             // single-quoted, so a literal tilde would name a directory called
             // "~"; a relative path resolves against the login home for ssh
@@ -4547,7 +4626,17 @@ pub fn workspace_for(template: &TargetTemplate, session_id: &str) -> Result<Stri
             let prefix = workspace_prefix
                 .strip_prefix("~/")
                 .unwrap_or(workspace_prefix);
-            Ok(format!("{}/{session_id}", prefix.trim_end_matches('/')))
+            Ok(match ssh.os {
+                SshHostOs::Posix => format!("{}/{session_id}", prefix.trim_end_matches('/')),
+                SshHostOs::Windows => crate::target_path::text_for_ssh(
+                    ssh.os,
+                    &crate::target_path::join_for_ssh(
+                        ssh.os,
+                        Path::new(prefix),
+                        Path::new(session_id),
+                    ),
+                ),
+            })
         }
     }
 }
@@ -4631,10 +4720,13 @@ pub fn worker_root(locator: &TargetLocator, session_id: &str) -> Result<String> 
             format!("/var/lib/hel/workers/{session_id}")
         }
         TargetLocator::AwsEc2 { .. } => format!(".local/share/hel/workers/{session_id}"),
-        TargetLocator::SshBare { worker_id, .. } => format!(
-            ".local/share/hel/workers/{}",
-            worker_id.as_deref().unwrap_or(session_id)
-        ),
+        TargetLocator::SshBare { ssh, worker_id, .. } => {
+            let id = worker_id.as_deref().unwrap_or(session_id);
+            match ssh.os {
+                SshHostOs::Posix => format!(".local/share/hel/workers/{id}"),
+                SshHostOs::Windows => format!(r".local\share\hel\workers\{id}"),
+            }
+        }
     })
 }
 mod convert;
@@ -4645,6 +4737,8 @@ pub use convert::{
 
 mod ssh;
 pub use ssh::*;
+mod windows_ssh;
+pub use windows_ssh::*;
 
 pub fn container_exec(
     engine: &str,
@@ -5175,6 +5269,7 @@ mod executor_tests {
         let ssh = SshTarget {
             destination: "master-killed-once-host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let executor = MasterKilledOnce::default();
         let output = executor.execute(&ssh_command(SshTrafficClass::Control, &ssh, ["true"]));
@@ -5401,6 +5496,38 @@ mod executor_tests {
             assert_eq!(bytes, payload.len());
         }
         set_ssh_connection_sharing_for_test(None);
+    }
+
+    /// A Windows upload waits for its session's start marker like a POSIX one
+    /// (`cmd.exe` prints it with a `\r\n`), so a refusal that came first
+    /// never consumed the caller's stream: the archive reaches `tar.exe` whole.
+    #[test]
+    fn a_refused_windows_upload_is_retried_and_receives_all_its_input_once() {
+        let _guard = ssh::SHARING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _fast_retries = FastRetries::new();
+        set_ssh_connection_sharing_for_test(Some(SshSharingForTest::Disabled));
+        let payload: Vec<u8> = (0..300 * 1024).map(|index| (index % 251) as u8).collect();
+        let fake = fake_ssh::FakeSsh::windows(&["refuse-session", "refuse-auth"]);
+        let command = fake.windows_command(&[r"C:\Windows\System32\tar.exe", "-xf", "-"]);
+        let mut input = std::io::Cursor::new(payload.clone());
+        let output = ProcessExecutor
+            .execute_with_stdin(&command, &mut input)
+            .expect("the third attempt starts");
+        set_ssh_connection_sharing_for_test(None);
+        assert_eq!(
+            output.status,
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // `wc -c` counts what arrived; the marker and its `\r` were stripped.
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            payload.len().to_string()
+        );
+        assert_eq!(fake.attempts(), 3);
     }
 
     // Hard-won: #1583: a command still running after EOF was reported as a stalled stdin stream.
@@ -5667,6 +5794,7 @@ exit 0
         let ssh = SshTarget {
             destination: "fake-host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let mut command = ssh::scp_download(&ssh, "remote-file", "local-file");
         let path = std::env::var("PATH").unwrap_or_default();

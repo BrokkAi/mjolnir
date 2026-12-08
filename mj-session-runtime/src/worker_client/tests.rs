@@ -513,6 +513,7 @@ fn a_missing_worker_socket_retries_on_the_same_shard() {
     let target = mj_core::targets::SshTarget {
         destination: "socket-shard-host".into(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let mut spec = CommandSpec::new("ssh", [target.destination.clone(), "worker-proxy".into()])
         .ssh_probe_session(&target)
@@ -4563,7 +4564,12 @@ for line in sys.stdin:
             .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
             .await
             .unwrap(),
-        (vec!["claimed".to_owned()], vec!["claimed".to_owned()])
+        (
+            vec!["claimed".to_owned()],
+            vec!["claimed".to_owned()],
+            None,
+            Default::default()
+        )
     );
 }
 
@@ -6370,6 +6376,7 @@ for line in sys.stdin:
     let target = mj_core::targets::SshTarget {
         destination: "bulk-fixture".into(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let control = local
         .clone()
