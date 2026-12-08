@@ -2540,9 +2540,27 @@ func targetsSeconds(duration time.Duration) string {
 	return strconv.FormatFloat(duration.Seconds(), 'f', -1, 64)
 }
 
+type cancelledOperationError struct {
+	message string
+	cause   error
+}
+
+func (e *cancelledOperationError) Error() string { return e.message }
+func (e *cancelledOperationError) Unwrap() error { return e.cause }
+
+func (e CancellableProcessExecutor) cancellationError(purpose string) error {
+	message := e.cancellationMessage(purpose)
+	if !e.cancelled.Load() && !e.shutdownRequested() && e.token != nil {
+		if cause := e.token.Err(); cause != nil {
+			return &cancelledOperationError{message: message, cause: cause}
+		}
+	}
+	return errors.New(message)
+}
+
 func (e CancellableProcessExecutor) checkCancelled(purpose string) error {
 	if e.IsCancelled() {
-		return errors.New(e.cancellationMessage(purpose))
+		return e.cancellationError(purpose)
 	}
 	return nil
 }
@@ -2555,7 +2573,7 @@ func (e CancellableProcessExecutor) describeCancellation(command *CommandSpec, e
 	}
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
 		if strings.HasPrefix(cause.Error(), "operation cancelled") {
-			return errors.New(e.cancellationMessage(command.Purpose))
+			return e.cancellationError(command.Purpose)
 		}
 	}
 	return err
@@ -3063,7 +3081,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 					slog.Warn("cancelled command reader failed", "stream", stream.name, "error", err)
 				}
 			}
-			return CommandOutput{}, errors.New(e.cancellationMessage(command.Purpose))
+			return CommandOutput{}, e.cancellationError(command.Purpose)
 		}
 		if status == nil && maybeExited {
 			state, err := child.tryWait()
