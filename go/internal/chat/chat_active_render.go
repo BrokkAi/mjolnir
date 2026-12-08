@@ -457,6 +457,7 @@ func promptTitleParts(chat *ChatState) []string {
 		return parts
 	}
 	switch chat.phase {
+	case core.WorkerPhaseIdle:
 	case core.WorkerPhaseRunning:
 		// The spinner already indicates an ordinary running turn.
 		if chat.pursuingGoal() {

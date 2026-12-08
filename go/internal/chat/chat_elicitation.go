@@ -707,6 +707,7 @@ func newElicitationDialog(request core.ElicitationRequest) *elicitationDialog {
 			if first, ok := value.Selected.first(); ok {
 				optionCursors[i] = first
 			}
+		default:
 		}
 	}
 	fields, activeCustomFields := displayFields(&request, values)
@@ -1161,6 +1162,7 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 			d.scrollMessage(-3)
 		case tea.MouseWheelDown:
 			d.scrollMessage(3)
+		default:
 		}
 	}
 	return nil
@@ -1215,8 +1217,9 @@ func (d *elicitationDialog) focusIndex() int {
 		return len(d.displayFields)
 	case elicitationControlKindCancel:
 		return len(d.displayFields) + 2
+	default:
+		return d.currentQuestion
 	}
-	return d.currentQuestion
 }
 
 func (d *elicitationDialog) focusControl(index int) {
@@ -1614,6 +1617,7 @@ func (d *elicitationDialog) questionContent(displayIndex int) (map[string]core.E
 		picked = value.Selected != nil
 	case *fieldValueMulti:
 		picked = len(value.Selected) > 0
+	default:
 	}
 	var indices []int
 	switch {
@@ -1830,8 +1834,9 @@ func selectOptionCount(field *core.ElicitationField) (int, bool) {
 		return len(kind.Options), true
 	case core.ElicitationFieldKindMultiSelect:
 		return len(kind.Options), true
+	default:
+		return 0, false
 	}
-	return 0, false
 }
 
 func selectOptionIndex(field *core.ElicitationField, value string) (int, bool) {

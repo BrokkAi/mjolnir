@@ -23,8 +23,9 @@ func opensWorkspaceDashboard(parsed command) bool {
 		return true
 	case commandWorkspaces:
 		return parsed.args.command == nil
+	default:
+		return false
 	}
-	return false
 }
 
 // opensDashboard is whether the command opens the dashboard.
@@ -32,8 +33,9 @@ func opensDashboard(parsed command) bool {
 	switch parsed.(type) {
 	case commandGo, commandSimple:
 		return true
+	default:
+		return opensWorkspaceDashboard(parsed)
 	}
-	return opensWorkspaceDashboard(parsed)
 }
 
 // runCommandExit is Rust's run_command: it runs one parsed command and says
@@ -49,6 +51,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 		switch parsed.(type) {
 		case commandGo, commandSimple:
 			refusedWorkspace = true
+		default:
 		}
 	}
 	if !refusedWorkspace && opensDashboard(parsed) && stdinAndStdoutAreTerminals() {
@@ -102,6 +105,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 		if parsed.args.command == nil {
 			return runWorkspaceDashboard(ctx, requestedWorkspace, true, nil, updateNotice, noSplash)
 		}
+	default:
 	}
 	return dashboardExitNormal{}, runCommand(ctx, parsed, requestedWorkspace, noSplash, logFile)
 }

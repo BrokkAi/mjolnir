@@ -142,6 +142,7 @@ func askWhereDaemonRuns(ctx context.Context) (placementChoice, error) {
 			switch remote {
 			case choiceRemoteSaved:
 				return placementChoiceContinue, nil
+			case choiceRemoteBack:
 			case choiceRemoteCancelled:
 				return placementChoiceCancelled, nil
 			}

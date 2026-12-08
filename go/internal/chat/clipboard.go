@@ -707,6 +707,8 @@ func (c *systemClipboard) getFileList() ([]string, error) {
 			return nil, err
 		}
 		return nonEmptyLines(string(output)), nil
+	case clipboardToolWayland, clipboardToolX11:
+		// Read text/uri-list below.
 	}
 	types, err := c.clipboardTypes()
 	if err != nil {

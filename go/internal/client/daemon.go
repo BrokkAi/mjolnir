@@ -3052,8 +3052,10 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 		return nil, DaemonRefusal{Message: reply.Detail}
 	case LifecycleCompletionLifecycleObservationUnavailable:
 		return nil, LifecycleObservationUnavailable{Receipt: reply.Receipt}
+	case nil, LifecycleCompletionDone, LifecycleCompletionMoveOutcome:
+		return reply, nil
 	}
-	return reply, nil
+	panic(fmt.Sprintf("unclassified LifecycleCompletion %T", reply))
 }
 
 func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
@@ -4009,8 +4011,9 @@ func daemonDecodeValue(data []byte, target any) error {
 		}
 		element.Set(item)
 		return nil
+	default:
+		return json.Unmarshal(data, target)
 	}
-	return json.Unmarshal(data, target)
 }
 
 // daemonNeedsDecoder reports whether values of t hold a registered sealed

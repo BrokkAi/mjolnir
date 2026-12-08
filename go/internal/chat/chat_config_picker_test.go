@@ -107,8 +107,9 @@ func configPickerActionDebug(action ChatAction) string {
 	case ChatActionSetConfig:
 		return fmt.Sprintf("SetConfig { key: %s, value: %s }",
 			core.RustDebugString(action.Key), core.RustDebugString(action.Value))
+	default:
+		return fmt.Sprintf("%#v", action)
 	}
-	return fmt.Sprintf("%#v", action)
 }
 
 func selectedPickerValue(t *testing.T, chat *ChatState) (string, bool) {
