@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -26,15 +27,15 @@ import (
 //
 // The poller's task ends when the session manager's does: the owner calls
 // the returned Shutdown, as Rust's dropping the poller drops it.
-func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.RuntimeReplica) (RemoteDashboardWorkerPoller, error) {
+func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
 	channels, err := sessionruntime.SpawnRemoteSessionManager(context.Background())
 	if err != nil {
-		return RemoteDashboardWorkerPoller{}, err
+		return daemonfeed.RemoteDashboardWorkerPoller{}, err
 	}
 	metadata := &bootstrap.Projection.Metadata
-	alerts := core.NewUnbounded[AlertBatch]()
-	if err := alerts.Send(AlertBatch{Sequence: metadata.AlertHighSequence, Events: nil}); err != nil {
-		return RemoteDashboardWorkerPoller{}, fmt.Errorf("initialize alert stream: %w", err)
+	alerts := core.NewUnbounded[daemonfeed.AlertBatch]()
+	if err := alerts.Send(daemonfeed.AlertBatch{Sequence: metadata.AlertHighSequence, Events: nil}); err != nil {
+		return daemonfeed.RemoteDashboardWorkerPoller{}, fmt.Errorf("initialize alert stream: %w", err)
 	}
 	alertSequence := metadata.AlertHighSequence
 	reviews := core.NewWatch(metadata.Reviews)
@@ -45,7 +46,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 	config := core.NewWatch(RuntimeLaunchConfigFrom(metadata))
 	initialNativeAgents := bootstrap.Projection.NativeAgents
 	state := core.NewWatch(runtimeStateUpdate(bootstrap.Projection, core.SnapshotMap[string, core.NativeAgentView]{}))
-	health := core.NewWatch(RuntimeFeedHealth{})
+	health := core.NewWatch(daemonfeed.RuntimeFeedHealth{})
 	var initialScope map[string]struct{}
 	if bootstrap.Cursor != nil {
 		initialScope = maps.Clone(map[string]struct{}(bootstrap.Cursor.SubagentParents))
@@ -58,7 +59,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 	requests := channels.Requests
 	targets := channels.Targets
 	publisher := channels.Publisher
-	poller := RemoteDashboardWorkerPoller{
+	poller := daemonfeed.RemoteDashboardWorkerPoller{
 		Alerts:              alerts,
 		Updates:             channels.Updates,
 		Control:             channels.Control,
@@ -156,14 +157,14 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 			case <-nativeReady:
 				native.Settle()
 				views := native.ViewsSnapshot()
-				state.SendIfModified(func(current *RuntimeStateUpdate) bool {
+				state.SendIfModified(func(current *daemonfeed.RuntimeStateUpdate) bool {
 					if current.NativeAgents.Equal(views, deepEqualValues[core.NativeAgentView]) {
 						return false
 					}
 					current.NativeAgents = views
 					return true
 				})
-				health.SendIfModified(func(current *RuntimeFeedHealth) bool {
+				health.SendIfModified(func(current *daemonfeed.RuntimeFeedHealth) bool {
 					message, failed := native.Error()
 					var nativeError *string
 					if failed {
@@ -180,7 +181,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 			case next := <-updateEvents:
 				if !next.ok {
 					message := "Session updates stopped; reconnect to the controller."
-					health.SendModify(func(current *RuntimeFeedHealth) { current.RefreshError = &message })
+					health.SendModify(func(current *daemonfeed.RuntimeFeedHealth) { current.RefreshError = &message })
 					return
 				}
 				switch update := next.value.(type) {
@@ -192,7 +193,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 					}
 					sendIfChanged(config, RuntimeLaunchConfigFrom(metadata))
 					native.UpdateSnapshot(snapshot.NativeAgents)
-					health.SendIfModified(func(current *RuntimeFeedHealth) bool {
+					health.SendIfModified(func(current *daemonfeed.RuntimeFeedHealth) bool {
 						recovered := current.RefreshError != nil
 						current.RefreshError = nil
 						message, failed := native.Error()
@@ -217,7 +218,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 				case RuntimeFeedUpdateSessionRemoved:
 					mirrorDaemonRemoval(targets, update.Value)
 				case RuntimeFeedUpdateError:
-					health.SendIfModified(func(current *RuntimeFeedHealth) bool {
+					health.SendIfModified(func(current *daemonfeed.RuntimeFeedHealth) bool {
 						if current.RefreshError != nil && *current.RefreshError == update.Value {
 							return false
 						}
@@ -238,12 +239,12 @@ func optionalStringEqual(a, b *string) bool {
 }
 
 // Only a new frontier or a nonempty batch can wake the alert consumer.
-func publishAlerts(tx *core.Unbounded[AlertBatch], previous *uint64, metadata *client.RuntimeMetadata) error {
+func publishAlerts(tx *core.Unbounded[daemonfeed.AlertBatch], previous *uint64, metadata *client.RuntimeMetadata) error {
 	if *previous == metadata.AlertHighSequence && len(metadata.AlertEvents) == 0 {
 		return nil
 	}
 	events := slices.Clone(metadata.AlertEvents)
-	if err := tx.Send(AlertBatch{Sequence: metadata.AlertHighSequence, Events: events}); err != nil {
+	if err := tx.Send(daemonfeed.AlertBatch{Sequence: metadata.AlertHighSequence, Events: events}); err != nil {
 		return fmt.Errorf("publish alert stream: %w", err)
 	}
 	*previous = metadata.AlertHighSequence
@@ -264,9 +265,9 @@ func sendIfChanged[T any](tx *core.Watch[T], value T) bool {
 	})
 }
 
-func runtimeStateUpdate(snapshot client.RuntimeProjection, nativeAgents core.SnapshotMap[string, core.NativeAgentView]) RuntimeStateUpdate {
+func runtimeStateUpdate(snapshot client.RuntimeProjection, nativeAgents core.SnapshotMap[string, core.NativeAgentView]) daemonfeed.RuntimeStateUpdate {
 	metadata := snapshot.Metadata
-	return RuntimeStateUpdate{
+	return daemonfeed.RuntimeStateUpdate{
 		SubagentParents:          maps.Clone(map[string]struct{}(snapshot.SubagentParents)),
 		LaunchPreferences:        metadata.LaunchPreferences,
 		OperatorPresence:         metadata.OperatorPresence,
@@ -296,8 +297,8 @@ func runtimeStateUpdate(snapshot client.RuntimeProjection, nativeAgents core.Sna
 	}
 }
 
-// runtimeStateUpdateEqual is RuntimeStateUpdate's derived PartialEq.
-func runtimeStateUpdateEqual(a, b *RuntimeStateUpdate) bool {
+// runtimeStateUpdateEqual is daemonfeed.RuntimeStateUpdate's derived PartialEq.
+func runtimeStateUpdateEqual(a, b *daemonfeed.RuntimeStateUpdate) bool {
 	return a.Verdicts.Equal(b.Verdicts, func(x, y *client.SessionVerdict) bool { return x.Equal(*y) }) &&
 		maps.Equal(a.SubagentParents, b.SubagentParents) &&
 		reflect.DeepEqual(a.OperatorPresence, b.OperatorPresence) &&
@@ -340,8 +341,8 @@ func optionalCardsEqual(a, b *core.SnapshotMap[string, client.NotificationCard])
 // The same for the records snapshot, whose revision moves with every
 // daemon publication even when nothing the surface shows did. The revision
 // is still kept current for the next reader, without a wakeup.
-func publishRuntimeState(tx *core.Watch[RuntimeStateUpdate], next RuntimeStateUpdate) bool {
-	return tx.SendIfModified(func(current *RuntimeStateUpdate) bool {
+func publishRuntimeState(tx *core.Watch[daemonfeed.RuntimeStateUpdate], next daemonfeed.RuntimeStateUpdate) bool {
+	return tx.SendIfModified(func(current *daemonfeed.RuntimeStateUpdate) bool {
 		current.Revision = next.Revision
 		if runtimeStateUpdateEqual(current, &next) {
 			return false

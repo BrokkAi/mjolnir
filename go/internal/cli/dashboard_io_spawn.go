@@ -30,7 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -1083,7 +1083,7 @@ func (s lifecycleSubmission) release() {
 func spawnLifecycleOperation(
 	request lifecycleOperationRequest,
 	tracker client.CriticalOperationTracker,
-	work func(cancelled *atomic.Bool, submission lifecycleSubmission) (daemon.LifecycleSuccess, error),
+	work func(cancelled *atomic.Bool, submission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error),
 ) {
 	sessionID, sessionName, kind, cancelled, updates := request.sessionID, request.sessionName, request.kind, request.cancelled, request.updates
 	submission := lifecycleSubmission{guard: tracker.Begin(
@@ -1093,7 +1093,7 @@ func spawnLifecycleOperation(
 	spawnDetached("spawnLifecycleOperation", func() struct{} {
 		// Failed or panicking submission must report its uncertainty before
 		// quit is released; successful submission releases at the receipt.
-		outcome := awaitBlocking(context.Background(), func() (daemon.LifecycleSuccess, error) {
+		outcome := awaitBlocking(context.Background(), func() (daemonfeed.LifecycleSuccess, error) {
 			return work(cancelled, submission)
 		})
 		update := dashboardLifecycleUpdate{sessionID: sessionID, operation: cancelled}
@@ -1943,7 +1943,7 @@ func followDaemonCreation(
 	lifecycleUpdates *core.Unbounded[dashboardLifecycleUpdate],
 	cancelled *atomic.Bool,
 ) {
-	success, err := blockOnResult(func(ctx context.Context) (daemon.LifecycleSuccess, error) {
+	success, err := blockOnResult(func(ctx context.Context) (daemonfeed.LifecycleSuccess, error) {
 		return awaitDaemonCreation(ctx, sessionID, cancelled)
 	})
 	update := dashboardLifecycleUpdate{sessionID: sessionID, operation: cancelled}
@@ -1966,7 +1966,7 @@ func followDaemonCreation(
 // `StartCreateSession` is never repeated. Each retry follows a lost
 // connection and waits a quarter second, and the loop ends with the
 // daemon's answer or the caller's cancellation.
-func awaitDaemonCreation(ctx context.Context, sessionID string, cancelled *atomic.Bool) (daemon.LifecycleSuccess, error) {
+func awaitDaemonCreation(ctx context.Context, sessionID string, cancelled *atomic.Bool) (daemonfeed.LifecycleSuccess, error) {
 	return followCreateWait(ctx, sessionID, cancelled, func(ctx context.Context) error {
 		_, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (struct{}, error) {
 			return unit(daemonClient.WaitCreateSession(ctx, sessionID))
@@ -2009,7 +2009,7 @@ func followCreateWait(
 	sessionID string,
 	cancelled *atomic.Bool,
 	wait func(ctx context.Context) error,
-) (daemon.LifecycleSuccess, error) {
+) (daemonfeed.LifecycleSuccess, error) {
 	// Every wait below, including the connection and the backoff, is watched
 	// beside this, so a cancel ends the follow promptly.
 	watched, stop := cancellationContext(ctx, cancelled)
@@ -2020,7 +2020,7 @@ func followCreateWait(
 		// through `connect`.
 		err := wait(watched)
 		if err == nil {
-			return daemon.LifecycleSuccessCreated{}, nil
+			return daemonfeed.LifecycleSuccessCreated{}, nil
 		}
 		if watched.Err() != nil {
 			if cancelled.Load() {

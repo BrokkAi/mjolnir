@@ -1812,14 +1812,15 @@ func (a *sessionActor) handleInstallPromptContext(command ActorCommandInstallPro
 	}
 	var snapshot core.ManagedSessionSnapshot
 	err := func() error {
-		if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err != nil {
+		commandID, err := core.NewCommandID("prompt-context")
+		if err != nil {
+			return err
+		}
+		if _, err := SubmitActorCommand(a.ctx, a.updates.SessionGate, &a.target, &a.connection, commandID, core.RelayCommandInstallPromptContext{Text: command.Text}, &a.repairWaiting); err != nil {
 			return err
 		}
 		if a.connection == nil {
 			return errors.New("relay is disconnected")
-		}
-		if err := a.connection.InstallPromptContext(a.ctx, command.Text); err != nil {
-			return err
 		}
 		synced, err := a.connection.Sync(a.ctx)
 		snapshot = synced
@@ -1828,10 +1829,14 @@ func (a *sessionActor) handleInstallPromptContext(command ActorCommandInstallPro
 	if err == nil {
 		a.publishConnected(snapshot)
 	} else {
-		if !IsFinalRejection(err) {
+		if submissionDropsConnection(err) {
 			a.dropConnection()
 		}
-		slog.Warn("installing relay prompt context failed", "session_id", id, "operation", "install_prompt_context", "error", err)
+		if IsSubmissionFenced(err) {
+			slog.Debug("prompt context submission fenced", "session_id", id, "error", err)
+		} else {
+			slog.Warn("installing relay prompt context failed", "session_id", id, "operation", "install_prompt_context", "error", err)
+		}
 		err = errors.New(err.Error())
 	}
 	if !command.Reply.Send(err) {
@@ -1894,8 +1899,12 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	}
 	// Decide before taking the control channel or cancelling reviewers. A
 	// stale idle observation must not hold steering.
+	leaseDecidedAtMs := core.EpochMillis()
 	if replacement, ok := mode.(LeaseModeIdleReplacement); ok &&
-		!a.connection.OperationalState().SafeToReplaceFor(replacement.Harness, replacement.Replacement) {
+		func() bool {
+			idleContext := core.NewIdleContext(replacement.Harness, replacement.Replacement)
+			return !a.connection.OperationalState().IdleFor(&idleContext, leaseDecidedAtMs).IsIdle()
+		}() {
 		if !reply.Send(Result[*ManagedSessionLease]{Err: SessionNotIdle{}}) {
 			slog.Debug("idle lease requester disconnected", "session_id", id)
 		}
@@ -2132,11 +2141,15 @@ func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget,
 		"command_id", submission.CommandID, "elapsed_ms", float64(time.Since(started).Microseconds())/1000, "accepted", err == nil)
 	var admission mailboxAdmissionDeferred
 	deferred := errors.As(err, &admission)
-	if err != nil && !deferred {
+	if err != nil && IsSubmissionFenced(err) {
+		slog.Debug("relay command fenced before submission", "session_id", id,
+			"command_id", submission.CommandID, "error", err.Error())
+	}
+	if err != nil && !deferred && !IsSubmissionFenced(err) {
 		slog.Warn("relay command submission failed", "session_id", id, "operation", "submit",
 			"command_id", submission.CommandID, "retryable", !IsFinalRejection(err), "error", err.Error())
 	}
-	if err != nil && !IsFinalRejection(err) && !deferred {
+	if err != nil && submissionDropsConnection(err) {
 		dropStandalone(connection)
 	}
 	// Answer the caller the moment the relay has the command. Catching the
@@ -2204,7 +2217,7 @@ func (e mailboxAdmissionDeferred) Error() string {
 // Dropping it would discard whatever that connection owns on the worker,
 // including a checkpoint barrier a controller is still holding.
 func SubmitFailureOf(err error) SubmitFailure {
-	failure := SubmitFailure{Failure: clientSubmitFailure(err)}
+	failure := SubmitFailure{Failure: clientSubmitFailure(err), submissionFenced: IsSubmissionFenced(err)}
 	var rejected *RelayRejected
 	if errors.As(err, &rejected) {
 		code := rejected.Err.Code
@@ -2239,52 +2252,161 @@ func IsFinalRejection(err error) bool {
 	return errors.As(err, &rejected) && !rejected.IsRetryable()
 }
 
+// SubmissionFenced marks a submission refused by the session's lifecycle
+// before anything was sent.
+type SubmissionFenced struct{}
+
+func (SubmissionFenced) Error() string { return "submission fenced" }
+
+// SubmissionCheckFailed marks a failure to read the durable state a
+// submission decision needs.
+type SubmissionCheckFailed struct{}
+
+func (SubmissionCheckFailed) Error() string { return "actor submission check failed" }
+
+// submissionDropsConnection is whether a failed submission leaves the
+// connection unusable.
+func submissionDropsConnection(err error) bool {
+	var deferred mailboxAdmissionDeferred
+	var fenced SubmissionFenced
+	var checkFailed SubmissionCheckFailed
+	return !IsFinalRejection(err) &&
+		!errors.As(err, &deferred) &&
+		!errors.As(err, &fenced) &&
+		!errors.As(err, &checkFailed)
+}
+
+// IsSubmissionFenced is whether the lifecycle fenced this submission.
+func IsSubmissionFenced(err error) bool {
+	var fenced SubmissionFenced
+	return errors.As(err, &fenced)
+}
+
+// submissionFenceReasonName is the Debug name of a SubmissionFenceReason.
+func submissionFenceReasonName(reason core.SubmissionFenceReason) string {
+	switch reason {
+	case core.SubmissionFenceReasonClosingForGood:
+		return "ClosingForGood"
+	case core.SubmissionFenceReasonSuspending:
+		return "Suspending"
+	case core.SubmissionFenceReasonRestarting:
+		return "Restarting"
+	case core.SubmissionFenceReasonNotLive:
+		return "NotLive"
+	}
+	panic(fmt.Sprintf("unclassified submission fence reason %d", reason))
+}
+
+func submissionFenceForSnapshot(gate *core.RecoveryGate, sessionID string, snapshot store.ActorSubmissionSnapshot, command core.RelayCommand) core.SubmissionFenceDecision {
+	var activeClose *core.CloseKind
+	if kind, ok := gate.CloseKind(sessionID); ok {
+		activeClose = &kind
+	}
+	disposition := core.RecipientDispositionOf(
+		snapshot.State,
+		snapshot.CloseKind,
+		activeClose,
+		snapshot.Archived,
+		snapshot.IsSubagent,
+		snapshot.ResumeWithParent,
+	)
+	return core.SubmissionFence(disposition, activeClose, command)
+}
+
 func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, commandID string, command core.RelayCommand, repairWaiting **core.RefusalCause) (uint64, error) {
 	var firstError *string
 	for attempt := 1; attempt <= 2; attempt++ {
+		var mailboxKey *string
 		if mail, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
-			// Synchronize and decide inside the serialized session owner on
-			// every attempt. A clear completion must retire its outbox rows
-			// before a stale batch can reach the fresh native conversation.
-			if _, err := syncActorConnectionWithRepair(ctx, gate, target, connection, repairWaiting); err != nil {
-				return 0, err
+			key := mail.Event.Key
+			mailboxKey = &key
+		}
+		fencedError := func(mailboxReason, detail string) error {
+			if attempt == 1 {
+				if mailboxKey != nil {
+					return fmt.Errorf("%w: %w", SubmissionFenced{}, mailboxAdmissionDeferred{reason: mailboxReason})
+				}
+				return fmt.Errorf("%w: %w", NotSent{}, fmt.Errorf("%w: %s", SubmissionFenced{}, detail))
 			}
-			sessionID, eventKey := target.SessionID, mail.Event.Key
-			reading := core.SpawnBlocking(func() Result[store.MailboxDeliveryState] {
-				state, err := store.MailboxDeliveryStateOf(sessionID, eventKey)
-				return Result[store.MailboxDeliveryState]{Value: state, Err: err}
+			prior := "relay submission failed"
+			if firstError != nil {
+				prior = *firstError
+			}
+			return fmt.Errorf("%w: relay command %s fenced on reconnect (%s) after: %s", SubmissionFenced{}, commandID, detail, prior)
+		}
+		var activeClose *core.CloseKind
+		if kind, ok := gate.CloseKind(target.SessionID); ok {
+			activeClose = &kind
+		}
+		if decision := core.SubmissionFence(core.RecipientDispositionLive, activeClose, command); decision.Refuse {
+			return 0, fencedError("session lifecycle or mailbox state prevents submission", submissionFenceReasonName(decision.Reason))
+		}
+		for _, beforeConnect := range []bool{true, false} {
+			if beforeConnect && *connection != nil {
+				continue
+			}
+			if !beforeConnect && (*connection == nil || mailboxKey != nil) {
+				if _, err := syncActorConnectionWithRepair(ctx, gate, target, connection, repairWaiting); err != nil {
+					// Before any send was attempted, a failure to reach the
+					// worker proves the command was not delivered. Callers
+					// may then retry under the same id instead of reporting a
+					// possible delivery, which is what a park that stopped
+					// the worker leaves behind.
+					if attempt == 1 {
+						return 0, fmt.Errorf("%w: %w", NotSent{}, err)
+					}
+					return 0, err
+				}
+			}
+			sessionID := target.SessionID
+			var key *string
+			if !beforeConnect {
+				key = mailboxKey
+			}
+			reading := core.SpawnBlocking(func() Result[store.ActorSubmissionSnapshot] {
+				snapshot, err := store.ActorSubmissionCheck(sessionID, key)
+				return Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
 			})
 			read, err := reading.Join(ctx)
+			if err == nil {
+				err = read.Err
+			} else {
+				err = fmt.Errorf("actor submission reader failed: %w", err)
+			}
 			if err != nil {
-				return 0, fmt.Errorf("mailbox admission reader failed: %w", err)
-			}
-			if read.Err != nil {
-				return 0, read.Err
-			}
-			switch status := read.Value.(type) {
-			case store.MailboxDeliveryStateAccepted:
-				return status.Value, nil
-			case store.MailboxDeliveryStateDiscarded, store.MailboxDeliveryStateFailed:
-				return 0, mailboxAdmissionDeferred{reason: "the event is already discarded or failed"}
-			case store.MailboxDeliveryStatePending:
-			}
-			if *connection == nil {
-				panic("synchronized relay connection")
-			}
-			if (*connection).OperationalState().ClearContextStartedAtMs != nil {
-				return 0, mailboxAdmissionDeferred{reason: "the worker reports a /clear in progress"}
-			}
-		}
-		if *connection == nil {
-			if _, err := syncActorConnectionWithRepair(ctx, gate, target, connection, repairWaiting); err != nil {
-				// Before any send was attempted, a failure to reach the worker
-				// proves the command was not delivered. Callers may then retry
-				// under the same id instead of reporting a possible delivery,
-				// which is what a park that stopped the worker leaves behind.
+				err = fmt.Errorf("%w: %w", SubmissionCheckFailed{}, err)
 				if attempt == 1 {
 					return 0, fmt.Errorf("%w: %w", NotSent{}, err)
 				}
 				return 0, err
+			}
+			snapshot := read.Value
+			if snapshot.Mailbox != nil {
+				switch status := snapshot.Mailbox.(type) {
+				case store.MailboxSubmissionStateAccepted:
+					return status.Value, nil
+				case store.MailboxSubmissionStatePending:
+				case store.MailboxSubmissionStateDiscarded, store.MailboxSubmissionStateFailed, store.MailboxSubmissionStateUncertain:
+					if attempt == 1 {
+						return 0, mailboxAdmissionDeferred{reason: "session lifecycle or mailbox state prevents submission"}
+					}
+					prior := "relay submission failed"
+					if firstError != nil {
+						prior = *firstError
+					}
+					return 0, fmt.Errorf("relay command %s prevented by mailbox state (%s) after: %s", commandID, mailboxSubmissionStateDebug(status), prior)
+				}
+			}
+			if !beforeConnect && mailboxKey != nil {
+				if *connection == nil {
+					panic("synchronized relay connection")
+				}
+				if (*connection).OperationalState().ClearContextStartedAtMs != nil {
+					return 0, fencedError("the worker reports a /clear in progress", "/clear in progress")
+				}
+			}
+			if decision := submissionFenceForSnapshot(gate, target.SessionID, snapshot, command); decision.Refuse {
+				return 0, fencedError("session lifecycle or mailbox state prevents submission", submissionFenceReasonName(decision.Reason))
 			}
 		}
 		if *connection == nil {
@@ -2322,6 +2444,23 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 		detail = *firstError
 	}
 	return 0, fmt.Errorf("relay command %s failed after an idempotent reconnect: %s", commandID, detail)
+}
+
+// mailboxSubmissionStateDebug is the Debug form of a MailboxSubmissionState.
+func mailboxSubmissionStateDebug(state store.MailboxSubmissionState) string {
+	switch state := state.(type) {
+	case store.MailboxSubmissionStatePending:
+		return "Pending"
+	case store.MailboxSubmissionStateAccepted:
+		return fmt.Sprintf("Accepted(%d)", state.Value)
+	case store.MailboxSubmissionStateDiscarded:
+		return "Discarded"
+	case store.MailboxSubmissionStateFailed:
+		return fmt.Sprintf("Failed(%q)", state.Value)
+	case store.MailboxSubmissionStateUncertain:
+		return fmt.Sprintf("Uncertain(%q)", state.Value)
+	}
+	panic(fmt.Sprintf("unclassified mailbox submission state %T", state))
 }
 
 // RunReviewerOperation performs one repository capture operation on an
@@ -2409,18 +2548,18 @@ func DriveReviewer(ctx context.Context, relay *RelayClient, role *string, action
 	}
 	switch action := action.(type) {
 	case client.ReviewerActionCaptureDelta:
-		repositories, err := relay.CaptureReviewDelta(ctx, role, action.Repositories)
+		repositories, err := relay.CaptureReviewDelta(ctx, role, action.Repositories, action.DefaultBase)
 		if err != nil {
 			return nil, err
 		}
 		return client.ReviewerOutcomeDelta{Repositories: repositories}, nil
 	case client.ReviewerActionRecordReviewed:
-		if err := relay.RecordReviewed(ctx, role, trees(action.Trees)); err != nil {
+		if err := relay.RecordReviewed(ctx, role, trees(action.Trees), action.Stacked); err != nil {
 			return nil, err
 		}
 		return client.ReviewerOutcomeBaselineAdvanced{}, nil
 	case client.ReviewerActionRecordOverridden:
-		if err := relay.RecordOverridden(ctx, role, trees(action.Trees)); err != nil {
+		if err := relay.RecordOverridden(ctx, role, trees(action.Trees), action.Stacked); err != nil {
 			return nil, err
 		}
 		return client.ReviewerOutcomeBaselineAdvanced{}, nil
@@ -2595,7 +2734,22 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 			if committed != nil {
 				if record := committed.State.Sessions.GetShared(target.SessionID); record != nil {
 					if commandID, command, _, ok := NotificationsRead(fresh.OperationalState(), record.ViewedThroughEventOrdinal); ok {
-						if _, err := fresh.SubmitAccepted(ctx, commandID, command); err != nil {
+						sessionID := target.SessionID
+						checking := core.SpawnBlocking(func() Result[store.ActorSubmissionSnapshot] {
+							snapshot, err := store.ActorSubmissionCheck(sessionID, nil)
+							return Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
+						})
+						read, err := checking.Join(ctx)
+						if err == nil {
+							err = read.Err
+						} else {
+							err = fmt.Errorf("actor submission reader failed: %w", err)
+						}
+						if err != nil {
+							slog.Warn("could not check submission fence before pruning read notifications on relay attachment", "session_id", target.SessionID, "error", err)
+						} else if decision := submissionFenceForSnapshot(gate, target.SessionID, read.Value, command); decision.Refuse {
+							slog.Debug("skipped read-notification pruning on fenced relay attachment", "session_id", target.SessionID, "reason", submissionFenceReasonName(decision.Reason))
+						} else if _, err := fresh.SubmitAccepted(ctx, commandID, command); err != nil {
 							slog.Warn("could not prune read notifications on relay attachment", "session_id", target.SessionID, "error", err)
 						}
 					}
