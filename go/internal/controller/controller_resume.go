@@ -879,11 +879,11 @@ func (c *Controller) repositorySourceReceiptIsCurrent(sessionID string, receipt 
 // remaining sources so multi-repository bundles can report the next moved
 // repository without ever provisioning a partial target.
 func (c *Controller) ReplaceResumeRepositoryOrigin(ctx context.Context, sessionID string, repositoryID string, replacement string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::replace_resume_repository_origin")
+	return c.replaceResumeRepositoryOrigin(ctx, sessionID, repositoryID, replacement, executor)
 }
 
 func (c *Controller) PrepareResumeRepositoryOrigin(ctx context.Context, sessionID string, repositoryID string, replacement string, executor core.CommandExecutor) (ResumeOriginPreparation, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::prepare_resume_repository_origin")
+	return c.prepareResumeRepositoryOrigin(ctx, sessionID, repositoryID, replacement, executor)
 }
 
 type ResumeOriginPreparation interface{ isResumeOriginPreparation() }
@@ -909,7 +909,7 @@ type VerifiedResumeOrigin struct {
 }
 
 func (v *VerifiedResumeOrigin) Save(controller *Controller) (SavedResumeOrigin, error) {
-	panic("unported: mj-controller/src/controller/resume.rs VerifiedResumeOrigin::save")
+	return v.save(controller)
 }
 
 type SavedResumeOrigin struct {
@@ -920,7 +920,7 @@ type SavedResumeOrigin struct {
 }
 
 func (s *SavedResumeOrigin) CheckRemaining(controller *Controller, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs SavedResumeOrigin::check_remaining")
+	return s.checkRemaining(controller, executor)
 }
 
 // Plan a local checkout's conversion into an isolated workspace and describe
@@ -950,7 +950,7 @@ func (workerRootResetFreshTarget) isWorkerRootReset() {}
 func (workerRootResetInPlace) isWorkerRootReset()     {}
 
 func applyMoveSourceSnapshot(canonical *core.CanonicalSessionSnapshot, snapshot *core.MoveSourceSnapshot) {
-	panic("unported: mj-controller/src/controller/resume.rs apply_move_source_snapshot")
+	applyMoveSourceSnapshotBody(canonical, snapshot)
 }
 
 // Direct target-to-target Move transfer context passed into
@@ -1025,7 +1025,7 @@ const (
 )
 
 func restoreQueuePolicy(moveQueue *core.ResumeQueueDisposition, nativeContinuity bool, discardQueuedPrompts bool, replayQueue bool) checkpoint.QueueRestorePolicy {
-	panic("unported: mj-controller/src/controller/resume.rs restore_queue_policy")
+	return restoreQueuePolicyBody(moveQueue, nativeContinuity, discardQueuedPrompts, replayQueue)
 }
 
 // The archived worker's pending mail, as the commands that admit it to a
@@ -1037,18 +1037,18 @@ func deferredMailCommands(canonical *core.CanonicalSessionSnapshot) []struct {
 	V0 string
 	V1 core.RelayCommand
 } {
-	panic("unported: mj-controller/src/controller/resume.rs deferred_mail_commands")
+	return deferredMailCommandsFromMailbox(canonical.Mailbox)
 }
 
 func deferredMailCommandsFromMailbox(mailbox *core.CanonicalMailbox) []struct {
 	V0 string
 	V1 core.RelayCommand
 } {
-	panic("unported: mj-controller/src/controller/resume.rs deferred_mail_commands_from_mailbox")
+	return deferredMailCommandsFromMailboxBody(mailbox)
 }
 
 func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool) error {
-	panic("unported: mj-controller/src/controller/resume.rs restore_archive_projection")
+	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue)
 }
 
 // Prepare the destination worker, seed its relay, start the harness, and
@@ -1109,15 +1109,15 @@ func verifyResumeCheckpointUnless(sessionID string, checkpointArg *core.Checkpoi
 }
 
 func RawConversionPreviewFor(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.RawConversionPreview, error) {
-	panic("unported: mj-controller/src/controller/resume.rs raw_conversion_preview_for")
+	return rawConversionPreviewForBody(session, checkout, config, executor)
 }
 
 func replacementRepositorySource(id string, replacement string) (core.ProjectRepository, error) {
-	panic("unported: mj-controller/src/controller/resume.rs replacement_repository_source")
+	return replacementRepositorySourceBody(id, replacement)
 }
 
 func checkpointSourceMissingCommit(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken *string) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/resume.rs checkpoint_source_missing_commit")
+	return checkpointSourceMissingCommitBody(configured, acceptedSource, archived, executor, githubToken)
 }
 
 func checkpointBundleImportCommand(repository string, bundle string) core.CommandSpec {
