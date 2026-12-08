@@ -15,7 +15,9 @@ package worker
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +32,35 @@ import (
 // ReservedExitRecordBytes is room for a reason with a bridge's stderr tail
 // after it.
 const ReservedExitRecordBytes = 16 * 1024
+
+// RecordWorkerError records why the worker is exiting with err. The worker's
+// own clients watch for their connection to close and then read this record,
+// so it has to be on disk before the first of them is disconnected.
+//
+// The failure is logged first so the record's recent log carries it.
+func RecordWorkerError(root string, err error) {
+	slog.Error("Mjolnir worker exited with an error", "error", err.Error())
+	if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
+		return
+	}
+	var refusal *string
+	if found, ok := core.RefusalOf(err); ok {
+		message := found.Message()
+		refusal = &message
+	}
+	var startupFailure *core.WorkerHarnessStartupFailure
+	var value core.WorkerHarnessStartupFailure
+	var pointer *core.WorkerHarnessStartupFailure
+	switch {
+	case errors.As(err, &value):
+		startupFailure = &value
+	case errors.As(err, &pointer) && pointer != nil:
+		startupFailure = pointer
+	}
+	if writeErr := WriteWithRecentLog(root, WorkerExitReason(err), refusal, startupFailure, core.StderrWriter().RecentLog()); writeErr != nil {
+		core.DiagnosticStderr("Mjolnir: could not write worker exit record: %v", writeErr)
+	}
+}
 
 // Reserve reserves the record's space while the disk still has some.
 func Reserve(root string) error {
