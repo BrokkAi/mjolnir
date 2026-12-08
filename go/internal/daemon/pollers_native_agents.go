@@ -19,21 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// RuntimeFeedHealth is what failed in the last runtime feed refresh and
-// native agent load.
-type RuntimeFeedHealth struct {
-	RefreshError *string
-	NativeError  *string
-}
-
-// Error is the refresh error, else the native agent error.
-func (h RuntimeFeedHealth) Error() *string {
-	if h.RefreshError != nil {
-		return h.RefreshError
-	}
-	return h.NativeError
-}
-
 // nativeAgentReaders is how many native agents are read at once (Rust's
 // `while self.tasks.len() < 4`): independent reads overlap without flooding
 // SQLite.

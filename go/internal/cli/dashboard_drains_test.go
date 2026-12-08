@@ -9,7 +9,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -128,7 +128,7 @@ func TestDelayedLifecycleCallbackCannotRemoveANewerOperation(t *testing.T) {
 	update := dashboardLifecycleUpdate{
 		sessionID: "session",
 		operation: old,
-		success:   daemon.LifecycleSuccessClosed{},
+		success:   daemonfeed.LifecycleSuccessClosed{},
 	}
 	if completion := takeLifecycleCompletion(operations, &update); !completion.superseded {
 		t.Fatal("an old callback must be superseded")

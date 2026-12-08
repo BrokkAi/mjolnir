@@ -20,7 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 )
 
 // Hard-won: 8f4dcf3: detached read panics stranded pending queries and canceled siblings.
@@ -278,7 +278,7 @@ func TestTheCreateWaitReconnectsAfterADroppedConnection(t *testing.T) {
 		return api.WaitCreateSession(ctx, "session-1")
 	})
 	check(t, err)
-	if _, ok := outcome.(daemon.LifecycleSuccessCreated); !ok {
+	if _, ok := outcome.(daemonfeed.LifecycleSuccessCreated); !ok {
 		t.Fatalf("outcome %#v, want Created", outcome)
 	}
 	server()
