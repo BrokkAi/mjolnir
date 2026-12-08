@@ -2521,19 +2521,6 @@ func (e CancellableProcessExecutor) WithDeadline(timeout time.Duration) Cancella
 	return e
 }
 
-func (e CancellableProcessExecutor) cancellationMessage(purpose string) string {
-	if !e.cancelled.Load() && !e.shutdownRequested() && (e.token == nil || e.token.Err() == nil) && e.deadline != nil {
-		e.deadline.mu.Lock()
-		expired := e.deadline.expired()
-		timeout := e.deadline.timeout
-		e.deadline.mu.Unlock()
-		if expired {
-			return fmt.Sprintf("timed out after %s s while %s", targetsSeconds(timeout), purpose)
-		}
-	}
-	return "operation cancelled while " + purpose
-}
-
 // targetsSeconds formats a duration in seconds as Rust's `{}` prints an f64:
 // the shortest text that reads back as the same value, with no exponent.
 func targetsSeconds(duration time.Duration) string {
@@ -2549,13 +2536,27 @@ func (e *cancelledOperationError) Error() string { return e.message }
 func (e *cancelledOperationError) Unwrap() error { return e.cause }
 
 func (e CancellableProcessExecutor) cancellationError(purpose string) error {
-	message := e.cancellationMessage(purpose)
-	if !e.cancelled.Load() && !e.shutdownRequested() && e.token != nil {
+	if e.cancelled.Load() || e.shutdownRequested() {
+		return errors.New("operation cancelled while " + purpose)
+	}
+	if e.token != nil {
 		if cause := e.token.Err(); cause != nil {
-			return &cancelledOperationError{message: message, cause: cause}
+			return &cancelledOperationError{
+				message: "operation cancelled while " + purpose,
+				cause:   cause,
+			}
 		}
 	}
-	return errors.New(message)
+	if e.deadline != nil {
+		e.deadline.mu.Lock()
+		expired := e.deadline.expired()
+		timeout := e.deadline.timeout
+		e.deadline.mu.Unlock()
+		if expired {
+			return fmt.Errorf("timed out after %s s while %s", targetsSeconds(timeout), purpose)
+		}
+	}
+	return errors.New("operation cancelled while " + purpose)
 }
 
 func (e CancellableProcessExecutor) checkCancelled(purpose string) error {

@@ -218,6 +218,9 @@ func TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext(t *tes
 	}
 	started := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseMutation := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseMutation()
 	state := &serverState{upgradeGate: core.NewGate()}
 	app := NewRouter().
 		Route(http.MethodPost, "/probe", func(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
@@ -243,16 +246,27 @@ func TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext(t *tes
 	case <-started:
 	case <-served:
 		t.Fatal("probe request exited before entering admitted mutation")
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for probe request to enter admitted mutation")
 	}
 	disconnect()
-	<-served
+	select {
+	case <-served:
+	case <-time.After(10 * time.Second):
+		releaseMutation()
+		select {
+		case <-served:
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatal("timed out waiting for probe request to exit after disconnect")
+	}
 	if got := log.String(); got != "" {
 		t.Fatalf("the disconnect was logged: %s", got)
 	}
 
 	// The mutation keeps running without its caller, and its failure is logged
 	// once, with the request's context, when it ends.
-	close(release)
+	releaseMutation()
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(log.String(), "HTTP API internal error") {
 		if time.Now().After(deadline) {
