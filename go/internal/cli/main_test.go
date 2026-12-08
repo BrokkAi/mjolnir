@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -234,7 +235,11 @@ func TestFailedArchiveRemovalRetainsSessionMetadataForRetry(t *testing.T) {
 
 func TestSuspendFixBlockersConflictsWithDryRun(t *testing.T) {
 	_, err := parseCommandLine([]string{"suspend", "--fix-blockers", "--dry-run"})
-	if err == nil || !strings.Contains(err.Error(), "cannot be used with") {
-		t.Fatalf("%v", err)
+	var usage *UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("expected a usage error, got %v", err)
+	}
+	if usage.Kind != ErrorKindArgumentConflict {
+		t.Fatalf("%s, want %s: %s", usage.Kind, ErrorKindArgumentConflict, usage.Message)
 	}
 }

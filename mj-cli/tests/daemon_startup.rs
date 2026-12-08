@@ -430,6 +430,19 @@ fn same_release_build(revision: char, commit_offset: Option<i64>) -> String {
     published
 }
 
+/// The version and short revision a startup notice names, without the commit
+/// and build times. Take it from the production formatter so a version of a
+/// different length, or a different revision abbreviation, still matches.
+fn described_build(published: &str) -> String {
+    mj_client::build_identity::BuildIdentity::parse(published)
+        .expect("this test's build identities parse")
+        .describe()
+        .split(", ")
+        .next()
+        .expect("a described build starts with its version")
+        .to_owned()
+}
+
 fn current_store(storage: &common::DaemonStorage) -> std::path::PathBuf {
     let path = storage.path().join("data/mj.sqlite3");
     mj_controller::database::save_state_to(&path, &Default::default()).unwrap();
@@ -2409,8 +2422,11 @@ fn older_same_release_clients_keep_a_newer_or_unordered_daemon() {
             assert!(status.success(), "{daemon_build}: {log}");
             assert!(log.contains(expected), "{daemon_build}: {log}");
             // Both builds are named.
-            assert!(log.contains(&daemon_build[..15]), "{log}");
-            assert!(log.contains(&mj_build_id::BUILD_ID[..15]), "{log}");
+            assert!(log.contains(&described_build(&daemon_build)), "{log}");
+            assert!(
+                log.contains(&described_build(mj_build_id::BUILD_ID)),
+                "{log}"
+            );
         }
         let kept: mj_client::daemon::DaemonMetadata =
             serde_json::from_slice(&fs::read(&metadata_path).unwrap()).unwrap();

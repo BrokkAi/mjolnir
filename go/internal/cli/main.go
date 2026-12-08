@@ -841,8 +841,7 @@ func run(parsed cli, logFile *string) error {
 
 // detachNotice is what a detaching terminal says it leaves behind: the
 // daemon, how many sessions it is still running, and the command that stops
-// them all. run prints it once the dashboard returns dashboardExitDetached,
-// which runCommand does not pass up yet.
+// them all. run prints it once the dashboard returns dashboardExitDetached.
 func detachNotice(sessions detachedSessions) string {
 	stopAll := mjCommand("daemon stop --suspend-sessions")
 	switch sessions := sessions.(type) {
