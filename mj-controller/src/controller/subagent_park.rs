@@ -330,7 +330,7 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<bool> {
         use mj_core::credentials::custody_machine::{
-            CopyReading, Harvest, HarvestFacts, ProfileState, harvest_decision,
+            CopyReading, Harvest, HarvestFacts, ProfileState, SkipReason, harvest_decision,
             harvest_skip_before_copy, harvest_skip_before_read,
         };
         #[derive(serde::Deserialize)]
@@ -338,6 +338,22 @@ impl Controller {
             profile_id: String,
         }
 
+        // The skip before any read of the login; a home staged for another
+        // profile is reported, with both profiles, as it always was.
+        let skips_before_copy = |facts: &HarvestFacts<'_>| -> bool {
+            let Some(reason) = harvest_skip_before_copy(facts) else {
+                return false;
+            };
+            if reason == SkipReason::OwnershipNamesAnotherProfile {
+                tracing::warn!(
+                    session_id,
+                    expected_profile = %facts.expected_profile,
+                    staged_profile = ?facts.ownership_profile,
+                    "skipping staged native login pull because ownership.json names another profile"
+                );
+            }
+            true
+        };
         let kind = session.harness_kind;
         let profile = self.config.profiles.get(&session.last_profile);
         let mut facts = HarvestFacts {
@@ -421,7 +437,7 @@ impl Controller {
                     ownership_profile: ownership.as_deref(),
                     ..facts
                 };
-                if harvest_skip_before_copy(&named).is_some() {
+                if skips_before_copy(&named) {
                     return Ok(false);
                 }
                 let copy = mj_core::runtime::spawn_blocking(move || {
@@ -483,7 +499,7 @@ impl Controller {
             }
         };
         facts.ownership_profile = ownership_profile.as_deref();
-        if harvest_skip_before_copy(&facts).is_some() {
+        if skips_before_copy(&facts) {
             return Ok(false);
         }
         facts.copy = match &bytes {
@@ -2838,11 +2854,21 @@ pub(in crate::controller) mod tests {
         )
         .unwrap();
         std::fs::write(&staged, b"not a login").unwrap();
+        let log = crate::test_log::CapturedLog::default();
+        let subscriber = tracing::subscriber::set_default(log.clone());
         assert!(
             !controller
                 .harvest_stopped_login(LATCH_RELAY_SESSION, &stopped, &backend, &executor)
                 .await
                 .unwrap()
+        );
+        drop(subscriber);
+        let warnings = log.at(tracing::Level::WARN).join("\n");
+        assert!(
+            warnings.contains("ownership.json names another profile")
+                && warnings.contains("codex-a")
+                && warnings.contains("codex-b"),
+            "the skip names both profiles: {warnings}"
         );
         assert_eq!(std::fs::read(canonical).unwrap(), refreshed);
         let _targets = refresher.await.unwrap();
