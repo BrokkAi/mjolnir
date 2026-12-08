@@ -144,7 +144,7 @@ func (s *HostState) Observe(sessionID string, snapshot *core.MaterializedSession
 	}
 }
 
-func (s *HostState) BeginPush(sessionID string, scope ReviewScope, reply PushReply) {
+func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase bool, reply PushReply) {
 	if sessionruntime.MoveOwnsSession(sessionID) {
 		reply.Send(Result[any]{Err: StartRefusal("session is moving")})
 		return
@@ -170,18 +170,19 @@ func (s *HostState) BeginPush(sessionID string, scope ReviewScope, reply PushRep
 	s.Preparations[request] = &Preparation{
 		SessionID:      sessionID,
 		Scope:          scope,
+		DefaultBase:    defaultBase,
 		Cancel:         cancel,
 		BaseGeneration: s.BaseGeneration(sessionID),
 		Reply:          reply,
 	}
 	s.Publish(sessionID)
-	s.SpawnPreparation(request, sessionID, scope, cancel, config)
+	s.SpawnPreparation(request, sessionID, scope, defaultBase, cancel, config)
 }
 
 // SpawnPreparation prepares the review that request asked for: captures its
 // change and chooses its reviewers, then tells the host, which decides whether
 // it may open.
-func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope ReviewScope, cancel *CancellationToken, config core.ReviewConfig) {
+func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope ReviewScope, defaultBase bool, cancel *CancellationToken, config core.ReviewConfig) {
 	control := s.Control
 	environment := s.Environment
 	events := s.Events
@@ -197,7 +198,7 @@ func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope Rev
 		defer stop()
 		stopOnHostEnd := context.AfterFunc(hostCtx, stop)
 		defer stopOnHostEnd()
-		prepared, err := Prepare(ctx, control, environment, sessionID, config, stages, scope)
+		prepared, err := Prepare(ctx, control, environment, sessionID, config, stages, scope, defaultBase)
 		result := Result[Prepared]{Value: prepared, Err: err}
 		if err != nil && cancel.IsCancelled() {
 			result = Result[Prepared]{Err: StartRefusal(stages.Cancelled())}
@@ -250,7 +251,7 @@ func runReviewOff(ctx context.Context, control sessionruntime.SessionManagerCont
 	if err != nil {
 		return nil, err
 	}
-	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionCaptureDelta{Repositories: repositories})
+	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionCaptureDelta{Repositories: repositories, DefaultBase: false})
 	if err != nil {
 		return nil, StartRefusal(err.Error())
 	}
@@ -270,9 +271,9 @@ func runReviewOff(ctx context.Context, control sessionruntime.SessionManagerCont
 		}
 		// A worker that predates overridden records can only write the
 		// reviewed ref; with review off that moves no base anyone reads.
-		var action client.ReviewerAction = client.ReviewerActionRecordOverridden{Trees: trees}
+		var action client.ReviewerAction = client.ReviewerActionRecordOverridden{Trees: trees, Stacked: nil}
 		if protocol < core.RelayReviewBaseProtocol {
-			action = client.ReviewerActionRecordReviewed{Trees: trees}
+			action = client.ReviewerActionRecordReviewed{Trees: trees, Stacked: nil}
 		}
 		if _, err := PushAction(ctx, control, sessionID, action); err != nil {
 			return nil, StartRefusal(err.Error())
