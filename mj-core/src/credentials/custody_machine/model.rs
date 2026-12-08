@@ -86,8 +86,9 @@ enum Mutant {
     InlineKeyIsNativeLogin,
     /// 2887e7e71 / 039633bb6: custody is read from the harness, not the file.
     CustodyIgnoresObservation,
-    /// A link seen once is trusted until the daemon restarts.
-    CachedObservation,
+    /// An earlier observation of a link overrides a fresh read of a regular
+    /// file (the OR of the two, as the sync's skip rule had it).
+    StaleObservationOverrides,
     /// 039633bb6: a push is written through a link.
     WriteThroughLink,
     /// c71a01253 (#1632): a profile with no login file is eligible.
@@ -347,7 +348,7 @@ struct State {
     sync: SyncPh,
     stop: Stop,
     flights: [Option<Flight>; 4],
-    /// What the daemon first saw of the staged login (`CachedObservation`).
+    /// What the daemon first saw of the staged login (the probe a remote target is judged by, and `StaleObservationOverrides`).
     observed: Option<Login>,
     budget: Budget,
     ghost: u32,
@@ -425,9 +426,6 @@ struct Custodian {
     unserialized_jobs: bool,
     /// A launch with the key the target supplies (G8-3), or without.
     supplies_key: bool,
-    /// The daemon trusts what it first saw of the staged login (a remote
-    /// probe's answer cached until reconnect).
-    trust_cache: bool,
     init: State,
 }
 
@@ -577,7 +575,6 @@ impl Custodian {
             pick: false,
             unserialized_jobs: false,
             supplies_key: false,
-            trust_cache: false,
             init,
         }
     }
@@ -650,7 +647,7 @@ impl Custodian {
         model
     }
 
-    /// A session whose link a stale probe still reports as a copy: the
+    /// A remote session whose link its probe still reports as a copy: the
     /// worker's own refusal is what stops a write through it.
     fn link_stale(mutant: Mutant) -> Self {
         let mut model = Self::link_resolving(mutant);
@@ -659,7 +656,7 @@ impl Custodian {
         model.init.observed = Some(Login::Copy { owner: A, rot: 1 });
         model.init.budget.refresh = 0;
         model.init.budget.stops = 0;
-        model.trust_cache = true;
+        model.target = TargetKind::Other;
         model.paths = Vec::new();
         model
     }
@@ -913,11 +910,24 @@ impl Custodian {
             self.scheme_now()
         };
         let owning = profile_file(state.sess);
+        // One observation per target: a local target is read now, and what the
+        // daemon saw earlier never overrides it; a remote target cannot be
+        // read from here, so its probe's answer is the observation.
+        let fresh = observe(home.login);
+        let probed = observe(state.observed.unwrap_or(home.login));
         let observation = match self.mutant {
             Mutant::CustodyIgnoresObservation => LinkObservation::ToBeStaged,
-            Mutant::CachedObservation => observe(state.observed.unwrap_or(home.login)),
-            _ if self.trust_cache => observe(state.observed.unwrap_or(home.login)),
-            _ => observe(home.login),
+            Mutant::StaleObservationOverrides => {
+                if matches!(probed, LinkObservation::Link { .. }) {
+                    probed
+                } else {
+                    fresh
+                }
+            }
+            _ => match self.target {
+                TargetKind::LocalBare => fresh,
+                TargetKind::Other => probed,
+            },
         };
         login_custody(self.kind, true, self.target, scheme, &observation, &owning)
     }
@@ -2524,7 +2534,7 @@ fn mutant_rows() -> Vec<(Mutant, Scenario, &'static str)> {
         ),
         // A link seen once and trusted.
         (
-            Mutant::CachedObservation,
+            Mutant::StaleObservationOverrides,
             Custodian::link,
             "sync_never_skips_a_copy",
         ),

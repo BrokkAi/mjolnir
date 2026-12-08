@@ -173,24 +173,33 @@ pub fn credential_sync_targets_from_sources(
 
 /// Whether the sync leaves a session's login file alone: the profile signs in
 /// some other way, or the session's login is a link. One answer, from
-/// [`login_custody`], whether the link was seen by an earlier probe or is read
-/// now.
+/// [`login_custody`], from one observation of the staged login.
+///
+/// That observation has one owner per target. A local target is read now: the
+/// fresh probe decides, and an earlier answer cached in `ownership` never
+/// overrides it, or a link that has since become a regular copy would be
+/// skipped. An SSH host-bare target cannot be read from here, so the remote
+/// probe's answer (`ownership`) is the observation.
 fn sync_skips_login_file(
     profile: &mj_core::config::HarnessProfile,
     session: &mj_core::state::SessionRecord,
     scheme_skips: bool,
     ownership: Option<StagedProfileOwnership>,
 ) -> bool {
-    use mj_core::credentials::custody_machine::{LoginScheme, TargetKind, login_custody};
+    use mj_core::credentials::custody_machine::{
+        LinkObservation, LoginScheme, TargetKind, login_custody,
+    };
     let owning = local_profile_homes::profile_login_file(profile);
-    let linked_on_disk =
-        local_profile_homes::session_shares_profile_login(session, profile.kind, &owning);
-    let observation =
-        if linked_on_disk || ownership == Some(StagedProfileOwnership::OwnedSharedLogin) {
-            mj_core::credentials::custody_machine::LinkObservation::Link { points_at: None }
-        } else {
-            mj_core::credentials::custody_machine::LinkObservation::Regular
-        };
+    let observation = if matches!(
+        session.target.as_deref(),
+        Some(mj_core::state::TargetLocator::LocalBare { .. })
+    ) {
+        local_profile_homes::observe_local_staged_login(session, profile.kind)
+    } else if ownership == Some(StagedProfileOwnership::OwnedSharedLogin) {
+        LinkObservation::Link { points_at: None }
+    } else {
+        LinkObservation::Regular
+    };
     login_custody(
         profile.kind,
         mj_core::targets::HOST_RUNS_WORKERS,

@@ -275,7 +275,7 @@ pub fn profile_login_file(profile: &mj_core::config::HarnessProfile) -> PathBuf 
 
 /// How a local session's staged login stands on disk, or
 /// [`LinkObservation::Absent`] for a session that is not a local bare one.
-fn observe_local_staged_login(
+pub fn observe_local_staged_login(
     session: &mj_core::state::SessionRecord,
     harness: mj_core::config::HarnessKind,
 ) -> mj_core::credentials::custody_machine::LinkObservation {
