@@ -705,6 +705,14 @@ impl Slot {
         *self.refused.lock().expect("slot record poisoned")
     }
 
+    /// A changed login is not the one that was refused: the record ends.
+    fn end_record_if_login_changed(&self, current: Option<u64>) {
+        let mut record = self.refused.lock().expect("slot record poisoned");
+        if record.is_some_and(|(refused, _)| Some(refused) != current) {
+            *record = None;
+        }
+    }
+
     fn set_refused(&self, refused: Option<(u64, RefusalKind)>) {
         *self.refused.lock().expect("slot record poisoned") = refused;
     }
@@ -790,9 +798,13 @@ impl Clock {
     }
 }
 
-/// It takes the slot, then the native locks, rereads the login, asks
-/// [`refresh_decision`], exchanges, and records a refusal: all callers, the
-/// scheduled check and the usage query, go through here.
+/// The one owner of exchange decisions: all callers, the scheduled check and
+/// the usage query, go through here. It reads the stored login and decides
+/// with no exclusive hold; only a verdict that needs an exchange (due, and not
+/// refused) takes the slot, then the native locks, rereads, decides again under
+/// them, exchanges, and records the outcome. A read that needs no exchange does
+/// not wait for a renewal that is running: a probe that finds a valid access
+/// token uses it, which is as good as it was when that renewal began.
 #[allow(clippy::too_many_arguments)]
 async fn renew_slot(
     slot: &Arc<Slot>,
@@ -804,7 +816,6 @@ async fn renew_slot(
     launcher: &ClaudeLauncher,
     gate: &Arc<crate::upgrade::Gate>,
 ) -> Result<Found, ClaudeUsageError> {
-    let ownership = slot.owner.clone().lock_owned().await;
     let rule = match reason {
         Reason::Scheduled { .. } => claude_refresh_rule(),
         Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
@@ -841,9 +852,11 @@ async fn renew_slot(
             refused_fingerprint: refused,
         }
     };
-    // A login confirmed missing is a sign-out: the record of its refusal ends
-    // with it, before anything returns. A read that merely failed keeps the
-    // record, because the refused token may still be stored.
+    // The record's own short lock covers its changes (`Slot::refused`); the
+    // exclusive hold is for exchanging. A login confirmed missing is a
+    // sign-out: the record of its refusal ends with it, before anything
+    // returns. A read that merely failed keeps the record, because the refused
+    // token may still be stored.
     let credentials = match source.read_stored().await? {
         Some(credentials) => credentials,
         None => {
@@ -851,17 +864,10 @@ async fn renew_slot(
             return Ok(Found::NotSignedIn);
         }
     };
-    // Every decision is judged at the moment of the read it uses, after the
+    // Every decision is judged at the moment of the read it uses, after any
     // wait for the slot and for the locks.
     let first_ms = clock.now();
-    // A changed login is not the one that was refused: the record ends.
-    let current = facts(&credentials, first_ms, None).refresh_fingerprint;
-    if slot
-        .refused()
-        .is_some_and(|(refused, _)| Some(refused) != current)
-    {
-        slot.set_refused(None);
-    }
+    slot.end_record_if_login_changed(facts(&credentials, first_ms, None).refresh_fingerprint);
     let refused = || slot.refused().map(|(fingerprint, _)| fingerprint);
     let refusal_kind = || {
         slot.refused()
@@ -896,7 +902,9 @@ async fn renew_slot(
             ));
         }
     }
-    // Due. Find a runnable `claude` first: with none, say so on every attempt
+    // An exchange is needed: now the exclusive hold, for the rest of the step.
+    let ownership = slot.owner.clone().lock_owned().await;
+    // Find a runnable `claude` first: with none, say so on every attempt
     // rather than strip copies nothing can renew.
     let program = launcher.locate(&environment).await?;
     // Admission covers the exchange only, from here until the new login is
@@ -920,8 +928,10 @@ async fn renew_slot(
         return Ok(Found::NotSignedIn);
     };
     // The waits for the slot and for the lock took time: the reread login is
-    // judged at the moment it was read, not at the moment the check began.
+    // judged at the moment it was read, not at the moment the check began, and
+    // a renewal that held the slot meanwhile may have changed it.
     let locked_ms = clock.now();
+    slot.end_record_if_login_changed(facts(&active, locked_ms, None).refresh_fingerprint);
     let locked = facts(&active, locked_ms, refused());
     match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
         RefreshDecision::Wait { .. } => return Ok(unrenewable(active, locked_ms)),
@@ -2457,11 +2467,13 @@ Last 7d · 5966 requests · 78 sessions
             home.path().to_path_buf(),
             HashMap::new(),
             Arc::new(executor.clone()),
-            Some("old".into()),
+            Some("second".into()),
             ClaudeLauncher::Program(PathBuf::from("claude")),
         );
         tokio::pin!(request);
-        // The request waits for the slot long enough for the login to expire.
+        // The endpoint refused the holder's login ("second"), so the request
+        // needs an exchange and waits for the slot long enough for that login
+        // to expire.
         let waited = tokio::time::timeout(Duration::from_millis(400), &mut request)
             .await
             .is_err();
@@ -2475,6 +2487,69 @@ Last 7d · 5966 requests · 78 sessions
             ["Bearer third"]
         );
         assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
+        server.abort();
+    }
+
+    /// A read that needs no exchange does not wait for the exclusive renewal:
+    /// a scheduled renewal is parked inside its exchange, and a usage probe on
+    /// a login whose access token is still valid answers at once with it.
+    #[tokio::test]
+    async fn a_probe_on_a_valid_login_does_not_wait_for_a_running_renewal() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+        )
+        .unwrap();
+        let executor = GatedLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            released: Arc::default(),
+            starts: Arc::default(),
+        };
+        let release = Release(executor.released.clone());
+        let holder = {
+            let (home, executor) = (home.path().to_path_buf(), executor.clone());
+            mj_core::runtime::spawn(async move {
+                refresh_grant_if_due(
+                    LoginSource::File { home },
+                    HashMap::new(),
+                    Arc::new(executor),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            })
+        };
+        wait_until("the fake renewal never started", || {
+            !executor.starts.lock().unwrap().is_empty()
+        })
+        .await;
+        let (usage_url, server_state, server) = spawn_usage_server(false).await;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            query_with(
+                home.path().to_path_buf(),
+                HashMap::new(),
+                &usage_url,
+                Arc::new(executor.clone()),
+            ),
+        )
+        .await
+        .expect("the probe waited for the running renewal")
+        .unwrap();
+        assert_eq!(
+            server_state.authorizations.lock().unwrap().as_slice(),
+            ["Bearer access-1"]
+        );
+        drop(release);
+        assert!(matches!(
+            holder.await.unwrap(),
+            Ok(GrantRefresh::Refused { .. })
+        ));
         server.abort();
     }
 
