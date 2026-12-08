@@ -55,3 +55,11 @@ this build, so at the pin only the warning above was ever classified. Mjolnir tr
 the slot's renewal owner stops exchanging that token until the stored login changes or
 the daemon restarts. It does not claim the grant was revoked, because a rejected client ID
 answers alike. 5xx, DNS and connection refused keep the interval retry.
+
+## When Claude Code refreshes a login by itself
+
+The expiry check of the same build is `function iM(e,n=Date.now()){if(e===null)return!1;return n+300000>=e}`:
+a login is refreshed once it is within five minutes of `expiresAt` (inclusive), and
+never when `expiresAt` is null. The macOS usage query runs `claude -p /usage` on the
+Keychain login, so Mjolnir asks the slot's renewal owner by that window first
+(`CLI_REFRESH_WINDOW_MS` in `mj-accounts/src/claude_usage.rs`).

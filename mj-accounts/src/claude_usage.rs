@@ -96,6 +96,11 @@ pub enum RefusalKind {
     SignInPolicy,
 }
 
+/// How long before expiry Claude Code refreshes a login on its own. Read from
+/// the pin, Claude Code 2.1.326, whose expiry check is `now + 300000 >=
+/// expiresAt` (`.agents/docs/login-model/claude-refresh-failure-output.md`).
+const CLI_REFRESH_WINDOW_MS: i64 = 5 * 60 * 1000;
+
 /// Whether the usage query asks the CLI directly: macOS, where the login lives
 /// in the Keychain.
 const fn queries_through_cli() -> bool {
@@ -162,11 +167,11 @@ pub async fn query(
 }
 
 /// The usage query on macOS, where Claude Code reads the Keychain login. It
-/// refreshes an expired login by itself, so it must never be started on one the
-/// slot's owner would not renew: the slot's renewal owner decides first, and
-/// the CLI runs only with a login that is current, renewed, or not
-/// refreshable. A login whose refresh token the provider refused is reported
-/// as it is on other hosts, and the CLI is not launched.
+/// refreshes by itself a login inside [`CLI_REFRESH_WINDOW_MS`] of expiry, so
+/// the slot's renewal owner decides first, by that window: a login in it is
+/// renewed, or reported refused from the owner's own record, and the CLI is
+/// never started on it. A login outside the window is safe to start the CLI
+/// on, refused or not, because the CLI does not exchange it.
 async fn query_through_cli(
     source: &LoginSource,
     environment: HashMap<String, String>,
@@ -177,9 +182,7 @@ async fn query_through_cli(
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
     let found = renew_login(
         source,
-        Reason::Usage {
-            rejected_token: None,
-        },
+        Reason::Cli,
         mj_core::clock::epoch_millis(),
         environment.clone(),
         renewal,
@@ -198,18 +201,7 @@ async fn query_through_cli(
         }
         Found::Renewed { .. } | Found::Current { .. } | Found::NotRefreshable => {}
     }
-    // A login that is not due is passed to the CLI as it is, and the CLI may
-    // still refresh it: not if it is the refresh token the slot holds refused.
     let credentials = source.read_stored().await?;
-    if let Some(credentials) = &credentials
-        && let Some((fingerprint, kind)) = slot_record(source).await?.refused()
-        && credentials
-            .pointer("/claudeAiOauth/refreshToken")
-            .and_then(Value::as_str)
-            .is_some_and(|token| refresh_token_fingerprint(token) == fingerprint)
-    {
-        return Err(refused(kind));
-    }
     let program = launcher.locate(&environment).await?;
     let mut report = query_cli_with(environment, cli, program).await?;
     if let Some(credentials) = credentials {
@@ -676,6 +668,9 @@ enum Reason<'a> {
     },
     /// A usage request found the login expired or refused.
     Usage { rejected_token: Option<&'a str> },
+    /// The macOS usage query is about to start Claude Code, which refreshes a
+    /// login by itself once it is within [`CLI_REFRESH_WINDOW_MS`] of expiry.
+    Cli,
 }
 
 /// What the renewal owner found.
@@ -827,6 +822,13 @@ async fn renew_slot(
     let rule = match reason {
         Reason::Scheduled { .. } => claude_refresh_rule(),
         Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
+        Reason::Cli => RefreshRule {
+            minimum_lead_ms: CLI_REFRESH_WINDOW_MS,
+            lifetime_divisor: None,
+            unit_ms: 1,
+            inclusive: true,
+            use_now: false,
+        },
     };
     // Whether this process could spend the login, and when it is due. A
     // refresh token the login lacks, or (for the scheduled check) an expiry it
@@ -841,6 +843,8 @@ async fn renew_slot(
                 ))
             }),
             Reason::Usage { rejected_token } => token.is_none() || token == rejected_token,
+            // An expired access token is inside the window by the clock alone.
+            Reason::Cli => false,
         };
         GrantFacts {
             refreshable: oauth_has_refresh_token(credentials)
@@ -3450,14 +3454,16 @@ Last 7d · 5966 requests · 78 sessions
         .await
     }
 
-    /// #1832: on macOS Claude Code refreshes an expired Keychain login itself,
-    /// so the usage query asks the slot's owner first. An expired login is
-    /// renewed before the CLI starts; a login whose refresh token the provider
-    /// refused, expired or not, never reaches the CLI.
+    /// #1832: on macOS Claude Code refreshes a login within five minutes of
+    /// expiry by itself, so the usage query asks the slot's owner first, by
+    /// that window. A login in it is renewed before the CLI starts, or, when
+    /// the slot holds its refresh token refused, reported and never handed to
+    /// the CLI. A refused login outside the window is handed over: the CLI
+    /// does not exchange it.
     #[tokio::test]
-    async fn the_macos_usage_cli_is_not_started_on_a_refused_login() {
+    async fn the_macos_usage_cli_is_not_started_on_a_refused_login_in_its_refresh_window() {
         let directory = tempfile::tempdir().unwrap();
-        let mac = fake_mac(directory.path(), 0, -1_000);
+        let mac = fake_mac(directory.path(), 0, 2 * 60 * 1000);
         let cli = Arc::new(UsageCli::default());
         macos_usage_query(directory.path(), &mac, &cli)
             .await
@@ -3465,7 +3471,7 @@ Last 7d · 5966 requests · 78 sessions
         assert_eq!(mac.claude_runs.lock().unwrap().len(), 1, "renewed first");
         assert_eq!(*cli.launches.lock().unwrap(), 1);
 
-        for expires_in_ms in [-1_000, ONE_HOUR_MS] {
+        for (expires_in_ms, launches) in [(-1_000, 0), (2 * 60 * 1000, 0), (ONE_HOUR_MS, 1)] {
             let directory = tempfile::tempdir().unwrap();
             let mac = fake_mac(directory.path(), 0, expires_in_ms);
             let cli = Arc::new(UsageCli::default());
@@ -3476,18 +3482,20 @@ Last 7d · 5966 requests · 78 sessions
                     refresh_token_fingerprint("refresh-1"),
                     RefusalKind::Http(400),
                 )));
-            let error = macos_usage_query(directory.path(), &mac, &cli)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    ClaudeUsageError::RefreshRefused(RefusalKind::Http(400), _)
-                ),
-                "{error}"
-            );
-            assert_eq!(*cli.launches.lock().unwrap(), 0, "{expires_in_ms}");
-            assert!(mac.claude_runs.lock().unwrap().is_empty());
+            let result = macos_usage_query(directory.path(), &mac, &cli).await;
+            if launches == 0 {
+                assert!(
+                    matches!(
+                        result,
+                        Err(ClaudeUsageError::RefreshRefused(RefusalKind::Http(400), _))
+                    ),
+                    "{result:?}"
+                );
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(*cli.launches.lock().unwrap(), launches, "{expires_in_ms}");
+            assert!(mac.claude_runs.lock().unwrap().is_empty(), "no exchange");
         }
     }
 
