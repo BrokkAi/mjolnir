@@ -182,6 +182,17 @@ sharing open their own connection and use the same refusal retry.
   pseudo-terminal and does not prompt for a password or passphrase, so the
   target user must already accept your key without interaction (an unlocked
   key, `ssh-agent`, or a passphrase-free key).
+
+  The daemon runs `ssh`, not the client, so it needs to reach the agent. A
+  local client sends its current `SSH_AUTH_SOCK` with each API request, and
+  the daemon uses it while it is a live socket this user owns; an agent that
+  starts after the daemon is therefore picked up without a restart. A daemon
+  that starts before any agent exists (at login, for example) still needs a
+  path that does not move: give the agent a stable socket, such as the
+  systemd `ssh-agent.socket` (`$XDG_RUNTIME_DIR/ssh-agent.socket`), or restart
+  the daemon once from a shell that has the agent. A daemon on another host
+  (an SSH-placed daemon or a daemon container) uses its own host's agent, not
+  the client's.
 - **A host-key policy you have chosen.** By default Mjolnir passes
   `-o StrictHostKeyChecking=accept-new`: `ssh` trusts a host key it has never
   seen and records it in `known_hosts`, and refuses a key that has changed.
