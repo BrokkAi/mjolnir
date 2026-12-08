@@ -847,7 +847,9 @@ impl DurableRelay {
                     )
                     .or_else(|| {
                         (already_accepted && !barrier_live)
-                            .then_some(mj_core::relay::SuspendBusyReason::ActiveCheckpointBarrier)
+                            .then_some(mj_core::relay::SuspendBusyReason::ActiveCheckpointBarrier {
+                                detail: Some("this suspend reservation was already cancelled or released; a new mj suspend starts a fresh request".into()),
+                            })
                     });
                 if let Some(reason) = refused {
                     tracing::info!(%command_id, %reason, "refusing suspend reservation");
@@ -1146,16 +1148,35 @@ impl DurableRelay {
                     .map(|monitor| monitor.description.clone()),
             });
         }
-        if !self.reviewer_admissions.is_empty() || self.snapshot.review_open {
-            return Some(R::ReviewInProgress);
+        if !self.reviewer_admissions.is_empty() {
+            let work: Vec<&str> = self
+                .reviewer_admissions
+                .values()
+                .map(String::as_str)
+                .collect();
+            return Some(R::ReviewInProgress {
+                detail: Some(format!("reviewer work is running: {}", work.join(", "))),
+            });
+        }
+        if self.snapshot.review_open {
+            return Some(R::ReviewInProgress {
+                detail: Some("a review of this session's work is still open".into()),
+            });
         }
         let mut state = self.operational_state();
         let other_active_barrier = state
             .checkpoint_barrier
             .as_deref()
             .is_some_and(|active| ignore_barrier != Some(active));
-        if other_active_barrier || self.pending_checkpoint_barrier_other_than(ignore_barrier) {
-            return Some(R::ActiveCheckpointBarrier);
+        if other_active_barrier {
+            return Some(R::ActiveCheckpointBarrier {
+                detail: Some("another checkpoint of this session is in progress".into()),
+            });
+        }
+        if self.pending_checkpoint_barrier_other_than(ignore_barrier) {
+            return Some(R::ActiveCheckpointBarrier {
+                detail: Some("another checkpoint of this session is waiting to start".into()),
+            });
         }
         if ignore_barrier.is_some() && state.checkpoint_barrier.as_deref() == ignore_barrier {
             state.checkpoint_barrier = None;
@@ -1267,8 +1288,10 @@ impl DurableRelay {
             }
         }
         if !state.queued_prompts.is_empty() || facts.queued_commands > 0 {
+            let count = state.queued_prompts.len().max(facts.queued_commands);
             return Some(R::QueuedPrompts {
-                count: state.queued_prompts.len().max(facts.queued_commands),
+                count,
+                detail: Some(format!("{count} queued prompt(s) are waiting to be sent")),
             });
         }
         let mailbox_keys: std::collections::BTreeSet<_> = state
@@ -1283,11 +1306,19 @@ impl DurableRelay {
         if !mailbox_keys.is_empty() {
             return Some(R::UndeliveredMailbox {
                 count: mailbox_keys.len(),
+                detail: Some(format!(
+                    "{} mailbox event(s) are awaiting delivery",
+                    mailbox_keys.len()
+                )),
             });
         }
         if !no_live_harness {
             match mj_core::activity::quiet_at(&facts, now_ms) {
-                mj_core::activity::Quiet::Barrier => return Some(R::ActiveCheckpointBarrier),
+                mj_core::activity::Quiet::Barrier => {
+                    return Some(R::ActiveCheckpointBarrier {
+                        detail: Some("a checkpoint barrier is active".into()),
+                    });
+                }
                 mj_core::activity::Quiet::No(reason) => {
                     return Some(R::RunningOrStartingTurn {
                         detail: Some(format!("the session is not quiet: {reason}")),
