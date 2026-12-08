@@ -550,7 +550,7 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 				if orphan {
 					return controller.DestroyOrphanWorker(ctx, sessionID, "local", sessionID, true, executor)
 				}
-				_, err := controller.ForceDestroySession(sessionID, executor, BranchDispositionKeep)
+				_, err := controller.ForceDestroySession(ctx, sessionID, executor, BranchDispositionKeep)
 				return err
 			})
 		}
