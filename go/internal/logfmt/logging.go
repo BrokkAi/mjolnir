@@ -14,8 +14,8 @@
 // fields parse as they do in Rust but match no record.
 
 // Package logfmt is the tracing-subscriber fmt layer and EnvFilter in Go. It
-// imports only the standard library, so the mj client and the worker share it
-// without depending on each other.
+// imports only the standard library and internal/core, so the mj client and
+// the worker share it without depending on each other.
 package logfmt
 
 import (
@@ -31,7 +31,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // NewTracingHandler is the handler installStderrLogging installs, for the
@@ -410,7 +411,7 @@ func writeLogField(b *strings.Builder, pad func(), prefix string, attr slog.Attr
 func formatLogValue(value slog.Value) string {
 	switch value.Kind() {
 	case slog.KindString:
-		return rustDebugString(value.String())
+		return core.RustDebugString(value.String())
 	case slog.KindInt64:
 		return strconv.FormatInt(value.Int64(), 10)
 	case slog.KindUint64:
@@ -571,54 +572,4 @@ func goPackageCrate(function string) string {
 	}
 	name := path[strings.LastIndexByte(path, '/')+1:]
 	return strings.NewReplacer("-", "_", ".", "_").Replace(name)
-}
-
-// rustDebugString renders text as Rust's {:?} does for a str.
-func rustDebugString(text string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for i, r := range text {
-		switch {
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == '"':
-			b.WriteString(`\"`)
-		case r == 0:
-			b.WriteString(`\0`)
-		case r == utf8.RuneError && !strings.HasPrefix(text[i:], "�"):
-			// Invalid UTF-8 cannot occur in a Rust str; keep the byte visible.
-			fmt.Fprintf(&b, `\u{%x}`, text[i])
-		case rustEscapesInDebug(r):
-			fmt.Fprintf(&b, `\u{%x}`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// rustEscapesInDebug is whether char::escape_debug writes r as `\u{..}`: it
-// is not printable (letters, marks, numbers, punctuation and symbols are; the
-// control, format, surrogate, private-use, unassigned, line and paragraph
-// separator and space separator characters other than the space are not), it
-// extends a grapheme (every nonspacing and enclosing mark, and the spacing
-// marks and other characters Unicode lists as Other_Grapheme_Extend), or it
-// is one of the default-ignorable letters the printable table leaves out (the
-// Hangul fillers). The set is the one Rust 1.99.1 prints for every scalar
-// value, checked exhaustively against its output; the halfwidth katakana
-// voiced sound marks U+FF9E and U+FF9F, which Unicode's Other_Grapheme_Extend
-// lists, are the one place Rust's table does not follow it.
-func rustEscapesInDebug(r rune) bool {
-	if r == 0xFF9E || r == 0xFF9F {
-		return false
-	}
-	return !unicode.IsPrint(r) ||
-		unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend, unicode.Other_Default_Ignorable_Code_Point)
 }

@@ -1,5 +1,4 @@
-// Tests of the Go-only crate-target table in logging.go, and that its Rust
-// debug quoting matches core's.
+// Tests of the Go-only crate-target table in logging.go.
 
 package logfmt
 
@@ -8,9 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Every Mjolnir package logs under the crate name Rust gives the code it
@@ -70,25 +66,6 @@ func TestEveryGoPackageLogsUnderItsRustCrateName(t *testing.T) {
 	} {
 		if got := goPackageCrate(function); got != crate {
 			t.Errorf("%s logs under %q, want %q", function, got, crate)
-		}
-	}
-}
-
-// logfmt imports only the standard library, so it keeps its own copy of
-// core's Rust Debug quoting; the copies must agree on every scalar value.
-func TestRustDebugStringMatchesCore(t *testing.T) {
-	for r := rune(0); r <= utf8.MaxRune; r++ {
-		if r >= 0xD800 && r <= 0xDFFF {
-			continue
-		}
-		text := "a" + string(r) + "b"
-		if got, want := rustDebugString(text), core.RustDebugString(text); got != want {
-			t.Fatalf("U+%04X: logfmt quotes %s, core quotes %s", r, got, want)
-		}
-	}
-	for _, text := range []string{"\xff", "\xc3", "a\xe2\x82b", "\xed\xa0\x80"} {
-		if got, want := rustDebugString(text), core.RustDebugString(text); got != want {
-			t.Fatalf("%q: logfmt quotes %s, core quotes %s", text, got, want)
 		}
 	}
 }
