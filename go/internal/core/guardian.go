@@ -1266,6 +1266,7 @@ func WolfStage1SkipReasonFor(request *GuardianReviewRequest) (WolfStage1SkipReas
 		switch request.TrustedUserInputs[index].Decision() {
 		case TrustedUserDecisionPermissionRejected, TrustedUserDecisionLegacyPermissionUnknown:
 			return WolfStage1SkipReasonManualPermissionRejected, true
+		default:
 		}
 	}
 	reviews := request.PriorReviews

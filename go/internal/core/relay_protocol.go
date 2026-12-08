@@ -1061,6 +1061,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 			if _, deliver := action.Kind.(ProjectMemoryUploadKindDeliver); deliver {
 				return RelayProjectMemoryTurnSyncProtocol
 			}
+		default:
 		}
 		return RelayProjectMemoryTransferProtocol
 	case RelayRequestBeginLiveBaseline, RelayRequestReadLiveBaselinePage, RelayRequestAbortLiveBaseline:
@@ -1097,6 +1098,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		case ReviewerRequestRecordReviewed:
 			return RelayPushReviewProtocol
 		}
+	default:
 	}
 	return RelayMinProtocolVersion
 }

@@ -4,7 +4,10 @@
 
 package core
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 type restartMutant int
 
@@ -456,8 +459,10 @@ func (m restartModel) Properties() []ModelProperty[restartState] {
 		return modelKeepNamed(properties, "foreign target", "foreign target retirement")
 	case restartMutantPrematureReady:
 		return modelKeepNamed(properties, "incomplete readiness")
+	case restartMutantStartBeforeAwaitingReadiness:
+		return modelKeepNamed(properties, "safe effects", "ambiguous start")
 	}
-	return modelKeepNamed(properties, "safe effects", "ambiguous start")
+	panic(fmt.Sprintf("unclassified restart mutant %v", m.mutant))
 }
 
 func TestWorkerRestartMachineModel(t *testing.T) {

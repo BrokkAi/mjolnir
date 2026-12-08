@@ -95,8 +95,10 @@ func (p AntigravityQuotaPool) Label() string {
 		return "Ge"
 	case AntigravityQuotaPoolClaude:
 		return "Cl"
+	case AntigravityQuotaPoolArgon:
+		return "Ar"
 	}
-	return "Ar"
+	panic(fmt.Sprintf("unclassified antigravity quota pool %v", p))
 }
 
 // Name is the pool's name where there is room for one, as on a quota bar.
@@ -106,8 +108,10 @@ func (p AntigravityQuotaPool) Name() string {
 		return "Gemini"
 	case AntigravityQuotaPoolClaude:
 		return "Claude & GPT"
+	case AntigravityQuotaPoolArgon:
+		return "Argon"
 	}
-	return "Argon"
+	panic(fmt.Sprintf("unclassified antigravity quota pool %v", p))
 }
 
 // BucketPrefix is the start of this pool's bucket ids. Argon's
@@ -119,8 +123,10 @@ func (p AntigravityQuotaPool) BucketPrefix() string {
 		return "gemini-"
 	case AntigravityQuotaPoolClaude:
 		return "3p-"
+	case AntigravityQuotaPoolArgon:
+		return "gemini-argon-"
 	}
-	return "gemini-argon-"
+	panic(fmt.Sprintf("unclassified antigravity quota pool %v", p))
 }
 
 // ModelScope is the pool's own scope, which also names it in a profile's
@@ -131,11 +137,13 @@ func (p AntigravityQuotaPool) ModelScope() string {
 		return "gemini"
 	case AntigravityQuotaPoolClaude:
 		return "claude,gpt"
+	case AntigravityQuotaPoolArgon:
+		// Orchestrator (Argon) is `gemini-pro-orchestrator-g1-pro`. Its turns
+		// draw on the Argon bucket, and it hands implementation to Gemini 4
+		// Hydrogen, so Gemini's scope keeps it as well.
+		return "argon,g1-pro"
 	}
-	// Orchestrator (Argon) is `gemini-pro-orchestrator-g1-pro`. Its turns
-	// draw on the Argon bucket, and it hands implementation to Gemini 4
-	// Hydrogen, so Gemini's scope keeps it as well.
-	return "argon,g1-pro"
+	panic(fmt.Sprintf("unclassified antigravity quota pool %v", p))
 }
 
 // ReportedScope is the scope a reading of this pool carries. When the account
@@ -390,8 +398,10 @@ func (m ClaudePermissionMode) ACPMode() string {
 		return "acceptEdits"
 	case ClaudePermissionModeManual:
 		return "default"
+	case ClaudePermissionModeAuto:
+		return "auto"
 	}
-	return "auto"
+	panic(fmt.Sprintf("unclassified claude permission mode %v", m))
 }
 
 func (m ClaudePermissionMode) IsAuto() bool { return m == ClaudePermissionModeAuto }
@@ -1074,8 +1084,11 @@ func (k HarnessKind) APIKeyVariable() (string, bool) {
 		return "DEEPSEEK_API_KEY", true
 	case HarnessKindMcode:
 		return "MINIMAX_API_KEY", true
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
+		HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindAntigravity:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
 // LaunchOwnedEnvironment is the variables Mjolnir sets on every launch of
@@ -1120,8 +1133,10 @@ func (k HarnessKind) CLIBinaryName() string {
 		return "mcode"
 	case HarnessKindMuseNative:
 		return "muse"
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse:
+		return string(k)
 	}
-	return string(k)
+	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
 // AgentInstructionsFile is the project instruction file this harness reads.
@@ -1164,8 +1179,11 @@ func (k HarnessKind) HarnessOwnedSkillPaths() []string {
 		return []string{"skills/synced", "skills/.trash"}
 	case HarnessKindCodex:
 		return []string{"skills/.system"}
+	case HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
+		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
 // ID is the lowercase stable identifier used in config, storage, and the
@@ -1217,8 +1235,9 @@ func (k HarnessKind) InstallAdvice() string {
 		return "Mjolnir installs the managed @brokkai/dsh-acp package and its pinned DSH runtime"
 	case HarnessKindMuseNative:
 		return "Install Muse Code; the native ACP adapter is its `muse acp` subcommand"
+	default:
+		return fmt.Sprintf("Install the %s CLI", k.DisplayName())
 	}
-	return fmt.Sprintf("Install the %s CLI", k.DisplayName())
 }
 
 // HarnessKindEveryDisplayNameOr is every automatically detected harness by
@@ -1378,12 +1397,16 @@ func museStagedSetting() *StagedSetting {
 // HarnessKindClaudeGuardianEnforcement is Claude under configured approvals,
 // in the profile's chosen mode.
 func HarnessKindClaudeGuardianEnforcement(mode ClaudePermissionMode) ExecutionEnforcement {
-	label := "auto / guardian"
+	var label string
 	switch mode {
+	case ClaudePermissionModeAuto:
+		label = "auto / guardian"
 	case ClaudePermissionModeAcceptEdits:
 		label = "acceptEdits / guardian"
 	case ClaudePermissionModeManual:
 		label = "default / guardian"
+	default:
+		panic(fmt.Sprintf("unclassified claude permission mode %v", mode))
 	}
 	return ExecutionEnforcement{label: label, acpMode: staticString(mode.ACPMode())}
 }
@@ -1475,8 +1498,11 @@ func (k HarnessKind) MCPConfigFile() (string, bool) {
 		return ".claude.json", true
 	case HarnessKindKimi:
 		return "mcp.json", true
+	case HarnessKindCodex, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
+		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
 // SupportsDelegationTools reports whether this harness receives Mjolnir's
@@ -1489,8 +1515,9 @@ func (k HarnessKind) SupportsDelegationTools() bool {
 	switch k {
 	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode, HarnessKindMuseNative:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // SupportsReviewGate reports whether a session on this harness is offered the
@@ -1501,8 +1528,9 @@ func (k HarnessKind) SupportsReviewGate() bool {
 	switch k {
 	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindKimi, HarnessKindAntigravity:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // HasNativeSubagents reports whether the harness has sub-agents of its own,
@@ -1555,6 +1583,9 @@ func (k HarnessKind) MCPServersNeedAdvertisedHTTP() bool { return k == HarnessKi
 func (k HarnessKind) BridgeArgs(policy ExecutionPolicy) []string {
 	flag, hasFlag := k.LaunchFlagFor(policy)
 	switch k {
+	// dsh-acp is an ACP server and nothing else.
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh:
+		return []string{}
 	case HarnessKindKimi, HarnessKindOpenCode, HarnessKindMcode:
 		return []string{"acp"}
 	// `muse acp` reads project AGENTS.md and rules only in a trusted
@@ -1579,8 +1610,7 @@ func (k HarnessKind) BridgeArgs(policy ExecutionPolicy) []string {
 		}
 		return args
 	}
-	// dsh-acp is an ACP server and nothing else.
-	return []string{}
+	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
 // ParseHarnessKind is FromStr for HarnessKind: it reads an ID.
@@ -1755,8 +1785,10 @@ func QuotaProviderOrdinal(p QuotaProvider) int {
 		return 6
 	case QuotaProviderMeta:
 		return 7
+	case QuotaProviderOther:
+		return 8
 	}
-	return 8
+	panic(fmt.Sprintf("unclassified quota provider %T", p))
 }
 
 func quotaProviderFromEndpoint(id string, endpoint *string) QuotaProvider {
@@ -1793,6 +1825,7 @@ func quotaProviderRecognise(value string) (QuotaProvider, bool) {
 		return QuotaProviderZai{}, true
 	case CodexProviderKindDeepSeek:
 		return QuotaProviderDeepSeek{}, true
+	case CodexProviderKindOther:
 	}
 	value = strings.ToLower(value)
 	domain := func(suffix string) bool { return value == suffix || strings.HasSuffix(value, "."+suffix) }
@@ -2145,8 +2178,15 @@ func (h HarnessProfile) QuotaProvider() QuotaProvider {
 	case HarnessKindCodex:
 		_, provider := codexQuotaSourceResolve(h)
 		return provider
+	case HarnessKindOpenCode:
+		return h.openCodeQuotaProvider()
 	}
-	// OpenCode.
+	panic(fmt.Sprintf("unknown harness kind %q", string(h.Kind)))
+}
+
+// openCodeQuotaProvider is QuotaProvider for OpenCode, which names its
+// provider in its own configuration.
+func (h HarnessProfile) openCodeQuotaProvider() QuotaProvider {
 	configuration := map[string]any{}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		text, err := os.ReadFile(filepath.Join(h.Home, name))
@@ -2398,8 +2438,10 @@ func (h HarnessProfile) AuthenticationMarker() string {
 		return filepath.Join(h.Home, "config.toml")
 	case AuthSchemeInlineApiKey, AuthSchemeAwsCredentialChain, AuthSchemeNoAuthentication:
 		return filepath.Join(h.Home, "config.toml")
+	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
+		return HarnessAuthenticationMarker(h.Kind, h.Home)
 	}
-	return HarnessAuthenticationMarker(h.Kind, h.Home)
+	panic(fmt.Sprintf("unclassified auth scheme %T", h.AuthScheme()))
 }
 
 // CredentialFreshness: see CredentialFreshness. An API key does not expire or

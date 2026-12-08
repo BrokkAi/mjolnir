@@ -132,8 +132,10 @@ func TargetTemplateImageHost(template TargetTemplate) (ImageHost, *ContainerTemp
 		return withSSH(ImageHostSshAppleContainer, template.SSH, template.ContainerTemplate)
 	case TargetTemplateSshNitro:
 		return withSSH(ImageHostSshNitro, template.SSH, template.ContainerTemplate)
+	case TargetTemplateLocalBare, TargetTemplateAwsEc2, TargetTemplateSshBare:
+		return ImageHost{}, nil, false
 	}
-	return ImageHost{}, nil, false
+	panic(fmt.Sprintf("unclassified target template %T", template))
 }
 
 // TargetsPodmanWorkspaceStorageFromPodmanWorkspaceStorage converts the
@@ -392,6 +394,7 @@ func LocatorNeedsConnection(locator TargetLocator) bool {
 	case TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorSshPodman, TargetLocatorSshDocker,
 		TargetLocatorSshAppleContainer, TargetLocatorSshNitro, TargetLocatorAwsEc2:
 		return true
+	default:
+		return false
 	}
-	return false
 }

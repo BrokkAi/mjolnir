@@ -47,8 +47,10 @@ func (s PaneSize) Cycled() PaneSize {
 		return PaneSizeStandard
 	case PaneSizeStandard:
 		return PaneSizeMaximized
+	case PaneSizeMaximized:
+		return PaneSizeMinimized
 	}
-	return PaneSizeMinimized
+	panic(fmt.Sprintf("unclassified pane size %q", string(s)))
 }
 
 // PaneSizes is the persisted sizes for the dashboard's three support panes.

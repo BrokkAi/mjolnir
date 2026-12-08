@@ -934,8 +934,10 @@ func (s SubagentConfig) Choices(taskType SubagentTaskType) []SubagentChoice {
 		return s.Oracle
 	case SubagentTaskTypeOrchestrator:
 		return s.Primary
+	case SubagentTaskTypeStraightforward:
+		return s.Straightforward
 	}
-	return s.Straightforward
+	panic(fmt.Sprintf("unclassified subagent task type %v", taskType))
 }
 
 // EffectiveChoices is a session's effective choices for taskType: its own
@@ -1404,6 +1406,8 @@ func walkUnreadSettings(t reflect.Type, value any, path []string, report func([]
 				walkUnreadSettings(field, object[key], child(key), report)
 			}
 		}
+	default:
+		// reflect kinds have no Rust counterpart; the rest are leaves
 	}
 }
 
@@ -2075,6 +2079,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 			case MachineSsh:
 				machine.TargetBuildCache = disabled(machine.TargetBuildCache)
 				machines[id] = machine
+			case MachineAwsEc2:
 			}
 		}
 	}
