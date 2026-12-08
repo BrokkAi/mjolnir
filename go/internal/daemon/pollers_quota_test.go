@@ -792,6 +792,78 @@ func TestARefusedUnexpiredClaudeLoginWakesBothDaemonsAndIsExchangedOnce(t *testi
 	requireRenewalCount("1")
 }
 
+// #1832: a refresh token the provider refused (HTTP 400, 401 or 403 from the
+// token exchange, as `Couldn't log in: Request failed with status code N`) is
+// not sent again until the stored login changes, and the new login is tried
+// once the person has replaced it.
+func TestARefusedClaudeRenewalIsNotRetriedUntilTheLoginChanges(t *testing.T) {
+	skipUnlessLinuxClaudeFixtures(t)
+	directory := t.TempDir()
+	request, credentials := renewableClaudeProfile(t, directory, "claude1", eightHoursMs, oneHourMs)
+	attempts := filepath.Join(directory, "attempts")
+	core.InstallFakeCommand(filepath.Join(directory, "bin"), "claude",
+		"echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> "+attempts+"\n"+
+			"echo \"Couldn't log in: Request failed with status code 400\" >&2\nexit 1\n")
+	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
+	spawnGrantRefresherForTest(t, batches, receiver, 100*time.Millisecond, openGateRenewal(directory), nil)
+	readAttempts := func() []string {
+		text, err := os.ReadFile(attempts)
+		if err != nil {
+			return nil
+		}
+		return strings.Fields(string(text))
+	}
+	waitUntilAttempts := func(count int, what string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for len(readAttempts()) < count {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out: %s", what)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitUntilAttempts(1, "the refused renewal is tried once")
+	// Many rechecks later the same spent token was sent once.
+	time.Sleep(800 * time.Millisecond)
+	if lines := readAttempts(); !slices.Equal(lines, []string{"refresh-1"}) {
+		t.Fatalf("attempts = %v", lines)
+	}
+	// A login the person made is a different refresh token: it is tried.
+	text, err := os.ReadFile(credentials)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(credentials, []byte(strings.ReplaceAll(string(text), "refresh-1", "refresh-9")), 0o666))
+	waitUntilAttempts(2, "the changed login is tried")
+	if lines := readAttempts(); !slices.Equal(lines, []string{"refresh-1", "refresh-9"}) {
+		t.Fatalf("attempts = %v", lines)
+	}
+}
+
+// A server error is not the provider refusing the token: the renewal task sends
+// it again at every interval (#1832).
+func TestAClaudeRenewalThatHitAServerErrorIsRetried(t *testing.T) {
+	skipUnlessLinuxClaudeFixtures(t)
+	directory := t.TempDir()
+	request, _ := renewableClaudeProfile(t, directory, "claude1", eightHoursMs, oneHourMs)
+	attempts := filepath.Join(directory, "attempts")
+	core.InstallFakeCommand(filepath.Join(directory, "bin"), "claude",
+		"echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> "+attempts+"\n"+
+			"echo \"Couldn't log in: Request failed with status code 503\" >&2\nexit 1\n")
+	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
+	spawnGrantRefresherForTest(t, batches, receiver, 100*time.Millisecond, openGateRenewal(directory), nil)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		text, _ := os.ReadFile(attempts)
+		if len(strings.Fields(string(text))) >= 3 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out: a server error is retried")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // Hard-won: #1529: failed automatic renewal was invisible and a changed login had no immediate delivery.
 func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *testing.T) {
 	skipUnlessLinuxClaudeFixtures(t)

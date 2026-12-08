@@ -325,19 +325,20 @@ func (e listingExports) SessionRecord(id string) (core.SessionRecord, bool) {
 
 // The trait defaults a listing reads: a child is neither parking nor in a
 // review nor closing, and no startup is pending.
-func (e listingExports) ChildParkSnapshot(id string) (*core.SessionRecord, bool) {
+func (e listingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
 	record, found := e.SessionRecord(id)
 	if !found {
-		return nil, false
+		return core.SessionRecord{}, 0, false
 	}
-	return &record, false
+	record, life := childParkView(record, false, false)
+	return record, life, true
 }
 
 func (listingExports) ChildReview(context.Context, string) childReview { return childReviewClosed }
 
-func (listingExports) CloseIsRequested(string) bool { return false }
+func (listingExports) InProgressCloseKind(string) (core.CloseKind, bool) { return "", false }
 
-func (listingExports) SubagentParkRunning(string) bool { return false }
+func (listingExports) CloseIsRequested(string) bool { return false }
 
 func (listingExports) StartupStatus(context.Context, string) (sessionruntime.StartStatus, error) {
 	return nil, nil
@@ -357,7 +358,7 @@ func runListing(t *testing.T, projection client.RuntimeProjection, action core.S
 		CreatedAtMs:          0,
 		OriginatingCommandID: nil,
 		Action:               action,
-	}, nil, nil, false)
+	}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 }
 
 func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *testing.T) {

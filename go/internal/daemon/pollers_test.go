@@ -488,11 +488,17 @@ func TestCredentialSyncRejectsTargetsCapturedBeforeParkingOrReplacement(t *testi
 	running := podmanController(core.SessionStateRunning)
 	targets := controller.CredentialSyncTargets(&running)
 	target := targets[len(targets)-1]
-	if !sessionruntime.CredentialSyncTargetIsCurrent(&running.Config, running.State, &target) {
+	// The daemon admits a sync only for a target in the list it publishes
+	// (`target_admission`'s `published`), which is built from these records.
+	published := func(source controller.Controller) bool {
+		return slices.ContainsFunc(controller.CredentialSyncTargets(&source), func(candidate core.CredentialSyncTarget) bool {
+			return reflect.DeepEqual(candidate, target)
+		})
+	}
+	if !published(running) {
 		t.Fatal("a running session's target is current")
 	}
-	parked := podmanController(core.SessionStateParked)
-	if sessionruntime.CredentialSyncTargetIsCurrent(&parked.Config, parked.State, &target) {
+	if published(podmanController(core.SessionStateParked)) {
 		t.Fatal("a parked session's target is current")
 	}
 	replaced := podmanController(core.SessionStateRunning)
@@ -500,7 +506,7 @@ func TestCredentialSyncRejectsTargetsCapturedBeforeParkingOrReplacement(t *testi
 		ContainerID:      strings.Repeat("b", 64),
 		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
 	}
-	if sessionruntime.CredentialSyncTargetIsCurrent(&replaced.Config, replaced.State, &target) {
+	if published(replaced) {
 		t.Fatal("a replaced container's target is current")
 	}
 }

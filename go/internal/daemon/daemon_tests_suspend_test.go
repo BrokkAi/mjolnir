@@ -528,6 +528,19 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 			t.Fatal(err)
 		}
 	}
+	if name == "suspend_recovery_preserves_durable_suspend" {
+		connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, execErr := connection.Exec("UPDATE sessions SET close_kind='suspend' WHERE session_id=?1", id)
+		if closeErr := connection.Close(); execErr == nil {
+			execErr = closeErr
+		}
+		if execErr != nil {
+			t.Fatal(execErr)
+		}
+	}
 	channels, err := sessionruntime.SpawnSessionManager(t.Context())
 	if err != nil {
 		t.Fatalf("spawn the session manager: %v", err)
@@ -572,6 +585,26 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 	if got, found := resumeDurableState(t, id); !found || got != core.SessionStateStopped {
 		t.Fatalf("borrower state = %v (found %v), want Stopped", got, found)
 	}
+	if name == "suspend_dead_borrower_standalone" || recovery {
+		snapshot, err := store.ActorSubmissionCheck(id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := core.CloseKindClose
+		if name == "suspend_recovery_preserves_durable_suspend" {
+			expected = core.CloseKindSuspend
+		}
+		if snapshot.CloseKind == nil || *snapshot.CloseKind != expected {
+			t.Fatalf("close kind = %v, want %v", snapshot.CloseKind, expected)
+		}
+		wantDisposition := core.RecipientDispositionClosedForGood
+		if expected == core.CloseKindSuspend {
+			wantDisposition = core.RecipientDispositionResumable
+		}
+		if got := core.RecipientDispositionOf(snapshot.State, snapshot.CloseKind, nil, snapshot.Archived, snapshot.IsSubagent, snapshot.ResumeWithParent); got != wantDisposition {
+			t.Fatalf("disposition = %v, want %v", got, wantDisposition)
+		}
+	}
 }
 
 // Hard-won: #1765: fresh disconnected suspend proceeds only when the worker is confirmed dead.
@@ -587,6 +620,10 @@ func TestSuspendDisconnectedAliveBorrower(t *testing.T) {
 // Hard-won: #1765: interrupted borrower Closing must recover a dead worker.
 func TestSuspendDeadBorrowerRecovery(t *testing.T) {
 	deadBorrowerSuspendCase(t, "suspend_dead_borrower_recovery", core.SessionStateClosing, true)
+}
+
+func TestSuspendRecoveryPreservesDurableSuspend(t *testing.T) {
+	deadBorrowerSuspendCase(t, "suspend_recovery_preserves_durable_suspend", core.SessionStateDestroying, true)
 }
 
 // Hard-won: #1765: a standalone retry of Closing must recover a dead borrower.

@@ -68,18 +68,16 @@ func recordMailboxReceipt(t *testing.T, key, command string, ordinal uint64) {
 }
 
 func TestAClaimReplyCanCommitTheMailboxRoute(t *testing.T) {
-	claimed := []string{"route-me"}
-	if !claimMailboxRoute(false, claimed, "route-me") {
-		t.Error("a claimed request keeps the mailbox route")
+	delivered := func(evidence core.PeerEvidence) bool { return evidence.MayHaveDelivered }
+	refused := false
+	if !delivered(core.PeerEvidenceFor(false, &core.PeerClaimEvidence{Mailbox: true, Evidence: nil})) {
+		t.Error("a claimed request may have delivered")
 	}
-	if claimMailboxRoute(false, claimed, "other") {
-		t.Error("another request does not")
+	if core.PeerEvidenceFor(true, &core.PeerClaimEvidence{Mailbox: false, Evidence: &refused}).Mailbox {
+		t.Error("a claim that refused the mailbox takes the route away")
 	}
-	if !claimMailboxRoute(true, nil, "other") {
-		t.Error("the dispatch snapshot's route is kept")
-	}
-	if claimMailboxRoute(false, nil, "other") {
-		t.Error("no route without either")
+	if core.PeerEvidenceFor(true, &core.PeerClaimEvidence{Mailbox: true, Evidence: &refused}).MayHaveDelivered {
+		t.Error("a claim that says it did not deliver is not delivered")
 	}
 }
 
@@ -214,11 +212,13 @@ type delegationTestExports struct {
 	record func(string) (core.SessionRecord, bool)
 }
 
-func (delegationTestExports) CloseIsRequested(string) bool    { return false }
-func (delegationTestExports) SubagentParkRunning(string) bool { return false }
-func (delegationTestExports) RecordSupervisorCheckin(string)  {}
-func (delegationTestExports) RecordPlacement(string, string)  {}
-func (delegationTestExports) PushNotice(string, string)       {}
+func (delegationTestExports) InProgressCloseKind(string) (core.CloseKind, bool) {
+	return "", false
+}
+func (delegationTestExports) CloseIsRequested(string) bool   { return false }
+func (delegationTestExports) RecordSupervisorCheckin(string) {}
+func (delegationTestExports) RecordPlacement(string, string) {}
+func (delegationTestExports) PushNotice(string, string)      {}
 func (delegationTestExports) SubagentConfig() core.SubagentConfig {
 	return core.SubagentConfig{}
 }
@@ -240,12 +240,13 @@ func (delegationTestExports) RuntimeProjection() (client.RuntimeProjection, bool
 }
 func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
 
-func (e delegationTestExports) ChildParkSnapshot(sessionID string) (*core.SessionRecord, bool) {
+func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool) {
 	record, found := e.record(sessionID)
 	if !found {
-		return nil, false
+		return core.SessionRecord{}, 0, false
 	}
-	return &record, false
+	record, life := childParkView(record, false, false)
+	return record, life, true
 }
 
 func (b *busyThenParkedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
