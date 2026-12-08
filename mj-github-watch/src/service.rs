@@ -29,30 +29,40 @@ const CONFIG_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// The repositories each session lists, which decide whose query
-/// subscriptions may deliver: a session that stops listing a repository stops
-/// receiving its matches.
+/// Which sessions' query subscriptions may deliver, from a state snapshot: a
+/// session in it that no longer lists the repository, or has no GitHub
+/// credentials, receives nothing. A session the snapshot does not know was
+/// created after it, and registration already checked its repositories and
+/// credentials, so it is eligible.
 #[derive(Default)]
-struct QueryEligibility(BTreeMap<String, BTreeSet<(String, String)>>);
+struct QueryEligibility {
+    repositories: BTreeMap<String, BTreeSet<(String, String)>>,
+    /// The feed is read with Mjolnir's credentials, which a session started
+    /// without GitHub credentials must not receive.
+    uncredentialed: BTreeSet<String>,
+}
 
 impl QueryEligibility {
     fn from_state(state: &State) -> Arc<Self> {
-        Arc::new(Self(
-            state
-                .sessions
-                .values()
-                // The feed is read with Mjolnir's credentials, which a session
-                // started without GitHub credentials must not receive.
-                .filter(|session| !session.no_github_credentials)
-                .map(|session| (session.id.clone(), session_github_repositories(session)))
-                .collect(),
-        ))
+        let mut eligibility = Self::default();
+        for session in state.sessions.values() {
+            if session.no_github_credentials {
+                eligibility.uncredentialed.insert(session.id.clone());
+            } else {
+                eligibility
+                    .repositories
+                    .insert(session.id.clone(), session_github_repositories(session));
+            }
+        }
+        Arc::new(eligibility)
     }
 
     fn lists(&self, session_id: &str, owner: &str, repo: &str) -> bool {
-        self.0
-            .get(session_id)
-            .is_some_and(|repos| repos.contains(&(owner.to_owned(), repo.to_owned())))
+        !self.uncredentialed.contains(session_id)
+            && self
+                .repositories
+                .get(session_id)
+                .is_none_or(|repos| repos.contains(&(owner.to_owned(), repo.to_owned())))
     }
 }
 
@@ -5090,6 +5100,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fixture.reported(), [1]);
+        // A session the snapshot does not know was created after it, and
+        // registration checked it, so its subscription still delivers.
+        fixture
+            .add(query_item(
+                4,
+                &["bug"],
+                "2090-01-01T00:00:04Z",
+                "2090-01-01T00:00:04Z",
+                false,
+            ))
+            .await;
+        let mut bystander = database::test_session("query-scope-bystander", "project");
+        bystander.state = SessionState::Running;
+        with_project_repo(&mut bystander, "acme", "repo");
+        let host = Arc::new(QueryFixture::host(host.config.clone(), [bystander]));
+        poll_cycle(
+            host.clone(),
+            host.github_watch_snapshot(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(fixture.reported().contains(&4));
         fixture.server.abort();
     }
 
@@ -5126,6 +5159,66 @@ mod tests {
             ))
             .await;
         fixture.poll().await;
+        assert_eq!(fixture.reported(), [1]);
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn reconciliation_reports_an_item_created_between_the_cutoff_and_the_first_poll() {
+        if !run_isolated_child(
+            "reconciliation_reports_an_item_created_between_the_cutoff_and_the_first_poll",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start_with_cursor("query-first-poll-race", false).await;
+        // The first poll creates the cursor now, after the cutoff given below.
+        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
+        let cutoff = "2026-03-01T00:00:00Z";
+        subscribe_session_query_at(
+            &fixture.host,
+            &fixture.session.id,
+            "is:issue label:bug",
+            false,
+            Some(
+                DateTime::parse_from_rfc3339(cutoff)
+                    .unwrap()
+                    .timestamp_millis(),
+            ),
+        )
+        .await
+        .unwrap();
+        fixture
+            .add(query_item(
+                1,
+                &["bug"],
+                "2026-03-01T00:00:05Z",
+                "2026-03-01T00:00:05Z",
+                false,
+            ))
+            .await;
+        let control = PollControl::always_enabled()
+            .with_queries(QueryEligibility::from_state(&fixture.host.state));
+        let api =
+            GithubApi::new_with_control(&fixture.host.config.api_base, None, control).unwrap();
+        let stop = CancellationToken::new();
+        record_repository("acme", "repo", &cursor, &api, &stop)
+            .await
+            .unwrap();
+        assert!(
+            fixture.reported().is_empty(),
+            "the main feed starts at the first poll"
+        );
+        // Once the range is an hour old, reconciliation reads it from the cutoff.
+        reconcile_repository(
+            "acme",
+            "repo",
+            &api,
+            &stop,
+            "2090-01-01T00:00:00Z".parse().unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(fixture.reported(), [1]);
         fixture.server.abort();
     }

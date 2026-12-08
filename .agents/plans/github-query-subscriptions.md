@@ -29,6 +29,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) Review round 1 fixes (d496f966d), live-check fix for the history start date (5d6e0327b), review round 2 fixes (c781fb92c).
 - [x] (2026-12-07) Review round 3 was not clean; design check with the user; the user chose the simplified design (Decision Log, first entry).
 - [x] (2026-12-07) Milestone 7: simplified to the user's chosen design (own repositories, items created after subscribing); `author:app/<slug>` fixed.
+- [x] (2026-12-07) Review rounds 4 and 5 fixes: follow registers once, first-poll cursor and reconciliation boundary, credential-less sessions, eligibility for sessions newer than the snapshot.
 - [ ] Milestone 6: review; merge upstream; compile; push to `origin/master`.
 
 

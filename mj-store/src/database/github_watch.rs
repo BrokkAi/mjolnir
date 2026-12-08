@@ -480,6 +480,18 @@ pub fn insert_github_query_subscription(
                  VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING",
                 params![new.owner, new.repo, new.created_at],
             )?;
+            // The repository's first poll can create its cursor after the
+            // cutoff, and its main feed then starts there, so an item created in
+            // between is not read. Lower the reconciliation boundary to the
+            // cutoff: once that range is an hour old, reconciliation re-reads
+            // it, so such an item is reported late, not lost. `updated_at` is
+            // left alone, since a page in flight would move it forward again.
+            tx.execute(
+                "UPDATE github_watch_cursors SET reconciled_through=?3
+                 WHERE owner=?1 AND repo=?2 AND julianday(watch_started_at) > julianday(?3)
+                   AND julianday(reconciled_through) > julianday(?3)",
+                params![new.owner, new.repo, new.created_at],
+            )?;
             // The same request again, such as a replay after a daemon handoff,
             // finds the subscription it made.
             let existing = tx
