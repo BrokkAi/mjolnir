@@ -238,23 +238,16 @@ while IFS= read -r request; do :; done
 		WithPurpose("refused relay fixture")
 }
 
-const globalLogChildEnvironment = "MJ_WORKER_CLIENT_GLOBAL_LOG_TEST_CHILD"
-
 // globalLogInIsolatedChild runs the named test alone in a child process with
 // a global log handler, so the log also has what other goroutines say, such as
 // the one that reaps a dropped relay proxy. Returns the log in the child, and
 // nil in the parent once the child has passed.
 func globalLogInIsolatedChild(t *testing.T, test string) *core.CapturedLog {
 	t.Helper()
-	if os.Getenv(globalLogChildEnvironment) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker_client::tests", test)).
-			Env(globalLogChildEnvironment, "1").
-			IsolatedStore(t.TempDir()).
-			Run()
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild("worker_client::tests", test, t.TempDir(), log) {
 		return nil
 	}
-	log := core.NewCapturedLog()
-	slog.SetDefault(slog.New(log))
 	return log
 }
 
@@ -306,10 +299,11 @@ func TestARelayProxyRefusedByMaxSessionsRetriesWithoutAWarning(t *testing.T) {
 	}
 }
 
-// A connection dropped before authentication can mean a master died, so its
-// retry stays a warning, and it still names what ssh said.
-func TestARelayProxyDroppedBeforeAuthenticationStillWarns(t *testing.T) {
-	log := globalLogInIsolatedChild(t, "TestARelayProxyDroppedBeforeAuthenticationStillWarns")
+// A connection dropped before authentication is answered by a later attempt,
+// so its retry is debug-level like a MaxSessions refusal. A drop that lasts
+// is reported once, as a warning, when the retries give up.
+func TestARelayProxyDroppedBeforeAuthenticationRetriesWithoutAWarning(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestARelayProxyDroppedBeforeAuthenticationRetriesWithoutAWarning")
 	if log == nil {
 		return
 	}
@@ -324,11 +318,20 @@ func TestARelayProxyDroppedBeforeAuthenticationStillWarns(t *testing.T) {
 	defer client.Close()
 
 	warnings := log.AtOrAbove(slog.LevelWarn)
-	if len(warnings) != 1 {
-		t.Fatalf("%#v", warnings)
+	if len(warnings) != 0 {
+		t.Fatalf("no warning expected: %#v", warnings)
 	}
-	if !strings.Contains(warnings[0], "before authentication; retrying") || !strings.Contains(warnings[0], "kex_exchange_identification") {
-		t.Fatalf("%s", warnings[0])
+	var retries []string
+	for _, text := range log.At(slog.LevelDebug) {
+		if strings.Contains(text, "before authentication; retrying") {
+			retries = append(retries, text)
+		}
+	}
+	if len(retries) != 1 {
+		t.Fatalf("%#v", log.Events())
+	}
+	if !strings.Contains(retries[0], "kex_exchange_identification") {
+		t.Fatalf("the retry keeps what ssh said: %s", retries[0])
 	}
 }
 

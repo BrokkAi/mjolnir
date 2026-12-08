@@ -187,6 +187,8 @@ if owner == 'login':
 	daemon := spawn(t, command)
 	_ = daemonLog.Close()
 	deadline := time.Now().Add(30 * time.Second)
+	progress := "opening the preparation login"
+	note := func(text string) { progress = text }
 	data := filepath.Join(storage.path(), "data")
 	var metadata client.DaemonMetadata
 	var endpoint *client.APIEndpointMetadata
@@ -214,29 +216,28 @@ if owner == 'login':
 	defer cancel()
 	bodyDeadline, _ := ctx.Deadline()
 	failure := loginExchange(ctx, t, bodyDeadline, ending, daemon, preparation.(*net.TCPListener), metadata, endpoint,
-		home, afterCancel)
+		home, afterCancel, note)
 	if failure != nil {
 		if ctx.Err() == nil && time.Now().Before(bodyDeadline) {
 			t.Fatal(failure)
 		}
 		// Say which helpers ran and what is still alive: a helper that
 		// outlives its login is the failure this test exists to catch.
-		var processes string
-		if output, err := core.RunWithInput(exec.Command("ps", "-axo", "pid,ppid,pgid,stat,command"), nil); err == nil {
-			var lines []string
-			for _, line := range strings.Split(string(output.Stdout), "\n") {
-				for _, name := range []string{"preparation.py", " login ", "daemon-run", "PID"} {
-					if strings.Contains(line, name) {
-						lines = append(lines, line)
-						break
-					}
-				}
-			}
-			processes = strings.Join(lines, "\n")
+		// List all of the user's processes: one can change parent or group
+		// before this report runs, so any selection rule can miss the one that
+		// stalled. Names only: other programs' arguments can hold secrets.
+		uid := strconv.Itoa(os.Geteuid())
+		output, psErr := core.RunWithInput(exec.Command("ps", "-u", uid, "-o", "pid=,ppid=,pgid=,stat=,wchan=,comm="), nil)
+		var processes, psProblem string
+		if psErr != nil {
+			psProblem = fmt.Sprintf("could not run ps: %v", psErr)
+		} else {
+			processes = string(output.Stdout)
+			psProblem = strings.TrimSpace(string(output.Stderr))
 		}
 		trace, _ := os.ReadFile(helperTrace)
-		t.Fatalf("daemon login integration timed out in ending %d (%v)\nhelpers started:\n%s\nprocesses:\n%s",
-			ending, failure, trace, processes)
+		t.Fatalf("daemon login integration timed out in ending %d while: %s (%v)\nhelpers started:\n%s\nprocesses owned by the test user (pid ppid pgid stat wchan name):\n%s\nps stderr: %s",
+			ending, progress, failure, trace, processes, psProblem)
 	}
 	daemon.wait()
 }
@@ -255,6 +256,7 @@ func loginExchange(
 	metadata client.DaemonMetadata,
 	endpoint *client.APIEndpointMetadata,
 	home, afterCancel string,
+	note func(string),
 ) error {
 	httpClient, err := client.NewHttpDaemonClient("http://"+endpoint.Address.String(), endpoint.Token)
 	if err != nil {
@@ -268,11 +270,13 @@ func loginExchange(
 	// Its socket is a readiness barrier and a post-cancellation write
 	// trigger: killing the group must close it without writing the file.
 	err = func() error {
+		note("opening the preparation login")
 		terminal, err := httpClient.OpenLoginTerminal(ctx, "preparation", 80, 24)
 		if err != nil {
 			return err
 		}
 		defer terminal.Close()
+		note("the preparation login is open; waiting for its helper")
 		t.Logf("login ending=%d: waiting for helper readiness", ending)
 		// Hard-won: #1607: on macOS the daemon's own Node probes connected first and
 		// were taken for the login's helper, which nothing then killed.
@@ -319,6 +323,7 @@ func loginExchange(
 			otherProbes = append(otherProbes, stream)
 		}
 		defer helperConn.Close()
+		note("the preparation helper is connected; ending the login")
 		t.Logf("login ending=%d: helper connected", ending)
 		if group, err := syscall.Getpgid(pid); err != nil || group != pid {
 			return fmt.Errorf("preparation helper needs its own group: group %d, error %v, want %d", group, err, pid)
@@ -346,11 +351,12 @@ func loginExchange(
 		}
 		_, _ = helperConn.Write([]byte("write"))
 		t.Logf("login ending=%d: helper EOF received", ending)
+		note("the preparation helper saw EOF; waiting for its group to exit")
 		for syscall.Kill(-pid, 0) == nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			time.Sleep(time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		if exists(afterCancel) {
 			return errors.New("cancelled preparation wrote after its owner exited")
@@ -367,11 +373,12 @@ func loginExchange(
 				return err
 			}
 		}
+		note(fmt.Sprintf("fixture mode %d: opening the terminal", mode))
 		terminal, err := httpClient.OpenLoginTerminal(ctx, "fixture", 80, 24)
 		if err != nil {
 			return err
 		}
-		if err := loginMode(ctx, t, mode, disconnect, terminal, metadata, home); err != nil {
+		if err := loginMode(ctx, t, mode, disconnect, terminal, metadata, home, note); err != nil {
 			terminal.Close()
 			return err
 		}
@@ -391,6 +398,7 @@ func loginMode(
 	terminal *client.HttpLoginTerminal,
 	metadata client.DaemonMetadata,
 	home string,
+	note func(string),
 ) error {
 	var transcript []byte
 	prompt := "Code: "
@@ -407,11 +415,14 @@ func loginMode(
 			return fmt.Errorf("login failed before prompt: %+v; %s", output, strings.ToValidUTF8(string(transcript), "�"))
 		}
 		transcript = append(transcript, bytes.Bytes...)
+		tail := transcript[max(0, len(transcript)-40):]
+		note(fmt.Sprintf("fixture mode %d: waiting for the prompt; %d bytes so far, ending %q", mode, len(transcript), strings.ToValidUTF8(string(tail), "�")))
 		if strings.HasSuffix(string(transcript), prompt) {
 			break
 		}
 	}
 	if disconnect {
+		note(fmt.Sprintf("fixture mode %d: prompt seen; reading the harness child's pid", mode))
 		text, err := os.ReadFile(filepath.Join(home, "child"))
 		if err != nil {
 			return err
@@ -423,14 +434,17 @@ func loginMode(
 		if mode == 1 {
 			// Fill the PTY input while the harness is not reading;
 			// disconnect must still reach the process-group owner.
+			note(fmt.Sprintf("fixture mode %d: sending 128 KiB of input the harness does not read", mode))
 			if err := terminal.SendInput(ctx, client.TerminalInputBytes{Bytes: []byte(strings.Repeat("x", 131072))}); err != nil {
 				return err
 			}
 		}
 		if mode == 2 {
+			note(fmt.Sprintf("fixture mode %d: preparing the daemon upgrade", mode))
 			if err := prepareUpgrade(ctx, t, metadata); err != nil {
 				return err
 			}
+			note(fmt.Sprintf("fixture mode %d: upgrade prepared; waiting for the terminal to end", mode))
 		ended:
 			for {
 				output, err := terminal.NextOutput()
@@ -456,6 +470,7 @@ func loginMode(
 		}
 		input := terminal.Input()
 		terminal.Close()
+		note(fmt.Sprintf("fixture mode %d: terminal dropped; waiting for harness child %d to die", mode, child))
 		for loginChildAlive(child) {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -463,6 +478,7 @@ func loginMode(
 			time.Sleep(10 * time.Millisecond)
 		}
 		if mode == 1 {
+			note(fmt.Sprintf("fixture mode %d: child gone; checking the closed terminal refuses input", mode))
 			err := input.SendInput(ctx, client.TerminalInputBytes{Bytes: []byte{'x'}})
 			var refused *client.HttpApiError
 			if !errors.As(err, &refused) {
@@ -478,12 +494,14 @@ func loginMode(
 	if len(transcript) <= 131072 {
 		return fmt.Errorf("the harness's first output was %d bytes, want more than 131072", len(transcript))
 	}
+	note(fmt.Sprintf("fixture mode %d: prompt seen; sending the resize and the code", mode))
 	if err := terminal.SendInput(ctx, client.TerminalInputResize{Cols: 100, Rows: 40}); err != nil {
 		return err
 	}
 	if err := terminal.SendInput(ctx, client.TerminalInputBytes{Bytes: []byte("daemon-code\n")}); err != nil {
 		return err
 	}
+	note(fmt.Sprintf("fixture mode %d: code sent; waiting for the login to exit", mode))
 	for {
 		output, err := terminal.NextOutput()
 		if err != nil {

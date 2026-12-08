@@ -8,7 +8,9 @@ package profilecatalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // sameChoiceList is Vec<SessionConfigChoice>'s derived PartialEq, written out
@@ -656,32 +659,100 @@ func bytes32(value byte) [32]byte {
 }
 
 // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.
+// Hard-won: f75e023e0: thread-local log capture raced the global callsite cache in parallel tests.
 func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild("profile_catalog::tests", "TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain", t.TempDir(), log) {
+		return
+	}
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		ctx := context.Background()
 		calls := newCalls()
 		failing := new(atomic.Bool)
 		failing.Store(true)
 		hold := newGate(false)
-		catalog := withProbe(shutdown, heldProbe(hold, flagProbe(failing, calls)))
+		probe := func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				attempt := calls.Add(1) - 1
+				if failing.Load() {
+					return core.ProfileConfig{}, &probeFailure{
+						message:     fmt.Sprintf("probe failure for attempt %d", attempt),
+						diagnostics: fmt.Sprintf("private bridge diagnostic %d", attempt),
+					}
+				}
+				return TestChoices(profile), nil
+			}
+		}
+		catalog := withProbe(shutdown, heldProbe(hold, probe))
 		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
 		parent := config.Profiles["parent"]
 		parent.Enabled = false
 		config.Profiles["parent"] = parent
 		catalog.SyncNow(ctx, &config)
-		if err := requestWhileHeld(ctx, catalog, &config, hold); err == nil {
+		err := requestWhileHeld(ctx, catalog, &config, hold)
+		if err == nil {
 			t.Fatal("a failing probe answered")
+		}
+		if strings.Contains(err.Error(), "private bridge diagnostic") {
+			t.Fatalf("the client error carries the diagnostics: %v", err)
 		}
 		expectCalls(t, calls, 1, "the request probed once")
 		time.Sleep(600 * time.Second)
 		synctest.Wait()
 		expectCalls(t, calls, 1, "no background retry")
+		key := cacheKey{identity: config.Profiles["parent"].CapabilitiesKey("parent")}
+		reported := func() (retryable bool, ongoing bool) {
+			in, unlock := catalog.lock()
+			defer unlock()
+			retryable, ongoing = in.reportedFailures[key]
+			return retryable, ongoing
+		}
+		if retryable, ongoing := reported(); !ongoing || !retryable {
+			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
+		}
+		if _, err := catalog.fetchSettled(ctx, &config, "parent", nil); err == nil {
+			t.Fatal("a failing probe answered")
+		}
+		if retryable, ongoing := reported(); !ongoing || !retryable {
+			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
+		}
+		unsupported := newAttemptError(DiscoveryUnsupported{}, nil)
+		report := func(failure *attemptError) {
+			in, unlock := catalog.lock()
+			defer unlock()
+			in.reportProbe(key, failure)
+		}
+		report(unsupported)
+		report(unsupported)
 
 		failing.Store(false)
 		if _, err := catalog.fetchSettled(ctx, &config, "parent", nil); err != nil {
 			t.Fatal(err)
 		}
-		expectCalls(t, calls, 2, "the next request retried")
+		expectCalls(t, calls, 3, "the next request retried")
+		if _, ongoing := reported(); ongoing {
+			t.Fatal("the recovered probe left its failure episode open")
+		}
+		next := newAttemptError(errors.New("new failure"), nil)
+		report(next)
+		report(next)
+		report(nil)
+		events := strings.Join(log.AtOrAbove(slog.LevelDebug), "\n")
+		for _, diagnostics := range []string{"private bridge diagnostic 0", "private bridge diagnostic 1"} {
+			if !strings.Contains(events, diagnostics) {
+				t.Fatalf("the log lacks %q:\n%s", diagnostics, events)
+			}
+		}
+		for message, want := range map[string]int{
+			" message=profile discovery failed profile=": 2,
+			" message=profile discovery still failing":   3,
+			" message=profile capabilities stay unknown": 1,
+			" message=profile discovery recovered":       2,
+		} {
+			if got := strings.Count(events, message); got != want {
+				t.Fatalf("%d events %q, want %d:\n%s", got, message, want, events)
+			}
+		}
 	})
 }
 

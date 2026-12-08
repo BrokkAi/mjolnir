@@ -363,7 +363,7 @@ func preserveDiscovery(discovery discoveryOutcome, cleanup cleanupResult) (core.
 		if !cleanup.timedOut && cleanup.err != nil {
 			// The bridge's raw stderr is for the log; the caller gets the
 			// cause alone.
-			slog.Warn("profile discovery harness failed", "error", WorkerExitReason(cleanup.err))
+			core.DiagnosticStderr("%s", WorkerExitReason(cleanup.err))
 			reason := WorkerExitCause(cleanup.err)
 			if discovery.warning != "" && !strings.Contains(reason, discovery.warning) {
 				reason = discovery.warning + ": " + reason
