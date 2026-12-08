@@ -1461,7 +1461,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 		if err := r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned)(ctx); err != nil {
 			return nil, err
 		}
-		if settlement.IsSuspendLike() {
+		if settlementIsSuspendLike(settlement) {
 			if _, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.SettleStoppedSuspend(sessionID) }); err != nil {
 				return nil, err
 			}
@@ -1499,6 +1499,18 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 		return daemonLifecycleResultDeferredCleanup{}, nil
 	}
 	return daemonLifecycleResultDone{}, nil
+}
+
+// settlementIsSuspendLike is Rust's `SuspendSettlement::is_suspend_like`: a
+// suspend and a close for good both leave the session stopped for good.
+func settlementIsSuspendLike(settlement controller.SuspendSettlement) bool {
+	switch settlement {
+	case controller.SuspendSettlementSuspend, controller.SuspendSettlementPermanentClose:
+		return true
+	case controller.SuspendSettlementTemporaryStop:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified suspend settlement %d", settlement))
 }
 
 // settleWithoutCheckpoint is the close of a session with nothing to archive.
