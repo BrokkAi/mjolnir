@@ -1194,7 +1194,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	}
 
 	// Retire the source environment ONLY AFTER DestinationOwns has committed.
-	return c.retireMoveSourceIfNeeded(operation, executor)
+	return c.retireMoveSourceIfNeeded(ctx, operation, executor)
 }
 
 // A channel that closes once a person cancels the Move or the daemon stops
