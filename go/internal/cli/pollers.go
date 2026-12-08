@@ -7,17 +7,13 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemon"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -110,52 +106,4 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemon.WorkerPo
 	}
 	projection := materializedProjectionFromSnapshot(*update.View.Snapshot)
 	return &projection
-}
-
-// diagnosticController is the controller the diagnosis reads. The loop
-// replaces the config and the state's snapshot maps as wholes and never edits
-// them in place, so the copy shares them safely; the state's two plain
-// preference maps are copied, as Rust's `State::clone` does.
-func diagnosticController(ctrl *controller.Controller) controller.Controller {
-	state := ctrl.State
-	state.LastSubagentPolicies = maps.Clone(state.LastSubagentPolicies)
-	state.LastOracleChoices = maps.Clone(state.LastOracleChoices)
-	return controller.Controller{Config: ctrl.Config, State: state}
-}
-
-// spawnWorkerDiagnosis probes an unreachable session's worker off the loop
-// and reports what it found for episodeID. The probe holds quit, which
-// cancels it.
-func spawnWorkerDiagnosis(
-	ctrl *controller.Controller,
-	sessionID string,
-	episodeID uint64,
-	updates *core.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
-) {
-	cancelled := new(atomic.Bool)
-	guard := tracker.BeginCancellable(fmt.Sprintf("diagnosing session %s", core.ShortID(sessionID)), cancelled)
-	diagnostic := diagnosticController(ctrl)
-	core.Spawn(func() struct{} {
-		defer guard.Release()
-		joined := core.SpawnBlocking(func() *string {
-			executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerDiagnosisTimeout)
-			text, ok := diagnostic.DiagnoseWorkerControlled(sessionID, executor)
-			if !ok {
-				return nil
-			}
-			return &text
-		})
-		diagnosis, err := joined.Join(context.Background())
-		if err != nil {
-			err = fmt.Errorf("worker diagnosis task failed: %w", err)
-		}
-		report("diagnosing a worker", updates, dashboardIoUpdate(dashboardIoUpdateWorkerDiagnosis{
-			sessionID: sessionID,
-			episodeID: episodeID,
-			diagnosis: diagnosis,
-			err:       err,
-		}))
-		return struct{}{}
-	})
 }
