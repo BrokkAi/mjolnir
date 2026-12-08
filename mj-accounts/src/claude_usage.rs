@@ -1218,7 +1218,9 @@ struct FailureCategory {
 /// 4xx answers the message is `Request failed with status code N`, whatever the
 /// OAuth error code (a spent grant and a rejected client ID alike), which it
 /// does not print. Only 400, 401 and 403 are refusals; a 5xx, DNS or connection
-/// failure is retried at the interval. The one grant-specific text is the
+/// failure is retried at the interval. A host-installed CLI that is older
+/// prints `Login failed: ` or `AxiosError: ` in front of the same messages, and
+/// is read alike. The one grant-specific text is the
 /// warning appended when the exchange worked and the organization refused the
 /// new login. Evidence: `.agents/docs/login-model/claude-refresh-failure-output.md`.
 fn claude_refresh_failure_category(bytes: &[u8]) -> Option<FailureCategory> {
@@ -1234,7 +1236,10 @@ fn claude_refresh_failure_category(bytes: &[u8]) -> Option<FailureCategory> {
         refusal: None,
     };
     for line in String::from_utf8_lossy(bytes).lines().map(str::trim) {
-        match line.strip_prefix("Couldn't log in: ") {
+        match ["Couldn't log in: ", "Login failed: ", "AxiosError: "]
+            .into_iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+        {
             Some("Request failed with status code 400") => {
                 return Some(http(400, "HTTP 400 rejection"));
             }
@@ -1777,11 +1782,17 @@ Last 7d · 5966 requests · 78 sessions
                 "",
                 None,
             ),
-            // The prefix of an earlier build, which this one never prints.
+            // The prefixes of older CLIs, which the launcher prefers when
+            // they are installed on the host.
             (
                 "Login failed: Request failed with status code 400",
-                "",
-                None,
+                ": HTTP 400 rejection",
+                Some(RefusalKind::Http(400)),
+            ),
+            (
+                "AxiosError: Request failed with status code 403",
+                ": HTTP 403 rejection",
+                Some(RefusalKind::Http(403)),
             ),
         ];
         for (message, category, refusal) in cases {
