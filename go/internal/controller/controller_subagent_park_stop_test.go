@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -516,6 +517,32 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 			t.Fatal("the stopped Kimi login was not harvested")
 		}
 		adopted, err := os.ReadFile(canonicalKimi)
+		requireNoError(t, err)
+		if string(adopted) != string(refreshed) {
+			t.Fatalf("adopted = %s", adopted)
+		}
+		// A home staged for another profile (a Move half way through) is
+		// skipped before its login is read or validated, even when that login
+		// is not one this profile's harness could parse.
+		workerRoot, err := core.WorkerRoot(&backend, core.LatchRelaySession)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "ownership.json"), []byte(`{"profile_id":"codex-b"}`), 0o644))
+		requireNoError(t, os.WriteFile(stagedKimi, []byte("not a login"), 0o644))
+		log := core.NewCapturedLog()
+		previousLogger := slog.Default()
+		slog.SetDefault(slog.New(log))
+		harvested, err = controller.harvestStoppedLogin(ctx, core.LatchRelaySession, &stopped, &backend, executor)
+		slog.SetDefault(previousLogger)
+		requireNoError(t, err)
+		if harvested {
+			t.Fatal("a home staged for another profile was harvested")
+		}
+		warnings := strings.Join(log.At(slog.LevelWarn), "\n")
+		if !strings.Contains(warnings, "ownership.json names another profile") ||
+			!strings.Contains(warnings, "codex-a") || !strings.Contains(warnings, "codex-b") {
+			t.Fatalf("the skip names both profiles: %s", warnings)
+		}
+		adopted, err = os.ReadFile(canonicalKimi)
 		requireNoError(t, err)
 		if string(adopted) != string(refreshed) {
 			t.Fatalf("adopted = %s", adopted)

@@ -21,6 +21,46 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func TestOwningSettlementRecordsKindAfterClosing(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, entry := range []struct {
+		id         string
+		settlement SuspendSettlement
+		kind       core.CloseKind
+	}{
+		{"11111111111111111111111111111111", SuspendSettlementSuspend, core.CloseKindSuspend},
+		{"22222222222222222222222222222222", SuspendSettlementPermanentClose, core.CloseKindClose},
+	} {
+		session := store.CheckpointTestSession(entry.id)
+		session.State = core.SessionStateError
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + entry.id}
+		requireNoError(t, store.SaveSession(&session))
+		session.State = core.SessionStateClosing
+		requireNoError(t, store.SaveLifecycleSession(&session))
+		closeKind := func() *core.CloseKind {
+			snapshot, err := store.ActorSubmissionCheck(entry.id, nil)
+			requireNoError(t, err)
+			return snapshot.CloseKind
+		}
+		if got := closeKind(); got != nil {
+			t.Fatalf("%s: close kind %v before the close committed, want none", entry.id, *got)
+		}
+		session.State = core.SessionStateDestroying
+		requireNoError(t, entry.settlement.withCheckpoint(&session))
+		if got := closeKind(); got == nil || *got != entry.kind {
+			t.Fatalf("%s: close kind %v after destroying, want %v", entry.id, got, entry.kind)
+		}
+		session.State = core.SessionStateStopped
+		requireNoError(t, entry.settlement.withCheckpoint(&session))
+		if got := closeKind(); got == nil || *got != entry.kind {
+			t.Fatalf("%s: close kind %v after stopped, want %v", entry.id, got, entry.kind)
+		}
+	}
+}
+
 func TestUnresolvedSuspendErrorSurvivesAnExitedWorker(t *testing.T) {
 	probed := false
 	absent := func() (core.WorkerRunMode, bool, error) { return core.WorkerRunModeHarness, false, nil }

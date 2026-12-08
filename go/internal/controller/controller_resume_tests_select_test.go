@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -155,6 +156,158 @@ func requireMirrorSource(t *testing.T, selection restoreSelection) selectedMirro
 		t.Fatalf("source = %T, want a mirror", selection.Source)
 	}
 	return mirror.value
+}
+
+func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	source := CommittedRepository(t)
+	session := ManagedCloneSession(source, "file-origin-probe")
+	worktree := session.ManagedWorktree
+	head := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	outer := t.TempDir()
+	nested := filepath.Join(outer, "nested")
+	elsewhere := filepath.Join(nested, "elsewhere")
+	requireNoError(t, os.MkdirAll(elsewhere, 0o777))
+	// URL parsing drops `session/..` and would name this decoy repository.
+	// Git follows the symlink to `nested/elsewhere`, so `session/..` is
+	// `nested` and the clone comes from `nested/origin.git`.
+	decoy := filepath.Join(outer, "origin.git")
+	output, err := exec.Command("git", "init", "--bare", decoy).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	store.TestGit(source, []string{"push", decoy, "HEAD:refs/heads/master"})
+	requireNoError(t, os.Symlink(elsewhere, filepath.Join(outer, "session")))
+	url := "file://" + outer + "/session/../origin.git"
+	err = validateSnapshotOrigin(
+		snapshotOriginConfigured{value: url},
+		[]string{head},
+		worktree,
+		worktree.Target,
+		core.ProcessExecutor{},
+	)
+	if err == nil || !strings.Contains(alternateErrorText(err), "unavailable") {
+		t.Fatalf("error = %v, want an unavailable origin", err)
+	}
+
+	real := filepath.Join(nested, "origin.git")
+	output, err = exec.Command("git", "init", "--bare", real).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	store.TestGit(source, []string{"push", real, "HEAD:refs/heads/master"})
+	requireNoError(t, validateSnapshotOrigin(
+		snapshotOriginConfigured{value: url},
+		[]string{head},
+		worktree,
+		worktree.Target,
+		core.ProcessExecutor{},
+	))
+}
+
+func TestLocalOriginReplacedByAPlainDirectoryRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	source := CommittedRepository(t)
+	session := ManagedCloneSession(source, "plain-origin")
+	worktree := session.ManagedWorktree
+	head := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	plain := filepath.Join(source, "plain")
+	requireNoError(t, os.Mkdir(plain, 0o777))
+	err := validateSnapshotOrigin(
+		snapshotOriginConfigured{value: plain},
+		[]string{head},
+		worktree,
+		worktree.Target,
+		core.ProcessExecutor{},
+	)
+	if err == nil || !strings.Contains(alternateErrorText(err), "unavailable") {
+		t.Fatalf("error = %v, want an unavailable origin", err)
+	}
+}
+
+// batchProbeRecordingExecutor records every command and runs it as a process.
+type batchProbeRecordingExecutor struct {
+	core.ProcessExecutor
+	mutex    sync.Mutex
+	commands []core.CommandSpec
+}
+
+func (e *batchProbeRecordingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.mutex.Lock()
+	e.commands = append(e.commands, *command)
+	e.mutex.Unlock()
+	return core.ProcessExecutor{}.Execute(command)
+}
+
+func TestLocalOriginPrerequisitesUseOneBatchProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	source := CommittedRepository(t)
+	session := ManagedCloneSession(source, "batched-prerequisites")
+	worktree := session.ManagedWorktree
+	head := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	tree := store.TestGit(source, []string{"rev-parse", "HEAD^{tree}"})
+	executor := &batchProbeRecordingExecutor{}
+	requireNoError(t, validateSnapshotOrigin(
+		snapshotOriginConfigured{value: source},
+		[]string{head, tree},
+		worktree,
+		worktree.Target,
+		executor,
+	))
+	executor.mutex.Lock()
+	defer executor.mutex.Unlock()
+	var probes []core.CommandSpec
+	for _, command := range executor.commands {
+		if slices.Contains(command.Args, "cat-file") {
+			probes = append(probes, command)
+		}
+	}
+	if len(probes) != 1 {
+		t.Fatalf("cat-file probes = %d, want 1: %v", len(probes), executor.commands)
+	}
+	batched := 0
+	for _, arg := range probes[0].Args {
+		if arg == "--batch-check=%(objectname) %(objecttype)" {
+			batched++
+		}
+	}
+	if batched != 1 {
+		t.Fatalf("batch-check arguments = %d, want 1: %v", batched, probes[0].Args)
+	}
+}
+
+func TestLocalOriginMissingAPrerequisiteRefusesWithItsName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	source := CommittedRepository(t)
+	session := ManagedCloneSession(source, "missing-prerequisite")
+	worktree := session.ManagedWorktree
+	head := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	missing := "0000000000000000000000000000000000000001"
+	err := validateSnapshotOrigin(
+		snapshotOriginConfigured{value: source},
+		[]string{head, missing},
+		worktree,
+		worktree.Target,
+		core.ProcessExecutor{},
+	)
+	if err == nil {
+		t.Fatal("an origin missing a prerequisite was accepted")
+	}
+	text := alternateErrorText(err)
+	if !strings.Contains(text, "missing required Git objects") {
+		t.Fatalf("%s", text)
+	}
+	if !strings.Contains(text, missing) {
+		t.Fatalf("%s", text)
+	}
 }
 
 func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {

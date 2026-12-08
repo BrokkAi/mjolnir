@@ -174,7 +174,7 @@ func TestIdleSuspendRefusesBufferedTurnBeforeBarrierReady(t *testing.T) {
 		t.Fatal("a buffered turn was suspended")
 	}
 	message := err.Error()
-	if !strings.Contains(message, "turn is running or starting") || !strings.Contains(message, "--interrupt") {
+	if !strings.Contains(message, "the harness is in a turn") || !strings.Contains(message, "--interrupt") {
 		t.Fatalf("message = %q", message)
 	}
 	lease, err := handle.LeaseConnection(ctx, admission)

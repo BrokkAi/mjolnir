@@ -193,7 +193,7 @@ func sshTarget(ssh *core.SshConnection) core.SshTarget {
 	if ssh.User != nil {
 		destination = *ssh.User + "@" + ssh.Host
 	}
-	return core.SshTarget{Destination: destination, SSHArgs: sshArgs}
+	return core.SshTarget{Destination: destination, SSHArgs: sshArgs, Os: ssh.Os}
 }
 
 func templateSets(config *core.Config) (map[string]map[string]struct{}, map[string]struct{}) {

@@ -301,7 +301,9 @@ func ReplaceInstalledWorkerLaunchConfig(ctx context.Context, executor core.Comma
 // config. The running worker is not stopped or replaced, so any failure
 // here leaves the quiet session attachable on its previous build.
 func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
-	if !launch.RequiresHarnessPreparation() {
+	// A Windows host runs the harness as it provides it (`Ambient`): there is
+	// no managed install to prepare.
+	if !launch.RequiresHarnessPreparation() || WindowsHost(locator) != nil {
 		return nil
 	}
 	workerRoot, err := core.WorkerRoot(locator, sessionID)
@@ -475,7 +477,9 @@ func upgradeSerdeJSONPretty(value any) ([]byte, error) {
 }
 
 func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig) error {
-	if !launch.RequiresHarnessPreparation() {
+	// A Windows host runs the harness as it provides it (`Ambient`): there is
+	// no managed install to prepare.
+	if !launch.RequiresHarnessPreparation() || WindowsHost(locator) != nil {
 		return nil
 	}
 	if err := targets.EnsureRoomFor(locator,

@@ -47,18 +47,14 @@ const parkReleaseTimeout time.Duration = 15 * time.Second
 // What an unpark tells the operator at each step of the restart it runs.
 var restartFromParked = workerRestartMessages{Stop: "stop the parked sub-agent's worker", Replace: "install the current Mjolnir worker binary for the parked sub-agent", Start: "start the parked sub-agent's worker", Connect: "connect to the parked sub-agent's worker after starting it", ProjectMemory: "project memory will not be synchronized for the restarted sub-agent", NativeSession: "wait for the parked sub-agent's harness to load its conversation"}
 
-// How one park attempt ended. Only [`ParkOutcome::Parked`] changed anything.
-type ParkOutcome int
+// How one park attempt ended. Only ParkOutcomeParked changed anything. The
+// type and its values belong to the child park machine.
+type ParkOutcome = core.ParkOutcome
 
 const (
-	// The worker was stopped and the record says `Parked`.
-	ParkOutcomeParked ParkOutcome = iota
-	// The child had work in flight or queued, such as a prompt its parent
-	// sent after the turn ended, so it was left running.
-	ParkOutcomeBusy
-	// The child is not a running sub-agent any more (it is closing, already
-	// parked, or gone), so there was nothing to park.
-	ParkOutcomeNotRunning
+	ParkOutcomeParked     = core.ParkOutcomeParked
+	ParkOutcomeBusy       = core.ParkOutcomeBusy
+	ParkOutcomeNotRunning = core.ParkOutcomeNotRunning
 )
 
 // An executor for stopping what a failed unpark started. The unpark's own
@@ -163,10 +159,21 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 			return ParkOutcomeNotRunning, fmt.Errorf("session %s is not a sub-agent", sessionID)
 		}
 		session := c.State.Sessions.GetShared(sessionID)
-		if session == nil {
-			return ParkOutcomeNotRunning, nil
+		var recordState *core.SessionState
+		if session != nil {
+			state := session.State
+			recordState = &state
 		}
-		if failure != nil && session.State == core.SessionStateError {
+		input := core.ParkInput{
+			Failure: failure != nil,
+			Record:  recordState,
+			Barrier: core.BarrierOutcomeNotYet{},
+		}
+		switch decision := core.ParkDecisionOf(&input).(type) {
+		case core.ParkDecisionStopFailedWorker:
+			if session == nil {
+				return ParkOutcomeNotRunning, errors.New("a failed-start stop has its record")
+			}
 			if session.Target != nil {
 				backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 				if err != nil {
@@ -176,7 +183,7 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 				if err != nil {
 					return ParkOutcomeNotRunning, err
 				}
-				if !workerProvedDead(liveness) {
+				if !core.ChildParkLivenessFromProbe(int32(liveness.Status), core.LossyUTF8(liveness.Stdout)).IsDead() {
 					if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 						return ParkOutcomeNotRunning, fmt.Errorf("stop the failed sub-agent's worker: %w", err)
 					}
@@ -184,9 +191,16 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 				removeDaemonReturnNotice(executor, &backend, workerRoot)
 			}
 			return ParkOutcomeParked, nil
+		case core.ParkDecisionTakeBarrier:
+		case core.ParkDecisionStop, core.ParkDecisionBusy, core.ParkDecisionNotRunning:
+			outcome, ok := core.ParkDecisionOutcome(decision)
+			if !ok {
+				panic("a decision before the barrier is an outcome")
+			}
+			return outcome, nil
 		}
-		if session.State != core.SessionStateRunning {
-			return ParkOutcomeNotRunning, nil
+		if session == nil {
+			return ParkOutcomeNotRunning, errors.New("a running sub-agent has its record")
 		}
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
@@ -200,30 +214,41 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		if err != nil {
 			return ParkOutcomeNotRunning, err
 		}
-		if !acquired {
-			return ParkOutcomeBusy, nil
+		var snapshot core.ManagedSessionSnapshot
+		reached := false
+		if acquired {
+			// Dropping the lease disconnects it and releases the worker's idle
+			// barrier, which every exit does but a completed park does last.
+			defer dropIdleWorkspaceLease(&lease)
+			verified, reserved, err := lease.reservedSnapshot(ctx)
+			if err != nil {
+				return ParkOutcomeNotRunning, err
+			}
+			snapshot, reached = verified, reserved
 		}
-		// Dropping the lease disconnects it and releases the worker's idle
-		// barrier, which every exit does but a completed park does last.
-		defer dropIdleWorkspaceLease(&lease)
-		snapshot, reserved, err := lease.reservedSnapshot(ctx)
-		if err != nil {
-			return ParkOutcomeNotRunning, err
+		if !reached {
+			input.Barrier = core.BarrierOutcomeRefused{}
+		} else {
+			quotaDeclined := false
+			if quotaOrdinal != nil {
+				assessment := snapshot.Operational.Get().Assessment
+				recovering := assessment != nil &&
+					assessment.Status == core.StatusDeferred &&
+					assessment.Action != nil && *assessment.Action == core.AssessmentActionRecoverQuota &&
+					assessment.CompletedOrdinal == *quotaOrdinal
+				quotaDeclined = !recovering
+			}
+			input.Barrier = core.BarrierOutcomeReached{QuotaDeclined: quotaDeclined}
 		}
-		if !reserved {
-			return ParkOutcomeBusy, nil
+		decision := core.ParkDecisionOf(&input)
+		if _, stop := decision.(core.ParkDecisionStop); !stop {
+			outcome, ok := core.ParkDecisionOutcome(decision)
+			if !ok {
+				panic("a decision at the barrier is an outcome")
+			}
+			return outcome, nil
 		}
 		operational := snapshot.Operational.Get()
-		if quotaOrdinal != nil {
-			assessment := operational.Assessment
-			recovering := assessment != nil &&
-				assessment.Status == core.StatusDeferred &&
-				assessment.Action != nil && *assessment.Action == core.AssessmentActionRecoverQuota &&
-				assessment.CompletedOrdinal == *quotaOrdinal
-			if !recovering {
-				return ParkOutcomeBusy, nil
-			}
-		}
 		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 			return ParkOutcomeNotRunning, fmt.Errorf("stop the sub-agent's worker: %w", err)
 		}
@@ -287,21 +312,56 @@ func waitForManagerToDrop(ctx context.Context, manager *sessionruntime.SessionMa
 // Adopt a copied native login after its writer has stopped. Shared links
 // and push-only exports are excluded by the core login descriptor.
 func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
-	if _, hostBare := session.Target.(core.TargetLocatorSshHostBare); hostBare &&
-		!workerlaunch.SessionHasAStagedHomeOnTarget(session, &c.Config, executor) {
-		return false, nil
+	// The skip before any read of the login; a home staged for another
+	// profile is reported, with both profiles, as it always was.
+	skipsBeforeCopy := func(facts *core.HarvestFacts) bool {
+		reason := core.HarvestSkipBeforeCopy(facts)
+		if reason == nil {
+			return false
+		}
+		if _, another := reason.(core.SkipReasonOwnershipNamesAnotherProfile); another {
+			staged := ""
+			if facts.OwnershipProfile != nil {
+				staged = *facts.OwnershipProfile
+			}
+			slog.Warn("skipping staged native login pull because ownership.json names another profile",
+				"session_id", sessionID, "expected_profile", facts.ExpectedProfile, "staged_profile", staged)
+		}
+		return true
 	}
 	kind := session.HarnessKind
+	profile, hasProfile := c.Config.Profiles[session.LastProfile]
+	custody := core.CustodyNotALogin
+	profileState := core.ProfileStateMissing
+	if hasProfile {
+		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme()))
+		profileState = core.ProfileStatePresent
+	}
+	_, hostBare := session.Target.(core.TargetLocatorSshHostBare)
+	facts := core.HarvestFacts{
+		Kind:    kind,
+		Custody: custody,
+		StagedHomeOwned: !hostBare ||
+			workerlaunch.SessionHasAStagedHomeOnTarget(session, &c.Config, executor),
+		OwnershipProfile:    nil,
+		ExpectedProfile:     session.LastProfile,
+		Profile:             profileState,
+		StagedIsProfileFile: false,
+		// The caller stopped the worker before it asks.
+		WriterGone: true,
+		// The park holds the worker at its barrier: no reload is pending.
+		ReloadCommitPending: false,
+		Copy:                core.CopyReadingAbsent{},
+	}
+	if core.HarvestSkipBeforeRead(&facts) != nil {
+		return false, nil
+	}
+	if !hasProfile {
+		return false, nil
+	}
 	relativeLogin, ok := core.CopiedLoginRelativePath(kind)
 	if !ok {
-		return false, nil
-	}
-	profile, ok := c.Config.Profiles[session.LastProfile]
-	if !ok {
-		return false, nil
-	}
-	if !profile.AuthScheme().UsesNativeLoginFile() {
-		return false, nil
+		panic("a harvestable harness has a copied login path")
 	}
 	launch, err := c.currentWorkerLaunchConfig(sessionID, backend)
 	if err != nil {
@@ -312,12 +372,13 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 		return false, err
 	}
 	canonicalMarker := profile.AuthenticationMarker()
-	expectedProfile := session.LastProfile
+	var ownershipProfile *string
 	var bytes []byte
 	if backend.Kind == core.TargetsTargetLocatorLocalBare {
 		ownershipPath := core.Join(workerRoot, "ownership.json")
 		stagedPath := core.HarnessAuthenticationMarker(kind, launch.HarnessHome)
-		if core.HostPathEqual(stagedPath, canonicalMarker) {
+		facts.StagedIsProfileFile = core.HostPathEqual(stagedPath, canonicalMarker)
+		if core.HarvestSkipBeforeRead(&facts) != nil {
 			return false, nil
 		}
 		ownershipBytes, err := os.ReadFile(ownershipPath)
@@ -327,21 +388,21 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 			if err != nil {
 				return false, fmt.Errorf("parse worker ownership %s: %w", ownershipPath, err)
 			}
-			if stagedProfile.ProfileID != expectedProfile {
-				slog.Warn("skipping staged native login pull because ownership.json names another profile",
-					"expected_profile", expectedProfile, "staged_profile", stagedProfile.ProfileID)
-				return false, nil
-			}
+			ownershipProfile = &stagedProfile.ProfileID
 		case errors.Is(err, fs.ErrNotExist):
 		default:
 			return false, fmt.Errorf("read worker ownership %s: %w", ownershipPath, err)
 		}
-		bytes, err = core.ReadHarvestableCopiedLogin(kind, launch.HarnessHome)
+		// A home staged for another profile is not read: its login is
+		// not this profile's, and reading it can only fail.
+		named := facts
+		named.OwnershipProfile = ownershipProfile
+		if skipsBeforeCopy(&named) {
+			return false, nil
+		}
+		bytes, err = core.ReadCopiedLogin(kind, launch.HarnessHome)
 		if err != nil {
 			return false, err
-		}
-		if bytes == nil {
-			return false, nil
 		}
 	} else {
 		ownershipPath := fmt.Sprintf("%s/ownership.json", strings.TrimRight(workerRoot, "/"))
@@ -379,25 +440,33 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 			if err != nil {
 				return false, fmt.Errorf("parse remote worker ownership.json: %w", err)
 			}
-			if stagedProfile.ProfileID != expectedProfile {
-				slog.Warn("skipping staged native login pull because ownership.json names another profile",
-					"session_id", sessionID, "expected_profile", expectedProfile, "staged_profile", stagedProfile.ProfileID)
-				return false, nil
-			}
+			ownershipProfile = &stagedProfile.ProfileID
 		}
-		if len(authBytes) == 0 {
-			return false, nil
+		if len(authBytes) != 0 {
+			bytes = slices.Clone(authBytes)
 		}
-		bytes = slices.Clone(authBytes)
 	}
-	harvestable, err := core.HarvestableLoginBytes(kind, bytes)
-	if err != nil {
-		return false, err
-	}
-	if !harvestable {
+	facts.OwnershipProfile = ownershipProfile
+	if skipsBeforeCopy(&facts) {
 		return false, nil
 	}
-	return sessionruntime.AdoptCopiedLogin(ctx, &profile, bytes)
+	if bytes == nil {
+		facts.Copy = core.CopyReadingAbsent{}
+	} else {
+		harvestable, err := core.HarvestableLoginBytes(kind, bytes)
+		if err != nil {
+			return false, err
+		}
+		facts.Copy = core.CopyReadingPresent{Harvestable: harvestable}
+	}
+	switch decision := core.HarvestDecision(&facts).(type) {
+	case core.HarvestSkip:
+		slog.Debug("no staged native login to pull", "session_id", sessionID, "reason", fmt.Sprintf("%T", decision.Reason))
+		return false, nil
+	case core.HarvestAdopt:
+		return sessionruntime.AdoptCopiedLogin(ctx, &profile, bytes)
+	}
+	panic("unclassified harvest decision")
 }
 
 // Nested in `harvest_stopped_login` in Rust.
@@ -562,11 +631,12 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if session == nil {
 			return struct{}{}, fmt.Errorf("unknown session %s", sessionID)
 		}
-		if session.State == core.SessionStateRunning {
+		switch decision := core.UnparkDecisionOf(session.State, false, nil).(type) {
+		case core.UnparkDecisionAlreadyRunning:
 			return struct{}{}, nil
-		}
-		if session.State != core.SessionStateParked {
-			return struct{}{}, fmt.Errorf("sub-agent %s is %s and cannot be started again", sessionID, session.State.AsStr())
+		case core.UnparkDecisionRefuse:
+			return struct{}{}, fmt.Errorf("sub-agent %s is %s and cannot be started again", sessionID, decision.State.AsStr())
+		case core.UnparkDecisionProbeLiveness, core.UnparkDecisionRetireDeadIntent, core.UnparkDecisionRefuseLiveBoot, core.UnparkDecisionBegin:
 		}
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
@@ -586,20 +656,27 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if err != nil {
 			return struct{}{}, err
 		}
-		if pending != nil {
+		intent := pending != nil
+		decision := core.UnparkDecisionOf(session.State, intent, nil)
+		if _, probe := decision.(core.UnparkDecisionProbeLiveness); probe {
 			output, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
 			if err != nil {
 				return struct{}{}, err
 			}
-			if !workerProvedDead(output) {
-				return struct{}{}, errors.New("parked sub-agent still has a live worker boot")
-			}
+			liveness := core.ChildParkLivenessFromProbe(int32(output.Status), core.LossyUTF8(output.Stdout))
+			decision = core.UnparkDecisionOf(session.State, intent, &liveness)
+		}
+		switch decision.(type) {
+		case core.UnparkDecisionRetireDeadIntent:
 			if session.Target == nil {
 				return struct{}{}, errors.New("parked child has no target")
 			}
 			if err := owner.SettleDeadRestart(ctx, session.Target); err != nil {
 				return struct{}{}, err
 			}
+		case core.UnparkDecisionRefuseLiveBoot:
+			return struct{}{}, errors.New("parked sub-agent still has a live worker boot")
+		default:
 		}
 		// Prepare using a local view of the chosen profile. The record
 		// still names the source if staging fails or is interrupted.
@@ -746,11 +823,12 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
 }, staged workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) error {
-	liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
+	probe, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
 	if err != nil {
 		return fmt.Errorf("check whether the failed unpark worker exited: %w", err)
 	}
-	dead := workerProvedDead(liveness)
+	liveness := core.ChildParkLivenessFromProbe(int32(probe.Status), core.LossyUTF8(probe.Stdout))
+	dead := liveness.IsDead()
 	// The working-directory failure is written before the relay
 	// opens. If the marker is already present while the worker is
 	// still exiting, it is safe to settle without waiting for death.
@@ -780,6 +858,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 		return workerstaging.ReadWorkerExitRecord(output.Stdout)
 	}()
+	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {
 	case exitErr != nil:
 		slog.Warn("could not read the failed wake's worker exit record",
@@ -787,32 +866,36 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	case exit != nil:
 		failure := exit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
-			if err := store.FailSubagentUnpark(ctx, sessionID, owner.OperationID(),
-				store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: failure.Message}); err != nil {
-				return err
+			missingDirectory = failure
+		}
+	}
+	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil) {
+	case core.ChildParkWakeFailureMarkError:
+		if err := store.FailSubagentUnpark(ctx, sessionID, owner.OperationID(),
+			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
+			return err
+		}
+		return fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
+	case core.ChildParkWakeFailureRollbackToParked:
+		detail := observeErr.Error()
+		var evidence *core.WakeFailure
+		if staged.Login != nil && core.TextReportsAuthFailure(detail) {
+			evidence = &core.WakeFailure{
+				Kind:        core.WakeFailureAuthentication,
+				ProfileID:   staging.State.Sessions.Index(sessionID).LastProfile,
+				StagedLogin: staged.Login,
 			}
-			return fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *failure)
 		}
-	}
-	if !dead {
-		return observeErr
-	}
-	detail := observeErr.Error()
-	var evidence *core.WakeFailure
-	if staged.Login != nil && core.TextReportsAuthFailure(detail) {
-		evidence = &core.WakeFailure{
-			Kind:        core.WakeFailureAuthentication,
-			ProfileID:   staging.State.Sessions.Index(sessionID).LastProfile,
-			StagedLogin: staged.Login,
+		var rollback *core.SessionRecord
+		if moveDestination != nil {
+			rollback = previousSession
 		}
+		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.OperationID(),
+			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
+			return err
+		}
+		return errors.New(detail)
+	case core.ChildParkWakeFailureLeaveForActor:
 	}
-	var rollback *core.SessionRecord
-	if moveDestination != nil {
-		rollback = previousSession
-	}
-	if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.OperationID(),
-		store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
-		return err
-	}
-	return errors.New(detail)
+	return observeErr
 }
