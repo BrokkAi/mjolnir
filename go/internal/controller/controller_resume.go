@@ -434,12 +434,14 @@ func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSe
 // Prepare the destination worker, seed its relay, start the harness, and
 // report the projection the destination answers with.
 func (c *Controller) restoreIntoTarget(ctx context.Context, sessionID string, syncExclusion *core.ProjectMemorySyncGuard, restore restoreIntoTarget, executor core.CommandExecutor) (core.MaterializedSession, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::restore_into_target")
+	return store.Run(ctx, sessionID, "restore into target", executor, func(ctx context.Context) (core.MaterializedSession, error) {
+		return c.restoreIntoTargetRun(ctx, sessionID, restore, executor)
+	})
 }
 
 // Nested in `restore_into_target` in Rust.
 type restoreIntoTargetRestoreCommandOutput struct {
-	notices []string
+	Notices []string `json:"notices"`
 }
 
 // One checkpoint archive that has been read end to end and proved to be the
