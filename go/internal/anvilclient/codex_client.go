@@ -12,6 +12,13 @@
 // sends, and `originator: codex_cli_rs` with a matching User-Agent presents
 // the client as Codex CLI: a compatibility choice, since the user
 // authenticates with their own OAuth tokens.
+//
+// In addition to the Responses API, the client can send audio to
+// `https://chatgpt.com/backend-api/transcribe`. That endpoint uses the same
+// OAuth bearer token and `ChatGPT-Account-ID` account binding, so its usage
+// is charged to the user's ChatGPT subscription. Callers should treat the
+// audio and transcript as passing through the ChatGPT backend under that
+// same trust posture.
 
 package anvilclient
 
@@ -39,6 +46,9 @@ import (
 const (
 	// chatgptResponsesURL is the streaming completions endpoint.
 	chatgptResponsesURL = "https://chatgpt.com/backend-api/codex/responses"
+	// chatgptTranscribeURL is the subscription-backed audio transcription
+	// endpoint.
+	chatgptTranscribeURL = "https://chatgpt.com/backend-api/transcribe"
 	// chatgptModelsURL lists the slugs the user's ChatGPT plan can route
 	// to.
 	chatgptModelsURL = "https://chatgpt.com/backend-api/codex/models"
@@ -136,6 +146,9 @@ type CodexClient struct {
 	noticesMu        sync.Mutex
 	discoveryNotices []ModelDiscoveryNotice
 	responsesURL     string
+	// transcribeURL is the audio transcription endpoint: always
+	// chatgptTranscribeURL in production; tests point it at a local server.
+	transcribeURL string
 	// identitiesMu guards promptCacheIdentities, the content-keyed cache
 	// mapping a hash of a message context to the identity that context was
 	// last sent under.
@@ -187,6 +200,7 @@ func NewCodexClientWithAuthPath(authPath string) *CodexClient {
 		},
 		authPath:              authPath,
 		responsesURL:          chatgptResponsesURL,
+		transcribeURL:         chatgptTranscribeURL,
 		promptCacheIdentities: newResponsesChainCache[codexPromptCacheIdentity](responsesChainCacheCap),
 	}
 }
@@ -416,6 +430,101 @@ func (c *CodexClient) sendResponsesRequest(ctx context.Context, credentials *cha
 		return nil, chatgptHTTPErrorFor(response.StatusCode, strings.TrimSpace(string(text)))
 	}
 	return codexDriveResponsesSSEStream(ctx, response.Body, request.OnToken, request.OnThought, request.IdleTimeouts)
+}
+
+// errTranscribeTimedOut is the cause of a transcription's whole-request
+// deadline, as opposed to the caller's cancellation.
+var errTranscribeTimedOut = errors.New("transcription request timed out")
+
+// Transcribe transcribes audio through ChatGPT's subscription-backed
+// endpoint. Credentials are loaded (and proactively refreshed) exactly as
+// they are for Responses requests. A 401 refreshes the OAuth credentials
+// once and retries the multipart request; the request's timeout covers the
+// whole operation, including retries and response-body parsing.
+func (c *CodexClient) Transcribe(request TranscribeRequest) (TranscribeResponse, error) {
+	cancel := request.cancelContext()
+	timeout := request.Timeout
+	// The Rust select is biased toward cancellation, so a token cancelled
+	// before the call wins before any work starts.
+	if cancel.Err() != nil {
+		return TranscribeResponse{}, errors.New("transcription request was cancelled")
+	}
+	ctx, stop := context.WithTimeoutCause(cancel, timeout, errTranscribeTimedOut)
+	defer stop()
+	response, err := c.transcribeWithRefresh(ctx, &request)
+	if err == nil {
+		return response, nil
+	}
+	// A cancelled or expired operation is abandoned: whatever the aborted
+	// exchange reported is not the answer.
+	if cancel.Err() != nil {
+		return TranscribeResponse{}, errors.New("transcription request was cancelled")
+	}
+	if errors.Is(context.Cause(ctx), errTranscribeTimedOut) {
+		return TranscribeResponse{}, fmt.Errorf("transcription request timed out after %s", DurationDebug(timeout))
+	}
+	return TranscribeResponse{}, err
+}
+
+func (c *CodexClient) transcribeWithRefresh(ctx context.Context, request *TranscribeRequest) (TranscribeResponse, error) {
+	credentials, err := c.loadCredentials(ctx)
+	if err != nil {
+		return TranscribeResponse{}, err
+	}
+	response, err := c.sendTranscribeRequest(ctx, &credentials, request)
+	if err != nil && isUnauthorized(err) {
+		slog.Info("ChatGPT transcription endpoint returned 401; refreshing tokens and retrying once")
+		credentials, err = c.forceRefresh(ctx)
+		if err != nil {
+			return TranscribeResponse{}, err
+		}
+		return c.sendTranscribeRequest(ctx, &credentials, request)
+	}
+	return response, err
+}
+
+func (c *CodexClient) sendTranscribeRequest(ctx context.Context, credentials *chatgptCredentials, request *TranscribeRequest) (TranscribeResponse, error) {
+	// Validate once before the retry loop, so building the form per
+	// attempt cannot fail on the MIME type.
+	partMime, err := parseMime(request.MimeType)
+	if err != nil {
+		return TranscribeResponse{}, withContext(err, "invalid audio MIME type "+strconv.Quote(request.MimeType))
+	}
+	response, err := sendWithRetries(ctx, "posting transcription request", c.http, func(attemptCtx context.Context) (*http.Request, error) {
+		form, contentType := transcribeMultipartForm(request, partMime)
+		outgoing, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, c.transcribeURL, bytes.NewReader(form))
+		if err != nil {
+			return nil, err
+		}
+		outgoing.Header.Set("Content-Type", contentType)
+		outgoing.Header.Set("originator", codexOriginator)
+		outgoing.Header.Set("Accept", "application/json")
+		applyChatgptAuth(outgoing, credentials)
+		return outgoing, nil
+	}, request.Timeout)
+	if err != nil {
+		return TranscribeResponse{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		if request.cancelContext().Err() != nil {
+			return TranscribeResponse{}, errors.New("transcription request was cancelled while reading response")
+		}
+		return TranscribeResponse{}, withContext(err, "reading transcription response body")
+	}
+	bodyText := strings.ToValidUTF8(string(body), "\uFFFD")
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		return TranscribeResponse{}, chatgptHTTPErrorFor(response.StatusCode, bodyText)
+	}
+	var parsed TranscribeResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return TranscribeResponse{}, withContext(err, fmt.Sprintf("parsing ChatGPT transcription response (body: %s)", bodyExcerpt(body, 512)))
+	}
+	if strings.TrimSpace(parsed.Text) == "" {
+		return TranscribeResponse{}, fmt.Errorf("ChatGPT transcription response contained empty text (body: %s)", bodyExcerpt(body, 512))
+	}
+	return parsed, nil
 }
 
 // fetchChatgptModels lists the slugs the user's plan can route to, sorted
