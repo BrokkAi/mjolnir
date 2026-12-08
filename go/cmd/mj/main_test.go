@@ -1,0 +1,132 @@
+// Shared setup of the ports of mj-cli/tests: Cargo builds the `mj`
+// executable for integration tests and names it in CARGO_BIN_EXE_mj; here
+// the first test that needs it builds it once, with the identity
+// go/scripts/build.sh gives a build, the mjtesthooks tag (Rust's `test-hooks`
+// feature) and a development-build marker beside it, so it refuses the
+// default instance as every test build does. TestMain removes it when the
+// tests end.
+//
+// These tests run the real `mj` binary against isolated stores: a client that
+// starts a real daemon, the daemon itself, and fixtures that stand in for an
+// older daemon.
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// mjBuild is the `mj` executable the tests run (Rust's
+// env!("CARGO_BIN_EXE_mj")) and the identity it was stamped with: what
+// mj_build_id's BUILD_ID and BUILD_COMMIT_TIME are in the Rust tests.
+type mjBuild struct {
+	// directory holds the executable, its marker and nothing the tests keep.
+	directory  string
+	executable string
+	// revision is the commit the build names; BuildID is the package
+	// version plus it.
+	revision string
+	// commitTime is that commit's Unix time in seconds.
+	commitTime string
+}
+
+// buildID is mj_build_id::BUILD_ID: the identity a daemon of this build
+// publishes before the commit time and executable time.
+func (b *mjBuild) buildID() string { return core.PackageVersion + "+" + b.revision }
+
+var (
+	builtMJ   mjBuild
+	builtOnce sync.Once
+	builtErr  error
+)
+
+// TestMain opts the test process into the shared fixtures
+// (mj_core::enable_test_fixtures_on_startup!) and removes the executable the
+// tests built.
+func TestMain(m *testing.M) {
+	core.EnableTestFixtures()
+	code := m.Run()
+	if builtMJ.directory != "" {
+		_ = os.RemoveAll(builtMJ.directory)
+	}
+	os.Exit(code)
+}
+
+// mjExecutable builds ./cmd/mj on first use and returns it. A test process
+// that re-runs itself as a fixture never calls it.
+func mjExecutable(t testing.TB) *mjBuild {
+	t.Helper()
+	builtOnce.Do(func() { builtErr = buildMJ(&builtMJ) })
+	if builtErr != nil {
+		t.Fatal(builtErr)
+	}
+	return &builtMJ
+}
+
+// buildMJ builds ./cmd/mj into a fresh directory under go/bin, as
+// go/scripts/build.sh builds it: the revision, its time and the worker
+// inputs of this checkout are passed with -ldflags -X because `go test`
+// binaries and -buildvcs=false builds carry no VCS settings.
+func buildMJ(into *mjBuild) error {
+	module, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return err
+	}
+	git := func(args ...string) (string, error) {
+		command := exec.Command("git", args...)
+		command.Dir = module
+		output, err := command.Output()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+		return strings.TrimSpace(string(output)), nil
+	}
+	revision, err := git("rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	commitTime, err := git("log", "-1", "--format=%ct")
+	if err != nil {
+		return err
+	}
+	// The worker input digest is the Git tree of this Go module, as in
+	// go/scripts/build.sh.
+	inputs, err := git("rev-parse", "HEAD:./")
+	if err != nil {
+		return err
+	}
+	bin := filepath.Join(module, "bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		return err
+	}
+	directory, err := os.MkdirTemp(bin, "mj-test-")
+	if err != nil {
+		return err
+	}
+	into.directory = directory
+	if err := os.Mkdir(filepath.Join(directory, ".mj-development-build"), 0o777); err != nil {
+		return err
+	}
+	const buildid = "github.com/BrokkAi/mjolnir/go/internal/buildid"
+	executable := filepath.Join(directory, "mj")
+	command := exec.Command("go", "build", "-buildvcs=false", "-tags", "mjtesthooks",
+		"-ldflags", fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.buildCommitTime=%s' -X '%s.workerInputsID=%s'",
+			buildid, revision, buildid, commitTime, buildid, inputs),
+		"-o", executable, "./cmd/mj")
+	command.Dir = module
+	if output, err := command.CombinedOutput(); err != nil {
+		return fmt.Errorf("build mj: %w\n%s", err, output)
+	}
+	into.executable = executable
+	into.revision = revision
+	into.commitTime = commitTime
+	return nil
+}
