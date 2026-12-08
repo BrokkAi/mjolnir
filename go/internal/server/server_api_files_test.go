@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // jsonAPIHeaders is the API bearer and a JSON content type.
@@ -83,6 +86,118 @@ func idleLiveSession(snapshot *ViewerSnapshot) {
 	session := firstSession(snapshot)
 	session.IsIdle = true
 	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+}
+
+const globalLogChild = "MJ_GLOBAL_LOG_TEST_CHILD"
+
+// globalLogInIsolatedChild installs handler as the default log handler in a
+// child running only the named test, and reports whether this process is that
+// child (`global_log_in_isolated_child`). The parent returns false after the
+// child passes.
+func globalLogInIsolatedChild(t *testing.T, module, test string, handler slog.Handler) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(globalLogChild); !ok {
+		targets.NewIsolatedTest(targets.TestName(module, test)).
+			Env(globalLogChild, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return false
+	}
+	slog.SetDefault(slog.New(handler))
+	return true
+}
+
+// lockedLog is the log the test reads while handler goroutines may still write.
+type lockedLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// Hard-won: suspend checkpoint errors reached the terminal as 500 without a daemon log entry.
+func TestTerminalSuspendInternalFailureIsLoggedWithRequestContext(t *testing.T) {
+	log := &lockedLog{}
+	logText := log.String
+	handler := slog.NewTextHandler(log, nil)
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestTerminalSuspendInternalFailureIsLoggedWithRequestContext", handler) {
+		return
+	}
+
+	backend := &FakeBackend{profileBackend: true}
+	server := apiOptionsWithClientState(t, backend, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	terminal := map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}
+	refused := request(app, http.MethodPost, "/api/v1/sessions/lifecycle/start", terminal,
+		`{"operation":"suspend","options":{"session_id":"refused"}}`)
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", refused.Code, refused.Body.String())
+	}
+	if got := logText(); got != "" {
+		t.Fatalf("a refusal was logged: %s", got)
+	}
+	response := request(app, http.MethodPost, "/api/v1/sessions/lifecycle/start", terminal,
+		`{"operation":"suspend","options":{"session_id":"session-1"}}`)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["error"]; got != "list structural Git state: not a directory" {
+		t.Fatalf("error = %v", got)
+	}
+	wait := request(app, http.MethodPost, "/api/v1/sessions/lifecycle/wait", terminal,
+		`{"session_id":"session-2","operation_id":"operation-1"}`)
+	if wait.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", wait.Code, wait.Body.String())
+	}
+	sync := request(app, http.MethodPost, "/api/v1/sessions/session-3/sync",
+		map[string]string{"Authorization": "Bearer terminal-token"}, "")
+	if sync.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", sync.Code, sync.Body.String())
+	}
+	logged := logText()
+	if got := strings.Count(logged, "HTTP API internal error"); got != 3 {
+		t.Fatalf("internal error log entries = %d, want 3: %s", got, logged)
+	}
+	// slog's text handler writes `key=value`, quoting only values that need it;
+	// tracing's fmt layer writes the span fields as `session_id="session-1"`.
+	for _, expected := range []string{
+		"level=WARN",
+		"method=POST",
+		"path=/api/v1/sessions/lifecycle/start",
+		"session_id=session-1",
+		"status=500",
+		`error="list structural Git state: not a directory"`,
+	} {
+		if !strings.Contains(logged, expected) {
+			t.Fatalf("missing %s: %s", expected, logged)
+		}
+	}
+	var waitLine, syncLine string
+	for _, line := range strings.Split(logged, "\n") {
+		if waitLine == "" && strings.Contains(line, "/api/v1/sessions/lifecycle/wait") {
+			waitLine = line
+		}
+		if syncLine == "" && strings.Contains(line, "sync fixture failed") {
+			syncLine = line
+		}
+	}
+	if !strings.Contains(waitLine, "session_id=session-2") {
+		t.Fatalf("the wait entry lacks its session: %q", waitLine)
+	}
+	if !strings.Contains(syncLine, "/api/v1/sessions/session-3/sync") {
+		t.Fatalf("the sync entry lacks its path: %q", syncLine)
+	}
 }
 
 func TestImportAcknowledgementKeepsAdmissionWithItsResponseBytes(t *testing.T) {

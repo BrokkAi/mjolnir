@@ -19,6 +19,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -70,6 +71,18 @@ func (e *PurgeUntrackedError) As(target any) bool {
 		return true
 	}
 	return false
+}
+
+// purgeInternalMessage is the message of an internal purge failure, and false
+// for every other error. An error that is not a PurgeUntrackedError is the
+// internal failure ApiBackend.PurgeUntracked makes of it.
+func purgeInternalMessage(err error) (string, bool) {
+	var typed *PurgeUntrackedError
+	if errors.As(err, &typed) {
+		internal, ok := typed.Failure.(server.PurgeUntrackedFailureInternal)
+		return internal.Message, ok
+	}
+	return alternateText(err), true
 }
 
 func purgeFailure(failure server.PurgeUntrackedFailure) error {
@@ -140,10 +153,11 @@ func (r *RuntimeState) purgeUntracked(ctx context.Context, request server.PurgeU
 		}
 		if joined.err != nil {
 			reason := errorChainText(joined.err)
-			slog.Warn("purge untracked failed", "session_id", sessionID, "error", reason)
 			if single {
 				return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureInternal{Message: reason})
 			}
+			// Batch failures become report rows; the spawned purge task logs single failures.
+			slog.Warn("purge untracked failed", "session_id", sessionID, "error", reason)
 			sessions = append(sessions, failed(sessionID, reason))
 			continue
 		}

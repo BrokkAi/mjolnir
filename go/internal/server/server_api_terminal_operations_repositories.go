@@ -86,6 +86,7 @@ func sessionProjectSource(ctx context.Context, state *serverState, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
@@ -114,6 +115,7 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	admission, err := state.upgradeGate.EnterDestroyUnlessDraining(request.SessionID)
 	if err != nil {
 		return nil, ApiFailureHandoff()
@@ -137,6 +139,7 @@ func resumeRepositoryPreflight(ctx context.Context, state *serverState, r *http.
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
@@ -151,6 +154,7 @@ func replaceResumeRepositoryOrigin(ctx context.Context, state *serverState, r *h
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err

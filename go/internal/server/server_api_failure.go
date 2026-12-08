@@ -24,6 +24,20 @@ type ApiFailure struct {
 	Message string
 	// Code names a refusal's reason for a client that chooses its own remedy.
 	Code *string
+	// internal marks a 500 made by ApiFailureInternal. Rust logs it as it is
+	// made, inside the request's `http_request` span. Go has no ambient span, so
+	// the router logs it with the request context when it renders the failure
+	// (logInternalFailure).
+	internal bool
+}
+
+// ApiFailureInternal is `ApiFailure::internal`: a 500 that the daemon logs, at
+// WARN with the request's method, path and session, when the router answers
+// with it.
+func ApiFailureInternal(message string) *ApiFailure {
+	failure := NewApiFailure(http.StatusInternalServerError, message)
+	failure.internal = true
+	return failure
 }
 
 // NewApiFailure is `ApiFailure::new`.
@@ -104,7 +118,9 @@ func statusCodeDisplay(status int) string {
 
 // apiFailureFromApiError is `From<ApiError> for ApiFailure`.
 func apiFailureFromApiError(err *apiError) *ApiFailure {
-	return NewApiFailure(err.status, err.message).WithCode(err.code)
+	failure := NewApiFailure(err.status, err.message).WithCode(err.code)
+	failure.internal = err.internal
+	return failure
 }
 
 // ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
@@ -138,7 +154,7 @@ func ApiFailureFromError(err error) *ApiFailure {
 		}
 		return out
 	}
-	return NewApiFailure(http.StatusInternalServerError, err.Error())
+	return ApiFailureInternal(err.Error())
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. A

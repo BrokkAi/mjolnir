@@ -1102,6 +1102,7 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	snapshot := state.snapshotRx.Borrow()
 	known := false
 	for session := range snapshot.Sessions.Iter() {
@@ -1175,14 +1176,14 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	hint, hasHint := preparation.RecoveryHint()
 	response, err := serdeObject(&preparation, "move preparation")
 	if err != nil {
-		return nil, newApiError(http.StatusInternalServerError, err.Error())
+		return nil, apiErrorFromFailure(ApiFailureInternal(err.Error()))
 	}
 	if query["include_recovery_hint"] == "true" && hasHint {
 		response.Set("recovery_hint", hint)
 	}
 	body, err := valueResponse(http.StatusOK, response)
 	if err != nil {
-		return nil, newApiError(http.StatusInternalServerError, err.Error())
+		return nil, apiErrorFromFailure(ApiFailureInternal(err.Error()))
 	}
 	return body, nil
 }

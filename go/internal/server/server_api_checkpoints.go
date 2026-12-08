@@ -132,6 +132,9 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 	if err := validatePurgeUntrackedRequest(&request); err != nil {
 		return nil, err
 	}
+	if request.SessionID != nil {
+		recordRequestSession(ctx, *request.SessionID)
+	}
 	if state.subagent == nil {
 		return nil, ApiFailureUnavailable("the controller is unavailable")
 	}

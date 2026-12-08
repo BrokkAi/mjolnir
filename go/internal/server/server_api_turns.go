@@ -1145,6 +1145,7 @@ func upgradeContainer(ctx context.Context, state *serverState, r *http.Request) 
 	if request.Selection.SessionID != sessionID {
 		return nil, ApiFailureBadRequest("upgrade selection belongs to another session")
 	}
+	recordRequestSession(ctx, request.Selection.SessionID)
 	return sendAction(ctx, state, ControllerActionUpgradeContainer{Request: request})
 }
 

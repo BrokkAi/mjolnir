@@ -26,6 +26,8 @@ type apiError struct {
 	status  int
 	message string
 	code    *string
+	// internal is ApiFailure's marker, kept when a failure becomes an ApiError.
+	internal bool
 }
 
 func newApiError(status int, message string) *apiError {
@@ -58,7 +60,9 @@ func (e *apiError) Error() string { return e.message }
 
 // apiErrorFromFailure is `From<ApiFailure> for ApiError`.
 func apiErrorFromFailure(failure *ApiFailure) *apiError {
-	return newApiError(failure.Status, failure.Message).withCode(failure.Code)
+	err := newApiError(failure.Status, failure.Message).withCode(failure.Code)
+	err.internal = failure.internal
+	return err
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. The

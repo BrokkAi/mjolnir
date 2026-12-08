@@ -11,6 +11,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -86,7 +88,7 @@ func (b *profileBackend) TerminalStartupPromptOutcomes(ctx context.Context, sess
 }
 
 func (b *profileBackend) TerminalSyncSession(ctx context.Context, sessionID string) error {
-	panic("not implemented")
+	return errors.New("sync fixture failed")
 }
 
 func (b *profileBackend) TerminalRespondElicitation(ctx context.Context, sessionID, elicitationID string, request core.ElicitationResponse) error {
@@ -98,11 +100,14 @@ func (b *profileBackend) TerminalRecordAbandonedPrompt(ctx context.Context, sess
 }
 
 func (b *profileBackend) TerminalStartSessionLifecycle(ctx context.Context, request client.SessionLifecycleRequest) (client.LifecycleReceipt, error) {
-	panic("not implemented")
+	if client.SessionLifecycleRequestSessionID(request) == "refused" {
+		return client.LifecycleReceipt{}, core.RefusalPrecondition("suspend refused")
+	}
+	return client.LifecycleReceipt{}, fmt.Errorf("list structural Git state: %w", errors.New("not a directory"))
 }
 
 func (b *profileBackend) TerminalWaitSessionLifecycle(ctx context.Context, request client.LifecycleReceipt) (client.LifecycleCompletion, error) {
-	panic("not implemented")
+	return nil, fmt.Errorf("list structural Git state: %w", errors.New("not a directory"))
 }
 
 func (b *profileBackend) TerminalSuspendPreflight(ctx context.Context, sessionID string, request client.SuspendPreflightRequest) (core.SuspendPreflight, error) {

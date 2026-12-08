@@ -4779,8 +4779,20 @@ func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUnt
 		response server.PurgeUntrackedResponse
 		err      error
 	}
+	sessionID := request.SessionID
 	joined, joinErr := core.Spawn(func() finished {
 		response, err := exports.PurgeUntracked(context.WithoutCancel(ctx), request, cancelled)
+		if err != nil {
+			// The task that ran the purge owns the log, so the batch and the
+			// single-session paths both report an internal failure once.
+			if message, internal := purgeInternalMessage(err); internal {
+				attrs := []any{"error", message}
+				if sessionID != nil {
+					attrs = append([]any{"session_id", *sessionID}, attrs...)
+				}
+				slog.Warn("purge untracked failed", attrs...)
+			}
+		}
 		return finished{response, err}
 	}).Join(context.WithoutCancel(ctx))
 	cancellation.Drop()

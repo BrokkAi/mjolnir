@@ -268,6 +268,7 @@ func startSessionLifecycle(ctx context.Context, state *serverState, r *http.Requ
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, client.SessionLifecycleRequestSessionID(request))
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
@@ -285,6 +286,7 @@ func waitSessionLifecycle(ctx context.Context, state *serverState, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
@@ -399,6 +401,7 @@ func resumeSession(ctx context.Context, state *serverState, r *http.Request) (*R
 	if request.SessionID != sessionID {
 		return nil, ApiFailureBadRequest("session id differs from request path")
 	}
+	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
@@ -419,6 +422,7 @@ func moveSession(ctx context.Context, state *serverState, r *http.Request) (*Res
 	if request.Preparation.Selection.SessionID != sessionID {
 		return nil, ApiFailureBadRequest("session id differs from request path")
 	}
+	recordRequestSession(ctx, request.Preparation.Selection.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err

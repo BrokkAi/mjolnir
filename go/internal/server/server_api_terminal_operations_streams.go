@@ -83,6 +83,7 @@ func adoptRecovery(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, err
 	}
+	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err

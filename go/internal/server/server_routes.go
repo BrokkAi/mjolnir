@@ -7,7 +7,9 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -201,7 +203,56 @@ func routesRoutes(state *serverState) *Router {
 		Layer(compressionLayer).
 		Layer(finalizeStaticETag).
 		Layer(securityHeaders).
-		Layer(upgradeAdmission(state.upgradeGate))
+		Layer(upgradeAdmission(state.upgradeGate)).
+		Layer(requestTraceLayer)
+}
+
+// requestTrace is Rust's `http_request` span: the request's method and path,
+// and the session its typed body names once a handler has read it.
+type requestTrace struct {
+	method string
+	path   string
+
+	mu        sync.Mutex
+	sessionID *string
+}
+
+type requestTraceKey struct{}
+
+// requestTraceLayer is Rust's `request_trace`: it opens the request's span so
+// everything inside it, and the failures it logs, carry the request context.
+func requestTraceLayer(_ *serverState, r *http.Request, next Next) (*Response, error) {
+	trace := &requestTrace{method: r.Method, path: r.URL.EscapedPath()}
+	return next(r.WithContext(context.WithValue(r.Context(), requestTraceKey{}, trace))), nil
+}
+
+// recordRequestSession is Rust's `record_request_session`: a handler that has
+// read a typed body names the request's session for the failures it logs.
+func recordRequestSession(ctx context.Context, sessionID string) {
+	trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace)
+	if !ok {
+		return
+	}
+	trace.mu.Lock()
+	trace.sessionID = &sessionID
+	trace.mu.Unlock()
+}
+
+// logInternalFailure is the WARN Rust's `ApiFailure::internal` writes inside
+// the request's span: the span's method, path and (when recorded) session ID
+// are attributes of the record.
+func logInternalFailure(ctx context.Context, failure *ApiFailure) {
+	attrs := []any{"status", failure.Status, "error", failure.Message}
+	if trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace); ok {
+		trace.mu.Lock()
+		sessionID := trace.sessionID
+		trace.mu.Unlock()
+		attrs = append(attrs, "method", trace.method, "path", trace.path)
+		if sessionID != nil {
+			attrs = append(attrs, "session_id", *sessionID)
+		}
+	}
+	slog.Warn("HTTP API internal error", attrs...)
 }
 
 // upgradeAdmission rejects new HTTP work after handoff admission closes. An

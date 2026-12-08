@@ -837,7 +837,7 @@ func wikiSyncRequest(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	status, err := backend.WikiSyncRequest()
 	if err != nil {
-		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history sync failed: %v", err))
+		return nil, ApiFailureInternal(fmt.Sprintf("session history sync failed: %v", err))
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -871,7 +871,7 @@ func wikiSyncWatch(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, apiFailureShutdown(state)
 	}
 	if err != nil {
-		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history sync watch failed: %v", err))
+		return nil, ApiFailureInternal(fmt.Sprintf("session history sync watch failed: %v", err))
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -893,7 +893,7 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	page, err := backend.WikiSearch(ctx, text, limit)
 	if err != nil {
-		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history search failed: %v", err))
+		return nil, ApiFailureInternal(fmt.Sprintf("session history search failed: %v", err))
 	}
 	return JSONResponse(http.StatusOK, page), nil
 }

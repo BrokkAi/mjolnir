@@ -200,6 +200,20 @@ func ErrorResponse(err error) *Response {
 	return ApiFailureFromError(err).IntoResponse()
 }
 
+// requestErrorResponse is ErrorResponse for a failure inside a request: an
+// internal failure is logged first with the request's context.
+func requestErrorResponse(r *http.Request, err error) *Response {
+	var rejection *Rejection
+	if errors.As(err, &rejection) {
+		return rejection.IntoResponse()
+	}
+	failure := ApiFailureFromError(err)
+	if failure.internal {
+		logInternalFailure(r.Context(), failure)
+	}
+	return failure.IntoResponse()
+}
+
 // Rejection is an extractor's refusal: the plain-text answer axum makes of a
 // `JsonRejection`, `QueryRejection`, `PathRejection` or `BytesRejection`
 // before the handler runs. It does not pass through the handler's own error
@@ -1066,20 +1080,28 @@ func (g *routeGroup) route(method string) (*routerRoute, bool) {
 // runChain runs layers (innermost first) around final. Every layer boundary
 // turns an error into a response, as axum's `from_fn` layers do.
 func (h *routerHandler) runChain(r *http.Request, layers []Middleware, final func(r *http.Request) (*Response, error)) *Response {
-	respond := func(response *Response, err error) *Response {
+	// r is the request the failing layer or handler saw, so a failure logs the
+	// request context the layers outside it recorded.
+	respond := func(r *http.Request, response *Response, err error) *Response {
 		if err != nil {
-			return ErrorResponse(err)
+			return requestErrorResponse(r, err)
 		}
 		if response == nil {
-			return ErrorResponse(errors.New("handler returned no response"))
+			return requestErrorResponse(r, errors.New("handler returned no response"))
 		}
 		return response
 	}
-	next := Next(func(r *http.Request) *Response { return respond(final(r)) })
+	next := Next(func(r *http.Request) *Response {
+		response, err := final(r)
+		return respond(r, response, err)
+	})
 	for _, layer := range layers {
 		inner := next
 		layer := layer
-		next = func(r *http.Request) *Response { return respond(layer(h.state, r, inner)) }
+		next = func(r *http.Request) *Response {
+			response, err := layer(h.state, r, inner)
+			return respond(r, response, err)
+		}
 	}
 	return next(r)
 }
