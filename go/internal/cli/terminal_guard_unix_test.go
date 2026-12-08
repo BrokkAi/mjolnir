@@ -12,7 +12,6 @@ import (
 	"bytes"
 	"fmt"
 	"image/color"
-	"io"
 	"os"
 	"strings"
 	"sync"
@@ -92,14 +91,8 @@ func newFakeTerminal(t *testing.T, columns, rows int, speaksKeyboard bool) *fake
 			terminal.events = append(terminal.events, fmt.Sprintf("cursor visible %v", visible))
 		},
 	})
-	// The emulator answers queries on its own input pipe; the answers that
-	// matter are the fake terminal's.
-	go func() { _, _ = io.Copy(io.Discard, terminal.screen) }()
 	go terminal.serve()
-	t.Cleanup(func() {
-		_ = pty.Close()
-		_ = terminal.screen.Close()
-	})
+	t.Cleanup(func() { _ = pty.Close() })
 	return terminal
 }
 
@@ -111,7 +104,11 @@ func (f *fakeTerminal) serve() {
 		if n > 0 {
 			f.mu.Lock()
 			f.output.Write(chunk[:n])
-			_, _ = f.screen.Write(chunk[:n])
+			// The emulator would answer the queries on a pipe nobody reads,
+			// and the answers that matter are this terminal's.
+			shown := bytes.ReplaceAll(chunk[:n], []byte(fakeBackgroundQuery), nil)
+			shown = bytes.ReplaceAll(shown, []byte(fakeKeyboardQuery), nil)
+			_, _ = f.screen.Write(shown)
 			var answers []string
 			for {
 				pending := f.output.Bytes()[f.answered:]

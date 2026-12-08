@@ -360,7 +360,9 @@ impl CacheHost {
         let Some(ssh) = self.ssh() else {
             return self.shell_command(script, label, arguments, purpose);
         };
-        if std::env::var_os("SSH_AUTH_SOCK").is_none() || ssh_agent_forwarding_is_configured(ssh) {
+        if mj_core::targets::ssh_agent::resolved_socket().is_none()
+            || ssh_agent_forwarding_is_configured(ssh)
+        {
             return self.shell_command(script, label, arguments, purpose);
         }
 
