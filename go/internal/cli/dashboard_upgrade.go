@@ -166,6 +166,29 @@ func cloneConversationLayout(layout core.ConversationLayout) core.ConversationLa
 	return layout
 }
 
+// conversationLayoutsEqual is Rust's derived `==` on ConversationLayout:
+// the same tree, focus, pane sessions, browse pane and pins. A nil map and
+// an empty one are the same map.
+func conversationLayoutsEqual(a, b core.ConversationLayout) bool {
+	var nodesEqual func(core.LayoutNode, core.LayoutNode) bool
+	nodesEqual = func(x, y core.LayoutNode) bool {
+		switch x := x.(type) {
+		case core.LayoutNodePane:
+			y, ok := y.(core.LayoutNodePane)
+			return ok && x.ID == y.ID
+		case core.LayoutNodeSplit:
+			y, ok := y.(core.LayoutNodeSplit)
+			return ok && x.Axis == y.Axis && x.Ratio == y.Ratio &&
+				nodesEqual(x.First, y.First) && nodesEqual(x.Second, y.Second)
+		}
+		return x == nil && y == nil
+	}
+	browseEqual := a.Browse == nil && b.Browse == nil ||
+		a.Browse != nil && b.Browse != nil && *a.Browse == *b.Browse
+	return nodesEqual(a.Root, b.Root) && a.Focus == b.Focus && browseEqual &&
+		maps.Equal(a.Sessions, b.Sessions) && maps.Equal(a.Pins, b.Pins)
+}
+
 // captureUpgrade collects this terminal's state for the handoff.
 func (c *dashboardContext) captureUpgrade() upgradeResume {
 	sessions := make([]string, 0, c.controller.State.Sessions.Len())
