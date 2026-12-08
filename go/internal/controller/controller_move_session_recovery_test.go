@@ -1,0 +1,322 @@
+// Port of the `#[cfg(test)]` module of
+// mj-controller/src/controller/move_session/recovery.rs.
+
+package controller
+
+import (
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func recoveryTestTarget(name string) core.TargetLocator {
+	return core.TargetLocatorLocalBare{WorkerRoot: "/tmp/" + name}
+}
+
+func sampleLegacyOp(phase core.LegacyMovePhase, queueStarted bool) core.LegacyMoveOperation {
+	return core.LegacyMoveOperation{
+		Selection:                   nil,
+		QuotaStopReason:             nil,
+		QuotaContinuation:           nil,
+		PreparedDestination:         nil,
+		AcknowledgeInterruption:     false,
+		Handoff:                     nil,
+		SourceCheckpointOnly:        false,
+		InPlace:                     false,
+		OperationID:                 "legacy-op-1",
+		SourceProfileID:             "p1",
+		SourceTargetTemplateID:      "local",
+		SourceTarget:                recoveryTestTarget("src"),
+		SourceNativeSessionID:       nil,
+		InheritedResourceAllocation: nil,
+		InheritedAdditionalMounts:   []core.AdditionalMount{},
+		SourceAdditionalMounts:      []core.AdditionalMount{},
+		SourceResourceAllocation:    nil,
+		DestinationTarget:           recoveryTestTarget("dst"),
+		DestinationNativeSessionID:  nil,
+		DestinationStoreID:          ctlStr("store-dst"),
+		ConfigurationFingerprint:    "",
+		Checkpoint:                  nil,
+		RecoverySession:             nil,
+		Queue:                       core.ResumeQueueDispositionStart,
+		Phase:                       phase,
+		QueueAdmissionStarted:       queueStarted,
+		QueueAdmissionFinished:      false,
+		CancellationRequested:       false,
+		CreatedAt:                   "2026-11-21T00:00:00Z",
+		UpdatedAt:                   "2026-11-21T00:00:00Z",
+		Error:                       nil,
+	}
+}
+
+func sampleCurrentOp(phase core.MovePhase) core.MoveOperation {
+	return core.MoveOperation{
+		AcceptedOrigins:              nil,
+		QuotaStopReason:              nil,
+		QuotaCompletedCommandID:      nil,
+		QuotaContinuation:            nil,
+		PreparedDestination:          nil,
+		AcceptedPreparation:          nil,
+		AcknowledgeInterruption:      false,
+		TransferRoute:                nil,
+		Consent:                      core.SuspendConsent{},
+		SkipKeepPaths:                []string{},
+		GrantedKeys:                  []core.GrantedMoveKey{},
+		GrantedEc2Rules:              []core.GrantedEc2Rule{},
+		InPlaceContinuationCommandID: nil,
+		InPlaceState:                 core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced},
+		DeferredEnvironmentChanges:   []string{},
+		SourceSnapshot:               nil,
+		SourceCheckpointOnly:         false,
+		InPlace:                      false,
+		OperationID:                  "op-new-1",
+		Selection: core.MoveSelection{
+			Consent:                 core.SuspendConsent{},
+			SkipKeepPaths:           []string{},
+			ClearResourceAllocation: false,
+			SessionID:               "sess-1",
+			ProfileID:               ctlStr("p2"),
+			TargetTemplateID:        ctlStr("remote"),
+			AdditionalMounts:        nil,
+			ResourceAllocation:      nil,
+			Subagents:               nil,
+			Oracle:                  nil,
+			OracleChoice:            nil,
+		},
+		SourceProfileID:             "p1",
+		SourceTargetTemplateID:      "local",
+		SourceTarget:                recoveryTestTarget("src"),
+		SourceNativeSessionID:       nil,
+		InheritedResourceAllocation: nil,
+		InheritedAdditionalMounts:   []core.AdditionalMount{},
+		SourceAdditionalMounts:      []core.AdditionalMount{},
+		SourceResourceAllocation:    nil,
+		DestinationTarget:           recoveryTestTarget("dst"),
+		DestinationNativeSessionID:  nil,
+		DestinationStoreID:          ctlStr("store-dst"),
+		ConfigurationFingerprint:    "",
+		Checkpoint:                  nil,
+		RecoverySession:             nil,
+		Queue:                       core.ResumeQueueDispositionStart,
+		Phase:                       phase,
+		QueueAdmissionStarted:       false,
+		QueueAdmissionFinished:      false,
+		CancellationRequested:       false,
+		CreatedAt:                   "2026-11-21T00:00:00Z",
+		UpdatedAt:                   "2026-11-21T00:00:00Z",
+		Error:                       nil,
+	}
+}
+
+func TestCurrentMoveCrashBeforeAndAfterDestinationOwnsCommitPoint(t *testing.T) {
+	for _, phase := range []core.MovePhase{
+		core.MovePhaseCapturing,
+		core.MovePhaseTransferring,
+		core.MovePhaseRestoring,
+		core.MovePhaseDestinationStarting,
+	} {
+		operation := sampleCurrentOp(phase)
+		if got := ClassifyMoveOwnership(&operation); got != MoveOwnershipSource {
+			t.Fatalf("%s: ownership = %v, want source", phase, got)
+		}
+	}
+	for _, phase := range []core.MovePhase{
+		core.MovePhaseDestinationOwns,
+		core.MovePhaseSourceRetired,
+		core.MovePhaseQueueAdmitted,
+	} {
+		operation := sampleCurrentOp(phase)
+		if got := ClassifyMoveOwnership(&operation); got != MoveOwnershipDestination {
+			t.Fatalf("%s: ownership = %v, want destination", phase, got)
+		}
+	}
+}
+
+func TestLegacyMoveOwnershipSourceRollbackAndDestinationFinishForward(t *testing.T) {
+	// Source-owned legacy phases roll back to source.
+	for _, phase := range []core.LegacyMovePhase{
+		core.LegacyMovePhasePreparing,
+		core.LegacyMovePhaseClosingSource,
+		core.LegacyMovePhaseResumingDestination,
+	} {
+		operation := sampleLegacyOp(phase, false)
+		if got := ClassifyLegacyMoveOwnership(&operation, nil); got != MoveOwnershipSource {
+			t.Fatalf("%s: ownership = %v, want source", phase, got)
+		}
+	}
+
+	// StartingQueue is destination-owned.
+	starting := sampleLegacyOp(core.LegacyMovePhaseStartingQueue, true)
+	if got := ClassifyLegacyMoveOwnership(&starting, nil); got != MoveOwnershipDestination {
+		t.Fatalf("ownership = %v, want destination", got)
+	}
+
+	// Legacy JSON decodes via StoredMoveOperation::Legacy.
+	encoded, err := json.Marshal(starting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := core.DecodeStoredMoveOperationJSON(string(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Legacy == nil {
+		t.Fatalf("a legacy row decoded as the current shape: %+v", stored)
+	}
+}
+
+// sharedGrantStore is the test's `SharedStore`: one in-memory store behind
+// handles that can be cloned.
+type sharedGrantStore struct {
+	inner *InMemoryGrantStore
+}
+
+func (s sharedGrantStore) Coordination() *Ec2GrantCoordination {
+	return s.inner.Coordination()
+}
+
+func (s sharedGrantStore) WithTransaction(f func(map[Ec2GrantKey]Ec2GrantRecord) (any, error)) (any, error) {
+	return s.inner.WithTransaction(f)
+}
+
+// stubEc2 is the test's `StubEc2`: the security group rules, in memory.
+type stubEc2 struct {
+	mu    sync.Mutex
+	rules []stubEc2Rule
+}
+
+type stubEc2Rule struct {
+	securityGroup string
+	rule          Ec2IngressRule
+}
+
+func (s *stubEc2) DescribeInstance(instanceID string, _ *string, _ *string) (Ec2InstanceNetwork, error) {
+	return Ec2InstanceNetwork{}, errors.New("no instance " + instanceID)
+}
+
+func (s *stubEc2) DescribeIngressRules(groupID string, _ *string, _ *string) ([]Ec2IngressRule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var rules []Ec2IngressRule
+	for _, entry := range s.rules {
+		if entry.securityGroup == groupID {
+			rules = append(rules, entry.rule)
+		}
+	}
+	return rules, nil
+}
+
+func (s *stubEc2) AuthorizeIngress(key *Ec2GrantKey, _ *Ec2GrantRoute, description string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rules = append(s.rules, stubEc2Rule{
+		securityGroup: key.SecurityGroupID,
+		rule:          Ec2IngressRule{CidrIP: key.CidrIP, Port: key.Port, Description: &description},
+	})
+	return nil
+}
+
+func (s *stubEc2) RevokeIngress(key *Ec2GrantKey, _ *Ec2GrantRoute) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.rules[:0]
+	for _, entry := range s.rules {
+		if !(entry.securityGroup == key.SecurityGroupID && entry.rule.CidrIP == key.CidrIP && entry.rule.Port == key.Port) {
+			kept = append(kept, entry)
+		}
+	}
+	s.rules = kept
+	return nil
+}
+
+func TestStartupPruneAndLiveReconcilePreserveConcurrentNewMoves(t *testing.T) {
+	skipWhenUnported(t, func() {
+		memory := NewInMemoryGrantStore()
+		shared := sharedGrantStore{inner: &memory}
+		client := &stubEc2{}
+		deadKey := Ec2GrantKeySSH("sg-1", "10.0.0.1/32")
+		liveKey := Ec2GrantKeySSH("sg-1", "10.0.0.2/32")
+
+		// Pre-crash grant for an operation no longer active at startup.
+		if _, err := shared.WithTransaction(func(records map[Ec2GrantKey]Ec2GrantRecord) (any, error) {
+			records[deadKey] = Ec2GrantRecord{
+				Key:          deadKey,
+				State:        Ec2GrantStateInstalled,
+				Users:        map[string]struct{}{"op-dead": {}},
+				AbsentChecks: 0,
+				AttemptID:    1,
+				Route:        Ec2GrantRoute{},
+			}
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.AuthorizeIngress(&deadKey, &Ec2GrantRoute{}, "mj-move-grant:daemon-1"); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Startup prunes dead pre-crash users synchronously (before live admission).
+		pending, err := PruneStaleEC2GrantUsers(shared, map[string]struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending != 1 {
+			t.Fatalf("pending = %d, want 1", pending)
+		}
+
+		// 2. A new Move is admitted concurrently after startup and acquires `live_key`.
+		if _, err := shared.WithTransaction(func(records map[Ec2GrantKey]Ec2GrantRecord) (any, error) {
+			records[liveKey] = Ec2GrantRecord{
+				Key:          liveKey,
+				State:        Ec2GrantStateInstalled,
+				Users:        map[string]struct{}{"op-new-concurrent": {}},
+				AbsentChecks: 0,
+				AttemptID:    2,
+				Route:        Ec2GrantRoute{},
+			}
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.AuthorizeIngress(&liveKey, &Ec2GrantRoute{}, "mj-move-grant:daemon-1"); err != nil {
+			t.Fatal(err)
+		}
+
+		// 3. Background live reconciliation revokes the dead pre-crash rule
+		//    WITHOUT touching the concurrent new Move's grant.
+		report, err := ReconcileEC2GrantsLive(shared, client, "daemon-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.RevokedRules != 1 {
+			t.Fatalf("revoked rules = %d, want 1", report.RevokedRules)
+		}
+		if report.RemainingPending != 0 {
+			t.Fatalf("remaining pending = %d, want 0", report.RemainingPending)
+		}
+		remaining, err := client.DescribeIngressRules("sg-1", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(remaining) != 1 {
+			t.Fatalf("remaining rules = %d, want 1: %+v", len(remaining), remaining)
+		}
+		if remaining[0].CidrIP != "10.0.0.2/32" {
+			t.Fatalf("remaining rule = %q", remaining[0].CidrIP)
+		}
+		snapshot := shared.inner.Snapshot()
+		if _, ok := snapshot[deadKey]; ok {
+			t.Fatal("the dead grant's record survived")
+		}
+		live, ok := snapshot[liveKey]
+		if !ok {
+			t.Fatal("the concurrent Move's record was removed")
+		}
+		if _, ok := live.Users["op-new-concurrent"]; !ok {
+			t.Fatalf("the concurrent Move's user was pruned: %+v", live.Users)
+		}
+	})
+}
