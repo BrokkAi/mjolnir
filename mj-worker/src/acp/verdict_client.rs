@@ -17,6 +17,75 @@ fn is_glide_size_refusal(status: reqwest::StatusCode, body: &[u8]) -> bool {
             && body["error"]["code"] == "input_too_long")
 }
 
+/// The proxy's refusal of a classification request, kept typed so callers can
+/// tell one that a retry cannot fix. It carries a summary of what was sent,
+/// never message text.
+#[derive(Debug)]
+pub(crate) struct GlideRefusal {
+    status: reqwest::StatusCode,
+    code: String,
+    body: String,
+    messages: usize,
+    user_bytes: usize,
+    request_bytes: usize,
+}
+
+impl GlideRefusal {
+    fn new(
+        status: reqwest::StatusCode,
+        bytes: &[u8],
+        history: &mj_core::assessment::ContextHistory,
+        request_bytes: usize,
+    ) -> Self {
+        let code = serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .and_then(|body| {
+                body["error"]
+                    .as_str()
+                    .or_else(|| body["error"]["code"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "unknown".into());
+        Self {
+            status,
+            code,
+            body: String::from_utf8_lossy(bytes).into_owned(),
+            messages: history.messages.len(),
+            user_bytes: history
+                .messages
+                .iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.text.len())
+                .sum(),
+            request_bytes,
+        }
+    }
+
+    /// The same request cannot succeed later: any 4xx except a timeout or rate
+    /// limit. A size refusal reaches here only once nothing smaller exists.
+    fn is_final(&self) -> bool {
+        self.status.is_client_error()
+            && self.status != reqwest::StatusCode::REQUEST_TIMEOUT
+            && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS
+    }
+}
+
+impl std::fmt::Display for GlideRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GLiDE verdict HTTP {}: {}", self.status, self.body)
+    }
+}
+
+impl std::error::Error for GlideRefusal {}
+
+/// The refusal behind `error` when retrying the same evidence cannot help.
+pub(crate) fn final_refusal(error: &anyhow::Error) -> Option<&GlideRefusal> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<GlideRefusal>())
+        .filter(|refusal| refusal.is_final())
+}
+
 /// The hosted classifier proxy. It holds the provider keys, so every classifier
 /// request goes through it.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -86,6 +155,10 @@ impl VerdictAttempt {
                 (_, "request_failed") => (
                     "failed",
                     "Jev request failed; mj kept the runtime status.".to_owned(),
+                ),
+                (_, "classifier_rejected") => (
+                    "failed",
+                    "Jev refused this evidence for good; mj stopped retrying and kept the runtime status.".to_owned(),
                 ),
                 (_, "structured_request_open") => (
                     "suppressed",
@@ -628,9 +701,18 @@ impl VerdictClient {
             Ok(answer) => {
                 tracing::info!(target: "mj_jev", session, generation, probabilities = ?answer, "GLiDE classification received")
             }
-            Err(error) => {
-                tracing::warn!(target: "mj_jev", session, generation, %error, "GLiDE classification failed")
-            }
+            Err(error) => match final_refusal(error) {
+                Some(refusal) => {
+                    tracing::warn!(target: "mj_jev", session, generation,
+                        status = refusal.status.as_u16(), code = %refusal.code,
+                        messages = refusal.messages, user_bytes = refusal.user_bytes,
+                        request_bytes = refusal.request_bytes,
+                        "GLiDE refused the request; a retry cannot fix it, so the assessment is final")
+                }
+                None => {
+                    tracing::warn!(target: "mj_jev", session, generation, %error, "GLiDE classification failed")
+                }
+            },
         }
         (attempt, result)
     }
@@ -687,10 +769,7 @@ impl VerdictClient {
                     continue;
                 }
             }
-            anyhow::bail!(
-                "GLiDE verdict HTTP {status}: {}",
-                String::from_utf8_lossy(&bytes)
-            );
+            return Err(GlideRefusal::new(status, &bytes, &history, body.len()).into());
         }
     }
 

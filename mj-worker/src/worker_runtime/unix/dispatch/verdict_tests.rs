@@ -436,7 +436,7 @@ async fn completed_turn_response(
                 .as_ref()
                 .is_none_or(|a| {
                     a.status
-                        != if status == 200 {
+                        != if status == 200 || status == 400 {
                             mj_core::assessment::Status::Assessed
                         } else {
                             mj_core::assessment::Status::Failed
@@ -448,6 +448,12 @@ async fn completed_turn_response(
         })
         .await;
         let state = relay.read(|relay| relay.operational_state()).await;
+        if status == 400 {
+            // A refusal a retry cannot fix finishes the assessment.
+            let a = state.assessment.as_ref().unwrap();
+            assert_eq!(a.reason, "classifier_rejected");
+            assert!(a.action.is_none() && a.attention.is_none());
+        }
         assert!(matches!(
             state.activity_state(),
             ActivityState::Background { .. }
@@ -520,6 +526,16 @@ async fn uncertain_verdicts_are_cached_and_transport_failures_back_off() {
         0.95,
         0.95,
         503,
+    )
+    .await;
+    // Hard-won: #1845: a 400 invalid_evidence was retried every five minutes, forever.
+    completed_turn_response(
+        WhileClassifying::KeepCurrent,
+        "finished",
+        4,
+        0.95,
+        0.95,
+        400,
     )
     .await;
 }

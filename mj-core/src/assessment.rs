@@ -678,14 +678,23 @@ impl ContextHistory {
         while (self.user_bytes() + text.len() > USER_BYTES || self.user_count() >= MAX_MESSAGES)
             && self.evict_oldest_exchange()
         {}
-        // Assistant entries make room; the wire cap counts both roles. Fewer
-        // than MAX_MESSAGES user entries remain, so this always succeeds.
-        while self.messages.len() >= MAX_MESSAGES && self.evict_oldest_assistant() {}
+        self.make_room(MAX_MESSAGES - 1);
         self.messages.push(EvidenceMessage {
             id: format!("user:{id}"),
             role: "user".into(),
             text,
         });
+        debug_assert!(self.messages.len() <= MAX_MESSAGES);
+    }
+
+    /// The one enforcement of the proxy's entry cap (it refuses more than
+    /// `MAX_MESSAGES`): shrink to `limit` entries, oldest assistant entries
+    /// first (never the one being written), then the oldest exchange. This
+    /// also repairs a history an earlier build stored over the cap.
+    fn make_room(&mut self, limit: usize) {
+        while self.messages.len() > limit
+            && (self.evict_oldest_assistant() || self.evict_oldest_exchange())
+        {}
     }
 
     /// The person set aside every stored entry. A dismissal belongs to a
@@ -770,12 +779,11 @@ impl ContextHistory {
             });
         }
         self.open_assistant_id = Some(id);
-        // Oldest assistant entries give way to the byte budget and the wire
-        // cap; the entry being written is never evicted, and user entries are
-        // never evicted here.
-        while (self.assistant_bytes() > ASSISTANT_BYTES || self.messages.len() > MAX_MESSAGES)
-            && self.evict_oldest_assistant()
-        {}
+        // Oldest assistant entries give way to the byte budget; the entry
+        // being written is never evicted.
+        while self.assistant_bytes() > ASSISTANT_BYTES && self.evict_oldest_assistant() {}
+        self.make_room(MAX_MESSAGES);
+        debug_assert!(self.messages.len() <= MAX_MESSAGES);
     }
     /// Evict the oldest assistant entries, never the final reply, until
     /// `fits` accepts the history. Returns false when nothing more can go.
@@ -1135,6 +1143,7 @@ mod tests {
     }
 
     // Hard-won: a893e12: recorded Codex goal fixtures failed after the previous total-entry cap rejected long sessions.
+    // Hard-won: #1845: 256 user prompts plus the reply made 257 evidence entries, which the proxy rejects
     #[test]
     fn long_sessions_evict_assistant_entries_before_user_messages() {
         use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
@@ -1184,6 +1193,40 @@ mod tests {
         assert_eq!(
             context.messages.last().map(|m| m.id.as_str()),
             Some("user:u-one-too-many")
+        );
+
+        // 256 user prompts and then the reply: the reply fits by displacing
+        // the oldest exchange, not by exceeding the cap.
+        let mut full = ContextHistory::default();
+        for i in 0..MAX_MESSAGES {
+            full.user(
+                &format!("u{i}"),
+                &[ContentBlock::Text(TextContent::new(format!("step {i}")))],
+            );
+        }
+        full.assistant(Some("reply"), 0, "done");
+        assert_eq!(full.messages.len(), MAX_MESSAGES);
+        assert_eq!(full.messages.last().map(|m| m.id.as_str()), Some("reply"));
+        assert!(!full.messages.iter().any(|m| m.id == "user:u0"));
+        assert!(full.messages.iter().any(|m| m.id == "user:u1"));
+
+        // A history an earlier build stored at 257 entries comes back under
+        // the cap on the next assistant-only turn.
+        let mut stored = full.clone();
+        stored.messages.insert(
+            0,
+            EvidenceMessage {
+                id: "user:old".into(),
+                role: "user".into(),
+                text: "old".into(),
+            },
+        );
+        assert_eq!(stored.messages.len(), MAX_MESSAGES + 1);
+        stored.assistant(Some("autonomous"), 1, "woke");
+        assert!(stored.messages.len() <= MAX_MESSAGES);
+        assert_eq!(
+            stored.messages.last().map(|m| m.id.as_str()),
+            Some("autonomous")
         );
     }
 

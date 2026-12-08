@@ -602,6 +602,46 @@ fn classification_transport_backoff_and_diagnostics_survive_restart() {
     assert!(relay.pending_replied_verdict().is_some());
 }
 
+// Hard-won: #1846: a failed background refresh turned a classified assessment into a retry loop
+#[test]
+fn a_failed_background_refresh_keeps_the_classified_answer_and_stops_retrying() {
+    use mj_core::assessment::{Action, Status};
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = open(root.path());
+    start(&mut relay, "original-prompt");
+    finish(&mut relay, "original-prompt", "All done.", "EndTurn");
+    relay.prepare_pending_assessment().unwrap();
+    let (generation, _, _) = relay.pending_replied_verdict().unwrap();
+    relay
+        .apply_glide_assessment(generation, glide_answer("finished", None))
+        .unwrap();
+    let answered = relay.snapshot.assessment.as_deref().cloned().unwrap();
+    assert_eq!(answered.action, Some(Action::Finished));
+    // A leftover process the answer did not see asks for a refresh.
+    relay
+        .set_air_tasks(vec![AirTaskFixture {
+            task_id: "leftover".into(),
+            description: "Waiting for a build".into(),
+        }])
+        .unwrap();
+    relay.prepare_pending_assessment().unwrap();
+    let (refresh, _, _) = relay.pending_replied_verdict().unwrap();
+    assert_eq!(
+        relay.snapshot.assessment.as_ref().unwrap().status,
+        Status::Pending
+    );
+    relay
+        .fail_turn_assessment(refresh, "request_failed")
+        .unwrap();
+    let kept = relay.snapshot.assessment.as_deref().cloned().unwrap();
+    assert_eq!(kept.status, Status::Assessed);
+    assert_eq!(kept.action, answered.action);
+    assert_eq!(kept.reason, answered.reason);
+    assert_eq!(kept.retry_at_ms, None);
+    relay.prepare_pending_assessment().unwrap();
+    assert!(relay.pending_replied_verdict().is_none());
+}
+
 #[test]
 fn a_checkpoint_seed_preserves_pending_assessment_and_full_authorization() {
     let source = tempfile::tempdir().unwrap();

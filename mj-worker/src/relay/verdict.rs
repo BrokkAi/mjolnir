@@ -92,6 +92,21 @@ impl RepliedVerdictState {
     }
 }
 
+/// Why an assessment holds this action.
+fn action_reason(action: mj_core::assessment::Action) -> &'static str {
+    use mj_core::assessment::Action;
+    match action {
+        Action::RetryProvider => "server_retry_armed",
+        Action::RecoverQuota => "quota_resolution_required",
+        Action::AwaitInput => "user_input_required",
+        Action::Finished => "work_finished",
+        Action::Wait => "background_work_pending",
+        // `Continue` is legacy: stored assessments may carry it, but nothing
+        // acts on it, so it reads as uncertain.
+        Action::Uncertain | Action::Continue => "assessment_uncertain",
+    }
+}
+
 // Only `apply_assessment_result` uses this, and it exists on the same platforms.
 fn glide_attention(
     glide: &Option<mj_core::activity::eot_glide::types::Probabilities>,
@@ -552,6 +567,11 @@ impl DurableRelay {
             a.glide = Some(glide);
             a.status = Status::Assessed;
             a.retry_at_ms = None;
+            // The kept action's own reason, not the refresh request's.
+            a.reason = a
+                .action
+                .map_or("assessment_uncertain", action_reason)
+                .into();
             self.store_assessment(a)?;
             return Ok("background_judgment_refreshed");
         }
@@ -567,21 +587,11 @@ impl DurableRelay {
             "automatic_action_suppressed"
         } else {
             match action {
-                Action::RetryProvider => {
-                    a.status = Status::Scheduled;
-                    "server_retry_armed"
-                }
-                Action::RecoverQuota => {
-                    a.status = Status::Deferred;
-                    "quota_resolution_required"
-                }
-                Action::AwaitInput => "user_input_required",
-                Action::Finished => "work_finished",
-                Action::Wait => "background_work_pending",
-                // `Continue` is legacy: stored assessments may carry it, but
-                // nothing acts on it, so it reads as uncertain.
-                Action::Uncertain | Action::Continue => "assessment_uncertain",
+                Action::RetryProvider => a.status = Status::Scheduled,
+                Action::RecoverQuota => a.status = Status::Deferred,
+                _ => {}
             }
+            action_reason(action)
         };
         a.reason = reason.into();
         self.store_assessment(a)?;
@@ -610,16 +620,24 @@ impl DurableRelay {
         else {
             return Ok(());
         };
-        a.status = if reason == "classifier_unavailable" {
-            mj_core::assessment::Status::Assessed
-        } else {
-            mj_core::assessment::Status::Failed
-        };
+        // Retrying changes nothing when no classifier exists, when it refused
+        // this evidence for good, or when an earlier answer still stands (a
+        // failed background refresh keeps it, and its reason).
+        let finished = a.action.is_some()
+            || matches!(reason, "classifier_unavailable" | "classifier_rejected");
         a.failures = a.failures.saturating_add(1);
-        a.retry_at_ms = Some(epoch_millis().saturating_add(
-            (60_000_i64 * (1_i64 << a.failures.saturating_sub(1).min(3))).min(300_000),
-        ));
-        a.reason = reason.into();
+        if finished {
+            a.status = mj_core::assessment::Status::Assessed;
+            a.retry_at_ms = None;
+        } else {
+            a.status = mj_core::assessment::Status::Failed;
+            a.retry_at_ms = Some(epoch_millis().saturating_add(
+                (60_000_i64 * (1_i64 << a.failures.saturating_sub(1).min(3))).min(300_000),
+            ));
+        }
+        if a.action.is_none() {
+            a.reason = reason.into();
+        }
         self.replied_verdict.last_generation = None;
         self.store_assessment(a)
     }
