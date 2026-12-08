@@ -90,9 +90,12 @@ type ReviewModelSettings struct {
 }
 
 // ReviewReservationCommit is a pending selection reservation, committed
-// once to the child session that used it.
+// once to the child session that used it. Release gives the placement back
+// without committing it: Rust drops the boxed reservation, and Go has no
+// destructor to do that.
 type ReviewReservationCommit interface {
 	Commit(childSessionID string)
+	Release()
 }
 
 // ReviewReservation follows all copies of the resolved choice: copies share
@@ -123,9 +126,14 @@ func (r ReviewReservation) take() ReviewReservationCommit {
 	return reservation
 }
 
-// Release drops the pending reservation without committing it.
+// Release drops the pending reservation without committing it, which gives
+// its placement back: Rust's drop of the boxed reservation. Taking the
+// reservation out of the shared cell and discarding it, as this once did,
+// left the placement in flight for good.
 func (r ReviewReservation) Release() {
-	r.take()
+	if reservation := r.take(); reservation != nil {
+		reservation.Release()
+	}
 }
 
 // Commit commits the pending reservation to childSessionID once.
