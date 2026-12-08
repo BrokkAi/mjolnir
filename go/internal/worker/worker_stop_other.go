@@ -1,7 +1,7 @@
-// Port of the `cfg(not(any(target_os = "linux", target_os = "macos")))` stop
+// Port of the `cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))` stop
 // in mj-worker/src/worker_stop.rs.
 
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package worker
 

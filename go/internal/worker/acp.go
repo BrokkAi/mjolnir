@@ -37,7 +37,6 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -272,11 +271,22 @@ const bridgeStderrContext = "ACP bridge stderr:"
 // session's error (R8-2). With the cause first, the record's first line says
 // why the worker stopped.
 func WorkerExitReason(err error) string {
-	var tails, causes []string
+	cause := WorkerExitCause(err)
 	for _, text := range acpErrorChain(err) {
 		if strings.HasPrefix(text, bridgeStderrContext) {
-			tails = append(tails, text)
-		} else {
+			cause = cause + "\n" + text
+		}
+	}
+	return cause
+}
+
+// WorkerExitCause is WorkerExitReason without the bridge's stderr tail: the
+// error chain on one line. The tail is raw harness output, so a reason that
+// leaves the worker for a client is this.
+func WorkerExitCause(err error) string {
+	var causes []string
+	for _, text := range acpErrorChain(err) {
+		if !strings.HasPrefix(text, bridgeStderrContext) {
 			causes = append(causes, text)
 		}
 	}
@@ -294,9 +304,6 @@ func WorkerExitReason(err error) string {
 			lines[i] = singleSpaced(text)
 		}
 		cause = strings.Join(lines, ": ")
-	}
-	for _, tail := range tails {
-		cause = cause + "\n" + tail
 	}
 	return cause
 }
@@ -1080,7 +1087,7 @@ type clearRollback struct {
 }
 
 func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
-	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
+	environment, err := loginEnvironmentWith(ctx, spec.Environment)
 	if err != nil {
 		return err
 	}
@@ -1276,7 +1283,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 				// WithOverrides would reintroduce excluded shell variables.
 				resolvedEnvironment = reload.environment
 			} else {
-				resolvedEnvironment, environmentErr = harnessinstall.WithOverrides(ctx, reload.environment)
+				resolvedEnvironment, environmentErr = loginEnvironmentWith(ctx, reload.environment)
 			}
 			pendingSupervisorSpec = reload.supervisorSpec
 			if environmentErr != nil {
@@ -1645,7 +1652,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 	stdin.Close()
 	if !childReaped {
 		if restarting {
-			exited := child.wait(5 * time.Second)
+			exited := child.wait(supervisorShutdownWait)
 			switch {
 			case exited && child.waitErr != nil && child.state == nil:
 				retirement = fmt.Sprintf("wait_error:%v;killed", child.waitErr)
@@ -1661,7 +1668,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 					retirementError = fmt.Errorf("ACP supervisor did not confirm bridge retirement: %s", bridgeExitStatus(child.state))
 				}
 			default:
-				retirement = "killed_after_5s_timeout"
+				retirement = fmt.Sprintf("killed_after_%ds_timeout", int(supervisorShutdownWait/time.Second))
 				if plannedReload {
 					retirementError = errors.New("ACP supervisor timed out before confirming bridge retirement")
 				}
@@ -1685,7 +1692,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 			}
 		} else {
 			var cleanup error
-			if child.wait(5 * time.Second) {
+			if child.wait(supervisorShutdownWait) {
 				switch {
 				case child.waitErr != nil && child.state == nil:
 					cleanup = fmt.Errorf("wait for ACP bridge shutdown: %w", child.waitErr)

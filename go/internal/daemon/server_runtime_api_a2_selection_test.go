@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -54,6 +55,24 @@ func (e *recordingExports) SpawnSubagent(_ context.Context, request sessiontypes
 }
 
 // The trait defaults of the methods the selection path reads.
+func (e *recordingExports) SubscribeGithub(_ context.Context, session string, subscription GithubSubscription, requestedAtMs int64) (any, error) {
+	switch subscription := subscription.(type) {
+	case GithubSubscriptionItem:
+		return map[string]any{"session": session, "target": subscription.Target, "requested_at_ms": requestedAtMs}, nil
+	case GithubSubscriptionQuery:
+		return map[string]any{"session": session, "query": subscription.Query, "follow": subscription.Follow, "request_id": subscription.RequestID}, nil
+	}
+	panic("unclassified GitHub subscription")
+}
+
+func (e *recordingExports) UnsubscribeGithub(_ context.Context, session string, subscriptionID string) (any, error) {
+	return map[string]any{"session": session, "unsubscribed": subscriptionID}, nil
+}
+
+func (e *recordingExports) ListGithubSubscriptions(_ context.Context, session string) (any, error) {
+	return map[string]any{"session": session, "subscriptions": []any{}}, nil
+}
+
 func (e *recordingExports) QuotaTelemetry() accounts.QuotaTelemetrySnapshot {
 	return accounts.QuotaTelemetrySnapshot{}
 }
@@ -168,6 +187,53 @@ func spawnWith() core.SubagentToolRequest {
 	}
 }
 
+func TestGithubQuerySubscriptionDispatchForwardsSubscribeListAndUnsubscribe(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := selectionBackend(t, sameModels)
+	call := func(action core.SubagentToolAction) (bool, string) {
+		t.Helper()
+		result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{
+			RequestID:   "github-query",
+			CreatedAtMs: 1_700_000_000_123,
+			Action:      action,
+		}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		return result.IsError, result.Message
+	}
+	query := "is:issue label:bug"
+	isError, message := call(core.SubagentToolActionSubscribeGithub{Query: &query, Follow: true})
+	if isError {
+		t.Fatal(message)
+	}
+	var subscribed map[string]any
+	if err := json.Unmarshal([]byte(message), &subscribed); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"session": "parent-1", "query": "is:issue label:bug", "follow": true, "request_id": "github-query"}
+	if !reflect.DeepEqual(subscribed, want) {
+		t.Fatalf("subscribe = %v, want %v", subscribed, want)
+	}
+	if isError, message := call(core.SubagentToolActionListGithubSubscriptions{}); isError {
+		t.Fatal(message)
+	}
+	isError, message = call(core.SubagentToolActionUnsubscribeGithub{SubscriptionID: "ghq-1"})
+	if isError {
+		t.Fatal(message)
+	}
+	if !strings.Contains(message, "ghq-1") {
+		t.Fatal(message)
+	}
+	// The tool takes one of target and query, whatever sent the request.
+	issue, hash := "is:issue", "#1"
+	for _, tc := range []struct{ target, query *string }{{nil, nil}, {&hash, &issue}} {
+		isError, message := call(core.SubagentToolActionSubscribeGithub{Target: tc.target, Query: tc.query})
+		if !isError || !strings.Contains(message, "exactly one of target or query") {
+			t.Fatalf("isError = %v, message = %q", isError, message)
+		}
+	}
+}
+
 // sameModels is `SAME_MODELS`: `parent` and `codex-high` offer the same models,
 // and `deepseek`, which is pay-per-use, offers another.
 var sameModels = map[string][]string{
@@ -186,7 +252,7 @@ func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *test
 	request := spawnWith()
 	captured := *request.Action.(core.SubagentToolActionSpawn).SpawnWorktree
 	expectedCapture := &captured
-	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, false)
+	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 
 	if !strings.Contains(result.Message, "registration recorded") {
 		t.Errorf("%s", result.Message)
@@ -235,7 +301,7 @@ func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *test
 	profile.LoadBalancingMayConsumeCredits = true
 	config.Profiles["codex-high"] = profile
 	backend.profileCatalogField.SyncNow(t.Context(), &config)
-	result = backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, false)
+	result = backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if !strings.Contains(result.Message, "registration recorded") {
 		t.Errorf("%s", result.Message)
 	}
@@ -264,7 +330,7 @@ func TestAProfileThatCannotBeDiscoveredIsLeftOutNotFatal(t *testing.T) {
 	}
 
 	refillParent(backend)
-	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, false)
+	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if !result.IsError || !strings.Contains(result.Message, "registration recorded") {
 		t.Errorf("%s", result.Message)
 	}

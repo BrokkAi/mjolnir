@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"path/filepath"
@@ -350,7 +351,14 @@ func reviewCaptureResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 		if !ok {
 			panic("reviewCaptureResponse only serves capture requests")
 		}
-		answered, err := capture.Handle(ctx, reviewer.Request)
+		request := reviewer.Request
+		if envelope.ProtocolVersion < core.RelayStackedReviewProtocol {
+			if delta, ok := request.(core.ReviewerRequestCaptureDelta); ok {
+				delta.DefaultBase = true
+				request = delta
+			}
+		}
+		answered, err := capture.Handle(ctx, request)
 		if err != nil {
 			body = compactionError(core.RelayErrorCodeInvalidState, err.Error())
 		} else {
@@ -915,6 +923,54 @@ type connectionProjectMemoryTransfer struct {
 	// active is nil (Rust's ActiveProjectMemoryTransfer::None) when the
 	// connection owns no transfer.
 	active activeProjectMemoryTransfer
+	// frozenTurn is the turn snapshot a protocol-111 manifest described,
+	// kept so the daemon can read its file contents and the delivered tree
+	// can reuse them. It lives only on this connection; the worker's durable
+	// record stays the one authority across a reconnect.
+	frozenTurn *frozenTurnMemory
+}
+
+// frozenTurnMemory is the contents of the frozen base and replica trees, by
+// digest.
+type frozenTurnMemory struct {
+	id      string
+	replica projectMemoryReplicaIdentity
+	blobs   map[string]string
+}
+
+// checkFrozenTurn verifies the frozen snapshot is the one id names and the
+// replica it was taken from is still this connection's. A swapped replica
+// drops it.
+func (t *connectionProjectMemoryTransfer) checkFrozenTurn(memory *core.ProjectMemoryLaunchConfig, id string) error {
+	if t.frozenTurn == nil {
+		return errors.New("this connection has no frozen project-memory turn snapshot")
+	}
+	if t.frozenTurn.replica != projectMemoryReplicaIdentityFromConfig(memory) {
+		t.frozenTurn = nil
+		return errors.New("project-memory replica changed after snapshot started; restart the transfer")
+	}
+	if t.frozenTurn.id != id {
+		return errors.New("project-memory handout ID does not match this connection's frozen snapshot")
+	}
+	return nil
+}
+
+// startDownload makes bytes the connection's download and answers with its
+// announcement.
+func (t *connectionProjectMemoryTransfer) startDownload(bytes []byte) (core.RelayResponsePayload, error) {
+	totalBytes := uint64(len(bytes))
+	transferID, err := t.allocateID()
+	if err != nil {
+		return nil, err
+	}
+	t.active = &activeProjectMemoryTransferDownload{
+		transferID: transferID,
+		download:   core.NewFrozenSnapshotDownload(bytes),
+	}
+	return core.RelayResponsePayloadProjectMemoryTransfer{Result: core.ProjectMemoryTransferResultSnapshotStarted{
+		TransferID: transferID,
+		TotalBytes: totalBytes,
+	}}, nil
 }
 
 // activeProjectMemoryTransfer is a connection's transfer in progress; nil is
@@ -989,6 +1045,7 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 		if !tools.IsEmpty() {
 			return transferPayload(core.ProjectMemoryTransferResultBusy{}), nil
 		}
+		transfer.frozenTurn = nil
 		snapshot, err := projectMemorySnapshot(memory, action.Absorbed, action.HeadVersion)
 		if err != nil {
 			return nil, err
@@ -1021,10 +1078,69 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			TransferID: transferID,
 			TotalBytes: totalBytes,
 		}), nil
+	case core.ProjectMemoryTransferActionBeginTurnManifest:
+		if transfer.active != nil {
+			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")
+		}
+		if !tools.IsEmpty() {
+			return transferPayload(core.ProjectMemoryTransferResultBusy{}), nil
+		}
+		transfer.frozenTurn = nil
+		snapshot, err := projectMemorySnapshot(memory, action.Absorbed, action.HeadVersion)
+		if err != nil {
+			return nil, err
+		}
+		if snapshot == nil {
+			return transferPayload(core.ProjectMemoryTransferResultInSync{}), nil
+		}
+		dirty := !maps.Equal(snapshot.tree.Files, snapshot.base.Files)
+		blobs := snapshot.base.ContentBlobs()
+		if dirty {
+			maps.Copy(blobs, snapshot.tree.ContentBlobs())
+		}
+		manifest := core.ProjectMemoryTurnManifest{ID: snapshot.id, Base: snapshot.base.Manifest()}
+		if dirty {
+			treeManifest := snapshot.tree.Manifest()
+			manifest.Tree = &treeManifest
+		}
+		encoded, err := core.EncodeGzipJSON(manifest)
+		if err != nil {
+			return nil, err
+		}
+		transfer.frozenTurn = &frozenTurnMemory{
+			id:      snapshot.id,
+			replica: projectMemoryReplicaIdentityFromConfig(memory),
+			blobs:   blobs,
+		}
+		return transfer.startDownload(encoded)
+	case core.ProjectMemoryTransferActionReadTurnBlobs:
+		if transfer.active != nil {
+			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")
+		}
+		if err := transfer.checkFrozenTurn(memory, action.ID); err != nil {
+			return nil, err
+		}
+		blobs := map[string]string{}
+		for _, digest := range action.Digests {
+			if err := core.ValidateFileDigest(digest); err != nil {
+				return nil, err
+			}
+			content, ok := transfer.frozenTurn.blobs[digest]
+			if !ok {
+				return nil, fmt.Errorf("project-memory content %s is not in the frozen snapshot", digest)
+			}
+			blobs[digest] = content
+		}
+		encoded, err := core.EncodeGzipJSON(core.ProjectMemoryBlobBatch{Blobs: blobs})
+		if err != nil {
+			return nil, err
+		}
+		return transfer.startDownload(encoded)
 	case core.ProjectMemoryTransferActionBeginSnapshot:
 		if transfer.active != nil {
 			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")
 		}
+		transfer.frozenTurn = nil
 		baselineStore := core.NewProjectMemoryStore(memory.BaselineRoot)
 		baseline, err := baselineStore.Snapshot()
 		if err != nil {
@@ -1079,14 +1195,17 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			Complete:   page.Complete,
 			Chunk:      page.Chunk,
 		}), nil
-	case core.ProjectMemoryTransferActionBeginTurnManifest, core.ProjectMemoryTransferActionReadTurnBlobs:
-		return nil, errors.New("project-memory delta transfers are not supported yet")
 	case core.ProjectMemoryTransferActionBeginUpload:
 		if transfer.active != nil {
 			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")
 		}
 		if action.TotalBytes > uint64(math.MaxInt) {
 			return nil, errors.New("project-memory upload exceeds addressable memory: out of range integral type conversion attempted")
+		}
+		if kind, ok := action.Kind.(core.ProjectMemoryUploadKindDeliverDelta); ok {
+			if err := transfer.checkFrozenTurn(memory, kind.ID); err != nil {
+				return nil, err
+			}
 		}
 		transferID, err := transfer.allocateID()
 		if err != nil {
@@ -1103,6 +1222,7 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 	case core.ProjectMemoryTransferActionAppendUpload:
 		if uploadReplicaChanged(transfer.active, memory) {
 			transfer.active = nil
+			transfer.frozenTurn = nil
 			return nil, errors.New("project-memory replica changed after upload started; restart the transfer")
 		}
 		upload, ok := transfer.active.(*activeProjectMemoryTransferUpload)
@@ -1143,6 +1263,7 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 		if upload.replica != projectMemoryReplicaIdentityFromConfig(memory) {
 			// Rust has already taken the upload out of the connection.
 			transfer.active = nil
+			transfer.frozenTurn = nil
 			return nil, errors.New("project-memory replica changed after upload started; restart the transfer")
 		}
 		if action.TransferID != upload.transferID {
@@ -1152,6 +1273,46 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			return nil, errors.New("project-memory upload is incomplete")
 		}
 		transfer.active = nil
+		if kind, ok := upload.kind.(core.ProjectMemoryUploadKindDeliverDelta); ok {
+			// Whatever the outcome, this snapshot is spent: a retry starts
+			// from a fresh manifest.
+			frozen := transfer.frozenTurn
+			transfer.frozenTurn = nil
+			var delta core.ProjectMemoryDeliverDelta
+			if err := core.DecodeGzipJSON(upload.bytes, &delta); err != nil {
+				return nil, fmt.Errorf("parse uploaded project-memory delta: %w", err)
+			}
+			if frozen == nil {
+				return nil, errors.New("this connection has no frozen project-memory turn snapshot")
+			}
+			if frozen.id != kind.ID {
+				return nil, errors.New("project-memory handout ID does not match this connection's frozen snapshot")
+			}
+			if frozen.replica != projectMemoryReplicaIdentityFromConfig(memory) {
+				return nil, errors.New("project-memory replica changed after snapshot started; restart the transfer")
+			}
+			if err := core.VerifyBlobBatch(delta.Blobs); err != nil {
+				return nil, err
+			}
+			tree, err := core.ReconstructSnapshot(delta.Manifest, func(digest string) (string, bool) {
+				if content, ok := frozen.blobs[digest]; ok {
+					return content, true
+				}
+				content, ok := delta.Blobs[digest]
+				return content, ok
+			})
+			if err != nil {
+				return nil, err
+			}
+			if tree.Version() != kind.Version {
+				return nil, errors.New("delivered project-memory tree does not match its declared version")
+			}
+			outcome, err := projectMemoryDeliver(memory, kind.ID, tree, kind.Version, tools)
+			if err != nil {
+				return nil, err
+			}
+			return transferPayload(core.ProjectMemoryTransferResultDelivered{Outcome: outcome}), nil
+		}
 		tree, err := core.UnmarshalProjectMemoryWireTreeJSON(upload.bytes)
 		if err != nil {
 			return nil, fmt.Errorf("parse uploaded project-memory tree: %w", err)
@@ -1200,6 +1361,7 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			return nil, errors.New("project-memory transfer ID does not match this connection")
 		}
 		transfer.active = nil
+		transfer.frozenTurn = nil
 		return transferPayload(core.ProjectMemoryTransferResultAborted{TransferID: activeID}), nil
 	}
 	return nil, fmt.Errorf("unknown project-memory transfer action %T", action)

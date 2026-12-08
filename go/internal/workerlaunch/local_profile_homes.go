@@ -182,7 +182,7 @@ func ProbeStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, e
 		switch {
 		case !SessionHasAStagedHomeOfItsOwn(session):
 			return StagedProfileSharedHome, true
-		case SessionSharesProfileLogin(session, session.HarnessKind):
+		case SessionSharesProfileLogin(session, session.HarnessKind, owningProfileLoginFile(config, session)):
 			return StagedProfileOwnedSharedLogin, true
 		default:
 			return StagedProfileOwned, true
@@ -233,21 +233,71 @@ func ProbeStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, e
 	return 0, false
 }
 
-// SessionSharesProfileLogin is whether a local session's login file is a link
-// to its profile's own, which install makes for a harness that can share one
-// (see core.HarnessKind.SharesLocalLogin). The credential sync has nothing to
-// reconcile for such a session: both sides are one file.
-//
-// The file itself is checked rather than the harness, so a session an earlier
-// release staged with a copy keeps its sync until it is staged again.
-func SessionSharesProfileLogin(session *core.SessionRecord, harness core.HarnessKind) bool {
+// owningProfileLoginFile is the login file of the session's last profile, or
+// "" when the configuration holds no such profile.
+func owningProfileLoginFile(config *core.Config, session *core.SessionRecord) string {
+	profile, ok := config.Profiles[session.LastProfile]
+	if !ok {
+		return ""
+	}
+	return ProfileLoginFile(&profile)
+}
+
+// ProfileLoginFile is the profile's own login file as a link must name it:
+// absolute, as `shared_profile_login` makes it.
+func ProfileLoginFile(profile *core.HarnessProfile) string {
+	marker := profile.AuthenticationMarker()
+	if absolute, err := core.AbsolutePath(marker); err == nil {
+		return absolute
+	}
+	return marker
+}
+
+// ObserveLocalStagedLogin is how a local session's staged login stands on
+// disk, or core.LinkObservationAbsent for a session that is not a local bare
+// one.
+func ObserveLocalStagedLogin(session *core.SessionRecord, harness core.HarnessKind) core.LinkObservation {
 	locator, ok := session.Target.(core.TargetLocatorLocalBare)
-	if !ok || !harness.SharesLocalLogin() {
-		return false
+	if !ok {
+		return core.LinkObservationAbsent{}
 	}
 	marker := core.HarnessAuthenticationMarker(harness, filepath.Join(locator.WorkerRoot, "profile"))
 	info, err := os.Lstat(marker)
-	return err == nil && info.Mode()&fs.ModeSymlink != 0
+	switch {
+	case err != nil:
+		return core.LinkObservationAbsent{}
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(marker)
+		if err != nil {
+			return core.LinkObservationLink{}
+		}
+		return core.LinkObservationLink{PointsAt: &target}
+	default:
+		return core.LinkObservationRegular{}
+	}
+}
+
+// SessionSharesProfileLogin is whether a local session's login file is a
+// link, which install makes for a harness that can share one (see
+// core.HarnessKind.SharesLocalLogin). The credential sync has nothing to
+// reconcile for such a session: both sides are one file. The answer is the
+// one core.LoginCustody gives; owningProfileFile is the file a link must
+// point at to be the profile's (a link elsewhere is also left to the sync,
+// which never writes through one).
+//
+// The file itself is checked rather than the harness, so a session an earlier
+// release staged with a copy keeps its sync until it is staged again.
+func SessionSharesProfileLogin(session *core.SessionRecord, harness core.HarnessKind, owningProfileFile string) bool {
+	// The link is a fact on disk whatever the profile's scheme says, so the
+	// scheme given here only decides what a session without a link holds.
+	return core.LoginCustody(
+		harness,
+		core.HostRunsWorkers,
+		core.TargetKindLocalBare,
+		core.LoginSchemeNativeFile,
+		ObserveLocalStagedLogin(session, harness),
+		owningProfileFile,
+	).IsLinked()
 }
 
 // runningProcessArgumentsWithoutPs is RunningProcessArguments where there is

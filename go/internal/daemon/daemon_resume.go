@@ -225,6 +225,27 @@ func acquireWorkspaceResumeGate(ctx context.Context, gate *controller.RwLock[str
 	}
 }
 
+// borrowerResumeGuard is the registration gate's read side for a session that
+// borrows its owner's checkout, or nil for a session that owns its
+// environment.
+func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceHold, error) {
+	borrower := withOwner(r, func(owner *runtimeStateOwner) bool {
+		owns, known := owner.controller().State.OwnsEnvironment(sessionID)
+		return known && !owns
+	})
+	if !borrower {
+		return nil, nil
+	}
+	gate := r.borrowerRegistrationGate(sessionID)
+	if gate == nil {
+		return nil, nil
+	}
+	if _, acquired := gate.TryRLock(); !acquired {
+		return nil, core.RefusalPrecondition(core.RepairRefusal(core.SubagentKindWorker).Error())
+	}
+	return &restartWorkspaceHold{gate: gate}, nil
+}
+
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
 	return r.startResumeSessionInner(ctx, request, control, false)
 }
@@ -239,6 +260,25 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	defer func() {
 		if !holdTransferred {
 			hold.release()
+		}
+	}()
+	// Resuming a borrower attaches it to its owner's checkout, as a
+	// registration does, so it takes the registration gate's read side for as
+	// long as the resume runs. It is refused only while a suspend-blocker
+	// repair holds the gate.
+	borrowerHold, err := r.borrowerResumeGuard(request.SessionID)
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	releaseBorrowerHold := func() {
+		if borrowerHold != nil {
+			borrowerHold.release()
+		}
+	}
+	borrowerHoldTransferred := false
+	defer func() {
+		if !borrowerHoldTransferred {
+			releaseBorrowerHold()
 		}
 	}()
 	retry, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
@@ -261,6 +301,18 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			return startedLifecycle{}, err
 		}
 		return r.startFailedLaunchRetry(ctx, record, string(encoded), control)
+	}
+	// Refuse before any probe of the host: a Windows target has no
+	// checkpoint to resume from, and a probe would only mislead.
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return struct{}{}, err
+		}
+		target := request.TargetTemplateID
+		return struct{}{}, loaded.EnsureSupportedOnWindowsTarget(request.SessionID, &target, "resume")
+	}); err != nil {
+		return startedLifecycle{}, err
 	}
 	sessionID := request.SessionID
 	profileID := request.ProfileID
@@ -287,6 +339,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			// The acceptance sender ends with the work, accepted or not.
 			defer accepted.Close()
 			defer hold.release()
+			defer releaseBorrowerHold()
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
 				return nil, err
@@ -475,8 +528,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	// identical Resume already running, or whose task ended before it ran
 	// the work, never runs it; the hold then ends with the lifecycle's result.
 	holdTransferred = true
+	borrowerHoldTransferred = true
 	endWithLifecycle("resume workspace admission", sessionID, result.result, func() {
 		hold.release()
+		releaseBorrowerHold()
 		accepted.Close()
 	})
 	r.setLifecycleResumeDestination(operationSessionID, profileID, targetTemplateID)

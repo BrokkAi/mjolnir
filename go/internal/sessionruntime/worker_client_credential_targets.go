@@ -130,9 +130,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		if !ok {
 			continue
 		}
-		skipsLogin = skipsLogin ||
-			ownership == workerlaunch.StagedProfileOwnedSharedLogin ||
-			workerlaunch.SessionSharesProfileLogin(session, profile.Kind)
+		skipsLogin = syncSkipsLoginFile(&profile, session, skipsLogin, ownership)
 		if session.Target == nil {
 			continue
 		}
@@ -151,6 +149,35 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		})
 	}
 	return targets
+}
+
+// syncSkipsLoginFile is whether the sync leaves a session's login file alone:
+// the profile signs in some other way, or the session's login is a link. One
+// answer, from LoginCustody, from one observation of the staged login.
+//
+// That observation has one owner per target. A local target is read now: the
+// fresh probe decides, and an earlier answer cached in ownership never
+// overrides it, or a link that has since become a regular copy would be
+// skipped. An SSH host-bare target cannot be read from here, so the remote
+// probe's answer (ownership) is the observation.
+func syncSkipsLoginFile(profile *core.HarnessProfile, session *core.SessionRecord, schemeSkips bool, ownership workerlaunch.StagedProfileOwnership) bool {
+	owning := workerlaunch.ProfileLoginFile(profile)
+	var observation core.LinkObservation
+	if _, local := session.Target.(core.TargetLocatorLocalBare); local {
+		observation = workerlaunch.ObserveLocalStagedLogin(session, profile.Kind)
+	} else if ownership == workerlaunch.StagedProfileOwnedSharedLogin {
+		observation = core.LinkObservationLink{PointsAt: nil}
+	} else {
+		observation = core.LinkObservationRegular{}
+	}
+	return core.LoginCustody(
+		profile.Kind,
+		core.HostRunsWorkers,
+		core.TargetKindLocalBare,
+		core.LoginSchemeFromCachedSkip(profile.Kind, schemeSkips),
+		observation,
+		owning,
+	).SkipsLoginFileSync()
 }
 
 func TargetSyncsGithubToken(target core.TargetLocator) bool {

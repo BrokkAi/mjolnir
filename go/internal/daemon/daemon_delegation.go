@@ -666,6 +666,8 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 	switch work := work.(type) {
 	case jobExecute:
 		request, peerAccepted := work.v0, work.v1
+		var peerEventKey *string
+		peerEvidence := core.PeerEvidenceFor(peerAccepted, nil)
 		// Claim at the single pending-to-executing
 		// transition, before any side effect (including a
 		// non-durable ListAgents). A withdrawn request is
@@ -687,7 +689,18 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 			// atomic with the queue lock, closing the
 			// gap between a possibly stale queue page
 			// and this execution.
-			peerAccepted = claimMailboxRoute(peerAccepted, claim.PeerAcceptedRequestIDs, request.RequestID)
+			if key, found := claim.PeerEventKeys[request.RequestID]; found {
+				peerEventKey = &key
+			}
+			var mayHaveDelivered *bool
+			if claim.PeerMayHaveDeliveredRequestIDs != nil {
+				delivered := slices.Contains(*claim.PeerMayHaveDeliveredRequestIDs, request.RequestID)
+				mayHaveDelivered = &delivered
+			}
+			peerEvidence = core.PeerEvidenceFor(peerAccepted, &core.PeerClaimEvidence{
+				Mailbox:  slices.Contains(claim.PeerAcceptedRequestIDs, request.RequestID),
+				Evidence: mayHaveDelivered,
+			})
 		}
 		var admission *core.UpgradeWork
 		switch request.Action.(type) {
@@ -709,7 +722,7 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 			}
 			admission = held
 		}
-		result, err := l.backend.executeSubagentToolDurableWithPeer(ctx, parent, request, peerAccepted)
+		result, err := l.backend.executeSubagentToolDurableWithPeer(ctx, parent, request, peerEvidence, peerEventKey)
 		if err != nil {
 			admission.Release()
 			return nil, err
@@ -750,13 +763,13 @@ func (l *delegationLoop) startCompletions() {
 		if outcome == nil {
 			continue
 		}
-		if ordinal, found := l.noticed[child]; found && ordinal == outcome.CompletedOrdinal {
-			continue
+		var noticed *uint64
+		if ordinal, found := l.noticed[child]; found {
+			noticed = &ordinal
 		}
-		if l.completing(child) {
-			continue
-		}
-		if waiting, found := l.retry[child]; found && waiting.holds(outcome.CompletedOrdinal, time.Now()) {
+		waiting, retrying := l.retry[child]
+		if !core.DispatchCompletion(noticed, outcome.CompletedOrdinal, l.completing(child),
+			retrying && waiting.holds(outcome.CompletedOrdinal, time.Now())) {
 			continue
 		}
 		childID := child
@@ -808,7 +821,7 @@ func (l *delegationLoop) observed(id string, observation *sessionruntime.Delegat
 	// reports the turn this loop already settled; forgetting
 	// it here parked the child again under the input that
 	// was starting it. Forget a session only once it is gone.
-	if _, found := l.state.SessionRecord(id); !found {
+	if _, found := l.state.SessionRecord(id); core.ForgetNoticed(found) {
 		delete(l.noticed, id)
 	}
 }
@@ -1120,7 +1133,7 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 		// it. A turn can end first, when the worker answered its caller after
 		// its reply budget with the request still unexecuted (#1580), so a
 		// turn end alone never decides that a reviewer did not hand back.
-		if answer == nil && handbackQueued {
+		if core.ReviewerWaitsForHandback(answer != nil, handbackQueued) {
 			return childCompletionAwaitingHandback{}, nil
 		}
 		if answer != nil {
@@ -1137,36 +1150,39 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 		state.ReviewHost().CloseChild(childID)
 		return childCompletionSettled{}, nil
 	}
-	if relation.NoticedTurn != nil && *relation.NoticedTurn > outcome.CompletedOrdinal {
-		return childCompletionSettled{}, nil
+	image := core.ChildFinishImage{
+		NoticedTurn:      relation.NoticedTurn,
+		CompletedOrdinal: outcome.CompletedOrdinal,
+		ReviewOpen:       reviewOpen,
+		Orchestrator:     relation.Orchestrator,
+		HandbackQueued:   handbackQueued,
+		ReminderTurn:     core.IsHandbackReminder(outcome.CommandID),
 	}
-	// A child that requested review and ended its turn is waiting for the
-	// verdict, not forgetting to hand back: no reminder, no notice, no park.
-	if reviewOpen {
-		return childCompletionAwaitingReview{}, nil
-	}
-	// A orchestrator with live depth-2 workers or undelivered finish mail is
-	// waiting for its children, not forgetting to hand back.
-	if relation.Orchestrator {
+	effects := core.Recover(&image)
+	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindCheckChildren)) {
 		active, err := joinBlocking(ctx, func() ([]activeChildSummary, error) {
 			return orchestratorActiveChildrenSync(childID)
 		})
 		if err != nil {
 			return nil, err
 		}
-		if len(active) > 0 {
-			return childCompletionAwaitingChildren{}, nil
-		}
+		hasActive := len(active) > 0
+		image.ActiveChildren = &hasActive
+		effects = core.Recover(&image)
 	}
-	// As for a reviewer above, the queue owns a handback until the daemon has
-	// executed it. A handback can wait in the queue while the review host
-	// restores reviews, so the ended turn alone does not decide the report.
-	if handbackQueued {
+	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindSettled)) {
+		return childCompletionSettled{}, nil
+	}
+	if hasChildEffect(effects, core.ChildEffectWait(core.WaitReasonReview)) {
+		return childCompletionAwaitingReview{}, nil
+	}
+	if hasChildEffect(effects, core.ChildEffectWait(core.WaitReasonChildren)) {
+		return childCompletionAwaitingChildren{}, nil
+	}
+	if hasChildEffect(effects, core.ChildEffectWait(core.WaitReasonHandback)) {
 		return childCompletionAwaitingHandback{}, nil
 	}
-	// A reminder turn is judged every time: whether its child is held depends
-	// on the worker's liveness, which changes without a new turn.
-	if relation.NoticedTurn == nil || *relation.NoticedTurn != outcome.CompletedOrdinal || core.IsHandbackReminder(outcome.CommandID) {
+	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindRemind)) {
 		nudge, err := backend.RemindSubagentToHandBack(ctx, childID, relation.HandbackTool, &outcome,
 			&core.Liveness{Known: true, Liveness: liveness}, inFlight, turnImminentUntilMs)
 		if err != nil {
@@ -1205,34 +1221,39 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 	}
 	switch report := report.(type) {
 	case childReportTold:
+		image.ReportFact = core.ReportFactTold{}
 	case childReportNotNews:
 		slog.Debug("a child's ending is not news; it is not parked for it", "child_session_id", childID, "why", report.value)
-		return childCompletionSettled{}, nil
-	// The reconcile's view says the child has not finished. A view that is
-	// behind the observation is not news, so it is asked again; a child that
-	// went on to a newer turn is: that turn's ending is what will be
-	// reported.
+		image.ReportFact = core.ReportFactNotNews{}
 	case childReportNotFinished:
 		last, active, err := joinBlocking2(ctx, func() (*uint64, bool, error) { return loadChildTurns(childID) })
 		if err != nil {
 			return nil, err
 		}
-		if (last != nil && *last > outcome.CompletedOrdinal) || active {
-			return childCompletionSettled{}, nil
-		}
-		return childCompletionRetryPark{}, nil
+		image.ReportFact = core.ReportFactNotFinished{NewerOrActive: (last != nil && *last > outcome.CompletedOrdinal) || active}
 	case childReportAwaiting:
+		image.ReportFact = core.ReportFactAwaiting{}
+	}
+	effects = core.SettleChildStep(&image)
+	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindSettled)) {
+		return childCompletionSettled{}, nil
+	}
+	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindRetryPark)) {
 		return childCompletionRetryPark{}, nil
 	}
-	// Stopping the child stops the processes it started. Its parent may answer
-	// "continue" to the report it just received, so the park waits for the end
-	// of the parent turn that received it.
+	// A told child waits for the receiving parent turn before its processes stop.
 	waits, err := backend.ParkWaitsForParentTurn(ctx, relation.ParentSessionID, childID, outcome.CompletedOrdinal, liveness)
 	if err != nil {
 		return nil, err
 	}
-	if waits {
+	image.ParentWait = &waits
+	effects = core.SettleChildStep(&image)
+	switch {
+	case len(effects) == 1 && effects[0] == core.ChildEffectOf(core.ChildEffectKindParkAfterParentTurn):
 		return childCompletionParkAfterParentTurn{parent: relation.ParentSessionID}, nil
+	case len(effects) == 1 && effects[0] == core.ChildEffectOf(core.ChildEffectKindPark):
+	default:
+		return nil, fmt.Errorf("unexpected child park decision: %v", effects)
 	}
 	parking, err := core.UpgradeActivityUnlessDraining("delegation child park")
 	if err != nil {
@@ -1243,10 +1264,15 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 	if err != nil {
 		return nil, err
 	}
-	if parked == controller.ParkOutcomeBusy {
+	if parked == core.ParkOutcomeBusy {
 		return childCompletionRetryPark{}, nil
 	}
 	return childCompletionSettled{}, nil
+}
+
+// hasChildEffect is Rust's `effects.contains(&effect)`.
+func hasChildEffect(effects []core.ChildEffect, wanted core.ChildEffect) bool {
+	return slices.Contains(effects, wanted)
 }
 
 // joinBlocking2 is joinBlocking for work that answers two values and an
@@ -1261,13 +1287,6 @@ func joinBlocking2[A, B any](ctx context.Context, work func() (A, B, error)) (A,
 		return pair{first, second}, err
 	})
 	return joined.first, joined.second, err
-}
-
-// The dispatch snapshot and the atomic claim reply both say whether a
-// request is committed to the mailbox route. The claim reply is newer, so it
-// can only add the route, never take it away.
-func claimMailboxRoute(dispatchPeerAccepted bool, peerAcceptedRequestIDs []string, requestID string) bool {
-	return dispatchPeerAccepted || slices.Contains(peerAcceptedRequestIDs, requestID)
 }
 
 // Results are durable and request-ID keyed. The dispatch phase owns one attempt

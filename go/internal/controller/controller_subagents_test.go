@@ -663,6 +663,14 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	if !strings.Contains(err.Error(), "the maximum is 2") {
 		t.Fatalf("%v", err)
 	}
+	// The refusal names what the write counted, including the child that
+	// won, not what the stale controller remembered.
+	if !strings.Contains(err.Error(), "already has 2 live sub-agents") {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(err.Error(), core.ShortID(owner.ChildSessionID)) {
+		t.Fatalf("%v", err)
+	}
 	stored2, err := store.LoadState()
 	requireNoError(t, err)
 	ownerRecord := stored2.Sessions.Index(owner.ChildSessionID)

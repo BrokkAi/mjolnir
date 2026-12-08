@@ -611,6 +611,12 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 			standInAppendLine(filepath.Join(root, "in-place-move-requests.log"), name, "log an in-place move request")
 		}
 	}
+	// A worker that dies while its harness starts: it has accepted the
+	// connection and answered readiness, and then goes away.
+	if _, waiting := request.Request.(core.RelayRequestWaitForChange); waiting &&
+		standInExists(filepath.Join(root, "exit-while-waiting-for-native")) {
+		os.Exit(1)
+	}
 	var payload core.RelayResponsePayload
 	switch hello := request.Request.(type) {
 	case core.RelayRequestHello:
@@ -915,7 +921,11 @@ func subagentConnectionResponse(request *core.RelayRequestEnvelope) *core.RelayR
 				claimed = append(claimed, id)
 			}
 		}
-		payload = core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}
+		claimedPayload := core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}
+		if request.ProtocolVersion >= core.RelayPeerDeliveryEvidenceProtocol {
+			claimedPayload.PeerMayHaveDeliveredRequestIDs = &[]string{}
+		}
+		payload = claimedPayload
 	case core.RelayRequestCompleteSubagentRequest:
 		if queuePath == nil {
 			panic("fixture queue root")
@@ -1198,7 +1208,11 @@ func ServeLeasedRelay() {
 					claimed = append(claimed, id)
 				}
 			}
-			history = core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}
+			claimedPayload := core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}
+			if request.ProtocolVersion >= core.RelayPeerDeliveryEvidenceProtocol {
+				claimedPayload.PeerMayHaveDeliveredRequestIDs = &[]string{}
+			}
+			history = claimedPayload
 		case core.RelayRequestCompleteSubagentRequest:
 			if standInExists(at("slow-delegation-delivery")) {
 				time.Sleep(6 * time.Second)

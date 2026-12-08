@@ -12,6 +12,8 @@ type hbOptU8 struct {
 
 func hbSome(value uint8) hbOptU8 { return hbOptU8{value: value, some: true} }
 
+func (o hbOptU8) isNone() bool { return !o.some }
+
 // hbJournal is Journal: [Option<u8>; 3].
 type hbJournal [3]hbOptU8
 

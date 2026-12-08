@@ -257,7 +257,7 @@ func (c *ControllerEnvironment) registerChild(sessionID string, reviewer *review
 	if runtimeArg, ok := c.runtimeField.Get(); ok && runtimeArg != nil {
 		if gate := runtimeArg.borrowerRegistrationGate(sessionID); gate != nil {
 			if _, acquired := gate.TryRLock(); !acquired {
-				return "", errors.New("Cannot start a reviewer while suspend blockers are being repaired on its workspace.")
+				return "", errors.New(core.RepairRefusal(core.SubagentKindReviewer).Error())
 			}
 			defer gate.RUnlock()
 		}

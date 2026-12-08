@@ -13,7 +13,12 @@ import (
 // acquireRootOwner takes ownership of a worker run's root. Without Unix
 // there is no login re-exec, so no descriptor to adopt.
 func acquireRootOwner(root string, _ *int32, _ bool) (*worker.WorkerRootOwner, error) {
-	return worker.WorkerRootOwnerAcquire(root)
+	owner, err := worker.WorkerRootOwnerAcquire(root)
+	if err != nil {
+		return nil, err
+	}
+	owner.ClearStartupRecords()
+	return owner, nil
 }
 
 // bootstrapLoginEnvironmentReexec reports the missing worker: the target

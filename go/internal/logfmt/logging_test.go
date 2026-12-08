@@ -63,6 +63,7 @@ func TestEveryGoPackageLogsUnderItsRustCrateName(t *testing.T) {
 		"github.com/BrokkAi/mjolnir/go/internal/mjimport.(*Importer).Run":  "mj_import",
 		"github.com/BrokkAi/mjolnir/go/internal/workerstaging.stageWorker": "mj_worker_staging",
 		"github.com/BrokkAi/mjolnir/go/internal/logfmt.Handle":             "mj_worker",
+		"github.com/BrokkAi/mjolnir/go/internal/daemonfeed.NewFeed":        "mj_daemon",
 	} {
 		if got := goPackageCrate(function); got != crate {
 			t.Errorf("%s logs under %q, want %q", function, got, crate)

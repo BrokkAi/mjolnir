@@ -12,6 +12,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -155,6 +156,18 @@ func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, 
 
 // Read receipts are durable before the worker reclaims any entries. The
 // publication filters them immediately; losing a prune only delays cleanup.
+// pruneSubmitCount counts the prune submissions started. Rust's
+// `PRUNE_SUBMIT_COUNT` exists under `cfg(test)` only; Go has no such switch,
+// so the counter is always kept and only a test reads it.
+var pruneSubmitCount atomic.Int64
+
+// fencedPrune is a prune whose submission was fenced: the session and the
+// frontier it was read through.
+type fencedPrune struct {
+	id      string
+	through uint64
+}
+
 func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
 	// Either end stops the loop; Rust has only the cancellation token.
 	ctx, cancel := context.WithCancel(ctx)
@@ -164,26 +177,67 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	defer revisions.Close()
 	var previousRecords core.SnapshotMap[string, core.SessionRecord]
 	var previousViews core.SnapshotMap[string, client.RuntimeSessionView]
+	previousClosing := map[string]struct{}{}
+	retryIDs := map[string]struct{}{}
+	retriedFenced := map[string]uint64{}
 	attempted := map[string]uint64{}
-	tasks := sessionruntime.NewJoinSet[struct{}]()
+	tasks := sessionruntime.NewJoinSet[*fencedPrune]()
 	for {
 		revisions.BorrowAndUpdate()
 		type held struct {
-			records core.SnapshotMap[string, core.SessionRecord]
-			views   core.SnapshotMap[string, client.RuntimeSessionView]
+			records  core.SnapshotMap[string, core.SessionRecord]
+			views    core.SnapshotMap[string, client.RuntimeSessionView]
+			closing  map[string]struct{}
+			changed  map[string]struct{}
+			eligible map[string]struct{}
 		}
 		current := withOwner(state, func(owner *runtimeStateOwner) held {
-			return held{owner.controller().State.Sessions, owner.sessions}
+			records := owner.controller().State.Sessions
+			views := owner.sessions
+			snapshot := owner.closingSessions()
+			closing := map[string]struct{}{}
+			for id := range snapshot.effective {
+				closing[id] = struct{}{}
+			}
+			changedByState := map[string]struct{}{}
+			for id := range previousRecords.Changes(records, deepEqualValues[core.SessionRecord]) {
+				changedByState[id] = struct{}{}
+			}
+			for id := range previousViews.Changes(views, client.RuntimeSessionViewEqual) {
+				changedByState[id] = struct{}{}
+			}
+			for id := range closing {
+				if _, was := previousClosing[id]; !was {
+					changedByState[id] = struct{}{}
+				}
+			}
+			for id := range previousClosing {
+				if _, is := closing[id]; !is {
+					changedByState[id] = struct{}{}
+				}
+			}
+			for id := range changedByState {
+				delete(retriedFenced, id)
+			}
+			changed := changedByState
+			for id := range retryIDs {
+				changed[id] = struct{}{}
+			}
+			retryIDs = map[string]struct{}{}
+			eligible := map[string]struct{}{}
+			for id := range changed {
+				var active *core.CloseKind
+				if kind, ok := snapshot.gate[id]; ok {
+					active = &kind
+				}
+				if owner.allowsLiveSubmissionWithClose(id, active) {
+					eligible[id] = struct{}{}
+				}
+			}
+			return held{records, views, closing, changed, eligible}
 		})
-		records, views := current.records, current.views
-		changed := map[string]struct{}{}
-		for id := range previousRecords.Changes(records, deepEqualValues[core.SessionRecord]) {
-			changed[id] = struct{}{}
-		}
-		for id := range previousViews.Changes(views, client.RuntimeSessionViewEqual) {
-			changed[id] = struct{}{}
-		}
-		for _, id := range slices.Sorted(maps.Keys(changed)) {
+		records, views, closing := current.records, current.views, current.closing
+		for _, id := range slices.Sorted(maps.Keys(current.changed)) {
 			var commandID string
 			var command core.RelayCommand
 			var through uint64
@@ -195,7 +249,8 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 				hasReadEntry := slices.ContainsFunc(live.NotificationStack.Entries, func(entry core.NotificationStackEntry) bool {
 					return entry.Kind == core.NotificationKindImportant && entry.CompletedOrdinal <= viewed
 				})
-				if view.Connected && record.State.IsActive() && hasReadEntry {
+				_, eligible := current.eligible[id]
+				if view.Connected && hasReadEntry && eligible {
 					commandID, command, through, candidate = sessionruntime.NotificationsRead(live, viewed)
 				}
 			}
@@ -207,7 +262,8 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 				continue
 			}
 			attempted[id] = through
-			tasks.Spawn(ctx, func(ctx context.Context) struct{} {
+			pruneSubmitCount.Add(1)
+			tasks.Spawn(ctx, func(ctx context.Context) *fencedPrune {
 				result := func() error {
 					worker, err := state.sessionManager.Session(ctx, id)
 					if err != nil {
@@ -217,13 +273,18 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 					return err
 				}()
 				if result != nil {
+					if sessionruntime.IsSubmissionFenced(result) {
+						slog.Debug("notification pruning fenced", "session_id", id, "error", result)
+						return &fencedPrune{id: id, through: through}
+					}
 					slog.Warn("could not prune read notification entries", "session_id", id, "error", result)
 				}
-				return struct{}{}
+				return nil
 			})
 		}
 		previousRecords = records
 		previousViews = views
+		previousClosing = closing
 	wait:
 		for {
 			select {
@@ -241,8 +302,24 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 				}
 				break wait
 			case <-tasks.Ready():
-				if joined, ok := tasks.JoinNext(ctx); ok && joined.Err != nil {
+				joined, ok := tasks.JoinNext(ctx)
+				if ok && joined.Err != nil {
 					return joined.Err
+				}
+				if ok && joined.Value != nil {
+					fenced := joined.Value
+					if through, found := attempted[fenced.id]; found && through == fenced.through {
+						delete(attempted, fenced.id)
+					}
+					allowed := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.allowsLiveSubmission(fenced.id) })
+					if allowed {
+						previous, retried := retriedFenced[fenced.id]
+						retriedFenced[fenced.id] = fenced.through
+						if !retried || previous != fenced.through {
+							retryIDs[fenced.id] = struct{}{}
+							break wait
+						}
+					}
 				}
 			}
 		}

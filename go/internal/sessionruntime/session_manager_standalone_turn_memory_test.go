@@ -57,7 +57,8 @@ func TestTurnMemoryDeliveryNotifiesOnlyForChangedReplica(t *testing.T) {
 			t.Fatal(err)
 		}
 		controller, peerConn := bufferedDuplex(t)
-		relayClient := duplexRelayClient(controller, core.LeasedRelaySession)
+		// A worker older than the delta protocol still takes the whole-tree path.
+		relayClient := duplexRelayClientAt(controller, core.LeasedRelaySession, core.RelayProjectMemoryDeltaProtocol-1)
 		peerDone := make(chan struct{})
 		go func() {
 			defer close(peerDone)
@@ -135,7 +136,7 @@ func TestTurnMemoryDeliveryNotifiesOnlyForChangedReplica(t *testing.T) {
 				}
 				response := core.RelayResponseEnvelope{
 					RequestID:       request.RequestID,
-					ProtocolVersion: core.RelayProtocolVersion,
+					ProtocolVersion: request.ProtocolVersion,
 					Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
 				}
 				if err := core.WriteRelayFrame(peerConn, response); err != nil {

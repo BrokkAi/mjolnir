@@ -693,7 +693,7 @@ func (args *daemonRunArgs) bind(cmd *cobra.Command, run func() error) {
 // directory, logging and panic logging, then run; a daemon-run refused
 // because another daemon owns the store exits with core's store-owned exit
 // code. Main in root.go parses and calls it.
-func runMain(parsed cli) error {
+func runMain(parsed cli, hooks DaemonHooks) error {
 	if notice, ok := replacementNotice(parsed.command); ok {
 		// Exit 2, the status clap uses for a usage error, which this is.
 		fmt.Fprintf(os.Stderr, "error: %s\n", notice)
@@ -752,7 +752,7 @@ func runMain(parsed cli) error {
 			logFile = &name
 		}
 	}
-	result := runLoggingPanics(parsed, logFile)
+	result := runLoggingPanics(parsed, logFile, hooks)
 	if result != nil {
 		var exit *exitStatus
 		if !errors.As(result, &exit) {
@@ -779,14 +779,14 @@ func runMain(parsed cli) error {
 
 // runLoggingPanics is run with a panic's report sent to the log, as Rust's
 // panic hook does, before the panic goes on.
-func runLoggingPanics(parsed cli, logFile *string) error {
+func runLoggingPanics(parsed cli, logFile *string, hooks DaemonHooks) error {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			logPanic(recovered)
 			panic(recovered)
 		}
 	}()
-	return run(parsed, logFile)
+	return run(parsed, logFile, hooks)
 }
 
 // maxRuntimeThreads is the cap Rust puts on Tokio's worker threads: the
@@ -796,7 +796,7 @@ func runLoggingPanics(parsed cli, logFile *string) error {
 const maxRuntimeThreads = 16
 
 // run runs the parsed command and the bounded shutdown that follows.
-func run(parsed cli, logFile *string) error {
+func run(parsed cli, logFile *string, hooks DaemonHooks) error {
 	runtime := core.CurrentRuntime()
 	ctx := context.Background()
 	_, daemon := parsed.command.(commandDaemonRun)
@@ -809,7 +809,7 @@ func run(parsed cli, logFile *string) error {
 		// failure is reported inside the dashboard, which starts regardless.
 		updateNotice = controller.StartupUpdateOutcomeDashboardNotice(controller.CheckPromptAndApply(ctx))
 	}
-	exit, result := runCommandExit(ctx, parsed.command, parsed.workspace, updateNotice, parsed.noSplash, logFile)
+	exit, result := runCommandExit(ctx, parsed.command, parsed.workspace, updateNotice, parsed.noSplash, logFile, hooks)
 	runtimeShutdownStarted := time.Now()
 	// A dashboard that detached, was interrupted, or hands the terminal to an
 	// upgraded executable has already drained durable mutations and restored
@@ -1271,7 +1271,7 @@ func stdinAndStdoutAreTerminals() bool {
 // runCommand runs one parsed command that does not open the dashboard; the
 // ones that do (the dashboard, `go`, `simple` and the workspace manager) are
 // runCommandExit's, which runs the rest through this.
-func runCommand(ctx context.Context, parsed command, requestedWorkspace *string, noSplash bool, logFile *string) error {
+func runCommand(ctx context.Context, parsed command, requestedWorkspace *string, noSplash bool, logFile *string, hooks DaemonHooks) error {
 	switch parsed := parsed.(type) {
 	case commandWorkspaces:
 		switch command := parsed.args.command.(type) {
@@ -1286,7 +1286,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandDaemon:
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
-		return runDaemonRun(ctx, parsed.args, logFile)
+		return runDaemonRun(ctx, parsed.args, logFile, hooks)
 	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
 		panic("internal command runs before anything else starts")
 	case commandMigrate:
@@ -2271,7 +2271,7 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 // the one a resumed upgrade handoff names), playing the splash while it
 // starts, keeps this client attached to the daemon while it runs, and
 // detaches when it returns.
-func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, openWorkspaceManager bool, goStart *dashboardGo, updateNotice controller.StartupUpdateNotice, noSplash bool) (dashboardExit, error) {
+func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, openWorkspaceManager bool, goStart *dashboardGo, updateNotice controller.StartupUpdateNotice, noSplash bool, hooks DaemonHooks) (dashboardExit, error) {
 	resume, err := loadUpgradeResume(ctx)
 	if err != nil {
 		return nil, err
@@ -2383,7 +2383,7 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 			screen, runErr = enterDashboardScreen()
 		}
 		if runErr == nil {
-			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, resume, updateNotice)
+			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, resume, updateNotice, hooks)
 		}
 	} else {
 		printNoninteractiveWelcome()

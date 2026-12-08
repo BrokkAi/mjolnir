@@ -71,21 +71,26 @@ esac
 func newSSHContainerHost(t *testing.T, mbxVersion string) *sshContainerHost {
 	t.Helper()
 	root := t.TempDir()
-	writeScript := func(path, body string) {
-		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// The fake `podman` is exec'd by the code under test, and its name is
+	// looked up on `PATH`. Never exec a file this multi-threaded test just
+	// wrote: a concurrent fork keeps it busy (ETXTBSY), and the shell then
+	// falls through to the real `podman`.
 	fakeBin := filepath.Join(root, "fake-bin")
-	writeScript(filepath.Join(fakeBin, "podman"), fakePodman)
+	if err := os.MkdirAll(fakeBin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallScriptOnlyFake(fakeBin, "podman", fakePodman)
+	// The host `mbx` is data: the code under test copies it.
 	hostMbx := filepath.Join(root, "host/bin/mbx")
-	writeScript(hostMbx, fmt.Sprintf("#!/bin/sh\necho 'mbx %s'\n", mbxVersion))
+	if err := os.MkdirAll(filepath.Dir(hostMbx), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostMbx, []byte(fmt.Sprintf("#!/bin/sh\necho 'mbx %s'\n", mbxVersion)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hostMbx, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	workerRoot := filepath.Join(root, "hel/workers/0123456789abcdef0123456789abcdef")
 	for _, directory := range []string{filepath.Join(workerRoot, "bin"), filepath.Join(root, "home")} {
 		if err := os.MkdirAll(directory, 0o777); err != nil {

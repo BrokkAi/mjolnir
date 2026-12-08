@@ -133,7 +133,8 @@ func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile) (cor
 	}
 	read, err := core.SpawnBlockingIn(ctx, func() reading {
 		// Codex's auth scheme comes from its config file.
-		if !copied.AuthScheme().UsesNativeLoginFile() {
+		scheme := copied.AuthScheme()
+		if !core.CopiedLoginCustody(kind, core.LoginSchemeOf(scheme)).HoldsPullableCopy() {
 			return reading{}
 		}
 		login, err := core.LoginFingerprintReadFile(kind, file.Marker)

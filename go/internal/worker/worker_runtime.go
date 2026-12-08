@@ -291,7 +291,7 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	excluded = append(excluded, core.FastinoKeyEnvironment)
 	if config.NoGithubCredentials {
 		for _, name := range core.GithubAuthenticationEnvironment {
-			if !slices.Contains(excluded, name) {
+			if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
 				excluded = append(excluded, name)
 			}
 		}
@@ -779,3 +779,17 @@ func awaitHarnessReloadApplied(reporting context.Context, events *RuntimeEventSe
 		return reloadOutcome{}, errors.New("coordinator stopped while applying harness reload: channel closed")
 	}
 }
+
+const (
+	bridgeStdinShutdownWait = time.Second
+	bridgeGraceWait         = 2 * time.Second
+	bridgeCleanupWait       = 2 * time.Second
+	supervisorExitMargin    = time.Second
+	// supervisorShutdownWait is what the caller must outwait: stdin
+	// shutdown, bridge grace, and tree cleanup, plus a margin.
+	supervisorShutdownWait = bridgeStdinShutdownWait + bridgeGraceWait + bridgeCleanupWait + supervisorExitMargin
+)
+
+// The wait must exceed the steps it covers (Rust asserts this at compile
+// time; a negative constant does not convert).
+const _ = uint64(supervisorShutdownWait - (bridgeStdinShutdownWait + bridgeGraceWait + bridgeCleanupWait) - 1)

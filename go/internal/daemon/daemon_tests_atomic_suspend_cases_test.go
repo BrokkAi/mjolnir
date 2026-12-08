@@ -61,3 +61,7 @@ func TestCloseInterruptStillRequiresUntrackedConsent(t *testing.T) {
 func TestSuspendUnreadableShownConsentRefusesBeforeStop(t *testing.T) {
 	atomicSuspendStandInCase(t, "unreadable")
 }
+
+func TestCloseChildKeepsPermanentFenceAfterSuspensionAcceptance(t *testing.T) {
+	atomicSuspendStandInCase(t, "child-closing")
+}

@@ -29,7 +29,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 // acpTestsHasFifos says whether this platform has the FIFOs the fifo-load
@@ -2077,7 +2076,6 @@ func acpTestsAwaitConfigured(t *testing.T, events <-chan core.RuntimeEvent, driv
 }
 
 func TestReloadLaunchConfigPropagatesReplacementBridgeStartupFailure(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	temp := t.TempDir()
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.Cwd = temp
@@ -2140,7 +2138,6 @@ func TestReloadLaunchConfigSpawnsUpdatedCommandArgsAndWritesSupervisorSpec(t *te
 
 func exercisePlannedReloadContinuity(t *testing.T, resume *string, failRetirement bool) {
 	t.Helper()
-	_ = harnessinstall.InitializeFromParent()
 	temp := t.TempDir()
 	if failRetirement {
 		if err := os.WriteFile(filepath.Join(temp, "fail-retirement"), nil, 0o644); err != nil {
@@ -2405,7 +2402,6 @@ func TestReloadLaunchConfigFailedRetirementRefusesBeforeDestructiveCommit(t *tes
 
 // Hard-won: d796c7d91: harness reload retained profile registration and omitted ACP tools.
 func TestReloadLaunchConfigRefreshesSubagentMcpRegistration(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	temp := t.TempDir()
 	home := filepath.Join(temp, "agy")
 	project := filepath.Join(home, "config", "projects", "default-cli-project.json")

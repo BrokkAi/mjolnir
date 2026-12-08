@@ -163,6 +163,14 @@ declaration agents left open.
 - Fields holding a sealed interface must decode through the owner's
   decoder; plain encoding/json cannot fill an interface.
 
+Rust's mj-cli glob-imports mj_daemon::pollers. In Go, any newly used
+pollers type or helper referenced by cli belongs in go/internal/daemonfeed,
+which imports only client, core, sessionruntime, and targets among workspace
+packages. Operations requiring daemon-private state go behind cli.DaemonHooks,
+wired by go/cmd/mj. Never add an internal/cli to internal/daemon import;
+a CI test enforces this boundary. The logfmt package is also an exception to
+the one-package-per-crate rule.
+
 ## Crates above mj-core
 
 Every other crate follows the same rules with these changes.

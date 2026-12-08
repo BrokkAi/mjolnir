@@ -212,7 +212,8 @@ func TestCloseWaitsForCancelledOrCommittedProvisioningToReleaseOwnership(t *test
 		if committed && !control.GrantCommit() {
 			t.Fatal("the commit was refused")
 		}
-		state.RequestClose("close-race")
+		closeHold := state.sessionGate().AcquireCloseKind("close-race", core.CloseKindClose)
+		defer closeHold.Release()
 		waiter := make(chan error, 1)
 		go func() { waiter <- state.waitBeforeClose(ctx, "close-race") }()
 		if !committed {
@@ -232,8 +233,8 @@ func TestCloseWaitsForCancelledOrCommittedProvisioningToReleaseOwnership(t *test
 		if got := control.Cancelled.Load(); got != !committed {
 			t.Fatalf("committed=%v: cancelled = %v, want %v", committed, got, !committed)
 		}
-		if got, found := state.SessionState("close-race"); !found || got != core.SessionStateClosing {
-			t.Fatalf("session state = %v (found %v), want Closing", got, found)
+		if got, found := state.SessionState("close-race"); found {
+			t.Fatalf("session state = %v, want none", got)
 		}
 		close(release)
 		select {
@@ -671,6 +672,20 @@ func TestCloseRefusesPendingMailBeforePersistingIntent(t *testing.T) {
 	state := testRuntimeStateLoadingTheStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), closeTestTimeout)
 	defer cancel()
+	if _, refused := state.persistSuspensionIntent(ctx, sessionID, nil, nil, true, nil, core.CloseKindSuspend, nil); refused == nil {
+		t.Fatal("the intent of a session with undelivered mail is refused")
+	}
+	if stored, err := store.LoadState(); err != nil {
+		t.Fatal(err)
+	} else if stored.CloseKinds.ContainsKey(sessionID) {
+		t.Fatal("the refused intent was persisted")
+	}
+	if _, held := state.sessionGate().CloseKind(sessionID); held {
+		t.Fatal("the refused intent holds the gate")
+	}
+	if state.CloseIsRequested(sessionID) {
+		t.Fatal("the refused intent is a close request")
+	}
 	err = state.SuspendSessionWithConsent(ctx, sessionID, core.SuspendConsent{})
 	if err == nil || !strings.Contains(errorChainText(err), "session has undelivered mailbox events") {
 		t.Fatalf("suspend = %v, want the undelivered-mail refusal", err)

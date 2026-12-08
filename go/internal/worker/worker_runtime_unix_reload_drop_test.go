@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 // No Rust counterpart: Rust drops an in-place reload's oneshot sender with
@@ -22,7 +21,6 @@ import (
 // returns its eventual response.
 func reloadDropRequest(t *testing.T, ctx context.Context, root string, commands *commandChannel) (<-chan core.RelayResponseEnvelope, *RelayCell) {
 	t.Helper()
-	_ = harnessinstall.InitializeFromParent()
 	relay, launch, store := stagedReloadSetup(t, root)
 	stagedReloadHold(t, relay, store)
 	stagedReloadStage(t, root, launch, store)

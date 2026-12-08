@@ -3479,7 +3479,7 @@ func prepareHarnessPrivate(
 	baseEnvironment, err := boundedPreparationStep(ctx, &loginBudget, func(ctx context.Context) (map[string]string, error) {
 		resolveCtx, stop := context.WithTimeout(ctx, 10*time.Second)
 		defer stop()
-		environment, err := harnessinstall.Resolve(resolveCtx)
+		environment, err := resolveLoginEnvironment(resolveCtx)
 		if err != nil && errors.Is(resolveCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return nil, errors.New("login environment resolution exceeded its 10-second bound: deadline has elapsed")
 		}
@@ -4042,18 +4042,28 @@ func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *Rel
 // claimSubagentRequestsBody answers ClaimSubagentRequests from the same
 // serialized queue decision the socket handler uses. Kept separate so tests
 // exercise the exact mapping.
-func claimSubagentRequestsBody(endpoint *SubagentEndpoint, requestIDs []string) core.RelayResponseBody {
+func claimSubagentRequestsBody(endpoint *SubagentEndpoint, requestIDs []string, protocol uint32) core.RelayResponseBody {
+	evidence := protocol >= core.RelayPeerDeliveryEvidenceProtocol
 	if endpoint == nil {
-		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: []string{}}}
+		payload := core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: []string{}}
+		if evidence {
+			payload.PeerMayHaveDeliveredRequestIDs = &[]string{}
+		}
+		return core.RelayResponseBodyOk{Payload: payload}
 	}
 	claimed, err := endpoint.claimRequests(requestIDs)
 	var inFlight *claimRequestsPeerSendInFlight
 	switch {
 	case err == nil:
-		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{
+		payload := core.RelayResponsePayloadSubagentRequestsClaimed{
 			Claimed:                claimed.claimed,
 			PeerAcceptedRequestIDs: claimed.peerAcceptedRequestIDs,
-		}}
+		}
+		if evidence {
+			payload.PeerEventKeys = claimed.peerEventKeys
+			payload.PeerMayHaveDeliveredRequestIDs = &claimed.peerMayHaveDeliveredRequestIDs
+		}
+		return core.RelayResponseBodyOk{Payload: payload}
 	case errors.As(err, &inFlight):
 		// A peer submission owns these IDs. Refusing as a retryable protocol
 		// error makes the dispatcher retry instead of retiring them as
@@ -4922,7 +4932,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 							if guard.isQuiesced() {
 								return compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
 							}
-							return claimSubagentRequestsBody(requestSubagents, request.RequestIDs)
+							return claimSubagentRequestsBody(requestSubagents, request.RequestIDs, envelope.ProtocolVersion)
 						})
 					case core.RelayRequestSetSubagentAdmission:
 						if requestSubagents == nil {
