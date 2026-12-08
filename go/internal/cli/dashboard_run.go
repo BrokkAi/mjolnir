@@ -1,0 +1,1132 @@
+// Port of mj-cli/src/dashboard.rs: run_dashboard_for_workspace and
+// DashboardContext::open.
+//
+// The dashboard's loop and the opening of the context it runs on. Rust's
+// tokio::select! becomes a wait over channels plus one goroutine per wait
+// that is a function (the feeds, the persistence tasks, the chat pump); see
+// loopArms.
+
+package cli
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/tui"
+)
+
+// loopArmResult is what one function-shaped wait of the loop produced:
+// apply runs its arm on the loop, or is nil when the wait was cancelled
+// before it received anything.
+type loopArmResult struct {
+	name  string
+	apply func()
+}
+
+// loopArms runs the loop's waits that are functions rather than channels,
+// one goroutine each, for one pass. The first to finish wakes the loop; the
+// rest are cancelled and waited for before the loop touches its state
+// again, and anything one had already received is kept by its apply. Rust's
+// select! drops the losing futures, which are cancel safe; a goroutine
+// cannot be dropped, so what it took is delivered instead of lost.
+type loopArms struct {
+	ctx     context.Context
+	results chan loopArmResult
+	running sync.WaitGroup
+}
+
+func newLoopArms(ctx context.Context) *loopArms {
+	// One slot per arm the loop can start, so no finished wait blocks.
+	return &loopArms{ctx: ctx, results: make(chan loopArmResult, 32)}
+}
+
+func (a *loopArms) start(name string, wait func(ctx context.Context) func()) {
+	a.running.Add(1)
+	go func() {
+		defer a.running.Done()
+		a.results <- loopArmResult{name: name, apply: wait(a.ctx)}
+	}()
+}
+
+// finish waits for every arm to end and hands back what the ones that did
+// not win received.
+func (a *loopArms) finish() []loopArmResult {
+	a.running.Wait()
+	var rest []loopArmResult
+	for {
+		select {
+		case result := <-a.results:
+			if result.apply != nil {
+				rest = append(rest, result)
+			}
+		default:
+			return rest
+		}
+	}
+}
+
+// startFeedArm waits on feed, paced by gate, when it is open. stashed is
+// whether an earlier pass already holds a message the drain has not taken:
+// that feed is ready at once, as its channel would be in Rust, and its wait
+// must not take a second message over the first.
+func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *daemon.Feed[T], stashed map[string]bool) {
+	if !feed.IsOpen() {
+		return
+	}
+	if stashed[name] {
+		arms.start(name, func(ctx context.Context) func() {
+			if _, err := paced(ctx, gate, func(context.Context) struct{} { return struct{}{} }); err != nil {
+				return nil
+			}
+			return func() {}
+		})
+		return
+	}
+	arms.start(name, func(ctx context.Context) func() {
+		var message T
+		var ok bool
+		if _, err := paced(ctx, gate, func(ctx context.Context) struct{} {
+			message, ok = feed.Wait(ctx)
+			return struct{}{}
+		}); err != nil {
+			return nil
+		}
+		if !ok && ctx.Err() != nil {
+			// Cancelled, not closed: nothing was taken.
+			return nil
+		}
+		return func() {
+			if feed.Accept(message, ok) {
+				stashed[name] = true
+			}
+		}
+	})
+}
+
+// runDashboardForWorkspace runs the dashboard over loaded until the person
+// quits, detaches, or an upgraded daemon asks the terminal to restart.
+func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice) (dashboardExit, error) {
+	c, err := openDashboardContext(loaded, screen.terminal, screen.events, daemonPresence)
+	if err != nil {
+		return nil, err
+	}
+	termination := screen.termination
+	c.splash = screen.splash
+	automaticSetup := resume == nil && goStart == nil && !openWorkspaceManager
+	if resume != nil {
+		c.restoreUpgrade(ctx, *resume)
+	}
+	if automaticSetup {
+		// First-run setup decides whether this is a new installation from
+		// whether the configuration is empty, so nothing else may add to it
+		// first.
+		c.dashboard.HoldAvailabilityCheck()
+		spawnFirstRunSetup(c.dashboardIoTx, c.criticalOperations)
+	}
+	var restartExecutable *UpgradeTarget
+	if goStart == nil {
+		launch, err := core.SpawnBlocking(launchRepositoryTopLevel).Join(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("find the repository mj was started in: %w", err)
+		}
+		c.dashboard.SetLaunchProjectDirectory(launch)
+	}
+	if goStart != nil {
+		type savedModes struct {
+			modes []tui.GoMode
+			err   error
+		}
+		saved, err := core.SpawnBlocking(func() savedModes {
+			modes, err := savedWorkspaceModes()
+			return savedModes{modes: modes, err: err}
+		}).Join(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load project workspace settings task failed: %w", err)
+		}
+		if saved.err != nil {
+			return nil, saved.err
+		}
+		c.dashboard.RegisterGoWorkspaces(saved.modes)
+		c.cancelStartupSession()
+		// The daemon holds every record, stopped ones included, so it
+		// chooses the session to start in.
+		var startup *core.SessionRecord
+		if workspaceID, ok := c.dashboard.ActiveWorkspaceID(); ok {
+			startup, err = goStartupRecord(ctx, c.dashboard, workspaceID, goStart.mode.LastSessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		action := c.dashboard.BeginGo(goStart.mode, goStart.setup, startup)
+		if err := applyDashboardAction(ctx, c, action); err != nil {
+			return nil, err
+		}
+	}
+	if openWorkspaceManager {
+		action := c.dashboard.BeginWorkspaceManager()
+		if err := applyDashboardAction(ctx, c, action); err != nil {
+			return nil, err
+		}
+	}
+	// Two things a first launch may have to say, and inside tmux it has
+	// both: that the multiplexer takes ctrl+b before the dashboard sees it,
+	// and that the prefix leads to the key list and the command list. They
+	// queue rather than write the notice bar here, because this launch may
+	// still be opening a restored conversation and reporting on that; a hint
+	// written over those reports would be recorded as shown without ever
+	// being drawn.
+	hints := newPendingHints(seenHintsLoad())
+	prefix := c.dashboard.Keybinds().PrefixLabel()
+	if multiplexer, ok := multiplexerName(); ok && prefix == core.DefaultPrefix {
+		hints.queue(hintPrefixCollision, fmt.Sprintf(
+			"%s is %s's prefix too: press it twice, or set [keys] prefix.", prefix, multiplexer))
+	}
+	hints.queue(hintPrefixKeys, fmt.Sprintf("Press %s ? for every key and %s : for every command.", prefix, prefix))
+	// The first clock tick is a period away rather than immediate, and a
+	// tick that was gated off does not fire a burst to catch up when it
+	// comes back: a Ticker keeps at most one.
+	clockTick := time.NewTicker(dashboardClockTick)
+	defer clockTick.Stop()
+	animationTicker := time.NewTicker(animationTick)
+	defer animationTicker.Stop()
+	// Only read while a held pointer sits at a scrollable surface's edge,
+	// so an idle dashboard never acts on it.
+	autoscrollTick := time.NewTicker(selectionAutoscrollTick)
+	defer autoscrollTick.Stop()
+	splashTick := time.NewTicker(splashFrame)
+	defer splashTick.Stop()
+
+	// A wakeup applies what it brought and marks the surface out of date;
+	// the pacer decides when a frame shows it. The renderer writes only the
+	// cells that differ, but building a frame costs the same whatever moved,
+	// so background updates share one frame per interval while input is
+	// drawn at once. The first frame is drawn before anything is awaited.
+	pacer := newFramePacer(frameInterval)
+	pacer.markUrgent()
+	// The watches wake on a send after their channel was taken, so the
+	// channels are taken once and renewed only after each wake.
+	presenceChanged := c.daemonPresence.Changed()
+	criticalChanged := c.criticalOperationsChanged.Changed()
+	// stashed are the feeds whose message a losing wait took and the feed
+	// holds for the next drain.
+	stashed := map[string]bool{}
+	// Startup awaited the daemon and restored state before this point; the
+	// first pass starts here, so only the first frame's own work is counted.
+	c.loopStalls.forgetPass()
+loop:
+	for {
+		c.loopStalls.phase(loopStallsPhaseHousekeeping)
+		c.updateSubagentScope()
+		c.reconcileStoredSessionSummaries()
+		if c.shutdownRequestedAt == nil {
+			c.refreshControllerDerivedState()
+			c.startSessionsTextSearch()
+			c.reconcileWikiSyncs()
+		}
+		// The startup update notice waits for the same settled surface as a
+		// hint, so its display time starts once it can be drawn rather than
+		// behind the splash, and it goes first so the hints wait for it.
+		if updateNotice != nil && c.readyForAHint() {
+			switch notice := updateNotice.(type) {
+			case controller.StartupUpdateNoticeAvailable:
+				c.dashboard.SetNotice(notice.Text)
+			case controller.StartupUpdateNoticeFailed:
+				c.dashboard.SetFailureNotice(notice.Text)
+			}
+			updateNotice = nil
+			pacer.markUrgent()
+		}
+		// A hint that reaches the bar needs the frame that draws it,
+		// whatever this wakeup was otherwise going to do: the next pass
+		// records it as shown.
+		if hints.pump(&c.notices, c.readyForAHint(), time.Now()) {
+			pacer.markUrgent()
+		}
+		c.loopStalls.phase(loopStallsPhaseDraw)
+		started := time.Now()
+		if pacer.shouldDraw(started) {
+			if err := c.draw(); err != nil {
+				return nil, err
+			}
+			pacer.drew(started, time.Now())
+		}
+		c.loopStalls.phase(loopStallsPhaseNotifications)
+		// After the frame, so a bell never precedes the row it is about.
+		if !pacer.pending() {
+			if err := c.emitNotifications(); err != nil {
+				return nil, err
+			}
+		}
+		c.loopStalls.phase(loopStallsPhaseHousekeeping)
+		now := time.Now()
+		feedGate := pacer.feedGate(now)
+		deferredFrame := pacer.deferredFrame(now)
+		input := false
+		var action tui.DashboardAction = tui.DashboardActionNone{}
+		var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+		// The winning arm takes the message that woke the loop; the drains
+		// below batch whatever is queued behind it. The order is the
+		// priority: input first, so a key never waits behind a feed, then
+		// the timers, which fire at most once per period and so cannot
+		// starve the feeds after them. Feeds are held until a paced frame
+		// could show what they bring.
+		c.loopStalls.selectStarted()
+		waitCtx, cancelWaits := context.WithCancel(ctx)
+		arms := newLoopArms(waitCtx)
+		// The warm chat's own feeds: remote command results, its clipboard
+		// and history I/O, dictation, and the session view. They run
+		// whether or not the chat is on screen, which is what keeps an
+		// off-screen chat current.
+		login, chats := c.login, c.chats
+		arms.start("conversation terminals", func(ctx context.Context) func() {
+			var update loginTerminalUpdate
+			var fromLogin bool
+			var pumpErr error
+			if _, err := paced(ctx, feedGate, func(ctx context.Context) struct{} {
+				update, fromLogin, pumpErr = loginTerminalPump(ctx, login, chats)
+				return struct{}{}
+			}); err != nil || pumpErr != nil {
+				return nil
+			}
+			return func() {
+				pacer.mark()
+				if fromLogin {
+					c.acceptLoginUpdate(update)
+				} else {
+					// Only conversations visible in the frame advance
+					// receipts.
+					c.acknowledgeVisibleChats()
+				}
+			}
+		})
+		for _, persistence := range []struct {
+			name    string
+			running bool
+			wait    func(context.Context)
+		}{
+			{"sidebar_size_persistence", c.sidebarSizePersistence.isRunning(), c.sidebarSizePersistence.wait},
+			{"pane_size_persistence", c.paneSizePersistence.isRunning(), c.paneSizePersistence.wait},
+			{"layout_persistence", c.layoutPersistence.isRunning(), c.layoutPersistence.wait},
+		} {
+			if !persistence.running {
+				continue
+			}
+			arms.start(persistence.name, func(ctx context.Context) func() {
+				persistence.wait(ctx)
+				if ctx.Err() != nil {
+					return nil
+				}
+				return pacer.mark
+			})
+		}
+		startFeedArm(arms, "quota", feedGate, c.quota, stashed)
+		startFeedArm(arms, "profile_capabilities", feedGate, c.profileCapabilities, stashed)
+		startFeedArm(arms, "worker", feedGate, c.worker, stashed)
+		startFeedArm(arms, "runtime_reviews", feedGate, c.runtimeReviews, stashed)
+		startFeedArm(arms, "runtime_notices", feedGate, c.runtimeNotices, stashed)
+		startFeedArm(arms, "runtime_alerts", feedGate, c.runtimeAlerts, stashed)
+		startFeedArm(arms, "runtime_ui_requests", feedGate, c.runtimeUIRequests, stashed)
+		startFeedArm(arms, "runtime_config", feedGate, c.runtimeConfig, stashed)
+		startFeedArm(arms, "runtime_health", feedGate, c.runtimeHealth, stashed)
+		startFeedArm(arms, "runtime_state", feedGate, c.runtimeState, stashed)
+		startFeedArm(arms, "import_profiles", feedGate, c.importProfiles, stashed)
+		startFeedArm(arms, "import_tasks", feedGate, c.importTasks, stashed)
+		startFeedArm(arms, "lifecycle", feedGate, c.lifecycle, stashed)
+		startFeedArm(arms, "dashboard_io", feedGate, c.dashboardIo, stashed)
+
+		var terminationDone <-chan struct{}
+		if c.shutdownRequestedAt == nil {
+			terminationDone = termination.Done()
+		}
+		var autoscrollC <-chan time.Time
+		if _, _, ok := c.autoscrollRequest(); ok {
+			autoscrollC = autoscrollTick.C
+		}
+		var deferredC <-chan time.Time
+		var deferredTimer *time.Timer
+		if deferredFrame != nil {
+			deferredTimer = time.NewTimer(time.Until(*deferredFrame))
+			deferredC = deferredTimer.C
+		}
+		var splashC <-chan time.Time
+		if c.splash != nil {
+			splashC = splashTick.C
+		}
+		var animationC <-chan time.Time
+		if c.needsAnimation() {
+			animationC = animationTicker.C
+		}
+		var autoAfkErrors <-chan string
+		if c.autoAfk != nil {
+			autoAfkErrors = c.autoAfk.errors
+		}
+		var criticalC <-chan struct{}
+		if c.shutdownRequestedAt != nil {
+			criticalC = criticalChanged
+		}
+		const (
+			wokeTermination = iota
+			wokeInput
+			wokeAutoscroll
+			wokeDeferredFrame
+			wokeSplash
+			wokeClock
+			wokeAnimation
+			wokePresence
+			wokeAutoAfk
+			wokeCritical
+			wokeArm
+		)
+		var woke int
+		var event terminalEvent
+		var eventOK bool
+		var autoAfkError string
+		var winner loopArmResult
+		// biased: termination, then input, win over whatever else is ready.
+		select {
+		case <-terminationDone:
+			woke = wokeTermination
+		default:
+			select {
+			case event, eventOK = <-c.events:
+				woke = wokeInput
+			default:
+				select {
+				case <-terminationDone:
+					woke = wokeTermination
+				case event, eventOK = <-c.events:
+					woke = wokeInput
+				case <-autoscrollC:
+					woke = wokeAutoscroll
+				case <-deferredC:
+					woke = wokeDeferredFrame
+				case <-splashC:
+					woke = wokeSplash
+				case <-clockTick.C:
+					woke = wokeClock
+				case <-animationC:
+					woke = wokeAnimation
+				case <-presenceChanged:
+					woke = wokePresence
+				case autoAfkError = <-autoAfkErrors:
+					woke = wokeAutoAfk
+				case <-criticalC:
+					woke = wokeCritical
+				case winner = <-arms.results:
+					woke = wokeArm
+				}
+			}
+		}
+		if deferredTimer != nil {
+			deferredTimer.Stop()
+		}
+		cancelWaits()
+		losers := arms.finish()
+		if woke == wokeArm && winner.apply == nil {
+			// The winning wait ended without a message; nothing woke it but
+			// its cancellation, which cannot happen before this point.
+			woke = -1
+		}
+		switch woke {
+		case wokeTermination:
+			c.loopStalls.woke("termination")
+			c.beginShutdown(false)
+			pacer.markUrgent()
+		case wokeInput:
+			c.loopStalls.woke("input")
+			input = true
+			pacer.markUrgent()
+			if !eventOK {
+				applyLoopArms(losers)
+				break loop
+			}
+			if event.err != nil {
+				return nil, event.err
+			}
+			if isOperatorInput(event.msg) {
+				c.autoAfk.input()
+			}
+			// Nothing behind the splash has been seen, so nothing there
+			// should act on input yet.
+			if c.shutdownRequestedAt != nil || c.splash != nil {
+				applyLoopArms(losers)
+				continue loop
+			}
+			if c.login != nil {
+				c.loginEvent(event.msg)
+				applyLoopArms(losers)
+				continue loop
+			}
+			if err := c.handleInputBatch(event.msg, &action, &chatOutcome); err != nil {
+				return nil, err
+			}
+		case wokeAutoscroll:
+			// A drag held past a scrollable surface's edge keeps scrolling
+			// it and keeps extending the selection, the way a held pointer
+			// does in a terminal's own selection.
+			c.loopStalls.woke("autoscroll")
+			input = true
+			pacer.markUrgent()
+			if err := c.applyAutoscroll(); err != nil {
+				return nil, err
+			}
+		case wokeDeferredFrame:
+			c.loopStalls.woke("deferred_frame")
+		case wokeSplash:
+			c.loopStalls.woke("splash")
+			pacer.mark()
+		case wokeClock:
+			// Poll displayed time values without forcing a frame when none
+			// of the visible clocks or countdowns changed.
+			c.loopStalls.woke("clock")
+			// Resume search covers the moving "Last active" text, so the
+			// same clock that redraws the dialog rebuilds its rows.
+			c.dashboard.RebuildResumeRows()
+			redraw := c.clockTickRedraws()
+			presence := c.daemonPresence.Borrow()
+			redraw = reconcileDaemonFailure(c.dashboard, presence, &c.daemonRunningAgainSince, time.Now()) || redraw
+			redraw = expireDaemonRunningAgain(c.notices, &c.daemonRunningAgainSince, time.Now()) || redraw
+			// The startup pick fires at most once, and opening the
+			// conversation it chooses has to reach the screen.
+			redraw = c.maybeOpenStartupSession() || redraw
+			if redraw {
+				pacer.mark()
+			}
+		case wokeAnimation:
+			// Input redraws never advance animations. Only visible activity
+			// arms this timer; settled conversations keep the slow clock.
+			c.loopStalls.woke("animation")
+			changed := c.dashboard.AnimationChanged()
+			if !changed {
+				if visible := c.visibleChat(); visible != nil {
+					changed = visible.AnimationChanged()
+				}
+			}
+			if changed {
+				pacer.mark()
+			}
+		case wokePresence:
+			// The keep-alive no longer starts a daemon, so a daemon that is
+			// gone has to be visible instead of silently replaced.
+			c.loopStalls.woke("daemon_presence")
+			presenceChanged = c.daemonPresence.Changed()
+			pacer.mark()
+			switch presence := c.daemonPresence.Borrow().(type) {
+			case DaemonPresenceUpgraded:
+				if c.shutdownRequestedAt == nil {
+					target := presence.Target
+					restartExecutable = &target
+					c.requestShutdown()
+				}
+			case DaemonPresenceAttached:
+				showDaemonReattached(c.dashboard)
+				c.daemonRunningAgainSince = nil
+				if notice, ok := c.dashboard.Notice(); ok && notice == daemonRunningAgainNotice {
+					since := time.Now()
+					c.daemonRunningAgainSince = &since
+				}
+			case DaemonPresenceMissing:
+				// The reason is already in the log. The notice bar is one
+				// line, so it carries the action instead.
+				slog.Warn("the Mjolnir daemon is not running", "reason", presence.Reason)
+				c.dashboard.SetFailureNotice(daemonUnavailableNotice)
+			}
+		case wokeAutoAfk:
+			c.loopStalls.woke("auto_afk")
+			c.dashboard.SetFailureNotice(autoAfkError)
+			pacer.mark()
+		case wokeCritical:
+			c.loopStalls.woke("critical_operations")
+			criticalChanged = c.criticalOperationsChanged.Changed()
+			pacer.markUrgent()
+		case wokeArm:
+			c.loopStalls.woke(winner.name)
+			winner.apply()
+		}
+		applyLoopArms(losers)
+		c.loopStalls.phase(loopStallsPhaseDrainFeeds)
+		if input {
+			// The frame that shows this input is drawn before any queued
+			// feed message is applied; the next wakeup drains them. Only the
+			// bookkeeping that input itself can invalidate runs now.
+			c.cancelStalePathInput()
+		} else {
+			drained := c.drainFeeds()
+			clear(stashed)
+			if drained {
+				// A background message can be queued behind a timer that
+				// won the select, and the drain applies it here. Its result
+				// has to reach the screen even when the timer itself had
+				// nothing to show.
+				pacer.mark()
+			}
+		}
+		c.loopStalls.phase(loopStallsPhasePersistence)
+		if workspaceID, ok := c.dashboard.ActiveWorkspaceID(); ok {
+			if _, known := c.knownWorkspaceLayouts[workspaceID]; known && c.dashboard.WorkspacePaneSizesModified(workspaceID) {
+				c.paneSizePersistence.update(workspaceID, c.dashboard.PaneSizes())
+			}
+		}
+		c.sidebarSizePersistence.update("global", c.dashboard.PaneSize(tui.SupportPaneSessions))
+		c.saveActiveWorkspaceLayout()
+		c.loopStalls.phase(loopStallsPhaseActions)
+		if c.shutdownRequestedAt == nil {
+			if err := c.runActions(ctx, chatOutcome, action); err != nil {
+				return nil, err
+			}
+			c.loopStalls.phase(loopStallsPhaseHousekeeping)
+			// The Sessions pane is a list of conversations, not a list of
+			// things to go and open, so the transcript follows its selection.
+			c.reconcileConversationAttachments()
+			c.refreshGoContext()
+			c.refreshGitStatus()
+			c.usageReport.sync(c.dashboard, c.dashboardIoTx)
+		}
+		if c.wikiSearchTask != nil {
+			if id, ok := c.dashboard.ResumeSearchRequestID(); !ok || id != c.wikiSearchTask.generation {
+				c.wikiSearchTask.cancel()
+				c.wikiSearchTask = nil
+			}
+		}
+		c.captureComposerDrafts()
+		c.rememberGoSelection()
+		if c.shutdownRequestedAt != nil && c.refreshShutdownNotice() {
+			break
+		}
+	}
+	return c.finishDashboard(restartExecutable)
+}
+
+// applyLoopArms runs what the waits that lost the select had received.
+func applyLoopArms(results []loopArmResult) {
+	for _, result := range results {
+		result.apply()
+	}
+}
+
+// goStartupRecord asks the daemon which session a fast start opens on. A
+// stopped one is read again with its verdict, which the dashboard keeps.
+func goStartupRecord(ctx context.Context, dashboard *tui.DashboardState, workspaceID string, lastSessionID *string) (*core.SessionRecord, error) {
+	daemonClient, err := ConnectOrStart(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer daemonClient.Close()
+	api, err := daemonClient.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	startup, err := api.GoStartupSession(ctx, workspaceID, lastSessionID)
+	if err != nil {
+		return nil, err
+	}
+	if startup == nil || startup.State != core.SessionStateStopped {
+		return startup, nil
+	}
+	current, err := api.SessionRecordWithVerdict(ctx, startup.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, nil
+	}
+	record := current.Record
+	dashboard.RememberStoppedRecord(*current)
+	return &record, nil
+}
+
+// handleInputBatch dispatches one input event and the ones already queued
+// behind it.
+//
+// Key repeats and pastes arrive as several ready events, and they coalesce
+// into one frame; the first event that asks for work ends the batch so that
+// dispatch still follows input order. Within the batch, only an event that
+// is resolved against the frame needs that frame rebuilt first: a pointer is
+// hit-tested against the controls the last frame registered, and a modal
+// opened by the previous key registers its controls on the frame after it
+// opens. An event that changed nothing leaves the frame current, so it
+// needs no rebuild.
+func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.DashboardAction, chatOutcome *chat.ChatEventOutcome) error {
+	// The user acting is the strongest signal there is about which
+	// conversation they want, so it takes the choice away from the startup
+	// pick before that pick can override their input.
+	switch event.(type) {
+	case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
+		c.cancelStartupSession()
+	}
+	previousConsumed := false
+	for {
+		_, isMouse := event.(tea.MouseMsg)
+		if (previousConsumed && (isMouse || c.dashboard.ModalOpen())) || c.dashboard.NotificationInputNeedsFrame() {
+			c.loopStalls.phase(loopStallsPhaseDraw)
+			if err := c.draw(); err != nil {
+				return err
+			}
+			c.loopStalls.phase(loopStallsPhaseArm)
+		}
+		if openingCancelEvent(event, c.focusedPaneIsOpening(), c.dashboard.ModalOpen(), c.dashboard.NotificationFormOwnsKeyboard()) {
+			c.cancelChatOpen()
+			c.dashboard.FocusSessions()
+			c.dashboard.SetNotice("Session opening cancelled. Press Enter in Sessions to retry.")
+			return nil
+		}
+		// The prefix router runs here and nowhere else: this loop forwards
+		// the literal doubled prefix into the panes and the composer, and a
+		// second pass down there would arm the prefix again on that very
+		// key.
+		route := c.dashboard.RouteBoundKeyEvent(event)
+		if command, ok := route.(tui.KeyRouteCommand); ok && !c.dashboard.CommandAllowedNow(command.ID) {
+			route = tui.KeyRouteConsumed{}
+		}
+		var consumed, batched bool
+		switch routed := route.(type) {
+		case tui.KeyRouteCommand:
+			c.dashboard.CancelAllComponentPointers(c.chats)
+			// Detaching from an open conversation has to save the draft and
+			// the read cursor, which is the chat's own bookkeeping rather
+			// than the dashboard's.
+			visible := c.visibleChat()
+			switch {
+			case routed.ID == tui.CommandIdQuitDetach && visible != nil:
+				*chatOutcome = visible.Detach()
+			case routed.ID == tui.CommandIdSwitchWorkspace:
+				*action = tui.DashboardActionNone{}
+				if routed.Index != nil {
+					*action = c.dashboard.SelectWorkspaceIndex(*routed.Index)
+				}
+			default:
+				*action = c.dashboard.DispatchCommand(routed.ID)
+			}
+			consumed, batched = true, false
+		case tui.KeyRouteConsumed:
+			consumed, batched = true, false
+		default:
+			// Selection sees mouse and Esc first: a drag inside a pane
+			// belongs to the engine, and everything else comes back out for
+			// the view.
+			switch selection := c.routeSelection(event).(type) {
+			case selectionRoutingConsumed:
+				consumed, batched = true, true
+			case selectionRoutingCopy:
+				if err := c.copySelection(selection.surface, selection.selectionRange); err != nil {
+					return err
+				}
+				consumed, batched = true, true
+			case selectionRoutingForward:
+				consumed, batched = dispatchEvent(c, selection.event, action, chatOutcome)
+			}
+		}
+		previousConsumed = consumed
+		if !batched {
+			return nil
+		}
+		// A zero timeout: only events already queued join the batch.
+		select {
+		case next, ok := <-c.events:
+			if !ok {
+				return nil
+			}
+			if next.err != nil {
+				return next.err
+			}
+			event = next.msg
+			if isOperatorInput(event) {
+				c.autoAfk.input()
+			}
+		default:
+			return nil
+		}
+	}
+}
+
+// runActions carries out what this pass's input and background results
+// asked for, in the order Rust runs them.
+func (c *dashboardContext) runActions(ctx context.Context, chatOutcome chat.ChatEventOutcome, action tui.DashboardAction) error {
+	c.applyChatOutcome(chatOutcome)
+	if err := applyDashboardAction(ctx, c, action); err != nil {
+		return err
+	}
+	// A settled Git identity check lets the new session it held back
+	// continue as though the user had just asked for it.
+	if followup := c.dashboard.TakeGitIdentityFollowup(); followup != nil {
+		if err := applyDashboardAction(ctx, c, followup); err != nil {
+			return err
+		}
+	}
+	// Requests an agent made for the person run as their keys would, after
+	// the person's own input; one held behind a dialog runs once the dialog
+	// has closed.
+	requested := c.uiRequestActions
+	c.uiRequestActions = nil
+	for _, request := range requested {
+		if err := applyDashboardAction(ctx, c, request); err != nil {
+			return err
+		}
+	}
+	for {
+		followup := c.dashboard.TakeUIFollowup()
+		if followup == nil {
+			break
+		}
+		if err := applyDashboardAction(ctx, c, followup); err != nil {
+			return err
+		}
+	}
+	// Input or a background result can open an isolated creation review;
+	// either way its prerequisite check starts here.
+	if discovery := c.dashboard.TakeProjectDiscovery(); discovery != nil {
+		if err := applyDashboardAction(ctx, c, discovery); err != nil {
+			return err
+		}
+	}
+	if check, ok := c.dashboard.TakePrerequisiteCheck(); ok {
+		if err := applyDashboardAction(ctx, c, check); err != nil {
+			return err
+		}
+	}
+	// A wizard that just opened reads the stored project and mount history
+	// again: this run's sessions may have added to it.
+	if refresh, ok := c.dashboard.TakeMountHistoryRefresh(); ok {
+		if err := applyDashboardAction(ctx, c, refresh); err != nil {
+			return err
+		}
+	}
+	// What is there is checked at startup and whenever a picker opens, one
+	// check at a time.
+	if check := c.dashboard.TakeAvailabilityCheck(); check != nil {
+		if err := applyDashboardAction(ctx, c, check); err != nil {
+			return err
+		}
+	}
+	// Settings shows whether each saved profile has a daemon login. Request
+	// status off the loop; this is the one place that starts it so every
+	// surface that opens Settings is covered.
+	if generation, ok := c.dashboard.TakeProfileLoginRefresh(); ok {
+		spawnProfileLoginStatuses(generation, c.dashboardIoTx)
+	}
+	if generation, profileID, ok := c.dashboard.TakeSetupLogin(); ok {
+		if err := applyDashboardAction(ctx, c, tui.DashboardActionSetupLogin{Generation: generation, ProfileID: profileID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finishDashboard tears the run down once the loop has ended: it hands the
+// terminal back, saves what is left within one budget, shuts the session
+// manager down, and says how the run ended.
+func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget) (dashboardExit, error) {
+	loopEndedAt := time.Now()
+	// Capture the feed-owned projection at the exit decision, before cleanup
+	// can close feeds or change the dashboard's state.
+	var detached detachedSessions = detachedSessionsUnknown{}
+	switch c.daemonPresence.Borrow().(type) {
+	case DaemonPresenceMissing:
+		detached = detachedSessionsDaemonNotRunning{}
+	case DaemonPresenceAttached:
+		if c.runtimeState.IsOpen() && !c.runtimeState.SourceIsClosed() &&
+			!c.runtimeHealth.SourceIsClosed() && c.runtimeHealth.Latest().RefreshError == nil {
+			projection := c.runtimeState.Latest()
+			roots := sessionRootsFromProjection(&projection.Records, &projection.Subagents)
+			count := 0
+			for _, session := range roots {
+				if session.lifecycle.IsDashboardVisible() {
+					count++
+				}
+			}
+			detached = detachedSessionsKnown{count: count}
+		}
+	}
+	autoAfkStartedAt := time.Now()
+	c.autoAfk.shutdown()
+	autoAfkFinishedAt := time.Now()
+	c.cancelBackgroundWork()
+	quitDetached := c.quitDetached
+	// Hand the terminal back before saying anything on it; the warm chat
+	// and the background feeds are torn down after.
+	var resume *upgradeResume
+	if restartExecutable != nil {
+		captured := c.captureUpgrade()
+		resume = &captured
+	}
+	c.terminal.close()
+	for _, id := range sortedKeys(c.draftSaveFailures) {
+		fmt.Fprintln(os.Stderr, c.draftSaveFailures[id])
+	}
+	for _, id := range sortedKeys(c.readReceipts.failures) {
+		fmt.Fprintf(os.Stderr, "Could not save read status for %s: %s\n", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id])
+	}
+	// All final persistence shares one budget; independent saves run
+	// together.
+	deadline := time.Now().Add(saveAckTimeout)
+	workspaceID, hasWorkspace := c.dashboard.ActiveWorkspaceID()
+	lastWorkspace := func(ctx context.Context) error {
+		if !hasWorkspace {
+			return nil
+		}
+		daemonClient, err := client.ConnectExisting(ctx)
+		if err != nil {
+			return err
+		}
+		defer daemonClient.Close()
+		api, err := daemonClient.HTTP(ctx)
+		if err != nil {
+			return err
+		}
+		return api.TouchWorkspace(ctx, workspaceID)
+	}
+	saves := func() [4]error {
+		var results [4]error
+		var group sync.WaitGroup
+		for index, save := range []func() error{
+			func() error {
+				return finishShutdownSave("sidebar size", deadline, func(context.Context) error { return c.sidebarSizePersistence.finish() })
+			},
+			func() error {
+				return finishShutdownSave("workspace pane sizes", deadline, func(context.Context) error { return c.paneSizePersistence.finish() })
+			},
+			func() error {
+				return finishShutdownSave("workspace layout", deadline, func(context.Context) error { return c.layoutPersistence.finish() })
+			},
+			func() error { return finishShutdownSave("last workspace", deadline, lastWorkspace) },
+		} {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				results[index] = save()
+			}()
+		}
+		group.Wait()
+		return results
+	}
+	manager := func() error {
+		shutdown := c.workerShutdown
+		c.workerShutdown = nil
+		if shutdown == nil {
+			return nil
+		}
+		if err := shutdown.Shutdown(context.Background()); err != nil {
+			return fmt.Errorf("shut down dashboard session manager: %w", err)
+		}
+		return nil
+	}
+	savesDone, managerDone := overlapFinalCleanup(saves, manager)
+	for _, err := range savesDone.output {
+		if err != nil {
+			slog.Warn("dashboard final persistence was not confirmed", "error", err)
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}
+	isRestart := restartExecutable != nil && resume != nil
+	var exit dashboardExit
+	switch {
+	case isRestart:
+		exit = dashboardExitRestart{target: *restartExecutable, resume: resume}
+	case quitDetached:
+		exit = dashboardExitDetached{sessions: detached}
+	case c.shutdownRequestedAt != nil:
+		exit = dashboardExitInterrupted{}
+	default:
+		exit = dashboardExitNormal{}
+	}
+	dashboardDropStartedAt := time.Now()
+	lastQuitTimings.mu.Lock()
+	lastQuitTimings.timings = &quitTimings{
+		requestedAt:              c.shutdownRequestedAt,
+		loopEndedAt:              loopEndedAt,
+		autoAfkStartedAt:         autoAfkStartedAt,
+		autoAfkFinishedAt:        autoAfkFinishedAt,
+		savesStartedAt:           savesDone.startedAt,
+		savesFinishedAt:          savesDone.finishedAt,
+		sessionManagerStartedAt:  managerDone.startedAt,
+		sessionManagerFinishedAt: managerDone.finishedAt,
+		dashboardDropStartedAt:   dashboardDropStartedAt,
+		dashboardDropFinishedAt:  dashboardDropStartedAt,
+		returnedAt:               dashboardDropStartedAt,
+	}
+	lastQuitTimings.mu.Unlock()
+	if err := managerDone.output; err != nil {
+		if !isRestart {
+			return nil, err
+		}
+		slog.Warn("old terminal session manager failed during upgrade handoff", "error", err)
+	}
+	return exit, nil
+}
+
+// openDashboardContext takes the terminal and starts every background feed
+// over the state loaded before it (DashboardContext::open).
+func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence]) (*dashboardContext, error) {
+	workspaceNames := make(map[string]string, len(loaded.workspaces))
+	for _, workspace := range loaded.workspaces {
+		workspaceNames[workspace.ID] = workspace.Name
+	}
+	ctrl := loaded.controller
+	bootstrap := loaded.bootstrap
+	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]client.ProfileQuota{})
+	dashboard.SetWorkspaceNames(workspaceNames)
+	dashboard.SetLaunchRecency(loaded.launchRecency)
+	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
+	dashboard.SetFormHolders(bootstrap.Projection.Metadata.FormHolders)
+	dashboard.SetUnreadFrontiers(bootstrap.Projection.Metadata.UnreadFrontiers)
+	dashboard.SetNotificationDismissals(bootstrap.Projection.Metadata.NotificationDismissals)
+	// Sessions inherit this host's Git author identity; the first new
+	// session of the run makes sure there is one.
+	dashboard.RequireGitIdentityCheck()
+	for _, id := range sortedKeys(loaded.layouts) {
+		dashboard.CacheWorkspacePaneSizes(id, loaded.layouts[id])
+	}
+	for _, id := range sortedKeys(loaded.conversationLayouts) {
+		dashboard.CacheWorkspaceLayout(id, cloneConversationLayout(loaded.conversationLayouts[id]))
+	}
+	workspaceID := loaded.workspaceID
+	dashboard.SetActiveWorkspace(&workspaceID)
+	notices := chat.NewNotices()
+	dashboard.ShareNotices(notices)
+	routeNoticesToDashboard(notices)
+	for _, sessionID := range sortedKeys(loaded.queuedPrompts) {
+		dashboard.ApplyQueuedPrompts(sessionID, loaded.queuedPrompts[sessionID])
+	}
+
+	remoteWorker, err := daemon.SpawnRemoteDashboardWorkerPoller(workspaceID, bootstrap)
+	if err != nil {
+		return nil, err
+	}
+	runtimeStateSource := daemon.NewWatchSource(remoteWorker.State)
+	// Apply bootstrap lifecycle and resource views even when the first
+	// delta contains no changes and therefore causes no watch wakeup.
+	runtimeStateSource.MarkChanged()
+	initialState := remoteWorker.State.Borrow()
+	dashboard.SetSessionVerdicts(initialState.Verdicts)
+	dashboard.SetMoveSnapshot(initialState.Moves)
+	dashboard.SetRecentLaunch(initialState.RecentLaunch)
+	dashboard.SetContainerCapacities(initialState.ContainerCapacities)
+	runtimeReviewViews := map[string][]client.RuntimeReviewView{}
+	var reviews []client.RuntimeReviewView
+	for _, review := range remoteWorker.Reviews.Borrow() {
+		runtimeReviewViews[review.SessionID] = append(runtimeReviewViews[review.SessionID], review)
+	}
+	for _, sessionID := range sortedKeys(runtimeReviewViews) {
+		reviews = append(reviews, runtimeReviewViews[sessionID]...)
+	}
+	dashboard.SetSessionReviews(reviews)
+	// Notices already queued when this surface attaches belong to whatever
+	// was on screen before it, so start after them rather than replaying
+	// them into the notice bar.
+	var reportedNoticeID *uint64
+	for _, notice := range remoteWorker.Notices.Borrow() {
+		if reportedNoticeID == nil || notice.ID > *reportedNoticeID {
+			id := notice.ID
+			reportedNoticeID = &id
+		}
+	}
+	// Like notices, requests already published when this surface attaches
+	// were meant for whatever was on screen before it.
+	uiRequestCursor := client.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
+	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
+	dashboard.SetQuotaSnapshot(remoteWorker.Quotas.Borrow())
+	runtimeLaunch := remoteWorker.Config.Borrow()
+	dashboard.SetRuntimeConfig(runtimeLaunch.Config, runtimeLaunch.Availability)
+	lifecycleUpdates := core.NewUnbounded[dashboardLifecycleUpdate]()
+	criticalOperations, criticalOperationsChanged := client.NewCriticalOperationTracker()
+	importUpdates := make(chan importProfileUpdate, 32)
+	importTasks := make(chan dashboardImportUpdate, 8)
+	dashboardIo := core.NewUnbounded[dashboardIoUpdate]()
+	knownWorkspaceLayouts := make(map[string]struct{}, len(loaded.layouts))
+	for id := range loaded.layouts {
+		knownWorkspaceLayouts[id] = struct{}{}
+	}
+	workspaceLayouts := loaded.conversationLayouts
+	if workspaceLayouts == nil {
+		workspaceLayouts = map[string]core.ConversationLayout{}
+	}
+	sidebarSizePersistence := startSidebarSizePersistence(ctrl.Config.SidebarSize, notices)
+	paneSizePersistence := startPaneSizesPersistence(loaded.layouts, notices)
+	layoutPersistence := startLayoutsPersistence(loaded.conversationLayouts, notices)
+	autoAfkEnabled := ctrl.Config.Advanced.AutoAfkMinutes > 0
+	autoAfkAway := ctrl.State.OperatorPresence.Away
+
+	c := &dashboardContext{
+		terminal:                        terminal,
+		controller:                      ctrl,
+		workspaceID:                     workspaceID,
+		clientID:                        loaded.clientID,
+		dashboard:                       dashboard,
+		paneSizePersistence:             paneSizePersistence,
+		sidebarSizePersistence:          sidebarSizePersistence,
+		layoutPersistence:               layoutPersistence,
+		knownWorkspaceLayouts:           knownWorkspaceLayouts,
+		workspaceLayouts:                workspaceLayouts,
+		notices:                         notices,
+		events:                          events,
+		chats:                           map[string]*chat.ActiveChat{},
+		departedRecords:                 map[string]core.SessionRecord{},
+		questionDrafts:                  map[string][]cachedQuestionDraft{},
+		transcriptPositions:             map[string]chat.TranscriptPosition{},
+		questionTargetsSeen:             map[string]map[string]struct{}{},
+		composerDaemonRequests:          map[string]chat.ChatDaemonSender{},
+		draftSaveFailures:               map[string]string{},
+		openingChatSessions:             map[tui.PaneId]string{},
+		attachments:                     map[string]*sessionAttachment{},
+		startup:                         idleStartupSession(),
+		gitProbesInFlight:               map[string]struct{}{},
+		controllerChanged:               true,
+		criticalOperations:              criticalOperations,
+		criticalOperationsChanged:       criticalOperationsChanged,
+		loopStalls:                      newLoopStallsMeter(),
+		daemonPresence:                  daemonPresence,
+		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
+		quota:                           daemon.NewFeed[client.QuotaSnapshot](daemon.NewWatchSource(remoteWorker.Quotas)),
+		worker:                          daemon.NewFeed[sessionruntime.SessionManagerUpdate](daemon.NewSessionManagerSource(remoteWorker.Updates)),
+		runtimeState:                    daemon.NewFeed[daemon.RuntimeStateUpdate](runtimeStateSource),
+		runtimeAlerts:                   daemon.NewFeed[daemon.AlertBatch](daemon.NewUnboundedSource(remoteWorker.Alerts)),
+		runtimeSubagentParents:          remoteWorker.SubagentParents,
+		runtimeHealth:                   daemon.NewFeed[daemon.RuntimeFeedHealth](daemon.NewWatchSource(remoteWorker.Health)),
+		runtimeReviews:                  daemon.NewFeed[[]client.RuntimeReviewView](daemon.NewWatchSource(remoteWorker.Reviews)),
+		runtimeNotices:                  daemon.NewFeed[[]client.RuntimeNotice](daemon.NewWatchSource(remoteWorker.Notices)),
+		reportedNoticeID:                reportedNoticeID,
+		runtimeUIRequests:               daemon.NewFeed[[]client.UiRequest](daemon.NewWatchSource(remoteWorker.UIRequests)),
+		uiRequestCursor:                 uiRequestCursor,
+		runtimeReviewViews:              runtimeReviewViews,
+		runtimeConfig:                   daemon.NewFeed[daemon.RuntimeLaunchConfig](daemon.NewWatchSource(remoteWorker.Config)),
+		profileCapabilities:             daemon.NewFeed[core.ProfileCapabilitiesSnapshot](daemon.NewWatchSource(remoteWorker.ProfileCapabilities)),
+		remoteLifecycleOperations:       map[string]remoteLifecycleObservation{},
+		workerCommandsTx:                remoteWorker.Control,
+		workerShutdown:                  remoteWorker.Shutdown,
+		lifecycleUpdatesTx:              lifecycleUpdates,
+		lifecycle:                       daemon.NewFeed[dashboardLifecycleUpdate](daemon.NewUnboundedSource(lifecycleUpdates)),
+		lifecycleOperations:             map[string]*activeLifecycleOperation{},
+		importUpdatesTx:                 importUpdates,
+		importProfiles:                  daemon.NewFeed[importProfileUpdate](daemon.NewChannelSource[importProfileUpdate](importUpdates)),
+		importTaskTx:                    importTasks,
+		importTasks:                     daemon.NewFeed[dashboardImportUpdate](daemon.NewChannelSource[dashboardImportUpdate](importTasks)),
+		nativeScanCache:                 mjimport.NewNativeScanCache(),
+		selection:                       chat.NewSelectionState(),
+		dashboardIoTx:                   dashboardIo,
+		dashboardIo:                     daemon.NewFeed[dashboardIoUpdate](daemon.NewUnboundedSource(dashboardIo)),
+		summaryReads:                    newSummaryReads(),
+		materializedProjectionPermits:   make(chan struct{}, 2),
+		materializedProjectionsInFlight: map[string]struct{}{},
+		pendingMaterializedProjections:  map[string]queuedMaterializedProjection{},
+		projectSourcesInFlight:          map[string]struct{}{},
+		readReceipts:                    readReceipts{sessions: map[string]*receipt{}, failures: map[string]string{}},
+		checkpointArchiveTargetsSeen:    map[string]string{},
+		checkpointArchivePending:        map[string]uint64{},
+	}
+	c.resolveProjectSources()
+	c.hydrateStoredSessionSummaries()
+	return c, nil
+}

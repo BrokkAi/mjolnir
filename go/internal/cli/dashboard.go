@@ -417,9 +417,9 @@ type dashboardContext struct {
 	workspaceID            string
 	clientID               string
 	dashboard              *tui.DashboardState
-	paneSizePersistence    workspaceSettingPersistence[core.PaneSizes]
-	sidebarSizePersistence workspaceSettingPersistence[core.PaneSize]
-	layoutPersistence      workspaceSettingPersistence[core.ConversationLayout]
+	paneSizePersistence    *workspaceSettingPersistence[core.PaneSizes]
+	sidebarSizePersistence *workspaceSettingPersistence[core.PaneSize]
+	layoutPersistence      *workspaceSettingPersistence[core.ConversationLayout]
 	knownWorkspaceLayouts  map[string]struct{}
 	// workspaceLayouts is the conversation pane arrangement loaded for each
 	// workspace. M4 hands these to the terminal UI; until then they are
@@ -510,7 +510,7 @@ type dashboardContext struct {
 	// starts a daemon, so a daemon that goes away stays away until the user
 	// asks for it back.
 	daemonPresence *core.Watch[DaemonPresence]
-	autoAfk        autoAfkReporter
+	autoAfk        *autoAfkReporter
 
 	// quota is what the daemon says about quota. The daemon is the only
 	// prober; this process never asks a provider.
@@ -607,7 +607,7 @@ type dashboardContext struct {
 	dashboardIo          *daemon.Feed[dashboardIoUpdate]
 	webRequestGeneration uint64
 	webRequestCancel     context.CancelFunc
-	summaryReads         summaryReads
+	summaryReads         *summaryReads
 	// materializedProjectionPermits is Rust's Semaphore of two permits for
 	// background projections.
 	materializedProjectionPermits   chan struct{}
@@ -703,12 +703,6 @@ func launchRepositoryTopLevel() *string {
 type dashboardGo struct {
 	mode  tui.GoMode
 	setup bool
-}
-
-// runDashboardForWorkspace runs the dashboard over loaded until the person
-// quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice) (dashboardExit, error) {
-	panic("unported: mj-cli/src/dashboard.rs run_dashboard_for_workspace")
 }
 
 func (c *dashboardContext) cancelSessionPreflight() {
@@ -907,12 +901,6 @@ func (c *dashboardContext) spawnReadReceipt(sessionID string, through uint64) {
 // failure otherwise (Rust's Result<u64, String>).
 func (c *dashboardContext) finishReadReceipt(sessionID string, through uint64, failure error) {
 	panic("unported: mj-cli/src/dashboard.rs DashboardContext::finish_read_receipt")
-}
-
-// openDashboardContext takes the terminal and starts every background feed
-// over the state loaded before it (DashboardContext::open).
-func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence]) (*dashboardContext, error) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::open")
 }
 
 // loadedDashboard is everything the dashboard reads from the store before
