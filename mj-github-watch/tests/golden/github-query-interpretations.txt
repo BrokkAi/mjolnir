@@ -101,7 +101,7 @@ input: "NOT crash"
 input: "(crash panic)"
   error: unsupported search term `(crash`; supported terms: repo:owner/name, is:issue, is:pr, is:open, is:closed, type:issue, type:pr, state:open, state:closed, author:, assignee:, label:, no:label, no:assignee, in:title, in:body, sort: (ignored), and plain words or "quoted phrases" (-author:, -assignee: and -label: may be negated)
 input: "label:bug)"
-  normalized: repo:BrokkAi/mjolnir label:bug)
+  normalized: repo:BrokkAi/mjolnir label:"bug)"
   interpretation: issues and pull requests in BrokkAi/mjolnir with label "bug)"
 input: "no:milestone"
   error: unsupported search term `no:milestone`; supported terms: repo:owner/name, is:issue, is:pr, is:open, is:closed, type:issue, type:pr, state:open, state:closed, author:, assignee:, label:, no:label, no:assignee, in:title, in:body, sort: (ignored), and plain words or "quoted phrases" (-author:, -assignee: and -label: may be negated)
@@ -119,5 +119,34 @@ input: "repo:acme"
   error: the term `repo:acme` must name a repository as repo:owner/name
 input: "repo:acme/widgets/extra"
   error: the term `repo:acme/widgets/extra` must name a repository as repo:owner/name
+input: "is:issue \"OR\" label:\"OR\""
+  normalized: repo:BrokkAi/mjolnir is:issue label:"OR" or
+  interpretation: issues in BrokkAi/mjolnir with label "OR", containing "or" in the title or body
+input: "-author:\"alice bob\""
+  error: the term `-author:"alice bob"` needs a GitHub login: letters, digits and hyphens, optionally ending in [bot], or app/<name>
+input: "author:alice bob"
+  normalized: repo:BrokkAi/mjolnir author:alice bob
+  interpretation: issues and pull requests in BrokkAi/mjolnir by alice, containing "bob" in the title or body
+input: "author:dependabot[bot] -author:app/renovate assignee:octo-cat"
+  normalized: repo:BrokkAi/mjolnir author:dependabot[bot] -author:app/renovate assignee:octo-cat
+  interpretation: issues and pull requests in BrokkAi/mjolnir by dependabot[bot] not by app/renovate assigned to octo-cat
+input: "author:-alice"
+  error: the term `author:-alice` needs a GitHub login: letters, digits and hyphens, optionally ending in [bot], or app/<name>
+input: "assignee:a_b"
+  error: the term `assignee:a_b` needs a GitHub login: letters, digits and hyphens, optionally ending in [bot], or app/<name>
+input: "label:\"a,b\" label:\"x:y\" label:\"-neg\" -label:\"w z\""
+  normalized: repo:BrokkAi/mjolnir label:"a,b" label:"x:y" label:"-neg" -label:"w z"
+  interpretation: issues and pull requests in BrokkAi/mjolnir with label "a,b" with label "x:y" with label "-neg" without label "w z"
+input: "\"foo:bar\""
+  normalized: repo:BrokkAi/mjolnir "foo bar"
+  interpretation: issues and pull requests in BrokkAi/mjolnir, containing "foo bar" in the title or body
+input: "\"-x\""
+  normalized: repo:BrokkAi/mjolnir x
+  interpretation: issues and pull requests in BrokkAi/mjolnir, containing "x" in the title or body
+input: "\"(paren)\" label:\"(x)\""
+  normalized: repo:BrokkAi/mjolnir label:"(x)" paren
+  interpretation: issues and pull requests in BrokkAi/mjolnir with label "(x)", containing "paren" in the title or body
+input: "repo:\"a b/c\""
+  error: the term `repo:"a b/c"` must name a repository as repo:owner/name
 input: "is:issue" without a default repository
   error: add repo:owner/name; this session does not have exactly one GitHub repository

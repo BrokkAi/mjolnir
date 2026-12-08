@@ -323,7 +323,10 @@ pub async fn subscribe_session_query_at(
             created_at,
             query: normalized.clone(),
         };
-        blocking_db(move || database::insert_github_query_subscription(new)).await?
+        blocking_db(move || {
+            database::insert_github_query_subscription(new, QueryMatcher::default())
+        })
+        .await?
     }
     .context("session was cleared or closed before the subscription could be saved")?;
     Ok(GithubQuerySubscribeResult {
@@ -357,7 +360,7 @@ pub async fn list_session_queries(session_id: &str) -> Result<Vec<GithubQuerySub
     let subscriptions = blocking_db(move || database::list_github_query_subscriptions(&id)).await?;
     Ok(subscriptions
         .into_iter()
-        .map(|subscription| GithubQuerySubscriptionView {
+        .map(|(subscription, history_read)| GithubQuerySubscriptionView {
             subscription_id: format!("ghq-{}", subscription.id),
             repository: format!("{}/{}", subscription.owner, subscription.repo),
             interpretation: parse_github_query(&subscription.query, None)
@@ -365,11 +368,7 @@ pub async fn list_session_queries(session_id: &str) -> Result<Vec<GithubQuerySub
                 .map(|query| query.interpretation()),
             query: subscription.query,
             follow: subscription.follow,
-            status: if subscription.active_from.is_some() {
-                "active"
-            } else {
-                "pending"
-            },
+            status: if history_read { "active" } else { "pending" },
         })
         .collect())
 }
@@ -1081,11 +1080,13 @@ impl<'a> FeedRange<'a> {
         }
     }
 
-    fn progress(self, through: String) -> database::GithubFeedProgress {
+    /// `complete`: the read proved its whole range read, not merely reached
+    /// its last timestamp.
+    fn progress(self, through: String, complete: bool) -> database::GithubFeedProgress {
         match self {
             Self::Main => database::GithubFeedProgress::Main(through),
             Self::Reconciled(_) => database::GithubFeedProgress::Reconciled(through),
-            Self::History(_) => database::GithubFeedProgress::History(through),
+            Self::History(_) => database::GithubFeedProgress::History { through, complete },
         }
     }
 }
@@ -1209,7 +1210,7 @@ async fn acquire_repository(
         // timestamp; restarting from its overlap rereads its whole second.
         let completed_range = until.filter(|_| reached_end || short_page);
         let through = completed_range.unwrap_or(&newest).to_owned();
-        let progress = range.progress(through);
+        let progress = range.progress(through, completed_range.is_some());
         blocking_db(move || {
             database::record_github_page(
                 item_owner,
@@ -2216,6 +2217,7 @@ mod tests {
     use axum::response::{IntoResponse, Response};
     use axum::routing::get;
     use axum::{Json, Router};
+    use mj_core::mailbox::GithubQueryChange;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Clone)]
@@ -4862,11 +4864,9 @@ mod tests {
         }
     }
 
-    fn matched(body: &MailboxEventBody) -> (u64, bool) {
+    fn matched(body: &MailboxEventBody) -> (u64, GithubQueryChange) {
         match body {
-            MailboxEventBody::GithubQueryMatch {
-                number, created, ..
-            } => (*number, *created),
+            MailboxEventBody::GithubQueryMatch { number, change, .. } => (*number, *change),
             other => panic!("not a query match: {other:?}"),
         }
     }
@@ -4935,8 +4935,8 @@ mod tests {
                 .iter()
                 .map(|(_, body)| matched(body))
                 .collect::<Vec<_>>(),
-            [(6, true)],
-            "existing matches stay silent; the item created while pending is reported"
+            [(6, GithubQueryChange::New)],
+            "existing matches stay silent; the item created while pending is reported as new"
         );
         let new = "2090-01-01T00:00:01Z";
         fixture
@@ -4956,7 +4956,7 @@ mod tests {
                 .iter()
                 .map(|(_, body)| matched(body))
                 .collect::<Vec<_>>(),
-            [(4, true), (6, true)]
+            [(4, GithubQueryChange::New), (6, GithubQueryChange::New)]
         );
         let MailboxEventBody::GithubQueryMatch {
             subscription_id,
@@ -5024,7 +5024,10 @@ mod tests {
                 .iter()
                 .map(|(_, body)| matched(body))
                 .collect::<Vec<_>>(),
-            [(10, false), (10, false)]
+            [
+                (10, GithubQueryChange::Entered),
+                (10, GithubQueryChange::Entered)
+            ]
         );
         // Re-reading the unchanged item through reconciliation reports nothing more.
         let before = fixture.fake.data.lock().await.feed_queries.len();
@@ -5039,6 +5042,210 @@ mod tests {
         .unwrap();
         assert!(fixture.fake.data.lock().await.feed_queries.len() > before);
         assert_eq!(fixture.matches().len(), 2);
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_subscription_reports_items_that_start_to_match_during_the_history_read() {
+        if !run_isolated_child(
+            "pending_subscription_reports_items_that_start_to_match_during_the_history_read",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-pending").await;
+        // An item whose earlier state is stored, and one whose is not.
+        let known = query_item(1, "open", &[], HISTORY_AT, HISTORY_AT, false);
+        database::upsert_github_seen_item(
+            "acme".into(),
+            "repo".into(),
+            parse_github_item(&known).unwrap(),
+        )
+        .unwrap();
+        fixture
+            .add(query_item(
+                1,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                "2090-01-01T00:00:01Z",
+                false,
+            ))
+            .await;
+        fixture
+            .add(query_item(
+                2,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                HISTORY_AT,
+                false,
+            ))
+            .await;
+        fixture
+            .add(query_item(
+                3,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                "2090-01-01T00:00:02Z",
+                false,
+            ))
+            .await;
+        let result = fixture.subscribe("is:issue label:bug", false).await;
+        assert_eq!(result.status, "pending");
+        fixture.poll().await;
+        assert_eq!(
+            fixture
+                .matches()
+                .iter()
+                .map(|(_, body)| matched(body))
+                .collect::<Vec<_>>(),
+            [
+                (1, GithubQueryChange::Entered),
+                (3, GithubQueryChange::Unconfirmed)
+            ],
+            "entered when the earlier state was known, unconfirmed when not; the untouched match stays silent"
+        );
+        assert_eq!(
+            list_session_queries(&fixture.session_id).await.unwrap()[0].status,
+            "active"
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn subscribing_reports_matches_committed_between_the_cutoff_and_the_insert() {
+        if !run_isolated_child(
+            "subscribing_reports_matches_committed_between_the_cutoff_and_the_insert",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-cutoff").await;
+        let cutoff = "2090-01-01T00:00:00Z";
+        for item in [
+            query_item(
+                1,
+                "open",
+                &["bug"],
+                "2090-01-01T00:00:05Z",
+                "2090-01-01T00:00:05Z",
+                false,
+            ),
+            query_item(
+                2,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                "2090-01-01T00:00:06Z",
+                false,
+            ),
+            query_item(3, "open", &["bug"], HISTORY_AT, HISTORY_AT, false),
+            query_item(
+                4,
+                "open",
+                &["docs"],
+                "2090-01-01T00:00:07Z",
+                "2090-01-01T00:00:07Z",
+                false,
+            ),
+        ] {
+            database::upsert_github_seen_item(
+                "acme".into(),
+                "repo".into(),
+                parse_github_item(&item).unwrap(),
+            )
+            .unwrap();
+        }
+        let requested_at_ms = DateTime::parse_from_rfc3339(cutoff)
+            .unwrap()
+            .timestamp_millis();
+        let subscribe = || {
+            subscribe_session_query_at(
+                &fixture.host,
+                &fixture.session_id,
+                "is:issue label:bug",
+                false,
+                Some(requested_at_ms),
+            )
+        };
+        let first = subscribe().await.unwrap();
+        let reported = |fixture: &QueryFixture| {
+            fixture
+                .matches()
+                .iter()
+                .map(|(_, body)| matched(body))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reported(&fixture),
+            [
+                (1, GithubQueryChange::New),
+                (2, GithubQueryChange::Unconfirmed)
+            ],
+            "only matches updated since the cutoff, created before it or not"
+        );
+        // The same request again finds the subscription and scans nothing.
+        assert_eq!(
+            subscribe().await.unwrap().subscription_id,
+            first.subscription_id
+        );
+        assert_eq!(reported(&fixture).len(), 2);
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn history_is_complete_only_after_its_range_is_read_through_ties_at_the_end() {
+        if !run_isolated_child(
+            "history_is_complete_only_after_its_range_is_read_through_ties_at_the_end",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-ties").await;
+        // More items than a page, all updated at the second the history ends.
+        let until = "2026-01-01T00:00:00Z";
+        for number in 1..=(ITEMS_PER_PAGE as u64 + 1) {
+            fixture
+                .add(query_item(number, "open", &[], HISTORY_AT, until, false))
+                .await;
+        }
+        assert_eq!(fixture.subscribe("is:issue", false).await.status, "pending");
+        // The second request fails: the first page ended exactly at `until`.
+        fixture.fake.data.lock().await.fail_feed_request = Some(2);
+        let stop = CancellationToken::new();
+        read_repository_history("acme", "repo", &fixture.api, &stop)
+            .await
+            .unwrap_err();
+        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
+        assert_eq!(cursor.history_through.as_deref(), Some(until));
+        assert_eq!(cursor.history_until.as_deref(), Some(until));
+        assert!(!cursor.history_complete, "tied items may remain");
+        assert_eq!(cursor.history_remaining(), Some((until, until)));
+        assert_eq!(
+            list_session_queries(&fixture.session_id).await.unwrap()[0].status,
+            "pending"
+        );
+        read_repository_history("acme", "repo", &fixture.api, &stop)
+            .await
+            .unwrap();
+        assert!(
+            database::github_repo_cursor("acme", "repo")
+                .unwrap()
+                .history_complete
+        );
+        assert_eq!(
+            database::load_github_seen_items("acme", "repo")
+                .unwrap()
+                .len(),
+            ITEMS_PER_PAGE + 1,
+            "the tied item beyond the first page is read"
+        );
+        assert_eq!(
+            list_session_queries(&fixture.session_id).await.unwrap()[0].status,
+            "active"
+        );
         fixture.server.abort();
     }
 

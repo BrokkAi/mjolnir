@@ -25,10 +25,11 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07 18:40Z) Design agreed with the user. Issues #1835 and #1836 filed.
 - [x] (2026-12-07 19:30Z) Code map gathered (see Context and Orientation).
 - [x] (2026-12-07) Milestone 1: query language (parser, matcher, interpretation text, golden tests).
-- [x] (2026-12-07) Milestone 2: store schema (revision 187, compatible) and data access (facets, history cursor, query subscriptions).
+- [x] (2026-12-07) Milestone 2: store schema (revision 187, breaking after review) and data access (facets, history cursor, query subscriptions).
 - [x] (2026-12-07) Milestone 3: watcher (facet recording, history read, activation, match detection, follow, poll set).
 - [x] (2026-12-07) Milestone 4: mailbox event type, rendering, relay protocol 110 and the older-worker text path. Landed before Milestones 2 and 3 because the store builds the event.
 - [x] (2026-12-07) Milestone 5: tool surface (`gh_subscribe` query form, `gh_unsubscribe`, `gh_subscriptions`) and daemon wiring; user documentation in `docs/src/content/docs/github-watch.md`.
+- [x] (2026-12-07) Review fixes: pending/active redesign (no activation step; `change` new/entered/unconfirmed), query normalization round trip and login validation, history completion with ties (`history_complete`), revision 187 classified breaking.
 - [ ] Milestone 6: validation in an isolated instance; review; commit and push.
 
 
@@ -43,8 +44,28 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - Observation: workers, not the daemon, render mailbox events, and a worker can be older than the daemon. Each event type therefore declares the minimum relay protocol that can render it; older workers get text that the daemon renders.
   Evidence: `MailboxEventBody::minimum_relay_protocol` (`mj-core/src/mailbox.rs:342`), used by `RelayCommand::minimum_protocol` (`mj-core/src/relay/snapshot.rs:335`); the comment there says "a report that carries them reaches it as text rendered here".
 
+- Observation (review): reporting only items created after the cutoff when the history read finished lost every existing item that started to match while it ran, and a feed page committed between the cutoff and the insert was never compared. Evidence: the review of da4cde027..823dd833b; covered now by `pending_subscription_reports_items_that_start_to_match_during_the_history_read` and `subscribing_reports_matches_committed_between_the_cutoff_and_the_insert`.
+
+- Observation (review): `history_through >= history_until` is not completion. A full page ending at `history_until` can leave tied items on the next page. Evidence: `history_is_complete_only_after_its_range_is_read_through_ties_at_the_end`.
+
 
 ## Decision Log
+
+- Decision (review revision, supersedes the activation rules in the earlier decisions on the history read and on the last history page): a subscription has no activation step. Every query subscription of a repository is evaluated on every stored write, pending or not. `active` versus `pending` is read only from the repository cursor's `history_complete`, which is the one owner of that fact. A write reports a match when the item's `updated_at` is not before the subscription's `created_at` and its new state matches, as `entered` (the stored earlier state is known and did not match), `new` (earlier state unknown and the item was created at or after the cutoff) or `unconfirmed` (earlier state unknown, item created before the cutoff). Inserting a subscription scans the repository's stored items updated since the cutoff in the same transaction. `GithubQueryMatch.created` became `change`.
+  Rationale: the review found that entries during the history read were lost (activation reported only created items) and that matches committed between the cutoff and the insert were lost. Reporting unknown earlier state as `unconfirmed` makes the remaining uncertainty visible instead of dropping it, and removing the activation step removes a second owner of "is this subscription on".
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+
+- Decision: history is complete only when its range is proved read (a short page or an item past `history_until`), recorded in an explicit `history_complete` column, and a restart at `history_until` re-reads that second.
+  Rationale: a full page whose last item is exactly at `history_until` left `history_through >= history_until` true while more tied items remained.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+
+- Decision: revision 187 is breaking, not compatible (supersedes the compatible classification above). It raises the minimum compatible revision to 187.
+  Rationale: an older writer's `/clear` would not delete query subscriptions, and an older feed writer would leave facets stale. Revision 187 is unpushed, so it is changed in place.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+
+- Decision: `author:` and `assignee:` values must be GitHub logins (letters, digits, hyphens, optionally ending in `[bot]`, or `app/<slug>`), repository parts use letters, digits, `-`, `_` and `.`, and `normalized()` quotes labels whenever bare text would be read differently. Every accepted input in the golden parses back to the same normalized text.
+  Rationale: the stored query text is the only representation, so it must round-trip.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
 
 - Decision: the extended `SubagentToolAction::SubscribeGithub` and the two new actions are not gated by a relay protocol check.
   Rationale: the daemon speaks the worker's relay protocol and a worker never runs a newer protocol than its daemon, so only a worker at protocol 110 or later can send the new forms, and it can only be served by a daemon that decodes them. An older worker's `{"target": ...}` still decodes (`target` is now optional, `query` and `follow` default), and the item form serializes exactly as before (test `subscribe_github_keeps_the_item_encoding_and_adds_the_query_form`).

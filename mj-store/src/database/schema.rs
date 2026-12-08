@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = CLOSE_KIND_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = GITHUB_QUERY_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4358,11 +4358,9 @@ PRAGMA user_version=171;"#)?;
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
         transaction.commit()?;
     }
-    // Compatible, O(1): adds two empty tables and two nullable columns on
-    // `github_watch_cursors` that an older daemon never reads, and widens the
-    // session-removal triggers to delete the new subscription rows. Downgrade is
-    // unsupported, and an older writer would only leave item facets stale for a
-    // feature it does not know about.
+    // Breaking, O(1): an older writer's `/clear` and session removal would not
+    // delete query subscriptions, and an older feed writer would leave item
+    // facets stale, so matches would be decided against the wrong state.
     if version < GITHUB_QUERY_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
@@ -4370,13 +4368,15 @@ PRAGMA user_version=171;"#)?;
             CREATE TABLE github_seen_item_facets(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, updated_at TEXT NOT NULL, state TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, PRIMARY KEY(owner, repo, number)) STRICT;
             ALTER TABLE github_watch_cursors ADD COLUMN history_until TEXT;
             ALTER TABLE github_watch_cursors ADD COLUMN history_through TEXT;
-            CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, active_from TEXT, query TEXT NOT NULL) STRICT;
+            ALTER TABLE github_watch_cursors ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, query TEXT NOT NULL) STRICT;
             CREATE INDEX github_query_subscriptions_session ON github_query_subscriptions(session_id);
             CREATE INDEX github_query_subscriptions_repo ON github_query_subscriptions(owner, repo);
             DROP TRIGGER IF EXISTS session_rows_deleted;
             DROP TRIGGER IF EXISTS session_rows_destroyed;
             CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN {deleted} END;
             CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN {destroyed} END;
+            UPDATE schema_compatibility SET minimum_compatible_version = {GITHUB_QUERY_REVISION} WHERE singleton = 1;
             INSERT INTO schema_migrations(version, applied_at) VALUES ({GITHUB_QUERY_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             PRAGMA user_version={GITHUB_QUERY_REVISION};
         "#, deleted = gone_session_rows_v187_sql("OLD"), destroyed = gone_session_rows_v187_sql("NEW")))?;
@@ -5390,7 +5390,7 @@ pub(super) fn restore_pre187_github_query(connection: &Connection) {
              DROP TABLE IF EXISTS github_seen_item_facets;",
         )
         .unwrap();
-    for column in ["history_until", "history_through"] {
+    for column in ["history_until", "history_through", "history_complete"] {
         if legacy_schema::table_has_column(connection, "github_watch_cursors", column).unwrap() {
             connection
                 .execute_batch(&format!(
@@ -6841,7 +6841,7 @@ mod reader_tests {
         }
         assert_eq!(
             read_schema_state(&connection).unwrap().minimum_compatible,
-            Some(CLOSE_KIND_REVISION)
+            Some(MINIMUM_COMPATIBLE_VERSION)
         );
     }
 
@@ -7840,8 +7840,8 @@ mod reader_tests {
         );
     }
 
-    /// Revision 187 is compatible: a revision-186 daemon still reads and writes
-    /// the store, and the new tables and columns leave existing rows alone.
+    /// Revision 187 is breaking: a revision-186 daemon is refused, and the new
+    /// tables and columns leave existing rows alone.
     #[test]
     fn revision_187_adds_github_query_state_beside_existing_watch_rows() {
         let directory = tempfile::tempdir().unwrap();
@@ -7868,7 +7868,7 @@ mod reader_tests {
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
-        state.ensure_supported_by(CLOSE_KIND_REVISION).unwrap();
+        assert!(state.ensure_supported_by(CLOSE_KIND_REVISION).is_err());
         let (title, history_until, history_through): (String, Option<String>, Option<String>) =
             connection
                 .query_row(

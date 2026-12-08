@@ -210,7 +210,32 @@ fn login(term: &str, value: &str) -> Result<String> {
         !login.starts_with('@'),
         "unsupported search term `{term}`; @me and @-prefixed names are not supported, use the login"
     );
+    ensure!(
+        valid_login(&login),
+        "the term `{term}` needs a GitHub login: letters, digits and hyphens, optionally ending in [bot], or app/<name>"
+    );
     Ok(login)
+}
+
+/// GitHub login syntax: letters, digits and hyphens, optionally ending in
+/// `[bot]`, or `app/<slug>`.
+fn valid_login(login: &str) -> bool {
+    let name = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    match login.strip_prefix("app/") {
+        Some(slug) => name(slug),
+        None => name(login.strip_suffix("[bot]").unwrap_or(login)),
+    }
+}
+
+/// Repository owners and names use these characters only.
+fn valid_repository_part(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Lowercase words of `text`, split on anything that is not a letter or digit.
@@ -258,7 +283,7 @@ impl Builder {
                     bail!("the term `{token}` must name a repository as repo:owner/name");
                 };
                 ensure!(
-                    !owner.is_empty() && !repo.is_empty() && !repo.contains('/'),
+                    valid_repository_part(owner) && valid_repository_part(repo),
                     "the term `{token}` must name a repository as repo:owner/name"
                 );
                 let new = (owner.to_owned(), repo.to_owned());
@@ -421,10 +446,15 @@ fn has(list: &[String], name: &str) -> bool {
     list.iter().any(|item| item.eq_ignore_ascii_case(name))
 }
 
+/// A label as `normalized()` writes it: quoted whenever bare text would be
+/// read differently, such as a space, comma or colon, a leading `-`, or a
+/// reserved operator word. Parsing never produces a label with a quote in it.
 fn quote_if_needed(value: &str) -> String {
     if value
         .chars()
-        .any(|c| c.is_whitespace() || c == ',' || c == ':')
+        .any(|c| c.is_whitespace() || matches!(c, ',' | ':' | '(' | ')'))
+        || value.starts_with('-')
+        || matches!(value, "OR" | "AND" | "NOT")
     {
         format!("\"{value}\"")
     } else {
@@ -693,6 +723,17 @@ mod tests {
             "!!!",
             "repo:acme",
             "repo:acme/widgets/extra",
+            "is:issue \"OR\" label:\"OR\"",
+            "-author:\"alice bob\"",
+            "author:alice bob",
+            "author:dependabot[bot] -author:app/renovate assignee:octo-cat",
+            "author:-alice",
+            "assignee:a_b",
+            "label:\"a,b\" label:\"x:y\" label:\"-neg\" -label:\"w z\"",
+            "\"foo:bar\"",
+            "\"-x\"",
+            "\"(paren)\" label:\"(x)\"",
+            "repo:\"a b/c\"",
         ];
         let mut output = String::new();
         for input in inputs {
@@ -703,11 +744,13 @@ mod tests {
                     // `sort:` is ignored, so the canonical form drops it.
                     let mut canonical = query.clone();
                     canonical.sort_ignored.clear();
+                    let reparsed = parse_github_query(&normalized, None).unwrap();
                     assert_eq!(
-                        parse_github_query(&normalized, None).unwrap(),
-                        canonical,
+                        reparsed, canonical,
                         "normalized form must parse back to the same query: {normalized}"
                     );
+                    assert_eq!(reparsed.normalized(), normalized);
+                    assert_eq!(reparsed.interpretation(), canonical.interpretation());
                     writeln!(output, "  normalized: {normalized}").unwrap();
                     writeln!(output, "  interpretation: {}", query.interpretation()).unwrap();
                 }

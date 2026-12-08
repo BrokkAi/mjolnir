@@ -334,8 +334,7 @@ pub enum MailboxEventBody {
         title: String,
         author: String,
         body: String,
-        /// A new item, not an existing one that now matches.
-        created: bool,
+        change: GithubQueryChange,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
     },
@@ -401,6 +400,19 @@ impl MailboxEventBody {
             Self::GithubQueryMatch { .. } => crate::relay::RELAY_GITHUB_QUERY_MATCH_PROTOCOL,
         }
     }
+}
+
+/// How an item came to match a GitHub query subscription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubQueryChange {
+    /// Created after the subscription and matching.
+    New,
+    /// Known not to have matched before, and now does.
+    Entered,
+    /// Matches, but its earlier state was not read yet, so it may already have
+    /// matched when the session subscribed.
+    Unconfirmed,
 }
 
 /// Lifecycle changes that the GitHub watcher reports for a session's PR.
@@ -865,22 +877,30 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
             title,
             author,
             body,
-            created,
+            change,
             repo,
         } => {
             let phrase = item_kind_phrase(*item_kind);
             let reference = item_reference(repo.as_deref(), *number);
             let title = escape_untrusted(title);
-            let header = if *created {
-                format!(
+            let header = match change {
+                GithubQueryChange::New => format!(
                     "New {phrase} {reference} matches your GitHub query {subscription_id}: \"{title}\""
-                )
-            } else {
-                let mut capitalized = phrase.to_owned();
-                capitalized[..1].make_ascii_uppercase();
-                format!(
-                    "{capitalized} {reference} now matches your GitHub query {subscription_id}: \"{title}\""
-                )
+                ),
+                GithubQueryChange::Entered => {
+                    let mut capitalized = phrase.to_owned();
+                    capitalized[..1].make_ascii_uppercase();
+                    format!(
+                        "{capitalized} {reference} now matches your GitHub query {subscription_id}: \"{title}\""
+                    )
+                }
+                GithubQueryChange::Unconfirmed => {
+                    let mut capitalized = phrase.to_owned();
+                    capitalized[..1].make_ascii_uppercase();
+                    format!(
+                        "{capitalized} {reference} matches your GitHub query {subscription_id}: \"{title}\""
+                    )
+                }
             };
             let opened = format!("Opened by {}.", escape_untrusted(author));
             let body = if body.is_empty() {
@@ -888,10 +908,13 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
             } else {
                 format!("{opened}\n{body}")
             };
-            let context = format!(
+            let mut context = format!(
                 "You subscribed with gh_subscribe(query: {}). Cancel with gh_unsubscribe(\"{subscription_id}\").",
                 quoted_title(query)
             );
+            if *change == GithubQueryChange::Unconfirmed {
+                context.push_str(" Mjolnir had not read this item's earlier state yet, so it may already have matched when you subscribed.");
+            }
             let mut capitalized = phrase.to_owned();
             capitalized[..1].make_ascii_uppercase();
             let transcript_line = format!(
@@ -1506,7 +1529,7 @@ mod tests {
                 title: "Crash when resizing <window>".into(),
                 author: "alice".into(),
                 body: "The window crashes on resize.\nSteps: <resize it>.".into(),
-                created: true,
+                change: GithubQueryChange::New,
                 repo: None,
             }),
             event(MailboxEventBody::GithubQueryMatch {
@@ -1517,7 +1540,18 @@ mod tests {
                 title: "Speed up the parser".into(),
                 author: "bob".into(),
                 body: String::new(),
-                created: false,
+                change: GithubQueryChange::Entered,
+                repo: Some("acme/widgets".into()),
+            }),
+            event(MailboxEventBody::GithubQueryMatch {
+                subscription_id: "ghq-3".into(),
+                query: "repo:acme/widgets is:issue".into(),
+                item_kind: GithubItemKind::Issue,
+                number: 78,
+                title: "Older item".into(),
+                author: "carol".into(),
+                body: "Seen while the repository was still being read.".into(),
+                change: GithubQueryChange::Unconfirmed,
                 repo: Some("acme/widgets".into()),
             }),
             MailboxEvent {

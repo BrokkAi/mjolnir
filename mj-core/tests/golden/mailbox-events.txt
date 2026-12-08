@@ -152,6 +152,11 @@ PR acme/widgets#77 now matches your GitHub query ghq-2: "Speed up the parser"
 You subscribed with gh_subscribe(query: "repo:acme/widgets is:pr label:\"needs review\""). Cancel with gh_unsubscribe("ghq-2").
   > Opened by bob.
 
+Issue acme/widgets#78 matches your GitHub query ghq-3: "Older item"
+You subscribed with gh_subscribe(query: "repo:acme/widgets is:issue"). Cancel with gh_unsubscribe("ghq-3"). Mjolnir had not read this item's earlier state yet, so it may already have matched when you subscribed.
+  > Opened by carol.
+  > Seen while the repository was still being read.
+
 External event:
   > A plain event.
 </untrusted-mailbox-events>

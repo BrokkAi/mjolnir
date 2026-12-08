@@ -1077,7 +1077,7 @@ mod tests {
                 title: "Crash in <widget>".into(),
                 author: "alice".into(),
                 body: "It crashes.".into(),
-                created: true,
+                change: mj_core::mailbox::GithubQueryChange::New,
                 repo: None,
             },
         };
