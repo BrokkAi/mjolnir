@@ -221,6 +221,15 @@ func testRuntimeStateWithManager(t *testing.T, manager *testRemoteManager) *Runt
 			controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
 			recovery, upgrades.Observer(), nil, testControllerLoader,
 		)
+		// Rust's `test_runtime_state_with_live_upgrade` follows the committed
+		// state of the child's own store in a durable-startup test.
+		if os.Getenv("MJ_TEST_DURABLE_STARTUP") != "" {
+			committed, err := store.SubscribeCommittedState()
+			if err != nil {
+				t.Fatalf("subscribe to the committed state: %v", err)
+			}
+			state.committed = committed
+		}
 	})
 	return state
 }

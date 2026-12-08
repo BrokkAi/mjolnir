@@ -26,7 +26,49 @@ func guardianJSON(t *testing.T, text string) any {
 }
 
 func TestGuardianRequestsRemainSupportedOnProtocol82Workers(t *testing.T) {
-	t.Skip("needs relay protocol 82 (RelayRequest::GuardianRequests) in core, which predates it (not yet synced)")
+	oldWorker := RelayVersionRange{Min: RelayGuardianReviewProtocol, Max: RelayGuardianReviewProtocol}
+	previous, ok := RelayVersionRangeCurrent.Negotiate(oldWorker)
+	if !ok {
+		t.Fatal("the current range does not negotiate with a protocol 82 worker")
+	}
+	current, ok := RelayVersionRangeCurrent.Negotiate(RelayVersionRangeCurrent)
+	if !ok {
+		t.Fatal("the current range does not negotiate with itself")
+	}
+	if previous != 82 {
+		t.Fatalf("previous = %d, want 82", previous)
+	}
+	if current != RelayProtocolVersion {
+		t.Fatalf("current = %d, want %d", current, RelayProtocolVersion)
+	}
+	for _, request := range []RelayRequest{
+		RelayRequestGuardianRequests{},
+		RelayRequestCompleteGuardianRequest{Result: GuardianReviewResult{
+			RequestID: "review",
+			Decision:  GuardianReviewOutcomeUseAcpFallback{Stage1Score: nil},
+		}},
+	} {
+		if RelayRequestSupportedAt(request, previous-1) {
+			t.Errorf("%T is supported before protocol %d", request, previous)
+		}
+		if !RelayRequestSupportedAt(request, previous) {
+			t.Errorf("%T is not supported at protocol %d", request, previous)
+		}
+		if !RelayRequestSupportedAt(request, current) {
+			t.Errorf("%T is not supported at protocol %d", request, current)
+		}
+		wire, err := SerdeJSON(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := UnmarshalRelayRequestJSON(wire)
+		if err != nil {
+			t.Fatalf("%s: %v", wire, err)
+		}
+		if !reflect.DeepEqual(decoded, request) {
+			t.Errorf("decoded %#v from %s, want %#v", decoded, wire, request)
+		}
+	}
 }
 
 func TestGuardianProtocol82RequestOmitsTheOptionalProjectInstructions(t *testing.T) {

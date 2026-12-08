@@ -1482,9 +1482,6 @@ func TestTheToolCallBoundReadsTheVariableItsMessageAdvertises(t *testing.T) {
 	// mj-worker-staging/src/worker_binary/launch.rs; the Go daemon's copy is
 	// that module's port.
 	carried, err := os.ReadFile(filepath.Join("..", "workerstaging", "worker_binary_launch.go"))
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("needs mj-worker-staging (not yet ported)")
-	}
 	if err != nil {
 		t.Fatalf("read the launch configuration that carries the knob: %v", err)
 	}
