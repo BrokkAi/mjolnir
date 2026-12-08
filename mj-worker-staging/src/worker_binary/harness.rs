@@ -70,7 +70,12 @@ pub fn preflight_harness(
         let ssh = SshTarget::from(ssh);
         if ssh.os.is_windows() {
             // A Windows session takes its harness from the host as it is
-            // (`HarnessRuntimePolicy::Ambient`), so only Git is checked.
+            // (`HarnessRuntimePolicy::Ambient`), so only Git is checked, after
+            // the harness is known to have a Windows launch at all.
+            mj_core::harness_runtime::windows_ambient_launch(
+                profile.kind,
+                mj_core::config::ExecutionPolicy::ConfiguredApprovals,
+            )?;
             return execute_checked(
                 executor,
                 crate::targets::ssh_windows_direct_command(

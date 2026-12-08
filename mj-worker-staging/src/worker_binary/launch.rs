@@ -334,11 +334,12 @@ pub fn worker_launch_config_with_checkout(
             profile.kind.display_name()
         );
     }
-    // A Windows host has no `sh` for the generated launcher: where the harness
-    // has an npm bridge, run that executable from `PATH` (`Ambient`).
-    let (bridge_command, bridge_args) = match mj_core::harness_runtime::npm_bridge(profile.kind) {
-        Some(bridge) if backend.host_os().is_windows() => (bridge.command.to_owned(), Vec::new()),
-        _ => bridge_launch(profile.kind, execution_policy),
+    // A Windows host has no `sh` for the generated launcher: it runs the
+    // harness's own executable from `PATH` (`Ambient`).
+    let (bridge_command, bridge_args) = if backend.host_os().is_windows() {
+        mj_core::harness_runtime::windows_ambient_launch(profile.kind, execution_policy)?
+    } else {
+        bridge_launch(profile.kind, execution_policy)
     };
     let podman_container = backend.container_engine() == Some("podman");
     let nitro_build_cache =

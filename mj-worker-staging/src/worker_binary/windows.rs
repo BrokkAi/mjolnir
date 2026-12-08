@@ -22,7 +22,8 @@
 
 use super::*;
 use mj_core::targets::{
-    SshTrafficClass, powershell_literal, ssh_windows_direct_command, ssh_windows_powershell_command,
+    SshTrafficClass, powershell_literal, ssh_windows_direct_command_in_home,
+    ssh_windows_powershell_command,
 };
 
 /// The Windows `tar.exe`, by absolute path so a `PATH` entry (Git for
@@ -199,7 +200,7 @@ pub(super) fn install_worker_over_windows_ssh(
         ],
         false,
     )?;
-    let command = ssh_windows_direct_command(
+    let command = ssh_windows_direct_command_in_home(
         SshTrafficClass::Control,
         ssh,
         &[
@@ -217,7 +218,7 @@ pub(super) fn install_worker_over_windows_ssh(
     targets::checked_command_output(&command, output)?;
     // `profile_home` is the directory the tar unpacks into, created above.
     let mut archive = profile_archive(profile_stage)?;
-    let command = ssh_windows_direct_command(
+    let command = ssh_windows_direct_command_in_home(
         SshTrafficClass::Bulk,
         ssh,
         &[
@@ -499,7 +500,9 @@ mod tests {
         let (private, files) = &seen[1];
         assert_eq!(
             private,
-            &format!(r#""C:\WINDOWS\system32\tar.exe" "-xf" "-" "-C" "{root}""#)
+            &format!(
+                r#"cd /d "%USERPROFILE%" && "C:\WINDOWS\system32\tar.exe" "-xf" "-" "-C" "{root}""#
+            )
         );
         let mut unpacked = std::collections::BTreeMap::new();
         for entry in tar::Archive::new(files.as_slice()).entries().unwrap() {
@@ -514,7 +517,9 @@ mod tests {
         let (tar, archive) = &seen[2];
         assert_eq!(
             tar,
-            &format!(r#""C:\WINDOWS\system32\tar.exe" "-xzf" "-" "-C" "{home}""#)
+            &format!(
+                r#"cd /d "%USERPROFILE%" && "C:\WINDOWS\system32\tar.exe" "-xzf" "-" "-C" "{home}""#
+            )
         );
         let mut unpacked = std::collections::BTreeMap::new();
         let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()));
@@ -527,5 +532,22 @@ mod tests {
         assert_eq!(unpacked["config.toml"], "model = \"m\"\n");
         assert_eq!(unpacked["auth.json"], "login");
         assert_eq!(unpacked["skills/one/SKILL.md"], "skill");
+    }
+
+    // The worker's root is relative to the profile directory, which OpenSSH
+    // need not start in.
+    #[test]
+    fn the_installed_worker_probe_changes_into_the_profile_directory() {
+        let host = Host::new(&[]);
+        let root = format!(r".local\share\hel\workers\{SESSION}");
+        assert!(
+            super::super::process::worker_binary_probe_failure(&host, &windows_locator(), &root)
+                .is_none()
+        );
+        let seen = host.seen.lock().unwrap();
+        assert_eq!(
+            seen[0].0,
+            format!(r#"cd /d "%USERPROFILE%" && "{root}\hel.exe" "--version""#)
+        );
     }
 }

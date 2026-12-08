@@ -530,8 +530,8 @@ impl CommandSpec {
             ssh::configure_stdin_lifetime(&mut command.args);
         }
         // A Windows command line is not POSIX shell text: it takes no `sh -c`
-        // gzip wrapper and no start marker (a stream's writer then does not
-        // wait for one; see `stream_command_with_stdin`).
+        // gzip wrapper. Its start marker is printed the Windows way (see
+        // `windows_line_with_start_marker`).
         let windows = self.is_windows_command();
         if windows {
             ensure!(
@@ -548,11 +548,14 @@ impl CommandSpec {
         // The remote command line is the last argument of every `ssh` session
         // the builders in `targets/ssh.rs` make; `scp` has none.
         if marker
-            && !windows
             && self.program == "ssh"
             && let Some(line) = command.args.last_mut()
         {
-            *line = with_start_marker(line);
+            *line = if windows {
+                self.windows_line_with_start_marker(line)?
+            } else {
+                with_start_marker(line)
+            };
             command.ssh_start_marker = true;
         }
         Ok(SessionCommand {
@@ -654,6 +657,26 @@ pub(crate) mod fake_ssh {
         /// `run-then-255` (runs the command, then fails like a dropped
         /// connection). Attempts past the plan just run.
         pub(crate) fn new(plan: &[&str]) -> Self {
+            Self::with_runner(plan, r#"exec sh -c "$last""#)
+        }
+
+        /// A fake whose host is Windows: `cmd.exe` prints the start marker with
+        /// `echo`, so its line ends in `\r\n`. The command it runs counts its
+        /// stdin (`wc -c`), and only a line that starts with the `echo` marker
+        /// is accepted.
+        pub(crate) fn windows(plan: &[&str]) -> Self {
+            Self::with_runner(
+                plan,
+                r#"case "$last" in
+      "echo MJOLNIR-SSH-SESSION-STARTED& "*) ;;
+      *) echo "no start marker: $last" >&2; exit 97 ;;
+    esac
+    printf 'MJOLNIR-SSH-SESSION-STARTED\r\n'
+    exec wc -c"#,
+            )
+        }
+
+        fn with_runner(plan: &[&str], runner: &str) -> Self {
             let directory = tempfile::tempdir().expect("fake ssh directory");
             let script = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -680,15 +703,34 @@ case "$(sed -n "$((count + 1))p" "$dir/plan")" in
     sh -c "$last"
     echo 'Read from remote host fake-host: Connection reset by peer' >&2
     exit 255 ;;
-  *) exec sh -c "$last" ;;
+  *) RUNNER ;;
 esac
-"#;
+"#
+            .replace("RUNNER", runner);
             let path = directory.path().join("ssh");
             fs::write(&path, script).unwrap();
             fs::write(directory.path().join("plan"), plan.join("\n")).unwrap();
             use std::os::unix::fs::PermissionsExt as _;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             Self { directory }
+        }
+
+        /// A direct command on the fake Windows host (see [`Self::windows`]).
+        pub(crate) fn windows_command(&self, args: &[&str]) -> CommandSpec {
+            let ssh = SshTarget {
+                destination: "fake-host".to_owned(),
+                ssh_args: Vec::new(),
+                os: SshHostOs::Windows,
+            };
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let mut command = ssh_windows_direct_command(SshTrafficClass::Control, &ssh, &args)
+                .purpose("run through the fake Windows ssh");
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env.insert(
+                "PATH".to_owned(),
+                format!("{}:{path}", self.directory.path().display()),
+            );
+            command
         }
 
         /// An `ssh` session command for `remote` on the fake host.
@@ -5454,6 +5496,38 @@ mod executor_tests {
             assert_eq!(bytes, payload.len());
         }
         set_ssh_connection_sharing_for_test(None);
+    }
+
+    /// A Windows upload waits for its session's start marker like a POSIX one
+    /// (`cmd.exe` prints it with a `\r\n`), so a refusal that came first
+    /// never consumed the caller's stream: the archive reaches `tar.exe` whole.
+    #[test]
+    fn a_refused_windows_upload_is_retried_and_receives_all_its_input_once() {
+        let _guard = ssh::SHARING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _fast_retries = FastRetries::new();
+        set_ssh_connection_sharing_for_test(Some(SshSharingForTest::Disabled));
+        let payload: Vec<u8> = (0..300 * 1024).map(|index| (index % 251) as u8).collect();
+        let fake = fake_ssh::FakeSsh::windows(&["refuse-session", "refuse-auth"]);
+        let command = fake.windows_command(&[r"C:\Windows\System32\tar.exe", "-xf", "-"]);
+        let mut input = std::io::Cursor::new(payload.clone());
+        let output = ProcessExecutor
+            .execute_with_stdin(&command, &mut input)
+            .expect("the third attempt starts");
+        set_ssh_connection_sharing_for_test(None);
+        assert_eq!(
+            output.status,
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // `wc -c` counts what arrived; the marker and its `\r` were stripped.
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            payload.len().to_string()
+        );
+        assert_eq!(fake.attempts(), 3);
     }
 
     // Hard-won: #1583: a command still running after EOF was reported as a stalled stdin stream.

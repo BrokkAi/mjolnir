@@ -1913,6 +1913,14 @@ mod tests {
             let launch = WorkerLaunchConfig::read(&launch_path).unwrap();
             assert!(!launch.agent_mailboxes_enabled && launch.reviewer_launch.is_none());
             assert!(launch.project_memory.is_none());
+            // The harness's own executable on `PATH`, never `sh -c`.
+            let (command, args) = if kind == HarnessKind::Claude {
+                ("claude-agent-acp", Vec::new())
+            } else {
+                ("kimi", vec!["acp".to_owned()])
+            };
+            assert_eq!(launch.bridge_command, Path::new(command), "{kind:?}");
+            assert_eq!(launch.bridge_args, args, "{kind:?}");
             // No Mjolnir MCP server or launch record exists to mark.
             for name in [
                 mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV,

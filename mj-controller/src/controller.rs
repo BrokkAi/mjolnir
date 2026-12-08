@@ -1191,6 +1191,15 @@ impl Controller {
         if create_managed_worktree == Some(true) && !is_bare_project_target(template) {
             bail!("managed worktree creation requires a bare Git project");
         }
+        if template.ssh_host_os().is_windows() {
+            // Before any session record: a harness with no Windows launch
+            // would otherwise fail only when the worker starts.
+            mj_core::harness_runtime::windows_ambient_launch(
+                profile.kind,
+                mj_core::config::ExecutionPolicy::ConfiguredApprovals,
+            )
+            .map_err(|error| mj_core::refusal::Refusal::unusable(error.to_string()))?;
+        }
         if create_managed_worktree == Some(true) && template.ssh_host_os().is_windows() {
             return Err(mj_core::refusal::Refusal::unusable(
                 "a managed clone is not yet supported on Windows targets (#1791); \

@@ -957,6 +957,11 @@ impl TargetTemplate {
 
     pub(super) fn validate(&self, id: &str) -> Result<()> {
         validate_id("target template", id)?;
+        // Also refused where machines resolve into targets; this covers a
+        // template built another way.
+        if self.ssh_host_os().is_windows() && !matches!(self, Self::SshBare { .. }) {
+            bail!("target {id:?}: a Windows SSH machine runs a bare harness only");
+        }
         if matches!(
             self,
             Self::AppleContainer { .. } | Self::SshAppleContainer { .. } | Self::SshNitro { .. }

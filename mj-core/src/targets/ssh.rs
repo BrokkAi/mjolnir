@@ -1488,14 +1488,23 @@ impl StartScan {
             ScanState::Passing => out.extend_from_slice(chunk),
             ScanState::Matching => {
                 self.held.extend_from_slice(chunk);
-                let marker = SSH_START_MARKER.as_bytes();
-                let compared = self.held.len().min(marker.len());
-                if self.held[..compared] != marker[..compared] {
+                // The marker line ends in `\n`, or in `\r\n` where the shell
+                // is `cmd.exe`. Decide as soon as the bytes so far do.
+                let name = SSH_START_MARKER.trim_end().as_bytes();
+                let compared = self.held.len().min(name.len());
+                let consumed = if self.held[..compared] != name[..compared] {
+                    Some(0)
+                } else {
+                    match self.held.get(name.len()..) {
+                        Some([b'\n', ..]) => Some(name.len() + 1),
+                        Some([b'\r', b'\n', ..]) => Some(name.len() + 2),
+                        Some([b'\r']) | Some([]) | None => None,
+                        Some(_) => Some(0),
+                    }
+                };
+                if let Some(consumed) = consumed {
                     self.state = ScanState::Passing;
-                    out.append(&mut self.held);
-                } else if self.held.len() >= marker.len() {
-                    self.state = ScanState::Passing;
-                    out.extend_from_slice(&self.held[marker.len()..]);
+                    out.extend_from_slice(&self.held[consumed..]);
                     self.held.clear();
                 }
             }
@@ -4274,6 +4283,53 @@ printf done > "$1""#,
         assert_eq!(out, b"MJOLN");
         let mut scan = StartScan::new();
         assert!(!scan.push(b"", &mut Vec::new()), "no byte, no start");
+    }
+
+    /// `cmd.exe`'s `echo` ends its line with `\r\n`; the marker is stripped
+    /// whole, and a lone `\r` is ordinary output.
+    #[test]
+    fn a_crlf_start_marker_is_stripped_however_it_is_split_across_reads() {
+        let name = SSH_START_MARKER.trim_end();
+        let stream = format!("{name}\r\npayload\r\nmore");
+        for split in 1..stream.len() {
+            let mut scan = StartScan::new();
+            let mut out = Vec::new();
+            let (head, tail) = stream.as_bytes().split_at(split);
+            assert!(scan.push(head, &mut out));
+            assert!(!scan.push(tail, &mut out));
+            scan.finish(&mut out);
+            assert_eq!(out, b"payload\r\nmore", "split at {split}");
+        }
+        // Right between the `\r` and the `\n`, and one byte at a time.
+        let mut scan = StartScan::new();
+        let mut out = Vec::new();
+        scan.push(format!("{name}\r").as_bytes(), &mut out);
+        assert!(out.is_empty(), "held: the `\\n` may follow");
+        scan.push(b"\nok", &mut out);
+        assert_eq!(out, b"ok");
+        let mut scan = StartScan::new();
+        let mut out = Vec::new();
+        for byte in stream.as_bytes() {
+            scan.push(&[*byte], &mut out);
+        }
+        assert_eq!(out, b"payload\r\nmore");
+        // A lone `\r` is not the marker.
+        for text in [format!("{name}\rX"), "foo".to_owned()] {
+            let mut scan = StartScan::new();
+            let mut out = Vec::new();
+            scan.push(text.as_bytes(), &mut out);
+            scan.finish(&mut out);
+            assert_eq!(out, text.as_bytes());
+        }
+        let mut scan = StartScan::new();
+        let mut out = Vec::new();
+        scan.push(format!("{name}\r").as_bytes(), &mut out);
+        scan.finish(&mut out);
+        assert_eq!(
+            out,
+            format!("{name}\r").as_bytes(),
+            "a stream ending inside it"
+        );
     }
 
     fn plain_target(destination: &str) -> SshTarget {

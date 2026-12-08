@@ -1652,6 +1652,58 @@ fn a_managed_clone_on_a_windows_target_is_refused_when_the_session_is_registered
     assert!(error.contains("#1791"), "{error}");
 }
 
+// A harness whose launcher needs a POSIX shell is refused before any session
+// record exists, not when the worker would start.
+#[test]
+fn a_harness_with_no_windows_launch_is_refused_when_the_session_is_registered() {
+    const MARKER: &str = "MJ_TEST_WINDOWS_HARNESS";
+    if std::env::var_os(MARKER).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        run_registration_child(
+            MARKER,
+            "a_harness_with_no_windows_launch_is_refused_when_the_session_is_registered",
+            directory.path(),
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let mut config = windows_target_config();
+    for (id, kind) in [
+        ("opencode", HarnessKind::OpenCode),
+        ("dsh", HarnessKind::Dsh),
+        ("antigravity", HarnessKind::Antigravity),
+    ] {
+        config.profiles.insert(
+            id.into(),
+            mj_core::config::HarnessProfile::new(kind, PathBuf::from("/home/dev/.harness")),
+        );
+    }
+    let mut controller = Controller {
+        config,
+        state: State::default(),
+    };
+    for id in ["opencode", "dsh", "antigravity"] {
+        let error = controller
+            .register_session_with_resources(
+                id,
+                "",
+                "winbox",
+                "windows session",
+                SessionLaunchOptions {
+                    project_directory: Some(PathBuf::from(r"C:\Users\dev\repo")),
+                    ..launch_options(Vec::new())
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not yet supported on Windows targets"),
+            "{id}: {error}"
+        );
+    }
+    assert!(controller.state.sessions.is_empty());
+}
+
 fn run_registration_child(marker: &str, test: &str, data_directory: &Path) {
     IsolatedTest::new(format!("controller::tests::{test}"))
         .env(marker, "1")

@@ -10,16 +10,16 @@
 use super::*;
 use mj_core::target_path::{join_for_ssh, text_for_ssh};
 use mj_core::targets::{
-    SshHostOs, SshTrafficClass, powershell_literal, ssh_windows_direct_command,
+    SshHostOs, SshTrafficClass, powershell_literal, ssh_windows_direct_command_in_home,
     ssh_windows_powershell_command,
 };
 
-/// PowerShell that resolves a path relative to the login home. .NET and
-/// native programs started from PowerShell use the process directory, which
-/// for an SSH session is not guaranteed to be the home, so every relative
-/// target path is anchored explicitly.
-pub const POWERSHELL_HOME_PATH: &str =
-    "function P($p) { if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $HOME $p } }; ";
+/// PowerShell that resolves a path relative to the user's profile directory.
+/// .NET and native programs started from PowerShell use the process directory,
+/// which for an SSH session is not guaranteed to be the home, so every
+/// relative target path is anchored explicitly. The base is `%USERPROFILE%`,
+/// the one the direct commands change into (`ssh_windows_direct_command_in_home`).
+pub const POWERSHELL_HOME_PATH: &str = "function P($p) { if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) $p } }; ";
 
 /// How often cleanup retries a path a dying process still holds, and how many
 /// times: 20 attempts 250 ms apart. A live `hel.exe worker proxy` of the
@@ -61,7 +61,7 @@ pub fn windows_worker_command(
 ) -> CommandSpec {
     let mut argv = vec![windows_worker_binary(worker_root), "worker".to_owned()];
     argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-    ssh_windows_direct_command(class, ssh, &argv)
+    ssh_windows_direct_command_in_home(class, ssh, &argv)
 }
 
 /// The detached start: `hel.exe worker launch` starts the worker outside the
@@ -117,12 +117,16 @@ pub fn windows_worker_probe_command(ssh: &SshTarget, worker_root: &str) -> Comma
         let root = powershell_literal(worker_root)?;
         let startup = powershell_literal(mj_core::relay::WORKER_STARTUP_FILE)?;
         let exit = powershell_literal(mj_core::relay::WORKER_EXIT_FILE)?;
+        // The records are UTF-8 JSON and the reader parses bytes, so they are
+        // written as bytes: `ReadAllText` and `Console.Out` would round-trip
+        // them through the console code page and corrupt non-ASCII paths.
         Ok(format!(
-            "{POWERSHELL_HOME_PATH}$r = P {root}; \
-             function ReadRecord($n) {{ $f = Join-Path $r $n; if ((Test-Path -LiteralPath $f -PathType Leaf) -and (Get-Item -LiteralPath $f).Length -gt 0) {{ [IO.File]::ReadAllText($f) }} else {{ 'null' }} }}; \
+            "{POWERSHELL_HOME_PATH}$r = P {root}; $o = [Console]::OpenStandardOutput(); \
+             function WriteText($t) {{ $b = [Text.Encoding]::UTF8.GetBytes($t); $o.Write($b, 0, $b.Length) }}; \
+             function WriteRecord($n) {{ $f = Join-Path $r $n; if ((Test-Path -LiteralPath $f -PathType Leaf) -and (Get-Item -LiteralPath $f).Length -gt 0) {{ $b = [IO.File]::ReadAllBytes($f); $o.Write($b, 0, $b.Length) }} else {{ WriteText 'null' }} }}; \
              $h = Join-Path $r 'hel.exe'; $holder = ''; \
              if (Test-Path -LiteralPath $h -PathType Leaf) {{ $holder = (& $h worker holder --root $r | Out-String).Trim(); if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} }}; \
-             [Console]::Out.Write('{{\"startup\":' + (ReadRecord {startup}) + ',\"exit\":' + (ReadRecord {exit}) + ',\"pids\":[' + $holder + ']}}')"
+             WriteText '{{\"startup\":'; WriteRecord {startup}; WriteText ',\"exit\":'; WriteRecord {exit}; WriteText (',\"pids\":[' + $holder + ']}}'); $o.Flush()"
         ))
     })();
     ssh_windows_powershell_command(SshTrafficClass::Control, ssh, script)
@@ -181,9 +185,11 @@ pub fn windows_worker_exit_record_command(ssh: &SshTarget, worker_root: &str) ->
     let script = (|| -> Result<String> {
         let root = powershell_literal(worker_root)?;
         let exit = powershell_literal(mj_core::relay::WORKER_EXIT_FILE)?;
+        // Bytes, as in `windows_worker_probe_command`.
         Ok(format!(
-            "{POWERSHELL_HOME_PATH}$f = Join-Path (P {root}) {exit}; \
-             if (Test-Path -LiteralPath $f -PathType Leaf) {{ [Console]::Out.Write([IO.File]::ReadAllText($f)) }} else {{ [Console]::Out.Write('null') }}"
+            "{POWERSHELL_HOME_PATH}$f = Join-Path (P {root}) {exit}; $o = [Console]::OpenStandardOutput(); \
+             if ((Test-Path -LiteralPath $f -PathType Leaf) -and (Get-Item -LiteralPath $f).Length -gt 0) {{ $b = [IO.File]::ReadAllBytes($f) }} else {{ $b = [Text.Encoding]::UTF8.GetBytes('null') }}; \
+             $o.Write($b, 0, $b.Length); $o.Flush()"
         ))
     })();
     ssh_windows_powershell_command(SshTrafficClass::Control, ssh, script)
@@ -225,7 +231,7 @@ mod tests {
         assert_eq!(
             remote_line(&windows_worker_launch_command(ssh, &root)),
             format!(
-                r#"".local\share\hel\workers\{SESSION}\hel.exe" "worker" "launch" "--root" ".local\share\hel\workers\{SESSION}" "--config" ".local\share\hel\workers\{SESSION}\launch.json""#
+                r#"cd /d "%USERPROFILE%" && ".local\share\hel\workers\{SESSION}\hel.exe" "worker" "launch" "--root" ".local\share\hel\workers\{SESSION}" "--config" ".local\share\hel\workers\{SESSION}\launch.json""#
             )
         );
         let control = |script: ControlScript| {
@@ -350,6 +356,49 @@ mod tests {
         assert!(script.contains(mj_core::relay::WORKER_EXIT_FILE));
         assert!(script.contains("& $h worker holder --root $r"));
         assert!(script.contains(r#"'{"startup":'"#) && script.contains(r#"',"pids":['"#));
+        // The records leave as bytes, never through the console code page.
+        assert!(script.contains("[IO.File]::ReadAllBytes($f)"));
+        assert!(script.contains("[Console]::OpenStandardOutput()"));
+        assert!(!script.contains("ReadAllText") && !script.contains("[Console]::Out"));
+        let exit = windows_worker_exit_record_command(&ssh, ".local\\share\\hel\\workers\\x");
+        let script = decode_powershell_command(remote_line(&exit)).unwrap();
+        assert!(script.contains("ReadAllBytes") && script.contains("GetBytes('null')"));
+        assert!(!script.contains("ReadAllText") && !script.contains("[Console]::Out"));
+    }
+
+    // OpenSSH may start the shell outside the profile directory, so every
+    // direct command with a profile-relative path changes into it first, and
+    // the PowerShell scripts anchor the same directory.
+    #[test]
+    fn direct_commands_with_profile_relative_paths_change_into_the_profile_directory() {
+        let TargetLocator::SshBare { ssh, .. } = windows_locator() else {
+            unreachable!()
+        };
+        let root = format!(r".local\share\hel\workers\{SESSION}");
+        let home = r#"cd /d "%USERPROFILE%" && "#;
+        for command in [
+            windows_worker_launch_command(&ssh, &root),
+            windows_worker_control_command(&ssh, &root, "liveness", false),
+            windows_worker_proxy_command(SshTrafficClass::Bulk, &ssh, &root),
+        ] {
+            assert!(
+                remote_line(&command).starts_with(home),
+                "{}",
+                remote_line(&command)
+            );
+        }
+        assert!(POWERSHELL_HOME_PATH.contains("$env:USERPROFILE"));
+        // The `cd` counts against `cmd.exe`'s limit like the rest of the line.
+        let long = "x".repeat(8190 - home.len());
+        let line =
+            mj_core::targets::windows_direct_command_line_in_home(std::slice::from_ref(&long));
+        assert!(line.is_err(), "{line:?}");
+        let fits = "x".repeat(8100);
+        assert!(
+            mj_core::targets::windows_direct_command_line_in_home(&[fits])
+                .unwrap()
+                .starts_with(home)
+        );
     }
 
     #[test]

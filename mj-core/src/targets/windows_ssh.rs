@@ -39,8 +39,11 @@ pub(crate) enum WindowsCommand {
     /// Built by a POSIX builder.
     #[default]
     Generic,
-    /// Built by a Windows builder from validated input.
-    Allowed,
+    /// A `cmd.exe` line that runs one program, built from validated input.
+    Direct,
+    /// A PowerShell script, built from validated input. Holds the script
+    /// as given, so the start marker can be added before it is encoded.
+    PowerShell(String),
     /// A Windows builder rejected its input; the reason is reported when the
     /// command would run.
     Refused(String),
@@ -62,7 +65,7 @@ impl CommandSpec {
             (WindowsCommand::Generic, SshHostOs::Windows) => {
                 bail!("not supported on Windows targets: {}", self.purpose)
             }
-            (WindowsCommand::Allowed, SshHostOs::Posix) => {
+            (WindowsCommand::Direct | WindowsCommand::PowerShell(_), SshHostOs::Posix) => {
                 bail!(
                     "Windows command addressed to a POSIX host: {}",
                     self.purpose
@@ -74,7 +77,39 @@ impl CommandSpec {
 
     /// Whether this command was built for a Windows host.
     pub(crate) fn is_windows_command(&self) -> bool {
-        matches!(self.windows, WindowsCommand::Allowed)
+        matches!(
+            self.windows,
+            WindowsCommand::Direct | WindowsCommand::PowerShell(_)
+        )
+    }
+
+    /// The remote line of a Windows command with the start marker printed
+    /// first, so a stream's writer can wait for the session to start (see
+    /// [`SSH_START_MARKER`](super::SSH_START_MARKER)) exactly as for a POSIX
+    /// one. `cmd.exe` prints it with `echo` (its line ends in `\r\n`);
+    /// PowerShell writes it to stdout itself, as ASCII with a bare `\n`.
+    pub(crate) fn windows_line_with_start_marker(&self, line: &str) -> Result<String> {
+        let name = super::SSH_START_MARKER.trim_end();
+        match &self.windows {
+            // No space before `&`: `echo` would print it.
+            WindowsCommand::Direct => {
+                let wrapped = format!("echo {name}& {line}");
+                ensure!(
+                    wrapped.chars().count() <= WINDOWS_CMD_MAX_CHARS,
+                    "Windows command line is {} characters with the start marker, over cmd.exe's limit of {WINDOWS_CMD_MAX_CHARS}",
+                    wrapped.chars().count()
+                );
+                Ok(wrapped)
+            }
+            WindowsCommand::PowerShell(script) => powershell_encoded_command(&format!(
+                "$__o = [Console]::OpenStandardOutput(); \
+                 $__b = [Text.Encoding]::ASCII.GetBytes('{name}' + [char]10); \
+                 $__o.Write($__b, 0, $__b.Length); $__o.Flush(); {script}"
+            )),
+            WindowsCommand::Generic | WindowsCommand::Refused(_) => {
+                bail!("not a Windows command line: {}", self.purpose)
+            }
+        }
     }
 
     pub(crate) fn with_windows_state(mut self, state: WindowsCommand) -> Self {
@@ -237,10 +272,10 @@ pub fn powershell_native_call(program: &str, args: &[String]) -> Result<String> 
 fn windows_ssh_command(
     class: SshTrafficClass,
     ssh: &SshTarget,
-    line: Result<String>,
+    line: Result<(String, WindowsCommand)>,
 ) -> CommandSpec {
     let (line, state) = match line {
-        Ok(line) => (line, WindowsCommand::Allowed),
+        Ok(line) => line,
         Err(error) => (String::new(), WindowsCommand::Refused(format!("{error:#}"))),
     };
     let mut args = ssh.ssh_args.clone();
@@ -259,7 +294,51 @@ pub fn ssh_windows_direct_command(
     ssh: &SshTarget,
     args: &[String],
 ) -> CommandSpec {
-    windows_ssh_command(class, ssh, windows_direct_command_line(args))
+    windows_ssh_command(class, ssh, direct(windows_direct_command_line(args)))
+}
+
+/// [`ssh_windows_direct_command`] for paths relative to the user's profile
+/// directory. OpenSSH may start the shell elsewhere (`C:\Windows`), so the line
+/// first changes into `%USERPROFILE%`, the base `POWERSHELL_HOME_PATH` uses for
+/// the same relative paths. A failed `cd` skips the program and exits non-zero.
+pub fn ssh_windows_direct_command_in_home(
+    class: SshTrafficClass,
+    ssh: &SshTarget,
+    args: &[String],
+) -> CommandSpec {
+    windows_ssh_command(
+        class,
+        ssh,
+        direct(windows_direct_command_line_in_home(args)),
+    )
+}
+
+/// [`windows_direct_command_line`] after a change into the profile directory.
+pub fn windows_direct_command_line_in_home(args: &[String]) -> Result<String> {
+    // The caller's arguments are validated (no `%`, `"` or line break) by the
+    // builder; the `%USERPROFILE%` here is the one expansion we want.
+    let line = format!(
+        "cd /d \"%USERPROFILE%\" && {}",
+        windows_direct_command_line(args)?
+    );
+    ensure!(
+        line.chars().count() <= WINDOWS_CMD_MAX_CHARS,
+        "Windows command line is {} characters, over cmd.exe's limit of {WINDOWS_CMD_MAX_CHARS}",
+        line.chars().count()
+    );
+    Ok(line)
+}
+
+fn direct(line: Result<String>) -> Result<(String, WindowsCommand)> {
+    line.map(|line| (line, WindowsCommand::Direct))
+}
+
+fn powershell(script: Result<String>) -> Result<(String, WindowsCommand)> {
+    let script = script?;
+    Ok((
+        powershell_encoded_command(&script)?,
+        WindowsCommand::PowerShell(script),
+    ))
 }
 
 /// Run `script` in PowerShell on a Windows host. Input
@@ -270,11 +349,7 @@ pub fn ssh_windows_powershell_command(
     ssh: &SshTarget,
     script: Result<String>,
 ) -> CommandSpec {
-    windows_ssh_command(
-        class,
-        ssh,
-        script.and_then(|script| powershell_encoded_command(&script)),
-    )
+    windows_ssh_command(class, ssh, powershell(script))
 }
 
 /// [`ssh_probe_command`](super::ssh_probe_command) for a Windows host: a
@@ -285,12 +360,7 @@ pub fn ssh_windows_probe_command(
     script: Result<String>,
     purpose: &'static str,
 ) -> CommandSpec {
-    probe_state(
-        ssh,
-        script.and_then(|script| powershell_encoded_command(&script)),
-        purpose,
-        ssh_probe_line_command,
-    )
+    probe_state(ssh, powershell(script), purpose, ssh_probe_line_command)
 }
 
 /// [`ssh_validation_command`](super::ssh_validation_command) for a Windows
@@ -302,7 +372,7 @@ pub fn ssh_windows_validation_command(
 ) -> CommandSpec {
     probe_state(
         ssh,
-        script.and_then(|script| powershell_encoded_command(&script)),
+        powershell(script),
         purpose,
         ssh_validation_line_command,
     )
@@ -310,12 +380,12 @@ pub fn ssh_windows_validation_command(
 
 fn probe_state(
     ssh: &SshTarget,
-    line: Result<String>,
+    line: Result<(String, WindowsCommand)>,
     purpose: &'static str,
     build: fn(&SshTarget, String, &'static str) -> CommandSpec,
 ) -> CommandSpec {
     match line {
-        Ok(line) => build(ssh, line, purpose).with_windows_state(WindowsCommand::Allowed),
+        Ok((line, state)) => build(ssh, line, purpose).with_windows_state(state),
         Err(error) => build(ssh, String::new(), purpose)
             .with_windows_state(WindowsCommand::Refused(format!("{error:#}"))),
     }
@@ -330,7 +400,7 @@ pub fn ssh_windows_direct_probe_command(
 ) -> CommandSpec {
     probe_state(
         ssh,
-        windows_direct_command_line(args),
+        direct(windows_direct_command_line(args)),
         purpose,
         ssh_probe_line_command,
     )
@@ -584,5 +654,88 @@ mod tests {
         );
         let call = powershell_native_call("C:\\p.exe", &["O\u{2019}Brien".into()]).unwrap();
         assert!(call.contains("'O\u{2019}\u{2019}Brien'"), "{call}");
+    }
+
+    // The start marker is what lets a stream's writer wait for the session
+    // before it reads the caller's input.
+    #[test]
+    fn a_windows_command_prints_the_start_marker_first_in_the_way_its_shell_can() {
+        let ssh = windows_host();
+        let name = super::super::SSH_START_MARKER.trim_end();
+        // `cmd.exe`: `echo`, with no space before `&`, which it would print.
+        let direct = ssh_windows_direct_command_in_home(
+            SshTrafficClass::Control,
+            &ssh,
+            &strings(&[r"C:\Windows\System32\tar.exe", "-xf", "-"]),
+        );
+        let line = direct
+            .windows_line_with_start_marker(direct.args.last().unwrap())
+            .unwrap();
+        assert_eq!(
+            line,
+            format!(
+                r#"echo {name}& cd /d "%USERPROFILE%" && "C:\Windows\System32\tar.exe" "-xf" "-""#
+            )
+        );
+        // The line may use the whole of cmd.exe's allowance, marker included.
+        let room = WINDOWS_CMD_MAX_CHARS - format!("echo {name}& ").len();
+        // A line of exactly `length` characters: a quoted `C:\ppp...` program.
+        let line_of = |length: usize| {
+            let program = format!(r"C:\{}", "p".repeat(length - 5));
+            ssh_windows_direct_command(SshTrafficClass::Control, &ssh, &[program])
+        };
+        let fits = line_of(room);
+        assert_eq!(fits.args.last().unwrap().chars().count(), room);
+        assert!(
+            fits.windows_line_with_start_marker(fits.args.last().unwrap())
+                .is_ok()
+        );
+        let over = line_of(room + 1);
+        assert!(over.args.last().unwrap().chars().count() <= WINDOWS_CMD_MAX_CHARS);
+        let error = over
+            .windows_line_with_start_marker(over.args.last().unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("start marker"), "{error:#}");
+
+        // PowerShell: the script writes the marker to stdout itself, as ASCII.
+        let script = ssh_windows_powershell_command(
+            SshTrafficClass::Control,
+            &ssh,
+            Ok("[Console]::Out.Write('x')".to_owned()),
+        );
+        let line = script
+            .windows_line_with_start_marker(script.args.last().unwrap())
+            .unwrap();
+        assert!(line.starts_with("powershell.exe "), "{line}");
+        let decoded = decode_powershell_command(&line).unwrap();
+        assert!(
+            decoded.contains(&format!("GetBytes('{name}' + [char]10)")),
+            "{decoded}"
+        );
+        assert!(decoded.contains("OpenStandardOutput()"));
+        assert!(decoded.ends_with("[Console]::Out.Write('x')"), "{decoded}");
+        // A script that fits only without the marker is refused, not truncated.
+        let big =
+            ssh_windows_powershell_command(SshTrafficClass::Control, &ssh, Ok("x".repeat(3000)));
+        assert!(big.args.last().unwrap().len() <= WINDOWS_CMD_MAX_CHARS);
+        assert!(
+            big.windows_line_with_start_marker(big.args.last().unwrap())
+                .is_err()
+        );
+    }
+
+    // `cmd.exe` starts the profile-relative command in the profile directory,
+    // and a bad argument is still refused.
+    #[test]
+    fn a_direct_command_in_the_profile_directory_changes_into_it_and_refuses_what_cmd_would_expand()
+    {
+        let args = strings(&[r"C:\tools\hel.exe", "worker", r".local\share\hel\root"]);
+        assert_eq!(
+            windows_direct_command_line_in_home(&args).unwrap(),
+            r#"cd /d "%USERPROFILE%" && "C:\tools\hel.exe" "worker" ".local\share\hel\root""#
+        );
+        for bad in ["%TEMP%", "a\"b", "a\nb"] {
+            assert!(windows_direct_command_line_in_home(&strings(&["x.exe", bad])).is_err());
+        }
     }
 }

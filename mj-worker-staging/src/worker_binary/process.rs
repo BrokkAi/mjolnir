@@ -654,7 +654,7 @@ pub fn worker_binary_probe_failure(
     let (binary, command) = match super::windows::windows_host(locator) {
         Some(ssh) => {
             let binary = targets::windows_worker_binary(worker_root);
-            let command = targets::ssh_windows_direct_command(
+            let command = targets::ssh_windows_direct_command_in_home(
                 SshTrafficClass::Control,
                 ssh,
                 &[binary.clone(), "--version".to_owned()],
