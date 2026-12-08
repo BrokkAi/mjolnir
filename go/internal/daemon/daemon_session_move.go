@@ -6,11 +6,16 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 type sourceStopRecoveryState struct {
@@ -31,15 +36,72 @@ type sourceStopAdmissionGuard struct {
 
 // Rust: `Drop::drop`.
 func (s *sourceStopAdmissionGuard) Drop() {
-	panic("unported: mj-daemon/src/daemon/session_move.rs SourceStopAdmissionGuard::drop")
+	if !s.armed {
+		return
+	}
+	retry := func() bool {
+		entries := s.state.sourceStopRecovery.Lock()
+		defer s.state.sourceStopRecovery.Unlock()
+		entry, found := (*entries)[s.sessionID]
+		if !found || entry.operationID != s.operationID || !entry.inFlight {
+			return false
+		}
+		entry.inFlight = false
+		entry.failures = saturatingIncrement(entry.failures)
+		(*entries)[s.sessionID] = entry
+		return true
+	}()
+	if retry {
+		s.state.armSourceStopRecovery(s.sessionID, s.operationID, false)
+	}
 }
 
 func unsettledSourceStop(id string, operationID string) (core.MoveOperation, bool, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs unsettled_source_stop")
+	operation, found, err := currentUnsettledSourceStop(id)
+	if err != nil || !found || operation.OperationID != operationID {
+		return core.MoveOperation{}, false, err
+	}
+	return operation, true, nil
 }
 
 func currentUnsettledSourceStop(id string) (core.MoveOperation, bool, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs current_unsettled_source_stop")
+	operation, err := store.LoadMoveOperation(id)
+	if err != nil {
+		return core.MoveOperation{}, false, err
+	}
+	if operation == nil {
+		return core.MoveOperation{}, false, nil
+	}
+	session, err := store.ReadDurableSessionRecord(id)
+	if err != nil {
+		return core.MoveOperation{}, false, err
+	}
+	if session == nil {
+		return core.MoveOperation{}, false, nil
+	}
+	closeRequested, err := store.MoveHasCloseRequest(id, operation.OperationID)
+	if err != nil {
+		return core.MoveOperation{}, false, err
+	}
+	if closeRequested {
+		return core.MoveOperation{}, false, nil
+	}
+	suspendGeneration, err := store.LoadSuspendGeneration(id)
+	if err != nil {
+		return core.MoveOperation{}, false, err
+	}
+	if !core.MoveAwaitsSourceStopReconciliation(
+		operation.InPlace,
+		operation.Phase,
+		operation.QueueAdmissionStarted,
+		session.State,
+		operation.RecoverySession != nil,
+		operation.CheckpointRetained(),
+		suspendGeneration != nil,
+	) {
+		return core.MoveOperation{}, false, nil
+	}
+	return *operation, true, nil
 }
 
 // What a daemon-side lifecycle cancel did.
@@ -76,7 +138,17 @@ type fencedMoveRecoveryState struct {
 
 // Rust: `FencedMoveRecoveryState::new`.
 func newFencedMoveRecoveryState(operation *core.MoveOperation) fencedMoveRecoveryState {
-	panic("unported: mj-daemon/src/daemon/session_move.rs FencedMoveRecoveryState::new")
+	return fencedMoveRecoveryState{
+		operationID:            operation.OperationID,
+		phase:                  operation.Phase,
+		cancellationRequested:  operation.CancellationRequested,
+		lastAdmittedGeneration: nil,
+		inFlightGeneration:     nil,
+		pendingGeneration:      nil,
+		wakeupArmed:            false,
+		consecutiveFailures:    0,
+		nextAllowedAt:          nil,
+	}
 }
 
 // Clears the in-flight marker on every exit path, including a refused
@@ -90,7 +162,13 @@ type fencedMoveRecoveryInFlight struct {
 
 // Rust: `Drop::drop`.
 func (f *fencedMoveRecoveryInFlight) Drop() {
-	panic("unported: mj-daemon/src/daemon/session_move.rs FencedMoveRecoveryInFlight::drop")
+	entries := f.state.fencedMoveRecovery.Lock()
+	defer f.state.fencedMoveRecovery.Unlock()
+	entry, found := (*entries)[f.sessionID]
+	if found && entry.operationID == f.operationID && sameGeneration(entry.inFlightGeneration, f.generation) {
+		entry.inFlightGeneration = nil
+		(*entries)[f.sessionID] = entry
+	}
 }
 
 type moveRecoveryOwners struct {
@@ -99,82 +177,963 @@ type moveRecoveryOwners struct {
 }
 
 func publicQuotaFailure(errorArg error, reference string) string {
-	panic("unported: mj-daemon/src/daemon/session_move.rs public_quota_failure")
+	// General configuration refusals can contain parser source lines. Only
+	// the Move safety check's explicit code certifies journal-safe text.
+	if refusal, ok := core.RefusalOf(errorArg); ok {
+		if code, coded := refusal.Code(); coded && code == controller.QuotaMoveSafetyRefusal {
+			return refusal.Message()
+		}
+	}
+	return fmt.Sprintf("details are in the daemon log under reference %s", reference)
 }
 
 func validatePreparedMoveEnvironment(prepared bool, durable bool) error {
-	panic("unported: mj-daemon/src/daemon/session_move.rs validate_prepared_move_environment")
+	if prepared != durable {
+		return errors.New("the Move's environment decision changed after preparation; prepare and confirm the Move again")
+	}
+	return nil
 }
 
 func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, request *core.MoveSessionRequest) (containerCapacityLease, bool, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::reserve_container_capacity_for_move")
+	selection := &request.Preparation.Selection
+	type admission struct {
+		targetID   string
+		allocation core.SessionResourceAllocation
+		source     *containerCapacityCommitment
+		inPlace    bool
+	}
+	decided, err := withOwner2(r, func(owner *runtimeStateOwner) (admission, error) {
+		controllerArg := owner.controller()
+		source := controllerArg.State.Sessions.GetShared(selection.SessionID)
+		if source == nil {
+			return admission{}, fmt.Errorf("unknown session %s", core.RustDebugString(selection.SessionID))
+		}
+		targetID := source.TargetTemplateID
+		if selection.TargetTemplateID != nil {
+			targetID = *selection.TargetTemplateID
+		}
+		var previous *core.MoveOperation
+		if committed := owner.committed(); committed != nil {
+			previous = committed.Moves.GetShared(source.ID)
+		}
+		inPlace, err := controller.MoveInPlaceForRecord(source, selection, controllerArg.Config.Targets, previous)
+		if err != nil {
+			return admission{}, core.RefusalPrecondition(err.Error())
+		}
+		var allocation core.SessionResourceAllocation
+		if !selection.ClearResourceAllocation {
+			allocation = selection.ResourceAllocation
+			if allocation == nil {
+				allocation = source.ResourceAllocation
+			}
+		}
+		var sourceCommitment *containerCapacityCommitment
+		if core.SessionOwnsContainer(source) {
+			if feed := r.capacityFeed(); feed != nil {
+				if target, found := feed.targetFor(source.TargetTemplateID); found && target.Kind == core.DeploymentCapacityKindHost {
+					sourceCommitment = &containerCapacityCommitment{
+						targetIDs:  target.TargetIDs,
+						allocation: core.CountedContainerAllocation(source),
+					}
+				}
+			}
+		}
+		return admission{targetID, allocation, sourceCommitment, inPlace}, nil
+	})
+	if err != nil {
+		return containerCapacityLease{}, false, err
+	}
+	if err := validatePreparedMoveEnvironment(request.Preparation.InPlace, decided.inPlace); err != nil {
+		return containerCapacityLease{}, false, core.RefusalPrecondition(err.Error())
+	}
+	// An in-place Move replaces only the harness in the existing
+	// environment, so it creates no additional container commitment.
+	if decided.inPlace {
+		return containerCapacityLease{}, false, nil
+	}
+	admitted, err := r.admitContainerLaunch(
+		ctx,
+		decided.targetID,
+		decided.allocation,
+		&selection.SessionID,
+		map[string]struct{}{selection.SessionID: {}},
+		decided.source,
+	)
+	if err != nil {
+		return containerCapacityLease{}, false, err
+	}
+	lease, held := admitted.intoLease()
+	return lease, held, nil
 }
 
 func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::prepare_move_session")
+	return r.prepareMoveSessionFor(ctx, selection, nil)
 }
 
 func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery) (core.MovePreparation, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::prepare_move_session_for")
+	type sourceFacts struct {
+		harness         core.HarnessKind
+		active          bool
+		hasRequestQueue bool
+		remoteRecovery  bool
+	}
+	facts, err := withOwner2(r, func(owner *runtimeStateOwner) (sourceFacts, error) {
+		controllerArg := owner.controller()
+		source := controllerArg.State.Sessions.GetShared(selection.SessionID)
+		if source == nil {
+			return sourceFacts{}, errors.New("Move session is missing")
+		}
+		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
+		return sourceFacts{
+			harness:         source.HarnessKind,
+			active:          active,
+			hasRequestQueue: controllerArg.SourceHasRequestQueue(source.ID),
+			remoteRecovery: (source.State == core.SessionStateError || active) &&
+				controller.RecordedPlacementIsRemote(source.Target),
+		}, nil
+	})
+	if err != nil {
+		return core.MovePreparation{}, err
+	}
+	var loss *controller.ConfirmedTargetLoss
+	if facts.remoteRecovery {
+		sessionID := selection.SessionID
+		source, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		if source == nil {
+			return core.MovePreparation{}, errors.New("Move session is missing")
+		}
+		confirmed, found, err := r.inspectDisconnectedTarget(ctx, source, nil)
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		if found {
+			loss = &confirmed
+		}
+	}
+	if loss != nil {
+		return blocking(ctx, func() (core.MovePreparation, error) {
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			source := loaded.State.Sessions.GetShared(selection.SessionID)
+			if source == nil {
+				return core.MovePreparation{}, errors.New("Move session is missing")
+			}
+			if !loss.StillMatches(source, &loaded.Config) {
+				return core.MovePreparation{}, errors.New("source placement changed; prepare Move again")
+			}
+			recovery, err := controller.ResumeMoveRecoverySource(&loaded, selection.SessionID)
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			notice := recovery.Notice
+			return core.MovePreparation{
+				ContainerUpgrade:          nil,
+				DestinationChecks:         core.DestinationChecksChecked,
+				RoutePreview:              nil,
+				SuspendPreflight:          nil,
+				SkipKeepSizes:             []core.SkipKeepSize{},
+				SourceUnavailable:         true,
+				SourceRecovery:            &notice,
+				InPlace:                   false,
+				StopsSubagents:            false,
+				Conversion:                nil,
+				SourceProfileID:           source.LastProfile,
+				SourceTargetTemplateID:    source.TargetTemplateID,
+				Selection:                 selection,
+				SizedByDestinationDefault: false,
+				CrossHarness:              false,
+				Active:                    false,
+				QueuedCommands:            []core.MaterializedQueuedPrompt{},
+				LockedQueue:               nil,
+				Fingerprint:               "",
+				OperationID:               "",
+			}, nil
+		})
+	}
+	var snapshot *core.ManagedSessionSnapshot
+	if facts.active {
+		refreshed, held, err := controller.RefreshMoveSource(ctx, &r.sessionManager, selection.SessionID)
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		if held {
+			snapshot = &refreshed
+		}
+	}
+	catalog, installed := r.profileCatalog.Get()
+	if !installed {
+		panic("catalog installed before serving")
+	}
+	preparation, err := blocking(ctx, func() (core.MovePreparation, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{})
+	})
+	if err != nil {
+		return core.MovePreparation{}, err
+	}
+	if preparation.ContainerUpgrade != nil {
+		return preparation, nil
+	}
+	preparation.SourceUnavailable = facts.active &&
+		(snapshot == nil || !snapshot.Operational.Get().NativeSessionIsReady())
+	preparation.Active = preparation.Active || preparation.SourceUnavailable
+	if snapshot != nil {
+		// Old workers cannot freeze the child set, so their stop hook
+		// requires a warning even when no child is recorded yet.
+		if facts.hasRequestQueue {
+			if version := snapshot.Operational.Get().RelayProtocolVersion; version != nil &&
+				!controller.WorkerDrainsSubagentRequests(*version) {
+				preparation.StopsSubagents = true
+			}
+		}
+		operationalSnapshot := snapshot.Operational
+		operational := operationalSnapshot.Mut()
+		operational.QueuedPrompts = []core.QueuedRelayPrompt{}
+		operational.CheckpointBarrier = nil
+		purpose := core.MovePurposeManual
+		if quota != nil && preparation.InPlace && !preparation.CrossHarness {
+			purpose = core.MovePurposeQuotaRetry
+		}
+		preparation.Active = preparation.Active || !operational.SafeToMove(facts.harness, purpose)
+		if quota != nil && purpose == core.MovePurposeQuotaRetry {
+			if preparation.SourceProfileID != quota.ProfileID ||
+				!equalOptionalString(operational.Continuation.UserCommandID, quota.UserCommandID) ||
+				!equalOptionalString(operational.Continuation.CompletedCommandID, quota.CompletedCommandID) {
+				return core.MovePreparation{}, errors.New("quota Move source frontier changed during preparation")
+			}
+			fingerprint, err := controller.QuotaMoveFingerprint(
+				preparation.Selection.SessionID,
+				preparation.Fingerprint,
+				operational,
+			)
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			preparation.Fingerprint = fingerprint
+		}
+	}
+	return preparation, nil
+}
+
+// equalOptionalString is `value.as_ref() == Some(&expected)`.
+func equalOptionalString(value *string, expected string) bool {
+	return value != nil && *value == expected
 }
 
 func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, profileID string, quota *core.QuotaRecovery) (core.MoveSessionRequest, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::prepare_quota_move")
+	preparation, err := r.prepareMoveSessionFor(ctx, core.MoveSelection{
+		Oracle:                  nil,
+		OracleChoice:            nil,
+		SessionID:               sessionID,
+		ProfileID:               &profileID,
+		TargetTemplateID:        nil,
+		Consent:                 core.SuspendConsent{},
+		SkipKeepPaths:           []string{},
+		ClearResourceAllocation: false,
+		AdditionalMounts:        nil,
+		ResourceAllocation:      nil,
+		Subagents:               nil,
+	}, quota)
+	if err != nil {
+		return core.MoveSessionRequest{}, err
+	}
+	blockers := []string{}
+	for _, check := range []struct {
+		blocked bool
+		reason  string
+	}{
+		{!preparation.InPlace, "the environment would change"},
+		{preparation.CrossHarness, "the native conversation cannot be kept"},
+		{preparation.Active, "the session has active work or its worker is unavailable"},
+		{preparation.StopsSubagents, "the Move cannot guarantee that sub-agents stay running"},
+		{preparation.Conversion != nil, "the workspace requires conversion"},
+	} {
+		if check.blocked {
+			blockers = append(blockers, check.reason)
+		}
+	}
+	if len(blockers) > 0 {
+		return core.MoveSessionRequest{}, core.RefusalPrecondition(
+			fmt.Sprintf("Cannot switch profiles automatically: %s", strings.Join(blockers, "; ")),
+		).WithCode(controller.QuotaMoveSafetyRefusal)
+	}
+	queue := core.ResumeQueueDispositionStart
+	return core.MoveSessionRequest{
+		Preparation:             preparation,
+		Queue:                   &queue,
+		AcknowledgeInterruption: false,
+	}, nil
 }
 
 func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::start_quota_move")
+	started, err := r.admitMoveSession(ctx, request, nil, &struct {
+		V0 string
+		V1 core.QuotaMoveContinuation
+	}{reason, continuation})
+	// The caller's admission ends here, whether or not the Move was admitted.
+	admission.Release()
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	defer started.dropDestroyAdmission()
+	defer started.acceptance.Close()
+	defer started.result.Close()
+	channel := started.result.Clone()
+	defer channel.Close()
+	result, err := runtimeStateWaitLifecycleResult(ctx, started.result)
+	r.removeCompletedLifecycle(channel)
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	switch result := result.(type) {
+	case daemonLifecycleResultMove:
+		return result.value, nil
+	case daemonLifecycleResultDone:
+		return core.MoveOutcome{}, errors.New("quota Move was cancelled before it started")
+	}
+	return core.MoveOutcome{}, errors.New("quota Move returned an unrelated lifecycle result")
 }
 
 // Reserve lifecycle ownership before a web request is acknowledged.
 func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::start_move_session")
+	return r.admitMoveSession(ctx, request, &control, nil)
 }
 
 func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSessionRequest, control *LifecycleControl, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
 }) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::admit_move_session")
+	selection := request.Preparation.Selection
+	operationID := request.Preparation.OperationID
+	inPlace := request.Preparation.InPlace
+	// Preparation resolves inherited settings. Compare those settings,
+	// never just the verb or a freshly generated preparation identifier.
+	// serde writes the quota half, an `Option<(String, _)>`, as null or a
+	// two-element array.
+	var quotaKey any
+	if quotaMove != nil {
+		quotaKey = []any{quotaMove.V0, quotaMove.V1}
+	}
+	encoded, err := core.SerdeJSON([]any{selection, request.Queue, request.AcknowledgeInterruption, quotaKey})
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	key := string(encoded)
+	sessionID := selection.SessionID
+	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	origin := core.LifecycleOriginPerson
+	if quotaMove != nil {
+		origin = core.LifecycleOriginAutomatic
+	}
+	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		origin:              origin,
+		resumeWorkspaceID:   nil,
+		requestKey:          &key,
+		control:             control,
+		phase:               lifecyclePhaseExecuting{},
+		moveOperationID:     &operationID,
+		deferrableAdmission: nil,
+		holdsThroughDrain:   false,
+	}, acceptance, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		// The acceptance sender ends with the work, accepted or not.
+		defer accepted.Close()
+		outcome, err := func() (core.MoveOutcome, error) {
+			source, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
+			if err != nil {
+				return core.MoveOutcome{}, err
+			}
+			if source == nil {
+				return core.MoveOutcome{}, errors.New("Move session is missing")
+			}
+			lost := false
+			if quotaMove == nil &&
+				(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected || source.State == core.SessionStateError) &&
+				controller.RecordedPlacementIsRemote(source.Target) {
+				_, found, err := state.inspectDisconnectedTarget(ctx, source, &control)
+				if err != nil {
+					return core.MoveOutcome{}, err
+				}
+				lost = found
+			}
+			if lost {
+				preparation, err := state.PrepareMoveSession(ctx, request.Preparation.Selection)
+				if err != nil {
+					return core.MoveOutcome{}, err
+				}
+				hint, hinted := preparation.RecoveryHint()
+				if !hinted {
+					return core.MoveOutcome{}, errors.New("source placement changed; prepare Move again")
+				}
+				return core.MoveOutcome{}, errors.New(hint)
+			}
+			lease, held, err := state.reserveContainerCapacityForMove(ctx, &request)
+			if err != nil {
+				return core.MoveOutcome{}, err
+			}
+			if held {
+				defer lease.Drop()
+			}
+			catalog, installed := state.profileCatalog.Get()
+			if !installed {
+				panic("catalog installed before serving")
+			}
+			return state.runMoveControllerWork(ctx, sessionID, control,
+				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+					return loaded.MoveSessionManagedControlledWithAdmission(
+						ctx,
+						&sessionAdmission,
+						catalog,
+						request,
+						quotaMove,
+						executor,
+						manager,
+						func() { accepted.SendReplace(&sessionruntime.Result[struct{}]{}) },
+					)
+				})
+		}()
+		if err != nil {
+			state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
+			return nil, err
+		}
+		if outcome.Outcome == "interrupted" && !inPlace {
+			state.armSourceStopRecovery(sessionID, outcome.OperationID, true)
+		}
+		return daemonLifecycleResultMove{value: outcome}, nil
+	})
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	profileID := ""
+	if selection.ProfileID != nil {
+		profileID = *selection.ProfileID
+	}
+	targetID := ""
+	if selection.TargetTemplateID != nil {
+		targetID = *selection.TargetTemplateID
+	}
+	r.setLifecycleResumeDestination(sessionID, profileID, targetID)
+	return result, nil
 }
 
 func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSessionRequest) (core.MoveOutcome, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::move_session")
+	selection := request.Preparation.Selection
+	operationID := request.Preparation.OperationID
+	sessionID := selection.SessionID
+	started, err := r.admitMoveSession(ctx, request, nil, nil)
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	defer started.dropDestroyAdmission()
+	defer started.acceptance.Close()
+	defer started.result.Close()
+	channel := started.result.Clone()
+	defer channel.Close()
+	// Resource/preparation refusals still precede acceptance on the
+	// legacy wait-for-outcome surface, just as on the receipt API.
+	if _, err := started.confirmAcceptance(ctx); err != nil {
+		r.removeCompletedLifecycle(channel)
+		return core.MoveOutcome{}, err
+	}
+	result, err := runtimeStateWaitLifecycleResult(ctx, started.result)
+	r.removeCompletedLifecycle(channel)
+	if err != nil {
+		// A caller that gave up is not told the Move failed.
+		if ctx.Err() != nil {
+			return core.MoveOutcome{}, ctx.Err()
+		}
+		failure := errorChainText(err)
+		recovery := "Inspect session status and prepare Move again; any verified checkpoint is retained."
+		profileID := ""
+		if selection.ProfileID != nil {
+			profileID = *selection.ProfileID
+		}
+		targetID := ""
+		if selection.TargetTemplateID != nil {
+			targetID = *selection.TargetTemplateID
+		}
+		return core.MoveOutcome{
+			OperationID:      operationID,
+			SessionID:        sessionID,
+			ProfileID:        profileID,
+			TargetTemplateID: targetID,
+			Outcome:          "failed",
+			Error:            &failure,
+			PublicError:      nil,
+			Recovery:         &recovery,
+		}, nil
+	}
+	moved, isMove := result.(daemonLifecycleResultMove)
+	if !isMove {
+		return core.MoveOutcome{}, errors.New("move returned an unrelated lifecycle result")
+	}
+	return moved.value, nil
 }
 
 func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, retiredSessions map[string]struct{}) (moveRecoveryOwners, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::recover_moves")
+	owned := map[string]struct{}{}
+	closes := map[string]struct{}{}
+	// At daemon startup (before live Move admission opens), no direct
+	// transfer from a previous daemon process is still running, including
+	// for any Move that crashed mid-Transferring. Passing an empty active
+	// set prunes every dead pre-crash user immediately so live-safe
+	// background reconciliation revokes their EC2 ingress rules while
+	// preserving any new Moves admitted after startup.
+	controller.SpawnEC2GrantReconcileBackground(map[string]struct{}{})
+	// Schedule non-admitted background revocation for any ephemeral Move
+	// credentials left on non-active moves without blocking startup on SSH.
+	for index := range operations {
+		if !operations[index].IsActive() && len(operations[index].GrantedKeys) > 0 {
+			controller.SpawnMoveKeyCleanupBackground()
+			break
+		}
+	}
+	// Recover any pre-149 LegacyMoveOperation rows across an upgrade:
+	// - Fully resolved legacy moves are deleted immediately (local SQLite).
+	// - Retryable inactive (Failed/Cancelled) moves retaining a handoff,
+	//   checkpoint, or prepared destination are converted to current
+	//   MoveOperation rows locally so retryability and archive retention survive.
+	// - Active or unfinished-queue moves are admitted as supervised
+	//   background lifecycle tasks (holds_through_drain: false) so remote
+	//   cleanup, worker probes, and relay connections never block startup.
+	if legacyOperations, err := store.LoadLegacyMoveOperations(); err == nil {
+		for _, row := range legacyOperations {
+			sessionID := row.SessionID
+			legacy := row.Operation
+			if _, retired := retiredSessions[sessionID]; retired {
+				continue
+			}
+			if legacy.IsResolved() {
+				_ = store.DeleteMoveOperation(sessionID)
+				continue
+			}
+			if !legacy.NeedsRecovery() {
+				converted := legacy.IntoRetryableMoveOperation(sessionID)
+				if err := store.SaveMoveOperation(&converted); err != nil {
+					slog.Warn("could not migrate retryable legacy Move row; preserving legacy row",
+						"session_id", sessionID,
+						"operation_id", legacy.OperationID,
+						"error", errorChainText(err))
+				}
+				continue
+			}
+			operationID := legacy.OperationID
+			key := fmt.Sprintf("legacy-recovery:%s", operationID)
+			legacyForTask := legacy
+			result, err := r.admitLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+				origin:              core.LifecycleOriginAutomatic,
+				resumeWorkspaceID:   nil,
+				requestKey:          &key,
+				control:             nil,
+				phase:               lifecyclePhaseExecuting{},
+				moveOperationID:     &operationID,
+				deferrableAdmission: nil,
+				holdsThroughDrain:   false,
+			}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
+					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+						notice, err := loaded.RecoverLegacyMoveOperation(ctx, sessionID, &legacyForTask, executor)
+						if err != nil {
+							return core.MoveOutcome{}, err
+						}
+						_ = store.DeleteMoveOperation(sessionID)
+						return core.MoveOutcome{
+							OperationID:      legacyForTask.OperationID,
+							SessionID:        sessionID,
+							ProfileID:        legacyForTask.SourceProfileID,
+							TargetTemplateID: legacyForTask.SourceTargetTemplateID,
+							Outcome:          "completed",
+							Error:            nil,
+							PublicError:      nil,
+							Recovery:         &notice,
+						}, nil
+					})
+				if err != nil {
+					return nil, err
+				}
+				if outcome.Recovery != nil {
+					state.pushNotice(sessionID, *outcome.Recovery)
+				}
+				return daemonLifecycleResultMove{value: outcome}, nil
+			})
+			if err != nil {
+				return moveRecoveryOwners{}, err
+			}
+			owned[sessionID] = struct{}{}
+			state := r
+			channel := result.Clone()
+			goLogged("legacy Move recovery", func() {
+				defer channel.Close()
+				defer result.Close()
+				if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
+					state.pushNotice(sessionID, fmt.Sprintf("Legacy Move %s recovery failed: %s", operationID, errorChainText(err)))
+				}
+				state.removeCompletedLifecycle(channel)
+			})
+		}
+	}
+	for index := range operations {
+		controller.RestoreMoveQueueHold(&operations[index])
+	}
+	for _, operation := range operations {
+		// Historical records cannot own a later lifecycle or revive an
+		// intent preserved by an older daemon after terminal publication.
+		if operation.IsResolved() {
+			continue
+		}
+		sessionState := withOwner(r, func(owner *runtimeStateOwner) *core.SessionState {
+			if session := owner.controller().State.Sessions.GetShared(operation.Selection.SessionID); session != nil {
+				recorded := session.State
+				return &recorded
+			}
+			return nil
+		})
+		_, closing := closeOperations[operation.OperationID]
+		recoveryOwner, hasOwner := store.MoveRecoveryOwnerFor(sessionState, closing)
+		// Cancellation alone grants no teardown authority.
+		if hasOwner && recoveryOwner == store.MoveRecoveryOwnerClose {
+			closes[operation.Selection.SessionID] = struct{}{}
+			continue
+		}
+		// Inactive fenced rows (`Failed`/`Cancelled` with a store fence)
+		// are still the Move controller's to settle; a retry cannot create
+		// a fresh operation while the worker's hold names this one.
+		if !operation.IsActive() && !operation.AwaitsWorkerReload() && !hasOwner {
+			continue
+		}
+		id := operation.Selection.SessionID
+		inPlace := operation.InPlace
+		key := fmt.Sprintf("recovery:%s", operation.OperationID)
+		var phase lifecyclePhase = lifecyclePhaseExecuting{}
+		if operation.RecoverySession != nil {
+			phase = lifecyclePhaseMovingDestination{}
+		}
+		moveOperationID := operation.OperationID
+		result, err := r.admitLifecycle(ctx, id, lifecycleKindMove, lifecycleStart{
+			origin:              core.LifecycleOriginAutomatic,
+			resumeWorkspaceID:   nil,
+			requestKey:          &key,
+			control:             nil,
+			phase:               phase,
+			moveOperationID:     &moveOperationID,
+			deferrableAdmission: nil,
+			holdsThroughDrain:   false,
+		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+			outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
+				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+					return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, operation, executor, manager)
+				})
+			if err != nil {
+				return nil, err
+			}
+			return daemonLifecycleResultMove{value: outcome}, nil
+		})
+		if err != nil {
+			return moveRecoveryOwners{}, err
+		}
+		owned[id] = struct{}{}
+		state := r
+		channel := result.Clone()
+		goLogged("Move recovery", func() {
+			defer channel.Close()
+			defer result.Close()
+			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
+			if err != nil {
+				state.pushNotice(id, fmt.Sprintf("Move recovery failed: %s", errorChainText(err)))
+			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove {
+				switch {
+				case moved.value.Outcome == "interrupted" && !inPlace:
+					state.armSourceStopRecovery(id, moved.value.OperationID, true)
+				case moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted":
+					notice := "Move recovery needs attention"
+					if moved.value.Error != nil {
+						notice = *moved.value.Error
+					}
+					state.pushNotice(id, notice)
+				}
+			}
+			state.removeCompletedLifecycle(channel)
+		})
+	}
+	return moveRecoveryOwners{moves: owned, closes: closes}, nil
 }
 
 // A settled or replaced row needs no stale recovery work.
 // Rust: `RuntimeState::unchanged_move_outcome`.
 func runtimeStateUnchangedMoveOutcome(sessionID string, operationID string) core.MoveOutcome {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::unchanged_move_outcome")
+	return core.MoveOutcome{
+		OperationID:      operationID,
+		SessionID:        sessionID,
+		ProfileID:        "",
+		TargetTemplateID: "",
+		Outcome:          "unchanged",
+		Error:            nil,
+		PublicError:      nil,
+		Recovery:         nil,
+	}
 }
 
 // Whether a row still names a worker-side in-place hold that only the
 // Move controller can settle.
 // Rust: `RuntimeState::fenced_in_place_move_needs_recovery`.
 func runtimeStateFencedInPlaceMoveNeedsRecovery(operation *core.MoveOperation) bool {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::fenced_in_place_move_needs_recovery")
+	return operation.AwaitsWorkerReload() ||
+		(operation.InPlace && operation.Phase == core.MovePhaseDispatchReleased)
 }
 
 func (r *RuntimeState) armSourceStopRecovery(sessionID string, operationID string, replace bool) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::arm_source_stop_recovery")
+	generation, delay, armed := func() (uint64, time.Duration, bool) {
+		entries := r.sourceStopRecovery.Lock()
+		defer r.sourceStopRecovery.Unlock()
+		entry, present := (*entries)[sessionID]
+		if !replace && !present {
+			return 0, 0, false
+		}
+		if !present {
+			entry = sourceStopRecoveryState{operationID: operationID}
+		}
+		if entry.operationID != operationID {
+			if !replace {
+				return 0, 0, false
+			}
+			entry = sourceStopRecoveryState{operationID: operationID}
+		}
+		if entry.inFlight {
+			return 0, 0, false
+		}
+		entry.generation++
+		(*entries)[sessionID] = entry
+		return entry.generation, sessionruntime.ReconnectDelay(entry.failures), true
+	}()
+	if !armed {
+		return
+	}
+	state := r
+	id := sessionID
+	operation := operationID
+	goLogged("Move source stop recovery timer", func() {
+		time.Sleep(delay)
+		if !core.UpgradeGate().WaitAfterDraining(context.Background()) {
+			return
+		}
+		current := func() bool {
+			entries := state.sourceStopRecovery.Lock()
+			defer state.sourceStopRecovery.Unlock()
+			entry, found := (*entries)[id]
+			return found && entry.operationID == operation && entry.generation == generation && !entry.inFlight
+		}()
+		if !current {
+			return
+		}
+		if _, err := state.recoverSourceStop(context.Background(), id, operation, false); err != nil {
+			slog.Debug("Move source stop recovery was not admitted", "session_id", id, "error", errorChainText(err))
+			func() {
+				entries := state.sourceStopRecovery.Lock()
+				defer state.sourceStopRecovery.Unlock()
+				if entry, found := (*entries)[id]; found && entry.operationID == operation {
+					entry.failures = saturatingIncrement(entry.failures)
+					(*entries)[id] = entry
+				}
+			}()
+			state.armSourceStopRecovery(id, operation, false)
+		}
+	})
 }
 
 func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, operationID string, force bool) (bool, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::recover_source_stop")
+	newer, err := blocking(ctx, func() (*core.MoveOperation, error) {
+		current, found, err := currentUnsettledSourceStop(sessionID)
+		if err != nil || !found {
+			return nil, err
+		}
+		return &current, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if newer != nil && newer.OperationID != operationID {
+		if force {
+			return false, fmt.Errorf("Move %s is no longer current for session %s", operationID, sessionID)
+		}
+		ownsEntry := func() bool {
+			entries := r.sourceStopRecovery.Lock()
+			defer r.sourceStopRecovery.Unlock()
+			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+				delete(*entries, sessionID)
+				return true
+			}
+			return false
+		}()
+		if ownsEntry {
+			r.armSourceStopRecovery(sessionID, newer.OperationID, true)
+		}
+		return false, nil
+	}
+	if newer == nil {
+		entries := r.sourceStopRecovery.Lock()
+		defer r.sourceStopRecovery.Unlock()
+		if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+			delete(*entries, sessionID)
+		}
+		return false, nil
+	}
+	claimed, resolved := func() (bool, bool) {
+		entries := r.sourceStopRecovery.Lock()
+		defer r.sourceStopRecovery.Unlock()
+		entry, present := (*entries)[sessionID]
+		if !present {
+			entry = sourceStopRecoveryState{operationID: operationID}
+		}
+		if entry.operationID != operationID {
+			if !force {
+				(*entries)[sessionID] = entry
+				return false, false
+			}
+			entry = sourceStopRecoveryState{operationID: operationID}
+		}
+		if entry.inFlight {
+			(*entries)[sessionID] = entry
+			return false, force
+		}
+		entry.inFlight = true
+		entry.generation++
+		(*entries)[sessionID] = entry
+		return true, false
+	}()
+	if !claimed {
+		return resolved, nil
+	}
+	admissionGuard := &sourceStopAdmissionGuard{
+		state:       r,
+		sessionID:   sessionID,
+		operationID: operationID,
+		armed:       true,
+	}
+	defer admissionGuard.Drop()
+	expected := operationID
+	label := "Move source stop recovery"
+	watch, err := r.admitLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		origin:              core.LifecycleOriginAutomatic,
+		resumeWorkspaceID:   nil,
+		requestKey:          nil,
+		control:             nil,
+		phase:               lifecyclePhaseExecuting{},
+		moveOperationID:     &expected,
+		deferrableAdmission: &label,
+		holdsThroughDrain:   false,
+	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+		id := sessionID
+		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
+			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+				current, found, err := unsettledSourceStop(id, expected)
+				if err != nil {
+					return core.MoveOutcome{}, err
+				}
+				if !found {
+					return runtimeStateUnchangedMoveOutcome(id, expected), nil
+				}
+				return loaded.RecoverMoveManagedControlled(ctx, &admission, current, executor, manager)
+			})
+		if err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultMove{value: outcome}, nil
+	})
+	admissionGuard.armed = false
+	if err != nil {
+		func() {
+			entries := r.sourceStopRecovery.Lock()
+			defer r.sourceStopRecovery.Unlock()
+			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+				entry.inFlight = false
+				entry.failures = saturatingIncrement(entry.failures)
+				(*entries)[sessionID] = entry
+			}
+		}()
+		r.armSourceStopRecovery(sessionID, operationID, false)
+		if force {
+			return false, fmt.Errorf("Move source stop recovery was not admitted: %w", err)
+		}
+		return false, nil
+	}
+	state := r
+	id := sessionID
+	op := operationID
+	goLogged("Move source stop recovery", func() {
+		channel := watch.Clone()
+		defer channel.Close()
+		defer watch.Close()
+		outcome, waitErr := runtimeStateWaitLifecycleResult(context.Background(), watch)
+		state.removeCompletedLifecycle(channel)
+		if waitErr == nil {
+			if moved, isMove := outcome.(daemonLifecycleResultMove); isMove &&
+				moved.value.Outcome != "completed" && moved.value.Outcome != "cancelled" &&
+				moved.value.Outcome != "interrupted" && moved.value.Outcome != "unchanged" {
+				notice := "Move recovery needs attention"
+				if moved.value.Error != nil {
+					notice = *moved.value.Error
+				}
+				state.pushNotice(id, notice)
+			}
+		}
+		pending, pendingErr := blocking(context.Background(), func() (bool, error) {
+			_, found, err := unsettledSourceStop(id, op)
+			return found, err
+		})
+		retry := pending
+		if pendingErr != nil {
+			slog.Warn("could not inspect Move recovery", "session_id", id, "error", errorChainText(pendingErr))
+			retry = true
+		}
+		stillOwned := func() bool {
+			entries := state.sourceStopRecovery.Lock()
+			defer state.sourceStopRecovery.Unlock()
+			entry, found := (*entries)[id]
+			if !found || entry.operationID != op {
+				return false
+			}
+			if retry {
+				entry.inFlight = false
+				entry.failures = saturatingIncrement(entry.failures)
+				(*entries)[id] = entry
+			} else {
+				delete(*entries, id)
+			}
+			return true
+		}()
+		if !stillOwned {
+			return
+		}
+		if retry {
+			state.armSourceStopRecovery(id, op, false)
+		}
+	})
+	return true, nil
 }
 
 func (r *RuntimeState) clearFencedMoveRecovery(sessionID string) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::clear_fenced_move_recovery")
+	r.clearFencedMoveRecoveryFor(sessionID, nil)
 }
 
 // Clear recovery state only while it still belongs to `operation_id`, so
 // a stale caller never discards a newer Move's attempt or backoff.
 func (r *RuntimeState) clearFencedMoveRecoveryFor(sessionID string, operationID *string) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::clear_fenced_move_recovery_for")
+	entries := r.fencedMoveRecovery.Lock()
+	defer r.fencedMoveRecovery.Unlock()
+	if operationID == nil {
+		delete(*entries, sessionID)
+		return
+	}
+	if entry, found := (*entries)[sessionID]; found && entry.operationID == *operationID {
+		delete(*entries, sessionID)
+	}
 }
 
 // Record a finished automatic recovery attempt for `operation_id`.
@@ -184,7 +1143,20 @@ func (r *RuntimeState) clearFencedMoveRecoveryFor(sessionID string, operationID 
 // for owns that state, so a stale completion leaves the newer Move's
 // entry, attempt count, and backoff untouched.
 func (r *RuntimeState) finishFencedMoveRecovery(sessionID string, operationID string, completed bool, stillFenced bool) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::finish_fenced_move_recovery")
+	entries := r.fencedMoveRecovery.Lock()
+	defer r.fencedMoveRecovery.Unlock()
+	entry, found := (*entries)[sessionID]
+	if !found || entry.operationID != operationID {
+		return
+	}
+	if completed || !stillFenced {
+		delete(*entries, sessionID)
+		return
+	}
+	entry.consecutiveFailures = saturatingIncrement(entry.consecutiveFailures)
+	next := time.Now().Add(sessionruntime.ReconnectDelay(entry.consecutiveFailures))
+	entry.nextAllowedAt = &next
+	(*entries)[sessionID] = entry
 }
 
 // Whether a fresh connection still needs this daemon to spawn recovery.
@@ -194,7 +1166,54 @@ func (r *RuntimeState) finishFencedMoveRecovery(sessionID string, operationID st
 // or is waiting out the backoff never schedules a task or touches SQLite.
 // It records nothing; only an admitted lifecycle does.
 func (r *RuntimeState) hasFencedInPlaceMove(sessionID string, connectionGeneration uint64) bool {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::has_fenced_in_place_move")
+	type fencedMove struct {
+		operationID           string
+		phase                 core.MovePhase
+		cancellationRequested bool
+	}
+	fenced, found := withOwner2(r, func(owner *runtimeStateOwner) (fencedMove, bool) {
+		committed := owner.committed()
+		if committed == nil {
+			return fencedMove{}, false
+		}
+		operation := committed.Moves.GetShared(sessionID)
+		if operation == nil || !runtimeStateFencedInPlaceMoveNeedsRecovery(operation) {
+			return fencedMove{}, false
+		}
+		// A running lifecycle already owns this fence.
+		if active, running := owner.lifecycle[sessionID]; running && active.isRunning() {
+			return fencedMove{}, false
+		}
+		return fencedMove{operation.OperationID, operation.Phase, operation.CancellationRequested}, true
+	})
+	if !found {
+		return false
+	}
+	entries := r.fencedMoveRecovery.Lock()
+	defer r.fencedMoveRecovery.Unlock()
+	entry, present := (*entries)[sessionID]
+	if !present {
+		return true
+	}
+	if entry.operationID != fenced.operationID ||
+		entry.phase != fenced.phase ||
+		entry.cancellationRequested != fenced.cancellationRequested {
+		// `maybe_recover` resets the entry for this state and retries.
+		return true
+	}
+	if sameGeneration(entry.lastAdmittedGeneration, connectionGeneration) ||
+		sameGeneration(entry.inFlightGeneration, connectionGeneration) {
+		return false
+	}
+	// A backoff deadline or a reopened admission gate already owns this
+	// connection's retry. Its wakeup reads the newest pending generation,
+	// so a second attempt here would only race it.
+	return !(sameGeneration(entry.pendingGeneration, connectionGeneration) && entry.wakeupArmed)
+}
+
+// sameGeneration is `generation == Some(connection)`.
+func sameGeneration(generation *uint64, connection uint64) bool {
+	return generation != nil && *generation == connection
 }
 
 // Drive controller reconciliation for a fenced in-place Move no lifecycle
@@ -208,14 +1227,268 @@ func (r *RuntimeState) hasFencedInPlaceMove(sessionID string, connectionGenerati
 // Returns whether a recovery lifecycle was admitted. A `force` refusal is
 // an error so the caller can report that nothing ran.
 func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessionID string, connectionGeneration *uint64, force bool, expectedOperationID *string) (bool, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::maybe_recover_fenced_in_place_move")
+	type committedMove struct {
+		operation *core.MoveOperation
+		known     bool
+	}
+	committed := withOwner(r, func(owner *runtimeStateOwner) committedMove {
+		current := owner.committed()
+		if current == nil {
+			return committedMove{}
+		}
+		if operation := current.Moves.GetShared(sessionID); operation != nil {
+			copied := *operation
+			return committedMove{&copied, true}
+		}
+		return committedMove{nil, true}
+	})
+	operation := committed.operation
+	if !committed.known {
+		loaded, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
+		if err != nil {
+			slog.Warn("could not read the Move of a fenced in-place recovery", "session_id", sessionID, "error", errorChainText(err))
+			return false, nil
+		}
+		operation = loaded
+	}
+	if expectedOperationID != nil && (operation == nil || operation.OperationID != *expectedOperationID) {
+		// The row is no longer the Move this caller decided on. Leave the
+		// newer Move's recovery state (and the row itself) untouched.
+		if force {
+			return false, fmt.Errorf("Move %s is no longer current for session %s", *expectedOperationID, sessionID)
+		}
+		return false, nil
+	}
+	if operation == nil || !runtimeStateFencedInPlaceMoveNeedsRecovery(operation) {
+		r.clearFencedMoveRecoveryFor(sessionID, expectedOperationID)
+		return false, nil
+	}
+	operationID := operation.OperationID
+	var generation *uint64
+	if connectionGeneration != nil && *connectionGeneration != 0 {
+		generation = connectionGeneration
+	}
+	// Coalesce before any SQLite lookup. The feed's synchronous check
+	// filters most updates; this guard also covers callers that re-enter
+	// while an attempt is in flight.
+	proceed := func() bool {
+		entries := r.fencedMoveRecovery.Lock()
+		defer r.fencedMoveRecovery.Unlock()
+		entry, found := (*entries)[sessionID]
+		if !found {
+			entry = newFencedMoveRecoveryState(operation)
+		}
+		defer func() { (*entries)[sessionID] = entry }()
+		if entry.operationID != operation.OperationID ||
+			entry.phase != operation.Phase ||
+			entry.cancellationRequested != operation.CancellationRequested {
+			entry = newFencedMoveRecoveryState(operation)
+		}
+		if force {
+			return true
+		}
+		if generation == nil {
+			// Only a fresh, connected worker view may trigger this.
+			return false
+		}
+		if sameGeneration(entry.lastAdmittedGeneration, *generation) {
+			return false
+		}
+		if sameGeneration(entry.inFlightGeneration, *generation) {
+			return false
+		}
+		if entry.nextAllowedAt != nil && time.Now().Before(*entry.nextAllowedAt) {
+			// Remember the fresh connection and wake at the deadline
+			// ourselves: a quiet relay may publish no further update.
+			deadline := *entry.nextAllowedAt
+			if sameGeneration(entry.pendingGeneration, *generation) && entry.wakeupArmed {
+				return false
+			}
+			pending := *generation
+			entry.pendingGeneration = &pending
+			if !entry.wakeupArmed {
+				entry.wakeupArmed = true
+				r.armFencedMoveWakeup(sessionID, operationID, deadline)
+			}
+			return false
+		}
+		entry.pendingGeneration = nil
+		inFlight := *generation
+		entry.inFlightGeneration = &inFlight
+		return true
+	}()
+	if !proceed {
+		return false, nil
+	}
+	if !force {
+		inFlight := &fencedMoveRecoveryInFlight{
+			state:       r,
+			sessionID:   sessionID,
+			operationID: operationID,
+			generation:  *generation,
+		}
+		defer inFlight.Drop()
+	}
+	closeRequested, err := blocking(ctx, func() (bool, error) { return store.MoveHasCloseRequest(sessionID, operationID) })
+	if err != nil {
+		slog.Warn("could not read the close intent of a fenced in-place Move", "session_id", sessionID, "error", errorChainText(err))
+		return false, nil
+	}
+	if closeRequested {
+		// A close owns the teardown; no Move recovery may be admitted.
+		return false, nil
+	}
+	var phase lifecyclePhase = lifecyclePhaseExecuting{}
+	if operation.RecoverySession != nil {
+		phase = lifecyclePhaseMovingDestination{}
+	}
+	recoveryOperationID := operationID
+	label := "in-place Move recovery"
+	watch, err := r.admitLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		origin:              core.LifecycleOriginAutomatic,
+		resumeWorkspaceID:   nil,
+		requestKey:          nil,
+		control:             nil,
+		phase:               phase,
+		moveOperationID:     &recoveryOperationID,
+		deferrableAdmission: &label,
+		holdsThroughDrain:   false,
+	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		reloadSessionID := sessionID
+		reloadOperationID := recoveryOperationID
+		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
+			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+				// The row can change between admission and
+				// execution (a person's cancel or another
+				// settlement). Never run stale work.
+				current, err := store.LoadMoveOperation(reloadSessionID)
+				if err != nil {
+					return core.MoveOutcome{}, err
+				}
+				if current == nil {
+					return runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID), nil
+				}
+				if current.OperationID != reloadOperationID || !runtimeStateFencedInPlaceMoveNeedsRecovery(current) {
+					return runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID), nil
+				}
+				return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, *current, executor, manager)
+			})
+		if err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultMove{value: outcome}, nil
+	})
+	if err != nil {
+		// A person's dormant cancel must report that no recovery
+		// started. An automatic attempt is simply not recorded, so
+		// the connection stays eligible and nothing is burned.
+		if force {
+			return false, fmt.Errorf("in-place Move recovery was not admitted: %w", err)
+		}
+		if generation != nil && isUpgradeHandoffRefusal(err) {
+			// The drain refuses this attempt and reopens on its own
+			// schedule. A quiet relay publishes no update that would
+			// retry it, so wait for the gate itself.
+			r.armFencedMoveAdmissionWakeup(sessionID, operationID, *generation)
+			return false, nil
+		}
+		slog.Debug("in-place Move recovery was not admitted", "session_id", sessionID, "error", errorChainText(err))
+		return false, nil
+	}
+	func() {
+		entries := r.fencedMoveRecovery.Lock()
+		defer r.fencedMoveRecovery.Unlock()
+		if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+			if generation != nil {
+				admitted := *generation
+				entry.lastAdmittedGeneration = &admitted
+			} else {
+				entry.lastAdmittedGeneration = nil
+			}
+			entry.pendingGeneration = nil
+			(*entries)[sessionID] = entry
+		}
+	}()
+	finishedState := r
+	finishedID := sessionID
+	goLogged("fenced in-place Move recovery", func() {
+		channel := watch.Clone()
+		defer channel.Close()
+		defer watch.Close()
+		outcome, waitErr := runtimeStateWaitLifecycleResult(context.Background(), watch)
+		stillFenced := func() bool {
+			committedFenced, known := withOwner2(finishedState, func(owner *runtimeStateOwner) (bool, bool) {
+				current := owner.committed()
+				if current == nil {
+					return false, false
+				}
+				moved := current.Moves.GetShared(finishedID)
+				return moved != nil && runtimeStateFencedInPlaceMoveNeedsRecovery(moved), true
+			})
+			if known {
+				return committedFenced
+			}
+			// An offline/test runtime may have no committed feed; ask the
+			// durable row instead of assuming the fence is gone.
+			operation, err := blocking(context.Background(), func() (*core.MoveOperation, error) { return store.LoadMoveOperation(finishedID) })
+			if err != nil {
+				slog.Warn("could not re-read the fenced Move after recovery", "session_id", finishedID, "error", errorChainText(err))
+				return true
+			}
+			return operation != nil && runtimeStateFencedInPlaceMoveNeedsRecovery(operation)
+		}()
+		moved, isMove := daemonLifecycleResultMove{}, false
+		if waitErr == nil {
+			moved, isMove = outcome.(daemonLifecycleResultMove)
+		}
+		completed := isMove && moved.value.Outcome == "completed"
+		finishedState.finishFencedMoveRecovery(finishedID, operationID, completed, stillFenced)
+		if isMove && moved.value.Outcome != "completed" && moved.value.Outcome != "cancelled" &&
+			moved.value.Outcome != "interrupted" && moved.value.Outcome != "unchanged" {
+			notice := "Move recovery needs attention"
+			if moved.value.Error != nil {
+				notice = *moved.value.Error
+			}
+			finishedState.pushNotice(finishedID, notice)
+		}
+		finishedState.removeCompletedLifecycle(channel)
+	})
+	return true, nil
 }
 
 // Retry an automatic attempt at the end of the backoff. The timer keeps
 // the newest fresh connection; if several arrive, only one timer runs and
 // it uses the latest one.
 func (r *RuntimeState) armFencedMoveWakeup(sessionID string, operationID string, deadline time.Time) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::arm_fenced_move_wakeup")
+	state := r
+	goLogged("fenced Move recovery wakeup", func() {
+		time.Sleep(time.Until(deadline))
+		generation, found := func() (uint64, bool) {
+			entries := state.fencedMoveRecovery.Lock()
+			defer state.fencedMoveRecovery.Unlock()
+			entry, present := (*entries)[sessionID]
+			// A cleared or reset entry belongs to a newer attempt; its own
+			// timer owns that wakeup.
+			if !present || entry.operationID != operationID || !entry.wakeupArmed {
+				return 0, false
+			}
+			entry.wakeupArmed = false
+			pending := entry.pendingGeneration
+			entry.pendingGeneration = nil
+			(*entries)[sessionID] = entry
+			if pending != nil && !sameGeneration(entry.lastAdmittedGeneration, *pending) {
+				return *pending, true
+			}
+			return 0, false
+		}()
+		if !found {
+			return
+		}
+		if _, err := state.maybeRecoverFencedInPlaceMove(context.Background(), sessionID, &generation, false, nil); err != nil {
+			slog.Debug("in-place Move recovery was not admitted at the end of its backoff",
+				"session_id", sessionID, "error", errorChainText(err))
+		}
+	})
 }
 
 // Retry a recovery attempt that a draining handoff refused, once the
@@ -225,13 +1498,148 @@ func (r *RuntimeState) armFencedMoveWakeup(sessionID string, operationID string,
 // view update, so the remembered connection must be retried here. The
 // gate owns the only event this retry waits for.
 func (r *RuntimeState) armFencedMoveAdmissionWakeup(sessionID string, operationID string, generation uint64) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::arm_fenced_move_admission_wakeup")
+	armed := func() bool {
+		entries := r.fencedMoveRecovery.Lock()
+		defer r.fencedMoveRecovery.Unlock()
+		entry, found := (*entries)[sessionID]
+		if !found || entry.operationID != operationID {
+			return false
+		}
+		pending := generation
+		entry.pendingGeneration = &pending
+		if entry.wakeupArmed {
+			// The armed wakeup reads the newest pending generation itself.
+			(*entries)[sessionID] = entry
+			return false
+		}
+		entry.wakeupArmed = true
+		(*entries)[sessionID] = entry
+		return true
+	}()
+	if !armed {
+		return
+	}
+	state := r
+	goLogged("fenced Move admission wakeup", func() {
+		if !core.UpgradeGate().WaitAfterDraining(context.Background()) {
+			// The daemon is stopping; no next attempt can run here.
+			return
+		}
+		pending, found := func() (uint64, bool) {
+			entries := state.fencedMoveRecovery.Lock()
+			defer state.fencedMoveRecovery.Unlock()
+			entry, present := (*entries)[sessionID]
+			if !present || entry.operationID != operationID || !entry.wakeupArmed {
+				return 0, false
+			}
+			entry.wakeupArmed = false
+			taken := entry.pendingGeneration
+			entry.pendingGeneration = nil
+			(*entries)[sessionID] = entry
+			if taken == nil {
+				return 0, false
+			}
+			return *taken, true
+		}()
+		if !found {
+			return
+		}
+		if _, err := state.maybeRecoverFencedInPlaceMove(context.Background(), sessionID, &pending, false, &operationID); err != nil {
+			slog.Debug("in-place Move recovery was not admitted after admission reopened",
+				"session_id", sessionID, "error", errorChainText(err))
+		}
+	})
 }
 
 // Cancel the running lifecycle, or, when none runs, recover a dormant
 // fenced in-place Move so its controller can settle the fence.
 func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::cancel_lifecycle_or_dormant_move")
+	// One decision names the target before anything durable is written.
+	// A running non-Move lifecycle owns the session, so cancel it alone:
+	// marking a dormant Move would make a later recovery cancel a Move
+	// nobody asked to cancel.
+	activeKind, running := withOwner2(r, func(owner *runtimeStateOwner) (lifecycleKind, bool) {
+		if active, found := owner.lifecycle[sessionID]; found && active.isRunning() {
+			return active.kind, true
+		}
+		return 0, false
+	})
+	if running && activeKind != lifecycleKindMove {
+		cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
+		if err != nil {
+			return 0, err
+		}
+		if cancelled {
+			return cancelLifecycleOutcomeCancelledActive, nil
+		}
+		return cancelLifecycleOutcomeNotRunning, nil
+	}
+	// The durable flag comes first, so a concurrently admitted lifecycle
+	// observes the cancel request and a dormant Move records it before the
+	// recovery lifecycle starts.
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.RequestMoveCancellation(sessionID)
+	}); err != nil {
+		return 0, fmt.Errorf("record Move cancellation request: %w", err)
+	}
+	cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if cancelled {
+		return cancelLifecycleOutcomeCancelledActive, nil
+	}
+	operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
+	if err != nil {
+		return 0, fmt.Errorf("load Move for dormant cancellation: %w", err)
+	}
+	if operation == nil {
+		return cancelLifecycleOutcomeNotRunning, nil
+	}
+	closeRequested, err := blocking(ctx, func() (bool, error) {
+		return store.MoveHasCloseRequest(sessionID, operation.OperationID)
+	})
+	if err != nil {
+		closeRequested = false
+	}
+	if closeRequested {
+		return cancelLifecycleOutcomeNotRunning, nil
+	}
+	if !operation.InPlace {
+		started, err := r.recoverSourceStop(ctx, sessionID, operation.OperationID, true)
+		if err != nil {
+			return 0, err
+		}
+		if started {
+			return cancelLifecycleOutcomeStartedDormantCancel, nil
+		}
+	}
+	if operation.InPlace && operation.Phase == core.MovePhaseDispatchReleased {
+		r.clearFencedMoveRecovery(sessionID)
+		admitted, err := r.maybeRecoverFencedInPlaceMove(ctx, sessionID, nil, true, nil)
+		if err != nil {
+			return 0, err
+		}
+		if !admitted {
+			// The row settled between the read and admission; nothing is
+			// left to cancel or complete.
+			return cancelLifecycleOutcomeNotRunning, nil
+		}
+		r.pushNotice(sessionID, "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.")
+		return cancelLifecycleOutcomeCompletingDispatchReleased, nil
+	}
+	if operation.AwaitsWorkerReload() {
+		r.clearFencedMoveRecovery(sessionID)
+		admitted, err := r.maybeRecoverFencedInPlaceMove(ctx, sessionID, nil, true, nil)
+		if err != nil {
+			return 0, err
+		}
+		if !admitted {
+			return cancelLifecycleOutcomeNotRunning, nil
+		}
+		return cancelLifecycleOutcomeStartedDormantCancel, nil
+	}
+	return cancelLifecycleOutcomeNotRunning, nil
 }
 
 // Cancel only the Move that `expected_operation_id` names, leaving every
@@ -241,11 +1649,229 @@ func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, session
 // a stale dialog or a session whose Move already ended can never cancel a
 // Resume, Restart, or Suspend that took its place.
 func (r *RuntimeState) cancelMoveLifecycle(ctx context.Context, sessionID string, expectedOperationID *string) (cancelLifecycleOutcome, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::cancel_move_lifecycle")
+	// Refuse before any durable write when another lifecycle owns the
+	// session, or when the running Move is not the one the caller names.
+	type runningLifecycle struct {
+		kind            lifecycleKind
+		moveOperationID *string
+	}
+	running := withOwner(r, func(owner *runtimeStateOwner) *runningLifecycle {
+		if active, found := owner.lifecycle[sessionID]; found && active.isRunning() {
+			return &runningLifecycle{active.kind, active.moveOperationID}
+		}
+		return nil
+	})
+	if running != nil {
+		if running.kind != lifecycleKindMove {
+			return 0, fmt.Errorf("another lifecycle operation is already running for session %s; it was left running", sessionID)
+		}
+		if expectedOperationID != nil && (running.moveOperationID == nil || *running.moveOperationID != *expectedOperationID) {
+			return 0, fmt.Errorf("Move %s is no longer the running Move for session %s; its newer operation was left running", *expectedOperationID, sessionID)
+		}
+	}
+	operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
+	if err != nil {
+		return 0, fmt.Errorf("load Move for cancellation: %w", err)
+	}
+	// A running Move that already names the expected operation may not
+	// have persisted its row yet; `request_lifecycle_cancel` and the
+	// post-write re-read decide that case. Only a dormant session can
+	// prove the stale row is stale here.
+	var runningID **string
+	if running != nil {
+		runningID = &running.moveOperationID
+	}
+	var durableID *string
+	if operation != nil {
+		durableID = &operation.OperationID
+	}
+	var targetOperationID *string
+	switch target := core.SelectCancelTarget(expectedOperationID, runningID, durableID); target.Kind {
+	case core.CancelTargetStale:
+		return 0, fmt.Errorf("Move %s is no longer current for session %s", *expectedOperationID, sessionID)
+	case core.CancelTargetNotRunning:
+		return cancelLifecycleOutcomeNotRunning, nil
+	case core.CancelTargetRunningWithoutID:
+	case core.CancelTargetOperation:
+		id := target.OperationID
+		targetOperationID = &id
+	}
+	if targetOperationID != nil {
+		target := *targetOperationID
+		closeRequested, err := blocking(ctx, func() (bool, error) { return store.MoveHasCloseRequest(sessionID, target) })
+		if err != nil {
+			return 0, fmt.Errorf("read Move close intent: %w", err)
+		}
+		if closeRequested {
+			return cancelLifecycleOutcomeNotRunning, nil
+		}
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.RequestMoveCancellationForOperation(sessionID, target)
+		}); err != nil {
+			return 0, fmt.Errorf("record Move cancellation request: %w", err)
+		}
+	}
+	moveKind := lifecycleKindMove
+	restart, intentID, pending, accepted, err := r.requestLifecycleCancel(sessionID, &moveKind, targetOperationID)
+	if err != nil {
+		return 0, err
+	}
+	if accepted {
+		if restart {
+			if err := r.persistRestartCancellation(ctx, sessionID, intentID, pending); err != nil {
+				return 0, err
+			}
+		}
+		return cancelLifecycleOutcomeCancelledActive, nil
+	}
+	// Re-read so a row replaced during the checks above is left alone.
+	operation, err = blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
+	if err != nil {
+		return 0, fmt.Errorf("reload Move before recovery: %w", err)
+	}
+	if operation == nil {
+		return cancelLifecycleOutcomeNotRunning, nil
+	}
+	recovery := core.MoveMachineCancelRecovery(targetOperationID, operation)
+	if recovery == core.CancelRecoveryStale {
+		return 0, fmt.Errorf("Move %s is no longer current for session %s", *targetOperationID, sessionID)
+	}
+	if !operation.IsResolved() && !operation.InPlace {
+		started, err := r.recoverSourceStop(ctx, sessionID, operation.OperationID, true)
+		if err != nil {
+			return 0, err
+		}
+		if started {
+			return cancelLifecycleOutcomeStartedDormantCancel, nil
+		}
+	}
+	if recovery == core.CancelRecoveryNotRunning {
+		return cancelLifecycleOutcomeNotRunning, nil
+	}
+	if recovery == core.CancelRecoveryCompleteDispatchRelease {
+		r.clearFencedMoveRecoveryFor(sessionID, &operation.OperationID)
+		admitted, err := r.maybeRecoverFencedInPlaceMove(ctx, sessionID, nil, true, &operation.OperationID)
+		if err != nil {
+			return 0, err
+		}
+		if !admitted {
+			return cancelLifecycleOutcomeNotRunning, nil
+		}
+		r.pushNotice(sessionID, "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.")
+		return cancelLifecycleOutcomeCompletingDispatchReleased, nil
+	}
+	if recovery == core.CancelRecoverySettleWorkerReload {
+		r.clearFencedMoveRecoveryFor(sessionID, &operation.OperationID)
+		admitted, err := r.maybeRecoverFencedInPlaceMove(ctx, sessionID, nil, true, &operation.OperationID)
+		if err != nil {
+			return 0, err
+		}
+		if !admitted {
+			return cancelLifecycleOutcomeNotRunning, nil
+		}
+		return cancelLifecycleOutcomeStartedDormantCancel, nil
+	}
+	return cancelLifecycleOutcomeNotRunning, nil
 }
 
 func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immediately bool) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::resume_move_destination_cleanups")
+	ids := withOwner(r, func(owner *runtimeStateOwner) []string {
+		committed := owner.committed()
+		if committed == nil {
+			return nil
+		}
+		var ids []string
+		for operation := range committed.Moves.Values() {
+			if operation.PreparedDestination == nil {
+				continue
+			}
+			if _, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !pending {
+				continue
+			}
+			if active, found := owner.lifecycle[operation.Selection.SessionID]; found && active.isRunning() {
+				continue
+			}
+			if !immediately {
+				// An unparseable time counts as old enough.
+				if updated, parsed := core.ParseChronoRFC3339(operation.UpdatedAt); parsed && time.Since(updated)/time.Second < 30 {
+					continue
+				}
+			}
+			ids = append(ids, operation.Selection.SessionID)
+		}
+		return ids
+	})
+	for _, id := range ids {
+		result, err := r.startAutomaticLifecycle(ctx, id, lifecycleKindCleanup,
+			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				outcome, err := state.runMoveControllerWork(ctx, id, control,
+					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+						operation, err := store.LoadMoveOperation(id)
+						if err != nil {
+							return core.MoveOutcome{}, err
+						}
+						if operation == nil {
+							return core.MoveOutcome{}, errors.New("Move cleanup intent missing")
+						}
+						if err := executor.BeginResumableWork(); err != nil {
+							return core.MoveOutcome{}, err
+						}
+						cleanupErr := loaded.CleanupPreparedMoveDestination(ctx, operation, executor)
+						operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+						if cleanupErr == nil {
+							if err := controller.RecordFinishedMoveRecovery(&loaded.State, operation); err != nil {
+								return core.MoveOutcome{}, err
+							}
+						} else if err := store.SaveMoveOperation(operation); err != nil {
+							return core.MoveOutcome{}, err
+						}
+						if err := executor.EndResumableWork("Move control transition"); err != nil {
+							return core.MoveOutcome{}, err
+						}
+						if cleanupErr != nil {
+							return core.MoveOutcome{}, cleanupErr
+						}
+						profileID := ""
+						if operation.Selection.ProfileID != nil {
+							profileID = *operation.Selection.ProfileID
+						}
+						targetID := ""
+						if operation.Selection.TargetTemplateID != nil {
+							targetID = *operation.Selection.TargetTemplateID
+						}
+						return core.MoveOutcome{
+							OperationID:      operation.OperationID,
+							SessionID:        id,
+							ProfileID:        profileID,
+							TargetTemplateID: targetID,
+							Outcome:          "cleaned_up",
+							Error:            nil,
+							PublicError:      nil,
+							Recovery:         nil,
+						}, nil
+					})
+				if err != nil {
+					return nil, err
+				}
+				return daemonLifecycleResultMove{value: outcome}, nil
+			})
+		if err != nil {
+			slog.Warn("EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
+			continue
+		}
+		state := r
+		sessionID := id
+		channel := result.Clone()
+		goLogged("Move destination cleanup", func() {
+			defer channel.Close()
+			defer result.Close()
+			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
+				slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+				state.pushNotice(sessionID, fmt.Sprintf("EC2 destination cleanup will retry automatically: %s", errorChainText(err)))
+			}
+			state.removeCompletedLifecycle(channel)
+		})
+	}
 }
 
 // The controller half of every Move lifecycle, started or recovered.
@@ -264,5 +1890,20 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 // Go: the executor and the manager are passed by pointer, because the
 // controller takes them as interfaces and pointers to shared state.
 func (r *RuntimeState) runMoveControllerWork(ctx context.Context, sessionID string, control LifecycleControl, work func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error)) (core.MoveOutcome, error) {
-	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::run_move_controller_work")
+	return spawnBlockingJoin(ctx, "Move controller task failed", func() (core.MoveOutcome, error) {
+		loading := time.Now()
+		loaded, err := r.controllerLoader()
+		if err != nil {
+			return core.MoveOutcome{}, err
+		}
+		slog.Info("move phase finished",
+			"session_id", sessionID,
+			"phase", "load controller state",
+			"elapsed_ms", time.Since(loading).Milliseconds())
+		manager := r.sessionManager
+		executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
+		outcome, err := work(ctx, loaded, &executor, &manager)
+		store.NotifyMailboxOutboxChanged()
+		return outcome, err
+	})
 }
