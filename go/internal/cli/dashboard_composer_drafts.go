@@ -5,7 +5,10 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -83,8 +86,153 @@ func (c composerDraftCache) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire)
 }
 
+// UnmarshalJSON reads serde's struct: drafts is required, persistence
+// defaults to empty, each persistence entry requires desired and saved, and
+// pending_retirements defaults to empty. A handoff that carries a null where
+// serde wants a value is refused, as serde refuses it.
 func (c *composerDraftCache) UnmarshalJSON(data []byte) error {
-	panic("unported: mj-cli/src/dashboard/composer_drafts.rs ComposerDraftCache (serde Deserialize)")
+	if isJSONNull(data) {
+		return errors.New("invalid type: null, expected struct ComposerDraftCache")
+	}
+	var wire struct {
+		Drafts      json.RawMessage `json:"drafts"`
+		Persistence json.RawMessage `json:"persistence"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Drafts == nil {
+		return errors.New("missing field `drafts`")
+	}
+	rawDrafts, err := decodeComposerDraftMap(wire.Drafts)
+	if err != nil {
+		return err
+	}
+	drafts := make(map[string]core.DetachedSessionDraft, len(rawDrafts))
+	for id, raw := range rawDrafts {
+		draft, err := decodeDetachedSessionDraft(raw)
+		if err != nil {
+			return err
+		}
+		drafts[id] = draft
+	}
+	persistence := map[string]*draftPersistence{}
+	if wire.Persistence != nil {
+		rawPersistence, err := decodeComposerDraftMap(wire.Persistence)
+		if err != nil {
+			return err
+		}
+		for id, raw := range rawPersistence {
+			if isJSONNull(raw) {
+				return errors.New("invalid type: null, expected struct DraftPersistence")
+			}
+			var entry struct {
+				Desired            *uint64             `json:"desired"`
+				Saved              *uint64             `json:"saved"`
+				PendingRetirements []pendingRetirement `json:"pending_retirements"`
+			}
+			if err := json.Unmarshal(raw, &entry); err != nil {
+				return err
+			}
+			if entry.Desired == nil {
+				return errors.New("missing field `desired`")
+			}
+			if entry.Saved == nil {
+				return errors.New("missing field `saved`")
+			}
+			persistence[id] = &draftPersistence{
+				desired:            *entry.Desired,
+				saved:              *entry.Saved,
+				pendingRetirements: entry.PendingRetirements,
+			}
+		}
+	}
+	c.drafts = drafts
+	c.persistence = persistence
+	return nil
+}
+
+func isJSONNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null" }
+
+// decodeComposerDraftMap reads a serde map, which is never null.
+func decodeComposerDraftMap(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	if isJSONNull(raw) {
+		return nil, errors.New("invalid type: null, expected a map")
+	}
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// decodeDetachedSessionDraft reads serde's DetachedSessionDraft: text is
+// required, inherited_input is an Option, retired_drafts defaults to empty.
+func decodeDetachedSessionDraft(raw json.RawMessage) (core.DetachedSessionDraft, error) {
+	if isJSONNull(raw) {
+		return core.DetachedSessionDraft{}, errors.New("invalid type: null, expected struct DetachedSessionDraft")
+	}
+	var wire struct {
+		Text           *string           `json:"text"`
+		InheritedInput *string           `json:"inherited_input"`
+		RetiredDrafts  []json.RawMessage `json:"retired_drafts"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return core.DetachedSessionDraft{}, err
+	}
+	if wire.Text == nil {
+		return core.DetachedSessionDraft{}, errors.New("missing field `text`")
+	}
+	draft := core.DetachedSessionDraft{Text: *wire.Text, InheritedInput: wire.InheritedInput}
+	for _, source := range wire.RetiredDrafts {
+		retired, err := decodeRetiredDetachedDraft(source)
+		if err != nil {
+			return core.DetachedSessionDraft{}, err
+		}
+		draft.RetiredDrafts = append(draft.RetiredDrafts, retired)
+	}
+	return draft, nil
+}
+
+// decodeRetiredDetachedDraft reads serde's RetiredDetachedDraft: draft_id is
+// required, revision is optional.
+func decodeRetiredDetachedDraft(raw json.RawMessage) (core.RetiredDetachedDraft, error) {
+	if isJSONNull(raw) {
+		return core.RetiredDetachedDraft{}, errors.New("invalid type: null, expected struct RetiredDetachedDraft")
+	}
+	var wire struct {
+		DraftID  *string `json:"draft_id"`
+		Revision *int64  `json:"revision"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return core.RetiredDetachedDraft{}, err
+	}
+	if wire.DraftID == nil {
+		return core.RetiredDetachedDraft{}, errors.New("missing field `draft_id`")
+	}
+	return core.RetiredDetachedDraft{DraftID: *wire.DraftID, Revision: wire.Revision}, nil
+}
+
+// UnmarshalJSON reads serde's tuple form, `[revision, {"draft_id": ...}]`.
+func (r *pendingRetirement) UnmarshalJSON(data []byte) error {
+	var parts []json.RawMessage
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return err
+	}
+	if len(parts) != 2 {
+		return fmt.Errorf("invalid length %d, expected a tuple of size 2", len(parts))
+	}
+	var revision uint64
+	if err := json.Unmarshal(parts[0], &revision); err != nil {
+		return err
+	}
+	source, err := decodeRetiredDetachedDraft(parts[1])
+	if err != nil {
+		return err
+	}
+	r.revision = revision
+	r.source = source
+	return nil
 }
 
 func (c *composerDraftCache) remember(sessionID string) {
