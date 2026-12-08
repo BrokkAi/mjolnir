@@ -5,11 +5,13 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -18,10 +20,12 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/tailscale/hujson"
+	"go.yaml.in/yaml/v3"
 )
 
 // HarnessKind is a harness Mjolnir runs (serde kebab-case; note OpenCode is
@@ -1112,10 +1116,40 @@ func (k HarnessKind) LaunchOwnedEnvironment() [][2]string {
 // A login that rotates its refresh token on every refresh has one valid copy
 // at a time, so copies refreshed independently make one another stale. Codex
 // is built for one file shared by several processes: it reloads the file
-// before it refreshes and uses a token another process already saved, and it
-// rewrites the file in place, which keeps a link intact. Other harnesses are
-// unverified and keep their copies.
+// before it refreshes and uses a token another process already saved. It
+// saves by writing a temporary file and renaming it over `auth.json`, but it
+// first resolves a symlink and renames onto the link's target, so the link
+// survives (verified at 0.170.0 in
+// `.agents/docs/login-model/codex-auth-behaviour.md`). A harness that renamed
+// over the link itself would leave a regular file behind, which custody then
+// reads as a copy (`login_custody`). Other harnesses are unverified and keep
+// their copies.
 func (k HarnessKind) SharesLocalLogin() bool { return k == HarnessKindCodex }
+
+// CatalogInputPaths are the profile-home-relative files whose contents decide
+// what profile discovery reports for this harness. Changing one invalidates a
+// discovered or failed catalog entry.
+func (k HarnessKind) CatalogInputPaths() []string {
+	switch k {
+	case HarnessKindCodex:
+		return []string{"config.toml", "models.json"}
+	case HarnessKindClaude:
+		return []string{"settings.json", ".claude.json"}
+	case HarnessKindKimi, HarnessKindGrok:
+		return []string{"config.toml"}
+	case HarnessKindMuse, HarnessKindMuseNative:
+		return []string{"settings.json"}
+	case HarnessKindOpenCode:
+		return []string{"opencode.json", "opencode.jsonc"}
+	case HarnessKindAntigravity:
+		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
+	case HarnessKindDsh:
+		return []string{DshSdkProfilePatchPath, "AGENTS.md"}
+	case HarnessKindMcode:
+		return []string{}
+	}
+	panic(fmt.Sprintf("unknown harness kind %v", k))
+}
 
 // CLIBinaryName is the harness's own command-line program, as found on PATH.
 func (k HarnessKind) CLIBinaryName() string {
@@ -2615,6 +2649,9 @@ func (h *HarnessProfile) resolveDshKey() {
 		return
 	}
 	home := h.Home
+	if expanded, err := ExpandLocal(h.Home); err == nil {
+		home = expanded
+	}
 	// A DSH file Mjolnir cannot use keeps a lower source usable: the session
 	// sends only the key, so DSH's own refusal of the file does not stop it.
 	// It is the reason when no source has a key.
@@ -2737,7 +2774,65 @@ func (h HarnessProfile) ready(id string) error {
 			"`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those",
 			h.DescribeCodexConfig())
 	}
-	return h.ensureInstructionsDeliverable(nil)
+	if err := h.ensureInstructionsDeliverable(nil); err != nil {
+		return err
+	}
+	return h.ensureDshProfilePatchValid()
+}
+
+// ensureDshProfilePatchValid: dsh-acp aborts startup on a malformed SDK
+// profile patch, with an error only its stderr carries. Parse it here so the
+// person is told which file and line to fix.
+//
+// Unlike Rust's yaml-rust2 error, go-yaml's names the line but not the column,
+// so the message has no column.
+func (h HarnessProfile) ensureDshProfilePatchValid() error {
+	if h.Kind != HarnessKindDsh {
+		return nil
+	}
+	home := h.Home
+	if expanded, err := ExpandLocal(h.Home); err == nil {
+		home = expanded
+	}
+	path := filepath.Join(home, DshSdkProfilePatchPath)
+	unreadable := func(err error) error {
+		return fmt.Errorf("read DSH profile patch %s: %s; fix the file's permissions or contents", path, ioErrorDisplay(err))
+	}
+	// Look before reading: opening a FIFO would wait for a writer.
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.Mode().IsRegular():
+	case err == nil:
+		return fmt.Errorf("DSH profile patch %s is not a regular file; replace it with a regular YAML file", path)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	default:
+		return unreadable(err)
+	}
+	text, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return unreadable(err)
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(text))
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			line, info := 0, strings.TrimPrefix(err.Error(), "yaml: ")
+			if match := yamlErrorLine.FindStringSubmatch(info); match != nil {
+				line, _ = strconv.Atoi(match[1])
+				info = strings.TrimPrefix(info, match[0])
+				info = strings.TrimPrefix(info, ": ")
+			}
+			return fmt.Errorf("DSH profile patch %s is not valid YAML at line %d: %s; fix the profile configuration", path, line, info)
+		}
+	}
 }
 
 // EnsureStagedInstructionsDeliverable refuses a session whose harness cannot

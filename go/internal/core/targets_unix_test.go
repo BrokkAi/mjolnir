@@ -64,6 +64,25 @@ type fakeSSH struct {
 // Attempts past the plan just run.
 func newFakeSSH(t *testing.T, plan []string) *fakeSSH {
 	t.Helper()
+	return newFakeSSHWithRunner(t, plan, `exec sh -c "$last"`)
+}
+
+// newFakeWindowsSSH is a fake whose host is Windows: `cmd.exe` prints the
+// start marker with `echo`, so its line ends in `\r\n`. The command it runs
+// counts its stdin (`wc -c`), and only a line that starts with the `echo`
+// marker is accepted.
+func newFakeWindowsSSH(t *testing.T, plan []string) *fakeSSH {
+	t.Helper()
+	return newFakeSSHWithRunner(t, plan, `case "$last" in
+      "echo MJOLNIR-SSH-SESSION-STARTED& "*) ;;
+      *) echo "no start marker: $last" >&2; exit 97 ;;
+    esac
+    printf 'MJOLNIR-SSH-SESSION-STARTED\r\n'
+    exec wc -c`)
+}
+
+func newFakeSSHWithRunner(t *testing.T, plan []string, runner string) *fakeSSH {
+	t.Helper()
 	directory := t.TempDir()
 	script := `#!/bin/sh
 dir=$(dirname "$0")
@@ -90,9 +109,10 @@ case "$(sed -n "$((count + 1))p" "$dir/plan")" in
     sh -c "$last"
     echo 'Read from remote host fake-host: Connection reset by peer' >&2
     exit 255 ;;
-  *) exec sh -c "$last" ;;
+  *) RUNNER ;;
 esac
 `
+	script = strings.Replace(script, "RUNNER", runner, 1)
 	if err := os.WriteFile(filepath.Join(directory, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +120,15 @@ esac
 		t.Fatal(err)
 	}
 	return &fakeSSH{directory: directory}
+}
+
+// windowsCommand is a direct command on the fake Windows host (see
+// newFakeWindowsSSH).
+func (f *fakeSSH) windowsCommand(args []string) CommandSpec {
+	ssh := SshTarget{Destination: "fake-host", Os: SshHostOsWindows}
+	command := SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, args).WithPurpose("run through the fake Windows ssh")
+	command.Env["PATH"] = f.directory + ":" + os.Getenv("PATH")
+	return command
 }
 
 // command is an `ssh` session command for remote on the fake host.
@@ -803,6 +832,36 @@ func TestARefusedStreamedCommandIsRetriedAndReceivesAllItsInputOnce(t *testing.T
 		if total != len(payload) {
 			t.Fatalf("%d bytes reported", total)
 		}
+	}
+}
+
+// A Windows upload waits for its session's start marker like a POSIX one
+// (`cmd.exe` prints it with a `\r\n`), so a refusal that came first never
+// consumed the caller's stream: the archive reaches `tar.exe` whole.
+func TestARefusedWindowsUploadIsRetriedAndReceivesAllItsInputOnce(t *testing.T) {
+	fast := newFastRetries()
+	defer fast.close()
+	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDisabled})
+	defer SetSSHConnectionSharingForTest(nil)
+	payload := make([]byte, 300*1024)
+	for index := range payload {
+		payload[index] = byte(index % 251)
+	}
+	fake := newFakeWindowsSSH(t, []string{"refuse-session", "refuse-auth"})
+	command := fake.windowsCommand([]string{`C:\Windows\System32\tar.exe`, "-xf", "-"})
+	output, err := ProcessExecutor{}.ExecuteWithStdin(&command, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("the third attempt starts: %v", err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("status %d: %s", output.Status, output.Stderr)
+	}
+	// `wc -c` counts what arrived; the marker and its `\r` were stripped.
+	if strings.TrimSpace(string(output.Stdout)) != strconv.Itoa(len(payload)) {
+		t.Fatalf("stdout %q", output.Stdout)
+	}
+	if got := fake.attempts(t); got != 3 {
+		t.Fatalf("%d attempts", got)
 	}
 }
 

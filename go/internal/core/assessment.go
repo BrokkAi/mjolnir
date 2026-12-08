@@ -398,6 +398,13 @@ func (a *TurnAssessment) Current() bool {
 	return a.Status != StatusConsumed && a.Status != StatusSuperseded
 }
 
+// TurnAssessmentFinalFailure is TurnAssessment::final_failure: a final
+// refusal finishes the assessment; its stored reason prevents another request
+// after a worker restart.
+func TurnAssessmentFinalFailure(reason string) bool {
+	return reason == "classifier_rejected"
+}
+
 func (a *TurnAssessment) InferredQuestion() *InferredQuestion {
 	if !a.Current() || a.Action == nil || *a.Action != AssessmentActionAwaitInput {
 		return nil
@@ -720,10 +727,12 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 	// The byte budget is for user text alone. When it is full, the oldest
 	// exchanges give way so the current request is always present. Only a
 	// message that cannot be carried whole makes the history incomplete.
-	for (h.userBytes()+len(trimmed) > UserBytes || h.userCount() >= MaxMessages) && h.evictOldestExchange() {
+	// At most MaxMessages - 1 user entries stay, so the turn's reply always
+	// fits under the proxy's entry cap (#1845).
+	for (h.userBytes()+len(trimmed) > UserBytes || h.userCount() >= MaxMessages-1) && h.evictOldestExchange() {
 	}
 	// Assistant entries make room; the wire cap counts both roles. Fewer than
-	// MaxMessages user entries remain, so this always succeeds.
+	// MaxMessages - 1 user entries remain, so this always succeeds.
 	for len(h.Messages) >= MaxMessages && h.evictOldestAssistant() {
 	}
 	h.Messages = append(h.Messages, EvidenceMessage{ID: "user:" + id, Role: "user", Text: trimmed})
@@ -817,7 +826,8 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 	h.OpenAssistantID = &resolved
 	// Oldest assistant entries give way to the byte budget and the wire cap;
 	// the entry being written is never evicted, and user entries are never
-	// evicted here.
+	// evicted here. A history an earlier build stored over the cap stays over
+	// it until its next user message (#1845).
 	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant() {
 	}
 }

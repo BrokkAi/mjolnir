@@ -2045,8 +2045,14 @@ var GithubAuthenticationEnvironment = [4]string{
 // RemoveGithubAuthenticationEnvironment removes them: a credential-free
 // launch does so after environment composition.
 func RemoveGithubAuthenticationEnvironment(environment map[string]string) {
-	for _, name := range GithubAuthenticationEnvironment {
-		delete(environment, name)
+	for key := range environment {
+		for _, name := range GithubAuthenticationEnvironment {
+			// Windows environment names are case-insensitive.
+			if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
+				delete(environment, key)
+				break
+			}
+		}
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -55,9 +56,130 @@ func ValidateHostBare(dataRoot, sessionID string) error {
 // IsAbsoluteOnHostOrTarget is whether `path` is absolute on this controller
 // or on a session target. For records and drafts that may name either side,
 // such as a mount source on a local or an SSH container host; the side that
-// uses the path checks it again.
+// uses the path checks it again. A drive path is not one on a POSIX
+// controller: a POSIX container mount source or cache directory must stay a
+// POSIX path on every controller (see IsProjectAbsolute).
 func IsAbsoluteOnHostOrTarget(path string) bool {
 	return filepath.IsAbs(path) || IsAbsolute(path)
+}
+
+// ProjectFileName is the final name of a project path. A drive path splits on
+// both `/` and `\` on every controller, where Path::file_name would not on a
+// POSIX one; a drive root has none.
+func ProjectFileName(path string) (string, bool) {
+	if !IsWindowsAbsolute(path) {
+		return pathFileName(path)
+	}
+	trimmed := strings.TrimRight(path, `/\`)
+	cut := strings.LastIndexAny(trimmed, `/\`)
+	if cut < 0 || len(trimmed) <= 2 {
+		return "", false
+	}
+	return trimmed[cut+1:], true
+}
+
+// ProjectParent is the parent of a project path. A drive path is cut at its
+// last `/` or `\` on every controller and keeps its root: the parent of
+// `D:/.git` is `D:/`, and a drive root has no parent.
+func ProjectParent(path string) (string, bool) {
+	if !IsWindowsAbsolute(path) {
+		return pathParent(path)
+	}
+	trimmed := strings.TrimRight(path, `/\`)
+	if len(trimmed) <= 2 {
+		return "", false
+	}
+	cut := strings.LastIndexAny(trimmed, `/\`)
+	if cut < 0 {
+		return "", false
+	}
+	prefix := trimmed[:cut]
+	if len(prefix) == 2 {
+		// `D:` alone is not a root: keep the separator.
+		return trimmed[:cut+1], true
+	}
+	return prefix, true
+}
+
+// IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or a Windows drive path: for
+// the paths of a project, which may live on a Windows SSH target whatever
+// this controller is.
+func IsProjectAbsolute(path string) bool {
+	return IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path)
+}
+
+// IsWindowsAbsolute is whether `path` starts at a drive root of a Windows
+// target (`C:\` or `C:/`), whatever this controller's operating system is.
+func IsWindowsAbsolute(path string) bool {
+	return len(path) >= 3 &&
+		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') &&
+		path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+}
+
+// HasParentDirForSSH is whether `path` has a `..` component when read as
+// target text. A Windows target takes both `/` and `\` as separators, so
+// both split here on every controller; a POSIX path keeps `\` as an ordinary
+// file name character.
+func HasParentDirForSSH(os SshHostOs, path string) bool {
+	// The text is split rather than read as components, which would also
+	// split on `\` when this controller is Windows.
+	var parts []string
+	switch os {
+	case SshHostOsPosix:
+		parts = strings.Split(path, "/")
+	case SshHostOsWindows:
+		parts = strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	}
+	return slices.Contains(parts, "..")
+}
+
+// IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
+func IsAbsoluteForSSH(os SshHostOs, path string) bool {
+	switch os {
+	case SshHostOsPosix:
+		return IsAbsolute(path)
+	case SshHostOsWindows:
+		return IsWindowsAbsolute(path)
+	}
+	panic("unclassified SSH host os " + string(os))
+}
+
+// TextForSSH is Text for a target of the given operating system: a Windows
+// target spells every path with `\`.
+func TextForSSH(os SshHostOs, path string) string {
+	switch os {
+	case SshHostOsPosix:
+		return Text(path)
+	case SshHostOsWindows:
+		return strings.ReplaceAll(path, "/", `\`)
+	}
+	panic("unclassified SSH host os " + string(os))
+}
+
+// JoinForSSH is Join for a target of the given operating system. A Windows
+// target joins with `\`, and an absolute `relative` replaces the base.
+func JoinForSSH(os SshHostOs, base, relative string) string {
+	switch os {
+	case SshHostOsPosix:
+		return Join(base, relative)
+	case SshHostOsWindows:
+		relative = TextForSSH(os, relative)
+		if IsWindowsAbsolute(relative) {
+			return relative
+		}
+		joined := TextForSSH(os, base)
+		for _, part := range strings.Split(relative, `\`) {
+			if part == "" || part == "." {
+				continue
+			}
+			if joined != "" && !strings.HasSuffix(joined, `\`) {
+				joined += `\`
+			}
+			joined += part
+		}
+		return joined
+	}
+	panic("unclassified SSH host os " + string(os))
 }
 
 // Normalize is `path` with `.` removed and `..` resolved lexically, without

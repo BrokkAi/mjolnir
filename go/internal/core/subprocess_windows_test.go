@@ -12,9 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Hard-won: #1235: A detached Windows daemon kept its launcher's stdout pipe, so capturing `mj daemon restart` output hung until the daemon exited.
@@ -90,5 +94,287 @@ func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
 	}
 	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
 		t.Fatalf("stderr %d bytes", len(output.Stderr))
+	}
+}
+
+// subprocessTestProcessExited opens pid with synchronize access.
+func subprocessTestOpen(t *testing.T, pid uint32, access uint32) windows.Handle {
+	t.Helper()
+	handle, err := windows.OpenProcess(access, false, pid)
+	if err != nil {
+		t.Fatalf("open process %d: %v", pid, err)
+	}
+	return handle
+}
+
+func subprocessTestWaitFile(t *testing.T, path string, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s", what)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestTerminatingJobWaitsForChildAndGrandchild(t *testing.T) {
+	const role, ready = "MJ_JOB_TREE_TEST_ROLE", "MJ_JOB_TREE_TEST_READY"
+	const test = "^TestTerminatingJobWaitsForChildAndGrandchild$"
+	if current := os.Getenv(role); current != "" {
+		if current == "child" {
+			readyPath := os.Getenv(ready)
+			gate := strings.TrimSuffix(readyPath, filepath.Ext(readyPath)) + ".gate"
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(gate); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("job assignment did not complete")
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			grandchild := exec.Command(os.Args[0], "-test.run", test)
+			grandchild.Env = append(os.Environ(), role+"=grandchild")
+			if err := grandchild.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(readyPath, []byte(strconv.Itoa(grandchild.Process.Pid)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_ = grandchild.Wait()
+		}
+		time.Sleep(60 * time.Second)
+		return
+	}
+	directory := t.TempDir()
+	readyPath := filepath.Join(directory, "ready")
+	command := exec.Command(os.Args[0], "-test.run", test)
+	command.Env = append(os.Environ(), role+"=child", ready+"="+readyPath)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	job, err := OwnedJobAttachChild(command.Process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Close()
+	if err := os.WriteFile(filepath.Join(directory, "ready.gate"), []byte("ready"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subprocessTestWaitFile(t, readyPath, "grandchild did not start")
+	contents, err := os.ReadFile(readyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grandchild, err := strconv.ParseUint(string(contents), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := subprocessTestOpen(t, uint32(grandchild), windows.SYNCHRONIZE)
+	defer windows.CloseHandle(handle)
+	if err := job.TerminateAndWait(1, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if event, _ := windows.WaitForSingleObject(handle, 0); event != windows.WAIT_OBJECT_0 {
+		t.Fatalf("the grandchild is still running: %d", event)
+	}
+	_ = command.Wait()
+}
+
+func TestSuspendedCmdChildCapturesImmediateGrandchild(t *testing.T) {
+	directory := t.TempDir()
+	marker := filepath.Join(directory, "grandchild.pid")
+	script := filepath.Join(directory, "launch.cmd")
+	body := "@echo off\r\nstart \"\" /b powershell.exe -NoProfile -NonInteractive -Command " +
+		"\"Set-Content -LiteralPath ($env:MJ_JOB_GRANDCHILD_MARKER + '.tmp') -Value $PID; " +
+		"Move-Item -LiteralPath ($env:MJ_JOB_GRANDCHILD_MARKER + '.tmp') -Destination $env:MJ_JOB_GRANDCHILD_MARKER; " +
+		"Start-Sleep -Seconds 60\"\r\nexit /b 0\r\n"
+	if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(script)
+	command.Env = append(os.Environ(), "MJ_JOB_GRANDCHILD_MARKER="+marker)
+	job, err := SpawnChildInJob(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Close()
+	subprocessTestWaitFile(t, marker, "grandchild did not start")
+	contents, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grandchild, err := strconv.ParseUint(strings.TrimSpace(string(contents)), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- command.Wait() }()
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the launcher did not exit")
+	}
+	process := subprocessTestOpen(t, uint32(grandchild), windows.SYNCHRONIZE)
+	defer windows.CloseHandle(process)
+	if err := job.TerminateAndWait(1, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if event, _ := windows.WaitForSingleObject(process, 5000); event != windows.WAIT_OBJECT_0 {
+		t.Fatalf("the grandchild is still running: %d", event)
+	}
+}
+
+// A detached worker must not hold an inheritable handle of its launcher: an
+// SSH server's pipe would keep the SSH session open until it exits.
+func TestDetachedWorkerInheritsNoHandleItIsNotGiven(t *testing.T) {
+	const role = "MJ_INHERIT_TEST_ROLE"
+	const test = "^TestDetachedWorkerInheritsNoHandleItIsNotGiven$"
+	switch os.Getenv(role) {
+	case "sleeper":
+		time.Sleep(60 * time.Second)
+		return
+	case "launcher":
+		// A job that allows breakaway, as the SSH server's does.
+		job, err := windows.CreateJobObject(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+		if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+			t.Fatal(err)
+		}
+		current, err := windows.GetCurrentProcess()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.AssignProcessToJobObject(job, current); err != nil {
+			t.Fatal(err)
+		}
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetHandleInformation(windows.Handle(writer.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command(os.Args[0], "-test.run", test, "-test.v")
+		command.Env = append(os.Environ(), role+"=sleeper")
+		pid, err := SpawnDetachedWorkerWindows(command, filepath.Join(t.TempDir(), "worker.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer.Close()
+		// With the write end closed here, only a child that inherited it could
+		// keep the read end from EOF.
+		read := make(chan error, 1)
+		go func() {
+			var one [1]byte
+			n, err := reader.Read(one[:])
+			if n != 0 {
+				err = fmt.Errorf("read %d bytes", n)
+			}
+			read <- err
+		}()
+		select {
+		case err := <-read:
+			if err != io.EOF {
+				t.Fatalf("read = %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the pipe stayed open: the worker inherited its write end")
+		}
+		process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, pid)
+		if err != nil {
+			t.Fatalf("the worker is gone: %v", err)
+		}
+		event, _ := windows.WaitForSingleObject(process, 0)
+		_ = windows.TerminateProcess(process, 1)
+		_ = windows.CloseHandle(process)
+		if event != uint32(windows.WAIT_TIMEOUT) {
+			t.Fatal("the worker exited before the pipe was checked")
+		}
+		return
+	}
+	command := exec.Command(os.Args[0], "-test.run", test, "-test.v")
+	command.Env = append(os.Environ(), role+"=launcher")
+	output, err := RunWithInput(command, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !output.Status.Success() {
+		t.Fatalf("launcher: %s%s", output.Stdout, output.Stderr)
+	}
+}
+
+func TestDetachedWorkerBreaksAwayOnlyWhenJobAllowsIt(t *testing.T) {
+	const role, markerVariable = "MJ_BREAKAWAY_TEST_ROLE", "MJ_BREAKAWAY_TEST_MARKER"
+	const test = "^TestDetachedWorkerBreaksAwayOnlyWhenJobAllowsIt$"
+	if current := os.Getenv(role); current != "" {
+		if current == "detached" {
+			if err := os.WriteFile(os.Getenv(markerVariable), []byte("started"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		handle, err := windows.CreateJobObject(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		if current == "allowed" {
+			limits.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+		}
+		if _, err := windows.SetInformationJobObject(handle, windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+			t.Fatal(err)
+		}
+		process, err := windows.GetCurrentProcess()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.AssignProcessToJobObject(handle, process); err != nil {
+			t.Fatal(err)
+		}
+		marker := os.Getenv(markerVariable)
+		command := exec.Command(os.Args[0], "-test.run", test)
+		command.Env = append(os.Environ(), role+"=detached")
+		_, err = SpawnDetachedWorkerWindows(command, strings.TrimSuffix(marker, filepath.Ext(marker))+".log")
+		if current == "denied" {
+			if err == nil || !strings.Contains(err.Error(), "does not allow CREATE_BREAKAWAY_FROM_JOB") {
+				t.Fatalf("err = %v", err)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			subprocessTestWaitFile(t, marker, "detached worker did not start")
+		}
+		// Closing this job kills the helper itself; the handle is retained
+		// until process exit.
+		return
+	}
+	directory := t.TempDir()
+	for _, current := range []string{"allowed", "denied"} {
+		command := exec.Command(os.Args[0], "-test.run", test, "-test.v")
+		command.Env = append(os.Environ(), role+"="+current, markerVariable+"="+filepath.Join(directory, current))
+		output, err := RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !output.Status.Success() {
+			t.Fatalf("helper %s: %s%s", current, output.Stdout, output.Stderr)
+		}
 	}
 }

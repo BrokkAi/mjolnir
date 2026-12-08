@@ -244,6 +244,13 @@ func TestReplacementBlockersAgreeWithSafeToReplace(t *testing.T) {
 			f.Execution = RelayExecutionStateRunning
 			f.GoalSynchronized = true
 		}),
+		// A closed session is quiet even with a stale barrier flag; the
+		// reasons must agree.
+		activityFacts(func(f *ActivityFacts) {
+			f.Execution = RelayExecutionStateClosed
+			f.CheckpointBarrier = true
+			f.GoalSynchronized = true
+		}),
 	}
 	for _, facts := range busyFacts {
 		for _, harness := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindClaude, HarnessKindAntigravity} {

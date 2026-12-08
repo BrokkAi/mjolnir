@@ -70,12 +70,16 @@ func ExpandHome(path string, home *string) (string, error) {
 	if home == nil {
 		return "", errors.New("Cannot expand ~: the home directory is unavailable.")
 	}
-	if !IsAbsoluteOnHostOrTarget(*home) {
+	if !IsProjectAbsolute(*home) {
 		return "", errors.New("Cannot expand ~: the home directory must be absolute.")
 	}
 	rest := ""
 	for _, component := range pathComponents(path)[1:] {
 		rest = rustPathPush(rest, component.text)
+	}
+	// A Windows target's home joins with `\`, whatever this controller is.
+	if IsWindowsAbsolute(*home) {
+		return JoinForSSH(SshHostOsWindows, *home, rest), nil
 	}
 	return Join(*home, rest), nil
 }
@@ -91,7 +95,9 @@ func ExpandLocal(path string) (string, error) {
 // ValidateAbsoluteInput keeps target-specific validation after resolution,
 // but rejects unsafe drafts early.
 func ValidateAbsoluteInput(path string) error {
-	if !IsAbsoluteOnHostOrTarget(path) {
+	// A drive path names a Windows target's directory; the target checks it
+	// again once it is known (`validate_bare_project_path`).
+	if !IsAbsoluteOnHostOrTarget(path) && !IsWindowsAbsolute(path) {
 		needs, err := NeedsHome(path)
 		if err != nil {
 			return err

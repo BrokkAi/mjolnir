@@ -372,8 +372,8 @@ func TestCleanupIgnoringAttemptMutantIsCaught(t *testing.T) {
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "sender_never_told_failed_after_acceptance"))
 }
 
-// Known defect, #1752: a peer-accepted message can be reported failed.
-func TestKnownDefectPeerAcceptanceCanBeReportedFailed(t *testing.T) {
+// Mutant: catch-up omitted its peer attempt before cleanup.
+func TestPeerCatchupWithoutAttemptMutantIsCaught(t *testing.T) {
 	checker := ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{peerAcceptedInitial: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "sender_never_told_failed_after_acceptance"))
 }
@@ -621,6 +621,51 @@ func TestCrashBeforeSubmitAndOverlappingRetrySettle(t *testing.T) {
 
 // --- model ---
 
+func TestClosedRecipientNeverProceedsEvenWithStaleRunningState(t *testing.T) {
+	for _, refuseClosed := range []bool{false, true} {
+		machine := DeliveryRecover("child", []DeliveryRow{{Key: "message"}})
+		effects := DeliveryStep(&machine, DeliveryEventRecipientReady{
+			State:        SessionStateRunning,
+			Disposition:  RecipientDispositionClosedForGood,
+			RefuseClosed: refuseClosed,
+			Failure:      "closed",
+		})
+		if len(effects) != 1 {
+			t.Fatalf("effects = %#v", effects)
+		}
+		if refuseClosed {
+			if !isDeliveryEffect[DeliveryEffectRefuse](effects[0]) {
+				t.Fatalf("effects = %#v", effects)
+			}
+		} else if !isDeliveryEffect[DeliveryEffectHold](effects[0]) {
+			t.Fatalf("effects = %#v", effects)
+		}
+	}
+}
+
+func TestErrorReadinessUsesDurableRecipientDisposition(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		machine := DeliveryRecover("child", []DeliveryRow{{Key: "message"}})
+		state := SessionStateError
+		result := DeliveryStep(&machine, DeliveryEventRecipientReady{
+			State:        SessionStateError,
+			Disposition:  RecipientDispositionOf(&state, nil, nil, archived, true, false),
+			RefuseClosed: true,
+			Failure:      "startup failed",
+		})
+		if len(result) != 1 {
+			t.Fatalf("result = %#v", result)
+		}
+		if archived {
+			if !isDeliveryEffect[DeliveryEffectRefuse](result[0]) {
+				t.Fatalf("result = %#v", result)
+			}
+		} else if !isDeliveryEffect[DeliveryEffectHold](result[0]) {
+			t.Fatalf("result = %#v", result)
+		}
+	}
+}
+
 func TestCandidateFiltersNeverExcludeARowTransition(t *testing.T) {
 	cleared := ClearedReason
 	for _, accepted := range []bool{false, true} {
@@ -629,9 +674,6 @@ func TestCandidateFiltersNeverExcludeARowTransition(t *testing.T) {
 				for _, ordinal := range []*uint64{nil, ptrTo(uint64(0)), ptrTo(uint64(1)), ptrTo(uint64(2))} {
 					for _, attempt := range []bool{false, true} {
 						for _, uncertain := range []bool{false, true} {
-							if uncertain && !attempt {
-								continue
-							}
 							row := OutboxRow{
 								Accepted:          accepted,
 								Failure:           failure,
@@ -664,12 +706,23 @@ func TestCandidateFiltersNeverExcludeARowTransition(t *testing.T) {
 								}
 							}
 							for _, retained := range []bool{false, true} {
-								for _, discarded := range []bool{false, true} {
-									if failure != nil || (!accepted && !attempt) ||
-										(accepted && !uncertain && (ordinal == nil || *ordinal <= 1)) {
-										decision := ApplyRow(&row, RowEventRestore{CutOrdinal: 1, Retained: retained, Discarded: discarded})
-										if !dlvRowIsUnchanged(decision) {
-											t.Fatalf("%+v, retained=%v, discarded=%v: %#v", row, retained, discarded, decision)
+								for _, delivered := range []*RowDelivered{nil, {CommandID: "mirror", Ordinal: 3}} {
+									for _, discarded := range []bool{false, true} {
+										decision := ApplyRow(&row, RowEventRestore{CutOrdinal: 1, Retained: retained, Delivered: delivered, Discarded: discarded})
+										candidate := failure == nil &&
+											((!accepted && attempt) || (accepted && uncertain) ||
+												(accepted && !uncertain && ordinal != nil && *ordinal > 1))
+										// The SQL stores uncertainty on the attempt row, so uncertainty without an
+										// attempt is not representable.
+										if !candidate && (!uncertain || attempt) && !dlvRowIsUnchanged(decision) {
+											t.Fatalf("%+v, retained=%v, delivered=%v, discarded=%v: %#v", row, retained, delivered, discarded, decision)
+										}
+										if failure == nil && uncertain && !discarded {
+											switch decision.(type) {
+											case RowDecisionAccepted, RowDecisionReoffer:
+											default:
+												t.Fatalf("%+v, retained=%v, delivered=%v: %#v", row, retained, delivered, decision)
+											}
 										}
 									}
 								}
@@ -1149,12 +1202,18 @@ func (m *mailModel) NextState(s mailState, action mailActionKind) (mailState, bo
 		n.life = mailLife{kind: mailLifeParked, unpark: unpark}
 	case mailActionSuspend:
 		n.lifeAvailable = false
-		effects := DeliveryStep(&n.machine, DeliveryEventRecipientReady{State: SessionStateStopped})
+		effects := DeliveryStep(&n.machine, DeliveryEventRecipientReady{
+			State:       SessionStateStopped,
+			Disposition: RecipientDispositionResumable,
+		})
 		n.unavailableSubmitted = n.unavailableSubmitted || !(len(effects) == 1 && isDeliveryEffect[DeliveryEffectHold](effects[0]))
 		n.life = mailLife{kind: mailLifeSuspended}
 	case mailActionDestroy:
 		n.lifeAvailable = false
-		effects := DeliveryStep(&n.machine, DeliveryEventRecipientReady{State: SessionStateDestroyedWithDataLoss})
+		effects := DeliveryStep(&n.machine, DeliveryEventRecipientReady{
+			State:       SessionStateDestroyedWithDataLoss,
+			Disposition: RecipientDispositionClosedForGood,
+		})
 		n.unavailableSubmitted = n.unavailableSubmitted || !(len(effects) == 1 && isDeliveryEffect[DeliveryEffectHold](effects[0]))
 		n.life = mailLife{kind: mailLifeDestroyed}
 	case mailActionRetryableRefusal:
@@ -1589,4 +1648,207 @@ func TestPruneProperties(t *testing.T) {
 func TestPruneAttemptMutantIsCaught(t *testing.T) {
 	checker := ModelCheckBFS[pruneState, pruneAction](pruneProbe{pruneBug: true})
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "prune_keeps_attempt"))
+}
+
+// --- recipient_settlement_model ---
+
+type settlementState struct {
+	closed    bool
+	inserted  bool
+	attempt   bool
+	uncertain bool
+	failed    bool
+	pruned    bool
+	resumable bool
+}
+
+type settlementAction uint8
+
+const (
+	settlementActionInsert settlementAction = iota
+	settlementActionTransition
+)
+
+type settlementMutant uint8
+
+const (
+	settlementMutantNone settlementMutant = iota
+	settlementMutantDropAttempt
+	settlementMutantSuspendIsClosed
+	settlementMutantSkipInsert
+	settlementMutantSkipTransition
+	settlementMutantPruneAttempt
+)
+
+type settlementModel struct{ mutant settlementMutant }
+
+func (settlementModel) Key(s settlementState) string { return dlvKey(s) }
+
+func (m settlementModel) settle(s *settlementState) {
+	row := OutboxRow{Accepted: s.uncertain || s.failed}
+	if s.failed {
+		row.Failure = ptrTo("closed")
+	}
+	if s.attempt {
+		row.AttemptID = ptrTo("peer")
+		row.AttemptCommandID = ptrTo("command")
+	}
+	if s.uncertain {
+		row.UncertainReason = ptrTo("closed")
+	}
+	disposition := RecipientDispositionResumable
+	if s.closed && (!s.resumable || m.mutant == settlementMutantSuspendIsClosed) {
+		disposition = RecipientDispositionClosedForGood
+	}
+	var decision RowDecision
+	if m.mutant == settlementMutantPruneAttempt && s.attempt && s.closed && !s.resumable {
+		decision = RowDecisionPruned{}
+	} else {
+		decision = SettleForRecipient(&row, disposition, UnattemptedDispositionPrune, "closed")
+	}
+	if _, ok := decision.(RowDecisionUncertain); ok {
+		s.uncertain = true
+	}
+	if _, ok := decision.(RowDecisionFailed); ok {
+		s.failed = true
+	}
+	if _, ok := decision.(RowDecisionPruned); ok {
+		s.pruned = true
+	}
+}
+
+func (settlementModel) InitStates() []settlementState {
+	var states []settlementState
+	for _, resumable := range []bool{false, true} {
+		states = append(states, settlementState{resumable: resumable})
+	}
+	return states
+}
+
+func (settlementModel) Actions(s settlementState) []settlementAction {
+	var actions []settlementAction
+	if !s.inserted {
+		actions = append(actions, settlementActionInsert)
+	}
+	if !s.closed {
+		actions = append(actions, settlementActionTransition)
+	}
+	return actions
+}
+
+func (m settlementModel) NextState(state settlementState, action settlementAction) (settlementState, bool) {
+	s := state
+	switch action {
+	case settlementActionInsert:
+		s.inserted = true
+		s.attempt = m.mutant != settlementMutantDropAttempt
+		if m.mutant != settlementMutantSkipInsert {
+			m.settle(&s)
+		}
+	case settlementActionTransition:
+		s.closed = true
+		if s.inserted && m.mutant != settlementMutantSkipTransition {
+			m.settle(&s)
+		}
+	}
+	return s, true
+}
+
+func (settlementModel) Properties() []ModelProperty[settlementState] {
+	return []ModelProperty[settlementState]{
+		ModelAlwaysProperty("same_durable_outcome", func(s settlementState) bool {
+			return !s.closed || !s.inserted ||
+				(s.attempt && !s.failed && !s.pruned && s.uncertain != s.resumable)
+		}),
+	}
+}
+
+func TestRecipientSettlementOrders(t *testing.T) {
+	model := settlementModel{mutant: settlementMutantNone}
+	assertAcyclic[settlementState, settlementAction](t, model)
+	checker := ModelCheckBFS[settlementState, settlementAction](model)
+	t.Logf("settlement: %d states, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	checker.AssertProperties(t)
+}
+
+func TestRecipientSettlementMutants(t *testing.T) {
+	for _, mutant := range []settlementMutant{
+		settlementMutantDropAttempt,
+		settlementMutantSuspendIsClosed,
+		settlementMutantSkipInsert,
+		settlementMutantSkipTransition,
+		settlementMutantPruneAttempt,
+	} {
+		model := settlementModel{mutant: mutant}
+		assertAcyclic[settlementState, settlementAction](t, model)
+		checker := ModelCheckBFS[settlementState, settlementAction](model)
+		t.Logf("%d: %v", mutant, checker.AssertAnyDiscovery(t, "same_durable_outcome"))
+	}
+}
+
+// --- peer_refusal_model ---
+
+type peerRefusalState struct {
+	checked   bool
+	bypassed  bool
+	attempted bool
+}
+
+type peerRefusalAction uint8
+
+const peerRefusalActionCheck peerRefusalAction = iota
+
+type peerRefusalModel struct {
+	bypassBug  bool
+	attemptBug bool
+}
+
+func (peerRefusalModel) Key(s peerRefusalState) string { return dlvKey(s) }
+
+func (peerRefusalModel) InitStates() []peerRefusalState { return []peerRefusalState{{}} }
+
+func (peerRefusalModel) Actions(s peerRefusalState) []peerRefusalAction {
+	if !s.checked {
+		return []peerRefusalAction{peerRefusalActionCheck}
+	}
+	return nil
+}
+
+func (m peerRefusalModel) NextState(_ peerRefusalState, _ peerRefusalAction) (peerRefusalState, bool) {
+	evidence := PeerEvidenceFor(true, &PeerClaimEvidence{Mailbox: true, Evidence: ptrTo(false)})
+	bypassed := PeerBypassesAdmission(evidence)
+	if m.bypassBug {
+		bypassed = evidence.Mailbox
+	}
+	attempted := PeerBypassesAdmission(evidence)
+	if m.attemptBug {
+		attempted = evidence.Mailbox
+	}
+	return peerRefusalState{checked: true, bypassed: bypassed, attempted: attempted}, true
+}
+
+func (peerRefusalModel) Properties() []ModelProperty[peerRefusalState] {
+	return []ModelProperty[peerRefusalState]{
+		ModelAlwaysProperty("refusal_runs_admission", func(s peerRefusalState) bool { return !s.bypassed }),
+		ModelAlwaysProperty("refusal_creates_no_attempt", func(s peerRefusalState) bool { return !s.attempted }),
+	}
+}
+
+func TestRefusalAndMutants(t *testing.T) {
+	model := peerRefusalModel{}
+	assertAcyclic[peerRefusalState, peerRefusalAction](t, model)
+	checker := ModelCheckBFS[peerRefusalState, peerRefusalAction](model)
+	t.Logf("refusal: %d states, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	checker.AssertProperties(t)
+	for _, row := range []struct {
+		bypassBug, attemptBug bool
+		property              string
+	}{
+		{true, false, "refusal_runs_admission"},
+		{false, true, "refusal_creates_no_attempt"},
+	} {
+		model := peerRefusalModel{bypassBug: row.bypassBug, attemptBug: row.attemptBug}
+		assertAcyclic[peerRefusalState, peerRefusalAction](t, model)
+		ModelCheckBFS[peerRefusalState, peerRefusalAction](model).AssertAnyDiscovery(t, row.property)
+	}
 }

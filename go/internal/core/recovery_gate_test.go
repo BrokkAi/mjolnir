@@ -16,6 +16,42 @@ import (
 	"time"
 )
 
+func TestCloseHoldsUsePerOperationTokensAndPreserveDominantKind(t *testing.T) {
+	gate := NewRecoveryGate()
+	expect := func(want *CloseKind) {
+		t.Helper()
+		got, ok := gate.CloseKind("child")
+		if want == nil {
+			if ok {
+				t.Fatalf("close kind = %q, want none", got)
+			}
+		} else if !ok || got != *want {
+			t.Fatalf("close kind = %q, %v, want %q", got, ok, *want)
+		}
+	}
+	kind := func(value CloseKind) *CloseKind { return &value }
+	expect(nil)
+	restart := gate.AcquireCloseKind("child", CloseKindRestart)
+	expect(kind(CloseKindRestart))
+	suspend := gate.AcquireCloseKind("child", CloseKindSuspend)
+	expect(kind(CloseKindSuspend))
+	closing := gate.AcquireCloseKind("child", CloseKindClose)
+	preemptingClose := gate.AcquireCloseKind("child", CloseKindClose)
+	suspend.Release()
+	closing.Release()
+	expect(kind(CloseKindClose))
+	if got := gate.CloseSnapshot()["child"]; got != CloseKindClose {
+		t.Fatalf("snapshot = %q", got)
+	}
+	preemptingClose.Release()
+	expect(kind(CloseKindRestart))
+	restart.Release()
+	expect(nil)
+	if len(gate.CloseSnapshot()) != 0 {
+		t.Fatalf("snapshot = %v", gate.CloseSnapshot())
+	}
+}
+
 func recoveryStart(t *testing.T, gate *RecoveryGate, sessionID string, kind BackgroundWork) *RecoveryAttempt {
 	t.Helper()
 	attempt, refusal := gate.TryStart(sessionID, kind)

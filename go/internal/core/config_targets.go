@@ -1033,13 +1033,56 @@ func (a *AwsAddressSource) UnmarshalText(text []byte) error {
 	return serdeUnknownVariant(string(text), "public-dns", "public-ip", "private-dns", "private-ip")
 }
 
+// SshHostOs is the operating system of an SSH host. Only a bare runtime may
+// name `windows`; the one conversion that builds an execution plan rejects it
+// on every other target kind. The zero value is `posix`, so a struct literal
+// without the field, and an absent key, read as Rust's `#[default]` variant.
+type SshHostOs string
+
+const (
+	// SshHostOsPosix is the default; it is written as no key at all.
+	SshHostOsPosix   SshHostOs = ""
+	SshHostOsWindows SshHostOs = "windows"
+)
+
+// UnmarshalText reads `posix` as the default, so a decoded value never holds
+// a second spelling of it.
+func (o *SshHostOs) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "posix":
+		*o = SshHostOsPosix
+		return nil
+	case "windows":
+		*o = SshHostOsWindows
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "posix", "windows")
+}
+
+// MarshalText writes the serde spelling.
+func (o SshHostOs) MarshalText() ([]byte, error) {
+	if o == SshHostOsWindows {
+		return []byte("windows"), nil
+	}
+	return []byte("posix"), nil
+}
+
+// IsPosix reports whether this is the default.
+func (o SshHostOs) IsPosix() bool { return o == SshHostOsPosix }
+
+// IsWindows reports whether the host runs Windows.
+func (o SshHostOs) IsWindows() bool { return o == SshHostOsWindows }
+
 type SshConnection struct {
 	// Host is an OpenSSH destination such as `builder.example.com` or an SSH
 	// config alias.
-	Host         string   `json:"host" toml:"host"`
-	User         *string  `json:"user,omitempty" toml:"user,omitempty"`
-	IdentityFile *string  `json:"identity_file,omitempty" toml:"identity_file,omitempty"`
-	ExtraArgs    []string `json:"extra_args,omitempty" toml:"extra_args,omitempty"`
+	Host string `json:"host" toml:"host"`
+	// Os is the host's operating system. `windows` is accepted only for a
+	// bare runtime and reaches the host through `cmd.exe` and PowerShell.
+	Os           SshHostOs `json:"os,omitempty" toml:"os,omitempty"`
+	User         *string   `json:"user,omitempty" toml:"user,omitempty"`
+	IdentityFile *string   `json:"identity_file,omitempty" toml:"identity_file,omitempty"`
+	ExtraArgs    []string  `json:"extra_args,omitempty" toml:"extra_args,omitempty"`
 }
 
 // UnmarshalJSON requires `host`, as serde does; it reads the members of a
@@ -1121,6 +1164,11 @@ type TargetTemplate interface {
 	Container() *ContainerTemplate
 	// KindName is the `kind` spelling used in configuration and on the wire.
 	KindName() string
+	// SSHConnection is the SSH connection of an SSH runtime, or nil.
+	SSHConnection() *SshConnection
+	// SSHHostOS is the operating system of the host this runtime reaches
+	// over SSH (`SshHostOsPosix` for every runtime that does not use SSH).
+	SSHHostOS() SshHostOs
 	// WithoutLaunchOnlySettings is a copy without the settings that only
 	// matter when a session is launched.
 	//
@@ -1356,6 +1404,11 @@ func targetTemplateIsYolo(t TargetTemplate) bool {
 func targetTemplateValidate(t TargetTemplate, id string) error {
 	if err := ValidateID("target template", id); err != nil {
 		return err
+	}
+	// Also refused where machines resolve into targets; this covers a
+	// template built another way.
+	if _, bare := t.(TargetTemplateSshBare); t.SSHHostOS().IsWindows() && !bare {
+		return fmt.Errorf("target %s: a Windows SSH machine runs a bare harness only", debugString(id))
 	}
 	switch t.(type) {
 	case TargetTemplateAppleContainer, TargetTemplateSshAppleContainer, TargetTemplateSshNitro:
@@ -1773,6 +1826,71 @@ func serdeTag(data []byte, tag string) (string, error) {
 
 // Method sets of the TargetTemplate variants, each delegating to the one
 // function that decides it for every variant.
+
+// SSH accessors.
+func (t TargetTemplateLocalBare) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateLocalBare) SSHHostOS() SshHostOs { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateLocalPodman) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateLocalPodman) SSHHostOS() SshHostOs { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateLocalDocker) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateLocalDocker) SSHHostOS() SshHostOs { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateAppleContainer) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateAppleContainer) SSHHostOS() SshHostOs   { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateAwsEc2) SSHConnection() *SshConnection  { return targetTemplateSSHConnection(t) }
+func (t TargetTemplateAwsEc2) SSHHostOS() SshHostOs           { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateSshBare) SSHConnection() *SshConnection { return targetTemplateSSHConnection(t) }
+func (t TargetTemplateSshBare) SSHHostOS() SshHostOs          { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateSshPodman) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateSshPodman) SSHHostOS() SshHostOs { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateSshDocker) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateSshDocker) SSHHostOS() SshHostOs { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateSshAppleContainer) SSHConnection() *SshConnection {
+	return targetTemplateSSHConnection(t)
+}
+func (t TargetTemplateSshAppleContainer) SSHHostOS() SshHostOs { return targetTemplateSSHHostOS(t) }
+func (t TargetTemplateSshNitro) SSHConnection() *SshConnection { return targetTemplateSSHConnection(t) }
+func (t TargetTemplateSshNitro) SSHHostOS() SshHostOs          { return targetTemplateSSHHostOS(t) }
+
+// targetTemplateSSHConnection is TargetTemplate::ssh_connection: the SSH
+// connection of an SSH runtime.
+func targetTemplateSSHConnection(t TargetTemplate) *SshConnection {
+	switch t := t.(type) {
+	case TargetTemplateSshBare:
+		return &t.SSH
+	case TargetTemplateSshPodman:
+		return &t.SSH
+	case TargetTemplateSshDocker:
+		return &t.SSH
+	case TargetTemplateSshAppleContainer:
+		return &t.SSH
+	case TargetTemplateSshNitro:
+		return &t.SSH
+	case TargetTemplateLocalBare, TargetTemplateLocalPodman, TargetTemplateLocalDocker,
+		TargetTemplateAppleContainer, TargetTemplateAwsEc2:
+		return nil
+	}
+	panic(fmt.Sprintf("unknown target template %T", t))
+}
+
+// targetTemplateSSHHostOS is TargetTemplate::ssh_host_os.
+func targetTemplateSSHHostOS(t TargetTemplate) SshHostOs {
+	if ssh := t.SSHConnection(); ssh != nil {
+		return ssh.Os
+	}
+	return SshHostOsPosix
+}
 
 func (TargetTemplateLocalBare) isTargetTemplate()         {}
 func (TargetTemplateLocalPodman) isTargetTemplate()       {}

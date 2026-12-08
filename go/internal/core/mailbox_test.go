@@ -171,6 +171,7 @@ func TestAChildReportNamesTheChildByItsLiveNameAndOldRowsByTask(t *testing.T) {
 // Hard-won: #4625: actorless and legacy-unknown merges must not render a by-clause.
 func TestGoldenMailboxAgentContext(t *testing.T) {
 	repo := "BrokkAi/Repo"
+	widgets := "acme/widgets"
 	changesRequested := "changes_requested"
 	report := func(text string) MailboxEvent {
 		return mailboxTestEvent(MailboxEventBodySubagentFinished{Report: mailboxTestReport(t, text)})
@@ -244,6 +245,24 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 		lifecycle(4623, macroTitle, "dave", LifecycleRecipientInterested),
 		lifecycle(4624, "PR without a known merger", "", LifecycleRecipientCreator),
 		lifecycle(4625, "Legacy PR without a known merger", "unknown", LifecycleRecipientCreator),
+		mailboxTestEvent(MailboxEventBodyGithubQueryMatch{
+			SubscriptionID: "ghq-1",
+			Query:          "repo:BrokkAi/mjolnir is:issue label:bug",
+			ItemKind:       GithubItemKindIssue,
+			Number:         1840,
+			Title:          "Crash when resizing <window>",
+			Author:         "alice",
+			Body:           "The window crashes on resize.\nSteps: <resize it>.",
+		}),
+		mailboxTestEvent(MailboxEventBodyGithubQueryMatch{
+			SubscriptionID: "ghq-2",
+			Query:          `repo:acme/widgets is:pr label:"needs review"`,
+			ItemKind:       GithubItemKindPullRequest,
+			Number:         77,
+			Title:          "Speed up the parser",
+			Author:         "bob",
+			Repo:           &widgets,
+		}),
 		{Key: "parent-message", Source: "parent", Wake: true, CreatedAtMs: 2,
 			Body: MailboxEventBodyParentMessage{Text: "Please verify the <edge> case."}},
 		{Key: "peer-message", Source: "session_message", Wake: true, CreatedAtMs: 3,

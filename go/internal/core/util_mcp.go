@@ -18,6 +18,10 @@ const UtilMCPServer = "mj-util"
 // Profiles and grants written under it are removed, never reused.
 const LegacyClaudeMCPServer = "mj-claude"
 
+// GithubSubscribeTools are the tools the GitHub subscription capability
+// offers.
+var GithubSubscribeTools = [3]string{"gh_subscribe", "gh_unsubscribe", "gh_subscriptions"}
+
 // UtilMcpCapability is one group of utility tools.
 type UtilMcpCapability int
 
@@ -88,7 +92,7 @@ func (c UtilMcpCapabilities) ToolNames() []string {
 		case UtilMcpCapabilityScheduleWakeup:
 			names = append(names, "schedule_wakeup")
 		case UtilMcpCapabilityGithubSubscribe:
-			names = append(names, "gh_subscribe")
+			names = append(names, GithubSubscribeTools[:]...)
 		}
 	}
 	return names
