@@ -1,0 +1,229 @@
+// Tests of mj-daemon/src/server_runtime/tests.rs (module path
+// mj_daemon::server_runtime::tests) lines 3205-3381: what a published viewer
+// snapshot says about each session row when only metadata changes, and what
+// the verdicts of a row offer.
+
+package daemon
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+)
+
+func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T) {
+	controllerArg := controllerWithProfilesS2("codex")
+	for _, id := range []string{"one", "two"} {
+		record := phoneSession(id, 0)
+		record.State = core.SessionStateRunning
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/worker", id)}
+		insertSessionFixture(&controllerArg, record, nil)
+	}
+	runtimeArg := client.RuntimeProjection{Records: controllerArg.State.Sessions}
+	workspace := func(id string) core.WorkspaceRecord {
+		return core.WorkspaceRecord{ID: id, Name: id, CreatedAt: "now", LastOpenedAt: "now", SessionCount: 0}
+	}
+	var publisher viewerPublication
+	runtimeArg.Metadata.Workspaces = append(runtimeArg.Metadata.Workspaces, workspace("first"))
+	before := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	for row := range before.Sessions.Iter() {
+		if row.Capabilities.ChangeWorkspace || row.StorageProblem != nil {
+			t.Fatalf("before: row %s change_workspace = %v, storage problem = %v", row.ID, row.Capabilities.ChangeWorkspace, row.StorageProblem)
+		}
+	}
+
+	runtimeArg.Revision++
+	runtimeArg.Metadata.Workspaces = append(slices.Clone(runtimeArg.Metadata.Workspaces), workspace("second"))
+	added := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	for row := range added.Sessions.Iter() {
+		if !row.Capabilities.ChangeWorkspace || row.StorageProblem != nil {
+			t.Fatalf("added: row %s change_workspace = %v, storage problem = %v", row.ID, row.Capabilities.ChangeWorkspace, row.StorageProblem)
+		}
+	}
+
+	runtimeArg.Revision++
+	exhausted := "fixture exhausted storage"
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{{
+		Host:                  core.LocalStorageHost,
+		Home:                  nil,
+		Filesystems:           []core.FilesystemView{},
+		SampledAtEpochSeconds: nil,
+		UnattributedNoSpace:   &exhausted,
+	}})
+	full := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	for row := range full.Sessions.Iter() {
+		if !row.Capabilities.ChangeWorkspace || row.StorageProblem == nil || !strings.Contains(*row.StorageProblem, "fixture exhausted storage") {
+			t.Fatalf("full: row %s change_workspace = %v, storage problem = %v", row.ID, row.Capabilities.ChangeWorkspace, row.StorageProblem)
+		}
+	}
+
+	server.TakeViewerRowVisits()
+	refreshedStorage := (*runtimeArg.Metadata.Storage.Get())[0]
+	sampled := uint64(30)
+	refreshedStorage.SampledAtEpochSeconds = &sampled
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{refreshedStorage})
+	runtimeArg.Revision++
+	refreshed := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if visits := server.TakeViewerRowVisits(); visits != 0 {
+		t.Fatalf("a refreshed reading of the same problem visited %d rows, want 0", visits)
+	}
+	requireSameViewerSessions(t, full.Sessions, refreshed.Sessions, "refreshed")
+
+	otherFull := "other host is full"
+	otherSampled := uint64(30)
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{
+		(*runtimeArg.Metadata.Storage.Get())[0],
+		{
+			Host:                  "other-host",
+			Home:                  nil,
+			Filesystems:           []core.FilesystemView{},
+			SampledAtEpochSeconds: &otherSampled,
+			UnattributedNoSpace:   &otherFull,
+		},
+	})
+	runtimeArg.Revision++
+	unrelated := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if visits := server.TakeViewerRowVisits(); visits != 0 {
+		t.Fatalf("an unrelated host's problem visited %d rows, want 0", visits)
+	}
+	requireSameViewerSessions(t, full.Sessions, unrelated.Sessions, "unrelated")
+
+	runtimeArg.Revision++
+	runtimeArg.Metadata.Storage = core.SharedSnapshot[[]core.TargetStorageView]{}
+	freed := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	for row := range freed.Sessions.Iter() {
+		if row.StorageProblem != nil {
+			t.Fatalf("freed: row %s still has storage problem %q", row.ID, *row.StorageProblem)
+		}
+	}
+	for row := range full.Sessions.Iter() {
+		if row.StorageProblem == nil {
+			t.Fatalf("an earlier published snapshot changed: row %s lost its storage problem", row.ID)
+		}
+	}
+}
+
+// requireSameViewerSessions is `assert_eq!` on two `ViewerSessions`.
+func requireSameViewerSessions(t *testing.T, want server.ViewerSessions, got server.ViewerSessions, label string) {
+	t.Helper()
+	if !want.Rows.Equal(got.Rows, func(a, b *server.ViewerSession) bool { return a.Equal(b) }) {
+		t.Fatalf("%s: the session rows changed\n want %+v\n  got %+v", label, want.IntoRows(), got.IntoRows())
+	}
+}
+
+func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
+	controllerArg := controllerWithProfilesS2("codex")
+	checkpoint := phoneSession("checkpoint", 0)
+	checkpoint.State = core.SessionStateCheckpointing
+	failed := phoneSession("failed", 0)
+	failed.State = core.SessionStateDestroying
+	failedError := "destroy failed"
+	failed.LastError = &failedError
+	moving := phoneSession("moving", 0)
+	moving.State = core.SessionStateRunning
+	failedLaunch := phoneSession("retry-launch", 0)
+	failedLaunch.State = core.SessionStateStartupCleanup
+	launchError := "launch cleanup failed"
+	failedLaunch.LastError = &launchError
+	for _, record := range []core.SessionRecord{checkpoint, failed, moving, failedLaunch} {
+		insertSessionFixture(&controllerArg, record, nil)
+	}
+	held := moveRecoveryFixtureS2()
+	held.Selection.SessionID = "moving"
+	held.Phase = core.MovePhaseFailed
+	held.QueueAdmissionStarted = true
+	runtimeArg := client.RuntimeProjection{Records: controllerArg.State.Sessions}
+	runtimeArg.Moves.Insert("moving", held)
+	live := runtimeTestOperational("moving")
+	live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 10}
+	view := client.RuntimeSessionViewFromManaged("moving", client.ManagedSessionView{})
+	operational := core.NewSharedSnapshot(live)
+	view.Operational = &operational
+	runtimeArg.Sessions.Insert("moving", view)
+	for _, id := range []string{"default", "other"} {
+		runtimeArg.Metadata.Workspaces = append(runtimeArg.Metadata.Workspaces, core.WorkspaceRecord{
+			ID:           id,
+			Name:         id,
+			CreatedAt:    "",
+			LastOpenedAt: "",
+			SessionCount: 0,
+		})
+	}
+	runtimeArg.Metadata.FailedLaunchRetries = map[string]struct{}{"retry-launch": {}}
+	var publisher viewerPublication
+	snapshot := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	row := func(id string) *server.ViewerSession {
+		t.Helper()
+		found, ok := snapshot.Sessions.Get(id)
+		if !ok {
+			t.Fatalf("no row for %s", id)
+		}
+		return found
+	}
+	if !row("retry-launch").Verdict.Resume.Offered() {
+		t.Fatal("a failed launch cleanup does not offer a retry")
+	}
+	failedRow := row("failed")
+	if !failedRow.Verdict.LiveDashboard {
+		t.Fatal("failed: not on the live dashboard")
+	}
+	if failedRow.Verdict.Transition != nil {
+		t.Fatalf("failed: transition = %v, want none", *failedRow.Verdict.Transition)
+	}
+	if failedRow.Verdict.TransitionFailure == nil {
+		t.Fatal("failed: no transition failure")
+	}
+	if !failedRow.Verdict.Stop.Offered() {
+		t.Fatal("failed: stop is not offered")
+	}
+	if !failedRow.Capabilities.Suspend {
+		t.Fatal("failed: suspend is not a capability")
+	}
+	if failedRow.Transitioning {
+		t.Fatal("failed: the row is transitioning")
+	}
+	movingRow := row("moving")
+	if movingRow.Verdict.MoveSession != client.SessionOfferMoveQueueHeld {
+		t.Fatalf("moving: move offer = %v, want MoveQueueHeld", movingRow.Verdict.MoveSession)
+	}
+	if !movingRow.Verdict.ActiveWork {
+		t.Fatal("moving: no active work")
+	}
+	for name, capability := range map[string]bool{
+		"interrupt_turn":   movingRow.Capabilities.InterruptTurn,
+		"interrupt_all":    movingRow.Capabilities.InterruptAll,
+		"move_session":     movingRow.Capabilities.MoveSession,
+		"change_workspace": movingRow.Capabilities.ChangeWorkspace,
+	} {
+		if capability {
+			t.Fatalf("moving: capability %s is on", name)
+		}
+	}
+	checkpointRow := row("checkpoint")
+	if checkpointRow.Verdict.Transition != nil {
+		t.Fatalf("checkpoint: transition = %v, want none", *checkpointRow.Verdict.Transition)
+	}
+	if !checkpointRow.Verdict.ChangeWorkspace.Offered() {
+		t.Fatal("checkpoint: change workspace is not offered")
+	}
+	if !checkpointRow.Capabilities.ChangeWorkspace {
+		t.Fatal("checkpoint: change_workspace is not a capability")
+	}
+	if checkpointRow.Verdict.Stop != client.SessionOfferOperationInProgress {
+		t.Fatalf("checkpoint: stop offer = %v, want OperationInProgress", checkpointRow.Verdict.Stop)
+	}
+	for name, capability := range map[string]bool{
+		"suspend":      checkpointRow.Capabilities.Suspend,
+		"restart":      checkpointRow.Capabilities.Restart,
+		"move_session": checkpointRow.Capabilities.MoveSession,
+	} {
+		if capability {
+			t.Fatalf("checkpoint: capability %s is on", name)
+		}
+	}
+}
