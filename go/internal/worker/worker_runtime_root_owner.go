@@ -12,16 +12,89 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// ExitRecordGate serializes every exit-record writer for one worker run
+// (ordinary errors, clean shutdown, and panics on any thread) so only the
+// first writer writes and no second write can overlap or clobber it. The
+// zero value is ready; copies share the gate through the pointer.
+type ExitRecordGate struct {
+	state *exitRecordGateState
+}
+
+type exitRecordGateState struct {
+	mutex    sync.Mutex
+	recorded bool
+}
+
+// NewExitRecordGate returns a gate that has recorded nothing yet.
+func NewExitRecordGate() ExitRecordGate {
+	return ExitRecordGate{state: new(exitRecordGateState)}
+}
+
+// RecordOnce runs write under the gate if no exit record has been written
+// yet, and reports whether it did.
+func (g ExitRecordGate) RecordOnce(write func()) bool {
+	g.state.mutex.Lock()
+	defer g.state.mutex.Unlock()
+	if g.state.recorded {
+		return false
+	}
+	g.state.recorded = true
+	write()
+	return true
+}
+
+// RecordOnceNonblocking is the variant for panic hooks: it serializes against
+// ordinary exit writes, skips if an exit record is already being written or
+// has been recorded (avoiding both overlap and same-goroutine re-entrant
+// deadlock), and does not permanently seal the gate so a recovered task panic
+// can still be superseded by the worker's actual exit record.
+func (g ExitRecordGate) RecordOnceNonblocking(write func()) bool {
+	if !g.state.mutex.TryLock() {
+		return false
+	}
+	defer g.state.mutex.Unlock()
+	if g.state.recorded {
+		return false
+	}
+	write()
+	return true
+}
+
 // WorkerRootOwner holds a worker root's `worker.lock` for as long as it
 // lives. Release is Rust's Drop.
 type WorkerRootOwner struct {
-	root string
-	file *core.FileLock
+	root     string
+	file     *core.FileLock
+	exitGate ExitRecordGate
+}
+
+func newWorkerRootOwner(root string, file *core.FileLock) *WorkerRootOwner {
+	return &WorkerRootOwner{root: root, file: file, exitGate: NewExitRecordGate()}
+}
+
+// RootLockProbeKind says what a lock probe of a worker root found.
+type RootLockProbeKind int
+
+const (
+	// RootLockMissing means no worker has ever run in the root.
+	RootLockMissing RootLockProbeKind = iota
+	// RootLockUnlocked means no worker holds the lock; the inspection ran.
+	RootLockUnlocked
+	// RootLockHeld means a worker holds the lock.
+	RootLockHeld
+)
+
+// RootLockProbe is the outcome of WorkerRootOwnerProbeUnlocked: Value is
+// what the inspection returned when the kind is RootLockUnlocked.
+type RootLockProbe[T any] struct {
+	Kind  RootLockProbeKind
+	Value T
 }
 
 const probeHoldAllowance = 250 * time.Millisecond
@@ -32,26 +105,41 @@ const probeHoldAllowance = 250 * time.Millisecond
 // concurrent probes agree and only a starting worker could notice it (see
 // WorkerRootOwnerAcquire).
 func WorkerRootOwnerIsHeld(root string) (bool, error) {
+	probe, err := WorkerRootOwnerProbeUnlocked(root, func() struct{} { return struct{}{} })
+	if err != nil {
+		return false, err
+	}
+	return probe.Kind == RootLockHeld, nil
+}
+
+// WorkerRootOwnerProbeUnlocked takes the shared lock of `root` and runs
+// inspect while holding it, so no worker can start meanwhile. A lock a
+// worker holds, or a missing one, is reported without running inspect.
+func WorkerRootOwnerProbeUnlocked[T any](root string, inspect func() T) (RootLockProbe[T], error) {
+	var none RootLockProbe[T]
 	path := filepath.Join(root, "worker.lock")
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		none.Kind = RootLockMissing
+		return none, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("open %s: %w", path, err)
+		return none, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer file.Close()
 	locked, err := rootOwnerTryLock(file, true)
 	if err != nil {
-		return false, fmt.Errorf("probe %s: %w", path, err)
+		return none, fmt.Errorf("probe %s: %w", path, err)
 	}
 	if !locked {
-		return true, nil
+		none.Kind = RootLockHeld
+		return none, nil
 	}
+	value := inspect()
 	if err := rootOwnerUnlock(file); err != nil {
-		return false, fmt.Errorf("release the worker lock probe: %w", err)
+		return none, fmt.Errorf("release the worker lock probe: %w", err)
 	}
-	return false, nil
+	return RootLockProbe[T]{Kind: RootLockUnlocked, Value: value}, nil
 }
 
 // WorkerRootOwnerAcquire creates the root if needed and takes its exclusive
@@ -69,9 +157,9 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A liveness probe (`is_held`) takes the lock for the length of two
-	// system calls. A worker that starts at that instant sees a held lock
-	// that is not a worker's, so it asks again before concluding that
+	// A lock probe briefly holds a shared lock while inspecting the root.
+	// A worker starting then sees a held lock that is not a worker's,
+	// so it asks again before concluding that
 	// another worker owns the root. The window is far longer than a probe
 	// holds the lock and short enough that a real owner is still reported
 	// at once.
@@ -91,7 +179,7 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	owner := &WorkerRootOwner{root: root, file: core.NewFileLock(file)}
+	owner := newWorkerRootOwner(root, core.NewFileLock(file))
 	// Legacy workers do not hold worker.lock. Never take their files away
 	// during the first upgrade to a worker that enforces root ownership.
 	if runtime.GOOS != "windows" {
@@ -106,6 +194,26 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 
 // Root is the canonical worker root.
 func (o *WorkerRootOwner) Root() string { return o.root }
+
+// ExitGate is the exit-record gate shared by this worker run's panic hook
+// and clean shutdown, beside RecordExitError.
+func (o *WorkerRootOwner) ExitGate() ExitRecordGate { return o.exitGate }
+
+// RecordExitError records err as this worker's exit, unless an exit was
+// already recorded, and reports whether this call wrote it.
+func (o *WorkerRootOwner) RecordExitError(err error) bool {
+	return o.exitGate.RecordOnce(func() { RecordWorkerError(o.root, err) })
+}
+
+// ClearStartupRecords clears records left by an earlier owner of this root.
+func (o *WorkerRootOwner) ClearStartupRecords() {
+	for _, name := range []string{core.WorkerExitFile, core.WorkerStartupFile} {
+		err := os.Remove(filepath.Join(o.root, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			core.DiagnosticStderr("Mjolnir: could not clear worker diagnostic %s: %v", name, err)
+		}
+	}
+}
 
 // Release gives up ownership of the root (Rust's Drop of the lock): the lock
 // is released explicitly, so a forked copy of the descriptor cannot keep it,
