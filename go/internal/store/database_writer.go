@@ -260,6 +260,11 @@ func (o *DatabaseWriterOwner) String() string {
 	return fmt.Sprintf("DatabaseWriterOwner { writer: %s, .. }", o.writer)
 }
 
+// Writer is the submission handle of this owner's writer, for a test that
+// has to hold the write lane while another operation waits behind it. A
+// daemon submits through the process-wide handle instead.
+func (o *DatabaseWriterOwner) Writer() *DatabaseWriter { return o.writer }
+
 // Shutdown stops the writer after the work it accepted.
 func (o *DatabaseWriterOwner) Shutdown() error {
 	return o.shutdownInner()
