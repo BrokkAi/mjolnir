@@ -440,8 +440,15 @@ fn finish_direct_discovery(profile_id: &str, result: Result<Discovery>) -> Resul
         Ok(discovery) => discovery.failure.as_ref(),
         Err(error) => Some(error),
     };
-    if let Some(error) = error {
-        tracing::warn!(profile = %profile_id, error = %format!("{error:#}"), diagnostics = %probe_diagnostics(error), "profile discovery failed");
+    match error {
+        // A permanent platform limitation, not a failure.
+        Some(error) if discovery_is_unsupported(error) => {
+            tracing::debug!(profile = %profile_id, error = %format!("{error:#}"), "profile discovery unsupported");
+        }
+        Some(error) => {
+            tracing::warn!(profile = %profile_id, error = %format!("{error:#}"), diagnostics = %probe_diagnostics(error), "profile discovery failed");
+        }
+        None => {}
     }
     result.map(|discovery| discovery.choices)
 }
