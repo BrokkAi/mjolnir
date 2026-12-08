@@ -195,6 +195,9 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 ## Decision Log
 
+- Decision (2026-12-08, owner): sync to Rust master 2097d8203 now, as one net diff in three dependency waves of Sonnet worktree agents that commit without pushing; the coordinator integrates and pushes each wave. Prompted by the Windows bare-SSH gap (`SshConnection.os`, Rust #1777), which landed after the 1087a9799 pin, and the owner's choice of a full sync over porting that feature out of order.
+  Rationale: the port must match one Rust revision; the new mj-core machines are used by seven other crates, so their production code lands before those crates are ported.
+
 - Decision: restructure the plan around end-to-end milestones that swap Go parts into a working Rust Mjolnir, with merge gates (build, scenario suite, independent test-fidelity review), one Rust baseline, and progress reported as passing scenarios.
   Rationale: the owner's verdict (2026-11-24) that bottom-up translation was a fundamental error and that confidence in the existing work is zero; the team very much wants a Go Mjolnir, and repeated false starts came from basic process mistakes, not from the goal.
   Date/Author: 2026-11-24, agent with the owner.
@@ -280,6 +283,8 @@ The current Rust reference is a read-only git worktree at `/home/ryansvihla/.cac
 
 
 ## Plan of Work
+
+Current work (2026-12-08, owner chose "Sync port to master"): bring `go/` from Rust 1087a9799 to master 2097d8203 (target in `go/RUST_TARGET`; 309 commits that touch ported code, about 79k changed Rust lines, 430 files, including Windows bare-SSH targets #1777 and six new state machines with bounded models in mj-core). It is one net diff, as on 2026-12-07, ported by Sonnet worktree agents split by package, in three waves because later packages need earlier ones: (1) mj-core's existing files plus its new small modules (windows_ssh, ssh_agent, subagent/status); (2) the six machines' production code, and every package whose Rust diff does not use them; (3) the machines' model tests and the packages that use the machines (controller, daemon, session-runtime, store, worker, worker-launch, worker-staging). Agents commit in their worktrees and do not push; the coordinator merges each wave, makes `go build ./...`, vet and sumcheck pass, pushes, and starts the next wave from it. When all three are in, `replayed-through` moves to the target and the whole Go test suite runs.
 
 Current work (2026-12-07, owner: "do it all ... then build the rest of the code needed .. skipping reviews .. then one big comparison at the end"):
 
