@@ -458,6 +458,7 @@ func formatLogValue(value slog.Value) string {
 		return value.Duration().String()
 	case slog.KindTime:
 		return value.Time().UTC().Format(time.RFC3339Nano)
+	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
 	}
 	switch any := value.Any().(type) {
 	case error:

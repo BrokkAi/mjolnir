@@ -474,8 +474,9 @@ func hostAndName(locator *core.TargetsTargetLocator) (core.ImageHost, string, er
 		return sshHost(core.ImageHostSshDocker), locator.ContainerID, nil
 	case core.TargetsTargetLocatorSshNitro:
 		return sshHost(core.ImageHostSshNitro), locator.ContainerID, nil
+	default:
+		return core.ImageHost{}, "", errors.New("storage-preserving container upgrades support owned Podman, Docker and Nitro sandbox containers; this target is unsupported")
 	}
-	return core.ImageHost{}, "", errors.New("storage-preserving container upgrades support owned Podman, Docker and Nitro sandbox containers; this target is unsupported")
 }
 
 // inspect reads the named container, or nil when the engine says it does
@@ -1757,6 +1758,7 @@ func RetainedWorkspaceVolumeExists(locator *core.TargetsTargetLocator, session s
 			}
 			return retainedVolumeExists(&host, locator.WorkspaceStorage.Name, session, executor)
 		}
+	default:
 	}
 	return false, nil
 }
@@ -1782,6 +1784,7 @@ func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorSshPodman:
 		storage = &locator.WorkspaceStorage
+	default:
 	}
 	var restoreRepositories bool
 	switch {

@@ -1229,6 +1229,7 @@ func TestUsageReportPricesAntigravityAndGrokBuildTurns(t *testing.T) {
 			primary = &report.AgentUsage[i]
 		case core.UsageAgentRoleSubagent:
 			subagent = &report.AgentUsage[i]
+		default:
 		}
 	}
 	if primary == nil || primary.CostUsdTicks != core.KnownCost(46_500_000_000) {

@@ -497,8 +497,9 @@ func CardEntries(runtime *client.RuntimeProjection) (map[string]PushEntry, bool)
 		switch attention {
 		case core.SessionAttentionUnknown, core.SessionAttentionUnreachable, core.SessionAttentionFailed:
 			return true
+		default:
+			return false
 		}
-		return false
 	}
 	entries := map[string]PushEntry{}
 	for session, card := range cards.All() {

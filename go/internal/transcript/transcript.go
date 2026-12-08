@@ -479,6 +479,7 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		keep = keep || call.RawInput == nil
 	case core.ToolSummarySourceKindRawOutput:
 		keep = keep || call.RawOutput == nil
+	case core.ToolSummarySourceKindTitle:
 	}
 	if keep {
 		return *stored
@@ -2083,6 +2084,7 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 			*entries = append(*entries, entry)
 			return nil
 		}
+	default:
 	}
 	return runtime
 }

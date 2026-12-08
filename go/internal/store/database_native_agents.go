@@ -264,6 +264,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 			}
 		}
 		return nil
+	default:
 	}
 	staging, err := nativeAgentReplayStaging(connection, owner)
 	if err != nil {
@@ -277,7 +278,8 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 		child = typed.SessionID
 	case core.NativeAgentEventUpdate:
 		child = typed.SessionID
-	default:
+	case core.NativeAgentEventAvailability, core.NativeAgentEventDisconnected,
+		core.NativeAgentEventReplayBegin, core.NativeAgentEventReplayCommit:
 		panic("unreachable native agent event")
 	}
 	var stored *string
@@ -395,6 +397,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 			}
 		}
 		view.Projection.Transcript = nil
+	default:
 	}
 	view.Projection.AppliedEventOrdinal = relay.Ordinal
 	view.Projection.AppliedEventDigest = relay.Digest

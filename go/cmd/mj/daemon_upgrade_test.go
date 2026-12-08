@@ -602,7 +602,7 @@ func serveOldDaemon(stream net.Conn, identity *client.DaemonIdentity, version st
 		// A daemon from before `Configuration` cannot decode the frame: it
 		// drops the connection. Clients must treat that as an unknown
 		// answer, not as a reason to keep asking.
-		default:
+		case client.DaemonActionLaunchIdentity, client.DaemonActionProveIdentity, client.DaemonActionStatus:
 			panic(fmt.Sprintf("new client reused the old daemon: %#v", request.Action))
 		}
 		if err := client.WriteFrame(stream, client.ResponseEnvelope{

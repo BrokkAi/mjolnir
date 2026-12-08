@@ -152,8 +152,10 @@ func antigravityPoolDebug(pool core.AntigravityQuotaPool) string {
 		return "Gemini"
 	case core.AntigravityQuotaPoolClaude:
 		return "Claude"
+	case core.AntigravityQuotaPoolArgon:
+		return "Argon"
 	}
-	return "Argon"
+	panic(fmt.Sprintf("unclassified Antigravity quota pool %d", pool))
 }
 
 func antigravityUsageParse(bytes []byte) ([]client.QuotaWindow, error) {
