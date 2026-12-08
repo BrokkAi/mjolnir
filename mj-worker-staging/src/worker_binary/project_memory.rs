@@ -98,13 +98,15 @@ pub fn staged_memory_index(seed: &Path) -> Result<Option<String>> {
     mj_core::project_memory::ProjectMemoryStore::new(seed).startup_index()
 }
 
-/// Final entry of a complete seed stream. The target script names the same file.
+/// Final entry of a complete seed stream. The target scripts name the same file.
 const SEED_COMPLETE_MARKER: &str = ".memory-seed-complete";
 
-/// Runs on the target: serializes, extracts into a staging directory and
-/// publishes it. `$1` is the destination, `$2` the staging name and `$3` the
-/// stream encoding (`gzip` or `raw`).
-const SEED_SCRIPT: &str = r#"set -e
+/// The start of every target script: derives `parent` from the destination
+/// (`$1`) and takes the exclusive lock on `.memory-seed.lock` (fd 9, held
+/// until the shell exits).
+macro_rules! seed_lock_prelude {
+    () => {
+        r#"set -e
 umask 077
 case "$1" in
     */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
@@ -123,33 +125,56 @@ else
     echo "install_memory_seed requires flock, perl, or python3 to serialize target staging" >&2
     exit 1
 fi
-for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+"#
+    };
+}
+
+/// Step 1, with the tar on stdin: sweep earlier staging directories, extract
+/// into `$2` and check the stream was whole. Never touches `$1`.
+const STAGE_SCRIPT: &str = concat!(
+    seed_lock_prelude!(),
+    r#"for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
     [ -e "$stale" ] || [ -L "$stale" ] || continue
     rm -rf -- "$stale"
 done
 tmp="${parent%/}/$2"
 mkdir -- "$tmp"
-trap 'rm -rf -- "$tmp" "$tmp.tar"' EXIT
+trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-if [ "$3" = gzip ]; then
-    # Decompress to a file first: `set -e` then stops on a cut or corrupt
-    # stream (including a missing gzip trailer) before anything is published.
-    gzip -d > "$tmp.tar"
-    tar -xf "$tmp.tar" -C "$tmp"
-    rm -f -- "$tmp.tar"
-else
-    tar -xf - -C "$tmp"
-fi
-if [ ! -e "$tmp/.memory-seed-complete" ]; then
+tar -xf - -C "$tmp"
+if [ ! -f "$tmp/.memory-seed-complete" ]; then
     echo "the project memory seed stream ended early" >&2
+    exit 1
+fi
+trap - EXIT HUP INT TERM"#
+);
+
+/// Step 2: replace `$1` with the staged `$2`, if it is still the staged,
+/// complete tree.
+const PUBLISH_SCRIPT: &str = concat!(
+    seed_lock_prelude!(),
+    r#"tmp="${parent%/}/$2"
+if [ ! -d "$tmp" ] || [ ! -f "$tmp/.memory-seed-complete" ]; then
+    echo "project memory seed staging was superseded or removed before publication" >&2
     exit 1
 fi
 rm -f -- "$tmp/.memory-seed-complete"
 rm -rf -- "$1"
-mv -- "$tmp" "$1"
-trap - EXIT HUP INT TERM"#;
+mv -- "$tmp" "$1""#
+);
+
+/// Discards this attempt's own staging directory, whatever its state.
+const DISCARD_SCRIPT: &str = concat!(seed_lock_prelude!(), r#"rm -rf -- "${parent%/}/$2""#);
 
 /// Transfer the seed independently of the profile overlay.
+///
+/// Two target commands, each under the target's `.memory-seed.lock`. Stage
+/// extracts the stream into a private directory and reports success only after
+/// the whole stream, including the gzip trailer an SSH link adds, was
+/// accepted. Publish then swaps that directory in, and refuses unless it is
+/// still the complete staged tree: a later attempt's stage sweeps every
+/// earlier staging directory, so a stale attempt can never replace a newer
+/// seed. A failed attempt discards its own directory.
 pub fn install_memory_seed(
     executor: &impl CommandExecutor,
     locator: &targets::TargetLocator,
@@ -162,8 +187,8 @@ pub fn install_memory_seed(
     let mut archive = tar::Builder::new(Vec::new());
     archive.append_dir_all(".", seed)?;
     // `tar -x` accepts a stream that ends between entries, so a cut stream
-    // would publish part of the tree. Only a complete stream reaches this last
-    // entry, which the target checks before it publishes.
+    // would stage part of the tree. Only a complete stream reaches this last
+    // entry, which stage and publish check.
     let mut marker = tar::Header::new_gnu();
     marker.set_size(0);
     marker.set_mode(0o600);
@@ -178,51 +203,68 @@ pub fn install_memory_seed(
         ".memory-seed-stage-{}-{counter}-{nonce}",
         std::process::id()
     );
-    // Target-side `flock(LOCK_EX)` on `.memory-seed.lock` serializes the sweep,
-    // extraction, and publication. The local `worker_lifecycle` owner does not
-    // cover a cancelled or disconnected SSH command that is still finishing on
-    // the target: a retry could otherwise sweep the previous shell's staging
-    // directory, then fail its own `mv` after `rm -rf`, or remove the retry's
-    // newly installed seed. The lock lives on fd 9 for the whole script, so the
+    // The lock serializes stage, publish and discard. The local
+    // `worker_lifecycle` owner does not cover a cancelled or disconnected SSH
+    // command that is still finishing on the target: a retry could otherwise
+    // sweep the previous shell's staging directory or remove the retry's newly
+    // installed seed. The lock lives on fd 9 for the whole script, so the
     // kernel releases it when the shell (and any inherited `tar`) exits, even
     // after SIGKILL. Never unlink the lock file: a new inode would no longer
     // exclude an overlapping holder.
-    let build = |encoding: &str| {
+    let command = |class, script: &str, purpose: &'static str| {
         targets::command_on_locator(
-            mj_core::targets::SshTrafficClass::Bulk,
+            class,
             locator,
             session_id,
             vec![
                 "sh".into(),
                 "-c".into(),
-                SEED_SCRIPT.into(),
+                script.into(),
                 "mj-memory-seed".into(),
                 destination.to_string_lossy().into_owned(),
                 staging_name.clone(),
-                encoding.into(),
             ],
-            "install project memory seed",
+            purpose,
         )
     };
-    // Only a stream that crosses SSH is compressed; local targets pay no gzip.
-    // The target decompresses and extracts before it publishes, so a cut
-    // stream never replaces the previous seed.
-    let mut command = build("raw")?;
-    let bytes = if command.ssh_destination.is_some() {
-        command = build("gzip")?;
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&bytes)?;
-        encoder.finish()?
-    } else {
-        bytes
-    };
-    // The byte stream takes as long as the link needs, so the operation
-    // deadline excludes it. Cancellation still stops it, and the daemon's
-    // byte-progress stall bound covers a transfer that stops moving.
-    let output = targets::WithoutDeadline::new(executor)
-        .execute_with_stdin(&command, &mut bytes.as_slice())?;
-    targets::checked_command_output(&command, output)?;
-    Ok(())
+    // The stream crosses SSH gzipped: the SSH host's `gzip -d` runs outside
+    // the target script and its status joins the command's.
+    let stage = command(
+        mj_core::targets::SshTrafficClass::Bulk,
+        STAGE_SCRIPT,
+        "install project memory seed",
+    )?
+    .gzip_ssh_stdin();
+    let publish = command(
+        mj_core::targets::SshTrafficClass::Control,
+        PUBLISH_SCRIPT,
+        "publish project memory seed",
+    )?;
+    let installed = (|| -> Result<()> {
+        // The byte stream takes as long as the link needs, so the operation
+        // deadline excludes it. Cancellation still stops it, and the daemon's
+        // byte-progress stall bound covers a transfer that stops moving.
+        let output = targets::WithoutDeadline::new(executor)
+            .execute_with_stdin(&stage, &mut bytes.as_slice())?;
+        targets::checked_command_output(&stage, output)?;
+        // The swap is quick metadata work and stays under the deadline.
+        let output = executor.execute(&publish)?;
+        targets::checked_command_output(&publish, output)?;
+        Ok(())
+    })();
+    if installed.is_err() {
+        // The next stage sweeps whatever this cleanup cannot remove.
+        let discard = command(
+            mj_core::targets::SshTrafficClass::Control,
+            DISCARD_SCRIPT,
+            "discard staged project memory seed",
+        )?;
+        match executor.execute_cleanup(&discard) {
+            Ok(output) if output.status == 0 => {}
+            other => tracing::warn!(result = ?other, "project memory seed cleanup failed"),
+        }
+    }
+    installed
 }
 
 #[cfg(all(test, unix))]
@@ -239,6 +281,11 @@ mod tests {
             restricted_path: Option<std::path::PathBuf>,
         },
         Truncated,
+        /// Another attempt sweeps this one's staging directory before its
+        /// publish step runs.
+        Superseded {
+            parent: std::path::PathBuf,
+        },
     }
 
     struct LocalTransfer(Transfer);
@@ -363,7 +410,25 @@ mod tests {
 
     impl CommandExecutor for LocalTransfer {
         fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
-            targets::ProcessExecutor.execute(command)
+            match &self.0 {
+                Transfer::Paused {
+                    restricted_path: Some(path),
+                    ..
+                } => {
+                    let mut command = command.clone();
+                    command
+                        .env
+                        .insert("PATH".into(), path.to_string_lossy().into_owned());
+                    targets::ProcessExecutor.execute(&command)
+                }
+                Transfer::Superseded { parent } if command.purpose.contains("publish") => {
+                    for name in staging_names(parent) {
+                        std::fs::remove_dir_all(parent.join(name)).unwrap();
+                    }
+                    targets::ProcessExecutor.execute(command)
+                }
+                _ => targets::ProcessExecutor.execute(command),
+            }
         }
 
         fn execute_without_deadline(
@@ -395,6 +460,9 @@ mod tests {
             input: &mut (dyn Read + Send),
         ) -> Result<targets::CommandOutput> {
             match &self.0 {
+                Transfer::Superseded { .. } => {
+                    targets::ProcessExecutor.execute_with_stdin(command, input)
+                }
                 Transfer::Truncated => {
                     let mut bytes = Vec::new();
                     input.read_to_end(&mut bytes)?;
@@ -486,11 +554,15 @@ mod tests {
         }
     }
 
-    /// An SSH target whose `ssh` is a shim that records the bytes it receives
-    /// on the wire, then runs the remote command line in a local shell, as the
-    /// remote side would. A `replace` file is sent instead of the real stream.
+    /// An SSH target whose `ssh` is a shim that records the stream it
+    /// receives on the wire, then runs the remote command line in a local
+    /// shell, as the remote side would. A `replace` file is sent instead of the
+    /// real stream. Commands without a stream (publish, discard) run plainly and
+    /// are listed in `plain`; a `fail_discard` file makes the discard fail as
+    /// a dropped connection would.
     struct ShimSsh {
         directory: tempfile::TempDir,
+        plain: Mutex<Vec<String>>,
     }
 
     static SSH_SHARING: Mutex<()> = Mutex::new(());
@@ -501,6 +573,9 @@ mod tests {
             let script = r#"#!/bin/sh
 dir=$(dirname "$0")
 for last; do :; done
+if [ -n "$MJ_SHIM_PLAIN" ]; then
+  exec sh -c "$last" < /dev/null
+fi
 # The stream is not sent until the remote command prints its start marker, so
 # the remote command must run while stdin is still being read.
 if [ -e "$dir/replace" ]; then
@@ -517,7 +592,10 @@ fi
             std::fs::write(&path, script).unwrap();
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Self { directory }
+            Self {
+                directory,
+                plain: Mutex::new(Vec::new()),
+            }
         }
 
         fn locator(session: &str) -> targets::TargetLocator {
@@ -535,11 +613,40 @@ fi
         fn wire(&self) -> Vec<u8> {
             std::fs::read(self.directory.path().join("wire")).unwrap()
         }
+
+        fn shimmed(&self, command: &CommandSpec) -> CommandSpec {
+            let mut command = command.clone();
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env.insert(
+                "PATH".into(),
+                format!("{}:{path}", self.directory.path().display()),
+            );
+            command
+        }
+
+        fn run_plain(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
+            self.plain.lock().unwrap().push(command.purpose.clone());
+            let mut command = self.shimmed(command);
+            command.env.insert("MJ_SHIM_PLAIN".into(), "1".into());
+            targets::ProcessExecutor.execute(&command)
+        }
+
+        fn take_plain(&self) -> Vec<String> {
+            std::mem::take(&mut *self.plain.lock().unwrap())
+        }
     }
 
     impl CommandExecutor for ShimSsh {
-        fn execute(&self, _: &CommandSpec) -> Result<targets::CommandOutput> {
-            unreachable!("the seed install streams stdin")
+        fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
+            self.run_plain(command)
+        }
+
+        fn execute_cleanup(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
+            if self.directory.path().join("fail_discard").exists() {
+                self.plain.lock().unwrap().push(command.purpose.clone());
+                anyhow::bail!("the connection dropped during cleanup");
+            }
+            self.run_plain(command)
         }
 
         fn execute_without_deadline(&self, _: &CommandSpec) -> Result<targets::CommandOutput> {
@@ -551,13 +658,7 @@ fi
             command: &CommandSpec,
             input: &mut (dyn Read + Send),
         ) -> Result<targets::CommandOutput> {
-            let mut command = command.clone();
-            let path = std::env::var("PATH").unwrap_or_default();
-            command.env.insert(
-                "PATH".into(),
-                format!("{}:{path}", self.directory.path().display()),
-            );
-            targets::ProcessExecutor.execute_with_stdin(&command, input)
+            targets::ProcessExecutor.execute_with_stdin(&self.shimmed(command), input)
         }
 
         fn cancellation_requested_without_deadline(&self) -> bool {
@@ -625,8 +726,14 @@ fi
         let locator = ShimSsh::locator(SESSION);
         let ssh = ShimSsh::new();
 
+        // The target scripts never decompress: the SSH host does.
+        for script in [STAGE_SCRIPT, PUBLISH_SCRIPT, DISCARD_SCRIPT] {
+            assert!(!script.contains("gzip"));
+        }
+
         // The stream crosses the wire compressed and extracts exactly.
         install_memory_seed(&ssh, &locator, SESSION, &seed, &destination).unwrap();
+        assert_eq!(ssh.take_plain(), ["publish project memory seed"]);
         let wire = ssh.wire();
         assert_eq!(&wire[..2], &[0x1f, 0x8b], "the wire is gzip");
         let mut inflated = Vec::new();
@@ -656,17 +763,18 @@ fi
         assert_eq!(files_under(&destination), files_under(&seed));
         assert!(staging_names(&parent).is_empty());
 
-        // No stream that is cut or damaged, however late, replaces the
-        // previous seed or leaves a staging directory behind. The marker is
-        // checked to be present in the cut prefixes that matter: a cut inside
-        // the 8-byte gzip trailer still inflates to a whole tar.
+        // No stream that is cut or damaged, however late, reaches publish,
+        // replaces the previous seed or leaves a staging directory behind. The
+        // marker is checked in the cut prefixes: a cut inside the 8-byte gzip
+        // trailer still inflates to a whole tar, which the stage script alone
+        // would accept.
         std::fs::write(destination.join("kept.md"), "kept").unwrap();
         let mut expected = files_under(&seed);
         expected.insert("kept.md".into(), b"kept".to_vec());
         let marker = SEED_COMPLETE_MARKER.as_bytes();
         let mut corrupt_crc = wire.clone();
         corrupt_crc[wire.len() - 6] ^= 0x01;
-        for (name, damaged, whole_tar_before_failure) in [
+        let damaged_streams = [
             ("half the stream", wire[..wire.len() / 2].to_vec(), false),
             (
                 "the trailer's last byte",
@@ -675,17 +783,8 @@ fi
             ),
             ("half the trailer", wire[..wire.len() - 4].to_vec(), true),
             ("a flipped checksum bit", corrupt_crc, true),
-        ] {
-            let mut prefix = Vec::new();
-            let _ = flate2::read::GzDecoder::new(damaged.as_slice()).read_to_end(&mut prefix);
-            assert_eq!(
-                prefix.windows(marker.len()).any(|window| window == marker),
-                whole_tar_before_failure,
-                "{name}: the test must cut where it means to"
-            );
-            std::fs::write(ssh.directory.path().join("replace"), &damaged).unwrap();
-            install_memory_seed(&ssh, &locator, SESSION, &seed, &destination)
-                .expect_err(&format!("{name} must fail the install"));
+        ];
+        let unchanged = |name: &str| {
             let remaining = files_under(&destination);
             assert_eq!(
                 remaining.keys().collect::<Vec<_>>(),
@@ -693,8 +792,49 @@ fi
                 "{name} changed the published seed"
             );
             assert!(remaining == expected, "{name} changed a surviving file");
+        };
+        for (name, damaged, whole_tar_before_failure) in &damaged_streams {
+            let mut prefix = Vec::new();
+            let _ = flate2::read::GzDecoder::new(damaged.as_slice()).read_to_end(&mut prefix);
+            assert_eq!(
+                prefix.windows(marker.len()).any(|window| window == marker),
+                *whole_tar_before_failure,
+                "{name}: the test must cut where it means to"
+            );
+            std::fs::write(ssh.directory.path().join("replace"), damaged).unwrap();
+            install_memory_seed(&ssh, &locator, SESSION, &seed, &destination)
+                .expect_err(&format!("{name} must fail the install"));
+            assert_eq!(
+                ssh.take_plain(),
+                ["discard staged project memory seed"],
+                "{name} must not reach publish"
+            );
+            unchanged(name);
             assert!(staging_names(&parent).is_empty(), "{name} left staging");
         }
+
+        // A discard that itself fails leaves the staged directory for the next
+        // stage to sweep, and does not hide why the install failed.
+        std::fs::write(ssh.directory.path().join("fail_discard"), "").unwrap();
+        std::fs::write(ssh.directory.path().join("replace"), &damaged_streams[2].1).unwrap();
+        let error = install_memory_seed(&ssh, &locator, SESSION, &seed, &destination)
+            .expect_err("a late cut must fail the install");
+        assert!(
+            !format!("{error:#}").contains("during cleanup"),
+            "the install's own failure was masked: {error:#}"
+        );
+        assert_eq!(ssh.take_plain(), ["discard staged project memory seed"]);
+        unchanged("a late cut with a failed discard");
+        assert_eq!(
+            staging_names(&parent).len(),
+            1,
+            "the extracted tree is left"
+        );
+        std::fs::remove_file(ssh.directory.path().join("fail_discard")).unwrap();
+        std::fs::remove_file(ssh.directory.path().join("replace")).unwrap();
+        install_memory_seed(&ssh, &locator, SESSION, &seed, &destination).unwrap();
+        assert_eq!(files_under(&destination), files_under(&seed));
+        assert!(staging_names(&parent).is_empty(), "the next stage sweeps");
 
         // A local target takes the raw stream: no gzip runs or is needed.
         let local = tempfile::tempdir().unwrap();
@@ -964,8 +1104,17 @@ fi
                 "neither transfer has published while the first is paused"
             );
             release.release();
-            first_work.join().unwrap().unwrap();
+            // The waiting transfer takes the lock as soon as the first stage
+            // ends and sweeps the first's staging directory; or the first
+            // publishes before that. Either way no stale publish overwrites it.
+            let first_result = first_work.join().unwrap();
             second_work.join().unwrap().unwrap();
+            if let Err(error) = first_result {
+                assert!(
+                    format!("{error:#}").contains("superseded"),
+                    "an overtaken transfer must say so: {error:#}"
+                );
+            }
         });
         assert_eq!(
             std::fs::read_to_string(destination.join("second.md")).unwrap(),
@@ -973,6 +1122,7 @@ fi
         );
         assert!(!destination.join("first.md").exists());
         assert!(!destination.join("old.md").exists());
+        assert!(!destination.join(SEED_COMPLETE_MARKER).exists());
         assert!(
             staging_names(&parent).is_empty(),
             "neither transfer leaves a staging directory behind"
@@ -981,6 +1131,34 @@ fi
             !target_lock_is_held(&lock),
             "the kernel releases the lock when the last shell exits"
         );
+    }
+
+    #[test]
+    fn a_publish_whose_staging_was_swept_fails_closed_and_keeps_the_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = temp.path().join("source");
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(seed.join("note.md"), "new").unwrap();
+        std::fs::write(destination.join("kept.md"), "kept").unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+        let executor = LocalTransfer(Transfer::Superseded {
+            parent: parent.clone(),
+        });
+
+        let error = install_memory_seed(&executor, &locator, "session-1", &seed, &destination)
+            .expect_err("a swept staging directory must not be published");
+        assert!(format!("{error:#}").contains("superseded"), "{error:#}");
+        assert_eq!(
+            std::fs::read_to_string(destination.join("kept.md")).unwrap(),
+            "kept"
+        );
+        assert!(!destination.join("note.md").exists());
+        assert!(staging_names(&parent).is_empty());
     }
 
     #[test]
