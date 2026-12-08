@@ -4287,7 +4287,6 @@ mod staged_reload_tests {
     #[tokio::test]
     async fn reload_commit_refused_busy_wrong_store_and_private_preparation_leave_live_files_intact()
      {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         for reason in ["busy", "store", "preparation"] {
             let dir = tempfile::tempdir().unwrap();
             let (relay, mut launch, store) = setup(dir.path());
@@ -4415,7 +4414,6 @@ mod staged_reload_tests {
 
     #[tokio::test]
     async fn reload_commit_session_fault_returns_typed_failure_and_worker_startup_exit() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_owned();
         let (relay, launch, store) = setup(&root);

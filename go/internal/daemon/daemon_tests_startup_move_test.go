@@ -447,6 +447,18 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	startupTestWaitUntil(t, 10*time.Second, "the refused startup row to settle", func() bool {
 		return len(startupTestDeliveries(t)) == 0
 	})
+	// The store row is gone once the refusal's draft merge commits; the
+	// daemon's own copy of the draft follows when the writer publishes that
+	// commit. Rust's runtime has published it by the time the row reads as
+	// gone; the copy here can lag, and the retry below must be compared with
+	// the settled draft, not with the one before the publication.
+	startupTestWaitUntil(t, 10*time.Second, "the daemon's draft to catch up with the settled refusal", func() bool {
+		durable, err := store.LoadSessionRecord("session-1")
+		if err != nil || durable == nil {
+			t.Fatalf("load the session: %v", err)
+		}
+		return durable.DraftInput == sessionDraftInput(t, state)
+	})
 	beforeRetry := sessionDraftInput(t, state)
 	startupTestQueue(t, state, action)
 	if got := sessionDraftInput(t, state); got != beforeRetry {

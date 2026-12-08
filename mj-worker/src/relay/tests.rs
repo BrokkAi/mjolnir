@@ -15052,7 +15052,7 @@ fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
     assert!(
         matches!(
             relay.suspend_busy_reason(None),
-            Some(SuspendBusyReason::UndeliveredMailbox { count: 1 })
+            Some(SuspendBusyReason::UndeliveredMailbox { count: 1, .. })
         ),
         "state: {:#?}",
         relay.operational_state()
@@ -15237,7 +15237,8 @@ fn reserve_suspend_recheck_rejects_spoiled_or_cancelled_cut() {
                 0 =>
                     matches!(reason, R::RunningOrStartingTurn { detail: Some(ref d) } if d == "relay state changed while suspend was checking the session"),
                 1 => matches!(reason, R::BackgroundTask { .. }),
-                _ => matches!(reason, R::ActiveCheckpointBarrier),
+                _ =>
+                    matches!(reason, R::ActiveCheckpointBarrier { detail: Some(ref d) } if d == "this suspend reservation was already cancelled or released; a new mj suspend starts a fresh request"),
             },
             "{reason:?}"
         );
@@ -15406,9 +15407,9 @@ fn reserve_suspend_refuses_each_busy_state_without_mutation() {
                 2 => matches!(reason, R::UnknownBackgroundWork { detail: Some(_) }),
                 3 => matches!(reason, R::QueuedPrompts { .. }),
                 4 => matches!(reason, R::UndeliveredMailbox { .. }),
-                5 | 7 => matches!(reason, R::ReviewInProgress),
+                5 | 7 => matches!(reason, R::ReviewInProgress { .. }),
                 6 | 9 => matches!(reason, R::RunningOrStartingTurn { detail: Some(_) }),
-                8 => matches!(reason, R::UndeliveredMailbox { count: 1 }),
+                8 => matches!(reason, R::UndeliveredMailbox { count: 1, .. }),
                 10 => matches!(reason, R::UnknownBackgroundWork { detail: Some(_) }),
                 _ => unreachable!(),
             },

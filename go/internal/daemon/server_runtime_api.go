@@ -1159,6 +1159,13 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 		handbackReview = &review
 	}
 	result := a.executeSubagentToolPrepared(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted)
+	// Rust's task is dropped at the await a cancellation interrupts, so a
+	// cancelled caller records nothing and the next daemon replays the request
+	// from its durable effect. Here the cancellation came back as an error
+	// result, which must not be stored as the request's answer.
+	if err := ctx.Err(); err != nil {
+		return delegationResult{}, err
+	}
 	storedResult := store.StoredDelegationResult{Result: result, ReportedFinishes: nil}
 	if _, err := apiBlocking(ctx, "persist delegation result", func() (struct{}, error) {
 		return struct{}{}, store.RecordStoredDelegationResult(parent, storedResult)

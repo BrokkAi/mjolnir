@@ -482,6 +482,78 @@ pub(crate) fn hold_verdict(facts: &HoldFacts<'_>) -> LoginFailureVerdict {
     }
 }
 
+/// A session's target and the publication generation at which it took its
+/// present value. A target that is the same value at a later generation (it
+/// left and came back) is not the same target.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stamped<'a, T> {
+    pub target: &'a T,
+    pub generation: u64,
+}
+
+impl<T> Clone for Stamped<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Stamped<'_, T> {}
+
+/// The session's target as the coordinator last consumed it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CurrentTarget<'a, T> {
+    /// No publication has been consumed (a pass run without a coordinator).
+    Unknown,
+    /// The session is not in the consumed publication.
+    NotTarget,
+    Target(Stamped<'a, T>),
+}
+
+/// What changes a session's delivery entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeliveryChange {
+    /// A pass registers the delivery it is about to make, or settles it
+    /// because it has no login to deliver. It replaces what the session had,
+    /// including the entry of a profile the session has left.
+    Register,
+    /// A pass records what became of its own delivery.
+    Conclude,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryUpdate {
+    Replace,
+    Keep,
+}
+
+/// Whether a pass changes a session's delivery entry. Passes run at once and
+/// a pass can hold a target the session has since left, so the entry belongs
+/// to whoever the one consumed publication says the session is with. A pass
+/// registers only for the session's current target at its current generation,
+/// and concludes only the entry that is its own (same target, same
+/// generation). This is the one rule for every change to the entry, taken
+/// under the registry's lock.
+pub fn delivery_entry_update<T: PartialEq>(
+    change: DeliveryChange,
+    entry: Option<Stamped<'_, T>>,
+    current: CurrentTarget<'_, T>,
+    pass: Stamped<'_, T>,
+) -> EntryUpdate {
+    let allowed = match change {
+        DeliveryChange::Register => match current {
+            CurrentTarget::Unknown => true,
+            CurrentTarget::NotTarget => false,
+            CurrentTarget::Target(current) => current == pass,
+        },
+        DeliveryChange::Conclude => entry == Some(pass),
+    };
+    if allowed {
+        EntryUpdate::Replace
+    } else {
+        EntryUpdate::Keep
+    }
+}
+
 /// How a session's record reads, for the reason a session is skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RecordFacts {

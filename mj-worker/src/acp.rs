@@ -618,8 +618,7 @@ async fn run_inner(
     shutdown: tokio_util::sync::CancellationToken,
     guardian_endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
 ) -> Result<()> {
-    spec.environment =
-        mj_harness_install::login_environment::with_overrides(&spec.environment).await?;
+    spec.environment = crate::login_environment::with_overrides(&spec.environment).await?;
     let mut rapid_deaths = 0_u32;
     let mut replacing_previous_bridge = false;
     let mut restart_notice = None;
@@ -846,7 +845,7 @@ async fn run_inner(
                 // `with_overrides` would re-introduce excluded shell variables.
                 Ok(environment)
             } else {
-                mj_harness_install::login_environment::with_overrides(&environment).await
+                crate::login_environment::with_overrides(&environment).await
             };
             pending_supervisor_spec = supervisor_spec;
             match resolved_environment {

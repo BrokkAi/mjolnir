@@ -2085,6 +2085,8 @@ mod response_wire_tests {
     }
 }
 
+/// An optional `detail` replaces the variant's fixed text when displayed, so it
+/// must read on its own as the reason. Only workers that predate it send `None`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SuspendBusyReason {
@@ -2095,26 +2097,32 @@ pub enum SuspendBusyReason {
     BackgroundTask {
         detail: String,
     },
-    /// `detail` is displayed alone, without the category, so it must read on
-    /// its own as the reason. Only workers that predate it send `None`.
     UnknownBackgroundWork {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// `detail` is displayed alone, without the category, so it must read on
-    /// its own as the reason. Only workers that predate it send `None`.
     RunningOrStartingTurn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
     QueuedPrompts {
         count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     UndeliveredMailbox {
         count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
-    ReviewInProgress,
-    ActiveCheckpointBarrier,
+    ReviewInProgress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    ActiveCheckpointBarrier {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
 }
 impl std::fmt::Display for SuspendBusyReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2140,10 +2148,32 @@ impl std::fmt::Display for SuspendBusyReason {
             Self::RunningOrStartingTurn {
                 detail: Some(detail),
             } => f.write_str(detail),
-            Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
-            Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
-            Self::ReviewInProgress => write!(f, "a review is in progress"),
-            Self::ActiveCheckpointBarrier => write!(f, "a checkpoint barrier is active"),
+            Self::QueuedPrompts {
+                detail: Some(detail),
+                ..
+            }
+            | Self::UndeliveredMailbox {
+                detail: Some(detail),
+                ..
+            }
+            | Self::ReviewInProgress {
+                detail: Some(detail),
+            }
+            | Self::ActiveCheckpointBarrier {
+                detail: Some(detail),
+            } => f.write_str(detail),
+            Self::QueuedPrompts {
+                count,
+                detail: None,
+            } => write!(f, "{count} queued prompt(s)"),
+            Self::UndeliveredMailbox {
+                count,
+                detail: None,
+            } => write!(f, "{count} undelivered mailbox event(s)"),
+            Self::ReviewInProgress { detail: None } => write!(f, "a review is in progress"),
+            Self::ActiveCheckpointBarrier { detail: None } => {
+                write!(f, "a checkpoint barrier is active")
+            }
         }
     }
 }
@@ -2242,6 +2272,10 @@ mod suspend_busy_reason_tests {
     enum OldSuspendBusyReason {
         RunningOrStartingTurn,
         UnknownBackgroundWork,
+        QueuedPrompts { count: usize },
+        UndeliveredMailbox { count: usize },
+        ReviewInProgress,
+        ActiveCheckpointBarrier,
     }
 
     #[test]
@@ -2295,5 +2329,56 @@ mod suspend_busy_reason_tests {
             new
         );
         assert_eq!(new.to_string(), "goal state not reported");
+
+        for (json, old_reason, new, fixed) in [
+            (
+                r#"{"kind":"queued_prompts","count":2}"#,
+                OldSuspendBusyReason::QueuedPrompts { count: 2 },
+                SuspendBusyReason::QueuedPrompts {
+                    count: 2,
+                    detail: Some("two prompts waiting".into()),
+                },
+                "2 queued prompt(s)",
+            ),
+            (
+                r#"{"kind":"undelivered_mailbox","count":2}"#,
+                OldSuspendBusyReason::UndeliveredMailbox { count: 2 },
+                SuspendBusyReason::UndeliveredMailbox {
+                    count: 2,
+                    detail: Some("two events waiting".into()),
+                },
+                "2 undelivered mailbox event(s)",
+            ),
+            (
+                r#"{"kind":"review_in_progress"}"#,
+                OldSuspendBusyReason::ReviewInProgress,
+                SuspendBusyReason::ReviewInProgress {
+                    detail: Some("review running".into()),
+                },
+                "a review is in progress",
+            ),
+            (
+                r#"{"kind":"active_checkpoint_barrier"}"#,
+                OldSuspendBusyReason::ActiveCheckpointBarrier,
+                SuspendBusyReason::ActiveCheckpointBarrier {
+                    detail: Some("reservation cancelled".into()),
+                },
+                "a checkpoint barrier is active",
+            ),
+        ] {
+            let old: SuspendBusyReason = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&old).unwrap(), json);
+            assert_eq!(old.to_string(), fixed);
+            let text = serde_json::to_string(&new).unwrap();
+            assert_eq!(
+                serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+                old_reason
+            );
+            assert_eq!(
+                serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+                new
+            );
+            assert_ne!(new.to_string(), fixed);
+        }
     }
 }

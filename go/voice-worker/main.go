@@ -1,6 +1,6 @@
 // Port of voice-worker/src/main.rs.
 
-// Command voice-worker is mj-voice-worker, the microphone capture sidecar
+// Command mj-voice-worker is the microphone capture sidecar
 // for Mjolnir. The parent (mj-chat's speech supervisor) starts it with
 // --output PATH, sends one newline on stdin to finish recording and closes
 // stdin to cancel. The worker writes the captured audio to PATH as a 16 kHz
