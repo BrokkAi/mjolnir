@@ -306,6 +306,7 @@ func TestGithubParticipantNoticesAreGatedAndCreatorWireShapeIsUnchanged(t *testi
 		case MailboxEventBodyGithubReviewComment:
 			value.Recipient = LifecycleRecipientInterested
 			body = value
+		default:
 		}
 		if got := body.MinimumRelayProtocol(); got != RelayParticipantCommentProtocol {
 			t.Fatalf("%T: protocol %d", body, got)

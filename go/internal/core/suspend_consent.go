@@ -88,8 +88,10 @@ func (i UntrackedItem) HasUnreadableIdentity() bool {
 	switch i.Kind {
 	case UntrackedItemPath, UntrackedItemNestedRepository, UntrackedItemKeepDirFile:
 		return strings.HasPrefix(i.Identity.AsStr(), UnreadableIdentityPrefix)
+	case UntrackedItemStash:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified untracked item kind %v", i.Kind))
 }
 
 type untrackedItemFile struct {
@@ -246,6 +248,8 @@ func (c *UntrackedConsent) IsNone() bool { return c.Kind == ConsentNone }
 
 func (c *UntrackedConsent) Covers(item *UntrackedItem) bool {
 	switch c.Kind {
+	case ConsentNone:
+		return false
 	case ConsentAny:
 		return true
 	case ConsentShown:
@@ -257,8 +261,9 @@ func (c *UntrackedConsent) Covers(item *UntrackedItem) bool {
 				return true
 			}
 		}
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified consent kind %v", c.Kind))
 }
 
 type GitOperationKind string
@@ -348,6 +353,8 @@ func (c *OperationConsent) IsNone() bool { return c.Kind == ConsentNone }
 
 func (c *OperationConsent) Covers(operation *ShownOperation) bool {
 	switch c.Kind {
+	case ConsentNone:
+		return false
 	case ConsentAny:
 		return true
 	case ConsentShown:
@@ -356,8 +363,9 @@ func (c *OperationConsent) Covers(operation *ShownOperation) bool {
 				return true
 			}
 		}
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified consent kind %v", c.Kind))
 }
 
 type CaptureConsent struct {
