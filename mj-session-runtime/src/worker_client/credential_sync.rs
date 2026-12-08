@@ -3282,7 +3282,11 @@ pub async fn adopt_copied_login(
     bytes: &[u8],
 ) -> Result<bool> {
     anyhow::ensure!(
-        profile.auth_scheme().uses_native_login_file(),
+        mj_core::credentials::custody_machine::copied_login_custody(
+            profile.kind,
+            (&profile.auth_scheme()).into(),
+        )
+        .holds_pullable_copy(),
         "profile no longer uses a native login"
     );
     anyhow::ensure!(
@@ -3317,13 +3321,16 @@ pub async fn drain_retired_logins(
     clear: impl Fn(&str) -> Result<()>,
     may_prune: impl Fn(&str) -> Result<bool>,
 ) -> (BTreeSet<String>, Result<()>) {
+    use mj_core::credentials::custody_machine::{
+        ReceiptIdentity, ReceiptPlan, ScanEnd, SourceProfile, authorize, page_advances,
+        receipt_plan,
+    };
     let mut adopted = BTreeSet::new();
     if pending.is_empty() {
         return (adopted, Ok(()));
     }
     let mut failure = None;
-    let mut rpc_failed = false;
-    let mut deferred_scan = false;
+    let mut scan = ScanEnd::default();
     let mut seen = BTreeSet::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -3333,14 +3340,14 @@ pub async fn drain_retired_logins(
                 Err(error) => return (adopted, Err(error)),
             };
         // Pre-93 workers cannot prove absence: they have no receipt RPC.
-        deferred_scan |= deferred
+        scan.deferred |= deferred
             || client.protocol_version()
                 < mj_core::relay::RELAY_RETIRED_LOGIN_AND_CONTINUITY_PROTOCOL;
-        if has_more
-            && logins
-                .last()
-                .is_none_or(|last| cursor.as_ref().is_some_and(|cursor| last.id <= *cursor))
-        {
+        if !page_advances(
+            cursor.as_deref(),
+            logins.last().map(|login| login.id.as_str()),
+            has_more,
+        ) {
             return (
                 adopted,
                 Err(anyhow::anyhow!("retired login cursor did not advance")),
@@ -3349,28 +3356,47 @@ pub async fn drain_retired_logins(
         cursor = logins.last().map(|login| login.id.clone());
         for login in logins {
             seen.insert(login.id.clone());
-            let Some(auth) = pending.iter().find(|auth| {
-                auth.operation_id == login.id
-                    && auth.source_profile_id == login.profile_id
-                    && auth.harness_kind == login.harness
-                    && auth.store_id == login.store_id
-            }) else {
+            let auth = authorize(
+                &ReceiptIdentity {
+                    operation_id: &login.id,
+                    profile_id: &login.profile_id,
+                    harness: login.harness,
+                    store_id: &login.store_id,
+                },
+                &pending,
+            );
+            let source = auth.and_then(|auth| profile(&auth.source_profile_id));
+            let source_state = match (&auth, &source) {
+                (_, None) => SourceProfile::Missing,
+                (Some(auth), Some(profile)) if profile.kind != auth.harness_kind => {
+                    SourceProfile::HarnessDiffers
+                }
+                _ => SourceProfile::Present,
+            };
+            let plan = receipt_plan(auth.is_some(), source_state);
+            let Some(auth) = auth else {
                 tracing::warn!(operation_id = %login.id, "refusing unauthorized retired login");
                 failure = Some(anyhow::anyhow!("unauthorized retired login"));
                 continue;
             };
             let result = async {
-                if let Some(profile) = profile(&auth.source_profile_id) {
-                    anyhow::ensure!(profile.kind == auth.harness_kind, "retired login harness differs from source profile");
-                    if adopt_copied_login(&profile, &login.bytes).await? {
-                        adopted.insert(auth.source_profile_id.clone());
+                match (plan, &source) {
+                    (ReceiptPlan::Adopt, Some(profile)) => {
+                        if adopt_copied_login(profile, &login.bytes).await? {
+                            adopted.insert(auth.source_profile_id.clone());
+                        }
                     }
-                } else {
-                    tracing::info!(profile_id = %auth.source_profile_id, "retired login source profile no longer exists");
+                    (ReceiptPlan::Retain, _) => {
+                        anyhow::bail!("retired login harness differs from source profile");
+                    }
+                    (ReceiptPlan::DiscardWithoutAdopting, _) => {
+                        tracing::info!(profile_id = %auth.source_profile_id, "retired login source profile no longer exists");
+                    }
+                    (plan, _) => anyhow::bail!("retired login plan {plan:?} cannot proceed"),
                 }
                 if let Err(error) = client.ack_retired_login(&login.id,
                     &mj_core::credentials::credential_fingerprint(&login.bytes)).await {
-                    rpc_failed = true;
+                    scan.rpc_failed = true;
                     return Err(error);
                 }
                 clear(&login.id)
@@ -3384,7 +3410,7 @@ pub async fn drain_retired_logins(
             break;
         }
     }
-    if !deferred_scan && !rpc_failed {
+    if scan.proves_absence() {
         for auth in &pending {
             if !seen.contains(&auth.operation_id) {
                 let result = (|| {
