@@ -1,0 +1,812 @@
+// Port of mj-controller/src/controller/resume.rs (the recovery copy a resume
+// restores from: its selection, verification and location checks).
+
+// The stubs in controller_resume.go call these bodies, so this file owns the
+// imports they need.
+
+package controller
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	neturl "net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// Rust: `From<&SessionMirrorRecord> for SelectedMirror`.
+func newSelectedMirror(mirror *store.SessionMirrorRecord) selectedMirror {
+	digest := sha256.Sum256([]byte(mirror.ManifestJSON))
+	return selectedMirror{
+		BuildDir:       mirror.BuildDir,
+		ManifestSHA256: core.LowerHex(digest[:]),
+		PublishedAt:    mirror.PublishedAt,
+		IsSealed:       mirror.IsSealed,
+	}
+}
+
+// The identity of a recovery copy, or nil when there is none (Rust:
+// `Option<RestoreSourceId>`).
+func restoreSourceIdOf(self restoreSource) restoreSourceId {
+	switch source := self.(type) {
+	case restoreSourceLegacyArchive:
+		return restoreSourceIdLegacyArchive{sha256: source.value.Sha256, createdAt: source.value.CreatedAt}
+	case restoreSourceMirror:
+		return restoreSourceIdMirror{buildDir: source.value.BuildDir, manifestSHA256: source.value.ManifestSHA256}
+	case restoreSourceNone:
+		return nil
+	}
+	panic(fmt.Sprintf("unknown restore source %T", self))
+}
+
+func restoreSourceIdKey(self restoreSourceId) string {
+	switch id := self.(type) {
+	case restoreSourceIdLegacyArchive:
+		return "legacy:" + id.sha256 + ":" + id.createdAt
+	case restoreSourceIdMirror:
+		return "mirror:" + id.buildDir + ":" + id.manifestSHA256
+	}
+	panic(fmt.Sprintf("unknown restore source id %T", self))
+}
+
+func mirrorMissingRepositoriesOf(session *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord) ([]string, error) {
+	var manifest checkpoint.Manifest
+	if err := json.Unmarshal([]byte(mirror.ManifestJSON), &manifest); err != nil {
+		return nil, err
+	}
+	bundle := session.ProjectBundle(config)
+	var primary string
+	switch {
+	case manifest.PrimaryRepository != nil:
+		primary = *manifest.PrimaryRepository
+	case bundle != nil:
+		primary = bundle.PrimaryRepo
+	default:
+		primary = HostCheckoutRepository
+	}
+	hasGitParts := func(id string) bool {
+		metadata, checkout := false, false
+		for index := range manifest.Files {
+			partID, name, ok := checkpoint.GitPart(manifest.Files[index].Path, primary)
+			if ok && partID == id {
+				metadata = metadata || name == "metadata.json"
+				checkout = checkout || name == "checkout.json"
+			}
+		}
+		return metadata && checkout
+	}
+	// A legacy manifest (no capture times) or one that captured the primary
+	// under the empty id covers the primary repository by default.
+	coversPrimaryByDefault := len(manifest.RepositoriesCovered) == 0 &&
+		(manifest.GitCaptureTimes == nil || hasKey(*manifest.GitCaptureTimes, ""))
+	if bundle == nil {
+		reported := slices.Contains(manifest.RepositoriesCovered, primary) || coversPrimaryByDefault
+		_, retained := manifest.RetainedCheckouts[primary]
+		if (reported && hasGitParts(primary)) || retained {
+			return []string{}, nil
+		}
+		return []string{primary}, nil
+	}
+	var covered []string
+	if coversPrimaryByDefault {
+		covered = []string{bundle.PrimaryRepo}
+	} else {
+		covered = slices.Clone(manifest.RepositoriesCovered)
+	}
+	covered = slices.DeleteFunc(covered, func(id string) bool { return !hasGitParts(id) })
+	for id := range manifest.RetainedCheckouts {
+		covered = append(covered, id)
+	}
+	if session.Project != nil {
+		covered = append(covered, session.Project.PlainDirectories...)
+	}
+	// Attached-checkout captures use the synthetic "project" id.
+	if (session.ProjectDirectory != nil || session.ManagedWorktree != nil) &&
+		slices.Contains(covered, HostCheckoutRepository) && !slices.Contains(covered, bundle.PrimaryRepo) {
+		covered = append(covered, bundle.PrimaryRepo)
+	}
+	missing := []string{}
+	for index := range bundle.Repositories {
+		if !slices.Contains(covered, bundle.Repositories[index].ID) {
+			missing = append(missing, bundle.Repositories[index].ID)
+		}
+	}
+	return missing, nil
+}
+
+func hasKey[V any](values map[string]V, key string) bool {
+	_, ok := values[key]
+	return ok
+}
+
+func mirrorRestoreNoticeOf(generation *selectedMirror) (string, bool) {
+	if generation.IsSealed {
+		return "", false
+	}
+	return fmt.Sprintf("Restored from the live checkpoint taken at %s; work after that time isn't included.", generation.PublishedAt), true
+}
+
+func mirrorMissingRepositoriesNoticeOf(missing []string) (string, bool) {
+	if len(missing) == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("The mirror did not restore these repositories: %s.", strings.Join(missing, ", ")), true
+}
+
+func ensureMirrorCheckoutOwnedBy(source restoreSource, checkout core.Checkout) error {
+	_, mirror := source.(restoreSourceMirror)
+	_, borrowed := checkout.(core.CheckoutBorrowed)
+	if mirror && borrowed {
+		return errors.New("this sub-agent shares its parent's checkout and can't be restored on its own")
+	}
+	return nil
+}
+
+func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *string) {
+	bare := core.IsBareProjectTarget(target)
+	_, inheritedContainer := inheritedSize.(core.SessionResourceAllocationContainer)
+	dropSize := bare && requestedSize == nil && inheritedContainer
+	dropMounts := bare && requestedMounts == nil && len(inheritedMounts) > 0
+	var dropped []string
+	if dropSize {
+		dropped = append(dropped, "container size")
+	}
+	if dropMounts {
+		sources := make([]string, len(inheritedMounts))
+		for index, mount := range inheritedMounts {
+			sources[index] = mount.Source
+		}
+		dropped = append(dropped, "attached directories "+strings.Join(sources, ", "))
+	}
+	var notice *string
+	if len(dropped) > 0 {
+		text := fmt.Sprintf("This session's %s don't apply on a bare target and were dropped.", strings.Join(dropped, " and "))
+		notice = &text
+	}
+	size := requestedSize
+	if size == nil && !dropSize {
+		size = inheritedSize
+	}
+	var mounts []core.AdditionalMount
+	switch {
+	case requestedMounts != nil:
+		mounts = *requestedMounts
+	case dropMounts:
+		mounts = []core.AdditionalMount{}
+	default:
+		mounts = inheritedMounts
+	}
+	return size, mounts, notice
+}
+
+func verifyPublishedMirrorOf(sessionID string, generation *store.SessionMirrorRecord) (checkpoint.VerifiedPublishedMirror, error) {
+	verified, _, err := verifyPublishedMirrorScope(sessionID, generation, restoreScopeFullRestore)
+	return verified, err
+}
+
+func verifyPublishedMirrorScopeOf(sessionID string, generation *store.SessionMirrorRecord, scope restoreScope) (checkpoint.VerifiedPublishedMirror, *core.SyncWorkerFields, error) {
+	var manifest checkpoint.Manifest
+	if err := json.Unmarshal([]byte(generation.ManifestJSON), &manifest); err != nil {
+		return checkpoint.VerifiedPublishedMirror{}, nil, fmt.Errorf("decode published mirror manifest: %w", err)
+	}
+	if manifest.HistoryOnly && slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return strings.HasPrefix(file.Path, "git/") }) {
+		return checkpoint.VerifiedPublishedMirror{}, nil, errors.New("history-only mirror contains Git data")
+	}
+	if scope == restoreScopeGitOnly && manifest.HistoryOnly {
+		return checkpoint.VerifiedPublishedMirror{}, nil, errors.New("history-only mirror has no captured Git")
+	}
+	if scope == restoreScopeGitOnly {
+		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
+	}
+	directory := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+	verified, err := checkpoint.VerifyPublishedMirror(directory, manifest)
+	if err != nil {
+		return checkpoint.VerifiedPublishedMirror{}, nil, fmt.Errorf("verify published mirror files: %w", err)
+	}
+	if scope == restoreScopeGitOnly {
+		return *verified, nil, nil
+	}
+	fields, err := readMirrorWorkerFields(directory, verified.Manifest())
+	if err != nil {
+		return checkpoint.VerifiedPublishedMirror{}, nil, err
+	}
+	return *verified, &fields, nil
+}
+
+func (r *restoreSelection) intoSourceOf() (restoreSource, error) {
+	if _, none := r.Source.(restoreSourceNone); none && len(r.Failures) > 0 {
+		return nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(r.Failures, "; "))
+	}
+	return r.Source, nil
+}
+
+// A recovery copy that verified, with its publication time, the repositories
+// it does not cover and the verified contents.
+type restoreCandidate struct {
+	time    time.Time
+	source  restoreSource
+	missing []string
+	archive *verifiedResumeArchive
+	mirror  *checkpoint.VerifiedPublishedMirror
+	fields  *core.SyncWorkerFields
+}
+
+// Rust: the `chrono::ParseError` text of an RFC 3339 timestamp that does not
+// parse. chrono words its errors differently; an empty or truncated input
+// and anything else are the two causes that matter here.
+func chronoRFC3339Error(context string, text string) (time.Time, error) {
+	instant, ok := core.ParseChronoRFC3339(text)
+	if ok {
+		return instant, nil
+	}
+	reason := "input contains invalid characters"
+	if text == "" {
+		reason = "premature end of input"
+	}
+	return time.Time{}, fmt.Errorf("%s: %s", context, reason)
+}
+
+func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
+	var candidates []restoreCandidate
+	var failures []string
+	if archive := session.Checkpoint; archive != nil && exactGeneration == nil {
+		candidate, err := archiveRestoreCandidate(session, config, archive)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("archive %s: %s", archive.ArchivePath, alternateErrorText(err)))
+		} else {
+			candidates = append(candidates, candidate)
+		}
+	}
+	mirror, err := store.LoadPublishedGeneration(session.ID)
+	if err != nil {
+		return restoreSelection{}, err
+	}
+	if mirror != nil {
+		if exactGeneration != nil && mirror.Generation != *exactGeneration {
+			return restoreSelection{}, errors.New("lifecycle checkpoint generation is no longer published")
+		}
+		candidate, err := mirrorRestoreCandidate(session, config, scope, mirror)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("mirror %s: %s", mirror.BuildDir, alternateErrorText(err)))
+		} else {
+			candidates = append(candidates, candidate)
+		}
+	}
+	if exactGeneration != nil && len(candidates) == 0 {
+		return restoreSelection{}, fmt.Errorf("lifecycle checkpoint generation is missing or failed verification: %s", strings.Join(failures, "; "))
+	}
+	// Complete copies first, then the newest; the best is last. The sort is
+	// stable, so the mirror wins a tie with the archive.
+	sort.SliceStable(candidates, func(a, b int) bool {
+		completeA, completeB := len(candidates[a].missing) == 0, len(candidates[b].missing) == 0
+		if completeA != completeB {
+			return !completeA
+		}
+		return candidates[a].time.Compare(candidates[b].time) < 0
+	})
+	if len(candidates) > 0 {
+		best := candidates[len(candidates)-1]
+		return restoreSelection{
+			Source:              best.source,
+			MissingRepositories: best.missing,
+			Failures:            failures,
+			Archive:             best.archive,
+			Mirror:              best.mirror,
+			MirrorFields:        best.fields,
+		}, nil
+	}
+	return restoreSelection{
+		Source:              restoreSourceNone{},
+		MissingRepositories: []string{},
+		Failures:            failures,
+	}, nil
+}
+
+func archiveRestoreCandidate(session *core.SessionRecord, config *core.Config, archive *core.CheckpointMetadata) (restoreCandidate, error) {
+	verified, err := verifyResumeCheckpoint(session.ID, archive)
+	if err != nil {
+		return restoreCandidate{}, err
+	}
+	instant, err := chronoRFC3339Error("invalid archive creation time", archive.CreatedAt)
+	if err != nil {
+		return restoreCandidate{}, err
+	}
+	covered := func(saved *core.RepositoryManifest) bool {
+		return saved.Metadata.PlainDirectory ||
+			(!saved.Metadata.ReviewRefsMetadataOnly &&
+				(saved.Metadata.OriginDelta != nil || saved.CommittedBundlePath != ""))
+	}
+	missing := []string{}
+	if bundle := session.ProjectBundle(config); bundle != nil {
+		for index := range bundle.Repositories {
+			repo := &bundle.Repositories[index]
+			found := false
+			for savedIndex := range verified.Manifest.Repositories {
+				saved := &verified.Manifest.Repositories[savedIndex]
+				if covered(saved) &&
+					(saved.Metadata.ID == repo.ID ||
+						((session.ProjectDirectory != nil || session.ManagedWorktree != nil) &&
+							repo.ID == bundle.PrimaryRepo &&
+							saved.Metadata.ID == HostCheckoutRepository)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				missing = append(missing, repo.ID)
+			}
+		}
+	} else {
+		primary := verified.Manifest.Bundle.PrimaryRepository
+		found := false
+		for index := range verified.Manifest.Repositories {
+			saved := &verified.Manifest.Repositories[index]
+			if saved.Metadata.ID == primary && covered(saved) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing = []string{primary}
+		}
+	}
+	return restoreCandidate{
+		time:    instant,
+		source:  restoreSourceLegacyArchive{value: *archive},
+		missing: missing,
+		archive: &verified,
+	}, nil
+}
+
+func mirrorRestoreCandidate(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord) (restoreCandidate, error) {
+	verified, fields, err := verifyPublishedMirrorScope(session.ID, mirror, scope)
+	if err != nil {
+		return restoreCandidate{}, err
+	}
+	var missing []string
+	if verified.Manifest().HistoryOnly && scope == restoreScopeFullRestore {
+		missing = []string{}
+	} else {
+		missing, err = mirrorMissingRepositories(session, config, mirror)
+		if err != nil {
+			return restoreCandidate{}, err
+		}
+	}
+	bundle := session.ProjectBundle(config)
+	var primary string
+	switch {
+	case verified.Manifest().PrimaryRepository != nil:
+		primary = *verified.Manifest().PrimaryRepository
+	case bundle != nil:
+		primary = bundle.PrimaryRepo
+	default:
+		primary = HostCheckoutRepository
+	}
+	attached := session.ProjectDirectory != nil || session.ManagedWorktree != nil
+	missingGit := slices.Clone(missing)
+	if attached && bundle != nil && slices.Contains(missing, bundle.PrimaryRepo) {
+		missingGit = append(missingGit, HostCheckoutRepository)
+	}
+	manifest := verified.Manifest()
+	complete := map[string]struct{}{}
+	for id := range manifest.RetainedCheckouts {
+		complete[id] = struct{}{}
+	}
+	for index := range manifest.Files {
+		id, name, ok := checkpoint.GitPart(manifest.Files[index].Path, primary)
+		if !ok || name != "metadata.json" {
+			continue
+		}
+		hasCheckout := slices.ContainsFunc(manifest.Files, func(other checkpoint.ManifestFile) bool {
+			otherID, otherName, otherOK := checkpoint.GitPart(other.Path, primary)
+			return otherOK && otherID == id && otherName == "checkout.json"
+		})
+		if hasCheckout {
+			complete[id] = struct{}{}
+		}
+	}
+	verified.RetainRepositories(primary, func(id string) bool {
+		if _, ok := complete[id]; !ok {
+			return false
+		}
+		if slices.Contains(missingGit, id) {
+			return false
+		}
+		if id == primary || (attached && id == HostCheckoutRepository) {
+			return true
+		}
+		return bundle != nil && slices.ContainsFunc(bundle.Repositories, func(repo core.ProjectRepository) bool { return repo.ID == id })
+	})
+	instant, err := chronoRFC3339Error("invalid mirror publication time", mirror.PublishedAt)
+	if err != nil {
+		return restoreCandidate{}, err
+	}
+	selected := newSelectedMirror(mirror)
+	return restoreCandidate{
+		time:    instant,
+		source:  restoreSourceMirror{value: selected},
+		missing: missing,
+		mirror:  &verified,
+		fields:  fields,
+	}, nil
+}
+
+func moveRecoverySourceOf(controller *Controller, sessionID string) (MoveRecoverySource, error) {
+	session := controller.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return MoveRecoverySource{}, errors.New("Move session is missing")
+	}
+	selection, err := selectRestoreSource(session, &controller.Config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return MoveRecoverySource{}, err
+	}
+	source, err := selection.intoSource()
+	if err != nil {
+		return MoveRecoverySource{}, err
+	}
+	switch source := source.(type) {
+	case restoreSourceMirror:
+		return MoveRecoverySource{Notice: core.MoveRecoveryNotice{CreatedAt: source.value.PublishedAt, LiveCheckpoint: true}}, nil
+	case restoreSourceLegacyArchive:
+		return MoveRecoverySource{Notice: core.MoveRecoveryNotice{CreatedAt: source.value.CreatedAt, LiveCheckpoint: false}}, nil
+	}
+	return MoveRecoverySource{}, errors.New("The source is gone and has no recovery copy")
+}
+
+// Rust: the `MirrorCheckout` nested in `validate_mirror_git_preflight`.
+type gitPreflightParts struct {
+	metadata *checkpoint.ManifestFile
+	checkout *checkpoint.ManifestFile
+}
+
+func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
+	V0 core.ManagedWorktreeTarget
+	V1 string
+}, ownerName string, executor core.CommandExecutor) error {
+	primary := ""
+	if manifest.PrimaryRepository != nil {
+		primary = *manifest.PrimaryRepository
+	}
+	parts := map[string]*gitPreflightParts{}
+	for index := range manifest.Files {
+		file := &manifest.Files[index]
+		id, name, ok := checkpoint.GitPart(file.Path, primary)
+		if !ok {
+			continue
+		}
+		entry := parts[id]
+		if entry == nil {
+			entry = &gitPreflightParts{}
+			parts[id] = entry
+		}
+		switch name {
+		case "metadata.json":
+			entry.metadata = file
+		case "checkout.json":
+			entry.checkout = file
+		}
+	}
+	for _, id := range manifest.RepositoriesCovered {
+		if _, ok := parts[id]; !ok {
+			return fmt.Errorf("mirror Git metadata is incomplete for %s", id)
+		}
+	}
+	if manifest.GitOrdinal != nil && len(parts) == 0 {
+		return errors.New("mirror Git metadata is incomplete")
+	}
+	ids := make([]string, 0, len(parts))
+	for id := range parts {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		entry := parts[id]
+		if entry.metadata == nil || entry.checkout == nil {
+			return fmt.Errorf("mirror Git metadata is incomplete for %s", id)
+		}
+		checkoutBytes, err := readPublishedFile(sessionDir, entry.checkout)
+		if err != nil {
+			return err
+		}
+		var checkout struct {
+			CheckoutSubdirectory *string `json:"checkout_subdirectory"`
+		}
+		if err := json.Unmarshal(checkoutBytes, &checkout); err != nil {
+			return err
+		}
+		if checkout.CheckoutSubdirectory != nil {
+			if _, err := core.ArchivePathText(*checkout.CheckoutSubdirectory); err != nil {
+				return err
+			}
+		}
+		metadataBytes, err := readPublishedFile(sessionDir, entry.metadata)
+		if err != nil {
+			return err
+		}
+		var metadata core.WorkspaceSnapshotMetadata
+		if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+			return err
+		}
+		if metadata.OriginURL != nil {
+			origin := *metadata.OriginURL
+			if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin}, metadata.Prerequisites, worktree, destination, executor); err != nil {
+				return err
+			}
+			if checkpoint.OriginContainsCredentials(origin) {
+				return errors.New("mirror origin contains credentials")
+			}
+		}
+	}
+	retained := make([]string, 0, len(manifest.RetainedCheckouts))
+	for id := range manifest.RetainedCheckouts {
+		retained = append(retained, id)
+	}
+	slices.Sort(retained)
+	for _, id := range retained {
+		origin := snapshotOriginRetained{checkout: manifest.RetainedCheckouts[id], owner: retainedOwner, ownerName: ownerName}
+		if err := validateSnapshotOrigin(origin, nil, worktree, destination, executor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Rust: `serde_json::from_reader(open_published_file(..)?)` reads the whole
+// file; the caller decodes it.
+func readPublishedFile(sessionDir string, file *checkpoint.ManifestFile) ([]byte, error) {
+	reader, err := checkpoint.OpenPublishedFile(sessionDir, file)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return io.ReadAll(reader)
+}
+
+func validateMirrorRestoreLocationOf(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
+	managedTarget := func(id string) core.ManagedWorktreeTarget {
+		template, ok := config.Targets[id]
+		if !ok {
+			return nil
+		}
+		target, err := client.ManagedWorktreeTarget(template)
+		if err != nil {
+			return nil
+		}
+		return target
+	}
+	owner := managedTarget(session.TargetTemplateID)
+	destination := managedTarget(targetID)
+	worktree := session.ManagedWorktree
+	var checkout *string
+	switch {
+	case session.ProjectDirectory != nil:
+		checkout = session.ProjectDirectory
+	case worktree != nil:
+		checkout = &worktree.WorktreeRoot
+	}
+	directory := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	var retainedOwner *struct {
+		V0 core.ManagedWorktreeTarget
+		V1 string
+	}
+	if owner != nil && checkout != nil {
+		retainedOwner = &struct {
+			V0 core.ManagedWorktreeTarget
+			V1 string
+		}{owner, *checkout}
+	}
+	return validateMirrorGitPreflight(directory, manifest, worktree, destination, retainedOwner, session.TargetTemplateID, executor)
+}
+
+// Rust: `Url::to_file_path` of a `file:` origin; false for any other URL.
+func fileURLToPath(origin string) (string, bool) {
+	parsed, ok := core.ParseURL(origin)
+	if !ok {
+		return "", false
+	}
+	url, err := neturl.Parse(parsed.String())
+	if err != nil || url.Scheme != "file" || (url.Host != "" && !strings.EqualFold(url.Host, "localhost")) {
+		return "", false
+	}
+	if url.Path == "" {
+		return "/", true
+	}
+	return url.Path, true
+}
+
+func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
+	if retained, ok := origin.(snapshotOriginRetained); ok {
+		noRemote := fmt.Errorf("this repository has no remote; resume on %s", retained.ownerName)
+		if retained.owner == nil {
+			return noRemote
+		}
+		if destination == nil || !destination.SameLocation(retained.owner.V0) {
+			return noRemote
+		}
+		if !core.PathStartsWith(retained.owner.V1, retained.checkout) {
+			return noRemote
+		}
+		command := managedGitCommand(core.SshTrafficClassControl, destination, retained.checkout, []string{"rev-parse", "--git-dir"}, "check retained checkout")
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return fmt.Errorf("retained checkout host is unreachable: %w", err)
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("this repository has no remote; resume on %s with its retained checkout", retained.ownerName)
+		}
+		return nil
+	}
+	configured := origin.(snapshotOriginConfigured).value
+	networkError := core.ValidateNetworkURL(configured)
+	if networkError == nil {
+		return nil
+	}
+	var path string
+	var found bool
+	if strings.HasPrefix(configured, "file:") {
+		path, found = fileURLToPath(configured)
+	} else if filepath.IsAbs(configured) || !strings.Contains(configured, ":") {
+		path, found = configured, true
+	}
+	if !found {
+		return networkError
+	}
+	noNetworkRemote := errors.New("this project has no network remote; resume on the target that holds it")
+	if worktree == nil {
+		return noNetworkRemote
+	}
+	if destination == nil || !destination.SameLocation(worktree.Target) {
+		return noNetworkRemote
+	}
+	if !filepath.IsAbs(path) {
+		path = core.Normalize(filepath.Join(worktree.WorktreeRoot, path))
+	}
+	check := func(directory string, args []string) error {
+		command := managedGitCommand(core.SshTrafficClassControl, destination, directory, args, "check local checkpoint source")
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", directory)
+		}
+		return nil
+	}
+	if err := check(path, []string{"rev-parse", "--git-dir"}); err != nil {
+		return err
+	}
+	for _, object := range prerequisites {
+		if err := check(path, []string{"cat-file", "-e", object}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID string) error {
+	if _, mirror := source.(restoreSourceMirror); mirror {
+		if owner, ok := c.State.EnvironmentOwnerID(sessionID); ok && owner != sessionID {
+			return errors.New("this sub-agent shares its parent's checkout and can't be restored on its own")
+		}
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return err
+	}
+	return ensureMirrorCheckoutOwned(source, checkout)
+}
+
+func moveDestinationNoticeOf(target core.TargetTemplate, operation *core.MoveOperation) (string, bool) {
+	source := operation.RecoverySession
+	if source == nil {
+		return "", false
+	}
+	_, _, notice := destinationSettings(target, source.ResourceAllocation, slices.Clone(source.AdditionalMounts), nil, nil)
+	if notice == nil {
+		return "", false
+	}
+	return *notice, true
+}
+
+func (r *resumePhaseTimer) logCompleted() {
+	slog.Debug("resume phase completed",
+		"session_id", r.sessionID,
+		"phase", r.phase,
+		"elapsed_ms", time.Since(r.started).Milliseconds())
+}
+
+func (c *Controller) validateMuseResumeDestinationOf(source *core.SessionRecord, destinationHarness core.HarnessKind) error {
+	if destinationHarness != core.HarnessKindMuse {
+		return nil
+	}
+	checkout, err := c.State.Checkout(source.ID)
+	if err != nil {
+		return err
+	}
+	_, hasDirectory := checkout.ProjectDirectory()
+	bundle := source.ProjectBundle(&c.Config)
+	if !hasDirectory && bundle != nil && len(bundle.Repositories) != 1 {
+		return fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", destinationHarness.DisplayName())
+	}
+	return nil
+}
+
+func (v *verifiedResumeArchive) nativeSessionToLoadOf(nativeContinuity bool) (string, bool) {
+	if nativeContinuity && checkpoint.ArchiveHoldsNativeConversation(&v.Manifest) {
+		return v.Manifest.Session.NativeSessionID, true
+	}
+	return "", false
+}
+
+func loadInPlaceSubagentPromptDataOf(sessionID string) (*string, *string, error) {
+	state, err := store.LoadState()
+	if err != nil {
+		return nil, nil, fmt.Errorf("load current retained sub-agents for the in-place resume: %w", err)
+	}
+	children := moveChildren(&state, sessionID)
+	var prompt, notice *string
+	if text, ok := core.InPlaceSubagentsPromptContext(children); ok {
+		prompt = &text
+	}
+	if text, ok := core.InPlaceSubagentsNotice(children); ok {
+		notice = &text
+	}
+	return prompt, notice, nil
+}
+
+func verifyResumeCheckpointUnlessOf(sessionID string, checkpointArg *core.CheckpointMetadata, cancel checkpoint.ArchivePurgeCancel) (verifiedResumeArchive, error) {
+	archivePath, err := func() (string, error) {
+		phase := newResumePhaseTimer(sessionID, "verify checkpoint archive")
+		defer phase.Drop()
+		resolved, err := core.Canonicalize(checkpointArg.ArchivePath)
+		if err != nil {
+			return "", fmt.Errorf("resolve checkpoint archive %s: %w", checkpointArg.ArchivePath, err)
+		}
+		return resolved, nil
+	}()
+	if err != nil {
+		return verifiedResumeArchive{}, err
+	}
+	if info, statErr := os.Stat(archivePath); !filepath.IsAbs(archivePath) || statErr != nil || !info.Mode().IsRegular() {
+		return verifiedResumeArchive{}, fmt.Errorf("checkpoint archive path is not an absolute regular file: %s", archivePath)
+	}
+	metadata, err := func() (checkpoint.VerifiedArchiveMetadata, error) {
+		phase := newResumePhaseTimer(sessionID, "verify checkpoint archive contents")
+		defer phase.Drop()
+		if cancel != nil {
+			return checkpoint.VerifyArchiveStreamingUnless(archivePath, cancel)
+		}
+		return checkpoint.VerifyArchiveStreaming(archivePath)
+	}()
+	if err != nil {
+		return verifiedResumeArchive{}, err
+	}
+	if metadata.ArchiveSha256 != checkpointArg.Sha256 || metadata.Manifest.Session.ID != sessionID {
+		return verifiedResumeArchive{}, errors.New("persisted checkpoint verification failed")
+	}
+	for index := range metadata.Manifest.Repositories {
+		origin := metadata.Manifest.Repositories[index].Metadata.Origin
+		if strings.HasPrefix(origin, "mj-local:") || strings.HasPrefix(origin, "ext::") {
+			return verifiedResumeArchive{}, errors.New("resuming legacy host-bridge sessions is not supported; start a new network-backed session")
+		}
+	}
+	canonicalSession := metadata.CanonicalSession
+	return verifiedResumeArchive{
+		ArchivePath:      archivePath,
+		Manifest:         metadata.Manifest,
+		CanonicalSession: &canonicalSession,
+	}, nil
+}
