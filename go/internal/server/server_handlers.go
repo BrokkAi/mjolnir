@@ -1176,14 +1176,14 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	hint, hasHint := preparation.RecoveryHint()
 	response, err := serdeObject(&preparation, "move preparation")
 	if err != nil {
-		return nil, apiErrorFromFailure(ApiFailureInternal(err.Error()))
+		return nil, apiErrorFromFailure(ApiFailureInternalCause(err.Error(), err))
 	}
 	if query["include_recovery_hint"] == "true" && hasHint {
 		response.Set("recovery_hint", hint)
 	}
 	body, err := valueResponse(http.StatusOK, response)
 	if err != nil {
-		return nil, apiErrorFromFailure(ApiFailureInternal(err.Error()))
+		return nil, apiErrorFromFailure(ApiFailureInternalCause(err.Error(), err))
 	}
 	return body, nil
 }

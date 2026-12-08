@@ -32,7 +32,13 @@ type ApiFailure struct {
 	// logged marks an internal failure that was already logged where it was
 	// made (runAdmittedMutation), so the router does not log it again.
 	logged bool
+	// cause is the error this failure answers for, kept so errors.Is and
+	// errors.As reach it (a client disconnect is a context error).
+	cause error
 }
+
+// Unwrap is the error the failure was made from, if any.
+func (f *ApiFailure) Unwrap() error { return f.cause }
 
 // ApiFailureInternal is `ApiFailure::internal`: a 500 that the daemon logs, at
 // WARN with the request's method, path and session, when the router answers
@@ -40,6 +46,14 @@ type ApiFailure struct {
 func ApiFailureInternal(message string) *ApiFailure {
 	failure := NewApiFailure(http.StatusInternalServerError, message)
 	failure.internal = true
+	return failure
+}
+
+// ApiFailureInternalCause is ApiFailureInternal for a failure whose message
+// text is made from cause: errors.Is and errors.As still see cause.
+func ApiFailureInternalCause(message string, cause error) *ApiFailure {
+	failure := ApiFailureInternal(message)
+	failure.cause = cause
 	return failure
 }
 
@@ -123,6 +137,7 @@ func statusCodeDisplay(status int) string {
 func apiFailureFromApiError(err *apiError) *ApiFailure {
 	failure := NewApiFailure(err.status, err.message).WithCode(err.code)
 	failure.internal = err.internal
+	failure.cause = err.cause
 	return failure
 }
 
@@ -157,7 +172,7 @@ func ApiFailureFromError(err error) *ApiFailure {
 		}
 		return out
 	}
-	return ApiFailureInternal(err.Error())
+	return ApiFailureInternalCause(err.Error(), err)
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. A

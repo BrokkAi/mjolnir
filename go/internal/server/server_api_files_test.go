@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -117,6 +118,12 @@ func (l *lockedLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.text.Write(p)
+}
+
+func (l *lockedLog) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.text.Reset()
 }
 
 func (l *lockedLog) String() string {
@@ -264,6 +271,87 @@ func TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext(t *tes
 		if !strings.Contains(logged, expected) {
 			t.Fatalf("missing %s: %s", expected, logged)
 		}
+	}
+}
+
+// wikiFailureBackend answers the SessionWiki reads: "disconnect" waits for the
+// request to end and returns its context error, as a backend does when the
+// client goes away; any other value fails for a real reason.
+type wikiFailureBackend struct {
+	*FakeBackend
+	started chan struct{}
+}
+
+func (b *wikiFailureBackend) answer(ctx context.Context, which string) error {
+	if which != "disconnect" {
+		return errors.New("wiki index unreadable")
+	}
+	b.started <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (b *wikiFailureBackend) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {
+	return client.WikiSyncStatus{}, b.answer(ctx, epoch)
+}
+
+func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+	return client.WikiSearchPage{}, b.answer(ctx, query)
+}
+
+// A client that disconnects during a SessionWiki sync watch or search is not a
+// daemon failure, even though its handler words the backend's error into a
+// message; a real backend failure is still logged with the request's context.
+func TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs(t *testing.T) {
+	log := &lockedLog{}
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs", slog.NewTextHandler(log, nil)) {
+		return
+	}
+	backend := &wikiFailureBackend{FakeBackend: &FakeBackend{}, started: make(chan struct{}, 1)}
+	state := &serverState{upgradeGate: core.NewGate(), subagent: backend, shutdown: context.Background()}
+	app := NewRouter().
+		Route(http.MethodGet, "/wiki/sync/watch", wikiSyncWatch).
+		Route(http.MethodGet, "/wiki/search", wikiSearch).
+		Layer(requestTraceLayer).
+		Serve(state)
+
+	for _, target := range []string{"/wiki/sync/watch?after=0&epoch=", "/wiki/search?q="} {
+		ctx, disconnect := context.WithCancel(context.Background())
+		httpRequest := httptest.NewRequest(http.MethodGet, target+"disconnect", nil).WithContext(ctx)
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			app.ServeHTTP(httptest.NewRecorder(), httpRequest)
+		}()
+		<-backend.started
+		disconnect()
+		<-served
+		if got := log.String(); got != "" {
+			t.Fatalf("%s: the disconnect was logged: %s", target, got)
+		}
+
+		response := getWith(app, target+"broken", nil)
+		if response.Code != http.StatusInternalServerError {
+			t.Fatalf("%s: status = %d, want 500: %s", target, response.Code, response.Body.String())
+		}
+		logged := log.String()
+		path, _, _ := strings.Cut(target, "?")
+		for _, expected := range []string{
+			"level=WARN",
+			"msg=\"HTTP API internal error\"",
+			"method=GET",
+			"path=" + path,
+			"status=500",
+			"wiki index unreadable",
+		} {
+			if !strings.Contains(logged, expected) {
+				t.Fatalf("%s: missing %s: %s", target, expected, logged)
+			}
+		}
+		if got := strings.Count(logged, "HTTP API internal error"); got != 1 {
+			t.Fatalf("%s: internal error log entries = %d, want 1: %s", target, got, logged)
+		}
+		log.Reset()
 	}
 }
 

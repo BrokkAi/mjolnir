@@ -28,7 +28,12 @@ type apiError struct {
 	code    *string
 	// internal is ApiFailure's marker, kept when a failure becomes an ApiError.
 	internal bool
+	// cause is ApiFailure's cause, kept so errors.Is and errors.As reach it.
+	cause error
 }
+
+// Unwrap is the error the ApiError was made from, if any.
+func (e *apiError) Unwrap() error { return e.cause }
 
 func newApiError(status int, message string) *apiError {
 	return &apiError{status: status, message: message}
@@ -62,6 +67,7 @@ func (e *apiError) Error() string { return e.message }
 func apiErrorFromFailure(failure *ApiFailure) *apiError {
 	err := newApiError(failure.Status, failure.Message).withCode(failure.Code)
 	err.internal = failure.internal
+	err.cause = failure.cause
 	return err
 }
 
