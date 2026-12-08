@@ -621,7 +621,7 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 				if strings.Contains(description, "child_session_id") {
 					t.Fatal(description)
 				}
-			case core.SubagentMcpRoleParent:
+			case core.SubagentMcpRoleParent, core.SubagentMcpRoleOrchestrator:
 				spawn := subagentListedTool(tools, "spawn_worker")
 				props := subagentValue(spawn, "inputSchema", "properties")
 				if subagentHas(spawn, "inputSchema", "properties", "files") || subagentHas(spawn, "inputSchema", "properties", "context") {

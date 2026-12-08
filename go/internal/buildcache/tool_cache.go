@@ -46,6 +46,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		// A sandbox is a VM with no way to mount a host directory.
 		core.TargetTemplateSshNitro:
 		return nil, nil
+	default:
 	}
 	// Use the same mapping as configuration serialization, including implicit
 	// local machines and raw SSH runtimes whose template has no cache fields.

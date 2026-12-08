@@ -107,6 +107,7 @@ func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *strin
 			if strings.Contains(event.Message, "ACP runtime failed") {
 				t.Fatal("native Muse ACP runtime failed; check authentication and runtime configuration")
 			}
+		default:
 		}
 	}
 	commands <- CommandRequestClose{RequestID: "native-close"}
@@ -229,6 +230,7 @@ func openMuse(t *testing.T, host string) museOpened {
 				configured = true
 			case core.RuntimeEventWarning:
 				warnings = append(warnings, event.Message)
+			default:
 			}
 		case outcome = <-result:
 			stopped = true
@@ -394,6 +396,7 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 				}
 			case core.RuntimeEventWarning:
 				t.Fatalf("Muse startup failed: %s", event.Message)
+			default:
 			}
 		}
 		commands <- CommandRequestSetConfig{RequestID: "effort", Key: "reasoning_effort", Value: "high"}
@@ -486,6 +489,7 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 				if strings.Contains(event.Message, "ACP runtime failed") {
 					t.Fatal(event.Message)
 				}
+			default:
 			}
 		}
 		if scenario.name == "chat" && !replied {

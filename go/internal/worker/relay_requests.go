@@ -305,7 +305,7 @@ func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayReq
 		commandID = reserve.CommandID
 	case core.RelayRequestReserveSuspendIdle:
 		commandID = reserve.CommandID
-	default:
+	case core.RelayRequestAbortLiveBaseline, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 		panic("unreachable: idle reservation only")
 	}
 	if r.isQuiesced() {
@@ -427,6 +427,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		switch quiescedRequestClass(envelope.Request) {
 		case quiescedRequestMutateHousekeeping, quiescedRequestMutateArchivedState:
 			return core.RelayError(core.RelayErrorCodeInvalidState, "relay session is quiescing", false, nil), nil
+		default:
 		}
 	}
 	refused := func(refusal *core.RelayProtocolError) (core.RelayResponseBody, error) {
@@ -1152,6 +1153,7 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 			return core.SuspendBusyReasonActiveCheckpointBarrier{}
 		case core.QuietNo:
 			return core.SuspendBusyReasonRunningOrStartingTurn{}
+		case core.QuietYes:
 		}
 	}
 	if ignoreBarrier != nil && r.cutSpoiledFor != nil && *r.cutSpoiledFor == *ignoreBarrier {

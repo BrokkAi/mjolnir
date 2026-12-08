@@ -323,6 +323,7 @@ func (p *QuotaReportPublication) ObserveClaudeGrant(profileID string, check Clau
 			failed = true
 		case ClaudeGrantCheckWaiting:
 			failed = check.DueAtMs == nil
+		default:
 		}
 		if failed {
 			message := client.RefusedLoginMessage(profileID)

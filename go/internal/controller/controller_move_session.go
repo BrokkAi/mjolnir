@@ -226,8 +226,9 @@ func holdRPCErrorProvesNotHeld(errorArg error) bool {
 		core.RelayErrorCodeInvalidState,
 		core.RelayErrorCodeIncompatibleProtocol:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // Reopen the worker's sub-agent queue after a Move. An older worker started

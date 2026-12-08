@@ -110,6 +110,7 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 					keys[event.Key] = struct{}{}
 				}
 			}
+		default:
 		}
 		if slices.ContainsFunc(lease.Events, func(event core.MailboxEvent) bool {
 			_, conflicts := keys[event.Key]
@@ -278,11 +279,13 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 		switch observed.Outcome.(type) {
 		case core.RelayCommandOutcomeSteered, core.RelayCommandOutcomePrompt, core.RelayCommandOutcomeContextCleared:
 			authorizationChanged = true
+		default:
 		}
 	case core.RelayObservationSessionUpdate:
 		authorizationChanged = observed.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
 	case core.RelayObservationHarnessTurnSettled:
 		authorizationChanged = !observed.PromptInFlight
+	default:
 	}
 	delegatedChanged := false
 	switch observed := event.Observation.(type) {
@@ -292,7 +295,9 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 		switch observed.Outcome.(type) {
 		case core.RelayCommandOutcomeSteered, core.RelayCommandOutcomeContextCleared:
 			delegatedChanged = true
+		default:
 		}
+	default:
 	}
 	if delegatedChanged {
 		r.turnContext.SetDelegatedParentInstructions(&r.snapshot)
@@ -311,12 +316,14 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 			r.turnContext.ClearPriorGuardianReviews()
 			r.turnContext.SetTrustedUserInputs(nil)
 		}
+	default:
 	}
 	invalidates := r.snapshot.Execution == core.RelayExecutionStateClosing ||
 		r.snapshot.Execution == core.RelayExecutionStateClosed
 	switch event.Observation.(type) {
 	case core.RelayObservationHarnessTurnStarted, core.RelayObservationSessionRestarted, core.RelayObservationAgentInitialized:
 		invalidates = true
+	default:
 	}
 	if invalidates {
 		r.turnContext.Invalidate()
@@ -348,6 +355,7 @@ func (r *DurableRelay) retireToolsAtBoundary(next *core.RelaySnapshot, observati
 			r.forgetHarnessProcesses()
 			return
 		}
+	default:
 	}
 	if prompt := r.snapshot.ActivePrompt; prompt != nil &&
 		(next.ActivePrompt == nil || next.ActivePrompt.CommandID != prompt.CommandID) {

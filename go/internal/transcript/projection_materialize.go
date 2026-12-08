@@ -152,8 +152,10 @@ func entryBaseID(entry *core.ChatEntry) string {
 		return fmt.Sprintf("plan:%d", entry.StartSeq)
 	case core.ChatRolePlanProposal:
 		return fmt.Sprintf("plan-proposal:%d", entry.StartSeq)
+	case core.ChatRoleSystem:
+		return fmt.Sprintf("system:%d", entry.StartSeq)
 	}
-	return fmt.Sprintf("system:%d", entry.StartSeq)
+	panic(fmt.Sprintf("unclassified chat role %v", entry.Role))
 }
 
 // entryBody is the transcript body one chat entry becomes.
@@ -189,6 +191,8 @@ func entryBody(entry *core.ChatEntry, stableID string) core.TranscriptBody {
 		for _, line := range entry.Plan {
 			status := schema.PlanEntryStatusPending
 			switch line.Status {
+			case core.PlanStatusPending:
+				status = schema.PlanEntryStatusPending
 			case core.PlanStatusRunning:
 				status = schema.PlanEntryStatusInProgress
 			case core.PlanStatusCompleted:
@@ -206,8 +210,10 @@ func entryBody(entry *core.ChatEntry, stableID string) core.TranscriptBody {
 			ProposalID: fmt.Sprintf("legacy:%d", entry.StartSeq),
 			Plan:       entry.Text,
 		}
+	case core.ChatRoleSystem:
+		return core.TranscriptBodySystem{Text: entry.Text}
 	}
-	return core.TranscriptBodySystem{Text: entry.Text}
+	panic(fmt.Sprintf("unclassified chat role %v", entry.Role))
 }
 
 func entryToolBody(entry *core.ChatEntry, stableID string) core.TranscriptBody {
@@ -221,6 +227,8 @@ func entryToolBody(entry *core.ChatEntry, stableID string) core.TranscriptBody {
 	}
 	status := schema.ToolCallStatusPending
 	switch toolStatus {
+	case core.ToolStatusPending:
+		status = schema.ToolCallStatusPending
 	case core.ToolStatusRunning:
 		status = schema.ToolCallStatusInProgress
 	case core.ToolStatusCompleted:
@@ -344,6 +352,7 @@ func applyImportedEvent(entries *[]core.ChatEntry, phase *core.WorkerPhase, even
 			return
 		}
 		ApplyRuntimeEventToEntries(entries, event.Seq, event.RecordedAtMs, runtime)
+	default:
 	}
 }
 

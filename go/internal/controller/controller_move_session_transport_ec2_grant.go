@@ -1375,6 +1375,7 @@ func (e *Ec2GrantManager[S, C]) reconcileGroupInner(groupID string, route *Ec2Gr
 					record.State = Ec2GrantStateRemoving
 					record.AbsentChecks = 0
 					keysToRevoke = append(keysToRevoke, ec2RevokeCandidate{V0: key, V1: record.AttemptID})
+				case Ec2GrantStateInstalling, Ec2GrantStateRemoving:
 				}
 			}
 			records[key] = record
@@ -1494,6 +1495,7 @@ func (e *Ec2GrantManager[S, C]) reconcileGroupInner(groupID string, route *Ec2Gr
 								report.RemainingPending++
 							}
 						}
+					case Ec2GrantStateInstalled, Ec2GrantStateExternal:
 					}
 					records[key] = record
 				}

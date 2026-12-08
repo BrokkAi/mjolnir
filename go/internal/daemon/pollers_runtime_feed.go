@@ -147,12 +147,16 @@ func publishedViewOf(runtimeArg *client.RuntimeSessionView) publishedView {
 
 // viewErrorDebug is Rust's `{:?}` of a ViewError: the variant and its detail.
 func viewErrorDebug(err *client.ViewError) string {
-	variant := "Unreachable"
+	var variant string
 	switch err.Kind {
+	case client.ViewErrorKindUnreachable:
+		variant = "Unreachable"
 	case client.ViewErrorKindTargetMissing:
 		variant = "TargetMissing"
 	case client.ViewErrorKindProjectionIntegrity:
 		variant = "ProjectionIntegrity"
+	default:
+		panic(fmt.Sprintf("unclassified view error kind %v", err.Kind))
 	}
 	return fmt.Sprintf("%s(%s)", variant, core.RustDebugString(err.Message))
 }

@@ -1188,6 +1188,7 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 			return createWaitFinished{}
 		case store.CreateEndFailed:
 			return createWaitFailed{value: errors.New(outcome.Message)}
+		case store.CreateEndUnfinished:
 		}
 		if err := changes.Changed(ctx); err != nil {
 			if ctx.Err() != nil {

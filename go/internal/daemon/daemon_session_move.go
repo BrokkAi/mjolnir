@@ -498,8 +498,9 @@ func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSess
 		return result.value, nil
 	case daemonLifecycleResultDone:
 		return core.MoveOutcome{}, errors.New("quota Move was cancelled before it started")
+	default:
+		return core.MoveOutcome{}, errors.New("quota Move returned an unrelated lifecycle result")
 	}
-	return core.MoveOutcome{}, errors.New("quota Move returned an unrelated lifecycle result")
 }
 
 // Reserve lifecycle ownership before a web request is acknowledged.

@@ -125,6 +125,7 @@ func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerA
 		waits = action.CommandID != nil
 	case server.ControllerActionRunShell:
 		waits = action.CommandID != nil
+	default:
 	}
 	if waits {
 		if p.value == nil {
@@ -164,6 +165,7 @@ func admitPhoneAction(action server.ControllerAction, activeSessions map[string]
 	switch action.(type) {
 	case server.ControllerActionSuspend, server.ControllerActionDestroy:
 		closing = true
+	default:
 	}
 	sessionID, hasSession := controllerActionSessionID(action)
 	if hasSession {
@@ -253,6 +255,7 @@ func phoneActionControlForAction(action server.ControllerAction) phoneActionCont
 		set(lifecycleKindRestart)
 	case server.ControllerActionMove:
 		set(lifecycleKindMove)
+	default:
 	}
 	if kind == nil {
 		return phoneActionControl{cancelled: new(atomic.Bool)}

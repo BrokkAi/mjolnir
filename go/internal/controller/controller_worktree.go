@@ -228,8 +228,9 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 			return false, err
 		}
 		return false, nil
+	default:
+		return false, errors.New("project directory validation requires a bare target")
 	}
-	return false, errors.New("project directory validation requires a bare target")
 }
 
 // Resolves a session's canonical project without doing process work on a
@@ -272,7 +273,7 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 		originDirectory = directory
 	case core.CheckoutManagedWorkspace:
 		return session.ProjectSource(&c.Config), nil
-	default:
+	case core.CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
 	command := managedGitCommand(
@@ -1201,6 +1202,7 @@ func remoteRawRecoveryRefusal(session *core.SessionRecord, checkout core.Checkou
 			host = &locator.Host
 		case core.TargetLocatorSshHostBare:
 			host = &locator.Host
+		default:
 		}
 	}
 	if host == nil && session.MachineID != nil {
@@ -2670,8 +2672,10 @@ func cloneSeedModeSnapshotObjectFormat(self cloneSeedMode) (string, bool) {
 		return mode.snapshot.Metadata.ObjectFormat, true
 	case cloneSeedModeRemoteSnapshot:
 		return mode.objectFormat, true
+	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown clone seed mode %T", self))
 }
 
 // Rust: `CloneSeedMode::snapshot_origin_url`.
@@ -2685,6 +2689,7 @@ func cloneSeedModeSnapshotOriginURL(self cloneSeedMode) (string, bool) {
 		if mode.originURL != nil {
 			return *mode.originURL, true
 		}
+	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
 	}
 	return "", false
 }
@@ -2702,8 +2707,9 @@ func cloneSeedModeIsFreshBranch(self cloneSeedMode) bool {
 	switch self.(type) {
 	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 //sumtype:decl
@@ -4247,6 +4253,7 @@ func cleanupManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.
 			slog.Info("archiving decided what to do with a session branch",
 				"branch", worktree.Branch, "delete", deleteBranch, "reason", reason)
 		}
+	case BranchDispositionKeep:
 	}
 	if deleteBranch {
 		command := managedGitCommand(

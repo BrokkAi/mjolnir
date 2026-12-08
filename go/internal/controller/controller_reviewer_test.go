@@ -34,6 +34,7 @@ func reviewerFixture(t *testing.T, directory string, locator core.TargetLocator)
 		decoded, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"ssh-podman","host":"builder.test","image":"test"}`))
 		requireNoError(t, err)
 		template = decoded
+	default:
 	}
 	session.Target = locator
 	config := core.DefaultConfig()

@@ -347,6 +347,7 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 			activePromptID = &command.ActivePromptID
 		case core.RelayCommandApplyQueuedFor:
 			activePromptID = &command.ActivePromptID
+		default:
 		}
 		if activePromptID != nil {
 			target := *activePromptID

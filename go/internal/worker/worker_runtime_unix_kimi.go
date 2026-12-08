@@ -507,6 +507,7 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 	case core.RuntimeEventHarnessRestarting, core.RuntimeEventStopped:
 		monitor.detach()
 		return nil
+	default:
 	}
 	return nil
 }

@@ -2283,6 +2283,7 @@ func TestLegacyGlobalCacheOptOutIsAppliedAfterFusedTargetConversion(t *testing.T
 			if cache == nil || cache.Enabled == nil || *cache.Enabled {
 				t.Fatalf("container cache %+v", cache)
 			}
+		default:
 		}
 	}
 	saved, err := marshalTOMLPretty(config)

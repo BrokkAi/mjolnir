@@ -20361,7 +20361,7 @@ async fn close_refuses_worker_prompt_without_holding_barrier() {
         .unwrap_err();
     let message = format!("{error:#}");
     assert!(
-        message.contains("queued prompt") || message.contains("turn is running or starting"),
+        message.contains("queued prompt") || message.contains("prompt is active"),
         "{message}"
     );
     assert_eq!(
@@ -20516,7 +20516,7 @@ async fn close_refuses_real_worker_starting_without_holding_barrier() {
         .unwrap_err();
     assert!(
         format!("{error:#}").contains("queued prompt")
-            || format!("{error:#}").contains("turn is running or starting"),
+            || format!("{error:#}").contains("prompt is active"),
         "{error:#}"
     );
     assert_eq!(

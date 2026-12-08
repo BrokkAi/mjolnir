@@ -548,12 +548,24 @@ async fn run(
                                     peer_evidence = mj_core::mailbox::delivery_machine::peer_evidence(peer_accepted, Some((peer_accepted_request_ids.contains(&request.request_id), peer_may_have_delivered_request_ids.as_ref().map(|ids| ids.contains(&request.request_id)))));
                                 }
                                 Err(error) => {
-                                    tracing::warn!(
-                                        parent_session_id = %parent,
-                                        request_id = %request.request_id,
-                                        %error,
-                                        "could not claim a delegation request; retrying"
-                                    );
+                                    // A busy relay connection is a refusal
+                                    // that ends with the lifecycle operation,
+                                    // not a failure.
+                                    if mj_controller::session_manager::RelayJobDeferred::marks(&error) {
+                                        tracing::debug!(
+                                            parent_session_id = %parent,
+                                            request_id = %request.request_id,
+                                            %error,
+                                            "delegation claim deferred; retrying"
+                                        );
+                                    } else {
+                                        tracing::warn!(
+                                            parent_session_id = %parent,
+                                            request_id = %request.request_id,
+                                            %error,
+                                            "could not claim a delegation request; retrying"
+                                        );
+                                    }
                                     return Ok(Completed::Unaccepted);
                                 }
                             }

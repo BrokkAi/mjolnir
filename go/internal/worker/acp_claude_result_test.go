@@ -390,6 +390,7 @@ func TestMalformedClaudeModelAccountingReportsIncompleteUsage(t *testing.T) {
 				warned = strings.HasPrefix(event.Message, "Claude per-model usage")
 			case core.RuntimeEventPromptFinished:
 				t.Fatal("malformed accounting must report its failure")
+			default:
 			}
 		}
 		_, usage := probe.finished("bad-accounting")
@@ -514,6 +515,7 @@ func claudeSteerApplied(probe *claudeProbe) {
 			return
 		case core.RuntimeEventPromptFinished:
 			probe.t.Fatal("the prompt finished before the steer was applied")
+		default:
 		}
 	}
 }
@@ -609,6 +611,7 @@ func TestStopWhileClaudeWorksOnItsOwnSendsSessionCancel(t *testing.T) {
 			applied = true
 		case core.RuntimeEventCommandRejected:
 			t.Fatalf("Stop was refused: %s", event.Message)
+		default:
 		}
 	}
 	interrupted := claudeSuccess("task-notification")
@@ -678,6 +681,7 @@ func TestAdapterTextOutsideAnyCycleDoesNotMarkTheSessionUsed(t *testing.T) {
 			t.Fatal("adapter text with no cycle marked the native session used")
 		case core.RuntimeEventSessionUpdate:
 			done = jsonAt(decodeJSONValue(t, event.Update), "sessionUpdate") == "agent_message_chunk"
+		default:
 		}
 	}
 
@@ -690,6 +694,7 @@ func TestAdapterTextOutsideAnyCycleDoesNotMarkTheSessionUsed(t *testing.T) {
 			used = true
 		case core.RuntimeEventClaudeTurnResult:
 			done = true
+		default:
 		}
 	}
 	if !used {

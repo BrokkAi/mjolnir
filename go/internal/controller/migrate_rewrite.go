@@ -257,6 +257,7 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 			target.SSHArgs = slices.Clone(target.SSHArgs)
 			relocateSSHPaths(&target.IdentityFile, target.SSHArgs, spec)
 			config.Targets[id] = target
+		default:
 		}
 	}
 	localID := core.MachineID(core.LocalMachineID)
@@ -414,8 +415,9 @@ func rewriteStagedConfigAndFilesKindAndSuffix(target core.TargetTemplate) (strin
 		return "local-docker", "docker", true
 	case core.TargetTemplateAppleContainer:
 		return "apple-container", "apple-container", true
+	default:
+		return "", "", false
 	}
-	return "", "", false
 }
 
 // Nested in `rewrite_staged_config_and_files` in Rust.
@@ -434,6 +436,9 @@ func rewriteStagedConfigAndFilesSSHTemplate(target core.TargetTemplate, ssh *cor
 		return core.TargetTemplateSshDocker{SSH: owned, ContainerTemplate: target.ContainerTemplate}
 	case core.TargetTemplateAppleContainer:
 		return core.TargetTemplateSshAppleContainer{SSH: owned, ContainerTemplate: target.ContainerTemplate}
+	case core.TargetTemplateAwsEc2, core.TargetTemplateSshBare, core.TargetTemplateSshPodman,
+		core.TargetTemplateSshDocker, core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
+		panic("unreachable: ssh_template takes a local runtime")
 	}
 	panic("unreachable: ssh_template takes a local runtime")
 }

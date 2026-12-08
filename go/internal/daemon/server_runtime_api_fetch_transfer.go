@@ -41,11 +41,12 @@ func remoteSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
 	switch locator.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return locator.SSH
+	default:
+		if endpoint, found := locator.ContainerEndpoint(); found {
+			return endpoint.SSH
+		}
+		return nil
 	}
-	if endpoint, found := locator.ContainerEndpoint(); found {
-		return endpoint.SSH
-	}
-	return nil
 }
 
 // `worker fetch` on the source. A remote payload crosses the wire compressed;

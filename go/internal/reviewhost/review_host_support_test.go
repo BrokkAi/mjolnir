@@ -324,6 +324,7 @@ func (m *fakeManager) nextReviewOpenHeld() (bool, submitReply) {
 			request.Reply.Send(submitOK())
 		case sessionruntime.RemoteSessionRequestReviewer:
 			request.Reply.Send(answerFor(request.Action))
+		default:
 		}
 	}
 }
@@ -348,6 +349,7 @@ func (m *fakeManager) nextReviewOpenWhilePreparing() (bool, submitReply) {
 			request.Reply.Send(submitOK())
 		case sessionruntime.RemoteSessionRequestReviewer:
 			m.heldReviewerReplies = append(m.heldReviewerReplies, heldReviewerReply{action: request.Action, reply: request.Reply})
+		default:
 		}
 	}
 }
@@ -1569,6 +1571,7 @@ func drainUntil(t *testing.T, manager *fakeManager, deadline time.Duration, read
 			} else {
 				request.Reply.Send(submitOK())
 			}
+		default:
 		}
 	}
 }

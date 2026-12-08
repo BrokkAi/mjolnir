@@ -188,8 +188,9 @@ func needsPerson(attention *core.SessionAttention) bool {
 	case core.SessionAttentionNeedsInput, core.SessionAttentionImportant, core.SessionAttentionUnread,
 		core.SessionAttentionFailed, core.SessionAttentionUnreachable:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func hasWaitingForm(view *client.RuntimeSessionView) bool {
@@ -336,6 +337,7 @@ func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.Committed
 		switch *transition {
 		case core.SessionTransitionKindStarting, core.SessionTransitionKindResuming, core.SessionTransitionKindMoving:
 			launching = true
+		default:
 		}
 	}
 	_, hasQuestion := semanticQuestion(runtimeArg, id)

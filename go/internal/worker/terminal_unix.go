@@ -107,6 +107,7 @@ func terminalSignalName(signal syscall.Signal) string {
 		return "SIGTSTP"
 	case syscall.SIGCONT:
 		return "SIGCONT"
+	default:
+		return fmt.Sprintf("SIG%d", int(signal))
 	}
-	return fmt.Sprintf("SIG%d", int(signal))
 }

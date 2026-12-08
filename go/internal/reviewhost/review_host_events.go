@@ -359,6 +359,8 @@ func dropHostEvent(event HostEvent) {
 		event.Reply.Drop()
 	case HostEventShutdown:
 		event.Reply.Drop()
+	default:
+		// The remaining events hold nothing whose drop a waiter observes.
 	}
 }
 

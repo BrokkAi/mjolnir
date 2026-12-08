@@ -151,6 +151,9 @@ func (d *SessionUsageDialog) filterValue(control UsageControl) *string {
 		return d.query.Provider
 	case UsageControlProfile:
 		return d.query.Profile
+	case UsageControlSuspended, UsageControlHours, UsageControlChanges, UsageControlProviders,
+		UsageControlRows, UsageControlRefresh, UsageControlClose:
+		panic("usage filter control")
 	}
 	panic("usage filter control")
 }
@@ -564,6 +567,7 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 					dialog.paceExpanded = expanded
 				}
 			}
+		case UsageControlSuspended, UsageControlRows:
 		}
 	case chat.InteractionComboBoxCommit[UsageControl]:
 		if action.ID == UsageControlProvider || action.ID == UsageControlProfile {
@@ -582,6 +586,9 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 					}
 				case UsageControlProfile:
 					dialog.query.Profile = value
+				case UsageControlSuspended, UsageControlHours, UsageControlChanges, UsageControlProviders,
+					UsageControlRows, UsageControlRefresh, UsageControlClose:
+					panic("usage filter control")
 				}
 				reload = true
 			}
@@ -682,6 +689,7 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 					dialog.paceExpanded = !dialog.paceExpanded
 				}
 			}
+		default:
 		}
 	case chat.InteractionToggle[UsageControl]:
 		if action.ID == UsageControlSuspended {

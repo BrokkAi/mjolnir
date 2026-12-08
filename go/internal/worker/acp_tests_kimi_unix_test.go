@@ -314,6 +314,7 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 			if !foundNext && observation.CommandID == "kimi-next" {
 				nextStarted, foundNext = event.Ordinal, true
 			}
+		default:
 		}
 	}
 	if !foundWake {

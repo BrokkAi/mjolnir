@@ -601,6 +601,7 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		homeSuffix = ".opencode/bin/opencode"
 	case core.HarnessKindMuseNative:
 		homeSuffix = ".local/bin/muse"
+	default:
 	}
 	if hasHome && homeSuffix != "" && EntrypointIsExecutable(filepath.Join(home, homeSuffix)) {
 		return true, nil
@@ -871,6 +872,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		launchEnvironment["CODEX_PATH"] = cliEntrypoint
 	case core.HarnessKindClaude:
 		launchEnvironment["CLAUDE_CODE_EXECUTABLE"] = cliEntrypoint
+	default:
 	}
 	// The pinned installation is not the release channel, so its downloader
 	// must never fetch a replacement under a running session.

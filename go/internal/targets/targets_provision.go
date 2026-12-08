@@ -373,6 +373,7 @@ func RunSetupSmokeTest(template *core.TargetsTargetTemplate, smokeID string, exe
 				return nil, err
 			}
 			return &mode, nil
+		default:
 		}
 		plan, err := SetupSmokePlan(template, smokeID)
 		if err != nil {

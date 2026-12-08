@@ -123,6 +123,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 			if !loaded.QueueAdmissionStarted {
 				moveDestination = loaded
 			}
+		default:
 		}
 	}
 	var suppressMoveQueue *core.ResumeQueueDisposition
@@ -348,6 +349,7 @@ func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 		if !strings.HasPrefix(path, "/") {
 			return "~/" + path
 		}
+	default:
 	}
 	return path
 }

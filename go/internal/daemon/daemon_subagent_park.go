@@ -34,8 +34,9 @@ func startupWorkerIsTerminal(state *core.SessionState) bool {
 	switch *state {
 	case core.SessionStateError, core.SessionStateLost, core.SessionStateStopped, core.SessionStateDestroyedWithDataLoss:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func startupWorkerStopped(ctx context.Context, sessionID string) (bool, error) {

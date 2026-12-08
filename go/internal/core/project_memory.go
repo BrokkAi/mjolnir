@@ -1597,6 +1597,7 @@ func (s *ProjectMemoryStore) applyDeliveryWithSync(handout, incoming *PreparedMe
 			continue
 		case deliveryDestinationFile:
 			current = &value
+		case deliveryDestinationMissing:
 		}
 		previous, inHandout := handout.files[relative]
 		differs := current == nil || *current != content

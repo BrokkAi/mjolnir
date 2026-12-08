@@ -621,6 +621,7 @@ func (v *TargetStorageView) FilesystemLines() []string {
 			line += " (full)"
 		case StorageConditionLow:
 			line += " (low)"
+		case StorageConditionOk:
 		}
 		lines = append(lines, line)
 	}

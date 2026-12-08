@@ -853,8 +853,9 @@ func prepareLocatorIsLocalHost(locator core.TargetLocator) bool {
 	switch locator.(type) {
 	case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // The route preview's local half for a configured destination template.
@@ -862,6 +863,7 @@ func prepareTemplateIsLocalHost(template core.TargetTemplate) bool {
 	switch template.(type) {
 	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker, core.TargetTemplateAppleContainer:
 		return true
+	default:
+		return false
 	}
-	return false
 }

@@ -157,6 +157,7 @@ func (w *NewWizard) chooseProjectTab(dashboard *DashboardState, tab ProjectTab) 
 		picker.request = nil
 	case ProjectTabGithub:
 		picker.load(core.ProjectDiscoveryRequestGithub{Query: strings.TrimSpace(picker.query.Value())})
+	case ProjectTabUrl:
 	}
 	if tab == ProjectTabGithub {
 		picker.focusResults = false
@@ -379,6 +380,7 @@ func (d *DashboardState) activateProjectControl(wizard *NewWizard, id WizardCont
 				return d.submitNewBundle(wizard)
 			}
 		}
+	default:
 	}
 	d.mode = ModeNew{wizard}
 	return DashboardActionNone{}
@@ -405,6 +407,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	inputRow := len(description) + 3
 	listRow := inputRow
 	switch picker.tab {
+	case ProjectTabRecent:
 	case ProjectTabGithub:
 		listRow = inputRow + 4
 	case ProjectTabUrl:
@@ -427,6 +430,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 			empty = "No recent projects yet. Choose GitHub or URL or path above to get started."
 		case ProjectTabGithub:
 			empty = "No matching repositories. Try another search or paste a repository URL."
+		default:
 		}
 		messageLines = []chat.Line{chat.RawLine(empty)}
 	}
@@ -490,6 +494,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 			row = basketRow + max(basketHeight-1, 0)
 		case WizardControlAdd, WizardControlProjectMakePrimary, WizardControlNewBundleRemove:
 			row = repoActionsRow
+		default:
 		}
 		if row >= 0 {
 			focusedRow = &row
@@ -536,6 +541,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		})
 	case ProjectTabUrl:
 		chat.PathFieldRenderWithin(frame, layout.Body, row(inputRow), &wizard.newBundleSource, &form.Form, WizardControlNewBundleSource)
+	case ProjectTabRecent:
 	}
 	listArea := viewport.Row(listRow, listHeight)
 	if len(message) > 0 {

@@ -1480,8 +1480,9 @@ func providerNameForHarness(harness core.HarnessKind) (string, bool) {
 		return "xAI", true
 	case core.HarnessKindKimi:
 		return "Moonshot", true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // creditsPositive is whether the credits a subscription profile reports are
@@ -1492,8 +1493,10 @@ func creditsPositive(credits *client.PaidCredits) bool {
 	case client.PaidCreditsLimited:
 		balance, ok := jvF64(credits.Balance, true)
 		return ok && reserveFinite(balance) && balance > 0.0
+	case client.PaidCreditsUnlimited, client.PaidCreditsAvailable:
+		return true
 	}
-	return true
+	panic(fmt.Sprintf("unclassified paid credits kind %d", credits.Kind))
 }
 
 // profileIsPaidFallback is whether the profile is a globally eligible paid
@@ -1513,8 +1516,10 @@ func profileIsPaidFallback(profile *ReserveProfileInput) bool {
 	case client.QuotaBillingSubscription:
 		return profile.MayConsumeCredits && profile.Report != nil && len(profile.Report.Windows) == 0 &&
 			profile.Report.PaidCredits != nil && creditsPositive(profile.Report.PaidCredits)
+	case client.QuotaBillingUnknown:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified quota billing %d", billing))
 }
 
 // reserveEqualIgnoreASCIICase is Rust's str::eq_ignore_ascii_case.

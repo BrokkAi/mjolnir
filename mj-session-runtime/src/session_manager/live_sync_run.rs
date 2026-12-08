@@ -1,5 +1,5 @@
 use super::*;
-use crate::live_sync::{self, PrepareSyncAnswer, SyncByteSource};
+use crate::live_sync::{self, PrepareSyncAnswer, SyncByteSource, SyncCancelled};
 use mj_checkpoint::mirror::{Manifest, known_files};
 use mj_core::relay::{RelayRequest, RelayResponsePayload};
 use tokio_util::sync::CancellationToken;
@@ -32,7 +32,7 @@ impl SyncByteSource for RelaySource<'_> {
             #[cfg(test)]
             let started = std::time::Instant::now();
             let response = tokio::select! {
-                () = self.cancel.cancelled() => bail!("live sync cancelled"),
+                () = self.cancel.cancelled() => bail!(SyncCancelled),
                 response = self.client.call(RelayRequest::ReadSyncRange {
                     prepare_id: self.prepare_id.clone(), file: file.to_owned(), offset, len,
                 }) => response?,
@@ -209,7 +209,7 @@ async fn run_live_sync_inner(
     #[cfg(test)]
     let worker_read_before = process_read_bytes();
     let mut client = tokio::select! {
-        () = cancel.cancelled() => bail!("live sync cancelled"),
+        () = cancel.cancelled() => bail!(SyncCancelled),
         result = RelayClient::connect(&bulk_spec, &session_id) => result?,
     };
     ensure!(
@@ -236,7 +236,7 @@ async fn run_live_sync_inner(
         .unwrap_or_default();
     let capture_time = chrono::Utc::now();
     let response = tokio::select! {
-        () = cancel.cancelled() => bail!("live sync cancelled"),
+        () = cancel.cancelled() => bail!(SyncCancelled),
         result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories, report_directories }) => result?,
     };
     let RelayResponsePayload::SyncPrepared {
@@ -330,13 +330,13 @@ async fn run_live_sync_inner(
                 .saturating_sub(source.transfer_time);
         }
         if cancel.is_cancelled() {
-            bail!("live sync cancelled");
+            bail!(SyncCancelled);
         }
         if let Some(projection) = projection {
             let (reply, applied) = oneshot::channel();
             projection.send((worker_fields_ordinal, reply)).map_err(|_| anyhow::anyhow!("session actor stopped before projection rendezvous"))?;
             tokio::select! {
-                () = cancel.cancelled() => bail!("live sync cancelled while waiting for projection"),
+                () = cancel.cancelled() => bail!(SyncCancelled),
                 result = applied => result.context("session actor dropped projection rendezvous")??,
             }
         }

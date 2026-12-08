@@ -217,6 +217,7 @@ func adoptionRace[T any](ctx context.Context, control *AdoptionControl, cancelle
 	case adoptionStopDraining:
 		var zero T
 		return zero, errors.New(drainingMessage)
+	case adoptionNotStopped:
 	}
 	return value, err
 }
@@ -437,6 +438,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		return errors.New("adoption cancelled; worker continues running")
 	case adoptionStopDraining:
 		return errors.New("adoption cancelled for daemon handoff; rerun recover adopt")
+	case adoptionNotStopped:
 	}
 	var baseline *core.LiveSessionBaseline
 	if cutErr == nil {
@@ -908,8 +910,9 @@ func locatorInFlight(state core.SessionState) bool {
 	switch state {
 	case core.SessionStateProvisioning, core.SessionStateCheckpointing, core.SessionStateClosing, core.SessionStateDestroying:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // Whether two locators name the same managed resource. Only the identity
@@ -1238,6 +1241,7 @@ func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, 
 				continue
 			}
 			workspaceStorage = storage
+		default:
 		}
 		var locator core.TargetLocator
 		switch template := template.(type) {
@@ -1325,6 +1329,8 @@ func candidatesFromAwsJSON(targetID string, addressSource core.AwsAddressSource,
 				field = "PublicIpAddress"
 			case core.AwsAddressSourcePrivateDNS:
 				field = "PrivateDnsName"
+			case core.AwsAddressSourcePrivateIP:
+				field = "PrivateIpAddress"
 			}
 			var address *string
 			if found, ok := text(instance, field); ok && found != "" {

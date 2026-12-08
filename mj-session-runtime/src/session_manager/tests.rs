@@ -347,6 +347,24 @@ async fn relay_job_sent_to_closed_actor_is_deferred() {
     assert_eq!(error.to_string(), RELAY_JOB_ACTOR_STOPPED);
 }
 
+// Hard-won: 26296a699: a refused delegation claim lost its deferral marker, so every retry logged a warning.
+#[tokio::test]
+async fn refused_claim_keeps_its_deferral_marker() {
+    let (commands, receiver) = mpsc::channel(1);
+    drop(receiver);
+    let handle = ManagedSessionHandle {
+        session_id: "session-1".into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view: watch::channel(ManagedSessionView::default()).1,
+    };
+    let error = handle
+        .claim_subagent_requests(vec!["request-1".into()])
+        .await
+        .unwrap_err();
+    assert!(RelayJobDeferred::marks(&error), "{error:#}");
+}
+
 // Hard-won: post-create credential sync: aborting an unpolled actor dropped its queued jobs.
 #[tokio::test]
 async fn cancelling_unpolled_local_and_remote_actors_defers_queued_jobs() {

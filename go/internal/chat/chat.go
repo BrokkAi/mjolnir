@@ -469,21 +469,27 @@ const (
 
 func (i TurnControlIntent) escapeHint() string {
 	switch i {
+	case TurnControlIntentCancel:
+		return "Esc interrupts"
 	case TurnControlIntentSteer:
 		return "Esc steers next"
 	case TurnControlIntentApplyQueued:
 		return "Esc applies queued · Ctrl-Esc interrupts"
 	}
-	return "Esc interrupts"
+	panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
 }
 
 func (i TurnControlIntent) failureNotice(err string) string {
-	action := "Cancellation"
+	var action string
 	switch i {
+	case TurnControlIntentCancel:
+		action = "Cancellation"
 	case TurnControlIntentSteer:
 		action = "Steering request"
 	case TurnControlIntentApplyQueued:
 		action = "Applying queued input"
+	default:
+		panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
 	}
 	return fmt.Sprintf("%s failed: %s", action, err)
 }
@@ -1144,6 +1150,8 @@ func chatStateFromMaterializedWithPrefix(session *core.MaterializedSession, conf
 // materializedPhase is the worker phase a materialized execution state shows.
 func materializedPhase(execution core.MaterializedExecutionState) core.WorkerPhase {
 	switch execution.(type) {
+	case nil, core.MaterializedExecutionStateIdle:
+		return core.WorkerPhaseIdle
 	case core.MaterializedExecutionStateRunning:
 		return core.WorkerPhaseRunning
 	case core.MaterializedExecutionStateClosing:
@@ -1151,7 +1159,7 @@ func materializedPhase(execution core.MaterializedExecutionState) core.WorkerPha
 	case core.MaterializedExecutionStateClosed:
 		return core.WorkerPhaseClosed
 	}
-	return core.WorkerPhaseIdle
+	panic(fmt.Sprintf("unclassified MaterializedExecutionState %T", execution))
 }
 
 func (s *ChatState) ApplyMaterialized(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) {
@@ -1590,8 +1598,10 @@ func planControlErrorMessage(err core.PlanControlError) string {
 		return "This Codex ACP version does not expose collaboration_mode with plan/default values."
 	case core.PlanControlErrorGrokIncompatible:
 		return "This Grok Build version does not expose compatible plan/default modes."
+	case core.PlanControlErrorIncompatible:
+		return "This ACP harness does not expose compatible plan/default modes."
 	}
-	return "This ACP harness does not expose compatible plan/default modes."
+	panic(fmt.Sprintf("unclassified PlanControlError %d", err))
 }
 
 func isCompactionArtifact(payload json.RawMessage) bool {
