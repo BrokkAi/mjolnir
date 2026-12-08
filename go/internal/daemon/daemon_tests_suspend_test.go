@@ -182,8 +182,8 @@ func TestCloseRefusesRealWorkerStartingWithoutHoldingBarrier(t *testing.T) {
 	if err == nil {
 		t.Fatal("suspend over a queued prompt was accepted")
 	}
-	if message := errorChainText(err); !strings.Contains(message, "queued prompt") && !strings.Contains(message, "turn is running or starting") {
-		t.Fatalf("suspend error = %q, want the queued prompt refusal", message)
+	if message := errorChainText(err); !strings.Contains(message, "prompt is active") {
+		t.Fatalf("suspend error = %q, want the active prompt refusal", message)
 	}
 	if got, found := resumeDurableState(t, id); !found || got != core.SessionStateRunning {
 		t.Fatalf("session state = %v (found %v), want Running", got, found)
