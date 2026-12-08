@@ -297,19 +297,26 @@ func (h *fencedHeldLifecycle) finish(t *testing.T) {
 // sees of a stub reached on a goroutine it does not own.
 type panicLogCapture struct {
 	slog.Handler
+	// root is the capture a derived handler (`With`, `WithGroup`) reports to;
+	// nil in the root itself.
+	root  *panicLogCapture
 	mu    sync.Mutex
 	stubs []string
 }
 
 func (c *panicLogCapture) Handle(ctx context.Context, record slog.Record) error {
+	owner := c
+	if c.root != nil {
+		owner = c.root
+	}
 	record.Attrs(func(attr slog.Attr) bool {
 		if attr.Key != "panic" {
 			return true
 		}
 		if text := fmt.Sprint(attr.Value.Any()); strings.HasPrefix(text, "unported: ") {
-			c.mu.Lock()
-			c.stubs = append(c.stubs, strings.TrimPrefix(text, "unported: "))
-			c.mu.Unlock()
+			owner.mu.Lock()
+			owner.stubs = append(owner.stubs, strings.TrimPrefix(text, "unported: "))
+			owner.mu.Unlock()
 		}
 		return true
 	})
@@ -317,11 +324,19 @@ func (c *panicLogCapture) Handle(ctx context.Context, record slog.Record) error 
 }
 
 func (c *panicLogCapture) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &panicLogCapture{Handler: c.Handler.WithAttrs(attrs), mu: sync.Mutex{}, stubs: nil}
+	owner := c
+	if c.root != nil {
+		owner = c.root
+	}
+	return &panicLogCapture{Handler: c.Handler.WithAttrs(attrs), root: owner, mu: sync.Mutex{}, stubs: nil}
 }
 
 func (c *panicLogCapture) WithGroup(name string) slog.Handler {
-	return &panicLogCapture{Handler: c.Handler.WithGroup(name), mu: sync.Mutex{}, stubs: nil}
+	owner := c
+	if c.root != nil {
+		owner = c.root
+	}
+	return &panicLogCapture{Handler: c.Handler.WithGroup(name), root: owner, mu: sync.Mutex{}, stubs: nil}
 }
 
 // skipIfStubPanicked skips the test, naming the stub, when a background task
@@ -338,10 +353,15 @@ func (c *panicLogCapture) skipIfStubPanicked(t *testing.T) {
 // captureUnportedPanics installs a log handler that records a background
 // task's panic in a stub, for the rest of the test. Call it in the child only:
 // the default logger is process-wide.
+//
+// The capture writes through a handler of its own. Wrapping the default
+// handler would deadlock: installing a handler other than the default one
+// routes the `log` package's output into it, and the default handler writes
+// through that same `log` output, under its lock.
 func captureUnportedPanics(t *testing.T) *panicLogCapture {
 	t.Helper()
 	previous := slog.Default()
-	capture := &panicLogCapture{Handler: previous.Handler(), mu: sync.Mutex{}, stubs: nil}
+	capture := &panicLogCapture{Handler: slog.NewTextHandler(os.Stderr, nil), root: nil, mu: sync.Mutex{}, stubs: nil}
 	slog.SetDefault(slog.New(capture))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	return capture
@@ -1230,6 +1250,9 @@ func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
 		relay, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
 		fencedMustNoError(t, "open the source relay", err)
 		storeID := relay.OperationalState().StoreID
+		// Rust reads the id from a temporary relay, which is dropped at the end
+		// of the statement; the stand-in relay below opens the same journal.
+		relay.Shutdown()
 		if storeID == nil {
 			t.Fatal("the source relay has no store id")
 		}
