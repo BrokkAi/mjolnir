@@ -1,0 +1,777 @@
+// Port of the Move preparation, retry and handoff-yield tests of
+// mj-controller/src/controller/move_session/tests.rs (lines 25-101 and
+// 634-1497): each prepares or runs a whole Move in an isolated child with
+// its own store.
+
+package controller
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !taInChild(t, "MJ_BARE_EXPLICIT_SIZE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	session := store.CheckpointTestSession("explicit-size")
+	session.State = core.SessionStateRunning
+	session.LastProfile = "codex"
+	session.TargetTemplateID = "bare"
+	session.ProjectDirectory = &dir
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	bare := "bare"
+	selection := core.MoveSelection{
+		SessionID:        session.ID,
+		ProfileID:        nil,
+		TargetTemplateID: &bare,
+		ResourceAllocation: core.SessionResourceAllocationContainer{
+			Cpus:        2,
+			MemoryBytes: 1024 * 1024 * 1024,
+		},
+		ClearResourceAllocation: false,
+		AdditionalMounts:        nil,
+		Consent:                 core.SuspendConsent{},
+		SkipKeepPaths:           []string{},
+		Subagents:               nil,
+		Oracle:                  nil,
+		OracleChoice:            nil,
+	}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{})
+	if err == nil {
+		t.Fatal("an explicit size for a bare target must be refused")
+	}
+	if !strings.Contains(alternateErrorText(err), core.BareTargetFixedResources) {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+}
+
+func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !taInChild(t, "MJ_MOVE_NO_UTILITY_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "checkout")
+	sourceHome := filepath.Join(dir, "source-home")
+	destinationHome := filepath.Join(dir, "destination-home")
+	for _, path := range []string{checkout, sourceHome, destinationHome} {
+		requireNoError(t, os.MkdirAll(path, 0o777))
+	}
+
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
+	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindOpenCode, destinationHome)
+	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+
+	session := store.CheckpointTestSession("sess-no-utility")
+	session.HarnessKind = core.HarnessKindClaude
+	session.State = core.SessionStateRunning
+	session.LastProfile = "source"
+	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "worker", session.ID)}
+	session.ProjectDirectory = &checkout
+	requireNoError(t, store.SaveSession(&session))
+
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.Sessions.Insert(session.ID, session)
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	executor := core.ProcessExecutor{}
+	destination := "destination"
+	selection := core.MoveSelection{
+		Consent:                 core.SuspendConsent{},
+		SkipKeepPaths:           []string{},
+		ClearResourceAllocation: false,
+		SessionID:               session.ID,
+		ProfileID:               &destination,
+		TargetTemplateID:        nil,
+		AdditionalMounts:        nil,
+		ResourceAllocation:      nil,
+		Subagents:               nil,
+		Oracle:                  nil,
+		OracleChoice:            nil,
+	}
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+	requireNoError(t, err)
+	if !preparation.CrossHarness {
+		t.Fatal("the preparation is not cross-harness")
+	}
+	if !preparation.InPlace {
+		t.Fatal("the preparation is not in place")
+	}
+	var relation core.SubagentRecord
+	requireNoError(t, json.Unmarshal(taSubagentJSON(session.ID, "parent", "move child", "move-child", session.CreatedAt), &relation))
+	parent := store.CheckpointTestSession("parent")
+	requireNoError(t, store.SaveSession(&parent))
+	requireNoError(t, store.SaveSubagentSession(&session, &relation))
+	controller.State.Subagents.Insert(session.ID, core.SubagentMetadataFrom(&relation))
+	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
+		controller.State.Sessions.GetMut(session.ID).State = state
+		selection := preparation.Selection
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+		requireNoError(t, err)
+		if !prepared.InPlace {
+			t.Fatalf("a sub-agent in state %v must move in place", state)
+		}
+		oracle := !session.Oracle
+		selection.Oracle = &oracle
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+		if err == nil {
+			t.Fatalf("a sub-agent in state %v changed its oracle", state)
+		}
+		if !strings.Contains(taOuterMessage(err), "cannot change delegation or oracle") {
+			t.Fatalf("%s", alternateErrorText(err))
+		}
+	}
+
+	other, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
+	requireNoError(t, err)
+	controller.Config.Targets["other-target"] = other
+	for change, obstacle := range []string{
+		"target changed",
+		"attached mounts changed",
+		"resource allocation changed",
+	} {
+		selection := preparation.Selection
+		switch change {
+		case 0:
+			otherTarget := "other-target"
+			selection.TargetTemplateID = &otherTarget
+		case 1:
+			mounts := []core.AdditionalMount{{
+				Source:      dir,
+				Destination: "/attached",
+				Access:      core.MountAccessRo,
+			}}
+			selection.AdditionalMounts = &mounts
+		default:
+			selection.ResourceAllocation = core.SessionResourceAllocationContainer{
+				Cpus:        2,
+				MemoryBytes: 1024 * 1024 * 1024,
+			}
+		}
+		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+		if err == nil {
+			t.Fatalf("%s: the change was accepted", obstacle)
+		}
+		if !strings.Contains(taOuterMessage(err), obstacle) {
+			t.Fatalf("%s", alternateErrorText(err))
+		}
+	}
+
+	controller.Config.Targets["local-bare-yolo"] = core.TargetTemplateLocalBare{}
+	aliasSelection := preparation.Selection
+	alias := "local-bare-yolo"
+	aliasSelection.TargetTemplateID = &alias
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, aliasSelection, executor)
+	if err == nil {
+		t.Fatal("a sub-agent moved to another target template")
+	}
+	if !strings.Contains(taOuterMessage(err), "sub-agent sessions can only move in place on their current target: target changed") {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+
+	reviewer := relation
+	launch, err := controller.ReviewerLaunchConfig(session.ID, "source", 0, []core.ReviewMcpServer{})
+	requireNoError(t, err)
+	reviewer.ReviewerLaunch = &launch
+	taUpdateSubagentRecord(t, session.ID, &reviewer)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor)
+	if err == nil {
+		t.Fatal("a reviewer moved to a different harness")
+	}
+	if !strings.Contains(taOuterMessage(err), "reviewer sessions cannot move to a different harness") {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+	sameHarness := preparation.Selection
+	source := "source"
+	sameHarness.ProfileID = &source
+	prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, sameHarness, executor)
+	requireNoError(t, err)
+	if !prepared.InPlace {
+		t.Fatal("a reviewer's same-harness profile switch must move in place")
+	}
+
+	orchestrator := relation
+	orchestrator.Orchestrator = true
+	taUpdateSubagentRecord(t, session.ID, &orchestrator)
+	controller.State.Subagents.Insert(session.ID, core.SubagentMetadataFrom(&orchestrator))
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.GetMut(session.ID).Subagents = &core.SubagentPolicy{
+		Mode:          core.SubagentPolicyMjolnir,
+		Orchestrators: true,
+		Straightforward: &core.SubagentChoice{
+			Model:  "destination-model",
+			Effort: nil,
+		},
+		Subtle: nil,
+	}
+	prepared, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor)
+	requireNoError(t, err)
+	if !prepared.InPlace {
+		t.Fatal("an orchestrator's cross-harness Move must stay in place")
+	}
+}
+
+// taSubagentJSON is the relation record the Rust tests decode from `json!`.
+func taSubagentJSON(childID string, parentID string, taskName string, requestKey string, createdAt string) []byte {
+	encoded, err := json.Marshal(map[string]any{
+		"child_session_id":  childID,
+		"parent_session_id": parentID,
+		"task_name":         taskName,
+		"profile_id":        "source",
+		"working_directory": "",
+		"initial_prompt":    "work",
+		"request_key":       requestKey,
+		"created_at":        createdAt,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return encoded
+}
+
+// taUpdateSubagentRecord is the `UPDATE subagent_sessions SET record_json=?2
+// WHERE child_session_id=?1` the Rust tests run through rusqlite.
+func taUpdateSubagentRecord(t *testing.T, childID string, record *core.SubagentRecord) {
+	t.Helper()
+	encoded, err := core.SerdeJSON(record)
+	requireNoError(t, err)
+	connection, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	_, err = connection.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", childID, string(encoded))
+	requireNoError(t, err)
+	requireNoError(t, connection.Close())
+}
+
+// Hard-won: #1631: retrying a partially started Move without --queue defaulted to Discard and was refused.
+func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !taInChild(t, "MJ_RETRY_LOCKED_QUEUE_CHILD", FakeWorkerDispatcher()) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "checkout")
+	sourceHome := filepath.Join(dir, "source-home")
+	destHome := filepath.Join(dir, "dest-home")
+	requireNoError(t, os.MkdirAll(checkout, 0o777))
+	requireNoError(t, os.MkdirAll(sourceHome, 0o777))
+	requireNoError(t, os.MkdirAll(destHome, 0o777))
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
+	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindClaude, destHome)
+	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+	session := store.CheckpointTestSession("sess-locked-queue")
+	session.HarnessKind = core.HarnessKindClaude
+	session.State = core.SessionStateStopped
+	session.LastProfile = "source"
+	session.TargetTemplateID = "local-bare"
+	session.Target = nil
+	session.ProjectDirectory = &checkout
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.Sessions.Insert(session.ID, session)
+
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	failed := SourceRecoveryOperation(&session)
+	failed.Phase = core.MovePhaseFailed
+	failed.Queue = core.ResumeQueueDispositionStart
+	failed.QueueAdmissionStarted = true
+	failed.QueueAdmissionFinished = false
+	failed.SourceSnapshot = &core.MoveSourceSnapshot{
+		ArchivePath:       filepath.Join(dir, "missing-snapshot.hel.zip"),
+		Sha256:            strings.Repeat("a", 64),
+		Manifest:          nil,
+		QueuedPrompts:     []core.CanonicalQueuedPrompt{},
+		Mailbox:           nil,
+		UncertainSteering: nil,
+	}
+	catalog := profilecatalog.NewProfileCatalog(ctx)
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	executor := core.ProcessExecutor{}
+	admission := store.SessionAdmission(session.ID)
+
+	// 1) Empty captured queue: explicit conflicting choice is still refused;
+	//    omitted queue inherits the locked Start choice.
+	requireNoError(t, store.SaveMoveOperation(&failed))
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor)
+	requireNoError(t, err)
+	if len(preparation.QueuedCommands) != 0 {
+		t.Fatalf("queued commands = %d, want none", len(preparation.QueuedCommands))
+	}
+	if preparation.LockedQueue == nil || *preparation.LockedQueue != core.ResumeQueueDispositionStart {
+		t.Fatalf("locked queue = %v, want Start", preparation.LockedQueue)
+	}
+
+	var rejectedAccepted atomic.Bool
+	discard := core.ResumeQueueDispositionDiscard
+	_, mismatch := controller.MoveSessionManagedControlledWithAdmission(
+		ctx,
+		&admission,
+		catalog,
+		core.MoveSessionRequest{
+			Preparation:             preparation,
+			Queue:                   &discard,
+			AcknowledgeInterruption: true,
+		},
+		nil,
+		executor,
+		&channels.Control,
+		func() { rejectedAccepted.Store(true) },
+	)
+	if mismatch == nil {
+		t.Fatal("a conflicting queue choice on a locked retry must be refused")
+	}
+	if !strings.Contains(alternateErrorText(mismatch), "queued work may already have run") {
+		t.Fatalf("%s", alternateErrorText(mismatch))
+	}
+	if rejectedAccepted.Load() {
+		t.Fatal("a refused request must not publish acceptance")
+	}
+
+	var omittedAccepted atomic.Bool
+	// Rust: `let _ = ...await;`: the Move's own outcome is not asserted here,
+	// only that the request was accepted with the locked choice.
+	_, _ = controller.MoveSessionManagedControlledWithAdmission(
+		ctx,
+		&admission,
+		catalog,
+		core.MoveSessionRequest{
+			Preparation:             preparation,
+			Queue:                   nil,
+			AcknowledgeInterruption: true,
+		},
+		nil,
+		executor,
+		&channels.Control,
+		func() {
+			omittedAccepted.Store(true)
+			stored, err := store.LoadMoveOperation(session.ID)
+			if err != nil || stored == nil {
+				t.Errorf("the accepted Move is not stored: %v, %v", stored, err)
+				return
+			}
+			if stored.Queue != core.ResumeQueueDispositionStart {
+				t.Errorf("stored queue = %v, want Start", stored.Queue)
+			}
+		},
+	)
+	if !omittedAccepted.Load() {
+		t.Fatal("omitting queue on a locked retry should inherit the original Start choice")
+	}
+
+	// 2) Non-empty captured queue: omitting queue on a locked retry also
+	//    inherits Start without demanding a redundant queue choice.
+	failed.SourceSnapshot.QueuedPrompts = append(failed.SourceSnapshot.QueuedPrompts, core.CanonicalQueuedPrompt{
+		CommandID:  "queued-1",
+		Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+		Content:    []json.RawMessage{json.RawMessage(`{"type": "text", "text": "continue"}`)},
+		QueuedAtMs: 1,
+	})
+	requireNoError(t, store.SaveMoveOperation(&failed))
+	preparation, err = controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor)
+	requireNoError(t, err)
+	if len(preparation.QueuedCommands) != 1 {
+		t.Fatalf("queued commands = %d, want 1", len(preparation.QueuedCommands))
+	}
+	if preparation.LockedQueue == nil || *preparation.LockedQueue != core.ResumeQueueDispositionStart {
+		t.Fatalf("locked queue = %v, want Start", preparation.LockedQueue)
+	}
+	var queuedOmittedAccepted atomic.Bool
+	_, _ = controller.MoveSessionManagedControlledWithAdmission(
+		ctx,
+		&admission,
+		catalog,
+		core.MoveSessionRequest{
+			Preparation:             preparation,
+			Queue:                   nil,
+			AcknowledgeInterruption: true,
+		},
+		nil,
+		executor,
+		&channels.Control,
+		func() {
+			queuedOmittedAccepted.Store(true)
+			stored, err := store.LoadMoveOperation(session.ID)
+			if err != nil || stored == nil {
+				t.Errorf("the accepted Move is not stored: %v, %v", stored, err)
+				return
+			}
+			if stored.Queue != core.ResumeQueueDispositionStart {
+				t.Errorf("stored queue = %v, want Start", stored.Queue)
+			}
+		},
+	)
+	if !queuedOmittedAccepted.Load() {
+		t.Fatal("omitting queue on a locked retry with captured prompts should inherit Start")
+	}
+
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+}
+
+// handoffObservingExecutor fails every command at its purpose, and records
+// which daemon-upgrade admissions were held when it ran (Rust:
+// `HandoffObservingExecutor`).
+type handoffObservingExecutor struct {
+	core.CommandExecutorDefaults
+	t                   *testing.T
+	gate                *core.Gate
+	work                Mutex[*core.UpgradeWork]
+	shutdown            atomic.Bool
+	observedLabels      Mutex[[][]string]
+	closeOnStopChildren bool
+}
+
+func newHandoffObservingExecutor(t *testing.T, closeOnStopChildren bool) *handoffObservingExecutor {
+	gate := core.NewGate()
+	work, err := gate.Enter("session lifecycle")
+	requireNoError(t, err)
+	executor := &handoffObservingExecutor{t: t, gate: gate, closeOnStopChildren: closeOnStopChildren}
+	executor.work.With(func(held **core.UpgradeWork) { *held = work })
+	return executor
+}
+
+func (h *handoffObservingExecutor) labels() [][]string {
+	var observed [][]string
+	h.observedLabels.With(func(labels *[][]string) { observed = append([][]string{}, (*labels)...) })
+	return observed
+}
+
+func (h *handoffObservingExecutor) observe() {
+	active := h.gate.ActiveLabels()
+	if active == nil {
+		active = []string{}
+	}
+	h.observedLabels.With(func(labels *[][]string) { *labels = append(*labels, active) })
+}
+
+func (h *handoffObservingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	h.observe()
+	return core.CommandOutput{}, fmt.Errorf("stopped in test at %s", command.Purpose)
+}
+
+func (h *handoffObservingExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return h.Execute(command)
+}
+
+func (h *handoffObservingExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return h.ExecuteCleanup(command)
+}
+
+func (h *handoffObservingExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return h.Execute(command)
+}
+
+func (h *handoffObservingExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	return h.Execute(command)
+}
+
+func (h *handoffObservingExecutor) CancellationRequestedWithoutDeadline() bool {
+	return h.ShutdownInterrupted()
+}
+
+func (h *handoffObservingExecutor) PauseDeadline() *core.DeadlinePause {
+	return core.DeadlinePauseNone()
+}
+
+func (h *handoffObservingExecutor) BeginResumableWork() error {
+	h.work.With(func(held **core.UpgradeWork) {
+		// Dropping the taken work releases its admission.
+		(*held).Release()
+		*held = nil
+	})
+	return nil
+}
+
+func (h *handoffObservingExecutor) EndResumableWork(label string) error {
+	work, err := h.gate.EnterAfterDraining(label)
+	if err != nil {
+		h.shutdown.Store(true)
+		return err
+	}
+	h.work.With(func(held **core.UpgradeWork) {
+		(*held).Release()
+		*held = work
+	})
+	return nil
+}
+
+func (h *handoffObservingExecutor) ShutdownInterrupted() bool {
+	return h.shutdown.Load()
+}
+
+func (h *handoffObservingExecutor) StopBorrowedWorkersBeforeQuiesce(context.Context) error {
+	h.observe()
+	if h.closeOnStopChildren {
+		// Gate must be empty so try_close succeeds immediately.
+		if !h.gate.TryClose() {
+			h.t.Errorf("stop_borrowed_workers_before_quiesce still held handoff admission")
+		}
+	}
+	return nil
+}
+
+// Hard-won: #1639: cross-target Move held daemon upgrade admission across resumable phases.
+func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !taInChild(t, "MJ_MOVE_HANDOFF_YIELD_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "checkout")
+	sourceHome := filepath.Join(dir, "source-home")
+	destHome := filepath.Join(dir, "dest-home")
+	for _, path := range []string{checkout, sourceHome, destHome} {
+		requireNoError(t, os.MkdirAll(path, 0o777))
+	}
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
+	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindClaude, destHome)
+	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+
+	session := store.CheckpointTestSession("sess-move-yield")
+	session.HarnessKind = core.HarnessKindClaude
+	session.State = core.SessionStateRunning
+	session.LastProfile = "source"
+	session.TargetTemplateID = "local-bare"
+	session.ProjectDirectory = &checkout
+	requireNoError(t, store.SaveSession(&session))
+
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.Sessions.Insert(session.ID, session)
+
+	operation := SourceRecoveryOperation(&session)
+	operation.InPlace = false
+	operation.Phase = core.MovePhaseCapturing
+	requireNoError(t, store.SaveMoveOperation(&operation))
+
+	executor := newHandoffObservingExecutor(t, true)
+
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(session.ID)
+
+	// Handoff closes the gate during stop_borrowed_workers_before_quiesce without waiting;
+	// execute_move fails on end_resumable_work, and finish_move_result
+	// preserves the durable Move as "interrupted" instead of Failed.
+	result := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	if result == nil {
+		t.Fatal("the Move must fail when the handoff has closed the gate")
+	}
+	if !executor.shutdown.Load() {
+		t.Fatal("the executor must have been marked interrupted")
+	}
+	if observed := executor.labels(); len(observed) != 1 || len(observed[0]) != 0 {
+		t.Fatalf("observed labels = %v, want [[]]", observed)
+	}
+
+	// finish_move_result preserves the durable Move as "interrupted" when
+	// shutdown_interrupted() is set even if the process-global gate is open.
+	outcome, err := controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: result}, executor)
+	requireNoError(t, err)
+	if outcome.Outcome != "interrupted" {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	stored, err := store.LoadMoveOperation(session.ID)
+	requireNoError(t, err)
+	if stored == nil {
+		t.Fatal("the interrupted Move is not stored")
+	}
+	if !stored.IsActive() {
+		t.Fatalf("interrupted cross-target Move must remain active for recovery: %+v", stored)
+	}
+
+	// Next daemon's startup recovery resumes the interrupted Capturing Move
+	// by re-entering execute_move (running stop_borrowed_workers_before_quiesce again)
+	// instead of failing and demanding an explicit retry.
+	recoveryExecutor := newHandoffObservingExecutor(t, true)
+	recovered, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, recoveryExecutor, &channels.Control)
+	requireNoError(t, err)
+	if recovered.Outcome != "interrupted" {
+		t.Fatalf("recovered = %+v", recovered)
+	}
+	if observed := recoveryExecutor.labels(); len(observed) != 1 || len(observed[0]) != 0 {
+		t.Fatalf("recovery must resume execute_move through stop_borrowed_workers_before_quiesce: %v", observed)
+	}
+
+	// An interrupted Transferring cross-target Move (with Stopped source
+	// and retained snapshot) also resumes transfer on recovery instead of
+	// rolling back to Failed, while a user-cancelled one still rolls back.
+	stopped := session
+	stopped.State = core.SessionStateStopped
+	stopped.Target = nil
+	requireNoError(t, store.SaveSession(&stopped))
+	controller.State.Sessions.Insert(stopped.ID, stopped)
+	transferring := SourceRecoveryOperation(&stopped)
+	transferring.InPlace = false
+	transferring.Phase = core.MovePhaseTransferring
+	recoverySession := stopped
+	transferring.RecoverySession = &recoverySession
+	transferring.SourceSnapshot = &core.MoveSourceSnapshot{
+		ArchivePath:       filepath.Join(dir, "missing-snapshot.hel.zip"),
+		Sha256:            strings.Repeat("a", 64),
+		Manifest:          nil,
+		QueuedPrompts:     []core.CanonicalQueuedPrompt{},
+		Mailbox:           nil,
+		UncertainSteering: nil,
+	}
+	requireNoError(t, store.SaveMoveOperation(&transferring))
+	transferExecutor := newHandoffObservingExecutor(t, false)
+	resumedTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control)
+	requireNoError(t, err)
+	resumedError := ""
+	if resumedTransfer.Error != nil {
+		resumedError = *resumedTransfer.Error
+	}
+	if strings.Contains(resumedError, "destination restoration was interrupted") {
+		t.Fatalf("non-cancelled Transferring recovery must continue into execute_move rather than rolling back: %+v", resumedTransfer)
+	}
+
+	transferring.CancellationRequested = true
+	requireNoError(t, store.SaveMoveOperation(&transferring))
+	cancelledTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control)
+	requireNoError(t, err)
+	if cancelledTransfer.Outcome != "cancelled" {
+		t.Fatalf("cancelled transfer = %+v", cancelledTransfer)
+	}
+
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+}
+
+func TestRecoveringAReadyCrossTargetMoveRetiresClosedSourceTranscripts(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !taInChild(t, "MJ_MOVE_CLOSED_CHILD_RECOVERY", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	sessionID := "recovering-move-parent"
+	parent := store.CheckpointTestSession(sessionID)
+	parent.State = core.SessionStateRunning
+	parent.LastProfile = "source"
+	parent.TargetTemplateID = "local-bare"
+	// This source has a registered environment and no worker to retire.
+	parent.Target = nil
+	parent.Checkpoint = nil
+	requireNoError(t, store.SaveSession(&parent))
+	register := func(id string) {
+		record := parent
+		record.ID = id
+		record.State = core.SessionStateStopped
+		var relation core.SubagentRecord
+		requireNoError(t, json.Unmarshal(taSubagentRegistrationJSON(id, sessionID, parent.CreatedAt), &relation))
+		requireNoError(t, store.SaveSubagentSession(&record, &relation))
+	}
+	register("source-borrower")
+	operation := SourceRecoveryOperation(&parent)
+	operation.Phase = core.MovePhaseDestinationStarting
+	requireNoError(t, store.SaveMoveOperation(&operation))
+
+	destination := parent
+	destination.LastProfile = "destination"
+	destination.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, sessionID)}
+	// Reserve a distinct destination using the same environment transition
+	// as resuming a reclaimed source with a new worker placement.
+	source, err := store.SessionEnvironment(sessionID)
+	requireNoError(t, err)
+	if source == nil {
+		t.Fatal("the source has no registered environment")
+	}
+	_, _, err = store.BeginEnvironmentRetirement(source.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(source.ID))
+	destination.State = core.SessionStateProvisioning
+	requireNoError(t, store.SaveSession(&destination))
+	destination.State = core.SessionStateRunning
+	requireNoError(t, store.SaveLifecycleSession(&destination))
+	register("destination-borrower")
+	current, err := store.SessionEnvironment(sessionID)
+	requireNoError(t, err)
+	if current == nil || current.ID == source.ID {
+		t.Fatalf("the destination did not reserve a distinct environment: %+v", current)
+	}
+
+	controller, err := ControllerLoad()
+	requireNoError(t, err)
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(sessionID)
+	// Recovery will fail at queue admission because there is no relay fixture
+	// on the ready destination. The ownership cut precedes queue admission.
+	_, err = controller.RecoverMoveManagedControlled(ctx, &admission, operation, core.ProcessExecutor{}, &channels.Control)
+	requireNoError(t, err)
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	stored, err := store.LoadMoveOperation(sessionID)
+	requireNoError(t, err)
+	if stored == nil {
+		t.Fatal("the Move is no longer stored")
+	}
+	if !stored.QueueAdmissionStarted {
+		t.Fatalf("%+v", stored)
+	}
+	gone, err := store.LoadSessionRecord("source-borrower")
+	requireNoError(t, err)
+	if gone != nil {
+		t.Fatalf("the source borrower's transcript survived: %+v", gone)
+	}
+	kept, err := store.LoadSessionRecord("destination-borrower")
+	requireNoError(t, err)
+	if kept == nil {
+		t.Fatal("the destination borrower was retired")
+	}
+}
+
+// taSubagentRegistrationJSON is the relation of the closed-source recovery
+// test, which differs from taSubagentJSON in its task name and prompt.
+func taSubagentRegistrationJSON(childID string, parentID string, createdAt string) []byte {
+	encoded, err := json.Marshal(map[string]any{
+		"child_session_id":  childID,
+		"parent_session_id": parentID,
+		"task_name":         "test",
+		"profile_id":        "source",
+		"working_directory": "",
+		"initial_prompt":    "test",
+		"request_key":       childID,
+		"created_at":        createdAt,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return encoded
+}
