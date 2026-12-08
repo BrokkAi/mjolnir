@@ -5,15 +5,20 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -227,44 +232,723 @@ func (c *Controller) SuspendWaitIsWorkerOwned(sessionID string) bool {
 	return false
 }
 
+// Port of controller.rs `Controller::ensure_supported_on_windows_target`, which
+// controller.go does not have.
+//
+// Refuse `operation` for a session that runs on a Windows host, or for a
+// move or resume toward one (`destination`), before anything is
+// mutated or probed. A Windows worker cannot yet checkpoint, suspend,
+// resume or move, and their POSIX commands would only fail later.
+//
+// GAP: `core.SshConnection` has no `os` field (Rust's `SshHostOs`), so no
+// target the Go config can express is a Windows host and this never refuses.
+func (c *Controller) ensureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
+	return nil
+}
+
 func (c *Controller) explicitSuspendExportPolicyWithExecutor(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::explicit_suspend_export_policy_with_executor")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return 0, fmt.Errorf("unknown session %s", sessionID)
+	}
+	owns, known := c.State.OwnsEnvironment(sessionID)
+	if !known {
+		return 0, errors.New("session has no environment binding")
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if _, hasDirectory := checkout.ProjectDirectory(); owns && !hasDirectory {
+		_, cutoff, err := sessionHistoryCutoff(session)
+		if err != nil {
+			return 0, err
+		}
+		if cutoff {
+			return checkpointExportPolicyOriginDeltaCutoff, nil
+		}
+	}
+	originDelta := false
+	switch checkout := checkout.(type) {
+	case core.CheckoutManagedWorktree:
+		if checkout.Worktree.UsesOriginDeltaSuspend() {
+			originDelta, err = originDeltaSuspendApplies(c, sessionID, executor)
+		}
+	case core.CheckoutManagedWorkspace:
+		if owns && session.Target != nil {
+			originDelta, err = originDeltaSuspendApplies(c, sessionID, executor)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if originDelta {
+		return checkpointExportPolicyOriginDelta, nil
+	}
+	if _, attached := checkout.(core.CheckoutAttached); attached &&
+		!(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+		return checkpointExportPolicyOriginDeltaRaw, nil
+	}
+	return checkpointExportPolicyReuseUnchangedArchive, nil
+}
+
+// Rust: the `#[cfg(test)]` `explicit_suspend_export_policy`.
+func (c *Controller) explicitSuspendExportPolicy(sessionID string) (checkpointExportPolicy, error) {
+	return c.explicitSuspendExportPolicyWithExecutor(sessionID, core.ProcessExecutor{})
 }
 
 // Preflight and remediation must inspect the same repository set.
 func (c *Controller) suspendRepositorySpecs(sessionID string, executor core.CommandExecutor) ([]core.WorkerPreflightRepo, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_repository_specs")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, errors.New("unknown session")
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	exportPolicy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+	if err != nil {
+		return nil, err
+	}
+	var repoSpecs []core.WorkerPreflightRepo
+	switch exportPolicy {
+	case checkpointExportPolicyOriginDelta:
+		switch checkout := checkout.(type) {
+		case core.CheckoutManagedWorktree:
+			keepDir := checkpoint.CheckoutKeepDir(checkout.Worktree.WorktreeRoot)
+			repo := core.WorkerPreflightRepo{
+				AcceptedOriginOverride: false,
+				ID:                     HostCheckoutRepository,
+				Path:                   checkout.Worktree.WorktreeRoot,
+				Raw:                    false,
+				ExcludeCommits:         nil,
+				KeepDir:                &keepDir,
+			}
+			if override, ok := managedOriginOverride(checkout.Worktree); ok {
+				repo.OriginOverride = &override
+			}
+			repoSpecs = []core.WorkerPreflightRepo{repo}
+		case core.CheckoutManagedWorkspace:
+			bundle := session.ProjectBundle(&c.Config)
+			if bundle == nil {
+				return nil, errors.New("session bundle is missing")
+			}
+			backend, _, err := c.workerPlacement(context.Background(), sessionID)
+			if err != nil {
+				return nil, err
+			}
+			workspaceRoot := targets.WorkspaceRoot(&backend, session.ContainerWorkspace, session.ID)
+			for _, repository := range bundle.Repositories {
+				path := core.Join(workspaceRoot, repository.Destination)
+				keepDir := checkpoint.CheckoutKeepDir(path)
+				repoSpecs = append(repoSpecs, core.WorkerPreflightRepo{
+					AcceptedOriginOverride: false,
+					ID:                     repository.ID,
+					KeepDir:                &keepDir,
+					Path:                   path,
+					Raw:                    false,
+					ExcludeCommits:         nil,
+					OriginOverride:         nil,
+				})
+			}
+		}
+	case checkpointExportPolicyOriginDeltaCutoff:
+		cutoff, hasCutoff, err := sessionHistoryCutoff(session)
+		if err != nil {
+			return nil, err
+		}
+		excludeCommits := []string{}
+		if hasCutoff {
+			excludeCommits = append(excludeCommits, cutoff.Head)
+			if cutoff.Base != nil && !slices.Contains(excludeCommits, *cutoff.Base) {
+				excludeCommits = append(excludeCommits, *cutoff.Base)
+			}
+		}
+		cutoffRepo := func(id string, path string, exclude []string) core.WorkerPreflightRepo {
+			keepDir := checkpoint.CheckoutKeepDir(path)
+			return core.WorkerPreflightRepo{
+				AcceptedOriginOverride: false,
+				ID:                     id,
+				KeepDir:                &keepDir,
+				Path:                   path,
+				Raw:                    false,
+				ExcludeCommits:         &exclude,
+				OriginOverride:         nil,
+			}
+		}
+		switch checkout := checkout.(type) {
+		case core.CheckoutManagedWorktree:
+			repoSpecs = []core.WorkerPreflightRepo{cutoffRepo(HostCheckoutRepository, checkout.Worktree.WorktreeRoot, excludeCommits)}
+		case core.CheckoutAttached:
+			repoSpecs = []core.WorkerPreflightRepo{cutoffRepo(HostCheckoutRepository, checkout.Path, excludeCommits)}
+		case core.CheckoutManagedWorkspace:
+			if bundle := session.ProjectBundle(&c.Config); bundle != nil {
+				backend, _, err := c.workerPlacement(context.Background(), sessionID)
+				if err != nil {
+					return nil, err
+				}
+				workspaceRoot := targets.WorkspaceRoot(&backend, session.ContainerWorkspace, session.ID)
+				for _, repository := range bundle.Repositories {
+					repoSpecs = append(repoSpecs, cutoffRepo(repository.ID, core.Join(workspaceRoot, repository.Destination), slices.Clone(excludeCommits)))
+				}
+			} else {
+				fallbackID := "workspace"
+				if session.Checkout != nil {
+					fallbackID = session.Checkout.RepositoryID
+				}
+				if session.Target != nil {
+					if backend, err := targets.BackendLocator(session.Target, session, &c.Config); err == nil {
+						path := targets.WorkspaceRoot(&backend, nil, sessionID)
+						repoSpecs = append(repoSpecs, cutoffRepo(fallbackID, path, slices.Clone(excludeCommits)))
+					}
+				}
+			}
+		}
+	case checkpointExportPolicyOriginDeltaRaw:
+		if directory, ok := checkout.ProjectDirectory(); ok {
+			repoSpecs = []core.WorkerPreflightRepo{{
+				AcceptedOriginOverride: false,
+				ID:                     HostCheckoutRepository,
+				Path:                   directory,
+				Raw:                    true,
+				ExcludeCommits:         nil,
+				KeepDir:                nil,
+				OriginOverride:         nil,
+			}}
+		}
+	}
+	return repoSpecs, nil
 }
 
 func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.CommandExecutor) (core.ResolveSuspendBlockersResponse, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::resolve_suspend_blockers")
+	repositories, err := c.suspendRepositorySpecs(sessionID, executor)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	spec := core.WorkerResolveBlockersSpec{Repositories: repositories}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.ResolveSuspendBlockersResponse{}, errors.New("unknown session")
+	}
+	var result core.WorkerResolveBlockersResult
+	remote := false
+	if session.Target != nil {
+		_, local := session.Target.(core.TargetLocatorLocalBare)
+		remote = !local
+	}
+	if remote {
+		backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+		body, err := core.SerdeJSON(spec)
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+		result, err = func() (core.WorkerResolveBlockersResult, error) {
+			command, err := sessionruntime.ResolveSuspendBlockersStdinCommand(&backend, sessionID)
+			if err != nil {
+				return core.WorkerResolveBlockersResult{}, err
+			}
+			output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+			if err != nil {
+				return core.WorkerResolveBlockersResult{}, err
+			}
+			if output.Status != 0 &&
+				strings.Contains(core.LossyUTF8(output.Stderr), "unrecognized subcommand 'resolve-suspend-blockers'") {
+				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+				staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+				defer staging.Close()
+				command, err := sessionruntime.ResolveSuspendBlockersStdinCommandWithBinary(&backend, sessionID, staging.Name())
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+				output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+			}
+			if output.Status != 0 {
+				return core.WorkerResolveBlockersResult{}, fmt.Errorf("resolve suspend blockers failed: %s", core.LossyUTF8(output.Stderr))
+			}
+			var decoded core.WorkerResolveBlockersResult
+			if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
+				return core.WorkerResolveBlockersResult{}, fmt.Errorf("decode resolve suspend blockers result: %w", err)
+			}
+			return decoded, nil
+		}()
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+	} else {
+		git := executorGitLocal(executor)
+		result, err = checkpoint.ResolveWorkerSuspendBlockers(&git, &spec)
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+	}
+	preflight, err := c.SuspendPreflight(sessionID, false, false, false, executor)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	return core.ResolveSuspendBlockersResponse{
+		ClearedHiddenPaths: result.ClearedHiddenPaths,
+		MovedWorktrees:     result.MovedWorktrees,
+		SkippedWorktrees:   result.SkippedWorktrees,
+		Preflight:          preflight,
+	}, nil
 }
 
 func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, executor core.CommandExecutor) (core.SuspendPreflight, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_preflight")
+	preflight, _, err := c.checkpointPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, preflightCapture{}, executor)
+	return preflight, err
 }
 
 func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, []struct {
 	V0 string
 	V1 uint64
 }, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::checkpoint_preflight")
+	if err := c.ensureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
+		return core.SuspendPreflight{}, nil, err
+	}
+	moveKeep, acceptedOrigins := capture.V0, capture.V1
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return core.SuspendPreflight{}, nil, fmt.Errorf("unknown session %s", sessionID)
+	}
+	session := *current
+	var existingCheckpoint *core.ExistingCheckpointSummary
+	if session.Checkpoint != nil {
+		verified := verifyInstalledCheckpointGate(sessionID, session.Checkpoint) == nil
+		var ageSeconds *uint64
+		if created, err := time.Parse(time.RFC3339, session.Checkpoint.CreatedAt); err == nil {
+			age := uint64(0)
+			if elapsed := int64(time.Since(created) / time.Second); elapsed > 0 {
+				age = uint64(elapsed)
+			}
+			ageSeconds = &age
+		}
+		createdAt := session.Checkpoint.CreatedAt
+		existingCheckpoint = &core.ExistingCheckpointSummary{
+			Verified:   verified,
+			CreatedAt:  &createdAt,
+			AgeSeconds: ageSeconds,
+		}
+	}
+
+	preflight := core.SuspendPreflight{
+		AcceptedOrigins:         map[string]core.AcceptedOrigin{},
+		SessionID:               sessionID,
+		OwningChildrenToSuspend: uint64(len(c.State.SuspendableOwnedChildIDs(sessionID))),
+		ExistingCheckpoint:      existingCheckpoint,
+	}
+
+	if withoutCheckpoint || historyOnly {
+		return preflight, nil, nil
+	}
+
+	isRemoteTarget := false
+	if session.Target != nil {
+		_, local := session.Target.(core.TargetLocatorLocalBare)
+		isRemoteTarget = !local
+	}
+	repoSpecs, err := c.suspendRepositorySpecs(sessionID, executor)
+	if err != nil {
+		return core.SuspendPreflight{}, nil, err
+	}
+	if acceptedOrigins != nil {
+		for index := range repoSpecs {
+			if origin, ok := (*acceptedOrigins)[repoSpecs[index].ID]; ok && origin.Kind == core.AcceptedOriginKindURL {
+				url := origin.URL
+				repoSpecs[index].OriginOverride = &url
+				repoSpecs[index].AcceptedOriginOverride = true
+			}
+		}
+	}
+
+	if len(repoSpecs) != 0 {
+		if isRemoteTarget {
+			backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			root, err := core.WorkerRoot(&backend, sessionID)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			buildProbe, err := core.CommandOnLocator(
+				core.SshTrafficClassControl,
+				&backend,
+				sessionID,
+				[]string{root + "/hel", "worker", "build-id"},
+				"identify worker preflight protocol",
+			)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			// An exact current build has protocol 105. Unknown builds keep
+			// receiving the old preflight shape, which they can parse.
+			probed, probeErr := executor.Execute(&buildProbe)
+			includeOrigins := probeErr == nil && probed.Status == 0 &&
+				strings.TrimSpace(core.LossyUTF8(probed.Stdout)) == core.WorkerBuildID()
+			workerRepositories := slices.Clone(repoSpecs)
+			if !includeOrigins {
+				for index := range workerRepositories {
+					workerRepositories[index].AcceptedOriginOverride = false
+				}
+			}
+			workerSpec := core.WorkerSuspendPreflightSpec{
+				SessionID:      sessionID,
+				Repositories:   workerRepositories,
+				DryRun:         dryRun,
+				IncludeOrigins: includeOrigins,
+			}
+			specBytes, err := core.SerdeJSON(workerSpec)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			workerResult, err := func() (core.WorkerSuspendPreflightResult, error) {
+				command, err := sessionruntime.SuspendPreflightStdinCommand(&backend, sessionID)
+				if err != nil {
+					return core.WorkerSuspendPreflightResult{}, err
+				}
+				output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
+				if err != nil {
+					return core.WorkerSuspendPreflightResult{}, err
+				}
+				if output.Status != 0 {
+					stderr := core.LossyUTF8(output.Stderr)
+					if strings.Contains(stderr, "unrecognized subcommand") && strings.Contains(stderr, "suspend-preflight") {
+						// Pre-upgrade SSH/container workers lack `suspend-preflight`.
+						// Stage the current worker binary beside `{root}/hel` without
+						// disturbing the running worker, run preflight once, and let
+						// the prepared binary's close remove the temporary copy.
+						worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
+						}
+						staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
+						}
+						defer staging.Close()
+						stagedCommand, err := sessionruntime.SuspendPreflightStdinCommandWithBinary(&backend, sessionID, staging.Name())
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, err
+						}
+						output, err = executor.ExecuteWithStdin(&stagedCommand, bytes.NewReader(specBytes))
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, err
+						}
+					}
+				}
+				if output.Status != 0 {
+					stderr := core.LossyUTF8(output.Stderr)
+					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("target suspend-preflight failed (status %d): %s", output.Status, strings.TrimSpace(stderr))
+				}
+				var decoded core.WorkerSuspendPreflightResult
+				if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
+					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("decode target suspend-preflight result: %w", err)
+				}
+				return decoded, nil
+			}()
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			preflight.Untracked = workerResult.Untracked
+			for _, repo := range repoSpecs {
+				var accepted core.AcceptedOrigin
+				var reported *string
+				present := false
+				if workerResult.AcceptedOrigins != nil {
+					reported, present = (*workerResult.AcceptedOrigins)[repo.ID]
+				}
+				switch {
+				case present && reported != nil:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *reported}
+				case present:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+				// Before 105 the inventory omitted origins. Passing a managed
+				// inventory proves an origin was present; raw is retained and
+				// cutoff capture uses explicit commits instead of a remote.
+				case repo.Raw || repo.ExcludeCommits != nil:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNotAccepted}
+				default:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
+				}
+				preflight.AcceptedOrigins[repo.ID] = accepted
+			}
+			preflight.NestedRepositories = workerResult.NestedRepositories
+			preflight.UntrackedStashes = workerResult.UntrackedStashes
+			preflight.KeepDirEntries = workerResult.KeepDirEntries
+			preflight.KeepDirBytes = workerResult.KeepDirBytes
+			preflight.Operations = workerResult.Operations
+			preflight.Raw = workerResult.Raw
+			preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
+			for _, blocker := range workerResult.Blockers {
+				blocker.Kind = blocker.NormalizedKind()
+				preflight.Blockers = append(preflight.Blockers, blocker)
+			}
+			preflight.DryRun = workerResult.DryRun
+		} else {
+			git := executorGitLocal(executor)
+			var gitDeltaTotal *uint64
+			if dryRun {
+				gitDeltaTotal = new(uint64)
+			}
+			var gitDeltaUnavailable *string
+			var totalKeepBytes uint64
+
+			for _, repo := range repoSpecs {
+				var input checkpoint.RepositoryInput
+				var err error
+				switch {
+				case repo.Raw:
+					input = checkpoint.RawSnapshotInput(repo.ID, repo.Path, nil, nil, "")
+				case repo.ExcludeCommits != nil:
+					input, err = checkpoint.CutoffSnapshotInput(repo.ID, repo.Path, &sessionID, slices.Clone(*repo.ExcludeCommits), "")
+				default:
+					input, err = checkpoint.ManagedCloneSnapshotInput(repo.ID, repo.Path, &sessionID, "", repo.OriginOverride)
+				}
+				if err != nil {
+					return core.SuspendPreflight{}, nil, err
+				}
+				input.KeepDir = repo.KeepDir
+				inventories, err := checkpoint.SessionInventoryWithAcceptedOrigin(&git, []checkpoint.RepositoryInput{input}, repo.AcceptedOriginOverride)
+				if err != nil {
+					return core.SuspendPreflight{}, nil, err
+				}
+				inventory, ok := inventories[input.ID]
+				if !ok {
+					return core.SuspendPreflight{}, nil, errors.New("session inventory returned no repository")
+				}
+				if inventory.ObservedOrigin != nil {
+					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *inventory.ObservedOrigin}
+				} else {
+					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+				}
+				if input.KeepDir != nil {
+					keepEntries, keepBytes, err := checkpoint.ScanKeepDir(inventory.Checkout, *input.KeepDir)
+					if err != nil {
+						return core.SuspendPreflight{}, nil, err
+					}
+					preflight.KeepDirEntries = append(preflight.KeepDirEntries, keepEntries...)
+					totalKeepBytes = core.SaturatingAddUint64(totalKeepBytes, keepBytes)
+				}
+				if dryRun && gitDeltaUnavailable == nil {
+					if inventory.Operation != nil {
+						gitDeltaTotal = nil
+						reason := fmt.Sprintf("Git size estimate unavailable during %s", inventory.Operation.Kind)
+						gitDeltaUnavailable = &reason
+					} else if estimate, err := checkpoint.EstimateRepositoryDelta(&git, input); err != nil {
+						gitDeltaTotal = nil
+						reason := "Git size estimate unavailable: " + core.ErrorChain(err)[0]
+						gitDeltaUnavailable = &reason
+					} else if gitDeltaTotal != nil && estimate.TotalBytes != nil {
+						total := core.SaturatingAddUint64(*gitDeltaTotal, *estimate.TotalBytes)
+						gitDeltaTotal = &total
+					} else {
+						gitDeltaTotal = nil
+					}
+				}
+
+				preflight.Untracked = append(preflight.Untracked, inventory.Untracked...)
+				preflight.NestedRepositories = append(preflight.NestedRepositories, inventory.NestedRepositories...)
+				for _, stash := range inventory.UntrackedStashes {
+					preflight.UntrackedStashes = append(preflight.UntrackedStashes, core.SuspendUntrackedStash{
+						Checkout: stash.Checkout,
+						Commit:   stash.Value.Commit,
+						Message:  stash.Value.Message,
+					})
+				}
+				if inventory.Operation != nil {
+					preflight.Operations = append(preflight.Operations, *inventory.Operation)
+				}
+				preflight.Raw = preflight.Raw || inventory.Raw
+				for _, blocker := range inventory.Blockers {
+					paths := make([]string, 0, len(blocker.Paths))
+					for _, path := range blocker.Paths {
+						if !filepath.IsAbs(path.Value) && path.Checkout.CheckoutPath != "" {
+							paths = append(paths, core.Join(path.Checkout.CheckoutPath, path.Value))
+						} else {
+							paths = append(paths, path.Value)
+						}
+					}
+					preflight.Blockers = append(preflight.Blockers, core.SuspendBlocker{
+						Kind:   checkpoint.SnapshotRefusedKindCode(blocker.Kind),
+						Paths:  paths,
+						Remedy: blocker.Remedy,
+					})
+				}
+			}
+
+			preflight.KeepDirBytes = totalKeepBytes
+			if dryRun {
+				preflight.DryRun = &core.DryRunEstimate{
+					GitDeltaBytes:             gitDeltaTotal,
+					GitDeltaUnavailableReason: gitDeltaUnavailable,
+					SessionStateBytes:         nil,
+					KeepDirBytes:              totalKeepBytes,
+					TransferRoute:             nil,
+				}
+			}
+		}
+	} else if dryRun {
+		preflight.DryRun = &core.DryRunEstimate{
+			GitDeltaBytes:             nil,
+			GitDeltaUnavailableReason: nil,
+			SessionStateBytes:         nil,
+			KeepDirBytes:              0,
+			TransferRoute:             nil,
+		}
+	}
+
+	var skipKeepSizes []struct {
+		V0 string
+		V1 uint64
+	}
+	if moveKeep != nil {
+		for _, path := range moveKeep.SkippedPaths() {
+			skipKeepSizes = append(skipKeepSizes, struct {
+				V0 string
+				V1 uint64
+			}{path, 0})
+		}
+		keepRoots := map[string]string{}
+		for _, repo := range repoSpecs {
+			if repo.KeepDir != nil {
+				keepRoots[repo.ID] = *repo.KeepDir
+			}
+		}
+		retained := make([]core.KeepDirEntry, 0, len(preflight.KeepDirEntries))
+		for _, entry := range preflight.KeepDirEntries {
+			root, ok := keepRoots[entry.Checkout.RepositoryID]
+			if !ok {
+				retained = append(retained, entry)
+				continue
+			}
+			if relative, ok := moveKeep.RelativePath(root, entry.Path); ok {
+				for index := range skipKeepSizes {
+					if core.PathStartsWith(relative, skipKeepSizes[index].V0) {
+						skipKeepSizes[index].V1 = core.SaturatingAddUint64(skipKeepSizes[index].V1, entry.Bytes)
+					}
+				}
+			}
+			if !moveKeep.Carries(root, entry.Path) {
+				retained = append(retained, entry)
+			}
+		}
+		preflight.KeepDirEntries = retained
+		preflight.KeepDirBytes = 0
+		for _, entry := range preflight.KeepDirEntries {
+			preflight.KeepDirBytes += entry.Bytes
+		}
+		if preflight.DryRun != nil {
+			preflight.DryRun.KeepDirBytes = preflight.KeepDirBytes
+		}
+	}
+	return preflight, skipKeepSizes, nil
 }
 
 func (c *Controller) PreflightOriginDeltaSuspension(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::preflight_origin_delta_suspension")
+	return c.checkOriginDeltaPreflight(sessionID, consent, nil, nil, executor)
 }
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::check_origin_delta_preflight")
+	if consent.WithoutCheckpoint || consent.HistoryOnly {
+		return map[string]core.AcceptedOrigin{}, nil
+	}
+	policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+	if err != nil {
+		return nil, err
+	}
+	capture := preflightCapture{V0: moveKeep, V1: acceptedOrigins}
+	if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+		preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
+		if err != nil {
+			return nil, err
+		}
+		return preflight.AcceptedOrigins, nil
+	}
+	preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
+	if err != nil {
+		return nil, err
+	}
+	if preflight.HasBlockers() {
+		return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
+	}
+	for index := range preflight.Operations {
+		operation := &preflight.Operations[index]
+		if !consent.AbortOperations.Covers(operation) {
+			return nil, core.RefusalPrecondition(fmt.Sprintf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind))
+		}
+	}
+	var uncoveredPaths []string
+	shown := preflight.ShownUntrackedConsent()
+	if shown.Kind != core.ConsentShown {
+		shown.Shown = nil
+	}
+	for index := range shown.Shown {
+		item := &shown.Shown[index]
+		if consent.DiscardUntracked.Covers(item) {
+			continue
+		}
+		var display string
+		switch item.Kind {
+		case core.UntrackedItemPath, core.UntrackedItemNestedRepository:
+			display = item.Path
+		case core.UntrackedItemKeepDirFile:
+			display = ".mj/keep/" + item.Path
+		case core.UntrackedItemStash:
+			display = fmt.Sprintf("stash %s (%s)", item.Commit[:min(len(item.Commit), 8)], item.Message)
+		}
+		uncoveredPaths = append(uncoveredPaths, display)
+	}
+	if len(uncoveredPaths) != 0 {
+		formatRefusal := core.FormatUntrackedRefusal
+		if moveKeep != nil {
+			formatRefusal = core.FormatMoveUntrackedRefusal
+		}
+		return nil, core.RefusalPrecondition(formatRefusal(len(uncoveredPaths), uncoveredPaths))
+	}
+	return preflight.AcceptedOrigins, nil
 }
 
 func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::record_origin_delta_suspend_acceptance")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return errors.New("unknown session")
+	}
+	parked := session.State == core.SessionStateParked
+	if !parked {
+		policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+		if err != nil {
+			return err
+		}
+		if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+			return nil
+		}
+	}
+	attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
+	if err != nil {
+		return err
+	}
+	return attempt.accept(executor, parked)
 }
 
 func (c *Controller) ClearOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::clear_origin_delta_suspend_acceptance")
+	backend, _, err := c.workerPlacement(context.Background(), sessionID)
+	if err != nil {
+		return err
+	}
+	return clearSuspendRecordsAtTarget(&backend, sessionID, executor)
 }
 
 // Checkpoint, ask the harness to close, and only then tear down the exact
