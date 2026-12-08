@@ -11,7 +11,10 @@ import (
 
 // Retire the source environment for a Move that has crossed `DestinationOwns`,
 // persisting `MovePhase::SourceRetired` once done. Idempotent across recovery.
-func (c *Controller) retireMoveSourceIfNeeded(operation *core.MoveOperation, executor core.CommandExecutor) error {
+//
+// Changed from the generated declaration: `ctx` carries the worker permit that
+// Rust reads from its task-local in `retire_owned_environment`.
+func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	panic("unported: mj-controller/src/controller/move_session.rs Controller::retire_move_source_if_needed")
 }
 
