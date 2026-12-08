@@ -2263,6 +2263,17 @@ Last 7d · 5966 requests · 78 sessions
             released: Arc::default(),
             starts: Arc::default(),
         };
+        // Releases the parked renewal on every exit, a failed assertion
+        // included: a blocking worker left waiting would hang runtime shutdown
+        // instead of letting the test fail.
+        struct Release(Arc<(Mutex<bool>, std::sync::Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                *self.0.0.lock().unwrap_or_else(|error| error.into_inner()) = true;
+                self.0.1.notify_all();
+            }
+        }
+        let release = Release(executor.released.clone());
         let holder = {
             let home = home.path().to_path_buf();
             let executor = executor.clone();
@@ -2297,13 +2308,11 @@ Last 7d · 5966 requests · 78 sessions
         );
         tokio::pin!(request);
         // The request waits for the slot long enough for the login to expire.
-        assert!(
-            tokio::time::timeout(Duration::from_millis(400), &mut request)
-                .await
-                .is_err()
-        );
-        *executor.released.0.lock().unwrap() = true;
-        executor.released.1.notify_all();
+        let waited = tokio::time::timeout(Duration::from_millis(400), &mut request)
+            .await
+            .is_err();
+        drop(release);
+        assert!(waited, "the usage request did not wait for the slot");
         request.await.unwrap();
         // The holder's own check fails: the login it wrote expired meanwhile.
         assert!(holder.await.unwrap().is_err());
