@@ -4,10 +4,16 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // One immediate sync and notice per session per cooldown for an empty prompt
@@ -34,22 +40,166 @@ type CredentialSyncSignalTracker struct {
 }
 
 func (c *CredentialSyncSignalTracker) Observe(sessionID string, profileID string, signalArg core.CredentialSyncSignal) {
-	panic("unported: mj-daemon/src/pollers/credential_sync.rs CredentialSyncSignalTracker::observe")
+	if handled, found := c.handledOrdinals[sessionID]; found && handled >= signalArg.Ordinal {
+		return
+	}
+	if c.pending == nil {
+		c.pending = map[string]pendingCredentialSync{}
+	}
+	pending := pendingCredentialSync{signal: signalArg, profileID: profileID}
+	// A vacant entry takes the signal, and so does one whose ordinal is not
+	// newer than this one; a newer pending signal stays.
+	if existing, found := c.pending[sessionID]; !found || existing.signal.Ordinal <= pending.signal.Ordinal {
+		c.pending[sessionID] = pending
+	}
 }
 
 func (c *CredentialSyncSignalTracker) drainDue(now time.Time) []struct {
 	V0 string
 	V1 core.CredentialSyncCause
 } {
-	panic("unported: mj-daemon/src/pollers/credential_sync.rs CredentialSyncSignalTracker::drain_due")
+	due := []string{}
+	for sessionID, pending := range c.pending {
+		if pending.signal.Reason == core.CredentialSyncReasonAuthenticationFailure {
+			due = append(due, sessionID)
+			continue
+		}
+		// saturating_duration_since: an attempt that is not behind now has
+		// waited no time.
+		if previous, found := c.lastAttempts[sessionID]; !found || now.Sub(previous) >= ImmediateCredentialSyncCooldown {
+			due = append(due, sessionID)
+		}
+	}
+	// A BTreeMap walks its keys in order.
+	sort.Strings(due)
+	drained := make([]struct {
+		V0 string
+		V1 core.CredentialSyncCause
+	}, 0, len(due))
+	if len(due) > 0 {
+		if c.handledOrdinals == nil {
+			c.handledOrdinals = map[string]uint64{}
+		}
+		if c.lastAttempts == nil {
+			c.lastAttempts = map[string]time.Time{}
+		}
+	}
+	for _, sessionID := range due {
+		pending := c.pending[sessionID]
+		delete(c.pending, sessionID)
+		c.handledOrdinals[sessionID] = pending.signal.Ordinal
+		c.lastAttempts[sessionID] = now
+		drained = append(drained, struct {
+			V0 string
+			V1 core.CredentialSyncCause
+		}{pending.profileID, core.CredentialSyncCause{
+			SessionID:        sessionID,
+			Ordinal:          pending.signal.Ordinal,
+			Reason:           pending.signal.Reason,
+			LoginFingerprint: pending.signal.LoginFingerprint,
+		}})
+	}
+	return drained
 }
 
 func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credentialSync *core.CredentialSyncHandle, rejected *controller.Mutex[core.RejectedLogins], now time.Time) {
-	panic("unported: mj-daemon/src/pollers/credential_sync.rs schedule_due_credential_syncs")
+	for _, due := range tracker.drainDue(now) {
+		profileID, cause := due.V0, due.V1
+		logins := rejected.Lock()
+		if credentialSync.SyncProfileNow(profileID, &cause) {
+			logins.Accept(profileID, &cause)
+		}
+		rejected.Unlock()
+	}
 }
 
 func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile) (core.LoginFingerprint, error) {
-	panic("unported: mj-daemon/src/pollers/credential_sync.rs current_profile_login")
+	kind := profile.Kind
+	if kind == core.HarnessKindClaude {
+		// A plain read (also for the Keychain): only the sync pass reads under
+		// the native lock and creates a refusal; this re-checks it and may lag.
+		if token := sessionruntime.CurrentClaudeAccessToken(ctx, profile); token != nil {
+			return core.LoginFingerprintAccessToken{Value: *token}, nil
+		}
+		return nil, nil
+	}
+	file, ok := kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreFile)
+	if !ok {
+		return nil, nil
+	}
+	copied := *profile
+	type reading struct {
+		login core.LoginFingerprint
+		err   error
+	}
+	read, err := core.SpawnBlockingIn(ctx, func() reading {
+		// Codex's auth scheme comes from its config file.
+		if !copied.AuthScheme().UsesNativeLoginFile() {
+			return reading{}
+		}
+		login, err := core.LoginFingerprintReadFile(kind, file.Marker)
+		return reading{login: login, err: err}
+	}).Join(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return read.login, read.err
+}
+
+// A failure key of the notices: the profile, the session (none for a
+// whole-sync failure) and the step (none for a session's whole sync). It
+// orders as Rust's `(String, Option<String>, Option<SyncStep>)` does.
+type credentialFailureKey struct {
+	profile    string
+	hasSession bool
+	session    string
+	hasStep    bool
+	step       core.SyncStep
+}
+
+func credentialFailureKeyOf(profile string, session *string, step *core.SyncStep) credentialFailureKey {
+	key := credentialFailureKey{profile: profile}
+	if session != nil {
+		key.hasSession = true
+		key.session = *session
+	}
+	if step != nil {
+		key.hasStep = true
+		key.step = *step
+	}
+	return key
+}
+
+func (k credentialFailureKey) compare(other credentialFailureKey) int {
+	if byProfile := strings.Compare(k.profile, other.profile); byProfile != 0 {
+		return byProfile
+	}
+	// None sorts before Some.
+	if k.hasSession != other.hasSession {
+		if !k.hasSession {
+			return -1
+		}
+		return 1
+	}
+	if bySession := strings.Compare(k.session, other.session); bySession != 0 {
+		return bySession
+	}
+	if k.hasStep != other.hasStep {
+		if !k.hasStep {
+			return -1
+		}
+		return 1
+	}
+	return int(k.step) - int(other.step)
+}
+
+func sortedCredentialFailureKeys[V any](entries map[credentialFailureKey]V) []credentialFailureKey {
+	keys := make([]credentialFailureKey, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, credentialFailureKey.compare)
+	return keys
 }
 
 // Turns finished credential syncs into UI notices.
@@ -62,15 +212,14 @@ func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile) (cor
 //
 // Rust derives: Debug, Default
 type CredentialSyncNotices struct {
-	lastFailures map[struct {
-		V0 string
-		V1 *string
-		V2 *core.SyncStep
-	}]string
+	lastFailures map[credentialFailureKey]string
 }
 
 func LogCredentialSyncActions(result *core.CredentialSyncResult) {
-	panic("unported: mj-daemon/src/pollers/credential_sync.rs log_credential_sync_actions")
+	sessions := result.CredentialSessions()
+	if sessions > 0 {
+		slog.Info("refreshed harness credentials", "profile_id", result.ProfileID, "sessions", sessions)
+	}
 }
 
 // One credential-sync notice and whether it only reports routine syncs.
@@ -82,6 +231,164 @@ type CredentialNotice struct {
 // The notice with the one decision about how loudly to log it. A routine
 // summary of syncs that went well is not a warning; a failure, an
 // authentication problem, or anything the person has to act on is.
+//
+// Healthy no-op cycles stay out of the UI; only actions, new failures, and
+// answers to an event-triggered reconciliation are worth a notice. A nil
+// loginVerdict is Rust's `None`.
 func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult, state *core.StateState, loginVerdict core.LoginFailureVerdict) (CredentialNotice, bool) {
-	panic("unported: mj-daemon/src/pollers/credential_sync.rs CredentialSyncNotices::leveled_notice")
+	warning := func(text string) (CredentialNotice, bool) {
+		return CredentialNotice{Text: text, Routine: false}, true
+	}
+	// Completed event-triggered syncs always speak. An authentication
+	// failure is handled once per failed turn; only an empty response
+	// waits out the per-session cooldown upstream.
+	if trigger := result.Trigger; trigger != nil {
+		sessionID := trigger.SessionID
+		session := state.SessionNoticeName(sessionID)
+		var syncFailure *string
+		if result.Failure != nil {
+			syncFailure = result.Failure
+		} else {
+			for _, failure := range result.Failures() {
+				if failure.SessionID == sessionID {
+					detail := failure.Detail
+					syncFailure = &detail
+					break
+				}
+			}
+		}
+		if trigger.Reason == core.CredentialSyncReasonAuthenticationFailure {
+			profile := result.ProfileID
+			// The person hears what nothing else will resolve: a refused
+			// login, a reconciliation that failed, or a cause that stays
+			// unknown. A stale login that was or will be replaced by the
+			// renewed one needs nothing from them.
+			var conclusion string
+			_, isRefused := loginVerdict.(core.LoginFailureVerdictRefused)
+			unrefused, isUnrefused := loginVerdict.(core.LoginFailureVerdictUnrefused)
+			_, isRenewed := loginVerdict.(core.LoginFailureVerdictRenewed)
+			switch {
+			case isRefused:
+				conclusion = fmt.Sprintf("the provider refused the login checked during reconciliation. Run `mj login --profile %s`.", profile)
+			case syncFailure != nil:
+				conclusion = fmt.Sprintf("credential reconciliation failed: %s.", *syncFailure)
+			case isRenewed && result.PushedTo(sessionID):
+				slog.Info("the session held a stale login. The renewed login was pushed.",
+					"profile_id", profile, "session_id", sessionID)
+				return CredentialNotice{}, false
+			case isRenewed:
+				slog.Info("the session failed on a stale login. The profile's login has since been renewed.",
+					"profile_id", profile, "session_id", sessionID)
+				return CredentialNotice{}, false
+			case isUnrefused:
+				conclusion = fmt.Sprintf("a refusal of the profile's current login was not established: %s.", unrefused.Reason)
+			default:
+				return CredentialNotice{}, false
+			}
+			return warning(fmt.Sprintf("Auth failure on profile %s (session %s): %s", profile, session, conclusion))
+		}
+		if syncFailure != nil {
+			return warning(fmt.Sprintf("Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.",
+				session, result.ProfileID, *syncFailure))
+		}
+		answered := slices.ContainsFunc(result.Outcomes, func(outcome core.CredentialSyncOutcome) bool {
+			return outcome.SessionID == sessionID
+		})
+		if !answered {
+			return CredentialNotice{}, false
+		}
+		// Either kind of replaced credentials is worth a retry.
+		replaced := slices.ContainsFunc(result.Outcomes, func(outcome core.CredentialSyncOutcome) bool {
+			return outcome.SessionID == sessionID && outcome.Failure == nil &&
+				slices.ContainsFunc(outcome.Actions, func(action core.CredentialSyncAction) bool {
+					return action == core.CredentialSyncActionPushed || action == core.CredentialSyncActionAwsCredentialsPushed
+				})
+		})
+		if replaced {
+			return warning(fmt.Sprintf("Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.",
+				session, result.ProfileID))
+		}
+		return warning(fmt.Sprintf("Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.",
+			session, result.ProfileID))
+	}
+
+	failures := map[credentialFailureKey]string{}
+	if result.Failure != nil {
+		failures[credentialFailureKeyOf(result.ProfileID, nil, nil)] = fmt.Sprintf("Credential sync for profile %s failed: %s", result.ProfileID, *result.Failure)
+	}
+	// Every failure of a step is said: a second one under the same key is
+	// added to the first, never put in its place.
+	details := map[credentialFailureKey][]string{}
+	for _, failure := range result.Failures() {
+		sessionID := failure.SessionID
+		key := credentialFailureKeyOf(result.ProfileID, &sessionID, failure.Step)
+		details[key] = append(details[key], failure.Detail)
+	}
+	for _, key := range sortedCredentialFailureKeys(details) {
+		session := state.SessionNoticeName(key.session)
+		failures[key] = fmt.Sprintf("Credential sync for profile %s (session %s) failed: %s",
+			result.ProfileID, session, strings.Join(details[key], "; "))
+	}
+	// A key that stopped failing is forgotten silently, so the same failure
+	// after a clean cycle is reported again. A result can end only the
+	// failures of the steps it checked: the renewal task's result is about
+	// one session's AWS credentials, and every other result
+	// is about everything but those.
+	for key := range c.lastFailures {
+		if key.profile != result.ProfileID {
+			continue
+		}
+		if _, failing := failures[key]; failing {
+			continue
+		}
+		keep := false
+		if result.Partial {
+			keep = !(key.hasStep && key.step == core.SyncStepAws && key.hasSession &&
+				slices.ContainsFunc(result.Outcomes, func(outcome core.CredentialSyncOutcome) bool {
+					return outcome.SessionID == key.session
+				}))
+		} else {
+			keep = key.hasStep && key.step == core.SyncStepAws
+		}
+		if !keep {
+			delete(c.lastFailures, key)
+		}
+	}
+	// Every key is recorded as reported, so every newly failed step is
+	// said now, in one notice.
+	newMessages := []string{}
+	if c.lastFailures == nil && len(failures) > 0 {
+		c.lastFailures = map[credentialFailureKey]string{}
+	}
+	for _, key := range sortedCredentialFailureKeys(failures) {
+		message := failures[key]
+		if previous, found := c.lastFailures[key]; !found || previous != message {
+			newMessages = append(newMessages, message)
+		}
+		c.lastFailures[key] = message
+	}
+	if len(newMessages) > 0 {
+		return warning(strings.Join(newMessages, " "))
+	}
+
+	parts := []string{}
+	if skills := result.SkillsSessions(); skills > 0 {
+		parts = append(parts, fmt.Sprintf("Synced skills for profile %s to %d session(s).", result.ProfileID, skills))
+	}
+	if githubPushed := result.GithubTokenPushedSessions(); githubPushed > 0 {
+		parts = append(parts, fmt.Sprintf("Synced the GitHub CLI token to %d session(s).", githubPushed))
+	}
+	if githubRemoved := result.GithubTokenRemovedSessions(); githubRemoved > 0 {
+		parts = append(parts, fmt.Sprintf("Removed the GitHub CLI token from %d session(s).", githubRemoved))
+	}
+	if slopcopPushed := result.SlopcopLoginPushedSessions(); slopcopPushed > 0 {
+		parts = append(parts, fmt.Sprintf("Synced the slopcop login to %d session(s).", slopcopPushed))
+	}
+	if slopcopRemoved := result.SlopcopLoginRemovedSessions(); slopcopRemoved > 0 {
+		parts = append(parts, fmt.Sprintf("Removed the slopcop login from %d session(s).", slopcopRemoved))
+	}
+	if len(parts) == 0 {
+		return CredentialNotice{}, false
+	}
+	return CredentialNotice{Text: strings.Join(parts, " "), Routine: true}, true
 }

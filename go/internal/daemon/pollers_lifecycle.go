@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"strings"
+
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -43,11 +45,18 @@ type LifecycleUpdate struct {
 // target still present. Such a record cannot be closed again from the start:
 // its worker is gone, so only recovery can finish it.
 func IsInterruptedClose(session *core.SessionRecord) bool {
-	panic("unported: mj-daemon/src/pollers/lifecycle.rs is_interrupted_close")
+	return (session.State == core.SessionStateClosing || session.State == core.SessionStateDestroying) &&
+		session.Target != nil
 }
 
 func InterruptedSuspendSessionIDs(controllerArg *controller.Controller) []string {
-	panic("unported: mj-daemon/src/pollers/lifecycle.rs interrupted_suspend_session_ids")
+	ids := []string{}
+	for _, session := range controllerArg.State.Sessions.All() {
+		if IsInterruptedClose(session) {
+			ids = append(ids, session.ID)
+		}
+	}
+	return ids
 }
 
 // Sessions whose destroy failed and stopped partway: `Error`, still holding
@@ -55,7 +64,16 @@ func InterruptedSuspendSessionIDs(controllerArg *controller.Controller) []string
 // `record_lifecycle_failure`. The person asked for them to be destroyed, so
 // startup finishes the removal (the next `mj destroy` does the same).
 func InterruptedDestroySessionIDs(controllerArg *controller.Controller) []string {
-	panic("unported: mj-daemon/src/pollers/lifecycle.rs interrupted_destroy_session_ids")
+	ids := []string{}
+	for _, session := range controllerArg.State.Sessions.All() {
+		if session.State == core.SessionStateError &&
+			session.Target != nil &&
+			session.LastError != nil &&
+			strings.HasPrefix(*session.LastError, core.DestructionFailurePrefix) {
+			ids = append(ids, session.ID)
+		}
+	}
+	return ids
 }
 
 // Every session whose in-flight lifecycle state has no owner, with the cause
@@ -65,5 +83,20 @@ func UnownedInterruptedLifecycles(controllerArg *controller.Controller, owned ma
 	V0 string
 	V1 string
 } {
-	panic("unported: mj-daemon/src/pollers/lifecycle.rs unowned_interrupted_lifecycles")
+	unowned := []struct {
+		V0 string
+		V1 string
+	}{}
+	for _, session := range controllerArg.State.Sessions.All() {
+		if _, claimed := owned[session.ID]; claimed || IsInterruptedClose(session) {
+			continue
+		}
+		if cause, ok := controller.InterruptedLifecycleCause(session); ok {
+			unowned = append(unowned, struct {
+				V0 string
+				V1 string
+			}{session.ID, cause})
+		}
+	}
+	return unowned
 }
