@@ -2095,8 +2095,18 @@ pub enum SuspendBusyReason {
     BackgroundTask {
         detail: String,
     },
-    UnknownBackgroundWork,
-    RunningOrStartingTurn,
+    /// `detail` is displayed alone, without the category, so it must read on
+    /// its own as the reason. Only workers that predate it send `None`.
+    UnknownBackgroundWork {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// `detail` is displayed alone, without the category, so it must read on
+    /// its own as the reason. Only workers that predate it send `None`.
+    RunningOrStartingTurn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     QueuedPrompts {
         count: usize,
     },
@@ -2118,8 +2128,18 @@ impl std::fmt::Display for SuspendBusyReason {
                     .unwrap_or_default()
             ),
             Self::BackgroundTask { detail } => write!(f, "background work: {detail}"),
-            Self::UnknownBackgroundWork => write!(f, "background work inventory is unknown"),
-            Self::RunningOrStartingTurn => write!(f, "a turn is running or starting"),
+            Self::UnknownBackgroundWork { detail: None } => {
+                write!(f, "background work inventory is unknown")
+            }
+            Self::UnknownBackgroundWork {
+                detail: Some(detail),
+            } => f.write_str(detail),
+            Self::RunningOrStartingTurn { detail: None } => {
+                write!(f, "a turn is running or starting")
+            }
+            Self::RunningOrStartingTurn {
+                detail: Some(detail),
+            } => f.write_str(detail),
             Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
             Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
             Self::ReviewInProgress => write!(f, "a review is in progress"),
@@ -2209,5 +2229,71 @@ mod stacked_review_protocol_tests {
                 .get("stacked")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod suspend_busy_reason_tests {
+    use super::*;
+
+    /// The enum as a worker that predates `detail` shipped it.
+    #[derive(Deserialize, Debug, PartialEq)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum OldSuspendBusyReason {
+        RunningOrStartingTurn,
+        UnknownBackgroundWork,
+    }
+
+    #[test]
+    fn busy_reason_details_are_compatible_both_ways() {
+        let old: SuspendBusyReason =
+            serde_json::from_str(r#"{"kind":"running_or_starting_turn"}"#).unwrap();
+        assert_eq!(
+            old,
+            SuspendBusyReason::RunningOrStartingTurn { detail: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"running_or_starting_turn"}"#
+        );
+        let new = SuspendBusyReason::RunningOrStartingTurn {
+            detail: Some("tool call in flight".into()),
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+            OldSuspendBusyReason::RunningOrStartingTurn
+        );
+        assert_eq!(
+            serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+            new
+        );
+        assert_eq!(new.to_string(), "tool call in flight");
+        assert_eq!(old.to_string(), "a turn is running or starting");
+
+        let old: SuspendBusyReason =
+            serde_json::from_str(r#"{"kind":"unknown_background_work"}"#).unwrap();
+        assert_eq!(
+            old,
+            SuspendBusyReason::UnknownBackgroundWork { detail: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"unknown_background_work"}"#
+        );
+        assert_eq!(old.to_string(), "background work inventory is unknown");
+        let new = SuspendBusyReason::UnknownBackgroundWork {
+            detail: Some("goal state not reported".into()),
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+            OldSuspendBusyReason::UnknownBackgroundWork
+        );
+        assert_eq!(
+            serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+            new
+        );
+        assert_eq!(new.to_string(), "goal state not reported");
     }
 }

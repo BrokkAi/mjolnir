@@ -638,6 +638,7 @@ mod tests {
                 user: None,
                 identity_file: None,
                 extra_args: vec![],
+                os: Default::default(),
             },
         };
         record.target_runtime = Some(runtime.into());

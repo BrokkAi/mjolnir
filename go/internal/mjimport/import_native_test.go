@@ -1,7 +1,7 @@
 // Port of mj-import/src/import/native_tests.rs.
 //
 // Every test here reads its fixture's conversation through the SessionWiki
-// adapters, so each skips at that read while they are not ported.
+// adapters.
 
 package mjimport
 
@@ -61,7 +61,6 @@ func nativeTestNewFixture(t *testing.T, root string, kind core.HarnessKind) nati
 	home := filepath.Join(root, "muse")
 	importTestMkdir(t, filepath.Dir(sourcePath))
 	WriteMuseSession(sourcePath, id, cwd)
-	importNeedsSessionwiki(t)
 	transcript, err := ReadNativeTranscript(kind, sourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +477,6 @@ func TestOpencodeImportValidatesCapturedSnapshotAgainstPreview(t *testing.T) {
 		}
 	}
 	state := core.NewStateState()
-	importNeedsSessionwiki(t)
 	preview, err := ReadNativeTranscript(harness, sourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -621,7 +619,6 @@ func TestAntigravityImportRecoversWorkspaceFromLogWhenSummaryHasNone(t *testing.
 		t.Fatal(err)
 	}
 	importTestEqual(t, located.NativeSessionID, "session-id")
-	importNeedsSessionwiki(t)
 	transcript, err := ReadNativeTranscript(kind, located.SourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -760,7 +757,6 @@ func TestAntigravityDshAndOpencodeImportVerifiedNativeState(t *testing.T) {
 			if !ok || nativeID != id {
 				t.Fatalf("native session id from %s = %q, %t", located.SourcePath, nativeID, ok)
 			}
-			importNeedsSessionwiki(t)
 			transcript, err := ReadNativeTranscript(kind, located.SourcePath)
 			if err != nil {
 				t.Fatal(err)

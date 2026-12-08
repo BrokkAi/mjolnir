@@ -54,6 +54,13 @@ func AnyhowDebug(err error) string {
 func ErrorChain(err error) []string {
 	var messages []string
 	for err != nil {
+		// A refusal attached as context reads as its message alone, so its
+		// cause is not a suffix of its text; the cause is the next layer.
+		if refusal, ok := err.(Refusal); ok && refusal.source != nil {
+			messages = append(messages, refusal.message)
+			err = refusal.source
+			continue
+		}
 		next := errors.Unwrap(err)
 		if next == nil || !isContextLayer(err) {
 			return append(messages, rustIOErrorText(err))

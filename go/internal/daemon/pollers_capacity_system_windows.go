@@ -77,7 +77,7 @@ func sampleSystemCapacity() (systemCapacity, error) {
 	idle := second.idle - first.idle
 	var cpu uint8
 	if total > 0 && idle <= total {
-		cpu = uint8(min(float64(total-idle)/float64(total)*100+0.5, 100))
+		cpu = uint8(min(float64(float64(total-idle)/float64(total)*100)+0.5, 100))
 	}
 	status := memoryStatusEx{length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
 	result, _, err := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))

@@ -47,8 +47,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-
-	"github.com/BurntSushi/toml"
 )
 
 // MbxVersion is the mbx release Mjolnir installs for host setup and Nitro
@@ -3320,22 +3318,13 @@ func parseTOMLDocument(text string) (map[string]any, error) {
 	return normalizeTOML(document).(map[string]any), nil
 }
 
-// decodeRawTOMLDocument is the document as BurntSushi/toml decodes it, with
-// toml's "TOML parse error" wording. toml's Display also prints the source
-// line with a caret under the column; this text leaves that snippet out, and
-// messages from BurntSushi's own parser are its wording, not toml's.
+// decodeRawTOMLDocument is the document as BurntSushi/toml decodes it. A
+// document it refuses is reported in toml's wording, which is what
+// TOMLDocumentError renders (toml_error.go).
 func decodeRawTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
 	if _, err := DecodeTOML(text, &document); err != nil {
-		var parseError toml.ParseError
-		if errors.As(err, &parseError) {
-			return nil, &tomlDocumentError{
-				message: fmt.Sprintf("TOML parse error at line %d, column %d\n%s",
-					parseError.Position.Line, parseError.Position.Col, parseError.Message),
-				start: parseError.Position.Start,
-			}
-		}
-		return nil, &tomlDocumentError{message: "TOML parse error: " + err.Error(), start: -1}
+		return nil, TOMLDocumentError(text, err)
 	}
 	if document == nil {
 		document = map[string]any{}

@@ -19,8 +19,40 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// daemonTestsModule is `module_path!()` of daemon/tests.rs.
+const daemonTestsModule = "mj_daemon::daemon::tests"
+
+// isolatedTestStore is `isolated_test_store`: it runs the calling test alone
+// in an exact child with its own store, and reports whether the caller is
+// that child, holding the child's database writer (the caller returns when it
+// is not). The writer goes when the test ends.
+func isolatedTestStore(t *testing.T, module string) bool {
+	t.Helper()
+	const key = "MJ_TEST_DURABLE_STARTUP"
+	if os.Getenv(key) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(module, t.Name())).
+			Env(key, "1").
+			IsolatedStore(t.TempDir()))
+		return false
+	}
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Errorf("shut the isolated writer down: %v", err)
+		}
+	})
+	return true
+}
+
+// startupPromptTestStore is `startup_prompt_test_store`.
+func startupPromptTestStore(t *testing.T) bool {
+	t.Helper()
+	return isolatedTestStore(t, daemonTestsModule)
+}
 
 // skipWhenUnported skips the test when body reaches a stub of a unit that has
 // not landed yet (its panic starts with "unported: "). A stub reached on a
@@ -189,6 +221,15 @@ func testRuntimeStateWithManager(t *testing.T, manager *testRemoteManager) *Runt
 			controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
 			recovery, upgrades.Observer(), nil, testControllerLoader,
 		)
+		// Rust's `test_runtime_state_with_live_upgrade` follows the committed
+		// state of the child's own store in a durable-startup test.
+		if os.Getenv("MJ_TEST_DURABLE_STARTUP") != "" {
+			committed, err := store.SubscribeCommittedState()
+			if err != nil {
+				t.Fatalf("subscribe to the committed state: %v", err)
+			}
+			state.committed = committed
+		}
 	})
 	return state
 }

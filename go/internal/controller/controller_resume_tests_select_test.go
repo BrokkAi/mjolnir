@@ -1,0 +1,731 @@
+// Port of the recovery-copy selection tests of
+// mj-controller/src/controller/resume/tests.rs.
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// Rust: a manifest file written whole, with no recorded hash.
+func unhashedManifestFile(path string, storage string, length int) checkpoint.ManifestFile {
+	return checkpoint.ManifestFile{
+		Path:        path,
+		SyncType:    core.SyncTypeWholeFile,
+		Storage:     storage,
+		Len:         uint64(length),
+		ChunkHashes: []string{},
+		PageHashes:  []string{},
+		Patches:     []checkpoint.SqlitePatch{},
+	}
+}
+
+func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	source := CommittedRepository(t)
+	session := ManagedCloneSession(source, "local-mirror")
+	worktree := session.ManagedWorktree
+	checkout := worktree.WorktreeRoot
+	store.TestGit(checkout, []string{"config", "user.name", "Tests"})
+	store.TestGit(checkout, []string{"config", "user.email", "tests@example.invalid"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("committed\n"), 0o666))
+	store.TestGit(checkout, []string{"add", "nested/file.txt"})
+	store.TestGit(checkout, []string{"commit", "-m", "work"})
+	head := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("dirty\n"), 0o666))
+	mirror := t.TempDir()
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(mirror, "pack"), &source, nil)
+	requireNoError(t, err)
+	metadata, err := core.SerdeJSON(snapshot.Metadata)
+	requireNoError(t, err)
+	var files []checkpoint.ManifestFile
+	for _, part := range []struct {
+		name  string
+		bytes []byte
+	}{
+		{"metadata.json", metadata},
+		{"checkout.json", []byte(`{"checkout_subdirectory":null}`)},
+	} {
+		requireNoError(t, os.WriteFile(filepath.Join(mirror, part.name), part.bytes, 0o666))
+		files = append(files, unhashedManifestFile("git/"+part.name, part.name, len(part.bytes)))
+	}
+	ordinal := uint64(0)
+	manifest := checkpoint.Manifest{
+		Files:               files,
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   ctlStr("project"),
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          &ordinal,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	executor := core.ProcessExecutor{}
+	requireNoError(t, validateMirrorGitPreflight(mirror, &manifest, worktree, worktree.Target, nil, "test", executor))
+	missingSource := *worktree
+	missingSource.SourceRepository = filepath.Join(source, "removed-source")
+	requireNoError(t, validateMirrorGitPreflight(mirror, &manifest, &missingSource, worktree.Target, nil, "test", executor))
+	if err := validateMirrorGitPreflight(mirror, &manifest, worktree, nil, nil, "test", executor); err == nil {
+		t.Fatal("a mirror without a destination was accepted")
+	}
+	if err := validateSnapshotOrigin(
+		snapshotOriginConfigured{value: source},
+		[]string{"0000000000000000000000000000000000000001"},
+		worktree,
+		worktree.Target,
+		executor,
+	); err == nil {
+		t.Fatal("an origin without the required commit was accepted")
+	}
+	retained := manifest
+	retained.Files = nil
+	retained.RepositoriesCovered = nil
+	retained.PrimaryRepository = ctlStr("project")
+	retained.Git = core.GitCaptureRetained{Checkout: checkout}
+	retained.GitOrdinal = nil
+	retained.RetainedCheckouts = map[string]string{"project": checkout}
+	type retainedOwner = struct {
+		V0 core.ManagedWorktreeTarget
+		V1 string
+	}
+	owner := &retainedOwner{V0: worktree.Target, V1: checkout}
+	requireNoError(t, validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", executor))
+	err = validateMirrorGitPreflight(mirror, &retained, worktree, nil, owner, "local-mirror", executor)
+	if err == nil {
+		t.Fatal("a retained checkout without a destination was accepted")
+	}
+	if !strings.Contains(alternateErrorText(err), "this repository has no remote; resume on local-mirror") {
+		t.Fatalf("error = %s", alternateErrorText(err))
+	}
+	restored := filepath.Join(source, "restored")
+	store.TestGit(source, []string{"clone", "--no-checkout", source, restored})
+	_, err = checkpoint.RestoreWorkspaceSnapshot(checkpoint.SystemGit{}, snapshot, restored)
+	requireNoError(t, err)
+	if got := store.TestGit(restored, []string{"rev-parse", "HEAD"}); got != head {
+		t.Fatalf("restored HEAD = %s, want %s", got, head)
+	}
+	restoredBytes, err := os.ReadFile(filepath.Join(restored, "nested", "file.txt"))
+	requireNoError(t, err)
+	if string(restoredBytes) != "dirty\n" {
+		t.Fatalf("restored file = %q", restoredBytes)
+	}
+	requireNoError(t, os.RemoveAll(checkout))
+	if err := validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", executor); err == nil {
+		t.Fatal("a retained checkout that is gone was accepted")
+	}
+}
+
+func publishTestGeneration(t *testing.T, sessionID string, generation int64, buildDir string, manifest string) {
+	t.Helper()
+	_, err := store.PublishGeneration(sessionID, generation, 0, buildDir, manifest, false)
+	requireNoError(t, err)
+}
+
+func mustMarshalManifest(t *testing.T, manifest *checkpoint.Manifest) string {
+	t.Helper()
+	encoded, err := core.SerdeJSON(manifest)
+	requireNoError(t, err)
+	return string(encoded)
+}
+
+func requireMirrorSource(t *testing.T, selection restoreSelection) selectedMirror {
+	t.Helper()
+	mirror, ok := selection.Source.(restoreSourceMirror)
+	if !ok {
+		t.Fatalf("source = %T, want a mirror", selection.Source)
+	}
+	return mirror.value
+}
+
+func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
+	const child = "MJ_MIRROR_SELECT_TEST_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession("mirror-select")
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	requireNoError(t, store.SaveState(&state))
+	config := core.DefaultConfig()
+	bundle := store.LocalBundle("/project")
+	second := bundle.Repositories[0]
+	second.ID = "second"
+	second.Destination = "second"
+	bundle.Repositories = append(bundle.Repositories, second)
+	config.Bundles[session.BundleID] = bundle
+	manifest := checkpoint.Manifest{
+		Files:               MirrorGitParts(session.ID, []string{"project", "second"}),
+		RepositoriesCovered: []string{"project", "second"},
+		PrimaryRepository:   nil,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	publishTestGeneration(t, session.ID, 1, "one", mustMarshalManifest(t, &manifest))
+	generation, err := store.LoadPublishedGeneration(session.ID)
+	requireNoError(t, err)
+	if generation == nil {
+		t.Fatal("the published generation is missing")
+	}
+	selected := selectedMirrorFromSessionMirrorRecord(generation)
+	notice, ok := mirrorRestoreNotice(&selected)
+	wantNotice := "Restored from the live checkpoint taken at " + generation.PublishedAt + "; work after that time isn't included."
+	if !ok || notice != wantNotice {
+		t.Fatalf("notice = %q, %v", notice, ok)
+	}
+	sealed := *generation
+	sealed.IsSealed = true
+	sealedSelection := selectedMirrorFromSessionMirrorRecord(&sealed)
+	if _, ok := mirrorRestoreNotice(&sealedSelection); ok {
+		t.Fatal("a sealed generation has a restore notice")
+	}
+	missing, err := mirrorMissingRepositories(&session, &config, generation)
+	requireNoError(t, err)
+	if len(missing) != 0 {
+		t.Fatalf("missing = %v", missing)
+	}
+	if _, ok := mirrorMissingRepositoriesNotice(missing); ok {
+		t.Fatal("no repository is missing, yet there is a notice")
+	}
+	rawSession := session
+	rawDirectory := "/project"
+	rawSession.ProjectDirectory = &rawDirectory
+	rawConfig := cloneConfigForTest(config)
+	rawBundle := rawConfig.Bundles[session.BundleID]
+	rawBundle.PrimaryRepo = "renamed-primary"
+	rawBundle.Repositories = slices.Clone(rawBundle.Repositories)
+	rawBundle.Repositories[0].ID = "renamed-primary"
+	rawConfig.Bundles[session.BundleID] = rawBundle
+	rawMissing, err := mirrorMissingRepositories(&rawSession, &rawConfig, generation)
+	requireNoError(t, err)
+	if len(rawMissing) != 0 {
+		t.Fatalf("raw missing = %v", rawMissing)
+	}
+
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "archive",
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2000-01-01T00:00:00Z",
+		EventFrontier: 0,
+	}
+	selection, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selection)
+	recoveryController := &Controller{Config: config, State: core.NewStateState()}
+	recoveryController.State.Sessions.Insert(session.ID, session)
+	mirrorPlan, err := ResumeMoveRecoverySource(recoveryController, session.ID)
+	requireNoError(t, err)
+	if !mirrorPlan.Notice.LiveCheckpoint {
+		t.Fatal("the mirror plan is not a live checkpoint")
+	}
+	session.Checkpoint.CreatedAt = "9999-01-01T00:00:00Z"
+	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selection)
+	recoveryController.State.Sessions.Insert(session.ID, session)
+	legacyPlan, err := ResumeMoveRecoverySource(recoveryController, session.ID)
+	requireNoError(t, err)
+	if !legacyPlan.Notice.LiveCheckpoint {
+		t.Fatal("the plan is not a live checkpoint")
+	}
+	session.Checkpoint.CreatedAt = "2000-01-01T00:00:00Z"
+	manifest.RepositoriesCovered = []string{"project"}
+	publishTestGeneration(t, session.ID, 2, "two", mustMarshalManifest(t, &manifest))
+	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selection)
+	manifest.RepositoriesCovered = nil
+	emptyTimes := map[string]string{}
+	manifest.GitCaptureTimes = &emptyTimes
+	publishTestGeneration(t, session.ID, 3, "three", mustMarshalManifest(t, &manifest))
+	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selection)
+	manifest.RepositoriesCovered = []string{"project"}
+	publishTestGeneration(t, session.ID, 4, "four", mustMarshalManifest(t, &manifest))
+	session.Checkpoint = nil
+	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	chosen := requireMirrorSource(t, selection)
+	owner := store.CheckpointTestSession("checkout-owner")
+	borrowed := core.CheckoutBorrowed{OwnerRecord: &owner, Checkout: core.CheckoutManagedWorkspace{}}
+	const notOwned = "this sub-agent shares its parent's checkout and can't be restored on its own"
+	if err := ensureMirrorCheckoutOwned(restoreSourceMirror{value: chosen}, borrowed); err == nil || err.Error() != notOwned {
+		t.Fatalf("error = %v", err)
+	}
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller.State.Sessions.Insert(session.ID, session)
+	controller.State.EnvironmentOwners.Insert(session.ID, "missing-owner")
+	if err := controller.ensureMirrorSessionOwned(restoreSourceMirror{value: chosen}, session.ID); err == nil || err.Error() != notOwned {
+		t.Fatalf("error = %v", err)
+	}
+	latest, err := store.LoadPublishedGeneration(session.ID)
+	requireNoError(t, err)
+	missing, err = mirrorMissingRepositories(&session, &config, latest)
+	requireNoError(t, err)
+	if !slices.Equal(missing, []string{"second"}) {
+		t.Fatalf("missing = %v", missing)
+	}
+	notice, ok = mirrorMissingRepositoriesNotice(missing)
+	if !ok || notice != "The mirror did not restore these repositories: second." {
+		t.Fatalf("notice = %q, %v", notice, ok)
+	}
+
+	legacy := store.CheckpointTestSession("legacy-only-select")
+	legacy.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "legacy-archive",
+		Sha256:        strings.Repeat("b", 64),
+		CreatedAt:     "2000-01-01T00:00:00Z",
+		EventFrontier: 0,
+	}
+	legacySelection, err := selectRestoreSource(&legacy, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if _, err := legacySelection.intoSource(); err == nil {
+		t.Fatal("a session whose only copy fails verification selected a source")
+	}
+}
+
+func requireLegacyArchiveSource(t *testing.T, selection restoreSelection) {
+	t.Helper()
+	if _, ok := selection.Source.(restoreSourceLegacyArchive); !ok {
+		t.Fatalf("source = %T, want a legacy archive (failures: %v)", selection.Source, selection.Failures)
+	}
+}
+
+func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session := store.CheckpointTestSession("dddddddddddddddddddddddddddddddd")
+	config := core.DefaultConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	fixture := filepath.Join("testdata", "tests", "fixtures", "legacy-untracked-checkpoint.hel.zip")
+	archivePath := filepath.Join(directory, "legacy.hel.zip")
+	fixtureBytes, err := os.ReadFile(fixture)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(archivePath, fixtureBytes, 0o666))
+	verifiedFixture, err := checkpoint.VerifyArchiveStreaming(archivePath)
+	requireNoError(t, err)
+	archive := core.CheckpointMetadata{
+		Sha256:        verifiedFixture.ArchiveSha256,
+		ArchivePath:   archivePath,
+		CreatedAt:     "2000-01-01T00:00:00Z",
+		EventFrontier: 0,
+	}
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	manifest := checkpoint.Manifest{
+		Files:               []checkpoint.ManifestFile{unhashedManifestFile("native/missing", "missing", 1)},
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   nil,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	// A checksum-valid mirror without seed fields must never outrank the archive
+	// or qualify as a complete recovery copy for checkout retirement.
+	missingFields := manifest
+	missingFields.Files = slices.DeleteFunc(MirrorGitParts(session.ID, []string{"project"}), func(file checkpoint.ManifestFile) bool { return file.Path == "fields.json" })
+	publishTestGeneration(t, session.ID, 1, "no-fields", mustMarshalManifest(t, &missingFields))
+	generation, err := store.LoadPublishedGeneration(session.ID)
+	requireNoError(t, err)
+	if _, err := verifyPublishedMirror(session.ID, generation); err == nil {
+		t.Fatal("a mirror without worker fields verified")
+	}
+	selection, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, selection)
+	wrongOrdinal := missingFields
+	wrongOrdinal.Files = MirrorGitParts(session.ID, []string{"project"})
+	wrongOrdinal.WorkerFieldsOrdinal = 1
+	publishTestGeneration(t, session.ID, 2, "wrong-ordinal", mustMarshalManifest(t, &wrongOrdinal))
+	generation, err = store.LoadPublishedGeneration(session.ID)
+	requireNoError(t, err)
+	if _, err := verifyPublishedMirror(session.ID, generation); err == nil {
+		t.Fatal("a mirror with the wrong worker fields ordinal verified")
+	}
+	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, selection)
+	for _, bad := range []struct {
+		ordinal int64
+		json    string
+	}{
+		{3, mustMarshalManifest(t, &manifest)},
+		{4, "{"},
+	} {
+		publishTestGeneration(t, session.ID, bad.ordinal, "bad", bad.json)
+		selected, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+		requireNoError(t, err)
+		requireLegacyArchiveSource(t, selected)
+		if len(selected.MissingRepositories) != 0 {
+			t.Fatalf("missing = %v", selected.MissingRepositories)
+		}
+		verified := selected.Archive
+		canonical, err := core.Canonicalize(archive.ArchivePath)
+		requireNoError(t, err)
+		if verified.ArchivePath != canonical {
+			t.Fatalf("archive path = %s, want %s", verified.ArchivePath, canonical)
+		}
+		workspace := t.TempDir()
+		checkout := filepath.Join(workspace, "project")
+		requireNoError(t, os.Mkdir(checkout, 0o777))
+		git := func(args ...string) {
+			t.Helper()
+			command := exec.Command("git", args...)
+			command.Dir = checkout
+			command.Env = append(os.Environ(), "GIT_AUTHOR_DATE=1700000000 +0000", "GIT_COMMITTER_DATE=1700000000 +0000")
+			var stderr bytes.Buffer
+			command.Stderr = &stderr
+			if err := command.Run(); err != nil {
+				t.Fatalf("git %v: %s", args, stderr.String())
+			}
+		}
+		git("init", "-b", "main")
+		git("config", "core.autocrlf", "false")
+		git("config", "user.name", "Fixture")
+		git("config", "user.email", "fixture@example.test")
+		requireNoError(t, os.WriteFile(filepath.Join(checkout, "tracked.txt"), []byte("base line\n"), 0o666))
+		git("add", "tracked.txt")
+		git("commit", "-m", "initial base")
+		requireNoError(t, checkpoint.RestoreRepositories(verified.ArchivePath, workspace, checkpoint.SystemGit{}))
+		feature, err := os.ReadFile(filepath.Join(checkout, "feature.txt"))
+		requireNoError(t, err)
+		if string(feature) != "committed legacy feature\n" {
+			t.Fatalf("feature.txt = %q", feature)
+		}
+		if len(selected.Failures) != 1 {
+			t.Fatalf("failures = %v", selected.Failures)
+		}
+		if !strings.Contains(selected.Failures[0], "mirror") {
+			t.Fatalf("failure = %q", selected.Failures[0])
+		}
+	}
+	// Older records can have no configured bundle; the archive names its primary checkout.
+	emptyConfig := core.DefaultConfig()
+	legacy, err := selectRestoreSource(&session, &emptyConfig, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, legacy)
+	if len(legacy.MissingRepositories) != 0 {
+		t.Fatalf("missing = %v", legacy.MissingRepositories)
+	}
+
+	plainRepo := NetworkCheckpointRepository(session.ID)
+	plainRepo.Metadata.PlainDirectory = true
+	plainRepo.Metadata.RemoteWorkspace = false
+	plainRepo.Metadata.Origin = ""
+	plainRepo.Metadata.PushURLs = nil
+	plainRepo.Metadata.BaseCommit = ""
+	plainRepo.Metadata.HeadCommit = ""
+	plainRepo.Metadata.Branch = nil
+	input := CheckpointArchiveInput(session.ID, 7, []checkpoint.RepositorySnapshot{plainRepo}, nil)
+	plainArchive := WriteCheckpointArchiveInput(t.TempDir(), session.ID, input)
+	plainSession := session
+	plainSession.Checkpoint = &plainArchive
+	plain, err := selectRestoreSource(&plainSession, &emptyConfig, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, plain)
+	if len(plain.MissingRepositories) != 0 {
+		t.Fatalf("missing = %v", plain.MissingRepositories)
+	}
+
+	// A newer, verifying mirror with no Git parts is partial; prefer the complete archive.
+	manifest.Files = nil
+	publishTestGeneration(t, session.ID, 3, "partial", mustMarshalManifest(t, &manifest))
+	preferred, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, preferred)
+	if len(preferred.MissingRepositories) != 0 {
+		t.Fatalf("missing = %v", preferred.MissingRepositories)
+	}
+	// Put an undecodable candidate back so the combined error names both sources.
+	publishTestGeneration(t, session.ID, 4, "bad-again", "{")
+
+	requireNoError(t, os.WriteFile(archive.ArchivePath, []byte("corrupt"), 0o666))
+	failed, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	_, err = failed.intoSource()
+	if err == nil {
+		t.Fatal("two failing copies selected a source")
+	}
+	detail := alternateErrorText(err)
+	if !strings.Contains(detail, "archive") || !strings.Contains(detail, "mirror") {
+		t.Fatalf("%s", detail)
+	}
+
+	session.Checkpoint = nil
+	primary := config.Bundles[session.BundleID].Repositories[0]
+	secondRepository := primary
+	secondRepository.ID = "second"
+	secondRepository.Destination = "second"
+	bundle := config.Bundles[session.BundleID]
+	bundle.Repositories = append(slices.Clone(bundle.Repositories), secondRepository)
+	config.Bundles[session.BundleID] = bundle
+	manifest.Files = MirrorGitParts(session.ID, []string{"project"})
+	manifest.RepositoriesCovered = []string{"project", "second"}
+	manifest.Git = core.GitCaptureCaptured{}
+	publishTestGeneration(t, session.ID, 5, "partial", mustMarshalManifest(t, &manifest))
+	selected, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selected)
+	if !slices.Equal(selected.MissingRepositories, []string{"second"}) {
+		t.Fatalf("missing = %v", selected.MissingRepositories)
+	}
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller := &Controller{Config: config, State: state}
+	{
+		_, templates, err := controller.mirrorRepositoryTemplates(&session, selected.Mirror.Manifest(), selected.MissingRepositories)
+		requireNoError(t, err)
+		var ids []string
+		for _, template := range templates {
+			ids = append(ids, template.ID)
+		}
+		if !slices.Equal(ids, []string{"project"}) {
+			t.Fatalf("template ids = %v", ids)
+		}
+	}
+	notice, ok := mirrorMissingRepositoriesNotice(selected.MissingRepositories)
+	if !ok || notice != "The mirror did not restore these repositories: second." {
+		t.Fatalf("notice = %q, %v", notice, ok)
+	}
+	sources := map[string]core.NetworkGitSource{}
+	for _, id := range []string{"project", "second"} {
+		sources[id] = core.NetworkGitSource{FetchURL: "https://example.com/" + id + ".git", PushURLs: []string{}}
+	}
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:           config.Bundles[session.BundleID],
+		Identities:       map[string]core.RepositoryIdentity{},
+		NetworkSources:   sources,
+		PlainDirectories: nil,
+	}
+	manifest.HistoryOnly = true
+	{
+		_, templates, err := controller.mirrorRepositoryTemplates(&session, &manifest, []string{})
+		requireNoError(t, err)
+		if len(templates) != 2 {
+			t.Fatalf("templates = %d", len(templates))
+		}
+		for _, template := range templates {
+			if !template.ReviewRefsMetadataOnly {
+				t.Fatalf("template %s is not metadata only", template.ID)
+			}
+			if template.Origin != "https://example.com/"+template.ID+".git" {
+				t.Fatalf("origin = %s", template.Origin)
+			}
+		}
+	}
+	session.Project = nil
+	config.Bundles = map[string]core.ProjectBundle{}
+	unknown, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, unknown)
+	if len(unknown.MissingRepositories) != 0 {
+		t.Fatalf("missing = %v", unknown.MissingRepositories)
+	}
+}
+
+func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	}
+	const child = "MJ_IN_PLACE_ROSTER_FRESHNESS_TEST_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		parentID := "0123456789abcdef0123456789abcdef"
+		parent := store.CheckpointTestSession(parentID)
+		parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false}
+		requireNoError(t, store.SaveSession(&parent))
+		childDirectory := t.TempDir()
+		childRecord := parent
+		childRecord.ID = "fresh-child"
+		childRecord.State = core.SessionStateRunning
+		childRecord.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(childDirectory, childRecord.ID)}
+		relation := core.SubagentRecord{
+			TaskType:         nil,
+			SpawnWorktree:    nil,
+			Kind:             core.SubagentKindWorker,
+			ReviewerLaunch:   nil,
+			ChildSessionID:   childRecord.ID,
+			ParentSessionID:  parentID,
+			TaskName:         "inspect current child state",
+			ProfileID:        "claude",
+			Model:            nil,
+			Effort:           nil,
+			WorkingDirectory: "",
+			InitialPrompt:    "inspect current child state",
+			RequestKey:       "fresh-child-request",
+			CreatedAt:        "2026-10-05T00:00:00Z",
+			NoticedTurn:      nil,
+			ReportedFinish:   nil,
+		}
+		requireNoError(t, store.SaveSubagentSession(&childRecord, &relation))
+
+		prompt, notice, err := loadInPlaceSubagentPromptData(parentID)
+		requireNoError(t, err)
+		if prompt == nil || !strings.Contains(*prompt, "fresh-child; running") {
+			t.Fatalf("prompt = %v", prompt)
+		}
+		if notice == nil || !strings.Contains(*notice, "kept 1 sub-agent attached") {
+			t.Fatalf("notice = %v", notice)
+		}
+
+		childRecord.State = core.SessionStateParked
+		requireNoError(t, store.SaveSession(&childRecord))
+		prompt, notice, err = loadInPlaceSubagentPromptData(parentID)
+		requireNoError(t, err)
+		if prompt == nil || !strings.Contains(*prompt, "fresh-child; parked") {
+			t.Fatalf("prompt = %v", prompt)
+		}
+		if notice == nil || !strings.Contains(*notice, "kept 1 sub-agent attached") {
+			t.Fatalf("notice = %v", notice)
+		}
+	})
+}
+
+// resumeMissingCheckoutExecutor answers the probes a repair of a session whose
+// checkout is gone makes (Rust: `MissingCheckout`).
+func resumeMissingCheckoutExecutor() *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		var stdout string
+		switch command.Purpose {
+		case "probe retained target before Restart":
+			stdout = ""
+		case "probe Mjolnir worker daemon liveness":
+			stdout = "alive"
+		case "probe retained environment directory":
+			stdout = "absent"
+		case "probe Mjolnir worker root":
+			stdout = "checkout-partial"
+		default:
+			return core.CommandOutput{}, &unexpectedRepairCommand{purpose: command.Purpose}
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+	}}
+}
+
+type unexpectedRepairCommand struct{ purpose string }
+
+func (e *unexpectedRepairCommand) Error() string {
+	return "unexpected repair command: " + e.purpose
+}
+
+func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		id := "0123456789abcdef0123456789abcdef"
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateError
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		missingCheckout := "/missing-checkout"
+		session.ProjectDirectory = &missingCheckout
+		config := ResumeCompatibilityConfig()
+		config.Bundles[session.BundleID] = store.LocalBundle("/missing-checkout")
+		state := core.NewStateState()
+		state.EnvironmentOwners.Insert(id, id)
+		state.Sessions.Insert(id, session)
+		controller := &Controller{Config: config, State: state}
+		requireNoError(t, store.SaveState(&controller.State))
+		manifest := checkpoint.Manifest{
+			Files:               MirrorGitParts(id, []string{"project"}),
+			RepositoriesCovered: []string{"project"},
+			PrimaryRepository:   nil,
+			WorkerFieldsOrdinal: 0,
+			Trigger:             "test",
+			Git:                 core.GitCaptureBorrowed{},
+			GitOrdinal:          nil,
+			GitOrdinals:         map[string]uint64{},
+			RetainedCheckouts:   map[string]string{},
+			GitCaptureTimes:     nil,
+			HistoryOnly:         false,
+			GitNotices:          []string{},
+		}
+		encoded := mustMarshalManifest(t, &manifest)
+		publishTestGeneration(t, id, 1, "one", encoded)
+		first, err := selectRestoreSource(&session, &controller.Config, restoreScopeGitOnly, nil)
+		requireNoError(t, err)
+		receipt := core.ResumeRepositorySourceReceipt{
+			SessionID:        id,
+			BundleID:         session.BundleID,
+			CheckpointSha256: restoreSourceIdReceiptKey(resumeRestoreSourceId(first.Source)),
+			Repositories:     []core.ProjectRepository{},
+		}
+		publishTestGeneration(t, id, 2, "two", encoded)
+		second, err := selectRestoreSource(&session, &controller.Config, restoreScopeGitOnly, nil)
+		requireNoError(t, err)
+		if restoreSourceIdReceiptKey(resumeRestoreSourceId(second.Source)) == receipt.CheckpointSha256 {
+			t.Fatal("a new generation kept the receipt key")
+		}
+		var accepted atomic.Bool
+		err = store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
+			_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+				ctx,
+				id,
+				session.LastProfile,
+				session.TargetTemplateID,
+				store.SessionResumeOptions{},
+				&receipt,
+				resumeMissingCheckoutExecutor(),
+				func() { accepted.Store(true) },
+			)
+			return err
+		})
+		if err == nil {
+			t.Fatal("a resume with a stale receipt succeeded")
+		}
+		if !strings.Contains(alternateErrorText(err), "the session's checkpoint changed; run Resume again") {
+			t.Fatalf("%s", alternateErrorText(err))
+		}
+		if accepted.Load() {
+			t.Fatal("the resume was accepted")
+		}
+	})
+}

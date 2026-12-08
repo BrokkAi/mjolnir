@@ -1364,6 +1364,7 @@ impl Controller {
         mj_core::suspend_consent::SuspendPreflight,
         Vec<(PathBuf, u64)>,
     )> {
+        self.ensure_supported_on_windows_target(session_id, None, "checkpoint and suspend")?;
         let (move_keep, accepted_origins) = capture;
         let session = self
             .state
@@ -1874,6 +1875,7 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<()> {
+        self.ensure_supported_on_windows_target(session_id, None, "suspend")?;
         if !self
             .state
             .owns_environment(session_id)
@@ -2041,6 +2043,7 @@ impl Controller {
         settlement: SuspendSettlement,
         held_reservation: Option<super::checkpoint::SuspendRelayReservation>,
     ) -> Result<bool> {
+        self.ensure_supported_on_windows_target(session_id, None, "suspend")?;
         consent.validate()?;
         if consent.without_checkpoint {
             return crate::worker_lifecycle::run_admitted(admission, session_id, async {
@@ -4721,6 +4724,8 @@ impl Controller {
                 let git = super::worktree::ExecutorGit::local(executor);
                 mj_checkpoint::snapshot::remove_launch_record(&git, project_directory, &session.id)
             }
+            // A Windows session runs in the attached checkout and never wrote one.
+            mj_core::config::TargetTemplate::SshBare { ssh, .. } if ssh.os.is_windows() => Ok(()),
             mj_core::config::TargetTemplate::SshBare { ssh, .. } => {
                 ensure!(
                     !session.id.is_empty()

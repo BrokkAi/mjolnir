@@ -54,7 +54,10 @@ fn prepare_checked(
             | TargetTemplate::SshAppleContainer { .. }
             // A sandbox is a VM with no way to mount a host directory.
             | TargetTemplate::SshNitro { .. }
-    ) {
+    ) || template.ssh_host_os().is_windows()
+    {
+        // A Windows host has no shared tool cache, and probing it for one
+        // would run POSIX commands there.
         return Ok(None);
     }
     // Use the same mapping as configuration serialization, including implicit

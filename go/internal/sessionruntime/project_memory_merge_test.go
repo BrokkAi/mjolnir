@@ -81,7 +81,7 @@ func pmSwapped(t *testing.T, outcome CanonicalSyncOutcome) CanonicalSync {
 func TestCancellationAwaitsAStartedCanonicalSwapAndReportsItsResult(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fails=%v", fails), func(t *testing.T) {
-			rootDir := t.TempDir()
+			rootDir := writableTempDir(t)
 			path := filepath.Join(rootDir, "memory")
 			tree := pmSnapshot("/MEMORY.md", "committed before checkpoint returns\n")
 			swapped := tree
@@ -151,7 +151,7 @@ func TestCancellationAwaitsAStartedCanonicalSwapAndReportsItsResult(t *testing.T
 // content after merge filtering.
 func TestUnavailableUtilityModelAppliesReplicaWinsAndDropsBlankFiles(t *testing.T) {
 	ctx := context.Background()
-	rootDir := t.TempDir()
+	rootDir := writableTempDir(t)
 	memory := filepath.Join(rootDir, "memory")
 	base, canonical, replica := pmConflictingInputs()
 	pmInstallInitial(t, memory, canonical)
@@ -179,7 +179,7 @@ func TestUnavailableUtilityModelAppliesReplicaWinsAndDropsBlankFiles(t *testing.
 		t.Fatalf("method %v", result.Resolutions[0].Method)
 	}
 
-	emptyRoot := filepath.Join(t.TempDir(), "memory")
+	emptyRoot := filepath.Join(writableTempDir(t), "memory")
 	pmInstallInitial(t, emptyRoot, canonical)
 	emptyReplica := pmSnapshot("/MEMORY.md", "")
 	session = NewConflictResolutionSession(ctx)
@@ -207,7 +207,7 @@ func TestUnavailableUtilityModelAppliesReplicaWinsAndDropsBlankFiles(t *testing.
 }
 
 func TestInvalidModelOutputStoresReplicaWinsText(t *testing.T) {
-	rootDir := t.TempDir()
+	rootDir := writableTempDir(t)
 	memory := filepath.Join(rootDir, "memory")
 	base, canonical, replica := pmConflictingInputs()
 	pmInstallInitial(t, memory, canonical)
@@ -249,7 +249,7 @@ func (r *concurrentAdditionResolver) Resolve(context.Context, *core.ConflictedFi
 }
 
 func TestCanonicalChangeRetriesAndPreservesBothSessionsChanges(t *testing.T) {
-	rootDir := t.TempDir()
+	rootDir := writableTempDir(t)
 	memory := filepath.Join(rootDir, "memory")
 	base, canonical, replica := pmConflictingInputs()
 	pmInstallInitial(t, memory, canonical)
@@ -277,7 +277,7 @@ func TestCanonicalChangeRetriesAndPreservesBothSessionsChanges(t *testing.T) {
 // Hard-won: 7fbe96f3c: a turn-sync version retry repeated the same model request.
 func TestTurnSyncVersionRetryReusesUnchangedConflictResolution(t *testing.T) {
 	ctx := context.Background()
-	rootDir := t.TempDir()
+	rootDir := writableTempDir(t)
 	path := filepath.Join(rootDir, "memory")
 	base, canonical, replica := pmConflictingInputs()
 	pmInstallInitial(t, path, canonical)
@@ -395,7 +395,7 @@ func (r *alwaysChangingResolver) Resolve(context.Context, *core.ConflictedFile) 
 }
 
 func TestExhaustedCompareAndSwapAttemptsReturnOkOutcome(t *testing.T) {
-	rootDir := t.TempDir()
+	rootDir := writableTempDir(t)
 	memory := filepath.Join(rootDir, "memory")
 	base, canonical, replica := pmConflictingInputs()
 	pmInstallInitial(t, memory, canonical)
@@ -491,7 +491,7 @@ func TestReplicaChangedDuringReplaceIsReturnedWithoutFallback(t *testing.T) {
 // Hard-won: 2753a110: the baseline did not advance when the merged tree equalled the replica, resurrecting a deleted line.
 func TestUnchangedReplicaDoesNotResurrectADeletedLineAfterSync(t *testing.T) {
 	ctx := context.Background()
-	rootDir := t.TempDir()
+	rootDir := writableTempDir(t)
 	memory := filepath.Join(rootDir, "memory")
 	baseline := pmSnapshot("/MEMORY.md", "A\n")
 	replica := pmSnapshot("/MEMORY.md", "A\nX\n")

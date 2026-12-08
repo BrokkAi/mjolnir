@@ -9,13 +9,10 @@
 package targets
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"slices"
-
-	"github.com/BurntSushi/toml"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -286,12 +283,7 @@ func awsCloneRole(role *core.AwsRoleConfig) *core.AwsRoleConfig {
 func awsParseTOMLValue(text string) (map[string]any, error) {
 	document := map[string]any{}
 	if _, err := core.DecodeTOML(text, &document); err != nil {
-		var parseError toml.ParseError
-		if errors.As(err, &parseError) {
-			return nil, fmt.Errorf("TOML parse error at line %d, column %d\n%s",
-				parseError.Position.Line, parseError.Position.Col, parseError.Message)
-		}
-		return nil, fmt.Errorf("TOML parse error: %w", err)
+		return nil, core.TOMLDocumentError(text, err)
 	}
 	return document, nil
 }

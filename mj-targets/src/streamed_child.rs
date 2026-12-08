@@ -198,6 +198,9 @@ pub async fn spawn_session_proxy(
     for name in &spec.env_remove {
         command.env_remove(name);
     }
+    if let Some(socket) = mj_core::targets::ssh_agent::ssh_child_socket(spec) {
+        command.env("SSH_AUTH_SOCK", socket);
+    }
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
@@ -258,29 +261,38 @@ mod tests {
     /// worth), and reports the start before any protocol byte is read.
     #[tokio::test]
     async fn the_start_marker_is_stripped_from_a_relay_stream_split_across_writes() {
-        let (mut writer, reader) = tokio::io::duplex(1024);
-        let gate = StartGate::standalone();
-        let mut stripped = StripStart {
-            inner: reader,
-            scan: StartScan::new(),
-            gate: gate.clone(),
-            ready: Vec::new(),
-            offset: 0,
-            finished: false,
-        };
-        let payload: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
-        let expected = payload.clone();
-        let feed = mj_core::runtime::spawn(async move {
-            let (head, tail) = SSH_START_MARKER.as_bytes().split_at(9);
-            writer.write_all(head).await.unwrap();
-            tokio::task::yield_now().await;
-            writer.write_all(tail).await.unwrap();
-            writer.write_all(&payload).await.unwrap();
-        });
-        let mut received = Vec::new();
-        stripped.read_to_end(&mut received).await.unwrap();
-        feed.await.unwrap();
-        assert_eq!(received, expected);
-        assert_eq!(gate.phase(), StartPhase::Started);
+        // `\n` after a POSIX shell's `printf`, `\r\n` after `cmd.exe`'s `echo`,
+        // which also arrives split between its `\r` and `\n`.
+        let name = SSH_START_MARKER.trim_end();
+        for (marker, split) in [
+            (SSH_START_MARKER.to_owned(), 9),
+            (format!("{name}\r\n"), 9),
+            (format!("{name}\r\n"), name.len() + 1),
+        ] {
+            let (mut writer, reader) = tokio::io::duplex(1024);
+            let gate = StartGate::standalone();
+            let mut stripped = StripStart {
+                inner: reader,
+                scan: StartScan::new(),
+                gate: gate.clone(),
+                ready: Vec::new(),
+                offset: 0,
+                finished: false,
+            };
+            let payload: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
+            let expected = payload.clone();
+            let feed = mj_core::runtime::spawn(async move {
+                let (head, tail) = marker.as_bytes().split_at(split);
+                writer.write_all(head).await.unwrap();
+                tokio::task::yield_now().await;
+                writer.write_all(tail).await.unwrap();
+                writer.write_all(&payload).await.unwrap();
+            });
+            let mut received = Vec::new();
+            stripped.read_to_end(&mut received).await.unwrap();
+            feed.await.unwrap();
+            assert_eq!(received, expected, "split at {split}");
+            assert_eq!(gate.phase(), StartPhase::Started);
+        }
     }
 }

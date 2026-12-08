@@ -127,24 +127,28 @@ func TestMcpAddReadsItsCommandWordsAsClapDoes(t *testing.T) {
 	for _, test := range []struct {
 		arguments []string
 		want      string
+		kind      ErrorKind
 	}{
-		{[]string{"ctx"}, "the following required arguments were not provided:\n  <COMMAND>..."},
-		{nil, "the following required arguments were not provided:\n  <NAME>\n  <COMMAND>..."},
-		{[]string{"--"}, "the following required arguments were not provided:\n  <NAME>\n  <COMMAND>..."},
-		{[]string{"ctx", "--env"}, "a value is required for '--env <KEY=VALUE>' but none was supplied"},
-		{[]string{"ctx", "--env", "--env", "npx"}, "a value is required for '--env <KEY=VALUE>' but none was supplied"},
-		{[]string{"ctx", "--env", "--", "npx"}, "a value is required for '--env <KEY=VALUE>' but none was supplied"},
-		{[]string{"ctx", "-i"}, "a value is required for '--instance <NAME>' but none was supplied"},
-		{[]string{"ctx", "--instance", "--no-splash", "npx"}, "a value is required for '--instance <NAME>' but none was supplied"},
-		{[]string{"--bogus", "ctx", "npx"}, "unexpected argument '--bogus' found"},
-		{[]string{"-x"}, "unexpected argument '-x' found"},
-		{[]string{"ctx", "--no-splash=1", "npx"}, "unexpected value '1' for '--no-splash' found; no more were expected"},
-		{[]string{"ctx", "--no-splash=true", "npx"}, "unexpected value 'true' for '--no-splash' found; no more were expected"},
+		{[]string{"ctx"}, "the following required arguments were not provided:\n  <COMMAND>...", ErrorKindMissingRequiredArgument},
+		{nil, "the following required arguments were not provided:\n  <NAME>\n  <COMMAND>...", ErrorKindMissingRequiredArgument},
+		{[]string{"--"}, "the following required arguments were not provided:\n  <NAME>\n  <COMMAND>...", ErrorKindMissingRequiredArgument},
+		{[]string{"ctx", "--env"}, "a value is required for '--env <KEY=VALUE>' but none was supplied", ErrorKindInvalidValue},
+		{[]string{"ctx", "--env", "--env", "npx"}, "a value is required for '--env <KEY=VALUE>' but none was supplied", ErrorKindInvalidValue},
+		{[]string{"ctx", "--env", "--", "npx"}, "a value is required for '--env <KEY=VALUE>' but none was supplied", ErrorKindInvalidValue},
+		{[]string{"ctx", "-i"}, "a value is required for '--instance <NAME>' but none was supplied", ErrorKindInvalidValue},
+		{[]string{"ctx", "--instance", "--no-splash", "npx"}, "a value is required for '--instance <NAME>' but none was supplied", ErrorKindInvalidValue},
+		{[]string{"--bogus", "ctx", "npx"}, "unexpected argument '--bogus' found", ErrorKindUnknownArgument},
+		{[]string{"-x"}, "unexpected argument '-x' found", ErrorKindUnknownArgument},
+		{[]string{"ctx", "--no-splash=1", "npx"}, "unexpected value '1' for '--no-splash' found; no more were expected", ErrorKindTooManyValues},
+		{[]string{"ctx", "--no-splash=true", "npx"}, "unexpected value 'true' for '--no-splash' found; no more were expected", ErrorKindTooManyValues},
 	} {
 		_, err := parse(test.arguments...)
 		var usage *UsageError
 		if !errors.As(err, &usage) || usage.Message != test.want {
 			t.Fatalf("mcp add %q: error %v, want %q", test.arguments, err, test.want)
+		}
+		if usage.Kind != test.kind {
+			t.Fatalf("mcp add %q: %s, want %s", test.arguments, usage.Kind, test.kind)
 		}
 	}
 
@@ -180,6 +184,9 @@ func TestAFlagThatTakesNoValueRefusesAnyAttachedValue(t *testing.T) {
 		want := "unexpected value '" + test.value + "' for '" + test.flag + "' found; no more were expected"
 		if !errors.As(err, &usage) || usage.Message != want {
 			t.Fatalf("%q: error %v, want %q", test.arguments, err, want)
+		}
+		if usage.Kind != ErrorKindTooManyValues {
+			t.Fatalf("%q: %s, want %s", test.arguments, usage.Kind, ErrorKindTooManyValues)
 		}
 	}
 }

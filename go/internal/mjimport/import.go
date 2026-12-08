@@ -541,6 +541,10 @@ func importPathParent(path string) (string, bool) {
 	return "", false
 }
 
+// PathParent is Rust's `Path::parent`, for the command line's import of an
+// indexed session (mj-cli's indexed_import_source).
+func PathParent(path string) (string, bool) { return importPathParent(path) }
+
 // importPathFileName is Rust's `Path::file_name`: the final normal
 // component, false when the path ends in `..` or is a root.
 func importPathFileName(path string) (string, bool) {

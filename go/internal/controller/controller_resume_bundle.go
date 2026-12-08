@@ -1,0 +1,315 @@
+// Port of mj-controller/src/controller/resume.rs (the checkpoint bundle
+// probes against a configured source, raw-recovery credentials, and the
+// conversion archive).
+
+// The second half of resume.rs begins here: probing that a configured source
+// still supplies a checkpoint's base commit, and the archive a converting
+// resume provisions from.
+
+package controller
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func checkpointBundleImportCommand(repository string, bundle string) core.CommandSpec {
+	command := core.NewCommandSpec("git", []string{
+		"-C",
+		repository,
+		"fetch",
+		"--no-tags",
+		bundle,
+		"HEAD",
+	}).WithPurpose("validate self-contained checkpoint bundle")
+	command.Env["GIT_NO_LAZY_FETCH"] = "1"
+	command.Env["GIT_TERMINAL_PROMPT"] = "0"
+	return command
+}
+
+func fetchSourceCommit(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, commit string, githubToken *string) (core.CommandOutput, error) {
+	var arguments []string
+	tokenAuth := false
+	var source string
+	if acceptedSource != nil {
+		source = acceptedSource.FetchURL
+	} else if configured.Local != nil {
+		source = *configured.Local
+	} else {
+		if configured.Github == nil {
+			return core.CommandOutput{}, errors.New("repository source is missing")
+		}
+		configuredSource := *configured.Github
+		expanded, err := core.ExpandGithubSource(configuredSource)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		github := core.ParseGithubRemote(configuredSource, core.ShorthandAllowed)
+		if github != nil && github.IsDefaultEndpoint() {
+			if githubToken != nil {
+				tokenAuth = true
+				arguments = append(arguments, core.GithubTokenCredentialConfig()...)
+				source = fmt.Sprintf("https://github.com/%s/%s.git", github.Owner, github.Repository)
+			} else if github.Spelling == core.GithubSpellingShorthand {
+				source = fmt.Sprintf("git@github.com:%s/%s.git", github.Owner, github.Repository)
+			} else {
+				source = expanded
+			}
+		} else {
+			source = expanded
+		}
+	}
+	if acceptedSource != nil && githubToken != nil && core.IsGithubHTTPSURL(source) {
+		tokenAuth = true
+		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
+	}
+	arguments = append(arguments,
+		"-C",
+		repository,
+		"fetch",
+		"--no-tags",
+		"--depth=1",
+		"--filter=blob:none",
+		source,
+		commit,
+	)
+	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
+	core.UnattendedGitEnvironment(&command)
+	if tokenAuth {
+		command.Env["GH_TOKEN"] = *githubToken
+	}
+	return executor.Execute(&command)
+}
+
+func sourceDoesNotHaveCommit(stderr string) bool {
+	stderr = asciiLower(stderr)
+	for _, needle := range []string{
+		"not our ref",
+		"couldn't find remote ref",
+		"not a valid object name",
+		"no such ref was fetched",
+	} {
+		if strings.Contains(stderr, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkedPreflightGit(executor core.CommandExecutor, command core.CommandSpec) (core.CommandOutput, error) {
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	if output.Status != 0 {
+		return core.CommandOutput{}, fmt.Errorf("%s: %s", command.Purpose, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	return output, nil
+}
+
+// Resolve GitHub credentials against the selected origin without touching the
+// lost checkout. This context is transient and is never persisted.
+func rawRecoveryCredentialState(session *core.SessionRecord, conversion *rawToWorkspaceConversion) (core.StateState, error) {
+	record := *session
+	if err := applyRawToWorkspace(&record, conversion); err != nil {
+		return core.StateState{}, err
+	}
+	if record.Project == nil {
+		return core.StateState{}, errors.New("raw conversion project is missing")
+	}
+	// Copy on write, as `Arc::make_mut` does: the session's own snapshot is
+	// shared and must keep naming its configured repository.
+	project := *record.Project
+	project.Bundle.Repositories = slices.Clone(project.Bundle.Repositories)
+	index := slices.IndexFunc(project.Bundle.Repositories, func(repository core.ProjectRepository) bool {
+		return repository.ID == conversion.repositoryID
+	})
+	if index < 0 {
+		return core.StateState{}, errors.New("raw conversion primary repository is missing")
+	}
+	// The selected origin is authoritative even if saved configuration now
+	// names a different GitHub repository.
+	project.Bundle.Repositories[index].Github = nil
+	record.Project = &project
+	state := core.NewStateState()
+	state.Sessions.Insert(record.ID, record)
+	return state, nil
+}
+
+// Verify that a legacy linked-worktree archive's base commit / bundle
+// prerequisites are available on its network origin before accepting a
+// cross-target (`RawToWorkspace`) resume. If the starting commit exists only
+// in `source_repository` on the original target, refuse with the ExecPlan's
+// exact guidance.
+func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken *string) error {
+	refusal := func() error {
+		return core.RefusalPrecondition(fmt.Sprintf(
+			"this older session's starting commit exists only in %s on %s; resume it there, push, then move it",
+			worktree.SourceRepository,
+			previous.TargetTemplateID,
+		))
+	}
+	if len(archiveManifest.Repositories) != 1 {
+		return refusal()
+	}
+	repository := &archiveManifest.Repositories[0]
+	origin := strings.TrimSpace(repository.Metadata.Origin)
+	if origin == "" || core.ValidateNetworkURL(origin) != nil {
+		return refusal()
+	}
+	bundles, err := checkpoint.ReadCheckpointRepositoryBundles(archivePath)
+	if err != nil {
+		return err
+	}
+	index := slices.IndexFunc(bundles, func(bundle checkpoint.CheckpointRepositoryBundle) bool {
+		return bundle.Metadata.ID == repository.Metadata.ID
+	})
+	if index < 0 {
+		return refusal()
+	}
+	archived := bundles[index]
+	destination := repository.Metadata.RelativeDestination
+	configured := core.ProjectRepository{
+		ID:           repository.Metadata.ID,
+		Github:       nil,
+		Local:        nil,
+		GitRef:       nil,
+		Destination:  destination,
+		MbxNamespace: nil,
+	}
+	acceptedSource := core.NetworkGitSource{
+		FetchURL: origin,
+		PushURLs: slices.Clone(repository.Metadata.PushURLs),
+	}
+	_, missing, err := checkpointSourceMissingCommit(&configured, &acceptedSource, &archived, executor, githubToken)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return refusal()
+	}
+	return nil
+}
+
+// What the conversation is told when a local session moves into a target.
+func conversionNotice(targetID string, checkout string, branch *string, retire *core.ManagedWorktree) string {
+	branchName := "a detached head"
+	if branch != nil {
+		branchName = *branch
+	}
+	if retire != nil {
+		return fmt.Sprintf(
+			"This session moved out of %s and into the %s target, where its checkout is on %s. Its branch %s stays in %s.",
+			checkout,
+			targetID,
+			branchName,
+			retire.Branch,
+			retire.SourceRepository,
+		)
+	}
+	return fmt.Sprintf(
+		"This session moved out of %s and into the %s target, where its checkout is on %s. The checkout on this machine stays where it is.",
+		checkout,
+		targetID,
+		branchName,
+	)
+}
+
+// The archive a converting resume provisions and restores from: the previous
+// archive's session, conversation, and native state, with the host checkout's
+// snapshot as its only repository.
+//
+// The snapshot carries network provenance, so this archive is what lets the
+// destination clone a real remote and later checkpoint like any other
+// isolated session.
+func conversionCheckpoint(previousArchive string, snapshot checkpoint.RepositorySnapshot, output string) (metadata core.CheckpointMetadata, resultErr error) {
+	previous, err := checkpoint.VerifyArchiveStreaming(previousArchive)
+	if err != nil {
+		return core.CheckpointMetadata{}, fmt.Errorf("read checkpoint archive %s: %w", previousArchive, err)
+	}
+	// Native harness state and relay attachments travel byte for byte: a
+	// conversion replaces repository content and nothing else.
+	parent := filepath.Dir(output)
+	if output == "" || parent == output {
+		return core.CheckpointMetadata{}, errors.New("conversion checkpoint has no parent")
+	}
+	if err := os.MkdirAll(parent, 0o777); err != nil {
+		return core.CheckpointMetadata{}, err
+	}
+	spool, err := os.MkdirTemp(parent, "conversion-native-")
+	if err != nil {
+		return core.CheckpointMetadata{}, err
+	}
+	defer func() {
+		// The spool lives next to the archive being written and is only
+		// read while the archive is written, so it goes on every exit path.
+		if removeErr := os.RemoveAll(spool); removeErr != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove the conversion spool %s: %w", spool, removeErr))
+		}
+	}()
+	payloadReader, err := checkpoint.CheckpointPayloadReaderOpen(previousArchive)
+	if err != nil {
+		return core.CheckpointMetadata{}, err
+	}
+	defer payloadReader.Close()
+	var nativeArtifacts []core.NativeArtifact
+	for index := range previous.Manifest.Payloads {
+		descriptor := &previous.Manifest.Payloads[index]
+		if descriptor.Role.Kind != core.PayloadRoleNativeArtifact {
+			continue
+		}
+		path := filepath.Join(spool, strconv.Itoa(len(nativeArtifacts)))
+		file, err := os.Create(path)
+		if err != nil {
+			return core.CheckpointMetadata{}, err
+		}
+		copyErr := payloadReader.CopyPayload(descriptor, file)
+		closeErr := file.Close()
+		if copyErr != nil {
+			return core.CheckpointMetadata{}, copyErr
+		}
+		if closeErr != nil {
+			return core.CheckpointMetadata{}, closeErr
+		}
+		nativeArtifacts = append(nativeArtifacts, core.NativeArtifact{
+			RelativePath: descriptor.Role.RelativePath,
+			Data:         core.NativeArtifactDataFile(path),
+			Mode:         descriptor.Mode,
+		})
+	}
+	canonicalSession := previous.CanonicalSession
+	eventFrontier := canonicalSession.EventFrontier
+	written, err := checkpoint.WriteArchiveAtomic(output, &checkpoint.ArchiveInput{
+		Session: previous.Manifest.Session,
+		// Provenance for a person reading the archive; a restore reads
+		// nothing from it, so the target it was captured on stands.
+		Target: previous.Manifest.Target,
+		Bundle: core.BundleManifest{
+			ID: previous.Manifest.Bundle.ID,
+			// A restore finds the primary repository by this id, and with
+			// it the working directory the native transcript is rewritten
+			// to, so it has to name the snapshot.
+			PrimaryRepository: snapshot.Metadata.ID,
+		},
+		CanonicalSession: canonicalSession,
+		NativeArtifacts:  nativeArtifacts,
+		Repositories:     []checkpoint.RepositorySnapshot{snapshot},
+	})
+	if err != nil {
+		return core.CheckpointMetadata{}, fmt.Errorf("write the conversion archive %s: %w", output, err)
+	}
+	return core.CheckpointMetadata{
+		ArchivePath:   output,
+		Sha256:        written.ArchiveSha256,
+		CreatedAt:     now(),
+		EventFrontier: eventFrontier,
+	}, nil
+}

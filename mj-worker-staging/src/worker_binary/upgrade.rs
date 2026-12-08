@@ -319,7 +319,9 @@ pub fn prepare_managed_harness_for_upgrade(
     worker: &WorkerInstall,
     launch: &WorkerLaunchConfig,
 ) -> Result<()> {
-    if !launch.requires_harness_preparation() {
+    // A Windows host runs the harness as it provides it (`Ambient`): there is
+    // no managed install to prepare.
+    if !launch.requires_harness_preparation() || super::windows::windows_host(locator).is_some() {
         return Ok(());
     }
     crate::target_storage::ensure_room_for(
@@ -548,7 +550,9 @@ pub fn prepare_installed_managed_harness(
     worker_root: &str,
     launch: &WorkerLaunchConfig,
 ) -> Result<()> {
-    if !launch.requires_harness_preparation() {
+    // A Windows host runs the harness as it provides it (`Ambient`): there is
+    // no managed install to prepare.
+    if !launch.requires_harness_preparation() || super::windows::windows_host(locator).is_some() {
         return Ok(());
     }
     crate::target_storage::ensure_room_for(
