@@ -3887,7 +3887,7 @@ mod tests {
             save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
         }
         let c = open(&path).unwrap();
-        c.execute_batch("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',1,'issue','t','u','c'),('a','b',2,'issue','t','u','c'); INSERT INTO github_watch_subscriptions VALUES ('a','b',1,'cleared','creator','c'),('a','b',2,'cleared','participant','c'),('a','b',2,'other','creator','c');").unwrap();
+        c.execute_batch("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',1,'issue','t','u','c'),('a','b',2,'issue','t','u','c'); INSERT INTO github_watch_subscriptions VALUES ('a','b',1,'cleared','creator','c'),('a','b',2,'cleared','participant','c'),('a','b',2,'other','creator','c'); INSERT INTO github_query_subscriptions(session_id,owner,repo,follow,clear_ordinal,created_at,query) VALUES ('cleared','a','b',0,0,'c','q'),('other','a','b',0,0,'c','q');").unwrap();
         assert!(complete_clear(&path, true).is_err());
         assert_eq!(
             c.query_row("SELECT count(*) FROM github_watch_subscriptions", [], |r| r
@@ -3911,6 +3911,18 @@ mod tests {
             .unwrap(),
             0
         );
+        let query_subscribers = |session: &str| -> Vec<String> {
+            let mut statement = c
+                .prepare("SELECT session_id FROM github_query_subscriptions WHERE session_id=?1")
+                .unwrap();
+            statement
+                .query_map([session], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert!(query_subscribers("cleared").is_empty());
+        assert_eq!(query_subscribers("other"), ["other"]);
         c.execute(
             "INSERT INTO github_watch_subscriptions VALUES ('a','b',2,'cleared','participant','c')",
             [],

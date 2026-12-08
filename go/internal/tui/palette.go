@@ -843,6 +843,8 @@ func (d *DashboardState) handlePaletteEvent(event tea.Msg) DashboardAction {
 }
 
 // PaletteLine is one drawn row: either a group heading or a command.
+//
+//sumtype:decl
 type PaletteLine interface {
 	isPaletteLine()
 }

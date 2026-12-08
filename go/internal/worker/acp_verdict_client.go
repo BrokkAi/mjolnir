@@ -79,6 +79,8 @@ func isGlideSizeRefusal(status int, body []byte) bool {
 const hostedProxy = "https://mj-jev-proxy.eng-admin-a63.workers.dev"
 
 // VerdictSource is where a launch's classifier requests go.
+//
+//sumtype:decl
 type VerdictSource interface {
 	isVerdictSource()
 }

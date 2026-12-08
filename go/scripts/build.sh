@@ -138,7 +138,10 @@ printf '{"Replace":{%s:%s}}\n' \
 	"$(json_string "$PWD/internal/buildid/stamp.go")" \
 	"$(json_string "$PWD/$stamp/stamp.go")" >"$stamp/overlay.json"
 
-go build -buildvcs=true -overlay "$stamp/overlay.json" -ldflags "${ldflags[*]}" -o bin/ ./cmd/...
+# mj and mj-worker are pure Go. The optional mj-voice-worker sidecar needs cgo
+# (malgo) and lives in its own module, go/voice-worker; build it separately with
+#   go -C voice-worker build -o ../bin/mj-voice-worker .
+CGO_ENABLED=0 go build -buildvcs=true -overlay "$stamp/overlay.json" -ldflags "${ldflags[*]}" -o bin/ ./cmd/...
 
 if [[ -n "${executable_time_from-}" ]]; then
 	for command in cmd/*/; do

@@ -37,6 +37,8 @@ type InFlightToolCall struct {
 
 // ForegroundOwner is process-local ownership. This never forms part of a
 // relay snapshot.
+//
+//sumtype:decl
 type ForegroundOwner interface{ isForegroundOwner() }
 
 type ForegroundOwnerPrompt struct{ Value string }

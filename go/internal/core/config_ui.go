@@ -220,6 +220,8 @@ func (t *UiTheme) UnmarshalText(text []byte) error {
 // It is written as `auto` or the palette's own name, so every file written
 // before Auto existed, aliases included, reads unchanged. Fields of this type
 // are read with UnmarshalThemeChoiceJSON.
+//
+//sumtype:decl
 type ThemeChoice interface {
 	isThemeChoice()
 	Label() string

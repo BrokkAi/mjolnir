@@ -23,6 +23,8 @@ var imageExtensions = [4]string{"png", "jpg", "jpeg", "webp"}
 
 // PastedPath is a path as it was pasted, before it is resolved on this
 // machine.
+//
+//sumtype:decl
 type PastedPath interface {
 	isPastedPath()
 	// resolve returns the file to read. Under WSL a Windows path is

@@ -138,6 +138,8 @@ func (v *ImportSessionMetadata) UnmarshalJSON(data []byte) error {
 // snake_case. A sealed interface over LifecycleCompletionDone,
 // LifecycleCompletionMoveOutcome, LifecycleCompletionLifecycleFailed and
 // LifecycleCompletionLifecycleObservationUnavailable.
+//
+//sumtype:decl
 type LifecycleCompletion interface {
 	isLifecycleCompletion()
 }

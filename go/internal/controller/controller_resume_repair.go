@@ -39,6 +39,8 @@ func recoveryNoticeID(prefix string, source restoreSourceId) string {
 
 // Installation is a completed action under the lifecycle owner, not another
 // platform/build probe against a second snapshot of the same target.
+//
+//sumtype:decl
 type retainedWorker interface{ isRetainedWorker() }
 
 type retainedWorkerLive struct{}

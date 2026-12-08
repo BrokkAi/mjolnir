@@ -94,12 +94,30 @@ impl Service {
         };
         let a = req.arguments;
         match req.tool.as_str() {
-            "gh_subscribe" => {
-                let target = required(&a, "target")?;
+            "gh_subscribe" | "gh_unsubscribe" | "gh_subscriptions" => {
+                use mj_core::subagent::SubagentToolAction;
+                let action = match req.tool.as_str() {
+                    "gh_subscribe" => {
+                        let optional =
+                            |key: &str| a[key].as_str().filter(|text| !text.trim().is_empty());
+                        let (target, query) = (optional("target"), optional("query"));
+                        anyhow::ensure!(
+                            target.is_some() != query.is_some(),
+                            "gh_subscribe needs exactly one of target or query"
+                        );
+                        SubagentToolAction::SubscribeGithub {
+                            target: target.map(str::to_owned),
+                            query: query.map(str::to_owned),
+                            follow: a["follow"].as_bool().unwrap_or(false),
+                        }
+                    }
+                    "gh_unsubscribe" => SubagentToolAction::UnsubscribeGithub {
+                        subscription_id: required(&a, "subscription_id")?,
+                    },
+                    _ => SubagentToolAction::ListGithubSubscriptions,
+                };
                 let endpoint = endpoint.context("GitHub subscription endpoint unavailable")?;
-                let result = endpoint
-                    .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub { target })
-                    .await?;
+                let result = endpoint.execute(action).await?;
                 if result.is_error {
                     anyhow::bail!("{}", result.message);
                 }
@@ -389,6 +407,63 @@ mod tests {
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["ok"], true, "{v}");
         v["result"].clone()
+    }
+    #[tokio::test]
+    async fn gh_subscribe_takes_exactly_one_of_target_and_query() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
+        ));
+        let (tx, _rx) = mpsc::channel(100);
+        let controller = UtilMcpController::new(
+            root.path().into(),
+            root.path().into(),
+            relay,
+            tx,
+            tokio::runtime::Handle::current(),
+        );
+        let _guard = UtilMcpControllerGuard(controller.clone());
+        let endpoint = super::super::subagents::SubagentEndpoint::open(root.path()).unwrap();
+        assert!(
+            controller
+                .reconcile(HarnessKind::Claude, BTreeMap::new(), true, Some(endpoint))
+                .unwrap()
+        );
+        let service = controller
+            .0
+            .service
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .service
+            .clone();
+        for arguments in [
+            json!({}),
+            json!({"target": " ", "query": ""}),
+            json!({"target": "#1", "query": "is:issue"}),
+        ] {
+            let error = service
+                .call(UtilMcpRpcRequest {
+                    tool: "gh_subscribe".into(),
+                    arguments: arguments.clone(),
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "gh_subscribe needs exactly one of target or query",
+                "{arguments}"
+            );
+        }
+        let error = service
+            .call(UtilMcpRpcRequest {
+                tool: "gh_unsubscribe".into(),
+                arguments: json!({}),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("missing subscription_id"));
     }
     #[tokio::test]
     async fn util_mcp_controller_reconciles_harness_and_environment() {

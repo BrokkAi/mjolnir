@@ -45,6 +45,8 @@ type CodexProvider struct {
 
 // CodexProviderDefinition is CodexProviderDefinitionBuiltIn or
 // CodexProviderDefinitionCustom.
+//
+//sumtype:decl
 type CodexProviderDefinition interface {
 	isCodexProviderDefinition()
 }
@@ -122,6 +124,8 @@ type CustomCodexProvider struct {
 //
 // ParseConfig rejects a table that names neither, so a custom provider
 // always resolves to one of these.
+//
+//sumtype:decl
 type CodexProviderKey interface {
 	isCodexProviderKey()
 }

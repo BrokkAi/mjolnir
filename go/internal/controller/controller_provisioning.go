@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+//sumtype:decl
 type repositorySeed interface{ isRepositorySeed() }
 
 type repositorySeedConfiguredBundle struct{}
@@ -1764,6 +1765,7 @@ func executeCreationAttempt(creation *core.CommandPlan, gate targets.LaunchImage
 	return targets.CreationCreated(outputs), nil
 }
 
+//sumtype:decl
 type nitroBuildCache interface{ isNitroBuildCache() }
 
 type nitroBuildCacheDisabled struct{}

@@ -426,6 +426,8 @@ func (n *nonZeroCount) value() *int {
 // `push`, with the same reviewers, and is never written.
 //
 // Decode with UnmarshalSessionReviewJSON.
+//
+//sumtype:decl
 type SessionReview interface {
 	isSessionReview()
 	Trigger() (ReviewTrigger, bool)
@@ -1812,6 +1814,8 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 // targetEntry is one [targets.<id>] table. Reading keeps it raw, because
 // whether an old `kind` is allowed depends on the file's `version`, which is
 // a sibling key; writing always produces the current shape (serde untagged).
+//
+//sumtype:decl
 type targetEntry interface {
 	isTargetEntry()
 }
@@ -1877,6 +1881,8 @@ func takeTargetEnabled(id string, value any) (bool, error) {
 
 // interpretedTarget is a [targets.<id>] table read from a file, once its
 // `kind` has been judged against the file's version.
+//
+//sumtype:decl
 type interpretedTarget interface {
 	isInterpretedTarget()
 }

@@ -427,6 +427,8 @@ func (o SteeringOperation) HoldsQueue() bool {
 // prompt payload, is never retained for it. The worker's snapshot applies the
 // same events through its stateful transition path, and a differential test
 // keeps the two transitions in step.
+//
+//sumtype:decl
 type SteeringEvent interface {
 	isSteeringEvent()
 }
@@ -730,6 +732,8 @@ func BackgroundCommandOldestAntigravityTaskStart(commands []BackgroundCommand) *
 //
 // This never crosses the relay wire. The worker resolves the opaque public id
 // against its current live state before handing the target to the ACP bridge.
+//
+//sumtype:decl
 type BackgroundTaskStopTarget interface {
 	isBackgroundTaskStopTarget()
 }
@@ -2458,6 +2462,8 @@ func retainedEventOrdinal(protocol uint32, acknowledged, recoveryFloor uint64) u
 }
 
 // RelayCommand is a durable command submitted to the relay.
+//
+//sumtype:decl
 type RelayCommand interface {
 	json.Marshaler
 	isRelayCommand()
@@ -3064,6 +3070,8 @@ func UnmarshalRelayCommandJSON(data []byte) (RelayCommand, error) {
 // a worker that is still preparing from one that is not answering. The
 // worker is the only owner of this fact; it belongs to one worker process
 // and is never carried across a restart.
+//
+//sumtype:decl
 type HarnessPreparation interface {
 	json.Marshaler
 	isHarnessPreparation()
@@ -3135,6 +3143,8 @@ func UnmarshalHarnessPreparationJSON(data []byte) (HarnessPreparation, error) {
 }
 
 // RelayObservation is what one relay event records.
+//
+//sumtype:decl
 type RelayObservation interface {
 	json.Marshaler
 	isRelayObservation()
@@ -3820,6 +3830,8 @@ func UnmarshalRelayObservationJSON(data []byte) (RelayObservation, error) {
 }
 
 // RelayCommandOutcome is how a command reached its terminal state.
+//
+//sumtype:decl
 type RelayCommandOutcome interface {
 	json.Marshaler
 	isRelayCommandOutcome()

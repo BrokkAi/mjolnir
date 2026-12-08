@@ -1208,6 +1208,8 @@ type createInputs struct {
 type publication = *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
 
 // How a wait for a session's creation ended.
+//
+//sumtype:decl
 type createWait interface{ isCreateWait() }
 
 type createWaitFinished struct{}

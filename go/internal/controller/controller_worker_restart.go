@@ -210,6 +210,8 @@ var restartForUpgrade = workerRestartMessages{Stop: "stop the Mjolnir worker bef
 
 // What an upgrade attempt found. Nothing here is a failure: a worker that is
 // already current and a session that started working again are both ordinary.
+//
+//sumtype:decl
 type WorkerUpgradeOutcome interface{ isWorkerUpgradeOutcome() }
 
 // The worker was replaced and the managed session now speaks to one

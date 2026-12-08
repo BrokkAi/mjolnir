@@ -13,13 +13,14 @@ pub(crate) async fn native_muse_turn(
     resume: Option<String>,
     prompt: &str,
 ) -> (String, String) {
-    let mut environment = BTreeMap::from([
+    let mut environment = crate::login_environment::live_test_environment();
+    environment.extend(BTreeMap::from([
         ("MUSE_CLI".into(), muse.to_string_lossy().into_owned()),
         (
             "MUSE_SERVE_ARGS".into(),
             "--disable-shell --disable-write".into(),
         ),
-    ]);
+    ]));
     HarnessKind::Muse.configure_home_environment(home, &mut environment);
     let resuming = resume.is_some();
     let spec = LaunchSpec {

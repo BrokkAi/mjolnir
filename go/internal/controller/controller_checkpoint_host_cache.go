@@ -53,6 +53,8 @@ const portableSHA256Snippet = "if command -v sha256sum >/dev/null 2>&1; then act
 // identity so two targets on the same SSH host share the same cache key and
 // cleanup/expiry can reach the host without needing the target template to
 // still exist in config.
+//
+//sumtype:decl
 type hostCacheTarget interface{ isHostCacheTarget() }
 
 type hostCacheTargetLocal struct{}

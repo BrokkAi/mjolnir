@@ -1606,7 +1606,7 @@ async fn antigravity_reserve_suspend_preserves_transient_busy_decision() {
             assert!(matches!(
                 state.reserve_idle_antigravity_check("suspend-command", true, None),
                 ReserveIdleAntigravityCheck::RefuseSuspend(
-                    SuspendBusyReason::RunningOrStartingTurn
+                    SuspendBusyReason::RunningOrStartingTurn { .. }
                 )
             ));
         })

@@ -30,6 +30,8 @@ type NotificationMessageFacts struct {
 // NotificationMessageSource is a place a card's text can come from. The
 // caller resolves it; a source that resolves to nothing falls through to
 // the next one.
+//
+//sumtype:decl
 type NotificationMessageSource interface {
 	isNotificationMessageSource()
 }

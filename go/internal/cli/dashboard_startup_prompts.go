@@ -174,6 +174,8 @@ type moveAdmission struct {
 }
 
 // moveAdmissionPhase is how far a session's move has come.
+//
+//sumtype:decl
 type moveAdmissionPhase interface{ isMoveAdmissionPhase() }
 
 type moveAdmissionPhasePreparing struct{ id *string }
@@ -199,6 +201,8 @@ const (
 )
 
 // trackedPrompt is one queued prompt: waiting for its outcome, or settled.
+//
+//sumtype:decl
 type trackedPrompt interface{ isTrackedPrompt() }
 
 // trackedPromptWaiting is a prompt still waiting for a durable outcome; the

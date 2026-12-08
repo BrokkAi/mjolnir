@@ -19,6 +19,8 @@ import (
 // SurfaceControl is one clickable control of the dashboard's shared
 // surface form. Every variant is comparable, so a SurfaceControl is a form
 // key.
+//
+//sumtype:decl
 type SurfaceControl interface {
 	isSurfaceControl()
 }

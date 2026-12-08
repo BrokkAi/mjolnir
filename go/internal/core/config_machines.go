@@ -84,6 +84,8 @@ func isLocalMachineID(id MachineID) bool { return id.IsLocal() }
 
 // Machine is one host that runtimes run on (tag = "kind", kebab-case). Fields
 // of this type are read with UnmarshalMachineJSON.
+//
+//sumtype:decl
 type Machine interface {
 	isMachine()
 	// KindName is the `kind` spelling used in the configuration file.
@@ -300,6 +302,8 @@ func validateMachines(machines map[MachineID]Machine) error {
 // the machine it runs on, and the settings that belong to the runtime rather
 // than the host (tag = "kind", kebab-case). Fields of this type are read with
 // UnmarshalStoredTargetJSON.
+//
+//sumtype:decl
 type StoredTarget interface {
 	isStoredTarget()
 	// Machine is the machine this runtime runs on.

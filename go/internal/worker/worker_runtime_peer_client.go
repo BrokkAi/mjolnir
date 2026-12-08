@@ -45,6 +45,8 @@ const peerOwnershipFile = "ownership.json"
 const peerSubmitReadTimeout = 15 * time.Second
 
 // peerSubmitOutcome is the outcome of one SubmitPeerMailbox attempt.
+//
+//sumtype:decl
 type peerSubmitOutcome interface{ isPeerSubmitOutcome() }
 
 // peerSubmitAccepted: the target relay accepted the event (possibly

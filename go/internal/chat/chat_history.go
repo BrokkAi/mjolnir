@@ -71,6 +71,8 @@ type historySearchRequest struct {
 
 // composerRequest is every background request produced by a Prompt editor.
 // Both attached chats and detached hosts pump the exhaustive dispatcher.
+//
+//sumtype:decl
 type composerRequest interface {
 	isComposerRequest()
 }

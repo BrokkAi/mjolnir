@@ -27,6 +27,7 @@ import (
 // Preserve the ten-minute ceiling previously shared with automatic checkpoints.
 const quotaRetryBackoffCeiling time.Duration = 10 * 60 * time.Second
 
+//sumtype:decl
 type outcome interface{ isOutcome() }
 
 type outcomeQuotaPrepared struct {
@@ -45,6 +46,7 @@ func (outcomeQuotaPrepared) isOutcome() {}
 func (outcomeQuotaChanged) isOutcome()  {}
 func (outcomeSubmitted) isOutcome()     {}
 
+//sumtype:decl
 type continuationPhase interface{ isContinuationPhase() }
 
 // Resolving the reset deadline of a quota-limited turn.

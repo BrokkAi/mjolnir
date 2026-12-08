@@ -757,6 +757,7 @@ type notificationChildSnapshot struct {
 	identity *core.SubagentFinishIdentity
 }
 
+//sumtype:decl
 type quotaRead interface{ isQuotaRead() }
 
 type quotaReadReady struct {
@@ -1159,6 +1160,13 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 		handbackReview = &review
 	}
 	result := a.executeSubagentToolPrepared(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted)
+	// Rust's task is dropped at the await a cancellation interrupts, so a
+	// cancelled caller records nothing and the next daemon replays the request
+	// from its durable effect. Here the cancellation came back as an error
+	// result, which must not be stored as the request's answer.
+	if err := ctx.Err(); err != nil {
+		return delegationResult{}, err
+	}
 	storedResult := store.StoredDelegationResult{Result: result, ReportedFinishes: nil}
 	if _, err := apiBlocking(ctx, "persist delegation result", func() (struct{}, error) {
 		return struct{}{}, store.RecordStoredDelegationResult(parent, storedResult)
@@ -2738,6 +2746,8 @@ func reportTurnEnded(key string, acceptedOrdinal *uint64, parent *core.ManagedSe
 
 // What a child owes before its report can go to the parent, after the prompt
 // that was due has been sent.
+//
+//sumtype:decl
 type ReportNudge interface{ isReportNudge() }
 
 // Nothing is owed: report the turn as it stands.
@@ -3025,6 +3035,7 @@ type reconciled struct {
 	children      map[string]childDisposition
 }
 
+//sumtype:decl
 type childDisposition interface{ isChildDisposition() }
 
 // The child's finish is reported, now or earlier.
@@ -3046,6 +3057,8 @@ func (childDispositionNotNews) isChildDisposition()     {}
 func (childDispositionNotFinished) isChildDisposition() {}
 
 // Whether the parent has been told of one child's finish.
+//
+//sumtype:decl
 type childReport interface{ isChildReport() }
 
 // The report is enqueued and the child's marker covers the finish.
@@ -3068,6 +3081,7 @@ func (childReportNotNews) isChildReport()     {}
 func (childReportNotFinished) isChildReport() {}
 func (childReportAwaiting) isChildReport()    {}
 
+//sumtype:decl
 type childReportSelection interface{ isChildReportSelection() }
 
 type childReportSelectionUnloaded struct{}
@@ -3105,6 +3119,8 @@ type childProgress struct {
 }
 
 // The one verdict shared by reports, their metadata, and park admission.
+//
+//sumtype:decl
 type childState interface{ isChildState() }
 
 type childStateNoFailure struct{}

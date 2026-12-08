@@ -52,6 +52,7 @@ type QuotaRefreshBatch struct {
 	RejectedLogins map[string]map[string]struct{}
 }
 
+//sumtype:decl
 type QuotaUpdate interface{ isQuotaUpdate() }
 
 type QuotaUpdateClaudeGrant struct {

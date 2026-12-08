@@ -58,6 +58,8 @@ import (
 // The schema `SessionUpdate` is several hundred bytes. Rust boxes both
 // payloads to keep the queue node small, so a hold does not copy that payload
 // on every push; a Go interface value already holds its variant by reference.
+//
+//sumtype:decl
 type HeldWrite interface {
 	isHeldWrite()
 }

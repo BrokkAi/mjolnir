@@ -46,6 +46,8 @@ func (c sessionConfiguration) isReady() bool { return c == sessionConfigurationR
 
 // coordinatorClock is the clock the harness startup deadline runs on: the
 // system clock, or a test's manual clock (Rust's tests pause tokio's).
+//
+//sumtype:decl
 type coordinatorClock interface {
 	now() time.Time
 	// at fires once now() reaches deadline; stop releases it unfired.
@@ -2783,6 +2785,8 @@ func recordImportedNativeIdentity(config *core.WorkerLaunchConfig, relay *Durabl
 
 // CheckpointChange is how a request changes the checkpoint barriers a
 // connection owns.
+//
+//sumtype:decl
 type CheckpointChange interface{ isCheckpointChange() }
 
 // CheckpointChangeBegin is a barrier this connection now owns.

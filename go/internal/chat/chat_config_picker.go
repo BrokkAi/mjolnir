@@ -38,6 +38,7 @@ type configPicker struct {
 	area     uv.Rectangle
 }
 
+//sumtype:decl
 type configPickerItem interface {
 	isConfigPickerItem()
 }

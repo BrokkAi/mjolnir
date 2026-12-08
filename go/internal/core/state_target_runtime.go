@@ -168,6 +168,8 @@ type ToolCachePlacement struct {
 }
 
 // TargetConnection is how to reach a selected target. Tag "kind", kebab-case.
+//
+//sumtype:decl
 type TargetConnection interface {
 	isTargetConnection()
 }

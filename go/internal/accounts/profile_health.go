@@ -75,6 +75,8 @@ func (f ProfileFault) describe() string {
 
 // TurnHealth is what a finished turn shows about its profile and model:
 // TurnHealthFailed or TurnHealthSucceeded.
+//
+//sumtype:decl
 type TurnHealth interface{ isTurnHealth() }
 
 type TurnHealthFailed struct {

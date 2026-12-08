@@ -1168,6 +1168,8 @@ func resumeCheckoutDirectory(controller *Controller, sessionID string, backend *
 }
 
 // Evidence for Resume, obtained while its worker lifecycle permit is held.
+//
+//sumtype:decl
 type resumeEnvironment interface{ isResumeEnvironment() }
 
 type resumeEnvironmentLiveWorker struct{}
@@ -1324,6 +1326,7 @@ func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (Con
 	}, true
 }
 
+//sumtype:decl
 type TargetLossClassification interface{ isTargetLossClassification() }
 
 type TargetLossClassificationReachable struct{}

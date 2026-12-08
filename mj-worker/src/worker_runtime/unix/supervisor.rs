@@ -349,9 +349,7 @@ impl SupervisedBridgeTree {
             .map(super::super::harness::acquire_supervisor_lease)
             .transpose()?;
         #[cfg(unix)]
-        let inherited = mj_harness_install::login_environment::resolve()
-            .await?
-            .clone();
+        let inherited = crate::login_environment::resolve().await?.clone();
         #[cfg(windows)]
         let inherited = std::env::vars().collect();
         let mut environment =

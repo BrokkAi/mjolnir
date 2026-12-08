@@ -880,6 +880,8 @@ func (c *ContainerTemplate) UnmarshalJSON(data []byte) error {
 // PodmanWorkspaceStorage is where a Podman container keeps its workspace
 // (tag = "kind", kebab-case). Fields of this type are read with
 // UnmarshalPodmanWorkspaceStorageJSON.
+//
+//sumtype:decl
 type PodmanWorkspaceStorage interface {
 	isPodmanWorkspaceStorage()
 	MarshalJSON() ([]byte, error)
@@ -1101,6 +1103,8 @@ func validateWorkspacePrefix(id, workspacePrefix string) error {
 
 // TargetTemplate is a host and a runtime fused together (tag = "kind",
 // kebab-case). Fields of this type are read with UnmarshalTargetTemplateJSON.
+//
+//sumtype:decl
 type TargetTemplate interface {
 	isTargetTemplate()
 	// LaunchRefusal is the one availability rule for runtime kinds retained

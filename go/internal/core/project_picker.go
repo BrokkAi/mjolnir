@@ -12,6 +12,8 @@ import (
 // ProjectDiscoveryRequest is a sealed interface over
 // ProjectDiscoveryRequestGithub and ProjectDiscoveryRequestDirectory,
 // serialized internally tagged by "kind".
+//
+//sumtype:decl
 type ProjectDiscoveryRequest interface {
 	isProjectDiscoveryRequest()
 }

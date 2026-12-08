@@ -312,6 +312,8 @@ func (d *PreparedMoveDestination) UnmarshalJSON(data []byte) error {
 
 // PreparedDestinationState is tagged "phase", snake_case, with unknown fields
 // denied.
+//
+//sumtype:decl
 type PreparedDestinationState interface {
 	isPreparedDestinationState()
 }

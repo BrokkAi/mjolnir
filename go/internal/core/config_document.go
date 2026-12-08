@@ -362,6 +362,8 @@ type tomlEditDocument struct {
 
 // tomlEditTableLike is a table of a tomlEditDocument, standard or inline
 // (toml_edit::TableLike).
+//
+//sumtype:decl
 type tomlEditTableLike interface {
 	// keys is the table's keys in file order.
 	keys() []string
@@ -375,6 +377,8 @@ type tomlEditTableLike interface {
 
 // tomlEditItem is one value, table or array of tables in a tomlEditDocument
 // (toml_edit::Item).
+//
+//sumtype:decl
 type tomlEditItem interface {
 	isTomlEditItem()
 }

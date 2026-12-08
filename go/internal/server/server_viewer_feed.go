@@ -59,6 +59,8 @@ type conversationVersion struct {
 
 // viewerFrame is one frame of the browser feed: serde's internally tagged enum
 // (`tag = "kind"`, snake_case).
+//
+//sumtype:decl
 type viewerFrame interface {
 	json.Marshaler
 	isViewerFrame()

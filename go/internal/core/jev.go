@@ -268,6 +268,8 @@ func jevSortNewestFirst(decisions []JevDecision) {
 }
 
 // jevMessage is a request to a directory's diagnostic writer.
+//
+//sumtype:decl
 type jevMessage interface {
 	isJevMessage()
 }
@@ -296,6 +298,8 @@ type jevFlushMessage struct {
 // jevTestMessage is a message that runs itself on the writer's goroutine. It
 // stands in for the Barrier and Observed variants Rust compiles into its
 // writer only for tests (#[cfg(test)]); only tests define one.
+//
+//sumtype:decl
 type jevTestMessage interface {
 	jevMessage
 	serve()

@@ -855,6 +855,8 @@ func SetupInstructions(platform InstructionsPlatform) string {
 // to fix (R14-3).
 //
 // Each case is also an error, so a [configStatus] carries it as its Err.
+//
+//sumtype:decl
 type configGap interface {
 	error
 	isConfigGap()

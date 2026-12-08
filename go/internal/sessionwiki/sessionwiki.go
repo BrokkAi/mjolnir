@@ -1734,6 +1734,8 @@ const (
 
 // IndexedBeforeDestroy is how a session about to be destroyed, with its
 // sub-agents, reached the index.
+//
+//sumtype:decl
 type IndexedBeforeDestroy interface {
 	isIndexedBeforeDestroy()
 }
@@ -3599,6 +3601,8 @@ func snapshotOf(session *brokksessionwiki.Session) (core.CanonicalSessionSnapsho
 // An agent that found a session with SessionWiki should not have to know
 // whose session it was, so the branch lives here and `mj resume --wiki` takes
 // it on the agent's behalf.
+//
+//sumtype:decl
 type WikiContinuation interface {
 	isWikiContinuation()
 }

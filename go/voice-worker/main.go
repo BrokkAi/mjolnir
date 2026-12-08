@@ -1,13 +1,13 @@
 // Port of voice-worker/src/main.rs.
 
-// Command voice-worker is mj-voice-worker, the microphone capture sidecar
+// Command mj-voice-worker is the microphone capture sidecar
 // for Mjolnir. The parent (mj-chat's speech supervisor) starts it with
 // --output PATH, sends one newline on stdin to finish recording and closes
 // stdin to cancel. The worker writes the captured audio to PATH as a 16 kHz
 // PCM16 WAV file and reports progress as one JSON event per stdout line.
 //
-// The Rust crate depends on mj-core only for its tests, so this binary does
-// not import go/internal/core outside its _test.go files.
+// This is a separate Go module (go/voice-worker) so the cgo audio dependency
+// stays out of the main go/ module; it cannot import go/internal packages.
 package main
 
 import (
@@ -34,6 +34,8 @@ import (
 // Write it with its own MarshalJSON, never through json.Marshal: the
 // encoder re-escapes <, > and & in a Marshaler's output, which serde_json
 // does not.
+//
+//sumtype:decl
 type workerEvent interface {
 	MarshalJSON() ([]byte, error)
 	isWorkerEvent()

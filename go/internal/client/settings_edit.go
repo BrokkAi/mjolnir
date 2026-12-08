@@ -37,6 +37,8 @@ func clearReviewLegacy(draft *any) {
 
 // SettingInput is what a person gave a setting: text typed into a field, or
 // one of the values the setting offers.
+//
+//sumtype:decl
 type SettingInput interface {
 	isSettingInput()
 }

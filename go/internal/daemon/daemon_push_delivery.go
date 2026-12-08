@@ -24,6 +24,7 @@ import (
 
 type notificationInputs = *map[string]store.PushEntry
 
+//sumtype:decl
 type notificationObservation interface{ isNotificationObservation() }
 
 type notificationObservationUnchanged struct{}

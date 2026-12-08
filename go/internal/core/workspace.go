@@ -95,6 +95,8 @@ const (
 // LayoutNode is one node of the conversation area's binary space
 // partition: either a pane or a split holding two children. Tag "kind",
 // snake_case.
+//
+//sumtype:decl
 type LayoutNode interface {
 	isLayoutNode()
 	// collectPaneIDs collects every pane id in tree order, reporting the

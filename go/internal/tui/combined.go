@@ -152,6 +152,8 @@ func (u UpperNeeds) upperMinimum() int {
 
 // CombinedAllocation is either the bands' heights or the frame height the
 // bands need.
+//
+//sumtype:decl
 type CombinedAllocation interface {
 	isCombinedAllocation()
 }

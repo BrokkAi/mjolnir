@@ -187,6 +187,8 @@ type Ec2IngressRule struct {
 }
 
 // Typed AWS EC2 error classification for grant state transitions.
+//
+//sumtype:decl
 type Ec2ApiError interface{ isEc2ApiError() }
 
 // AWS returned `InvalidPermission.Duplicate`.
@@ -861,6 +863,7 @@ func (i *inFlightRevokeGuard) Drop() {
 	})
 }
 
+//sumtype:decl
 type acquireStep interface{ isAcquireStep() }
 
 type acquireStepGranted struct{}

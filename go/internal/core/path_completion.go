@@ -61,6 +61,8 @@ func (k *CompletionKind) UnmarshalText(text []byte) error {
 // interface over CompletionHostLocal, CompletionHostTarget and
 // CompletionHostMachine, serialized as serde's externally tagged enum with
 // the Rust variant names.
+//
+//sumtype:decl
 type CompletionHost interface {
 	isCompletionHost()
 }

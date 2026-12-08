@@ -47,6 +47,8 @@ func PaneIdFromRaw(id uint32) PaneId {
 
 // Node is one node of the binary-space-partition tree: a [NodePane] leaf or
 // a [NodeSplit].
+//
+//sumtype:decl
 type Node interface {
 	isNode()
 }

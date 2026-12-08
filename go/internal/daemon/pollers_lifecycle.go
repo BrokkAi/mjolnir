@@ -11,6 +11,8 @@ import (
 )
 
 // LifecycleSuccess is how a lifecycle operation ended when it succeeded.
+//
+//sumtype:decl
 type LifecycleSuccess interface{ isLifecycleSuccess() }
 
 type LifecycleSuccessCreated struct{}

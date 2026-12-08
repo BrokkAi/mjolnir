@@ -91,6 +91,8 @@ const (
 // PublishError is a sealed interface over PublishErrorNotARegularFile,
 // PublishErrorAlreadyExists, PublishErrorLengthMismatch and
 // PublishErrorFailed.
+//
+//sumtype:decl
 type PublishError interface {
 	error
 	isPublishError()

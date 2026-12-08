@@ -36,6 +36,8 @@ type activitySignal struct {
 // activityTransport reports one input generation to the daemon. ctx carries
 // the report's deadline; when it ends the report is abandoned, as Rust drops
 // the future.
+//
+//sumtype:decl
 type activityTransport interface {
 	report(ctx context.Context, generation uint64) error
 }

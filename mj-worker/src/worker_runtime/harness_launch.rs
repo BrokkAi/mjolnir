@@ -53,7 +53,7 @@ pub(crate) fn supervisor_environment(
 async fn launch_environment(
     overrides: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
-    mj_harness_install::login_environment::with_overrides(overrides).await
+    crate::login_environment::with_overrides(overrides).await
 }
 #[cfg(windows)]
 async fn launch_environment(_: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
@@ -689,6 +689,7 @@ mod tests {
         }
     }
 
+    // Hard-won: #1849: a sibling test seeded the shared login environment from the session's process, prepending its tool-cache bin to PATH
     #[tokio::test]
     async fn harness_launch_resolves_empty_path_entry_in_bridge_cwd() {
         use std::os::unix::fs::PermissionsExt;
@@ -715,7 +716,7 @@ mod tests {
             command: name.into(),
             args: vec![],
             environment: BTreeMap::from([("PATH".into(), ":/nonexistent".into())]),
-            excluded_environment: vec![],
+            excluded_environment: Vec::new(),
             cwd: root.clone(),
             harness_lease: None,
             node_lease: None,

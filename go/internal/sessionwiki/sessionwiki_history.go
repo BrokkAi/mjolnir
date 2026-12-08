@@ -205,6 +205,8 @@ func historyWasInterrupted(err error) bool {
 // sessionLookup is how a session id from a client resolves (Rust enum
 // SessionLookup). Only sessionLookupResolved has a transcript to read; every
 // other variant says what the client can do next.
+//
+//sumtype:decl
 type sessionLookup interface{ isSessionLookup() }
 
 type sessionLookupResolved struct {

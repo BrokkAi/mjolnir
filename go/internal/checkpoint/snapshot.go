@@ -402,6 +402,8 @@ func (b *InventoryBlocker) UnmarshalJSON(data []byte) error {
 // SnapshotRefused is a capture refusal, adjacently tagged by `kind` (snake
 // case) with its `detail`. Every variant is an error whose text is the
 // Rust Display.
+//
+//sumtype:decl
 type SnapshotRefused interface {
 	error
 	refusedKind() string
