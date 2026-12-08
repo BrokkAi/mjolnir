@@ -649,29 +649,16 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	if environment == nil {
 		environment = map[string]string{}
 	}
-	var source LoginSource
-	switch store := request.Harness.LoginStore(core.HarnessHostCurrent(), request.SourceHome).(type) {
-	case core.HarnessLoginStoreMacKeychain:
-		// A Keychain login is renewed by Claude Code on this host, never in
-		// a container: the image cannot write the Keychain. A host that
-		// cannot run Claude Code fails visibly in RefreshGrantIfDue.
-		lockMarker, err := store.LockMarker()
-		if err != nil {
-			slog.Warn("could not find where Claude Code locks the Keychain login",
-				"profile_id", quotaDisplay(request.ProfileID),
-				"error", quotaDisplay(err.Error()),
-			)
-			return ClaudeGrantCheckFailed{}
-		}
-		source = LoginSourceKeychain{
-			LockMarker: lockMarker,
-			// `security` can wait on a Keychain prompt; the same bound as
-			// the other host lookups. The login exchange itself runs under
-			// no deadline.
-			Security: core.NewBoundedProcessExecutor(KeychainReadTimeout),
-		}
-	default:
-		source = LoginSourceFile{Home: request.SourceHome}
+	// A Keychain login is renewed by Claude Code on this host, never in a
+	// container: the image cannot write the Keychain. A host that cannot run
+	// Claude Code fails visibly in RefreshGrantIfDue.
+	source, err := LoginSourceOfProfile(request.SourceHome)
+	if err != nil {
+		slog.Warn("could not find the Claude login",
+			"profile_id", quotaDisplay(request.ProfileID),
+			"error", quotaDisplay(err.Error()),
+		)
+		return ClaudeGrantCheckFailed{}
 	}
 	// No deadline and no cancellation: a started login exchange runs to its
 	// own end (see runClaudeRefresh).
@@ -693,6 +680,15 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	case GrantRefreshDeferred:
 		// Due, but a handoff is waiting: the next daemon decides again.
 		return ClaudeGrantCheckDeferred{}
+	case GrantRefreshRefused:
+		// The provider refused this login's refresh token: it is not sent
+		// again until the stored login changes. Nothing is published from it;
+		// a session that is refused on the login is told, as it always was.
+		slog.Warn("renewal waits for the Claude login to change",
+			"profile_id", quotaDisplay(request.ProfileID),
+			"refusal", quotaDisplay(refresh.Kind.describe()),
+		)
+		return ClaudeGrantCheckFailed{}
 	case GrantRefreshCurrent:
 		dueAt := refresh.DueAtMs
 		return ClaudeGrantCheckWaiting{DueAtMs: &dueAt}
@@ -1154,12 +1150,6 @@ func recentQuotaHistory(ctx context.Context, identity string, profileID string, 
 	return history
 }
 
-// codexMinimumRefreshMarginMs is the shortest gap to expiry Hel will leave a
-// Codex login sitting at. A token with a long life gets a proportionally
-// wider margin, because the poll interval buys nothing once the whole life
-// is short.
-const codexMinimumRefreshMarginMs int64 = 60 * 60 * 1000
-
 // codexLoginIsNearExpiry is whether the profile's Codex login is close
 // enough to expiry that a container copy of it could reach the single-use
 // refresh race before the next poll.
@@ -1181,18 +1171,25 @@ func codexLoginIsNearExpiry(ctx context.Context, marker string) bool {
 // codexLoginNeedsRefresh: the margin is the larger of one hour and a tenth
 // of the token's life, where the life is what the last refresh bought. A
 // credential that says nothing about its own age falls back to the flat
-// hour.
+// hour. The rule is HarnessKind.RefreshRule; the login is read under the
+// sidecar lock, so this reading is the one that decides.
 func codexLoginNeedsRefresh(expiryMillis *int64, lastRefreshMillis *int64, nowMillis int64) bool {
-	if expiryMillis == nil {
+	rule, ok := core.HarnessKindCodex.RefreshRule()
+	if !ok {
 		return false
 	}
-	expiry := *expiryMillis
-	var lifetime int64
-	if lastRefreshMillis != nil {
-		lifetime = core.SaturatingSubInt64(expiry, *lastRefreshMillis)
+	facts := core.GrantFacts{
+		Refreshable:   true,
+		ExpiresAtMs:   expiryMillis,
+		Refusal:       core.RefreshRefusalNone,
+		AccessPresent: true,
 	}
-	margin := max(codexMinimumRefreshMarginMs, lifetime/10)
-	return core.SaturatingSubInt64(expiry, nowMillis) < margin
+	if expiryMillis != nil && lastRefreshMillis != nil {
+		lifetime := core.SaturatingSubInt64(*expiryMillis, *lastRefreshMillis)
+		facts.LifetimeMs = &lifetime
+	}
+	_, exchange := core.RefreshDecisionOf(rule, &facts, nowMillis, core.RefreshAdmissionOpen, &facts).(core.RefreshDecisionExchange)
+	return exchange
 }
 
 func credentialMarkerFingerprint(ctx context.Context, path string) (*string, error) {
@@ -1333,13 +1330,22 @@ func (c *kimiCredentials) differsFrom(other *kimiCredentials) bool {
 		c.ExpiresAt != other.ExpiresAt
 }
 
-func (c *kimiCredentials) needsRefresh() bool {
-	if c.ExpiresAt == 0 {
-		return false
+// grantFacts is what a refresher knows about this pair. The login's own
+// arithmetic counts seconds: `expires_at == 0` names no expiry.
+func (c *kimiCredentials) grantFacts(refusal core.RefreshRefusal) core.GrantFacts {
+	var expiresAtMs *int64
+	if c.ExpiresAt != 0 {
+		ms := saturatingMulSeconds(c.ExpiresAt)
+		expiresAtMs = &ms
 	}
-	now := time.Now().Unix()
-	threshold := max(int64(300), c.ExpiresIn/2)
-	return c.ExpiresAt-now < threshold
+	lifetime := saturatingMulSeconds(c.ExpiresIn)
+	return core.GrantFacts{
+		Refreshable:   true,
+		ExpiresAtMs:   expiresAtMs,
+		LifetimeMs:    &lifetime,
+		Refusal:       refusal,
+		AccessPresent: true,
+	}
 }
 
 func readKimiCredentials(ctx context.Context, path string) (kimiCredentials, error) {
@@ -1396,11 +1402,23 @@ func fetchBearer(ctx context.Context, httpClient *http.Client, url string, token
 // pair is re-read once the lock is held, so a refresh another process just
 // finished is used instead of spending its new refresh token again.
 func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *KimiRuntimeAuth, force bool, rejectedToken *string) (string, error) {
+	rule, ok := core.HarnessKindKimi.RefreshRule()
+	if !ok {
+		return "", errors.New("Kimi logins are refreshed ahead of expiry")
+	}
+	// Kimi counts seconds. Each decision is judged at the moment its login was
+	// read: the wait for the lock can outlast the margin.
+	nowMs := func() int64 { return saturatingMulSeconds(time.Now().Unix()) }
 	initial, err := readKimiCredentials(ctx, auth.CredentialsPath)
 	if err != nil {
 		return "", err
 	}
-	if !force && !initial.needsRefresh() {
+	initialRefusal := core.RefreshRefusalNone
+	if force {
+		initialRefusal = core.RefreshRefusalRefused
+	}
+	first := initial.grantFacts(initialRefusal)
+	if _, wait := core.RefreshDecisionOf(rule, &first, nowMs(), core.RefreshAdmissionOpen, nil).(core.RefreshDecisionWait); wait {
 		return initial.AccessToken, nil
 	}
 
@@ -1414,9 +1432,20 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	if err != nil {
 		return "", err
 	}
+	lockedMs := nowMs()
 	changedWhileWaiting := active.differsFrom(&initial)
-	if (!force && !active.needsRefresh()) ||
-		(force && (changedWhileWaiting || (rejectedToken != nil && *rejectedToken != active.AccessToken))) {
+	// A refusal names the token the server rejected; a login that has changed
+	// since is another process's renewal.
+	refusal := core.RefreshRefusalNone
+	switch {
+	case !force:
+	case changedWhileWaiting || (rejectedToken != nil && *rejectedToken != active.AccessToken):
+		refusal = core.RefreshRefusalSuperseded
+	default:
+		refusal = core.RefreshRefusalRefused
+	}
+	activeFacts := active.grantFacts(refusal)
+	if _, exchange := core.RefreshDecisionOf(rule, &first, lockedMs, core.RefreshAdmissionOpen, &activeFacts).(core.RefreshDecisionExchange); !exchange {
 		return active.AccessToken, nil
 	}
 	if active.RefreshToken == "" {
