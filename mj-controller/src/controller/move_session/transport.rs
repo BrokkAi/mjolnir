@@ -1826,6 +1826,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@host-a".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -1834,6 +1835,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@host-b".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -1925,6 +1927,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@host-a".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -1933,6 +1936,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@host-b".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -1996,6 +2000,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@pod".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "ctr-pod-1".into(),
             workspace_storage: Default::default(),
@@ -2005,6 +2010,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@doc".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "ctr-doc-2".into(),
             borrowed_from: None,
@@ -2193,6 +2199,7 @@ fi
             ssh: SshTarget {
                 destination: "user@host-a".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -2201,6 +2208,7 @@ fi
             ssh: SshTarget {
                 destination: "user@host-b".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -2265,6 +2273,7 @@ fi
             ssh: SshTarget {
                 destination: "ec2-user@nitro-host".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "vm-123".into(),
             borrowed_from: None,
@@ -2331,6 +2340,7 @@ fi
             ssh: SshTarget {
                 destination: "user@remote-host".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -2498,6 +2508,7 @@ fi
             ssh: SshTarget {
                 destination: destination.into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -2636,6 +2647,7 @@ fi
             ssh: SshTarget {
                 destination: "ubuntu@203.0.113.9".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "vm-1".into(),
             borrowed_from: None,
@@ -2716,6 +2728,7 @@ fi
             ssh: mj_core::targets::SshTarget {
                 destination: "user@src.example.com".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -2724,6 +2737,7 @@ fi
             ssh: mj_core::targets::SshTarget {
                 destination: "user@dst.example.com".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: "/w".into(),
             worker_id: None,
@@ -2756,6 +2770,7 @@ fi
                 ssh_target: Some(mj_core::targets::SshTarget {
                     destination: "user@dst.example.com".into(),
                     ssh_args: vec![],
+                    os: Default::default(),
                 }),
             },
         ];

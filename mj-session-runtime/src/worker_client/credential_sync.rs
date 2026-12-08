@@ -4682,6 +4682,7 @@ mod host_bare_ownership_tests {
                 user: None,
                 identity_file: None,
                 extra_args: vec![],
+                os: Default::default(),
             },
         };
         session.target_runtime = Some(runtime.into());

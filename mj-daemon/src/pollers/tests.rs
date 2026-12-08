@@ -1193,6 +1193,55 @@ async fn a_refused_unexpired_claude_login_wakes_both_daemons_and_is_exchanged_on
     );
 }
 
+// Known defect: a definite provider refusal (HTTP 400, 401 or 403 from the
+// token exchange) changes no state, so the renewal task sends the same spent
+// refresh token again at every interval, forever. `claude_refresh_failure_category`
+// classifies the refusal for the log only. AGENTS.md: a retry loop needs a
+// backoff or a state change that ends it. Flip this test when the task stops on
+// a refused refresh token until the login file changes.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn known_defect_a_refused_claude_renewal_is_retried_with_the_same_spent_token() {
+    let directory = tempfile::tempdir().unwrap();
+    let (request, _) =
+        renewable_claude_profile(directory.path(), "claude1", EIGHT_HOURS_MS, ONE_HOUR_MS);
+    let attempts = directory.path().join("attempts");
+    mj_core::test_hooks::install_fake_command(
+        &directory.path().join("bin"),
+        "claude",
+        &format!(
+            "echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> {}\n\
+             echo 'Login failed: Request failed with status code 400' >&2\nexit 1\n",
+            attempts.display()
+        ),
+    );
+    let (_batches, receiver) = tokio::sync::watch::channel(QuotaRefreshBatch {
+        grants: vec![request],
+        ..Default::default()
+    });
+    spawn_claude_grant_refresher(
+        receiver,
+        Duration::from_millis(100),
+        open_gate_renewal(directory.path()),
+        None,
+    );
+    let lines = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let lines = std::fs::read_to_string(&attempts).unwrap_or_default();
+            if lines.lines().count() >= 3 {
+                return lines;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the refused renewal is retried");
+    assert!(
+        lines.lines().all(|token| token == "refresh-1"),
+        "every attempt spends the same refresh token: {lines}"
+    );
+}
+
 // Hard-won: #1529: failed automatic renewal was invisible and a changed login had no immediate delivery.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
@@ -2375,6 +2424,7 @@ fn every_live_session_of_a_profile_is_synced_including_a_child_in_a_remote_conta
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             container: mj_core::config::ContainerTemplate {
                 gpus: None,
@@ -3397,6 +3447,7 @@ fn an_uninstalled_local_engine_is_skipped_by_the_image_refresh() {
         &ImageHost::SshDocker(mj_controller::targets::SshTarget {
             destination: "build@example".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         }),
         None,
     ));

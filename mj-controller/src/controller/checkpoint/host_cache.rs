@@ -1303,6 +1303,7 @@ mod tests {
         SshTarget {
             destination: "fixture".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         }
     }
 
@@ -1379,6 +1380,7 @@ mod tests {
                 ssh: SshTarget {
                     destination: destination.into(),
                     ssh_args: ssh_args.iter().map(ToString::to_string).collect(),
+                    os: Default::default(),
                 },
                 workspace: "/work".into(),
                 worker_id: None,
@@ -1891,6 +1893,7 @@ mod tests {
         let unreachable_ssh = SshTarget {
             destination: "unreachable.example".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let remote_host = host_cache_key(&TargetLocator::SshBare {
             ssh: unreachable_ssh,

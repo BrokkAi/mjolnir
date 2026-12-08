@@ -20,6 +20,7 @@ fn ssh() -> crate::targets::SshTarget {
     crate::targets::SshTarget {
         destination: "dev@example.test".into(),
         ssh_args: vec!["-p".into(), "2222".into()],
+        os: Default::default(),
     }
 }
 

@@ -74,6 +74,19 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 		Health:              health,
 	}
 	goLogged("remote dashboard worker poller", func() {
+		// The feeds end with this task, as Rust's senders drop with it: a
+		// consumer waiting on one sees the sending side gone.
+		defer func() {
+			alerts.Close()
+			reviews.Close()
+			notices.Close()
+			uiRequests.Close()
+			quotas.Close()
+			capabilities.Close()
+			config.Close()
+			state.Close()
+			health.Close()
+		}()
 		replica := controller.NewMutex(bootstrap)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()

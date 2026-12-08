@@ -1256,6 +1256,7 @@ fn target_snapshot_uses_each_raw_host_project_history_and_leaves_managed_empty()
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             permissions: PermissionMode::Guardian,
             workspace_prefix: "workspaces".into(),

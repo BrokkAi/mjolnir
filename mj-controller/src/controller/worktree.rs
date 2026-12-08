@@ -25,6 +25,20 @@ pub use mj_client::target::{ResumePlan, resume_compatibility, resume_compatibili
 
 use super::{BranchDisposition, Controller, execute_checked, now};
 
+/// What a Windows session does not have, said once when it is created.
+const WINDOWS_DIRECT_CHECKOUT_NOTICE: &str = "This Windows session runs directly in the selected checkout, not in a managed clone. \
+It has no pre-push review gate, no git sandbox or `gh` rules, and no Mjolnir MCP tools \
+(sub-agents, utility and history tools, mailbox hooks).";
+
+/// The notice a new session on `template` gets about the checkout it runs in:
+/// the Windows one, which also covers the missing review gate, or none.
+pub(super) fn direct_checkout_notice(template: &TargetTemplate) -> Option<&'static str> {
+    template
+        .ssh_host_os()
+        .is_windows()
+        .then_some(WINDOWS_DIRECT_CHECKOUT_NOTICE)
+}
+
 /// The persisted checkout intent; materialization may run alongside worker setup.
 pub(super) struct PreparedManagedCheckout {
     worktree: ManagedWorktree,
@@ -116,6 +130,13 @@ impl Controller {
             .get(target_id)
             .with_context(|| format!("unknown target template {target_id:?}"))?;
         if !mj_core::config::is_bare_project_target(template) {
+            return Ok(ManagedWorktreeOptions::default());
+        }
+        if template.ssh_host_os().is_windows() {
+            // The only checkout a Windows session has is the selected one
+            // (#1791), so none is offered or chosen by default. The caller
+            // has validated the project through the Windows commands, and the
+            // POSIX inspection below could not run there.
             return Ok(ManagedWorktreeOptions::default());
         }
         let target = managed_worktree_target(template)?;
@@ -448,14 +469,36 @@ impl Controller {
         let Some(selected) = selected else {
             return Ok(None);
         };
-        if session.create_managed_worktree == Some(false) {
-            return Ok(None);
-        }
         let template = self
             .config
             .targets
             .get(&session.target_template_id)
             .context("raw session target template disappeared during provisioning")?;
+        if template.ssh_host_os().is_windows() {
+            // The only checkout a Windows session has is the selected one.
+            if session.create_managed_worktree == Some(true) {
+                return Err(mj_core::refusal::Refusal::unusable(
+                    "a managed clone is not yet supported on Windows targets (#1791)",
+                )
+                .into());
+            }
+            if session.launch_branch.is_some() || session.launch_base.is_some() {
+                return Err(mj_core::refusal::Refusal::unusable(
+                    "`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)",
+                )
+                .into());
+            }
+            self.validate_existing_project_directory(
+                &session,
+                &session.target_template_id,
+                &selected,
+                executor,
+            )?;
+            return Ok(None);
+        }
+        if session.create_managed_worktree == Some(false) {
+            return Ok(None);
+        }
         if matches!(template, TargetTemplate::SshBare { .. }) {
             self.validate_existing_project_directory(
                 &session,
@@ -1062,8 +1105,9 @@ fn resolve_git_root(
             .context("project Git root was not UTF-8")?
             .trim_end_matches(['\r', '\n']),
     );
-    // A local project's root is a host path; a remote one is POSIX.
-    if !mj_core::target_path::is_absolute_on_host_or_target(&root) {
+    // A local project's root is a host path; a remote one is POSIX or a
+    // Windows drive path.
+    if !mj_core::target_path::is_project_absolute(&root) {
         bail!(
             "resolve project Git root returned a non-absolute path: {}",
             root.display()

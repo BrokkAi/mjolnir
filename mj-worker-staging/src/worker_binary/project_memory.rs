@@ -498,6 +498,7 @@ fi
                 ssh: targets::SshTarget {
                     destination: "fake-host".into(),
                     ssh_args: Vec::new(),
+                    os: Default::default(),
                 },
                 workspace: format!("/srv/mj/{session}"),
             }
