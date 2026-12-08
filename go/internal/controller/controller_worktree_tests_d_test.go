@@ -17,25 +17,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// worktreeTestsUnportedStub runs body and returns the name of the stub that
-// panicked with "unported: <rust path> <function>" when body reached a
-// function another unit has not ported yet, or "" when body finished. Unlike
-// skipWhenUnported it lets the caller run the assertions that do not depend
-// on that function before skipping.
-func worktreeTestsUnportedStub(body func()) (stub string) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if message, ok := recovered.(string); ok && strings.HasPrefix(message, "unported: ") {
-				stub = strings.TrimPrefix(message, "unported: ")
-				return
-			}
-			panic(recovered)
-		}
-	}()
-	body()
-	return ""
-}
-
 // worktreeTestsCanonicalIdle is the canonical session of an idle session with
 // an empty conversation.
 func worktreeTestsCanonicalIdle(eventFrontier uint64, digest string, lastActivityAtMs *int64) core.CanonicalSessionSnapshot {
@@ -465,19 +446,14 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 	}
 
 	// Cross-target refusal when origin is empty / non-network: exact ExecPlan message.
-	stub := worktreeTestsUnportedStub(func() {
-		session := RawSessionOn("local-bare", legacyWT)
-		err := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&session, &legacyRecord, originlessArchive, &verifiedOriginless.Manifest, core.ProcessExecutor{}, nil)
-		if err == nil {
-			t.Fatal("the cross-target resume of an originless legacy archive was not refused")
-		}
-		expected := "this older session's starting commit exists only in " + source + " on " + session.TargetTemplateID + "; resume it there, push, then move it"
-		if !strings.Contains(err.Error(), expected) {
-			t.Fatalf("expected refusal '%s', got: %v", expected, err)
-		}
-	})
-	if stub != "" {
-		t.Skipf("needs %s (not yet ported)", stub)
+	crossTargetSession := RawSessionOn("local-bare", legacyWT)
+	refusal := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&crossTargetSession, &legacyRecord, originlessArchive, &verifiedOriginless.Manifest, core.ProcessExecutor{}, nil)
+	if refusal == nil {
+		t.Fatal("the cross-target resume of an originless legacy archive was not refused")
+	}
+	expected := "this older session's starting commit exists only in " + source + " on " + crossTargetSession.TargetTemplateID + "; resume it there, push, then move it"
+	if !strings.Contains(refusal.Error(), expected) {
+		t.Fatalf("expected refusal '%s', got: %v", expected, refusal)
 	}
 }
 
@@ -781,29 +757,27 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	if again, restoredAgain, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase); err != nil || restoredAgain {
 		t.Fatalf("a second restore = %q, %v, %v; want none", again, restoredAgain, err)
 	}
-	stub := worktreeTestsUnportedStub(func() {
-		requireNoError(t, controller.recordFreshManagedCloneHead(sessionID, restoredHead))
-		recordedRecord := controller.State.Sessions.GetShared(sessionID)
-		if recordedRecord == nil || recordedRecord.ManagedWorktree == nil ||
-			recordedRecord.ManagedWorktree.BaseCommit == nil || *recordedRecord.ManagedWorktree.BaseCommit != freshHead {
-			t.Fatalf("the recorded base commit is not %q: %+v", freshHead, recordedRecord)
-		}
-		persisted, err := store.LoadSessionRecord(sessionID)
-		requireNoError(t, err)
-		if persisted == nil || persisted.ManagedWorktree == nil {
-			t.Fatal("the session was not persisted with its checkout")
-		}
-		persistedCheckout := persisted.ManagedWorktree
-		if persistedCheckout.SourceRepository != persistedWorktree.SourceRepository {
-			t.Fatalf("source repository = %q, want %q", persistedCheckout.SourceRepository, persistedWorktree.SourceRepository)
-		}
-		if persistedCheckout.WorktreeRoot != persistedWorktree.WorktreeRoot {
-			t.Fatalf("worktree root = %q, want %q", persistedCheckout.WorktreeRoot, persistedWorktree.WorktreeRoot)
-		}
-		if persistedCheckout.BaseCommit == nil || *persistedCheckout.BaseCommit != freshHead {
-			t.Fatalf("persisted base commit = %v, want %q", persistedCheckout.BaseCommit, freshHead)
-		}
-	})
+	requireNoError(t, controller.recordFreshManagedCloneHead(sessionID, restoredHead))
+	recordedRecord := controller.State.Sessions.GetShared(sessionID)
+	if recordedRecord == nil || recordedRecord.ManagedWorktree == nil ||
+		recordedRecord.ManagedWorktree.BaseCommit == nil || *recordedRecord.ManagedWorktree.BaseCommit != freshHead {
+		t.Fatalf("the recorded base commit is not %q: %+v", freshHead, recordedRecord)
+	}
+	persisted, err := store.LoadSessionRecord(sessionID)
+	requireNoError(t, err)
+	if persisted == nil || persisted.ManagedWorktree == nil {
+		t.Fatal("the session was not persisted with its checkout")
+	}
+	persistedCheckout := persisted.ManagedWorktree
+	if persistedCheckout.SourceRepository != persistedWorktree.SourceRepository {
+		t.Fatalf("source repository = %q, want %q", persistedCheckout.SourceRepository, persistedWorktree.SourceRepository)
+	}
+	if persistedCheckout.WorktreeRoot != persistedWorktree.WorktreeRoot {
+		t.Fatalf("worktree root = %q, want %q", persistedCheckout.WorktreeRoot, persistedWorktree.WorktreeRoot)
+	}
+	if persistedCheckout.BaseCommit == nil || *persistedCheckout.BaseCommit != freshHead {
+		t.Fatalf("persisted base commit = %v, want %q", persistedCheckout.BaseCommit, freshHead)
+	}
 	requireNoError(t, checkpoint.RestoreGitSnapshot(checkpoint.SystemGit{}, worktreeRoot, &snapshot))
 	if got := store.TestGit(worktreeRoot, []string{"rev-parse", "HEAD"}); got != freshHead {
 		t.Fatalf("HEAD = %q, want %q", got, freshHead)
@@ -815,8 +789,5 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	}
 	if _, err := os.Stat(external); err != nil {
 		t.Fatalf("the external checkout is gone: %v", err)
-	}
-	if stub != "" {
-		t.Skipf("needs %s (not yet ported)", stub)
 	}
 }
