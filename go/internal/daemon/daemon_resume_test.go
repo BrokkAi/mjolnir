@@ -1729,6 +1729,8 @@ func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T)
 	t.Skip("needs core.SshConnection.os (SshHostOs::Windows): the Go config cannot express a Windows host, so Controller.ensureSupportedOnWindowsTarget never refuses (documented GAP in controller_lifecycle.go, not yet ported)")
 }
 
+// Hard-won: 352a87453: queued Resume reused the Running state from before Suspend.
+// Hard-won: f9e68d823: queued Resume skipped the deferred Podman cleanup produced by Suspend.
 func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is unix only")
@@ -2435,8 +2437,7 @@ func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *te
 	}
 }
 
-// Hard-won: #1765: an Error session's repeated close preserves its Error state
-// while a later Resume repairs it.
+// Hard-won: #1709: repeated close of an Error session cycled through Closing.
 func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	t.Skip("needs daemon/tests.rs quiesced_clone_with_an_unpushed_commit and serve_live_session (the stand-in relay and worker-export fixture the close tests share; not yet ported)")
 }
