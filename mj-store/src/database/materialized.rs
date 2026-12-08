@@ -91,11 +91,31 @@ pub fn advance_projection_generation_if_frontier(
     expected_digest: &str,
     replace_queue: Option<&[MaterializedQueuedPrompt]>,
 ) -> Result<bool> {
+    advance_projection_generation_if_frontier_with_mirror(
+        session_id,
+        expected_ordinal,
+        expected_digest,
+        replace_queue,
+        None,
+    )
+}
+
+/// Advance a matching restored frontier and reconcile its mirror mail atomically.
+pub fn advance_projection_generation_if_frontier_with_mirror(
+    session_id: &str,
+    expected_ordinal: u64,
+    expected_digest: &str,
+    replace_queue: Option<&[MaterializedQueuedPrompt]>,
+    mirror_mailbox: Option<(&mj_core::archive::CanonicalMailbox, u64)>,
+) -> Result<bool> {
     let session_id = session_id.to_owned();
     let expected_digest = expected_digest.to_owned();
     let replace_queue = replace_queue.map(<[_]>::to_vec);
+    let cut = mirror_mailbox
+        .map(|(mailbox, ordinal)| super::mailbox::mirror_mailbox_cut(mailbox, ordinal))
+        .transpose()?;
     submit_database_write(
-        "advance projection generation if frontier matches",
+        "restore projection frontier with mirror mail",
         move |connection| {
             let tx =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -106,6 +126,9 @@ pub fn advance_projection_generation_if_frontier(
                 &expected_digest,
                 replace_queue.as_deref(),
             )?;
+            if matched && let Some(cut) = &cut {
+                super::mailbox::reoffer_mirror_mailbox_events_in_tx(&tx, &session_id, cut, false)?;
+            }
             tx.commit()?;
             Ok(matched)
         },
@@ -2604,6 +2627,42 @@ pub fn save_materialized_session(materialized: &MaterializedSession) -> Result<(
     })
 }
 
+/// Install a restored projection and its mirror mailbox cut in one transaction.
+pub fn save_restored_materialized_session(
+    materialized: &MaterializedSession,
+    preserve_queue: bool,
+    mirror_mailbox: Option<(&mj_core::archive::CanonicalMailbox, u64)>,
+) -> Result<()> {
+    materialized.validate()?;
+    let materialized = materialized.clone();
+    let cut = mirror_mailbox
+        .map(|(mailbox, ordinal)| super::mailbox::mirror_mailbox_cut(mailbox, ordinal))
+        .transpose()?;
+    submit_database_write(
+        "save restored projection with mirror mail",
+        move |connection| {
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !session_exists(&tx, &materialized.session_id)? {
+                bail!("unknown session {}", materialized.session_id);
+            }
+            // The replacement must fence generation zero even without a prior row.
+            tx.execute("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,0) ON CONFLICT(session_id) DO NOTHING", [&materialized.session_id])?;
+            write_materialized_session(&tx, &materialized, preserve_queue, true)?;
+            if let Some(cut) = &cut {
+                super::mailbox::reoffer_mirror_mailbox_events_in_tx(
+                    &tx,
+                    &materialized.session_id,
+                    cut,
+                    false,
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        },
+    )
+}
+
 /// Rebuild a Move destination's projection without taking ownership of its queue.
 pub fn save_move_materialized_session(materialized: &MaterializedSession) -> Result<()> {
     let materialized = materialized.clone();
@@ -2961,6 +3020,11 @@ impl ProjectionPage<'_> {
                     ordinal,
                 } => {
                     self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms", params![session_id,event_key,sender_session_id,from_parent,ordinal,now])?;
+                    super::mailbox::reconcile_projected_receipt_with(
+                        &self.transaction,
+                        session_id,
+                        event_key,
+                    )?;
                 }
                 Delivery::ClaimedByCommand {
                     event_keys,

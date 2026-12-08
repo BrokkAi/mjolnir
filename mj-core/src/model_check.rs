@@ -49,7 +49,7 @@ where
         state: S,
         fingerprint: u64,
         via: Option<A>,
-        unexplored: Vec<(A, S)>,
+        unexplored: Vec<A>,
     }
 
     let hasher = RandomState::new();
@@ -66,7 +66,8 @@ where
             continue;
         };
         slot.insert(Mark::OnPath);
-        let unexplored = successors(model, &init);
+        let mut unexplored = Vec::new();
+        model.actions(&init, &mut unexplored);
         let mut path = vec![Frame {
             state: init,
             fingerprint: key,
@@ -74,11 +75,17 @@ where
             unexplored,
         }];
         while let Some(top) = path.last_mut() {
-            let Some((action, next)) = top.unexplored.pop() else {
+            let Some(action) = top.unexplored.pop() else {
                 let done = path.pop().expect("the path is not empty");
                 marks.insert(done.fingerprint, Mark::Done);
                 continue;
             };
+            let Some(next) = model.next_state(&top.state, action.clone()) else {
+                continue;
+            };
+            if !model.within_boundary(&next) {
+                continue;
+            }
             let key = fingerprint(&next);
             match marks.entry(key) {
                 Entry::Occupied(mark) => {
@@ -107,7 +114,8 @@ where
                 }
                 Entry::Vacant(slot) => {
                     slot.insert(Mark::OnPath);
-                    let unexplored = successors(model, &next);
+                    let mut unexplored = Vec::new();
+                    model.actions(&next, &mut unexplored);
                     path.push(Frame {
                         state: next,
                         fingerprint: key,
@@ -129,24 +137,11 @@ where
     M: Model,
     M::Action: Clone,
 {
-    successors(model, state).is_empty()
-}
-
-/// The transitions the cycle search follows: each enabled action whose
-/// `next_state` is `Some` and whose result is within the model's boundary,
-/// the same filter Stateright's checker applies.
-fn successors<M>(model: &M, state: &M::State) -> Vec<(M::Action, M::State)>
-where
-    M: Model,
-    M::Action: Clone,
-{
     let mut actions = Vec::new();
     model.actions(state, &mut actions);
-    actions
-        .into_iter()
-        .filter_map(|action| {
-            let next = model.next_state(state, action.clone())?;
-            model.within_boundary(&next).then_some((action, next))
-        })
-        .collect()
+    !actions.into_iter().any(|action| {
+        model
+            .next_state(state, action)
+            .is_some_and(|next| model.within_boundary(&next))
+    })
 }
