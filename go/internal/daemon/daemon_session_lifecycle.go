@@ -114,7 +114,17 @@ func (r *RuntimeState) waitSessionLifecycle(ctx context.Context, receipt client.
 	return nil, errors.New("this operation is not a session lifecycle request")
 }
 
+// dropDestroyAdmission gives back the destroy hold a consumed started
+// lifecycle carries. Rust's `wait(self)` and `accepted(self)` take the value,
+// which drops that hold when they return; a caller that keeps the hold
+// through its acknowledgement takes `destroyAdmission` out first.
+func (s *startedLifecycle) dropDestroyAdmission() {
+	s.destroyAdmission.Release()
+	s.destroyAdmission = nil
+}
+
 func (s *startedLifecycle) wait(ctx context.Context) (client.LifecycleCompletion, error) {
+	defer s.dropDestroyAdmission()
 	result, err := runtimeStateWaitLifecycleResult(ctx, s.result)
 	if err != nil {
 		return nil, err
@@ -129,6 +139,7 @@ func (s *startedLifecycle) wait(ctx context.Context) (client.LifecycleCompletion
 }
 
 func (s *startedLifecycle) accepted(ctx context.Context) (client.LifecycleReceipt, error) {
+	defer s.dropDestroyAdmission()
 	return s.confirmAcceptance(ctx)
 }
 
