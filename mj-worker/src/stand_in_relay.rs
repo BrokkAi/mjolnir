@@ -1079,10 +1079,12 @@ fn run_latch_relay_daemon(root: PathBuf) {
                     return;
                 };
                 let (read, write) = stream.into_split();
-                let mut peer_writer = BlockingLocalWrite {
+                // serde_json::to_writer emits small writes; buffering avoids hundreds of thousands
+                // of block_on socket writes for a large frame.
+                let mut peer_writer = std::io::BufWriter::new(BlockingLocalWrite {
                     inner: write,
                     runtime: peer_runtime.clone(),
-                };
+                });
                 let mut peer_reader = BufReader::new(BlockingLocalRead {
                     inner: read,
                     runtime: peer_runtime,
@@ -1202,7 +1204,10 @@ fn connect_latch_relay_daemon(
     root: &Path,
     config: &StandInPeerConfig,
     runtime: &tokio::runtime::Runtime,
-) -> (std::io::BufReader<BlockingLocalRead>, BlockingLocalWrite) {
+) -> (
+    std::io::BufReader<BlockingLocalRead>,
+    std::io::BufWriter<BlockingLocalWrite>,
+) {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let handle = runtime.handle().clone();
@@ -1215,10 +1220,10 @@ fn connect_latch_relay_daemon(
             handle.block_on(mj_core::local_sockets::connect_local_stream(&sock_path))
         {
             let (read, write) = stream.into_split();
-            let mut peer_writer = BlockingLocalWrite {
+            let mut peer_writer = std::io::BufWriter::new(BlockingLocalWrite {
                 inner: write,
                 runtime: handle.clone(),
-            };
+            });
             let mut peer_reader = BufReader::new(BlockingLocalRead {
                 inner: read,
                 runtime: handle.clone(),
@@ -1272,7 +1277,10 @@ fn serve_latch_relay_unix(
 ) {
     use std::io::{BufRead as _, BufReader, Write as _};
     let runtime = stand_in_runtime();
-    let mut proxy: Option<(BufReader<BlockingLocalRead>, BlockingLocalWrite)> = None;
+    let mut proxy: Option<(
+        BufReader<BlockingLocalRead>,
+        std::io::BufWriter<BlockingLocalWrite>,
+    )> = None;
     let config = StandInPeerConfig::from_env();
     while let Some(request) =
         mj_core::relay::read_relay_frame(reader).expect("read a relay request")
@@ -1310,6 +1318,67 @@ fn serve_latch_relay_unix(
                     .expect("flush forwarded stand-in relay response");
             }
         }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::{BlockingLocalRead, BlockingLocalWrite, stand_in_runtime};
+    use std::io::{BufRead, BufReader, BufWriter, Write};
+
+    #[test]
+    fn buffered_local_socket_round_trips_large_json_frame() {
+        let runtime = stand_in_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("frame.sock");
+        let (listener, _guard) = {
+            let _entered = runtime.enter();
+            mj_core::local_sockets::bind_owned_local_listener(&socket).unwrap()
+        };
+
+        let server = std::thread::spawn(move || {
+            let runtime = stand_in_runtime();
+            let pending = runtime.block_on(listener.accept_pending()).unwrap();
+            let (read, write) = runtime.block_on(pending.finish()).unwrap().into_split();
+            let mut reader = BufReader::new(BlockingLocalRead {
+                inner: read,
+                runtime: runtime.handle().clone(),
+            });
+            let mut writer = BufWriter::new(BlockingLocalWrite {
+                inner: write,
+                runtime: runtime.handle().clone(),
+            });
+            let mut frame = String::new();
+            reader.read_line(&mut frame).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            serde_json::to_writer(&mut writer, &value).unwrap();
+            writer.write_all(b"\n").unwrap();
+            writer.flush().unwrap();
+            value
+        });
+
+        let (read, write) = runtime
+            .block_on(mj_core::local_sockets::connect_local_stream(&socket))
+            .unwrap()
+            .into_split();
+        let mut reader = BufReader::new(BlockingLocalRead {
+            inner: read,
+            runtime: runtime.handle().clone(),
+        });
+        let mut writer = BufWriter::new(BlockingLocalWrite {
+            inner: write,
+            runtime: runtime.handle().clone(),
+        });
+        let expected = serde_json::json!({"body": "line\n".repeat(32 * 1024)});
+        assert!(serde_json::to_vec(&expected).unwrap().len() > 64 * 1024);
+        serde_json::to_writer(&mut writer, &expected).unwrap();
+        writer.write_all(b"\n").unwrap();
+        writer.flush().unwrap();
+        let mut frame = String::new();
+        reader.read_line(&mut frame).unwrap();
+        let actual: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(server.join().unwrap(), expected);
     }
 }
 
