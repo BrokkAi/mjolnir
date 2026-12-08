@@ -408,6 +408,14 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
             params![new.owner, new.repo],
             |row| row.get(0),
         )?;
+        // GitHub reports whole seconds, so compare whole seconds: a cursor the
+        // first poll created a moment ago must not exclude an item created later
+        // in the same second. The feed rereads that second, since it restarts
+        // one second before the cursor.
+        let cursor = chrono::DateTime::parse_from_rfc3339(&cursor)
+            .with_context(|| format!("invalid GitHub feed cursor {cursor:?}"))?
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
         // A cursor ahead of our clock, as with a GitHub clock ahead of ours, sets
         // the cutoff; a stale one never does, so old items are not reported.
         let cutoff = if earlier(&now, &cursor) {
