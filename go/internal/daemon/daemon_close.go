@@ -1398,7 +1398,7 @@ func (r *RuntimeState) settleWithoutCheckpoint(ctx context.Context, sessionID st
 		return false, err
 	}
 	defer syncExclusion.Release()
-	outcome, err := controllerArg.StopWithoutCheckpoint(sessionID, true, executor, settlement, syncExclusion)
+	outcome, err := controllerArg.StopWithoutCheckpoint(ctx, sessionID, true, executor, settlement, syncExclusion)
 	if err != nil {
 		return false, err
 	}
@@ -1422,7 +1422,7 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 			}
 			defer syncExclusion.Release()
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			if err := loaded.CleanupStoppedTargetResumable(sessionID, &executor, syncExclusion); err != nil {
+			if err := loaded.CleanupStoppedTargetResumable(ctx, sessionID, &executor, syncExclusion); err != nil {
 				return nil, err
 			}
 			return daemonLifecycleResultDone{}, nil
