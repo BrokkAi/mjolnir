@@ -675,6 +675,16 @@ func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *client.Sessio
 	})
 }
 
+// StashObservation keeps raw as the newest cache input of sessionID's next
+// publication, which Send attaches to an update that carries none (Rust's
+// `tx.pending_observations.lock().insert(..)`, which the continuation service
+// reaches through the field).
+func (s CoalescedUpdateSender) StashObservation(sessionID string, raw core.SharedSnapshot[core.RelayOperationalState]) {
+	s.PendingObservations.mu.Lock()
+	defer s.PendingObservations.mu.Unlock()
+	s.PendingObservations.items[sessionID] = raw
+}
+
 func (s CoalescedUpdateSender) Send(update SessionManagerUpdate) {
 	if update.RawObservation == nil {
 		s.PendingObservations.mu.Lock()
