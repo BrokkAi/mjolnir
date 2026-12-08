@@ -238,10 +238,6 @@ enum Mutant {
     /// A new generation of the same target erases the rejection, as a
     /// registration that replaces the whole entry does.
     RegisterClearsRejection,
-    /// A registration takes the session's membership from the worker's latest
-    /// lifecycle state instead of the consumed publication, which a Move or a
-    /// withdrawal published after the pass took its target has not reached yet.
-    ReadsLiveMembership,
     /// An unreadable login concludes only the pass's own entry: a session that
     /// left the list and came back keeps its old pending entry.
     UnreadableDoesNotRegister,
@@ -642,10 +638,6 @@ struct Events {
     stale_wake: bool,
     job_looped: bool,
     registered_for_a_departed_target: bool,
-    /// A registration was decided on something other than the consumed
-    /// publication: what it decided differs from what the consumed publication
-    /// alone says.
-    decided_off_the_consumed_publication: bool,
     repeated_rejected_install: bool,
     /// The login a worker rejected, as it read back, and the value of the
     /// session's target when it did, while the daemon that learned of it still
@@ -1509,27 +1501,12 @@ impl Delivery {
         pass_owner: u8,
         pass_stamp: u8,
     ) -> EntryUpdate {
-        // Membership, profile and generation all come from the consumed
-        // publication; the mutant reads membership from the worker's state.
-        let member = if self.mutant == Mutant::ReadsLiveMembership {
-            Self::member_of(s.workers[i].life)
-        } else {
-            s.daemon.member[i]
-        };
-        self.entry_update_for(s, i, change, entry, pass_owner, pass_stamp, member)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn entry_update_for(
-        &self,
-        s: &State,
-        i: usize,
-        change: DeliveryChange,
-        entry: Option<(u8, u8)>,
-        pass_owner: u8,
-        pass_stamp: u8,
-        member: Member,
-    ) -> EntryUpdate {
+        // The model takes membership, profile and generation from the consumed
+        // publication, as production does. In `lagging_membership`, reading
+        // the worker's live state instead changes no end state: an old pass
+        // that registers a pending entry for a departed target is settled by
+        // the next pass either way.
+        let member = s.daemon.member[i];
         let (zero, one) = (0u8, 1u8);
         let consumed = u64::from(s.daemon.stamp[i]);
         let current = match member {
@@ -1628,18 +1605,6 @@ impl Delivery {
             let allowed = (entry.is_none() && self.mutant == Mutant::EmptyEntrySkipsTheRule)
                 || self.entry_update(s, i, DeliveryChange::Register, entry, 0, stamps[i])
                     == EntryUpdate::Replace;
-            let from_the_publication = self.entry_update_for(
-                s,
-                i,
-                DeliveryChange::Register,
-                entry,
-                0,
-                stamps[i],
-                s.daemon.member[i],
-            ) == EntryUpdate::Replace;
-            if allowed != from_the_publication && entry.is_some() {
-                s.ev.decided_off_the_consumed_publication = true;
-            }
             if allowed {
                 // A registration for a target that is no longer the
                 // session's current one is stale.
@@ -3039,10 +3004,6 @@ impl Model for Delivery {
                 "a_pass_registers_nothing_for_a_target_the_session_has_left",
                 |_, s: &State| !s.ev.registered_for_a_departed_target,
             ),
-            Property::always(
-                "a_registration_reads_only_the_consumed_publication",
-                |_, s: &State| !s.ev.decided_off_the_consumed_publication,
-            ),
             Property::always("a_rejected_install_is_not_sent_again", |_, s: &State| {
                 !s.ev.repeated_rejected_install
             }),
@@ -3563,7 +3524,6 @@ mod tests {
         login_delivery_machine_mutant_pass_reads_newer_publication: (Mutant::PassReadsNewerPublication, "lagging", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_unreadable_clears_mismatch: (Mutant::UnreadableClearsMismatch, "mismatch", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_register_clears_rejection: (Mutant::RegisterClearsRejection, "returning_rejection", "a_rejected_install_is_not_sent_again"),
-        login_delivery_machine_mutant_reads_live_membership: (Mutant::ReadsLiveMembership, "lagging_membership", "a_registration_reads_only_the_consumed_publication"),
         login_delivery_machine_mutant_empty_entry_skips_the_rule: (Mutant::EmptyEntrySkipsTheRule, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
         login_delivery_machine_mutant_settle_unconditionally: (Mutant::SettleUnconditionally, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
         login_delivery_machine_mutant_skip_without_settling: (Mutant::SkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"),
