@@ -576,12 +576,12 @@ impl Deferral {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Admission {
+pub enum TargetAdmission {
     Admit,
     Defer(Deferral),
 }
 
-impl Admission {
+impl TargetAdmission {
     pub fn is_admitted(self) -> bool {
         self == Self::Admit
     }
@@ -589,7 +589,7 @@ impl Admission {
 
 /// Whether the session is still the one a published target describes. The
 /// session's own facts, and whether a lifecycle completed since.
-pub fn session_admission(facts: &TargetFacts) -> Admission {
+pub fn session_admission(facts: &TargetFacts) -> TargetAdmission {
     let deferral = match facts.record {
         RecordFacts::Absent => Deferral::RecordAbsent,
         RecordFacts::OtherProfile => Deferral::OtherProfile,
@@ -601,20 +601,22 @@ pub fn session_admission(facts: &TargetFacts) -> Admission {
         RecordFacts::Present if facts.move_changed => Deferral::MoveChanged,
         RecordFacts::Present if facts.move_fenced => Deferral::MoveFenced,
         RecordFacts::Present if facts.records_changed => Deferral::RecordsChanged,
-        RecordFacts::Present => return Admission::Admit,
+        RecordFacts::Present => return TargetAdmission::Admit,
     };
-    Admission::Defer(deferral)
+    TargetAdmission::Defer(deferral)
 }
 
 /// Whether a sync may use the session's connection now. A job that finds the
 /// answer `Defer` leaves the session for the next cycle.
-pub fn target_admission(facts: &TargetFacts) -> Admission {
+pub fn target_admission(facts: &TargetFacts) -> TargetAdmission {
     match session_admission(facts) {
-        Admission::Admit if facts.profile_missing => Admission::Defer(Deferral::ProfileMissing),
-        Admission::Admit if !facts.ownership_current => {
-            Admission::Defer(Deferral::OwnershipUnconfirmed)
+        TargetAdmission::Admit if facts.profile_missing => {
+            TargetAdmission::Defer(Deferral::ProfileMissing)
         }
-        Admission::Admit if !facts.published => Admission::Defer(Deferral::Unpublished),
+        TargetAdmission::Admit if !facts.ownership_current => {
+            TargetAdmission::Defer(Deferral::OwnershipUnconfirmed)
+        }
+        TargetAdmission::Admit if !facts.published => TargetAdmission::Defer(Deferral::Unpublished),
         admission => admission,
     }
 }

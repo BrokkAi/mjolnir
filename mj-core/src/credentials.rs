@@ -18,14 +18,21 @@
 mod delivery_machine;
 mod locking;
 pub use delivery_machine::{
-    Admission, CompletionFacts, Deferral, IntentFacts, LoginEnd, LoginReply, LoginStep, LoginView,
-    PinnedReading, RecordFacts, RefusalEvidence, RetryDecision, RetryFacts, TargetFacts,
-    desired_login, locked_evidence, login_step, refusal_verdict, retry_intent, retry_owner,
-    session_admission, session_copy_action, target_admission,
+    CompletionFacts, Deferral, IntentFacts, LoginEnd, LoginReply, LoginStep, LoginView,
+    PinnedReading, RecordFacts, RefusalEvidence, RetryDecision, RetryFacts, TargetAdmission,
+    TargetFacts, desired_login, locked_evidence, login_step, refusal_verdict, retry_intent,
+    retry_owner, session_admission, session_copy_action, target_admission,
 };
+mod refresh_machine;
 pub use locking::{
     CLAUDE_REFRESH_LOCK_WAIT, CredentialInstall, CredentialWriteGuard,
-    canonical_login_is_replaced_by, install_credentials_if_newer, install_session_credentials,
+    install_credentials_if_newer, install_session_credentials,
+};
+pub use refresh_machine::{
+    Admission, CLAUDE_GRANT_REFRESH_LEAD, DeferReason, GrantFacts, InstallOutcome, InstallPolicy,
+    LockSpec, LockStep, LockWait, NativeLocking, RefreshDecision, RefreshRule, Refusal,
+    RenewalState, exchange_renewed, install_outcome, lock_slot, needs_grant_task, refresh_decision,
+    refresh_due_at, renewal_wake,
 };
 
 use crate::hex::lower_hex;

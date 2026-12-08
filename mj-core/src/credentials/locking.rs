@@ -6,9 +6,14 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
+use super::refresh_machine::{
+    InstallOutcome, InstallPolicy, LockStep, LockWait, install_outcome, lock_slot,
+};
+#[cfg(test)]
+use super::refresh_machine::{KIMI_LOCK_STALE_AFTER, KIMI_LOCK_WAIT};
 use super::{
-    CredentialSnapshot, SyncAction, read_credential_file, reconcile, refuse_symlinked_token,
-    validate_credential_payload, write_credential_file,
+    CredentialSnapshot, read_credential_file, refuse_symlinked_token, validate_credential_payload,
+    write_credential_file,
 };
 use crate::config::HarnessKind;
 use crate::file_lock::FileLock;
@@ -36,18 +41,11 @@ impl CredentialWriteGuard {
         claude_wait: Duration,
     ) -> Result<Self> {
         let marker = marker.to_owned();
-        let home = crate::runtime::spawn_blocking(move || -> Result<PathBuf> {
+        let spec = crate::runtime::spawn_blocking(move || -> Result<_> {
             let parent = marker.parent().context("credential marker has no parent")?;
             std::fs::create_dir_all(parent)?;
             let parent = std::fs::canonicalize(parent).context("resolve credential home")?;
-            if kind == HarnessKind::Kimi {
-                Ok(parent
-                    .parent()
-                    .context("Kimi credentials have no home")?
-                    .to_owned())
-            } else {
-                Ok(parent)
-            }
+            lock_slot(kind, &parent)
         })
         .await
         .context("resolve credential slot task")??;
@@ -55,40 +53,40 @@ impl CredentialWriteGuard {
             _directories: Vec::new(),
             _file: None,
         };
-        match kind {
-            HarnessKind::Claude => {
-                // Claude 2.1.312 takes these proper-lockfile directory locks
-                // in this order during refresh (explicit auth login does not).
-                // Preserve the refresh protocol's 60s stale / 5s heartbeat
-                // and Mjolnir's existing shared acquisition budget.
-                let mut legacy = home.as_os_str().to_os_string();
-                legacy.push(".lock");
-                let deadline = tokio::time::Instant::now() + claude_wait;
-                for path in [home.join(".oauth_refresh.lock"), PathBuf::from(legacy)] {
+        let deadline = tokio::time::Instant::now() + claude_wait;
+        for step in &spec.steps {
+            match step {
+                LockStep::Directory {
+                    path,
+                    wait,
+                    stale_after,
+                    heartbeat,
+                    sentinel,
+                } => {
+                    if let Some(sentinel) = sentinel {
+                        prepare_directory_lock(sentinel).await?;
+                    }
+                    let wait = match wait {
+                        LockWait::Within(wait) => *wait,
+                        LockWait::Shared => {
+                            deadline.saturating_duration_since(tokio::time::Instant::now())
+                        }
+                        LockWait::Unbounded => bail!("a directory lock waits a bounded time"),
+                    };
                     guard._directories.push(
-                        OAuthRefreshLock::acquire(
-                            path,
-                            deadline.saturating_duration_since(tokio::time::Instant::now()),
-                            Duration::from_secs(60),
-                            Duration::from_secs(5),
-                        )
-                        .await?,
+                        OAuthRefreshLock::acquire(path.clone(), wait, *stale_after, *heartbeat)
+                            .await?,
                     );
                 }
+                LockStep::OsFile { path, wait } => {
+                    let wait = match wait {
+                        LockWait::Unbounded => None,
+                        LockWait::Within(wait) => Some(*wait),
+                        LockWait::Shared => Some(claude_wait),
+                    };
+                    guard._file = Some(acquire_file_lock(path.clone(), wait).await?);
+                }
             }
-            HarnessKind::Kimi => guard
-                ._directories
-                .push(acquire_kimi_lock(&home, KIMI_LOCK_WAIT).await?),
-            HarnessKind::Muse | HarnessKind::MuseNative => {
-                // Muse serializes auth.json writes with an exclusive OS lock
-                // on .auth.json.lock (native acquisition waits up to 5s).
-                // Preserve Mjolnir's existing 10s acquisition budget.
-                guard._file = Some(
-                    acquire_file_lock(home.join(".auth.json.lock"), Some(Duration::from_secs(10)))
-                        .await?,
-                )
-            }
-            _ => guard._file = Some(acquire_file_lock(home.join(".mj-auth.lock"), None).await?),
         }
         Ok(guard)
     }
@@ -98,55 +96,6 @@ impl CredentialWriteGuard {
 pub struct CredentialInstall {
     pub snapshot: CredentialSnapshot,
     pub installed: bool,
-}
-
-/// Who owns the destination file, which decides what may replace it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InstallPolicy {
-    /// The profile's own login: only a strictly newer copy replaces it, and a
-    /// copy without a refresh token never replaces one that has it, because
-    /// that would drop the grant the daemon alone refreshes. Where copies omit
-    /// the refresh token (Claude), only a copy holding one replaces it at all,
-    /// so a host without a login (after a logout) is not handed a stripped
-    /// session copy nothing can renew.
-    Canonical,
-    /// A harness's copy of the login. Also replaced by a same-expiry copy
-    /// without a refresh token, which is how a copy staged before the daemon
-    /// became the only refresher converges (#1490).
-    SessionCopy,
-}
-
-fn replaces(
-    policy: InstallPolicy,
-    kind: HarnessKind,
-    current: (&CredentialSnapshot, &[u8]),
-    incoming: (&CredentialSnapshot, &[u8]),
-) -> bool {
-    if reconcile(current.0, incoming.0) == SyncAction::Pull {
-        let incoming_holds_grant = super::credential_holds_refresh_token(kind, incoming.1);
-        return policy == InstallPolicy::SessionCopy
-            || incoming_holds_grant
-            || (!kind.copies_omit_refresh_token()
-                && !super::credential_holds_refresh_token(kind, current.1));
-    }
-    policy == InstallPolicy::SessionCopy
-        && kind == HarnessKind::Claude
-        && !super::credential_holds_refresh_token(kind, incoming.1)
-        && current.0.present
-        && current.0.freshness_epoch_ms.is_some()
-        && current.0.freshness_epoch_ms == incoming.0.freshness_epoch_ms
-        && current.0.fingerprint != incoming.0.fingerprint
-}
-
-/// Whether the profile's own login `current` gives way to `incoming`: the
-/// rule [`install_credentials_if_newer`] applies, for a login whose store
-/// does the writing itself (the macOS Keychain).
-pub fn canonical_login_is_replaced_by(
-    kind: HarnessKind,
-    current: (&CredentialSnapshot, &[u8]),
-    incoming: (&CredentialSnapshot, &[u8]),
-) -> bool {
-    replaces(InstallPolicy::Canonical, kind, current, incoming)
 }
 
 /// Install a copy into the profile's own login, only when it is newer and does
@@ -186,12 +135,13 @@ async fn install_credentials(
         refuse_symlinked_token("credential", &path)?;
         let (current, current_bytes) = read_credential_file(kind, &path)?;
         let incoming = CredentialSnapshot::of(kind, &bytes);
-        if replaces(
+        if install_outcome(
             policy,
             kind,
             (&current, &current_bytes),
             (&incoming, &bytes),
-        ) {
+        ) == InstallOutcome::Replace
+        {
             write_credential_file(kind, &path, &bytes)?;
             Ok(CredentialInstall {
                 snapshot: incoming,
@@ -237,31 +187,40 @@ async fn acquire_file_lock(path: PathBuf, wait: Option<Duration>) -> Result<File
     }
 }
 
-// Kimi Code uses proper-lockfile on oauth/kimi-code (native stale: 5s).
-// Preserve Mjolnir's existing 10s abandonment threshold and 1s heartbeat;
-// frequent beats keep our live lease inside the CLI's shorter break window.
-const KIMI_LOCK_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
-const KIMI_LOCK_STALE_AFTER: Duration = Duration::from_secs(10);
-const KIMI_LOCK_WAIT: Duration = Duration::from_secs(60);
-async fn acquire_kimi_lock(home: &Path, wait: Duration) -> Result<OAuthRefreshLock> {
-    let oauth_dir = home.join("oauth");
-    tokio::fs::create_dir_all(&oauth_dir)
-        .await
-        .context("prepare Kimi Code OAuth lock")?;
-    // proper-lockfile requires the sentinel to exist before taking its lock.
+/// Create what a directory lock needs before it can be taken: proper-lockfile
+/// requires the sentinel to exist.
+async fn prepare_directory_lock(sentinel: &Path) -> Result<()> {
+    if let Some(parent) = sentinel.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .context("prepare OAuth lock directory")?;
+    }
     tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(oauth_dir.join("kimi-code"))
+        .open(sentinel)
         .await
-        .context("prepare Kimi Code OAuth lock sentinel")?;
-    OAuthRefreshLock::acquire(
-        oauth_dir.join("kimi-code.lock"),
-        wait,
-        KIMI_LOCK_STALE_AFTER,
-        KIMI_LOCK_HEARTBEAT_INTERVAL,
-    )
-    .await
+        .context("prepare OAuth lock sentinel")?;
+    Ok(())
+}
+
+#[cfg(test)]
+async fn acquire_kimi_lock(home: &Path, wait: Duration) -> Result<OAuthRefreshLock> {
+    let spec = lock_slot(HarnessKind::Kimi, &home.join("credentials"))?;
+    let Some(LockStep::Directory {
+        path,
+        stale_after,
+        heartbeat,
+        sentinel,
+        ..
+    }) = spec.steps.first()
+    else {
+        bail!("Kimi has a directory lock");
+    };
+    if let Some(sentinel) = sentinel {
+        prepare_directory_lock(sentinel).await?;
+    }
+    OAuthRefreshLock::acquire(path.clone(), wait, *stale_after, *heartbeat).await
 }
 
 pub(crate) struct OAuthRefreshLock {

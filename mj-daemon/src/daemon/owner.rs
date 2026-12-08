@@ -884,8 +884,8 @@ impl RuntimeState {
                 // list.
                 facts.published = false;
                 let reason = match mj_core::credentials::target_admission(&facts) {
-                    mj_core::credentials::Admission::Defer(deferral) => deferral.reason(),
-                    mj_core::credentials::Admission::Admit => {
+                    mj_core::credentials::TargetAdmission::Defer(deferral) => deferral.reason(),
+                    mj_core::credentials::TargetAdmission::Admit => {
                         unreachable!("an unpublished target is never admitted")
                     }
                 };

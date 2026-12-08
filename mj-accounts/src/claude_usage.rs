@@ -11,6 +11,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mj_core::credentials::{
+    Admission, GrantFacts, RefreshDecision, RefreshRule, Refusal, exchange_renewed,
+    refresh_decision, refresh_due_at,
+};
 use serde_json::Value;
 
 use crate::targets::{CancellableProcessExecutor, CommandExecutor, CommandOutput, CommandSpec};
@@ -455,11 +459,46 @@ async fn refresh_and_retry(
     let source = LoginSource::File { home: home.clone() };
     let locks = source.lock().await?;
     let active = read_credentials(&home).await?;
-    if let Ok(token) = oauth_access_token(&active, mj_core::clock::epoch_millis())
-        && rejected_token.as_deref() != Some(token)
-    {
-        drop(locks);
-        return query_api(client, usage_url, token, &active).await;
+    // A usage request renews no earlier than it must: the login it reads again
+    // under the lock is reused unless it expired, was refused or has no token.
+    let now_ms = mj_core::clock::epoch_millis();
+    let rule = RefreshRule::AT_EXPIRY;
+    let facts = |credentials: &Value, refusal: Refusal| GrantFacts {
+        refreshable: true,
+        expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
+        lifetime_ms: None,
+        refusal,
+    };
+    // This request got here because the login was expired or refused.
+    let first = GrantFacts {
+        refusal: Refusal::Refused,
+        ..facts(&active, Refusal::Refused)
+    };
+    let token = oauth_access_token(&active, now_ms).ok();
+    let refusal = match token {
+        Some(token) if rejected_token.as_deref() != Some(token) => Refusal::None,
+        _ => Refusal::Refused,
+    };
+    match refresh_decision(
+        rule,
+        &first,
+        now_ms,
+        Admission::Open,
+        Some(&facts(&active, refusal)),
+    ) {
+        RefreshDecision::Reuse => {
+            let token = token.ok_or_else(|| {
+                ClaudeUsageError::Refresh("the reread login has no usable access token".into())
+            })?;
+            drop(locks);
+            return query_api(client, usage_url, token, &active).await;
+        }
+        RefreshDecision::Exchange => {}
+        RefreshDecision::Wait { .. } | RefreshDecision::Lock | RefreshDecision::Defer(_) => {
+            return Err(ClaudeUsageError::Refresh(
+                "the renewal decision did not follow the lock".into(),
+            ));
+        }
     }
     let credentials = renew_locked(
         active,
@@ -478,16 +517,26 @@ async fn refresh_and_retry(
     query_api(client, usage_url, token, &credentials).await
 }
 
-/// Claude access tokens last 8 hours (observed: `expiresAt` is the issue time
-/// plus 8 h). The daemon refreshes when less than half of that remains, which
-/// leaves every session copy, none of which can refresh, 4 hours of valid token
-/// while no daemon runs (#1490).
-pub const GRANT_REFRESH_LEAD: Duration = Duration::from_secs(4 * 60 * 60);
+pub use mj_core::credentials::CLAUDE_GRANT_REFRESH_LEAD as GRANT_REFRESH_LEAD;
 
 /// When a login expiring at `expires_at_ms` is due for renewal.
 pub fn grant_due_at(expires_at_ms: i64) -> i64 {
-    let lead_ms = i64::try_from(GRANT_REFRESH_LEAD.as_millis()).unwrap_or(i64::MAX);
-    expires_at_ms.saturating_sub(lead_ms)
+    refresh_due_at(
+        claude_refresh_rule(),
+        &GrantFacts {
+            refreshable: true,
+            expires_at_ms: Some(expires_at_ms),
+            lifetime_ms: None,
+            refusal: Refusal::None,
+        },
+    )
+    .unwrap_or(i64::MAX)
+}
+
+fn claude_refresh_rule() -> RefreshRule {
+    mj_core::config::HarnessKind::Claude
+        .refresh_rule()
+        .expect("Claude logins are refreshed ahead of expiry")
 }
 
 /// What [`refresh_grant_if_due`] found.
@@ -532,33 +581,47 @@ pub async fn refresh_grant_if_due(
         now_ms,
         rejected_logins,
     } = trigger;
-    let due_at = |credentials: &Value| -> Option<i64> {
-        if !oauth_has_refresh_token(credentials) {
-            return None;
+    let rule = claude_refresh_rule();
+    // Whether this process could spend the login, and when it is due. A
+    // refresh token the login lacks, or an expiry it does not name, leaves
+    // nothing to renew.
+    let facts = |credentials: &Value| -> GrantFacts {
+        let expires_at_ms = credentials.get("claudeAiOauth").and_then(oauth_expires_at);
+        let refused = oauth_access_token(credentials, now_ms)
+            .ok()
+            .is_some_and(|token| {
+                rejected_logins.contains(&mj_core::credentials::credential_fingerprint(
+                    token.as_bytes(),
+                ))
+            });
+        GrantFacts {
+            refreshable: oauth_has_refresh_token(credentials) && expires_at_ms.is_some(),
+            expires_at_ms,
+            lifetime_ms: None,
+            refusal: if refused {
+                Refusal::Refused
+            } else {
+                Refusal::None
+            },
         }
-        Some(grant_due_at(oauth_expires_at(
-            credentials.get("claudeAiOauth")?,
-        )?))
     };
     let credentials = match source.read().await {
         Ok(credentials) => credentials,
         Err(ClaudeUsageError::NotSignedIn) => return Ok(GrantRefresh::NotRefreshable),
         Err(error) => return Err(error),
     };
-    let refused = |credentials: &Value| {
-        oauth_access_token(credentials, now_ms)
-            .ok()
-            .is_some_and(|token| {
-                rejected_logins.contains(&mj_core::credentials::credential_fingerprint(
-                    token.as_bytes(),
-                ))
-            })
-    };
-    let Some(due_at_ms) = due_at(&credentials) else {
-        return Ok(GrantRefresh::NotRefreshable);
-    };
-    if due_at_ms > now_ms && !refused(&credentials) {
-        return Ok(GrantRefresh::Current { due_at_ms });
+    let first = facts(&credentials);
+    match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
+        RefreshDecision::Wait { due_at_ms: None } => return Ok(GrantRefresh::NotRefreshable),
+        RefreshDecision::Wait {
+            due_at_ms: Some(due_at_ms),
+        } => return Ok(GrantRefresh::Current { due_at_ms }),
+        RefreshDecision::Lock => {}
+        RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
+            return Err(ClaudeUsageError::Refresh(
+                "the renewal decision skipped the lock".into(),
+            ));
+        }
     }
     // Due. Find a runnable `claude` first: with none, say so on every attempt
     // rather than strip copies nothing can renew.
@@ -570,14 +633,18 @@ pub async fn refresh_grant_if_due(
         Ok(admission) => admission,
         Err(error) => {
             tracing::debug!(%error, "deferring the Claude login renewal until after the daemon handoff");
-            return Ok(GrantRefresh::Deferred);
+            // The gate refused: the decision names the deferral.
+            return match refresh_decision(rule, &first, now_ms, Admission::Draining, None) {
+                RefreshDecision::Defer(_) => Ok(GrantRefresh::Deferred),
+                _ => Err(error),
+            };
         }
     };
     let locks = source.lock().await?;
     let active = source.read().await?;
-    match due_at(&active) {
-        None => return Ok(GrantRefresh::NotRefreshable),
-        Some(due_at_ms) if due_at_ms > now_ms && !refused(&active) => {
+    match refresh_decision(rule, &first, now_ms, Admission::Open, Some(&facts(&active))) {
+        RefreshDecision::Wait { .. } => return Ok(GrantRefresh::NotRefreshable),
+        RefreshDecision::Reuse => {
             // Another daemon or Claude Code renewed it while this one waited.
             let expires_at_ms = active.get("claudeAiOauth").and_then(oauth_expires_at);
             return Ok(GrantRefresh::Renewed {
@@ -585,7 +652,12 @@ pub async fn refresh_grant_if_due(
                 expires_at_ms,
             });
         }
-        Some(_) => {}
+        RefreshDecision::Exchange => {}
+        RefreshDecision::Lock | RefreshDecision::Defer(_) => {
+            return Err(ClaudeUsageError::Refresh(
+                "the renewal decision did not follow the lock".into(),
+            ));
+        }
     }
     let renewal = Renewal {
         _locks: locks,
@@ -736,7 +808,7 @@ async fn renew_locked(
             }));
         }
     };
-    if before.as_deref() == Some(token) {
+    if !exchange_renewed(before.as_deref(), token) {
         return Err(refresh_error.unwrap_or_else(|| {
             ClaudeUsageError::Refresh("Claude auth login did not renew the access token".to_owned())
         }));

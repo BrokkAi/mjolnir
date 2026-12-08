@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 use mj_core::config::MuseQuotaEndpoints as Endpoints;
-use mj_core::credentials::MAX_CREDENTIAL_BYTES;
+use mj_core::credentials::{
+    Admission, GrantFacts, MAX_CREDENTIAL_BYTES, RefreshDecision, Refusal, refresh_decision,
+};
 
 const MINT_PATH: &str = "/muse-code/key";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,10 +35,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// against the same endpoint.
 const TOKEN_PATH: &str = "/oidc/device/token/";
 const OAUTH_CLIENT_ID: &str = "1031625952748946";
-/// Refresh this long before the recorded expiry. It spans two quota polls, so
-/// the credential sync hands the new login to running sessions before their
-/// copies run out and have to spend the same refresh token themselves.
-const REFRESH_AHEAD: Duration = Duration::from_secs(20 * 60);
 /// The dashboard's marker for a rejected login; it renders this text as is.
 const LOGIN_EXPIRED: &str = "login expired";
 
@@ -317,10 +315,15 @@ struct MuseLogin {
 }
 
 impl MuseLogin {
-    fn refresh_due(&self, now: i64) -> bool {
-        self.expires_at.is_some_and(|expires_at| {
-            expires_at.saturating_sub(now) < REFRESH_AHEAD.as_secs() as i64
-        })
+    /// What a refresher knows about this login. Muse counts seconds, and a
+    /// stored API key names no expiry.
+    fn grant_facts(&self, refusal: Refusal) -> GrantFacts {
+        GrantFacts {
+            refreshable: self.refresh_token.is_some(),
+            expires_at_ms: self.expires_at.map(|seconds| seconds.saturating_mul(1000)),
+            lifetime_ms: None,
+            refusal,
+        }
     }
 }
 
@@ -335,18 +338,31 @@ async fn fresh_access_token(
     auth_base_url: &str,
     rejected: Option<&str>,
 ) -> Result<String> {
+    let rule = mj_core::config::HarnessKind::Muse
+        .refresh_rule()
+        .context("Muse logins are refreshed ahead of expiry")?;
     let initial = read_login(home).await?;
     let now = mj_core::clock::epoch_seconds() as i64;
-    if rejected.is_none() && !initial.refresh_due(now) {
-        return Ok(initial.access_token);
-    }
-    if initial.refresh_token.is_none() {
-        // A stored API key, or a login without a refresh grant: nothing here
-        // can renew it.
-        return match rejected {
-            Some(_) => Err(anyhow::Error::new(LoginRejected)),
-            None => Ok(initial.access_token),
-        };
+    let now_ms = now.saturating_mul(1000);
+    let first = initial.grant_facts(if rejected.is_some() {
+        Refusal::Refused
+    } else {
+        Refusal::None
+    });
+    match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
+        // Nothing here can renew it, or it is not due: a stored API key, a
+        // login without a refresh grant, or enough life left. A rejected
+        // token with no grant to renew is a rejected login.
+        RefreshDecision::Wait { .. } => {
+            return match rejected {
+                Some(_) => Err(anyhow::Error::new(LoginRejected)),
+                None => Ok(initial.access_token),
+            };
+        }
+        RefreshDecision::Lock => {}
+        RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
+            bail!("the Muse refresh decision skipped the lock")
+        }
     }
 
     // Held until this function returns, released on drop.
@@ -356,11 +372,21 @@ async fn fresh_access_token(
     )
     .await?;
     let active = read_login(home).await?;
-    let renewed_meanwhile = match rejected {
-        Some(rejected) => active.access_token != rejected,
-        None => !active.refresh_due(now),
+    // A refusal names the token the endpoint refused; another one is another
+    // process's renewal. A login that lost its grant is judged below, after
+    // renewal by someone else has had its say.
+    let refusal = match rejected {
+        Some(rejected) if active.access_token != rejected => Refusal::Superseded,
+        Some(_) => Refusal::Refused,
+        None => Refusal::None,
     };
-    if renewed_meanwhile {
+    let locked = GrantFacts {
+        refreshable: true,
+        ..active.grant_facts(refusal)
+    };
+    if refresh_decision(rule, &first, now_ms, Admission::Open, Some(&locked))
+        != RefreshDecision::Exchange
+    {
         return Ok(active.access_token);
     }
     let Some(refresh_token) = active.refresh_token.as_deref() else {
