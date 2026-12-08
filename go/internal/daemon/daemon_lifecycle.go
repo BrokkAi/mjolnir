@@ -176,6 +176,9 @@ func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kin
 	if err != nil {
 		return nil, err
 	}
+	// Only the result is kept: a destroy's clone of its admission is
+	// dropped here, as Rust drops the rest of the started lifecycle.
+	started.destroyAdmission.Release()
 	return started.result, nil
 }
 
