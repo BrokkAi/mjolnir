@@ -62,6 +62,9 @@ func TestSuspendUnreadableShownConsentRefusesBeforeStop(t *testing.T) {
 	atomicSuspendStandInCase(t, "unreadable")
 }
 
-func TestCloseChildKeepsPermanentFenceAfterSuspensionAcceptance(t *testing.T) {
+// Rust: close_child_keeps_permanent_fence_after_suspension_acceptance. The Go name is
+// shorter: the stand-in's control socket lives under a directory named after the
+// test, and a unix socket path is limited to 108 bytes.
+func TestCloseChildKeepsPermanentFenceAfterAcceptance(t *testing.T) {
 	atomicSuspendStandInCase(t, "child-closing")
 }
