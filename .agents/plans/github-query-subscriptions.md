@@ -25,9 +25,9 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07 18:40Z) Design agreed with the user. Issues #1835 and #1836 filed.
 - [x] (2026-12-07 19:30Z) Code map gathered (see Context and Orientation).
 - [x] (2026-12-07) Milestone 1: query language (parser, matcher, interpretation text, golden tests).
-- [ ] Milestone 2: store schema and data access (facets, history cursor, query subscriptions).
-- [ ] Milestone 3: watcher (facet recording, history read, activation, match detection, follow, poll set).
-- [ ] Milestone 4: mailbox event type, rendering, relay protocol fallback for older workers.
+- [x] (2026-12-07) Milestone 2: store schema (revision 187, compatible) and data access (facets, history cursor, query subscriptions).
+- [x] (2026-12-07) Milestone 3: watcher (facet recording, history read, activation, match detection, follow, poll set).
+- [x] (2026-12-07) Milestone 4: mailbox event type, rendering, relay protocol 110 and the older-worker text path. Landed before Milestones 2 and 3 because the store builds the event.
 - [ ] Milestone 5: tool surface (`gh_subscribe` query form, `gh_unsubscribe`, `gh_subscriptions`) and daemon wiring.
 - [ ] Milestone 6: validation in an isolated instance; review; commit and push.
 
@@ -45,6 +45,26 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 
 ## Decision Log
+
+- Decision: the last history page and the activation of pending subscriptions commit in one transaction (`record_github_page` with `GithubFeedProgress::History`), and `activate_github_query_subscriptions` is private to the store.
+  Rationale: a separate activation transaction left a window in which an existing item could start to match between the last history page and activation, unreported. One transaction closes it and removes the "known gap" for that window; only changes during the history read itself remain unreported.
+  Date/Author: 2026-12-07, Claude (implementer).
+
+- Decision: the history read starts at `1970-01-01T00:00:01Z`, not `00:00:00Z`.
+  Rationale: the feed reader steps back one second to overlap its range, so the first request would otherwise ask GitHub for a time before the epoch.
+  Date/Author: 2026-12-07, Claude (implementer).
+
+- Decision: `load_github_watched_repositories` is unchanged. A separate `load_github_query_subscribers` feeds the poll set, which adds repositories of live sessions with query subscriptions to the repositories whose main feed is read.
+  Rationale: `load_github_watched_repositories` only selects repositories whose item timelines are polled; a query subscription needs the issues feed, which is the other poll set. Adding query repositories to the timeline set would poll nothing.
+  Date/Author: 2026-12-07, Claude (implementer).
+
+- Decision: the single-item hydrate path (`hydrate_item`) records through the same match decision as a feed page (`observe_github_seen_item`).
+  Rationale: it overwrites an item's stored state; without the decision, a state that enters a result set through hydration would be the baseline for the next feed read and never reported.
+  Date/Author: 2026-12-07, Claude (implementer).
+
+- Decision: an item stored with no facets is not evaluated against a subscription's previous state (the subscription is skipped for that item), and an item whose feed JSON has no `state` is stored without facets.
+  Rationale: a missing previous state cannot say whether the item matched, and guessing either way gives a false event or a lost one. Production items always carry `state`; only older rows and test fixtures lack it.
+  Date/Author: 2026-12-07, Claude (implementer).
 
 - Decision: match queries locally against the per-repository issues feed the watcher already polls, not with GitHub's search API, saved searches, or RSS.
   Rationale: the feed already reads every new or changed issue and PR, so matching costs no extra API calls. The search API has a separate, low rate limit (about 30 requests per minute per token) and an index that lags behind changes. GitHub has, as far as we know, no public API for saved searches and no RSS feed for issue search results. Keeping one reader of item state also follows the project rule of one owner per fact.

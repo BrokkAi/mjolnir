@@ -14,6 +14,10 @@ pub(super) fn clear_github_subscriptions_with(
         [session_id],
     )?;
     connection.execute(
+        "DELETE FROM github_query_subscriptions WHERE session_id = ?1",
+        [session_id],
+    )?;
+    connection.execute(
         "DELETE FROM github_watch_self_actions WHERE session_id = ?1",
         [session_id],
     )?;
@@ -45,6 +49,30 @@ pub struct GithubRepoCursor {
     pub updated_at: String,
     pub watch_started_at: String,
     pub reconciled_through: String,
+    /// Where the one-time read of the repository's whole history stops: the
+    /// main feed's cursor when a query subscription first needed the history.
+    /// `None` until then.
+    pub history_until: Option<String>,
+    pub history_through: Option<String>,
+}
+
+impl GithubRepoCursor {
+    /// The range the history read still has to cover, as `(from, until)`.
+    pub fn history_remaining(&self) -> Option<(&str, &str)> {
+        let (until, through) = self
+            .history_until
+            .as_deref()
+            .zip(self.history_through.as_deref())?;
+        earlier(through, until).then_some((through, until))
+    }
+}
+
+/// What the feed says about an item beyond its text: the state a query tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubItemFacets {
+    pub open: bool,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +85,62 @@ pub struct GithubSeenItem {
     pub body: String,
     pub created_at: String,
     pub updated_at: String,
+    /// `None` for an item stored without them.
+    pub facets: Option<GithubItemFacets>,
+}
+
+/// A session's subscription to a GitHub search query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubQuerySubscription {
+    pub id: i64,
+    pub session_id: String,
+    pub owner: String,
+    pub repo: String,
+    pub follow: bool,
+    pub created_at: String,
+    /// `None` while the subscription waits for the repository's history.
+    pub active_from: Option<String>,
+    pub query: String,
+}
+
+pub struct NewGithubQuerySubscription {
+    pub session_id: String,
+    pub owner: String,
+    pub repo: String,
+    pub follow: bool,
+    pub clear_ordinal: u64,
+    pub created_at: String,
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GithubQuerySubscribed {
+    pub id: i64,
+    /// Whether the repository's history was already read, so matching started.
+    pub active: bool,
+}
+
+/// Decides, inside the write transaction that stores an item, whether the item
+/// is in the result set of a stored query. The store does not know the query
+/// language; the caller supplies it.
+pub trait GithubQueryMatcher: Send {
+    /// `None` when the subscription's query cannot be evaluated for this item,
+    /// either because the stored text no longer parses or because the item has
+    /// no facets. The subscription is then skipped for the item.
+    fn matches(
+        &mut self,
+        subscription: &GithubQuerySubscription,
+        item: &GithubSeenItem,
+    ) -> Option<bool>;
+}
+
+/// A matcher for writers that have no queries to evaluate.
+pub struct NoGithubQueries;
+
+impl GithubQueryMatcher for NoGithubQueries {
+    fn matches(&mut self, _: &GithubQuerySubscription, _: &GithubSeenItem) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,9 +209,9 @@ pub fn github_repo_cursor(owner: &str, repo: &str) -> Result<GithubRepoCursor> {
             params![owner, repo, now],
         )?;
         Ok(connection.query_row(
-            "SELECT updated_at, watch_started_at, reconciled_through FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
+            "SELECT updated_at, watch_started_at, reconciled_through, history_until, history_through FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
             params![owner, repo],
-            |row| Ok(GithubRepoCursor { updated_at: row.get(0)?, watch_started_at: row.get(1)?, reconciled_through: row.get(2)? }),
+            |row| Ok(GithubRepoCursor { updated_at: row.get(0)?, watch_started_at: row.get(1)?, reconciled_through: row.get(2)?, history_until: row.get(3)?, history_through: row.get(4)? }),
         )?)
     })
 }
@@ -135,28 +219,31 @@ pub fn github_repo_cursor(owner: &str, repo: &str) -> Result<GithubRepoCursor> {
 pub enum GithubFeedProgress {
     Main(String),
     Reconciled(String),
+    /// The one-time read of the whole history, which activates the repository's
+    /// pending query subscriptions when it reaches its end.
+    History(String),
 }
 
 /// Recording never depends on classification or delivery. Each page is durable.
+///
+/// The page's items, its cursor, and every query-subscription decision it
+/// causes are one transaction, so a page is either part of a subscription's
+/// baseline or compared against it, never both and never neither.
 pub fn record_github_page(
     owner: String,
     repo: String,
     items: Vec<GithubSeenItem>,
     progress: GithubFeedProgress,
+    mut matcher: impl GithubQueryMatcher + 'static,
 ) -> Result<()> {
-    submit_database_write("record_github_page", move |connection| {
+    let enqueued = submit_database_write("record_github_page", move |connection| {
         let tx = connection.transaction()?;
-        for item in items {
-            tx.execute(
-                "INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(owner, repo, number) DO UPDATE SET kind=excluded.kind, title=excluded.title,
-                    url=excluded.url, author=excluded.author, body=excluded.body,
-                    created_at=excluded.created_at, updated_at=excluded.updated_at
-                 WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)",
-                params![owner, repo, item.number, item.kind, item.title, item.url, item.author, item.body, item.created_at, item.updated_at],
-            )?;
+        let subscriptions = query_subscriptions_for_repository(&tx, &owner, &repo)?;
+        let mut enqueued = false;
+        for item in &items {
+            enqueued |= write_seen_item(&tx, &owner, &repo, item, &subscriptions, &mut matcher)?;
         }
+        let is_history = matches!(progress, GithubFeedProgress::History(_));
         let (sql, through) = match progress {
             GithubFeedProgress::Main(through) => (
                 "UPDATE github_watch_cursors SET updated_at=?3 WHERE owner=?1 AND repo=?2
@@ -168,11 +255,392 @@ pub fn record_github_page(
                  AND julianday(reconciled_through) <= julianday(?3)",
                 through,
             ),
+            GithubFeedProgress::History(through) => (
+                "UPDATE github_watch_cursors SET history_through=?3 WHERE owner=?1 AND repo=?2
+                 AND history_until IS NOT NULL
+                 AND (history_through IS NULL OR julianday(history_through) <= julianday(?3))",
+                through,
+            ),
         };
         tx.execute(sql, params![owner, repo, through])?;
+        if is_history && history_is_complete(&tx, &owner, &repo)? {
+            enqueued |= activate_pending_subscriptions(&tx, &owner, &repo, &mut matcher)?;
+        }
         tx.commit()?;
-        Ok(())
+        Ok(enqueued)
+    })?;
+    if enqueued {
+        crate::mailbox_outbox::notify_mailbox_outbox_changed();
+    }
+    Ok(())
+}
+
+fn history_is_complete(tx: &Connection, owner: &str, repo: &str) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT history_until IS NOT NULL AND history_through IS NOT NULL
+                    AND julianday(history_through) >= julianday(history_until)
+             FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
+            params![owner, repo],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn query_subscriptions_for_repository(
+    tx: &Connection,
+    owner: &str,
+    repo: &str,
+) -> Result<Vec<GithubQuerySubscription>> {
+    let mut statement = tx.prepare(
+        "SELECT id, session_id, owner, repo, follow, created_at, active_from, query
+         FROM github_query_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY id",
+    )?;
+    statement
+        .query_map(params![owner, repo], query_subscription_from_row)?
+        .map(|row| row.map_err(Into::into))
+        .collect()
+}
+
+fn query_subscription_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<GithubQuerySubscription> {
+    Ok(GithubQuerySubscription {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        owner: row.get(2)?,
+        repo: row.get(3)?,
+        follow: row.get(4)?,
+        created_at: row.get(5)?,
+        active_from: row.get(6)?,
+        query: row.get(7)?,
     })
+}
+
+const SEEN_ITEM_COLUMNS: &str = "i.number, i.kind, i.title, i.url, i.author, i.body, i.created_at, i.updated_at, f.state, f.labels, f.assignees";
+const SEEN_ITEM_JOIN: &str = "github_seen_items i LEFT JOIN github_seen_item_facets f ON f.owner=i.owner AND f.repo=i.repo AND f.number=i.number";
+
+fn seen_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GithubSeenItem> {
+    let json = |index: usize| -> rusqlite::Result<Option<Vec<String>>> {
+        row.get::<_, Option<String>>(index)?
+            .map(|text| {
+                serde_json::from_str(&text).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        index,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .transpose()
+    };
+    let state: Option<String> = row.get(8)?;
+    let facets = match (state, json(9)?, json(10)?) {
+        (Some(state), Some(labels), Some(assignees)) => Some(GithubItemFacets {
+            open: state == "open",
+            labels,
+            assignees,
+        }),
+        _ => None,
+    };
+    Ok(GithubSeenItem {
+        number: row.get(0)?,
+        kind: row.get(1)?,
+        title: row.get(2)?,
+        url: row.get(3)?,
+        author: row.get(4)?,
+        body: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+        facets,
+    })
+}
+
+fn load_seen_item_in(
+    tx: &Connection,
+    owner: &str,
+    repo: &str,
+    number: i64,
+) -> Result<Option<GithubSeenItem>> {
+    Ok(tx
+        .query_row(
+            &format!("SELECT {SEEN_ITEM_COLUMNS} FROM {SEEN_ITEM_JOIN} WHERE i.owner=?1 AND i.repo=?2 AND i.number=?3"),
+            params![owner, repo, number],
+            seen_item_from_row,
+        )
+        .optional()?)
+}
+
+/// Store an item's newest state and decide, against its previous state, which
+/// active query subscriptions it has just entered. Returns whether mail was
+/// queued.
+fn write_seen_item(
+    tx: &Connection,
+    owner: &str,
+    repo: &str,
+    item: &GithubSeenItem,
+    subscriptions: &[GithubQuerySubscription],
+    matcher: &mut dyn GithubQueryMatcher,
+) -> Result<bool> {
+    let active = || subscriptions.iter().filter(|s| s.active_from.is_some());
+    let previous = if active().next().is_some() {
+        load_seen_item_in(tx, owner, repo, item.number)?
+    } else {
+        None
+    };
+    let stored = tx.execute(
+        "INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(owner, repo, number) DO UPDATE SET kind=excluded.kind, title=excluded.title,
+            url=excluded.url, author=excluded.author, body=excluded.body,
+            created_at=excluded.created_at, updated_at=excluded.updated_at
+         WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)",
+        params![owner, repo, item.number, item.kind, item.title, item.url, item.author, item.body, item.created_at, item.updated_at],
+    )? > 0;
+    if !stored {
+        return Ok(false);
+    }
+    match &item.facets {
+        Some(facets) => {
+            tx.execute(
+                "INSERT INTO github_seen_item_facets(owner, repo, number, updated_at, state, labels, assignees)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(owner, repo, number) DO UPDATE SET updated_at=excluded.updated_at,
+                    state=excluded.state, labels=excluded.labels, assignees=excluded.assignees",
+                params![
+                    owner,
+                    repo,
+                    item.number,
+                    item.updated_at,
+                    if facets.open { "open" } else { "closed" },
+                    serde_json::to_string(&facets.labels)?,
+                    serde_json::to_string(&facets.assignees)?,
+                ],
+            )?;
+        }
+        // Facets for an older state of this item would be read as its current one.
+        None => {
+            tx.execute(
+                "DELETE FROM github_seen_item_facets WHERE owner=?1 AND repo=?2 AND number=?3",
+                params![owner, repo, item.number],
+            )?;
+        }
+    }
+    let mut enqueued = false;
+    for subscription in active() {
+        if earlier(&item.updated_at, &subscription.created_at) {
+            continue;
+        }
+        if matcher.matches(subscription, item) != Some(true) {
+            continue;
+        }
+        let created = match &previous {
+            None => true,
+            Some(previous) => match matcher.matches(subscription, previous) {
+                Some(false) => false,
+                // Already in the result set, or an earlier state we cannot read.
+                _ => continue,
+            },
+        };
+        enqueued |= deliver_query_match(tx, subscription, item, created)?;
+    }
+    Ok(enqueued)
+}
+
+/// Queue the match for the subscribing session, and with `follow` register the
+/// item as `gh_subscribe(target)` would. The event key names the item's state,
+/// so replaying the commit cannot deliver one match twice.
+fn deliver_query_match(
+    tx: &Connection,
+    subscription: &GithubQuerySubscription,
+    item: &GithubSeenItem,
+    created: bool,
+) -> Result<bool> {
+    let key = format!(
+        "github-query:{}:{}/{}#{}:{}",
+        subscription.id, subscription.owner, subscription.repo, item.number, item.updated_at
+    );
+    let body = &item.body[..item
+        .body
+        .floor_char_boundary(mj_core::mailbox::MAILBOX_COMMENT_BODY_LIMIT)];
+    let json = github_mailbox_event_json(
+        &key,
+        MailboxEventBody::GithubQueryMatch {
+            subscription_id: format!("ghq-{}", subscription.id),
+            query: subscription.query.clone(),
+            item_kind: if item.kind == "pull_request" {
+                mj_core::github_item::GithubItemKind::PullRequest
+            } else {
+                mj_core::github_item::GithubItemKind::Issue
+            },
+            number: item.number as u64,
+            title: item.title.clone(),
+            author: item.author.clone(),
+            body: body.to_owned(),
+            created,
+            repo: Some(format!("{}/{}", subscription.owner, subscription.repo)),
+        },
+        true,
+        &item.updated_at,
+    )?;
+    let enqueued = enqueue_github_event(tx, &key, &subscription.session_id, &json, true)?;
+    if subscription.follow {
+        // From the state that matched, so a comment after it is not missed.
+        register_github_watch(
+            tx,
+            &GithubWatchRegistration {
+                owner: subscription.owner.clone(),
+                repo: subscription.repo.clone(),
+                number: item.number,
+                session_id: subscription.session_id.clone(),
+                clear_ordinal: 0,
+                role: GithubSubscriptionRole::Participant,
+                subscribed_at: item.updated_at.clone(),
+                kind: item.kind.clone(),
+                title: item.title.clone(),
+                url: item.url.clone(),
+                created_at: item.created_at.clone(),
+                self_action: None,
+            },
+        )?;
+    }
+    Ok(enqueued)
+}
+
+/// The repository's history is complete: start every pending subscription, and
+/// report the items created since each was registered that already match.
+/// Updates to older items made while it waited are not reported.
+fn activate_pending_subscriptions(
+    tx: &Connection,
+    owner: &str,
+    repo: &str,
+    matcher: &mut dyn GithubQueryMatcher,
+) -> Result<bool> {
+    let mut enqueued = false;
+    let pending = query_subscriptions_for_repository(tx, owner, repo)?
+        .into_iter()
+        .filter(|subscription| subscription.active_from.is_none());
+    for subscription in pending {
+        tx.execute(
+            "UPDATE github_query_subscriptions SET active_from=created_at WHERE id=?1",
+            [subscription.id],
+        )?;
+        let items = {
+            let mut statement = tx.prepare(&format!(
+                "SELECT {SEEN_ITEM_COLUMNS} FROM {SEEN_ITEM_JOIN}
+                 WHERE i.owner=?1 AND i.repo=?2 AND julianday(i.created_at) >= julianday(?3)
+                 ORDER BY i.number"
+            ))?;
+            statement
+                .query_map(
+                    params![owner, repo, subscription.created_at],
+                    seen_item_from_row,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for item in items {
+            if matcher.matches(&subscription, &item) == Some(true) {
+                enqueued |= deliver_query_match(tx, &subscription, &item, true)?;
+            }
+        }
+    }
+    Ok(enqueued)
+}
+
+/// Save a query subscription for a session that has not been cleared or closed.
+/// It starts matching at once when the repository's history is already read;
+/// otherwise it waits, and the first subscription to wait starts that read.
+pub fn insert_github_query_subscription(
+    new: NewGithubQuerySubscription,
+) -> Result<Option<GithubQuerySubscribed>> {
+    submit_database_write("insert_github_query_subscription", move |connection| {
+        let tx = connection.transaction()?;
+        if github_clear_frontier_with(&tx, &new.session_id)? != Some(new.clear_ordinal) {
+            return Ok(None);
+        }
+        let live: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')",
+            [&new.session_id],
+            |row| row.get(0),
+        )?;
+        if !live {
+            return Ok(None);
+        }
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
+             VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING",
+            params![new.owner, new.repo, now],
+        )?;
+        let complete = history_is_complete(&tx, &new.owner, &new.repo)?;
+        if !complete {
+            // The first subscription that needs the history starts its read.
+            tx.execute(
+                "UPDATE github_watch_cursors SET history_until=updated_at, history_through=?3
+                 WHERE owner=?1 AND repo=?2 AND history_until IS NULL",
+                params![new.owner, new.repo, GITHUB_HISTORY_START],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, active_from, query)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                new.session_id,
+                new.owner,
+                new.repo,
+                new.follow,
+                new.clear_ordinal,
+                new.created_at,
+                complete.then_some(&new.created_at),
+                new.query,
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(GithubQuerySubscribed {
+            id,
+            active: complete,
+        }))
+    })
+}
+
+/// The first instant the history read asks GitHub for: the epoch, a second in
+/// so the read's one-second overlap stays a valid time.
+const GITHUB_HISTORY_START: &str = "1970-01-01T00:00:01Z";
+
+pub fn list_github_query_subscriptions(session_id: &str) -> Result<Vec<GithubQuerySubscription>> {
+    let connection = open_reader(&database_path())?;
+    let mut statement = connection.prepare(
+        "SELECT id, session_id, owner, repo, follow, created_at, active_from, query
+         FROM github_query_subscriptions WHERE session_id=?1 ORDER BY id",
+    )?;
+    statement
+        .query_map([session_id], query_subscription_from_row)?
+        .map(|row| row.map_err(Into::into))
+        .collect()
+}
+
+/// Whether `session_id` owned subscription `id`; only its owner can delete it.
+pub fn delete_github_query_subscription(session_id: String, id: i64) -> Result<bool> {
+    submit_database_write("delete_github_query_subscription", move |connection| {
+        Ok(connection.execute(
+            "DELETE FROM github_query_subscriptions WHERE id=?1 AND session_id=?2",
+            params![id, session_id],
+        )? > 0)
+    })
+}
+
+/// Every repository with a query subscription and the sessions that hold one.
+pub fn load_github_query_subscribers() -> Result<Vec<(String, String, String)>> {
+    let connection = open_reader(&database_path())?;
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT owner, repo, session_id FROM github_query_subscriptions ORDER BY owner, repo, session_id",
+    )?;
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .map(|row| row.map_err(Into::into))
+        .collect()
 }
 
 /// Claim before requesting pages so failures and restarts cannot exceed the hourly rate.
@@ -188,22 +656,12 @@ pub fn claim_github_reconciliation(owner: String, repo: String, now_ms: i64) -> 
 
 pub fn load_github_seen_items(owner: &str, repo: &str) -> Result<Vec<GithubSeenItem>> {
     let connection = open_reader(&database_path())?;
-    let mut statement = connection.prepare(
-        "SELECT number, kind, title, url, author, body, created_at, updated_at FROM github_seen_items
-         WHERE owner=?1 AND repo=?2 ORDER BY created_at, number")?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT {SEEN_ITEM_COLUMNS} FROM {SEEN_ITEM_JOIN}
+         WHERE i.owner=?1 AND i.repo=?2 ORDER BY i.created_at, i.number"
+    ))?;
     statement
-        .query_map(params![owner, repo], |row| {
-            Ok(GithubSeenItem {
-                number: row.get(0)?,
-                kind: row.get(1)?,
-                title: row.get(2)?,
-                url: row.get(3)?,
-                author: row.get(4)?,
-                body: row.get(5)?,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
-            })
-        })?
+        .query_map(params![owner, repo], seen_item_from_row)?
         .map(|row| row.map_err(Into::into))
         .collect()
 }
@@ -211,7 +669,7 @@ pub fn load_github_seen_items(owner: &str, repo: &str) -> Result<Vec<GithubSeenI
 /// Whether a row was stored. A key already present, and a target that is gone,
 /// store nothing.
 fn enqueue_github_event(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     key: &str,
     target: &str,
     json: &str,
@@ -540,14 +998,30 @@ pub fn load_github_seen_item(
     repo: &str,
     number: i64,
 ) -> Result<Option<GithubSeenItem>> {
-    let connection = open_reader(&database_path())?;
-    Ok(connection.query_row("SELECT number,kind,title,url,author,body,created_at,updated_at FROM github_seen_items WHERE owner=?1 AND repo=?2 AND number=?3", params![owner,repo,number], |row| Ok(GithubSeenItem { number:row.get(0)?, kind:row.get(1)?, title:row.get(2)?, url:row.get(3)?, author:row.get(4)?, body:row.get(5)?, created_at:row.get(6)?, updated_at:row.get(7)? })).optional()?)
+    let reader = open_reader(&database_path())?;
+    load_seen_item_in(&reader, owner, repo, number)
 }
 pub fn upsert_github_seen_item(owner: String, repo: String, item: GithubSeenItem) -> Result<()> {
-    submit_database_write("upsert_github_seen_item", move |c| {
-        c.execute("INSERT INTO github_seen_items(owner,repo,number,kind,title,url,author,body,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,author=excluded.author,body=excluded.body,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE julianday(excluded.updated_at)>=julianday(github_seen_items.updated_at)", params![owner,repo,item.number,item.kind,item.title,item.url,item.author,item.body,item.created_at,item.updated_at])?;
-        Ok(())
-    })
+    observe_github_seen_item(owner, repo, item, NoGithubQueries)
+}
+/// Store one item's state, deciding query matches exactly as a feed page does.
+pub fn observe_github_seen_item(
+    owner: String,
+    repo: String,
+    item: GithubSeenItem,
+    mut matcher: impl GithubQueryMatcher + 'static,
+) -> Result<()> {
+    let enqueued = submit_database_write("observe_github_seen_item", move |connection| {
+        let tx = connection.transaction()?;
+        let subscriptions = query_subscriptions_for_repository(&tx, &owner, &repo)?;
+        let enqueued = write_seen_item(&tx, &owner, &repo, &item, &subscriptions, &mut matcher)?;
+        tx.commit()?;
+        Ok(enqueued)
+    })?;
+    if enqueued {
+        crate::mailbox_outbox::notify_mailbox_outbox_changed();
+    }
+    Ok(())
 }
 pub fn load_github_watches(owner: &str, repo: &str) -> Result<Vec<GithubItemWatch>> {
     let c = open_reader(&database_path())?;
@@ -650,17 +1124,23 @@ fn commit_github_watch_registration_with(
     if !live {
         return Ok(false);
     }
+    register_github_watch(&tx, &reg)?;
+    if let Some(a) = reg.self_action {
+        tx.execute("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_kind=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_kind ELSE github_watch_self_actions.github_event_kind END,github_event_id=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_id ELSE github_watch_self_actions.github_event_id END,started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",params![reg.owner,reg.repo,reg.number,reg.session_id,a.tool_stable_id,a.github_event_kind.map(GithubEventKind::as_str),a.github_event_id,a.started_at_ms,a.completed_at_ms])?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Record that a session follows an item, keeping the earliest start.
+fn register_github_watch(tx: &Connection, reg: &GithubWatchRegistration) -> Result<()> {
     let role = match reg.role {
         GithubSubscriptionRole::Creator => "creator",
         GithubSubscriptionRole::Participant => "participant",
     };
     tx.execute("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",params![reg.owner,reg.repo,reg.number,reg.session_id,role,reg.subscribed_at])?;
     tx.execute("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",params![reg.owner,reg.repo,reg.number,reg.kind,reg.title,reg.url,reg.created_at,reg.subscribed_at])?;
-    if let Some(a) = reg.self_action {
-        tx.execute("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_kind=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_kind ELSE github_watch_self_actions.github_event_kind END,github_event_id=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_id ELSE github_watch_self_actions.github_event_id END,started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",params![reg.owner,reg.repo,reg.number,reg.session_id,a.tool_stable_id,a.github_event_kind.map(GithubEventKind::as_str),a.github_event_id,a.started_at_ms,a.completed_at_ms])?;
-    }
-    tx.commit()?;
-    Ok(true)
+    Ok(())
 }
 
 pub struct MappedGithubEvent {

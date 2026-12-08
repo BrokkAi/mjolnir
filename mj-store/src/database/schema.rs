@@ -4358,6 +4358,30 @@ PRAGMA user_version=171;"#)?;
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
         transaction.commit()?;
     }
+    // Compatible, O(1): adds two empty tables and two nullable columns on
+    // `github_watch_cursors` that an older daemon never reads, and widens the
+    // session-removal triggers to delete the new subscription rows. Downgrade is
+    // unsupported, and an older writer would only leave item facets stale for a
+    // feature it does not know about.
+    if version < GITHUB_QUERY_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!(r#"
+            CREATE TABLE github_seen_item_facets(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, updated_at TEXT NOT NULL, state TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, PRIMARY KEY(owner, repo, number)) STRICT;
+            ALTER TABLE github_watch_cursors ADD COLUMN history_until TEXT;
+            ALTER TABLE github_watch_cursors ADD COLUMN history_through TEXT;
+            CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, active_from TEXT, query TEXT NOT NULL) STRICT;
+            CREATE INDEX github_query_subscriptions_session ON github_query_subscriptions(session_id);
+            CREATE INDEX github_query_subscriptions_repo ON github_query_subscriptions(owner, repo);
+            DROP TRIGGER IF EXISTS session_rows_deleted;
+            DROP TRIGGER IF EXISTS session_rows_destroyed;
+            CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN {deleted} END;
+            CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN {destroyed} END;
+            INSERT INTO schema_migrations(version, applied_at) VALUES ({GITHUB_QUERY_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version={GITHUB_QUERY_REVISION};
+        "#, deleted = gone_session_rows_v187_sql("OLD"), destroyed = gone_session_rows_v187_sql("NEW")))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -4415,6 +4439,15 @@ fn gone_session_rows_v167_sql(gone: &str) -> String {
         DELETE FROM github_watch_self_actions WHERE session_id = {id};
         DELETE FROM github_watch_tool_cursors WHERE session_id = {id};
         DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number);")
+}
+
+/// Revision 187 adds the session's GitHub query subscriptions to the rows a
+/// gone session leaves behind.
+fn gone_session_rows_v187_sql(gone: &str) -> String {
+    format!(
+        "{} DELETE FROM github_query_subscriptions WHERE session_id = {gone}.session_id;",
+        gone_session_rows_v167_sql(gone)
+    )
 }
 
 /// Migration 130: a PR watch may have no creator, and records its latest
@@ -5256,6 +5289,7 @@ pub(super) fn drop_session_row_triggers(connection: &Connection) {
 
 #[cfg(test)]
 pub(super) fn restore_github_v166_schema(connection: &Connection) {
+    restore_pre187_github_query(connection);
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_watch_subscriptions')", [], |row| row.get(0)).unwrap();
     if !exists {
         return;
@@ -5331,8 +5365,55 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
         .unwrap();
 }
 
+/// Rewinds revision 187 in a current-schema database: the query subscription
+/// and facet tables, the history columns, and the widened session triggers.
+/// Does nothing to a store that already has that shape.
+#[cfg(test)]
+pub(super) fn restore_pre187_github_query(connection: &Connection) {
+    let table_exists = |name: &str| -> bool {
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    if !table_exists("github_query_subscriptions") {
+        return;
+    }
+    connection
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS session_rows_deleted;
+             DROP TRIGGER IF EXISTS session_rows_destroyed;
+             DROP TABLE github_query_subscriptions;
+             DROP TABLE IF EXISTS github_seen_item_facets;",
+        )
+        .unwrap();
+    for column in ["history_until", "history_through"] {
+        if legacy_schema::table_has_column(connection, "github_watch_cursors", column).unwrap() {
+            connection
+                .execute_batch(&format!(
+                    "ALTER TABLE github_watch_cursors DROP COLUMN {column};"
+                ))
+                .unwrap();
+        }
+    }
+    if table_exists("github_watch_subscriptions") {
+        connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN {} END;
+                 CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN {} END;",
+                gone_session_rows_v167_sql("OLD"),
+                gone_session_rows_v167_sql("NEW")
+            ))
+            .unwrap();
+    }
+}
+
 #[cfg(test)]
 pub(super) fn restore_pre186_close_kind(connection: &Connection) {
+    restore_pre187_github_query(connection);
     if legacy_schema::table_has_column(connection, "sessions", "close_kind").unwrap() {
         connection
             .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
@@ -6649,6 +6730,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("170.sqlite3");
         let connection = open_writer(&path).unwrap();
+        restore_pre187_github_query(&connection);
         connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
@@ -6769,6 +6851,7 @@ mod reader_tests {
         let path = directory.path().join("168.sqlite3");
         save_session_to(&path, &super::super::tests::session("kept", "project")).unwrap();
         let connection = Connection::open(&path).unwrap();
+        restore_pre187_github_query(&connection);
         connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
@@ -7757,6 +7840,78 @@ mod reader_tests {
         );
     }
 
+    /// Revision 187 is compatible: a revision-186 daemon still reads and writes
+    /// the store, and the new tables and columns leave existing rows alone.
+    #[test]
+    fn revision_187_adds_github_query_state_beside_existing_watch_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mj.sqlite3");
+        save_session_to(&path, &super::super::tests::session("owner", "project")).unwrap();
+        let seeded = Connection::open(&path).unwrap();
+        seeded
+            .execute_batch(
+                "INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
+                     VALUES ('acme', 'repo', 'u', 's', 'r');
+                 INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
+                     VALUES ('acme', 'repo', 7, 'issue', 'kept', 'https://example.com/7', 'alice', 'body', 'c', 'u');",
+            )
+            .unwrap();
+        drop(seeded);
+        stamp_schema_version(&path, CLOSE_KIND_REVISION);
+        let connection = Connection::open(&path).unwrap();
+        assert!(
+            !legacy_schema::table_has_column(&connection, "github_watch_cursors", "history_until")
+                .unwrap()
+        );
+        drop(connection);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        state.ensure_supported_by(CLOSE_KIND_REVISION).unwrap();
+        let (title, history_until, history_through): (String, Option<String>, Option<String>) =
+            connection
+                .query_row(
+                    "SELECT i.title, c.history_until, c.history_through
+                     FROM github_seen_items i JOIN github_watch_cursors c USING(owner, repo)
+                     WHERE i.number = 7",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+        assert_eq!(
+            (title.as_str(), history_until, history_through),
+            ("kept", None, None)
+        );
+        for table in ["github_seen_item_facets", "github_query_subscriptions"] {
+            let rows: i64 = connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        // The session-removal triggers carry the new rows away with the session.
+        connection
+            .execute(
+                "INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, query)
+                 VALUES ('owner', 'acme', 'repo', 0, 0, 'c', 'repo:acme/repo')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("DELETE FROM sessions WHERE session_id = 'owner'", [])
+            .unwrap();
+        let rows: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM github_query_subscriptions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
     #[test]
     fn revision_184_interrupt_consent_round_trips_and_refuses_revision_183() {
         let directory = tempfile::tempdir().unwrap();
@@ -8385,6 +8540,9 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
+        if version < GITHUB_QUERY_REVISION {
+            restore_pre187_github_query(&connection);
+        }
         if version < CLOSE_KIND_REVISION {
             restore_pre186_close_kind(&connection);
         }

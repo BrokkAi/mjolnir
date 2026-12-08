@@ -19,6 +19,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::query::{GithubItemState, GithubQuery, parse_github_query};
+
 const ITEMS_PER_PAGE: usize = 100;
 const MERGE_CLOSE_TOLERANCE_MS: i64 = 5_000;
 const REPOSITORY_CONCURRENCY: usize = 4;
@@ -103,6 +105,21 @@ pub struct GithubSubscribeResult {
     pub subscribed_at: String,
 }
 
+/// A query subscription as registered for a session.
+#[derive(Debug, serde::Serialize)]
+pub struct GithubQuerySubscribeResult {
+    /// `ghq-<id>`; pass it to `gh_unsubscribe`.
+    pub subscription_id: String,
+    pub repository: String,
+    /// The canonical query text, which is what the subscription stores.
+    pub query: String,
+    pub interpretation: String,
+    /// `active`, or `pending` while the repository's history is read.
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 pub async fn subscribe_session(
     host: &Arc<impl GithubWatchHost>,
     session_id: &str,
@@ -118,27 +135,7 @@ pub async fn subscribe_session_at(
     requested_at_ms: Option<i64>,
 ) -> Result<GithubSubscribeResult> {
     let snapshot = host.github_watch_snapshot();
-    ensure!(
-        snapshot.enabled,
-        "GitHub Watch is disabled in Mjolnir configuration."
-    );
-    let session = snapshot
-        .state
-        .sessions
-        .get(session_id)
-        .context("session not found")?;
-    ensure!(
-        session.state != SessionState::DestroyedWithDataLoss,
-        "session was destroyed"
-    );
-    ensure!(
-        !session.no_github_events,
-        "session has --no-github-events enabled"
-    );
-    ensure!(
-        is_subscription_owner(&snapshot.state, session),
-        "subagents cannot own GitHub subscriptions"
-    );
+    let session = checked_subscription_owner(&snapshot, session_id)?;
     let target = target.trim();
     let normalized = if !target.is_empty() && target.bytes().all(|b| b.is_ascii_digit()) {
         format!("#{target}")
@@ -234,6 +231,166 @@ pub async fn subscribe_session_at(
     Ok(result)
 }
 
+/// The session a subscription may be registered for.
+fn checked_subscription_owner<'a>(
+    snapshot: &'a GithubWatchSnapshot,
+    session_id: &str,
+) -> Result<&'a SessionRecord> {
+    ensure!(
+        snapshot.enabled,
+        "GitHub Watch is disabled in Mjolnir configuration."
+    );
+    let session = snapshot
+        .state
+        .sessions
+        .get(session_id)
+        .context("session not found")?;
+    ensure!(
+        session.state != SessionState::DestroyedWithDataLoss,
+        "session was destroyed"
+    );
+    ensure!(
+        !session.no_github_events,
+        "session has --no-github-events enabled"
+    );
+    ensure!(
+        is_subscription_owner(&snapshot.state, session),
+        "subagents cannot own GitHub subscriptions"
+    );
+    Ok(session)
+}
+
+/// Subscribe a session to a GitHub search query. `query` is search text or a
+/// github.com search URL; `follow` also follows each matching item's comments.
+pub async fn subscribe_session_query_at(
+    host: &Arc<impl GithubWatchHost>,
+    session_id: &str,
+    query: &str,
+    follow: bool,
+    requested_at_ms: Option<i64>,
+) -> Result<GithubQuerySubscribeResult> {
+    let snapshot = host.github_watch_snapshot();
+    let session = checked_subscription_owner(&snapshot, session_id)?;
+    let repos = session_github_repositories(session);
+    let default_repo = (repos.len() == 1)
+        .then(|| repos.iter().next())
+        .flatten()
+        .map(|(owner, repo)| (owner.as_str(), repo.as_str()));
+    let query = parse_github_query(query, default_repo)?;
+    let (owner, repo) = (query.owner().to_owned(), query.repo().to_owned());
+    let id = session_id.to_owned();
+    let clear = blocking_db(move || database::load_session_clear_state(&id))
+        .await?
+        .context("session not found")?;
+    // Taken before the repository check, as for items, so a replayed request
+    // keeps its cutoff.
+    let created_at = requested_at_ms
+        .filter(|&ms| ms > 0)
+        .and_then(|ms| DateTime::from_timestamp_millis(ms.div_euclid(1000) * 1000))
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let control_host = host.clone();
+    let control = PollControl::new(move || control_host.github_events_enabled());
+    let token = if session.no_github_credentials {
+        None
+    } else {
+        host.github_token_for_session(&session.id).await?
+    };
+    let api =
+        GithubApi::new_with_control(&snapshot.config.api_base, token.clone(), control.clone())?;
+    let mut repository = api.get_json(&format!("repos/{owner}/{repo}"), &[]).await;
+    if token.is_some() && repository.as_ref().is_err_and(is_access_denied) {
+        let public_api = GithubApi::new_with_control(&snapshot.config.api_base, None, control)?;
+        repository = public_api
+            .get_json(&format!("repos/{owner}/{repo}"), &[])
+            .await;
+    }
+    match repository {
+        Ok(_) => {}
+        Err(error) if is_access_denied(&error) => bail!(
+            "GitHub repository {owner}/{repo} was not found or is not accessible with this session's GitHub credentials"
+        ),
+        Err(error) => return Err(error),
+    }
+    let normalized = query.normalized();
+    let subscribed = {
+        let new = database::NewGithubQuerySubscription {
+            session_id: session_id.to_owned(),
+            owner: owner.clone(),
+            repo: repo.clone(),
+            follow,
+            clear_ordinal: clear.clear_ordinal,
+            created_at,
+            query: normalized.clone(),
+        };
+        blocking_db(move || database::insert_github_query_subscription(new)).await?
+    }
+    .context("session was cleared or closed before the subscription could be saved")?;
+    Ok(GithubQuerySubscribeResult {
+        subscription_id: format!("ghq-{}", subscribed.id),
+        repository: format!("{owner}/{repo}"),
+        query: normalized,
+        interpretation: query.interpretation(),
+        status: if subscribed.active { "active" } else { "pending" },
+        note: (!subscribed.active).then(|| {
+            format!(
+                "reading the existing issues and pull requests in {owner}/{repo}; notifications start when that finishes"
+            )
+        }),
+    })
+}
+
+/// One session's query subscription, with the repository it watches.
+#[derive(Debug, serde::Serialize)]
+pub struct GithubQuerySubscriptionView {
+    pub subscription_id: String,
+    pub repository: String,
+    pub query: String,
+    pub interpretation: Option<String>,
+    pub follow: bool,
+    pub status: &'static str,
+}
+
+/// The session's query subscriptions, oldest first.
+pub async fn list_session_queries(session_id: &str) -> Result<Vec<GithubQuerySubscriptionView>> {
+    let id = session_id.to_owned();
+    let subscriptions = blocking_db(move || database::list_github_query_subscriptions(&id)).await?;
+    Ok(subscriptions
+        .into_iter()
+        .map(|subscription| GithubQuerySubscriptionView {
+            subscription_id: format!("ghq-{}", subscription.id),
+            repository: format!("{}/{}", subscription.owner, subscription.repo),
+            interpretation: parse_github_query(&subscription.query, None)
+                .ok()
+                .map(|query| query.interpretation()),
+            query: subscription.query,
+            follow: subscription.follow,
+            status: if subscription.active_from.is_some() {
+                "active"
+            } else {
+                "pending"
+            },
+        })
+        .collect())
+}
+
+/// Cancel one of the session's query subscriptions. `subscription_id` is the
+/// `ghq-<id>` that subscribing returned.
+pub async fn unsubscribe_session_query(session_id: &str, subscription_id: &str) -> Result<()> {
+    let id = subscription_id
+        .trim()
+        .strip_prefix("ghq-")
+        .and_then(|id| id.parse::<i64>().ok())
+        .context("expected a subscription id such as ghq-1; gh_subscriptions lists them")?;
+    let session = session_id.to_owned();
+    ensure!(
+        blocking_db(move || database::delete_github_query_subscription(session, id)).await?,
+        "this session has no GitHub query subscription {}",
+        subscription_id.trim()
+    );
+    Ok(())
+}
+
 fn is_subscription_owner(state: &State, session: &SessionRecord) -> bool {
     session.state != SessionState::DestroyedWithDataLoss
         && !session.no_github_events
@@ -293,7 +450,21 @@ async fn poll_cycle_with_backoff(
     failures: &mut HashMap<(String, String), FeedFailure>,
 ) -> Result<()> {
     let GithubWatchSnapshot { config, state, .. } = snapshot;
-    let repos = sessions_by_github_repo(&state);
+    let mut repos = sessions_by_github_repo(&state);
+    // A repository a live session subscribed a query to is read even when no
+    // project of a live session covers it.
+    for (owner, repo, session_id) in blocking_db(database::load_github_query_subscribers).await? {
+        if let Some(session) = state
+            .sessions
+            .get(&session_id)
+            .filter(|session| is_live_github_session(&state, session))
+        {
+            let sessions = repos.entry((owner, repo)).or_default();
+            if !sessions.iter().any(|existing| existing.id == session.id) {
+                sessions.push(session.clone());
+            }
+        }
+    }
     let mut active_workers_by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for actor in state.sessions.values() {
         if actor.state.has_live_worker()
@@ -351,6 +522,12 @@ async fn poll_cycle_with_backoff(
                             return Err(e);
                         }
                         tracing::warn!(error=%format!("{e:#}"), "GitHub reconciliation failed");
+                    }
+                    if let Err(e) = read_repository_history(&owner, &repo, &api, &stop).await {
+                        if is_github_events_disabled(&e) {
+                            return Err(e);
+                        }
+                        tracing::warn!(error=%format!("{e:#}"), "GitHub history read failed");
                     }
                     Ok(())
                 }
@@ -564,7 +741,8 @@ async fn hydrate_item(
     let r = repo.to_owned();
     let copy = item.clone();
     api.control.check_enabled()?;
-    blocking_db(move || database::upsert_github_seen_item(o, r, copy)).await?;
+    blocking_db(move || database::observe_github_seen_item(o, r, copy, QueryMatcher::default()))
+        .await?;
     Ok(item)
 }
 
@@ -854,7 +1032,62 @@ async fn record_repository(
     api: &GithubApi,
     stop: &CancellationToken,
 ) -> Result<()> {
-    acquire_repository(owner, repo, &cursor.updated_at, None, api, stop).await
+    acquire_repository(owner, repo, &cursor.updated_at, FeedRange::Main, api, stop).await
+}
+
+/// The one-time read of a repository's whole history, which a query
+/// subscription needs so that every item's earlier state is known. It resumes
+/// from the page committed last, and its last page activates the repository's
+/// pending subscriptions.
+async fn read_repository_history(
+    owner: &str,
+    repo: &str,
+    api: &GithubApi,
+    stop: &CancellationToken,
+) -> Result<()> {
+    if stop.is_cancelled() {
+        return Ok(());
+    }
+    api.control.check_enabled()?;
+    let cursor = blocking_db({
+        let owner = owner.to_owned();
+        let repo = repo.to_owned();
+        move || database::github_repo_cursor(&owner, &repo)
+    })
+    .await?;
+    let Some((from, until)) = cursor.history_remaining() else {
+        return Ok(());
+    };
+    acquire_repository(owner, repo, from, FeedRange::History(until), api, stop).await
+}
+
+/// Which part of a repository's feed a read covers, and so which cursor its
+/// pages advance.
+#[derive(Clone, Copy)]
+enum FeedRange<'a> {
+    /// From the main cursor to now.
+    Main,
+    /// A re-read of a range already read, up to this time.
+    Reconciled(&'a str),
+    /// The first read of everything up to this time.
+    History(&'a str),
+}
+
+impl<'a> FeedRange<'a> {
+    fn until(self) -> Option<&'a str> {
+        match self {
+            Self::Main => None,
+            Self::Reconciled(until) | Self::History(until) => Some(until),
+        }
+    }
+
+    fn progress(self, through: String) -> database::GithubFeedProgress {
+        match self {
+            Self::Main => database::GithubFeedProgress::Main(through),
+            Self::Reconciled(_) => database::GithubFeedProgress::Reconciled(through),
+            Self::History(_) => database::GithubFeedProgress::History(through),
+        }
+    }
 }
 
 async fn reconcile_repository(
@@ -900,7 +1133,7 @@ async fn reconcile_repository(
         owner,
         repo,
         &cursor.reconciled_through,
-        Some(&until),
+        FeedRange::Reconciled(&until),
         api,
         stop,
     )
@@ -911,10 +1144,11 @@ async fn acquire_repository(
     owner: &str,
     repo: &str,
     from: &str,
-    until: Option<&str>,
+    range: FeedRange<'_>,
     api: &GithubApi,
     stop: &CancellationToken,
 ) -> Result<()> {
+    let until = range.until();
     // GitHub's `since` is inclusive and offset pages are ordered by update
     // time. After a full page, every item older than its last timestamp has
     // been read, so the next read starts at that timestamp. Only a page that
@@ -975,13 +1209,17 @@ async fn acquire_repository(
         // timestamp; restarting from its overlap rereads its whole second.
         let completed_range = until.filter(|_| reached_end || short_page);
         let through = completed_range.unwrap_or(&newest).to_owned();
-        let progress = if until.is_some() {
-            database::GithubFeedProgress::Reconciled(through)
-        } else {
-            database::GithubFeedProgress::Main(through)
-        };
-        blocking_db(move || database::record_github_page(item_owner, item_repo, items, progress))
-            .await?;
+        let progress = range.progress(through);
+        blocking_db(move || {
+            database::record_github_page(
+                item_owner,
+                item_repo,
+                items,
+                progress,
+                QueryMatcher::default(),
+            )
+        })
+        .await?;
         if completed_range.is_some() || short_page {
             break;
         }
@@ -1440,6 +1678,67 @@ fn parse_github_item(value: &Value) -> Option<database::GithubSeenItem> {
         url: value["html_url"].as_str().unwrap_or_default().to_owned(),
         created_at: value["created_at"].as_str()?.to_owned(),
         updated_at: value["updated_at"].as_str()?.to_owned(),
+        facets: value["state"]
+            .as_str()
+            .map(|state| database::GithubItemFacets {
+                open: state == "open",
+                labels: names(&value["labels"], "name"),
+                assignees: names(&value["assignees"], "login"),
+            }),
+    })
+}
+
+/// The `field` of each object in a JSON array; a bare string is its own name.
+fn names(array: &Value, field: &str) -> Vec<String> {
+    array
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str().or_else(|| entry[field].as_str()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Evaluates stored queries inside the write transaction that records an item.
+/// Each subscription's text is parsed once. One that no longer parses is
+/// reported and skipped, never deleted.
+#[derive(Default)]
+struct QueryMatcher {
+    parsed: HashMap<i64, Option<GithubQuery>>,
+}
+
+impl database::GithubQueryMatcher for QueryMatcher {
+    fn matches(
+        &mut self,
+        subscription: &database::GithubQuerySubscription,
+        item: &database::GithubSeenItem,
+    ) -> Option<bool> {
+        let query = self.parsed.entry(subscription.id).or_insert_with(|| {
+            parse_github_query(&subscription.query, None)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        subscription = subscription.id,
+                        error = %format!("{error:#}"),
+                        "stored GitHub query no longer parses; skipping it"
+                    );
+                })
+                .ok()
+        });
+        Some(query.as_ref()?.matches(&item_state(item)?))
+    }
+}
+
+/// An item as a query sees it; `None` for an item stored without its facets.
+fn item_state(item: &database::GithubSeenItem) -> Option<GithubItemState> {
+    let facets = item.facets.as_ref()?;
+    Some(GithubItemState {
+        kind: item_kind_from_watch(&item.kind),
+        open: facets.open,
+        author: item.author.clone(),
+        labels: facets.labels.clone(),
+        assignees: facets.assignees.clone(),
+        title: item.title.clone(),
+        body: item.body.clone(),
     })
 }
 
@@ -2112,6 +2411,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
+            .route(
+                "/repos/{owner}/{repo}",
+                get(|Path((owner, repo)): Path<(String, String)>| async move {
+                    Json(json!({"full_name": format!("{owner}/{repo}")}))
+                }),
+            )
             .route("/repos/{owner}/{repo}/issues", get(fake_issues))
             .route("/repos/{owner}/{repo}/issues/{number}", get(fake_item))
             .route(
@@ -4437,6 +4742,400 @@ mod tests {
         );
         headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
         (StatusCode::FORBIDDEN, headers).into_response()
+    }
+
+    const HISTORY_AT: &str = "2025-06-01T00:00:00Z";
+
+    fn query_item(
+        number: u64,
+        state: &str,
+        labels: &[&str],
+        created_at: &str,
+        updated_at: &str,
+        pull_request: bool,
+    ) -> Value {
+        let mut item = github_item(
+            number,
+            number,
+            &format!("Item {number}"),
+            created_at.into(),
+            pull_request,
+        );
+        item["updated_at"] = json!(updated_at);
+        item["state"] = json!(state);
+        item["labels"] = json!(
+            labels
+                .iter()
+                .map(|name| json!({"name": name}))
+                .collect::<Vec<_>>()
+        );
+        item["assignees"] = json!([]);
+        item
+    }
+
+    /// A live session in `acme/repo` whose feed cursor starts after the
+    /// existing items, so they are history and later ones are main-feed reads.
+    struct QueryFixture {
+        fake: FakeGithub,
+        api: GithubApi,
+        host: Arc<SubscribeHost>,
+        session_id: String,
+        server: mj_core::runtime::JoinHandle<()>,
+    }
+
+    impl QueryFixture {
+        async fn start(session_id: &str) -> Self {
+            let mut session = database::test_session(session_id, "project");
+            session.state = SessionState::Running;
+            with_project_repo(&mut session, "acme", "repo");
+            database::save_session(&session).unwrap();
+            database::github_repo_cursor("acme", "repo").unwrap();
+            database::seed_github_repo_start("acme", "repo", "2026-01-01T00:00:00Z").unwrap();
+            let fake = FakeGithub::default();
+            let (api, server) = start_fake_github(fake.clone()).await;
+            let mut state = mj_core::state::State::default();
+            state.sessions.insert(session.id.clone(), session.clone());
+            let host = Arc::new(SubscribeHost {
+                state,
+                config: GithubWatchConfig {
+                    api_base: api.base.clone(),
+                    ..Default::default()
+                },
+                enabled: true,
+            });
+            Self {
+                fake,
+                api,
+                host,
+                session_id: session.id,
+                server,
+            }
+        }
+
+        async fn add(&self, item: Value) {
+            self.fake.data.lock().await.items.push(item);
+        }
+
+        async fn update(&self, number: u64, change: impl FnOnce(&mut Value)) {
+            let mut data = self.fake.data.lock().await;
+            let item = data
+                .items
+                .iter_mut()
+                .find(|item| item["number"].as_u64() == Some(number))
+                .unwrap();
+            change(item);
+        }
+
+        async fn subscribe(&self, query: &str, follow: bool) -> GithubQuerySubscribeResult {
+            subscribe_session_query_at(&self.host, &self.session_id, query, follow, None)
+                .await
+                .unwrap()
+        }
+
+        async fn poll(&self) {
+            poll_cycle(
+                self.host.clone(),
+                self.host.github_watch_snapshot(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        }
+
+        /// The query matches queued for the session, oldest first.
+        fn matches(&self) -> Vec<(String, MailboxEventBody)> {
+            let mut events = database::pending_mailbox_events(100)
+                .unwrap()
+                .into_iter()
+                .filter(|entry| {
+                    entry.target_session_id == self.session_id
+                        && entry.event_key.starts_with("github-query:")
+                })
+                .map(|entry| {
+                    let event: mj_core::mailbox::MailboxEvent =
+                        serde_json::from_str(&entry.event_json).unwrap();
+                    (entry.event_key, event.body)
+                })
+                .collect::<Vec<_>>();
+            events.sort_by(|a, b| a.0.cmp(&b.0));
+            events
+        }
+    }
+
+    fn matched(body: &MailboxEventBody) -> (u64, bool) {
+        match body {
+            MailboxEventBody::GithubQueryMatch {
+                number, created, ..
+            } => (*number, *created),
+            other => panic!("not a query match: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn query_subscription_reads_history_then_reports_new_matches_once() {
+        if !run_isolated_child("query_subscription_reads_history_then_reports_new_matches_once") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-history").await;
+        fixture
+            .add(query_item(
+                1,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                HISTORY_AT,
+                false,
+            ))
+            .await;
+        fixture
+            .add(query_item(
+                2,
+                "open",
+                &["docs"],
+                HISTORY_AT,
+                HISTORY_AT,
+                false,
+            ))
+            .await;
+        fixture
+            .add(query_item(
+                3,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                HISTORY_AT,
+                true,
+            ))
+            .await;
+        let result = fixture.subscribe("is:issue label:bug", false).await;
+        assert_eq!(result.subscription_id, "ghq-1");
+        assert_eq!(result.status, "pending");
+        assert_eq!(
+            result.interpretation,
+            "issues in acme/repo with label \"bug\""
+        );
+        assert_eq!(
+            list_session_queries(&fixture.session_id).await.unwrap()[0].status,
+            "pending"
+        );
+        // Created after subscribing, before the history read finished.
+        let new = "2090-01-01T00:00:00Z";
+        fixture
+            .add(query_item(6, "open", &["bug"], new, new, false))
+            .await;
+        fixture.poll().await;
+        assert_eq!(
+            list_session_queries(&fixture.session_id).await.unwrap()[0].status,
+            "active"
+        );
+        let events = fixture.matches();
+        assert_eq!(
+            events
+                .iter()
+                .map(|(_, body)| matched(body))
+                .collect::<Vec<_>>(),
+            [(6, true)],
+            "existing matches stay silent; the item created while pending is reported"
+        );
+        let new = "2090-01-01T00:00:01Z";
+        fixture
+            .add(query_item(4, "open", &["bug"], new, new, false))
+            .await;
+        fixture
+            .add(query_item(5, "open", &["docs"], new, new, false))
+            .await;
+        fixture
+            .add(query_item(7, "open", &["bug"], new, new, true))
+            .await;
+        fixture.poll().await;
+        fixture.poll().await;
+        let events = fixture.matches();
+        assert_eq!(
+            events
+                .iter()
+                .map(|(_, body)| matched(body))
+                .collect::<Vec<_>>(),
+            [(4, true), (6, true)]
+        );
+        let MailboxEventBody::GithubQueryMatch {
+            subscription_id,
+            query,
+            repo,
+            title,
+            ..
+        } = &events[0].1
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (
+                subscription_id.as_str(),
+                query.as_str(),
+                repo.as_deref(),
+                title.as_str()
+            ),
+            (
+                "ghq-1",
+                "repo:acme/repo is:issue label:bug",
+                Some("acme/repo"),
+                "Item 4"
+            )
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn query_subscription_reports_each_entry_into_the_result_set() {
+        if !run_isolated_child("query_subscription_reports_each_entry_into_the_result_set") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-enter").await;
+        fixture
+            .add(query_item(10, "open", &[], HISTORY_AT, HISTORY_AT, false))
+            .await;
+        fixture.subscribe("is:issue is:open label:bug", false).await;
+        fixture.poll().await;
+        assert!(fixture.matches().is_empty());
+        let steps: [(&str, &[&str], &str, usize); 4] = [
+            ("open", &["bug"], "2090-01-01T00:00:01Z", 1),
+            // A comment moves only `updated_at`.
+            ("open", &["bug"], "2090-01-01T00:00:02Z", 1),
+            ("closed", &["bug"], "2090-01-01T00:00:03Z", 1),
+            ("open", &["bug"], "2090-01-01T00:00:04Z", 2),
+        ];
+        for (state, labels, updated_at, expected) in steps {
+            fixture
+                .update(10, |item| {
+                    *item = query_item(10, state, labels, HISTORY_AT, updated_at, false);
+                })
+                .await;
+            fixture.poll().await;
+            assert_eq!(
+                fixture.matches().len(),
+                expected,
+                "after {state} at {updated_at}"
+            );
+        }
+        assert_eq!(
+            fixture
+                .matches()
+                .iter()
+                .map(|(_, body)| matched(body))
+                .collect::<Vec<_>>(),
+            [(10, false), (10, false)]
+        );
+        // Re-reading the unchanged item through reconciliation reports nothing more.
+        let before = fixture.fake.data.lock().await.feed_queries.len();
+        reconcile_repository(
+            "acme",
+            "repo",
+            &fixture.api,
+            &CancellationToken::new(),
+            "2090-01-02T00:00:00Z".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(fixture.fake.data.lock().await.feed_queries.len() > before);
+        assert_eq!(fixture.matches().len(), 2);
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn query_subscription_with_follow_delivers_comments_on_the_match() {
+        if !run_isolated_child("query_subscription_with_follow_delivers_comments_on_the_match") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-follow").await;
+        fixture.subscribe("is:issue label:bug", true).await;
+        fixture.poll().await;
+        let at = "2090-01-01T00:00:00Z";
+        fixture
+            .add(query_item(20, "open", &["bug"], at, at, false))
+            .await;
+        fixture.poll().await;
+        assert_eq!(fixture.matches().len(), 1);
+        let subscribers = database::load_github_watch_subscriptions("acme", "repo", 20).unwrap();
+        assert_eq!(subscribers.len(), 1);
+        assert_eq!(subscribers[0].session_id, fixture.session_id);
+        assert_eq!(
+            subscribers[0].role,
+            database::GithubSubscriptionRole::Participant
+        );
+        let later = "2090-01-01T00:00:10Z";
+        fixture
+            .update(20, |item| item["updated_at"] = json!(later))
+            .await;
+        fixture.fake.data.lock().await.timelines.insert(
+            20,
+            vec![json!({"event":"commented","id":5,"created_at":later,"user":{"login":"other"},"body":"me too"})],
+        );
+        fixture.poll().await;
+        assert!(
+            database::pending_mailbox_events(100)
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    entry.target_session_id == fixture.session_id
+                        && entry.event_key.starts_with("github:acme/repo#20:comment:5")
+                }),
+            "the comment on the followed match is delivered"
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_stops_query_matches_and_only_the_owner_can() {
+        if !run_isolated_child("unsubscribing_stops_query_matches_and_only_the_owner_can") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-cancel").await;
+        let first = fixture.subscribe("is:issue label:bug", false).await;
+        fixture.poll().await;
+        assert!(
+            unsubscribe_session_query("someone-else", &first.subscription_id)
+                .await
+                .is_err()
+        );
+        assert!(
+            unsubscribe_session_query(&fixture.session_id, "ghq-99")
+                .await
+                .is_err()
+        );
+        assert!(
+            unsubscribe_session_query(&fixture.session_id, "7")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            list_session_queries(&fixture.session_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        unsubscribe_session_query(&fixture.session_id, &first.subscription_id)
+            .await
+            .unwrap();
+        assert!(
+            list_session_queries(&fixture.session_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let at = "2090-01-01T00:00:00Z";
+        fixture
+            .add(query_item(30, "open", &["bug"], at, at, false))
+            .await;
+        fixture.poll().await;
+        assert!(fixture.matches().is_empty());
+        // The id of a cancelled subscription is not reused.
+        let second = fixture.subscribe("is:issue", false).await;
+        assert_eq!(second.subscription_id, "ghq-2");
+        fixture.server.abort();
     }
 
     async fn rate_limit_ok(State(state): State<RateLimitServer>) -> Json<Value> {
