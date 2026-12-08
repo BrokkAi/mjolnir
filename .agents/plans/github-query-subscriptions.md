@@ -34,7 +34,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-08) Milestone 8: merge `origin/master` (schema revision becomes 188), then take the cutoff from the feed cursor inside the insert transaction and remove the insert scan, the facets table, the reconciliation rewind, and `QueryEligibility`.
 - [x] (2026-12-08) Review rounds 7 and 8 fixes: `gh_unsubscribe` and the query form of `gh_subscribe` give their original outcome when the daemon replays the request (Decision Log).
 - [x] (2026-12-08) Review round 9 was not clean; third design check with the user, who chose to fix both findings: the subscription's identity uses the lowercase repository, and both forms of `gh_subscribe` refuse a request made before the session's last `/clear` (Decision Log).
-- [ ] Milestone 6: review; compile; push to `origin/master`.
+- [x] (2026-12-08) Milestone 6: review round 10 had one finding, declined (query subscriptions on a repository the session no longer has stop matching; #1858 removes them). Merged `origin/master` again without conflicts, compiled the workspace, and pushed merge 9b47f248c. #1835 closed.
 
 
 ## Surprises & Discoveries
@@ -116,7 +116,9 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 ## Outcomes & Retrospective
 
-Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removed both groups of findings by design. Three more rounds then found the remaining defects at the two places where a second copy of a fact existed: the cutoff (a clock time beside the feed cursor) and eligibility (a snapshot beside the session's project). Milestone 8 removes both copies. Rounds 7 and 8 found that the two mutating query tools could act twice when the daemon replays a request; both now record their outcome with the action. To be completed after the push.
+Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removed both groups of findings by design. Three more rounds then found the remaining defects at the two places where a second copy of a fact existed: the cutoff (a clock time beside the feed cursor) and eligibility (a snapshot beside the session's project). Milestone 8 removes both copies. Rounds 7 and 8 found that the two mutating query tools could act twice when the daemon replays a request; both now record their outcome with the action. Round 9 found a request made before `/clear` could be applied after it (shared with the item form, now one check for both) and that the repository's spelling split one query into two subscriptions. Round 10's only finding was declined as the intended direction.
+
+What shipped matches the user's narrowed request: new issues and PRs that match a query in the session's own repository, reported once, optionally followed for comments. Lessons: the first design's "enters the result set" needed a correct copy of every item's earlier state, which was the most expensive part and the source of most findings; asking the user to narrow it removed them. Later rounds mostly found places where a fact had two owners (a clock time beside the feed cursor, a snapshot beside the session's project, a query's spelling beside its identity), and the durable delegation dispatcher's replay, which every new mutating tool must account for. Follow-ups: #1836 (comment text), #1858 (remove subscriptions when a session's repositories are replaced).
 
 
 ## Context and Orientation
