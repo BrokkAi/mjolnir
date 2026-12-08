@@ -21,14 +21,34 @@
 //! Collecting unused store entries is not done on Windows.
 
 use super::*;
-use mj_core::targets::{
-    SshTrafficClass, powershell_literal, ssh_windows_direct_command_in_home,
-    ssh_windows_powershell_command,
-};
+use mj_core::targets::{SshTrafficClass, powershell_literal, ssh_windows_powershell_command};
 
-/// The Windows `tar.exe`, by absolute path so a `PATH` entry (Git for
-/// Windows ships a GNU tar) cannot change what unpacks the profile.
-const WINDOWS_TAR: &str = r"C:\WINDOWS\system32\tar.exe";
+/// PowerShell that sets `$tar` to the Windows `tar.exe` of the host's system
+/// directory (`GetSystemDirectoryW`), wherever Windows is installed. It is by
+/// absolute path so a `PATH` entry (Git for Windows ships a GNU tar) cannot
+/// change what unpacks the archive.
+const WINDOWS_TAR: &str = "$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); ";
+
+/// A PowerShell statement that unpacks the tar on its stdin into `directory`
+/// (relative to the profile directory) with `flags` (`-xf` or `-xzf`). `tar.exe`
+/// inherits PowerShell's stdin; see [`ensure_published`].
+fn unpack_command(
+    ssh: &SshTarget,
+    class: SshTrafficClass,
+    flags: &str,
+    directory: &str,
+    purpose: &'static str,
+) -> CommandSpec {
+    let script = (|| -> Result<String> {
+        Ok(format!(
+            "{home}{WINDOWS_TAR}$d = P {directory}; & $tar {flags} - -C $d; \
+             if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}",
+            directory = powershell_literal(directory)?,
+            home = targets::POWERSHELL_HOME_PATH,
+        ))
+    })();
+    ssh_windows_powershell_command(class, ssh, script).purpose(purpose)
+}
 
 /// Link script statuses, as for the POSIX store: the entry is missing, or its
 /// bytes do not match the build.
@@ -93,18 +113,55 @@ fn link_command(ssh: &SshTarget, published: &str, destination: &str, digest: &st
         let destination = powershell_literal(destination)?;
         let digest = powershell_literal(digest)?;
         Ok(format!(
-            "{home}$s = P {published}; $d = P {destination}; \
-             if (-not (Test-Path -LiteralPath $s -PathType Leaf)) {{ exit {LINK_MISSING} }}; \
-             if ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash.ToLowerInvariant() -ne {digest}) {{ exit {LINK_DIGEST_MISMATCH} }}; \
+            "{home}$s = P {published}; $d = P {destination}; {check} \
              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $d) | Out-Null; \
              $t = $d + '.next'; if (Test-Path -LiteralPath $t) {{ Remove-Item -LiteralPath $t -Force }}; \
              try {{ New-Item -ItemType HardLink -Path $t -Target $s | Out-Null }} catch {{ Copy-Item -LiteralPath $s -Destination $t }}; \
              Move-Item -LiteralPath $t -Destination $d -Force",
+            check = published_check(&digest),
             home = targets::POWERSHELL_HOME_PATH,
         ))
     })();
     ssh_windows_powershell_command(SshTrafficClass::Control, ssh, script)
         .purpose("link shared Mjolnir worker into session")
+}
+
+/// PowerShell that leaves the script when `$s` is not a file holding the build
+/// `digest` (a quoted literal): the link statuses above.
+fn published_check(digest: &str) -> String {
+    format!(
+        "if (-not (Test-Path -LiteralPath $s -PathType Leaf)) {{ exit {LINK_MISSING} }}; \
+         if ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash.ToLowerInvariant() -ne {digest}) {{ exit {LINK_DIGEST_MISMATCH} }}; "
+    )
+}
+
+/// Whether `published` already holds the build, which another transfer may
+/// have put there while this one waited for the gate.
+fn already_published(
+    executor: &impl CommandExecutor,
+    ssh: &SshTarget,
+    published: &str,
+    digest: &str,
+) -> Result<bool> {
+    let script = (|| -> Result<String> {
+        Ok(format!(
+            "{home}$s = P {published}; {check}",
+            published = powershell_literal(published)?,
+            check = published_check(&powershell_literal(digest)?),
+            home = targets::POWERSHELL_HOME_PATH,
+        ))
+    })();
+    let command = ssh_windows_powershell_command(SshTrafficClass::Control, ssh, script)
+        .purpose("check the shared Mjolnir worker store");
+    let output = executor.execute(&command)?;
+    match output.status {
+        0 => Ok(true),
+        LINK_MISSING | LINK_DIGEST_MISMATCH => Ok(false),
+        _ => bail!(
+            "check the shared Mjolnir worker store: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+    }
 }
 
 /// Upload a build into the store unless another transfer already did.
@@ -120,6 +177,10 @@ fn ensure_published(
     let directory = windows_join(store, digest);
     let gate = super::store::store_gate(locator, &directory);
     let _guard = super::store::lock_gate(executor, &gate, session_id, "publish a worker build")?;
+    // Whoever held the gate before this may have published the build.
+    if already_published(executor, ssh, &windows_join(&directory, "hel.exe"), digest)? {
+        return Ok(());
+    }
     let upload = windows_join(
         store,
         &format!(
@@ -132,12 +193,12 @@ fn ensure_published(
         let upload = powershell_literal(&upload)?;
         let digest = powershell_literal(digest)?;
         Ok(format!(
-            "{home}$store = P {store}; $up = P {upload}; $dg = {digest}; \
+            "{home}{WINDOWS_TAR}$store = P {store}; $up = P {upload}; $dg = {digest}; \
              function Sha256Of($f) {{ (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }}; \
              New-Item -ItemType Directory -Force -Path $up | Out-Null; \
              try {{ \
              $f = Join-Path $up 'hel.exe'; \
-             & {tar} -xzf - -C $up; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; \
+             & $tar -xzf - -C $up; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; \
              if ((Sha256Of $f) -ne $dg) {{ [Console]::Error.WriteLine('uploaded Mjolnir worker digest mismatch'); exit 77 }}; \
              $pub = Join-Path $store $dg; $pf = Join-Path $pub 'hel.exe'; \
              if ((Test-Path -LiteralPath $pf -PathType Leaf) -and ((Sha256Of $pf) -eq $dg)) {{ exit 0 }}; \
@@ -145,7 +206,6 @@ fn ensure_published(
              [IO.Directory]::Move($up, $pub) \
              }} finally {{ if (Test-Path -LiteralPath $up) {{ Remove-Item -LiteralPath $up -Recurse -Force }} }}",
             home = targets::POWERSHELL_HOME_PATH,
-            tar = powershell_literal(WINDOWS_TAR)?,
         ))
     })();
     let command = ssh_windows_powershell_command(SshTrafficClass::Bulk, ssh, script)
@@ -200,36 +260,26 @@ pub(super) fn install_worker_over_windows_ssh(
         ],
         false,
     )?;
-    let command = ssh_windows_direct_command_in_home(
-        SshTrafficClass::Control,
+    let command = unpack_command(
         ssh,
-        &[
-            WINDOWS_TAR.to_owned(),
-            "-xf".to_owned(),
-            "-".to_owned(),
-            "-C".to_owned(),
-            worker_root.to_owned(),
-        ],
-    )
-    .purpose("upload SSH worker files");
+        SshTrafficClass::Control,
+        "-xf",
+        worker_root,
+        "upload SSH worker files",
+    );
     let output = executor
         .execute_with_stdin(&command, &mut private)
         .context("stream private worker files")?;
     targets::checked_command_output(&command, output)?;
     // `profile_home` is the directory the tar unpacks into, created above.
     let mut archive = profile_archive(profile_stage)?;
-    let command = ssh_windows_direct_command_in_home(
-        SshTrafficClass::Bulk,
+    let command = unpack_command(
         ssh,
-        &[
-            WINDOWS_TAR.to_owned(),
-            "-xzf".to_owned(),
-            "-".to_owned(),
-            "-C".to_owned(),
-            profile_home.to_owned(),
-        ],
+        SshTrafficClass::Bulk,
+        "-xzf",
+        profile_home,
+        "install SSH harness profile allowlist",
     )
-    .purpose("install SSH harness profile allowlist")
     .stage(ProvisionStage::Syncing);
     // The byte stream takes as long as the link needs; an operation deadline
     // would cut a progressing transfer off (#1571). A cancellation still stops it.
@@ -299,13 +349,21 @@ mod tests {
     /// the stdin bytes.
     struct Host {
         link_statuses: Mutex<Vec<i32>>,
+        /// What the check of the published entry answers, in order; a build
+        /// nobody published meanwhile (75) after that.
+        check_statuses: Mutex<Vec<i32>>,
         seen: Mutex<Vec<(String, Vec<u8>)>>,
     }
 
     impl Host {
         fn new(link_statuses: &[i32]) -> Self {
+            Self::with_checks(link_statuses, &[])
+        }
+
+        fn with_checks(link_statuses: &[i32], check_statuses: &[i32]) -> Self {
             Self {
                 link_statuses: Mutex::new(link_statuses.to_vec()),
+                check_statuses: Mutex::new(check_statuses.to_vec()),
                 seen: Mutex::default(),
             }
         }
@@ -352,6 +410,13 @@ mod tests {
             let script = targets::decode_powershell_command(&line).unwrap_or(line);
             let status = if script.contains("HardLink") {
                 self.link_statuses.lock().unwrap().remove(0)
+            } else if script.contains("Get-FileHash") && !script.contains("& $tar") {
+                let mut checks = self.check_statuses.lock().unwrap();
+                if checks.is_empty() {
+                    75
+                } else {
+                    checks.remove(0)
+                }
             } else {
                 0
             };
@@ -391,7 +456,8 @@ mod tests {
         let digest = mj_core::worker_launch::worker_executable_digest(&source).unwrap();
         let destination = format!(r".local\share\hel\workers\{SESSION}\hel.exe");
 
-        // Cache miss, then published: link (missing), upload, link.
+        // Cache miss, then published: link (missing), recheck under the gate
+        // (still missing), upload, link.
         let host = Host::new(&[75, 0]);
         install_windows_worker_binary(
             &host,
@@ -403,10 +469,15 @@ mod tests {
         )
         .unwrap();
         let seen = host.seen.lock().unwrap();
-        assert_eq!(seen.len(), 3);
-        let (upload_script, upload_input) = &seen[1];
-        // `tar.exe` reads the stream; PowerShell never reads its own stdin.
-        assert!(upload_script.contains("tar.exe") && upload_script.contains(&digest));
+        assert_eq!(seen.len(), 4);
+        let (upload_script, upload_input) = &seen[2];
+        // `tar.exe` of the system directory reads the stream; PowerShell never
+        // reads its own stdin.
+        assert!(
+            upload_script.contains("[Environment]::SystemDirectory")
+                && upload_script.contains("& $tar -xzf - -C $up")
+                && upload_script.contains(&digest)
+        );
         assert!(
             !upload_script.contains("OpenStandardInput"),
             "{upload_script}"
@@ -417,7 +488,7 @@ mod tests {
         assert_eq!(entry.path().unwrap().to_string_lossy(), "hel.exe");
         entry.read_to_end(&mut decoded).unwrap();
         assert_eq!(decoded, payload);
-        for (script, _) in [&seen[0], &seen[2]] {
+        for (script, _) in [&seen[0], &seen[3]] {
             assert!(
                 script.contains(&format!(
                     r".local\share\hel\worker-binaries\{digest}\hel.exe"
@@ -426,6 +497,27 @@ mod tests {
             );
             assert!(script.contains(&digest) && script.contains(&destination));
         }
+
+        // Another transfer published the build while this one waited for the
+        // gate: nothing is archived or sent, and the build still links.
+        let raced = Host::with_checks(&[75, 0], &[0]);
+        install_windows_worker_binary(
+            &raced,
+            windows_host(&windows_locator()).unwrap(),
+            &windows_locator(),
+            SESSION,
+            &source,
+            &destination,
+        )
+        .unwrap();
+        let seen = raced.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "link, recheck, link");
+        assert!(
+            seen.iter()
+                .all(|(script, input)| input.is_empty() && !script.contains("-xzf"))
+        );
+        assert!(seen[2].0.contains("HardLink"));
+        drop(seen);
 
         // A published build links without any upload.
         let hit = Host::new(&[0]);
@@ -498,12 +590,14 @@ mod tests {
         assert_eq!(seen.len(), 3);
         assert!(seen[0].0.contains("New-Item -ItemType Directory"));
         let (private, files) = &seen[1];
-        assert_eq!(
-            private,
-            &format!(
-                r#"cd /d "%USERPROFILE%" && "C:\WINDOWS\system32\tar.exe" "-xf" "-" "-C" "{root}""#
-            )
+        assert!(
+            private.contains(&format!(
+                "$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); $d = P '{root}'; & $tar -xf - -C $d; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+            )),
+            "{private}"
         );
+        // Anchored to the profile directory, and no hard-coded Windows path.
+        assert!(private.contains("$env:USERPROFILE") && !private.contains(r"C:\WINDOWS"));
         let mut unpacked = std::collections::BTreeMap::new();
         for entry in tar::Archive::new(files.as_slice()).entries().unwrap() {
             let mut entry = entry.unwrap();
@@ -515,11 +609,11 @@ mod tests {
         assert_eq!(unpacked["ownership.json"], b"{\"session_id\":\"s\"}");
         assert_eq!(unpacked["peer.json"], b"{\"peer\":1}");
         let (tar, archive) = &seen[2];
-        assert_eq!(
-            tar,
-            &format!(
-                r#"cd /d "%USERPROFILE%" && "C:\WINDOWS\system32\tar.exe" "-xzf" "-" "-C" "{home}""#
-            )
+        assert!(
+            tar.contains(&format!(
+                "$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); $d = P '{home}'; & $tar -xzf - -C $d; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+            )),
+            "{tar}"
         );
         let mut unpacked = std::collections::BTreeMap::new();
         let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()));

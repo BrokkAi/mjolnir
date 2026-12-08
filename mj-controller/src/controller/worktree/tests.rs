@@ -4986,7 +4986,9 @@ impl CommandExecutor for WindowsGitHost {
         let line = command.args.last().cloned().unwrap_or_default();
         let script = mj_core::targets::decode_powershell_command(&line).unwrap_or(line);
         self.scripts.borrow_mut().push(script.clone());
-        let (status, stdout) = if script.contains("'branch' '--show-current'") {
+        let (status, stdout) = if script.contains("$env:USERPROFILE } else { $HOME }") {
+            (0, "C:\\Users\\Jörg\n".trim_end())
+        } else if script.contains("'branch' '--show-current'") {
             (0, "main\n")
         } else if script.contains("'remote' 'get-url'") {
             (0, "https://github.com/acme/repo.git\n")
@@ -5110,6 +5112,32 @@ fn a_windows_project_preflight_offers_only_the_direct_checkout() {
         scripts: RefCell::default(),
     };
     let directory = Path::new(r"C:\Users\dev\repo");
+    // `~` expands to the host's login home, and the result is the project path
+    // the rest of the preflight takes.
+    let expanded = controller
+        .resolve_input_path("winbox", Path::new("~/dir/repo"), &host)
+        .unwrap();
+    assert_eq!(expanded, Path::new(r"C:\Users\Jörg\dir\repo"));
+    let preflight = controller
+        .preflight_new_session("", "winbox", Some(Path::new("~/dir/repo")), &host)
+        .unwrap();
+    assert_eq!(
+        preflight.project_directory.as_deref(),
+        Some(Path::new(r"C:\Users\Jörg\dir\repo"))
+    );
+    // Completion has no Windows listing: no candidates, and no command sent.
+    let before = host.scripts.borrow().len();
+    let completion = controller
+        .complete_path(
+            &mj_core::path_completion::CompletionHost::Target("winbox".into()),
+            "~/dir/",
+            mj_core::path_completion::CompletionKind::Directories,
+            &host,
+        )
+        .unwrap();
+    assert!(completion.candidates.is_empty());
+    assert_eq!(host.scripts.borrow().len(), before);
+    host.scripts.borrow_mut().clear();
     let options = controller
         .managed_worktree_options("winbox", directory, &host)
         .unwrap();
