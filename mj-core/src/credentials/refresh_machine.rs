@@ -209,6 +209,8 @@ pub struct GrantFacts {
     /// How long the access token lived when it was issued, when known.
     pub lifetime_ms: Option<i64>,
     pub refusal: Refusal,
+    /// Whether the login holds an access token at all.
+    pub access_present: bool,
     /// [`refresh_token_fingerprint`] of the login's refresh token.
     pub refresh_fingerprint: Option<u64>,
     /// The refresh token the provider refused (HTTP 400, 401 or 403, or Claude
@@ -230,6 +232,17 @@ pub fn refresh_token_fingerprint(token: &str) -> u64 {
 }
 
 impl GrantFacts {
+    /// The access token can still be used at `now_ms`: there is one, it has not
+    /// expired, and it is not one that was refused. A login that cannot be
+    /// refreshed can still be used while this holds.
+    fn access_usable(&self, now_ms: i64) -> bool {
+        self.access_present
+            && self.refusal != Refusal::Refused
+            && self
+                .expires_at_ms
+                .is_none_or(|expires_at| expires_at > now_ms)
+    }
+
     /// This login's refresh token is the one the provider refused.
     fn refresh_already_refused(&self) -> bool {
         self.refresh_fingerprint.is_some() && self.refresh_fingerprint == self.refused_fingerprint
@@ -318,7 +331,14 @@ pub fn refresh_decision(
         };
     };
     if !locked.refreshable {
-        RefreshDecision::Wait { due_at_ms: None }
+        // Another writer replaced the login with one that cannot be refreshed
+        // (an access token alone). If it is usable it is what the caller was
+        // waiting for; otherwise there is nothing here to renew.
+        if due(rule, first, now_ms) && locked.access_usable(now_ms) {
+            RefreshDecision::Reuse
+        } else {
+            RefreshDecision::Wait { due_at_ms: None }
+        }
     } else if locked.refusal == Refusal::Superseded {
         RefreshDecision::Reuse
     } else if due(rule, locked, now_ms) {

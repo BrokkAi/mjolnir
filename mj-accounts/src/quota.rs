@@ -1353,6 +1353,7 @@ fn codex_login_needs_refresh(
             .zip(last_refresh_millis)
             .map(|(expiry, refreshed)| expiry.saturating_sub(refreshed)),
         refusal: Refusal::None,
+        access_present: true,
         refresh_fingerprint: None,
         refused_fingerprint: None,
     };
@@ -1454,6 +1455,7 @@ impl KimiCredentials {
             expires_at_ms: (self.expires_at != 0).then(|| self.expires_at.saturating_mul(1000)),
             lifetime_ms: Some(self.expires_in.saturating_mul(1000)),
             refusal,
+            access_present: true,
             refresh_fingerprint: None,
             refused_fingerprint: None,
         }

@@ -323,6 +323,7 @@ impl MuseLogin {
             expires_at_ms: self.expires_at.map(|seconds| seconds.saturating_mul(1000)),
             lifetime_ms: None,
             refusal,
+            access_present: true,
             refresh_fingerprint: None,
             refused_fingerprint: None,
         }

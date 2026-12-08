@@ -523,6 +523,7 @@ pub fn grant_due_at(expires_at_ms: i64) -> i64 {
             expires_at_ms: Some(expires_at_ms),
             lifetime_ms: None,
             refusal: Refusal::None,
+            access_present: true,
             refresh_fingerprint: None,
             refused_fingerprint: None,
         },
@@ -804,6 +805,10 @@ async fn renew_slot(
             } else {
                 Refusal::None
             },
+            access_present: credentials
+                .pointer("/claudeAiOauth/accessToken")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.is_empty()),
             refresh_fingerprint: credentials
                 .pointer("/claudeAiOauth/refreshToken")
                 .and_then(Value::as_str)
@@ -2567,6 +2572,66 @@ Last 7d · 5966 requests · 78 sessions
         assert_eq!(
             server_state.authorizations.lock().unwrap().as_slice(),
             ["Bearer fresh", "Bearer fresh"]
+        );
+        server.abort();
+    }
+
+    /// A usage request found the login expired and waits for the native lock.
+    /// Meanwhile another writer replaces it with a valid login that holds no
+    /// refresh token. The request uses it: nothing is exchanged, and the probe
+    /// does not fail.
+    #[tokio::test]
+    async fn a_usage_request_uses_a_valid_replacement_that_cannot_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join(".credentials.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&credentials("old", Some("refresh"), 1)).unwrap(),
+        )
+        .unwrap();
+        let held = mj_core::credentials::CredentialWriteGuard::acquire(
+            mj_core::config::HarnessKind::Claude,
+            &marker,
+        )
+        .await
+        .unwrap();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let executor = Arc::new(RefreshExecutor {
+            home: home.path().to_path_buf(),
+            replacement: None,
+            status: 0,
+            commands: commands.clone(),
+        });
+        let (usage_url, server_state, server) = spawn_usage_server(false).await;
+        let query = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            &usage_url,
+            executor,
+        );
+        tokio::pin!(query);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut query)
+                .await
+                .is_err(),
+            "the request waits for the native lock"
+        );
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&credentials(
+                "fresh",
+                None,
+                mj_core::clock::epoch_millis() + 60_000,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        drop(held);
+        query.await.unwrap();
+        assert!(commands.lock().unwrap().is_empty());
+        assert_eq!(
+            server_state.authorizations.lock().unwrap().as_slice(),
+            ["Bearer fresh"]
         );
         server.abort();
     }
