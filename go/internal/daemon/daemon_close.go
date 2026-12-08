@@ -408,7 +408,7 @@ func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID st
 		if hasReadyMove {
 			ready = &readyMove
 		}
-		if err := store.SaveSuspensionIntentWithOrigins(record, ready, consentCopy, acceptedOrigins, requireIdleQueues, resumeWithParent); err != nil {
+		if err := store.SaveSuspensionIntentWithOrigins(record, ready, consentCopy, acceptedOrigins, requireIdleQueues, resumeWithParent, core.CloseKindSuspend); err != nil {
 			return core.SessionRecord{}, err
 		}
 		return previous, nil
@@ -1357,7 +1357,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	switch route {
 	case closeRouteBorrower:
 		deferred, err = controllerArg.SuspendSubagentControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager,
-			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), heldReservation)
+			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), heldReservation, settlement.CloseKind())
 	// `prepare_suspension` marks a live session `Closing`,
 	// so this is also the route of every live workspace-owning suspend.
 	case closeRouteRecoverInterrupted:

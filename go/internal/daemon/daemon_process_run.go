@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -771,17 +772,17 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		func() core.Config {
 			return WithConfigOf(state, func(config *core.Config) core.Config { return core.DeepClone(*config) })
 		},
-		func(report ImageRefreshReport) {
+		func(report daemonfeed.ImageRefreshReport) {
 			// A background download is the daemon's own work, not a session's,
 			// so these notices carry an empty session id and reach every
 			// workspace.
 			var text string
 			switch report := report.(type) {
-			case ImageRefreshReportStarted:
+			case daemonfeed.ImageRefreshReportStarted:
 				text = fmt.Sprintf("Downloading image %s for %s…", report.Image, report.Host)
-			case ImageRefreshReportPulled:
+			case daemonfeed.ImageRefreshReportPulled:
 				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
-			case ImageRefreshReportFailed:
+			case daemonfeed.ImageRefreshReportFailed:
 				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
 			}
 			state.pushNotice("", text)
@@ -838,9 +839,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
 			if recovered != nil {
-				update.Result = sessionruntime.Result[LifecycleSuccess]{Err: recovered}
+				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Err: recovered}
 			} else {
-				update.Result = sessionruntime.Result[LifecycleSuccess]{Value: LifecycleSuccessClosed{}}
+				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Value: daemonfeed.LifecycleSuccessClosed{}}
 			}
 			if err := updates.Send(update); err != nil {
 				slog.Debug("suspension recovery receiver stopped")
@@ -870,9 +871,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
 			if recovered != nil {
-				update.Result = sessionruntime.Result[LifecycleSuccess]{Err: recovered}
+				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Err: recovered}
 			} else {
-				update.Result = sessionruntime.Result[LifecycleSuccess]{Value: LifecycleSuccessForceDestroyed{}}
+				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Value: daemonfeed.LifecycleSuccessForceDestroyed{}}
 			}
 			_ = updates.Send(update)
 			return struct{}{}

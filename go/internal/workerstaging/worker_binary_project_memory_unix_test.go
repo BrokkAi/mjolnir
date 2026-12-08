@@ -5,13 +5,19 @@
 package workerstaging
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +33,36 @@ type memorySeedTransfer struct {
 	core.ProcessExecutor
 	// paused is nil for a truncated transfer.
 	paused *memorySeedPause
+	// supersededParent, when set, makes another attempt sweep this one's
+	// staging directory before its publish step runs (Rust's
+	// Transfer::Superseded).
+	supersededParent string
+}
+
+func (e memorySeedTransfer) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch {
+	case e.paused != nil && e.paused.restrictedPath != nil:
+		restricted := *command
+		restricted.Env = maps.Clone(command.Env)
+		if restricted.Env == nil {
+			restricted.Env = map[string]string{}
+		}
+		restricted.Env["PATH"] = *e.paused.restrictedPath
+		return e.ProcessExecutor.Execute(&restricted)
+	case e.supersededParent != "" && strings.Contains(command.Purpose, "publish"):
+		entries, err := os.ReadDir(e.supersededParent)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".memory-seed-stage") {
+				if err := os.RemoveAll(filepath.Join(e.supersededParent, entry.Name())); err != nil {
+					return core.CommandOutput{}, err
+				}
+			}
+		}
+	}
+	return e.ProcessExecutor.Execute(command)
 }
 
 type memorySeedPause struct {
@@ -51,6 +87,9 @@ func (memorySeedTransfer) CancellationRequestedWithoutDeadline() bool { return f
 func (memorySeedTransfer) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
 func (e memorySeedTransfer) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if e.supersededParent != "" {
+		return e.ProcessExecutor.ExecuteWithStdin(command, input)
+	}
 	if e.paused == nil {
 		sent, err := io.ReadAll(input)
 		if err != nil {
@@ -388,16 +427,20 @@ func TestConcurrentMemorySeedTransfersSerializeThroughPublication(t *testing.T) 
 		t.Fatalf("neither transfer has published while the first is paused: %q %v", old, err)
 	}
 	release()
-	if err := <-firstWork; err != nil {
-		t.Fatal(err)
-	}
+	// The waiting transfer takes the lock as soon as the first stage ends
+	// and sweeps the first's staging directory; or the first publishes
+	// before that. Either way no stale publish overwrites it.
+	firstResult := <-firstWork
 	if err := <-secondWork; err != nil {
 		t.Fatal(err)
+	}
+	if firstResult != nil && !strings.Contains(firstResult.Error(), "superseded") {
+		t.Fatalf("an overtaken transfer must say so: %v", firstResult)
 	}
 	if newer, err := os.ReadFile(filepath.Join(destination, "second.md")); err != nil || string(newer) != "newer" {
 		t.Fatalf("%q %v", newer, err)
 	}
-	for _, name := range []string{"first.md", "old.md"} {
+	for _, name := range []string{"first.md", "old.md", seedCompleteMarker} {
 		if _, err := os.Stat(filepath.Join(destination, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s survived: %v", name, err)
 		}
@@ -465,5 +508,601 @@ func TestInstallMemorySeedLocksThroughPerlWhenFlockIsUnavailable(t *testing.T) {
 	}
 	if memorySeedTargetLockIsHeld(t, lock) {
 		t.Fatal("the perl-acquired lock is released when the shell exits")
+	}
+}
+
+// slowLink feeds the seed after a delay, as a slow link does, through a real
+// deadline-bearing executor (Rust's SlowLink).
+type slowLink struct {
+	core.CancellableProcessExecutor
+}
+
+type delayedRead struct {
+	input io.Reader
+	delay time.Duration
+	done  bool
+}
+
+func (r *delayedRead) Read(buffer []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		time.Sleep(r.delay)
+	}
+	return r.input.Read(buffer)
+}
+
+func (e slowLink) delayed(input io.Reader) io.Reader {
+	return &delayedRead{input: input, delay: 900 * time.Millisecond}
+}
+
+func (e slowLink) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.CancellableProcessExecutor.ExecuteWithStdin(command, e.delayed(input))
+}
+
+func (e slowLink) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.CancellableProcessExecutor.ExecuteWithStdinWithoutDeadline(command, e.delayed(input))
+}
+
+// shimSSH is an SSH target whose `ssh` is a shim that records the stream it
+// receives on the wire, then runs the remote command line in a local shell,
+// as the remote side would. A `replace` file is sent instead of the real
+// stream. Commands without a stream (publish, discard) run plainly and are
+// listed in plain; a `fail_discard` file makes the discard fail as a dropped
+// connection would (Rust's ShimSsh).
+type shimSSH struct {
+	core.ProcessExecutor
+	directory string
+	mu        sync.Mutex
+	plain     []string
+}
+
+func newShimSSH(t *testing.T) *shimSSH {
+	t.Helper()
+	directory := t.TempDir()
+	script := `#!/bin/sh
+dir=$(dirname "$0")
+for last; do :; done
+if [ -n "$MJ_SHIM_PLAIN" ]; then
+  exec sh -c "$last" < /dev/null
+fi
+# The stream is not sent until the remote command prints its start marker, so
+# the remote command must run while stdin is still being read.
+if [ -e "$dir/replace" ]; then
+  cat <&0 > /dev/null &
+  cat "$dir/replace" | sh -c "$last"
+  status=$?
+  wait
+  exit $status
+else
+  tee "$dir/wire" | sh -c "$last"
+fi
+`
+	if err := os.WriteFile(filepath.Join(directory, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(directory, "ssh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &shimSSH{directory: directory}
+}
+
+func shimSSHLocator(session string) core.TargetsTargetLocator {
+	return core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &core.SshTarget{Destination: "fake-host", SSHArgs: []string{}},
+		Workspace: "/srv/mj/" + session,
+	}
+}
+
+func (s *shimSSH) wire(t *testing.T) []byte {
+	t.Helper()
+	wire, err := os.ReadFile(filepath.Join(s.directory, "wire"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire
+}
+
+func (s *shimSSH) shimmed(command *core.CommandSpec) *core.CommandSpec {
+	shimmed := *command
+	shimmed.Env = maps.Clone(command.Env)
+	if shimmed.Env == nil {
+		shimmed.Env = map[string]string{}
+	}
+	shimmed.Env["PATH"] = s.directory + ":" + os.Getenv("PATH")
+	return &shimmed
+}
+
+func (s *shimSSH) runPlain(command *core.CommandSpec) (core.CommandOutput, error) {
+	s.mu.Lock()
+	s.plain = append(s.plain, command.Purpose)
+	s.mu.Unlock()
+	shimmed := s.shimmed(command)
+	shimmed.Env["MJ_SHIM_PLAIN"] = "1"
+	return s.ProcessExecutor.Execute(shimmed)
+}
+
+func (s *shimSSH) takePlain() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	taken := s.plain
+	s.plain = nil
+	return taken
+}
+
+func (s *shimSSH) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return s.runPlain(command)
+}
+
+func (s *shimSSH) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	if _, err := os.Stat(filepath.Join(s.directory, "fail_discard")); err == nil {
+		s.mu.Lock()
+		s.plain = append(s.plain, command.Purpose)
+		s.mu.Unlock()
+		return core.CommandOutput{}, errors.New("the connection dropped during cleanup")
+	}
+	return s.runPlain(command)
+}
+
+func (s *shimSSH) ExecuteWithoutDeadline(*core.CommandSpec) (core.CommandOutput, error) {
+	panic("the seed install streams stdin")
+}
+
+func (s *shimSSH) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return s.ProcessExecutor.ExecuteWithStdin(s.shimmed(command), input)
+}
+
+func (*shimSSH) CancellationRequestedWithoutDeadline() bool { return false }
+
+func (*shimSSH) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+// memorySeedFilesUnder is every file under root, by relative path.
+func memorySeedFilesUnder(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(root, path)
+		files[relative] = string(body)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestInstallMemorySeedGzipsOverSshAndPublishesNothingFromACutOrDamagedStream(t *testing.T) {
+	const session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+	defer core.SetSSHConnectionSharingForTest(nil)
+
+	temp := t.TempDir()
+	seed := filepath.Join(temp, "source")
+	if err := os.MkdirAll(filepath.Join(seed, "notes"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for index := range 12 {
+		body := strings.Repeat(fmt.Sprintf("memory note %d about the build\n", index), 800)
+		if err := os.WriteFile(filepath.Join(seed, fmt.Sprintf("note-%d.md", index)), []byte(body), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(seed, "notes/with space.md"), []byte(strings.Repeat("spaced\n", 900)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	// A destination with spaces in its path, holding an older seed.
+	parent := filepath.Join(temp, "profile dir/projects/replica space")
+	destination := filepath.Join(parent, ".hel-memory-seed")
+	if err := os.MkdirAll(destination, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, "old.md"), []byte("old"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	locator := shimSSHLocator(session)
+	ssh := newShimSSH(t)
+
+	// The target scripts never decompress: the SSH host does.
+	for _, script := range []string{seedStageScript, seedPublishScript, seedDiscardScript} {
+		if strings.Contains(script, "gzip") {
+			t.Fatal("a target script decompresses")
+		}
+	}
+
+	// The stream crosses the wire compressed and extracts exactly.
+	if err := InstallMemorySeed(ssh, &locator, session, seed, destination); err != nil {
+		t.Fatal(err)
+	}
+	if got := ssh.takePlain(); !slices.Equal(got, []string{"publish project memory seed"}) {
+		t.Fatalf("%q", got)
+	}
+	wire := ssh.wire(t)
+	if len(wire) < 2 || wire[0] != 0x1f || wire[1] != 0x8b {
+		t.Fatal("the wire is not gzip")
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inflated, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inflated) <= 256*1024 {
+		t.Fatalf("%d", len(inflated))
+	}
+	if len(wire) >= len(inflated)/4 {
+		t.Fatalf("wire %d bytes for a %d byte tar", len(wire), len(inflated))
+	}
+	entries := tar.NewReader(bytes.NewReader(inflated))
+	last := ""
+	for {
+		header, err := entries.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = header.Name
+	}
+	if last != seedCompleteMarker {
+		t.Fatalf("the last entry is %q", last)
+	}
+	if got, want := memorySeedFilesUnder(t, destination), memorySeedFilesUnder(t, seed); !maps.Equal(got, want) {
+		t.Fatal("the published seed differs from the source")
+	}
+	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+		t.Fatalf("%q", names)
+	}
+
+	// No stream that is cut or damaged, however late, reaches publish,
+	// replaces the previous seed or leaves a staging directory behind. The
+	// marker is checked in the cut prefixes: a cut inside the 8-byte gzip
+	// trailer still inflates to a whole tar, which the stage script alone
+	// would accept.
+	if err := os.WriteFile(filepath.Join(destination, "kept.md"), []byte("kept"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	expected := memorySeedFilesUnder(t, seed)
+	expected["kept.md"] = "kept"
+	marker := []byte(seedCompleteMarker)
+	corruptCRC := slices.Clone(wire)
+	corruptCRC[len(wire)-6] ^= 0x01
+	damagedStreams := []struct {
+		name               string
+		stream             []byte
+		wholeTarBeforeFail bool
+	}{
+		{"half the stream", wire[:len(wire)/2], false},
+		{"the trailer's last byte", wire[:len(wire)-1], true},
+		{"half the trailer", wire[:len(wire)-4], true},
+		{"a flipped checksum bit", corruptCRC, true},
+	}
+	unchanged := func(name string) {
+		t.Helper()
+		if remaining := memorySeedFilesUnder(t, destination); !maps.Equal(remaining, expected) {
+			t.Fatalf("%s changed the published seed", name)
+		}
+	}
+	for _, damaged := range damagedStreams {
+		var prefix []byte
+		if reader, err := gzip.NewReader(bytes.NewReader(damaged.stream)); err == nil {
+			prefix, _ = io.ReadAll(reader)
+		}
+		if bytes.Contains(prefix, marker) != damaged.wholeTarBeforeFail {
+			t.Fatalf("%s: the test must cut where it means to", damaged.name)
+		}
+		if err := os.WriteFile(filepath.Join(ssh.directory, "replace"), damaged.stream, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := InstallMemorySeed(ssh, &locator, session, seed, destination); err == nil {
+			t.Fatalf("%s must fail the install", damaged.name)
+		}
+		if got := ssh.takePlain(); !slices.Equal(got, []string{"discard staged project memory seed"}) {
+			t.Fatalf("%s must not reach publish: %q", damaged.name, got)
+		}
+		unchanged(damaged.name)
+		if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+			t.Fatalf("%s left staging: %q", damaged.name, names)
+		}
+	}
+
+	// A discard that itself fails leaves the staged directory for the next
+	// stage to sweep, and does not hide why the install failed.
+	if err := os.WriteFile(filepath.Join(ssh.directory, "fail_discard"), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ssh.directory, "replace"), damagedStreams[2].stream, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	err = InstallMemorySeed(ssh, &locator, session, seed, destination)
+	if err == nil {
+		t.Fatal("a late cut must fail the install")
+	}
+	if strings.Contains(err.Error(), "during cleanup") {
+		t.Fatalf("the install's own failure was masked: %v", err)
+	}
+	if got := ssh.takePlain(); !slices.Equal(got, []string{"discard staged project memory seed"}) {
+		t.Fatalf("%q", got)
+	}
+	unchanged("a late cut with a failed discard")
+	if names := memorySeedStagingNames(t, parent); len(names) != 1 {
+		t.Fatalf("the extracted tree is left: %q", names)
+	}
+	for _, name := range []string{"fail_discard", "replace"} {
+		if err := os.Remove(filepath.Join(ssh.directory, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := InstallMemorySeed(ssh, &locator, session, seed, destination); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := memorySeedFilesUnder(t, destination), memorySeedFilesUnder(t, seed); !maps.Equal(got, want) {
+		t.Fatal("the next install differs from the source")
+	}
+	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+		t.Fatalf("the next stage sweeps: %q", names)
+	}
+
+	// A local target takes the raw stream: no gzip runs or is needed.
+	local := t.TempDir()
+	localDestination := filepath.Join(local, "seed")
+	if err := os.MkdirAll(localDestination, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDestination, "old.md"), []byte("old"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	localLocator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(local, session)}
+	if err := InstallMemorySeed(core.ProcessExecutor{}, &localLocator, session, seed, localDestination); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := memorySeedFilesUnder(t, localDestination), memorySeedFilesUnder(t, seed); !maps.Equal(got, want) {
+		t.Fatal("the local install differs from the source")
+	}
+}
+
+// Hard-won: 3b3be86bf: an unpark's 600 s operation deadline cut off a progressing memory seed transfer, failing 13 sub-agent wakes on a slow link.
+func TestInstallMemorySeedOutlivesAndDoesNotSpendTheOperationDeadline(t *testing.T) {
+	temp := t.TempDir()
+	seed := filepath.Join(temp, "source")
+	destination := filepath.Join(temp, "profile/projects/replica/.hel-memory-seed")
+	if err := os.MkdirAll(seed, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "note.md"), bytes.Repeat([]byte{'x'}, 512*1024), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
+	executor := slowLink{core.CancellableProcessExecutorWithTimeout(400 * time.Millisecond)}
+
+	if err := InstallMemorySeed(executor, &locator, "session-1", seed, destination); err != nil {
+		t.Fatalf("a transfer slower than the operation deadline must finish: %v", err)
+	}
+
+	note, err := os.ReadFile(filepath.Join(destination, "note.md"))
+	if err != nil || len(note) != 512*1024 {
+		t.Fatalf("%d bytes, %v", len(note), err)
+	}
+	if executor.IsCancelled() {
+		t.Fatal("the transfer's wall time must not spend the operation's deadline")
+	}
+}
+
+func TestAPublishWhoseStagingWasSweptFailsClosedAndKeepsTheDestination(t *testing.T) {
+	temp := t.TempDir()
+	seed := filepath.Join(temp, "source")
+	parent := filepath.Join(temp, "profile/projects/replica")
+	destination := filepath.Join(parent, ".hel-memory-seed")
+	for _, directory := range []string{seed, destination} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(seed, "note.md"), []byte("new"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, "kept.md"), []byte("kept"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
+	executor := memorySeedTransfer{supersededParent: parent}
+
+	err := InstallMemorySeed(executor, &locator, "session-1", seed, destination)
+	if err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("a swept staging directory must not be published: %v", err)
+	}
+	if kept, err := os.ReadFile(filepath.Join(destination, "kept.md")); err != nil || string(kept) != "kept" {
+		t.Fatalf("%q %v", kept, err)
+	}
+	if _, err := os.Stat(filepath.Join(destination, "note.md")); !os.IsNotExist(err) {
+		t.Fatalf("note.md was published: %v", err)
+	}
+	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+		t.Fatalf("%q", names)
+	}
+}
+
+// runSeedScript runs one target command of an attempt directly: whether it
+// succeeded, and its stderr.
+func runSeedScript(t *testing.T, script, destination, name, boot string, sequence uint64, stdin []byte) (bool, string) {
+	t.Helper()
+	var stderr bytes.Buffer
+	command := exec.Command("sh", "-c", script, "mj-memory-seed", destination, name, boot, strconv.FormatUint(sequence, 10))
+	command.Stdin = bytes.NewReader(stdin)
+	command.Stderr = &stderr
+	err := command.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return err == nil, stderr.String()
+}
+
+func memorySeedStageName(boot string, sequence int) string {
+	return fmt.Sprintf(".memory-seed-stage-%s-%d", boot, sequence)
+}
+
+// memorySeedStream is a seed stream holding files.
+func memorySeedStream(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	directory := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stream, err := seedArchive(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+// memorySeedTarget is a destination holding kept.md under a fresh parent.
+func memorySeedTarget(t *testing.T) (parent, destination string) {
+	t.Helper()
+	temp := t.TempDir()
+	parent = filepath.Join(temp, "profile/projects/replica")
+	destination = filepath.Join(parent, ".hel-memory-seed")
+	if err := os.MkdirAll(destination, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, "kept.md"), []byte("kept"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	return parent, destination
+}
+
+func memorySeedRead(t *testing.T, path string) string {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func memorySeedExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func TestADelayedCancelledStageCannotDeleteItsRetrysStagedTree(t *testing.T) {
+	parent, destination := memorySeedTarget(t)
+	newer := memorySeedStream(t, map[string]string{"new.md": "newer"})
+	abandoned := memorySeedStream(t, map[string]string{"old-attempt.md": strings.Repeat("x", 4096)})
+
+	// The retry (sequence 2) staged; the cancelled first attempt's stage now
+	// reaches the lock and fails on its cut stream.
+	staged, stderr := runSeedScript(t, seedStageScript, destination, memorySeedStageName("aaaa", 2), "aaaa", 2, newer)
+	if !staged {
+		t.Fatal(stderr)
+	}
+	if staleOK, _ := runSeedScript(t, seedStageScript, destination, memorySeedStageName("aaaa", 1), "aaaa", 1, abandoned[:700]); staleOK {
+		t.Fatal("a cut stream staged")
+	}
+	if got := memorySeedStagingNames(t, parent); !slices.Equal(got, []string{memorySeedStageName("aaaa", 2)}) {
+		t.Fatalf("%q", got)
+	}
+	if !memorySeedExists(filepath.Join(parent, memorySeedStageName("aaaa", 2), seedCompleteMarker)) {
+		t.Fatal("the retry's staged tree lost its marker")
+	}
+
+	published, stderr := runSeedScript(t, seedPublishScript, destination, memorySeedStageName("aaaa", 2), "aaaa", 2, nil)
+	if !published {
+		t.Fatal(stderr)
+	}
+	if got := memorySeedRead(t, filepath.Join(destination, "new.md")); got != "newer" {
+		t.Fatal(got)
+	}
+	if memorySeedExists(filepath.Join(destination, "kept.md")) {
+		t.Fatal("kept.md survived")
+	}
+	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+		t.Fatalf("%q", names)
+	}
+}
+
+func TestAZombieStageOfAnEarlierDaemonCannotDeleteTheCurrentDaemonsStagedTree(t *testing.T) {
+	parent, destination := memorySeedTarget(t)
+	newer := memorySeedStream(t, map[string]string{"new.md": "newer"})
+	zombie := memorySeedStream(t, map[string]string{"zombie.md": strings.Repeat("z", 4096)})
+
+	// A third daemon's completed, never-published stage is left over.
+	left, stderr := runSeedScript(t, seedStageScript, destination, memorySeedStageName("dead", 9), "dead", 9, zombie)
+	if !left {
+		t.Fatal(stderr)
+	}
+	staged, stderr := runSeedScript(t, seedStageScript, destination, memorySeedStageName("new0", 5), "new0", 5, newer)
+	if !staged {
+		t.Fatal(stderr)
+	}
+	// Another stage of the earlier daemon arrives late, with a higher
+	// sequence than the current daemon's, and fails.
+	if lateOK, _ := runSeedScript(t, seedStageScript, destination, memorySeedStageName("old0", 10), "old0", 10, zombie[:700]); lateOK {
+		t.Fatal("a cut stream staged")
+	}
+	if got, want := memorySeedStagingNames(t, parent), []string{memorySeedStageName("dead", 9), memorySeedStageName("new0", 5)}; !slices.Equal(got, want) {
+		t.Fatalf("no other daemon's stage deletes the current daemon's, or each other's: %q", got)
+	}
+
+	published, stderr := runSeedScript(t, seedPublishScript, destination, memorySeedStageName("new0", 5), "new0", 5, nil)
+	if !published {
+		t.Fatal(stderr)
+	}
+	if got := memorySeedRead(t, filepath.Join(destination, "new.md")); got != "newer" {
+		t.Fatal(got)
+	}
+	if memorySeedExists(filepath.Join(destination, "zombie.md")) {
+		t.Fatal("zombie.md was published")
+	}
+	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+		t.Fatalf("publication reclaims the earlier daemon's leftovers: %q", names)
+	}
+}
+
+func TestAnAttemptOvertakenByANewerPublicationNeitherStagesNorPublishes(t *testing.T) {
+	parent, destination := memorySeedTarget(t)
+	newer := memorySeedStream(t, map[string]string{"new.md": "newer"})
+	older := memorySeedStream(t, map[string]string{"older.md": "older"})
+
+	// Sequence 1 staged, then sequence 2 staged and published.
+	if ok, stderr := runSeedScript(t, seedStageScript, destination, memorySeedStageName("aaaa", 1), "aaaa", 1, older); !ok {
+		t.Fatal(stderr)
+	}
+	if ok, stderr := runSeedScript(t, seedStageScript, destination, memorySeedStageName("aaaa", 2), "aaaa", 2, newer); !ok {
+		t.Fatal(stderr)
+	}
+	if got := memorySeedStagingNames(t, parent); !slices.Equal(got, []string{memorySeedStageName("aaaa", 2)}) {
+		t.Fatalf("%q", got)
+	}
+	if ok, stderr := runSeedScript(t, seedPublishScript, destination, memorySeedStageName("aaaa", 2), "aaaa", 2, nil); !ok {
+		t.Fatal(stderr)
+	}
+
+	// The first attempt's delayed commands arrive after that publication.
+	staged, stderr := runSeedScript(t, seedStageScript, destination, memorySeedStageName("aaaa", 1), "aaaa", 1, older)
+	if staged || !strings.Contains(stderr, "superseded") {
+		t.Fatalf("%v %q", staged, stderr)
+	}
+	published, stderr := runSeedScript(t, seedPublishScript, destination, memorySeedStageName("aaaa", 1), "aaaa", 1, nil)
+	if published || !strings.Contains(stderr, "superseded") {
+		t.Fatalf("%v %q", published, stderr)
+	}
+	if got := memorySeedRead(t, filepath.Join(destination, "new.md")); got != "newer" {
+		t.Fatal(got)
+	}
+	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
+		t.Fatalf("no staging debris: %q", names)
 	}
 }

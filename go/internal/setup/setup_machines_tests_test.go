@@ -342,6 +342,19 @@ func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
 	}
 }
 
+// A Windows machine is never probed for runtimes: the POSIX batch would only be
+// refused, and it runs a bare harness alone.
+func TestAWindowsMachineIsNotProbedForRuntimes(t *testing.T) {
+	machine := sshMachine("win.example.test").(core.MachineSsh)
+	machine.SSH.Os = core.SshHostOsWindows
+	forbidden := &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
+		panic("a Windows machine runs no probe")
+	}}
+	if _, probed := ProbeMachine(mustMachineID(t, "win"), machine, forbidden); probed {
+		t.Fatal("a Windows machine is not probed")
+	}
+}
+
 // When SSH itself fails, the one call's failure is classified as the
 // connectivity check always classified it.
 func TestAMachineWhoseSSHFailsIsUnreachableWithTheSSHError(t *testing.T) {

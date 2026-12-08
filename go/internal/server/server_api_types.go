@@ -56,6 +56,9 @@ type SessionMessageResponse struct {
 	// shipped child-tool result shape. It is not part of the HTTP response
 	// contract (serde skip).
 	ManagedChild bool `json:"-"`
+	// UncertainReason and EventKey are internal (serde skip).
+	UncertainReason *string `json:"-"`
+	EventKey        *string `json:"-"`
 }
 
 // SessionMessageRequest is a message sent by the CLI or another

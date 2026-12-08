@@ -22,7 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -128,7 +128,7 @@ func startSuspension(c *dashboardContext, sessionID string, consent core.Suspend
 		operation.suspendConsent = &kept
 	}
 	markActiveChatRetiring(c.chats[sessionID], sessionID)
-	spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+	spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 		if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestSuspend{
 			SessionID:           sessionID,
 			Interrupt:           consent.Interrupt,
@@ -140,7 +140,7 @@ func startSuspension(c *dashboardContext, sessionID string, consent core.Suspend
 		}); err != nil {
 			return nil, err
 		}
-		return daemon.LifecycleSuccessClosed{}, nil
+		return daemonfeed.LifecycleSuccessClosed{}, nil
 	})
 }
 
@@ -961,13 +961,13 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindResuming)
 		c.dashboard.SetNotice("Restarting session…")
 		sessionID, acknowledge := action.SessionID, action.AcknowledgeContainerRecreation
-		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestRestart{
 				SessionID: sessionID, AcknowledgeContainerRecreation: acknowledge,
 			}); err != nil {
 				return nil, err
 			}
-			return daemon.LifecycleSuccessResumed{ProfileID: profileID, TargetID: targetID}, nil
+			return daemonfeed.LifecycleSuccessResumed{ProfileID: profileID, TargetID: targetID}, nil
 		})
 	case tui.DashboardActionNotificationSkip:
 	case tui.DashboardActionOpen:
@@ -1086,21 +1086,21 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindDestroying)
 		markActiveChatRetiring(c.chats[action.SessionID], action.SessionID)
 		sessionID := action.SessionID
-		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestDestroyStopped{SessionID: sessionID}); err != nil {
 				return nil, err
 			}
-			return daemon.LifecycleSuccessDestroyedStopped{}, nil
+			return daemonfeed.LifecycleSuccessDestroyedStopped{}, nil
 		})
 	case tui.DashboardActionForceDestroy:
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindDestroying)
 		markActiveChatRetiring(c.chats[action.SessionID], action.SessionID)
 		sessionID := action.SessionID
-		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestForceDestroy{SessionID: sessionID}); err != nil {
 				return nil, err
 			}
-			return daemon.LifecycleSuccessForceDestroyed{}, nil
+			return daemonfeed.LifecycleSuccessForceDestroyed{}, nil
 		})
 	case tui.DashboardActionCancelOperation:
 		if operation := c.lifecycleOperations[action.SessionID]; operation != nil {
@@ -1136,9 +1136,9 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
 	prepared, queue := *preparation, action.Queue
-	spawnLifecycleOperation(request, c.criticalOperations, func(cancelled *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+	spawnLifecycleOperation(request, c.criticalOperations, func(cancelled *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 		ctx := context.Background()
-		return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (daemon.LifecycleSuccess, error) {
+		return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (daemonfeed.LifecycleSuccess, error) {
 			outcome, err := submitAndFollowMove(ctx, cancelled, admission, daemonClient, sessionID, core.MoveSessionRequest{
 				Preparation:             prepared,
 				Queue:                   queue,
@@ -1150,7 +1150,7 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 			if outcome.Outcome == "failed" || outcome.Outcome == "cancelled" {
 				return nil, fmt.Errorf("move %s: %s", outcome.Outcome, moveOutcomeDetail(outcome))
 			}
-			return daemon.LifecycleSuccessMoved{Outcome: outcome}, nil
+			return daemonfeed.LifecycleSuccessMoved{Outcome: outcome}, nil
 		})
 	})
 }
@@ -1168,12 +1168,12 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
 	preparedUpdates := c.dashboardIoTx
-	spawnLifecycleOperation(request, c.criticalOperations, func(cancelled *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+	spawnLifecycleOperation(request, c.criticalOperations, func(cancelled *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 		selection := operation.Selection
 		queue := operation.Queue
 		operationID := operation.OperationID
 		ctx := context.Background()
-		return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (daemon.LifecycleSuccess, error) {
+		return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (daemonfeed.LifecycleSuccess, error) {
 			api, err := daemonClient.HTTP(ctx)
 			if err != nil {
 				return nil, err
@@ -1198,7 +1198,7 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 			if outcome.Outcome == "failed" || outcome.Outcome == "cancelled" {
 				return nil, fmt.Errorf("move retry %s (operation %s): %s", outcome.Outcome, operationID, moveOutcomeDetail(outcome))
 			}
-			return daemon.LifecycleSuccessMoved{Outcome: outcome}, nil
+			return daemonfeed.LifecycleSuccessMoved{Outcome: outcome}, nil
 		})
 	})
 }
@@ -1454,11 +1454,11 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 			DiscardQueue:        launch.DiscardQueue,
 			RepositoryPreflight: repositoryPreflight,
 		}
-		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestResume{Request: resume}); err != nil {
 				return nil, err
 			}
-			return daemon.LifecycleSuccessResumed{ProfileID: resume.ProfileID, TargetID: resume.TargetTemplateID}, nil
+			return daemonfeed.LifecycleSuccessResumed{ProfileID: resume.ProfileID, TargetID: resume.TargetTemplateID}, nil
 		})
 	default:
 		// Rust's `_ => unreachable!`. The message is built first so the

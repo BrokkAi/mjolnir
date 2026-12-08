@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -161,7 +162,7 @@ func TestFailedDestructionStaysOutOfPollersWithoutAnActiveLifecycle(t *testing.T
 }
 
 func TestWorkerDiagnosisIsCoalescedForOneUnreachableEpisode(t *testing.T) {
-	var tracker WorkerDiagnosisTracker
+	var tracker daemonfeed.WorkerDiagnosisTracker
 	refused := "connection refused"
 	episode, ok := tracker.Observe("session-1", false, &refused)
 	if !ok {
@@ -172,7 +173,7 @@ func TestWorkerDiagnosisIsCoalescedForOneUnreachableEpisode(t *testing.T) {
 	if got, ok := tracker.Observe("session-1", false, &unreachable); ok {
 		t.Fatalf("a second poll of the same episode is diagnosed again: %d", got)
 	}
-	wantCompletion := WorkerDiagnosisCompletion{DisplayError: &unreachable}
+	wantCompletion := daemonfeed.WorkerDiagnosisCompletion{DisplayError: &unreachable}
 	if got := tracker.Finish("session-1", episode); !reflect.DeepEqual(got, wantCompletion) {
 		t.Fatalf("finish = %+v, want %+v", got, wantCompletion)
 	}
@@ -183,7 +184,7 @@ func TestWorkerDiagnosisIsCoalescedForOneUnreachableEpisode(t *testing.T) {
 }
 
 func TestStaleWorkerDiagnosisIsNotPublishedAfterReconnect(t *testing.T) {
-	var tracker WorkerDiagnosisTracker
+	var tracker daemonfeed.WorkerDiagnosisTracker
 	firstOutage := "first outage"
 	first, ok := tracker.Observe("session-1", false, &firstOutage)
 	if !ok {
@@ -211,7 +212,7 @@ func TestStaleWorkerDiagnosisIsNotPublishedAfterReconnect(t *testing.T) {
 }
 
 func TestStaleWorkerDiagnosisIsNotPublishedAfterATerminalPollError(t *testing.T) {
-	var tracker WorkerDiagnosisTracker
+	var tracker daemonfeed.WorkerDiagnosisTracker
 	failed := "relay failed"
 	episode, ok := tracker.Observe("session-1", false, &failed)
 	if !ok {
@@ -221,7 +222,7 @@ func TestStaleWorkerDiagnosisIsNotPublishedAfterATerminalPollError(t *testing.T)
 	if got, ok := tracker.Observe("session-1", false, nil); ok {
 		t.Fatalf("a terminal poll error starts an episode: %d", got)
 	}
-	if got := tracker.Finish("session-1", episode); !reflect.DeepEqual(got, WorkerDiagnosisCompletion{}) {
+	if got := tracker.Finish("session-1", episode); !reflect.DeepEqual(got, daemonfeed.WorkerDiagnosisCompletion{}) {
 		t.Fatalf("finish = %+v, want nothing", got)
 	}
 }
@@ -487,10 +488,11 @@ func TestCredentialSyncRejectsTargetsCapturedBeforeParkingOrReplacement(t *testi
 	running := podmanController(core.SessionStateRunning)
 	targets := controller.CredentialSyncTargets(&running)
 	target := targets[len(targets)-1]
-	if !controller.CredentialSyncTargetIsCurrent(running, &target) {
+	if !sessionruntime.CredentialSyncTargetIsCurrent(&running.Config, running.State, &target) {
 		t.Fatal("a running session's target is current")
 	}
-	if controller.CredentialSyncTargetIsCurrent(podmanController(core.SessionStateParked), &target) {
+	parked := podmanController(core.SessionStateParked)
+	if sessionruntime.CredentialSyncTargetIsCurrent(&parked.Config, parked.State, &target) {
 		t.Fatal("a parked session's target is current")
 	}
 	replaced := podmanController(core.SessionStateRunning)
@@ -498,7 +500,7 @@ func TestCredentialSyncRejectsTargetsCapturedBeforeParkingOrReplacement(t *testi
 		ContainerID:      strings.Repeat("b", 64),
 		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
 	}
-	if controller.CredentialSyncTargetIsCurrent(replaced, &target) {
+	if sessionruntime.CredentialSyncTargetIsCurrent(&replaced.Config, replaced.State, &target) {
 		t.Fatal("a replaced container's target is current")
 	}
 }

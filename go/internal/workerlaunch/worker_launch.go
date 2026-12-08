@@ -407,7 +407,11 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err := workerstaging.ApplyStagedExecutionSetting(profile.Kind, launch.ExecutionPolicy, profileStage); err != nil {
 		return fail(err)
 	}
-	if reviewer := launch.ReviewerLaunch; reviewer != nil &&
+	// A Windows worker binds no Mjolnir helper sockets, so a staged profile
+	// that names one (review MCP, mailbox hook, history MCP) would point the
+	// harness at a server that is not there. The launch file says the same.
+	mjolnirTools := !backend.HostOS().IsWindows()
+	if reviewer := launch.ReviewerLaunch; mjolnirTools && reviewer != nil &&
 		core.ReviewMcpDeliveryForHarness(profile.Kind) == core.ReviewMcpDeliveryHarnessProfile {
 		if err := ConfigureStagedReviewMCP(profile.Kind, profileStage, reviewer.MCPServers); err != nil {
 			return fail(err)
@@ -416,7 +420,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// The `mj-agents` registration is not staged here: the worker writes
 	// it on every start, because an upgrade or recovery replaces the
 	// launch configuration without restaging this profile.
-	if profile.Kind == core.HarnessKindClaude {
+	if mjolnirTools && profile.Kind == core.HarnessKindClaude {
 		if err := workerstaging.ConfigureClaudeMailboxHook(profileStage, workerRoot); err != nil {
 			return fail(err)
 		}
@@ -431,7 +435,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	}
 	// A session without project memory gets no replica, no baseline and
 	// no history server: nothing of the workspace's memory reaches it.
-	if projectMemory != nil && projectMemory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
+	if mjolnirTools && projectMemory != nil && projectMemory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
 		if err := workerstaging.ConfigureKimiHistoryMCP(profileStage, workerRoot, projectMemory.HistorySocket); err != nil {
 			return fail(err)
 		}
@@ -525,7 +529,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		// A shared symlink stays live across boot. Only a copied login
 		// identifies the credentials staged for this specific launch.
 		if preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfileOnly &&
-			profile.AuthScheme().UsesNativeLoginFile() &&
+			core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() &&
 			sharedLogin == nil {
 			stagedProfile.Login, err = core.LoginFingerprintReadFile(
 				profile.Kind,
@@ -1004,7 +1008,7 @@ func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, 
 	}
 	launch.GithubSubscribe = githubSubscribeEnabled(config, session, subagent)
 	launch.ReviewerLaunch = nil
-	if subagent != nil {
+	if subagent != nil && !backend.HostOS().IsWindows() {
 		record, err := store.LoadSubagent(sessionID)
 		if err != nil {
 			return fail(err)
@@ -1049,12 +1053,18 @@ func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, 
 	} else {
 		delete(launch.Environment, core.SessionManagedSubagentEnv)
 		// This controller grants the message-only server to every
-		// top-level session; the worker trusts only this marker.
-		launch.Environment[core.SessionMessageMCPEnv] = "1"
+		// top-level session; the worker trusts only this marker. A Windows
+		// worker serves no Mjolnir MCP tools, so it gets none.
+		if backend.HostOS().IsWindows() {
+			delete(launch.Environment, core.SessionMessageMCPEnv)
+		} else {
+			launch.Environment[core.SessionMessageMCPEnv] = "1"
+		}
 	}
 	_, attached := checkout.(core.CheckoutAttached)
 	_, storedHistory := history.(workerstaging.LaunchHistoryStored)
 	if subagent == nil &&
+		!backend.HostOS().IsWindows() &&
 		attached &&
 		!(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) &&
 		storedHistory &&
@@ -1065,7 +1075,7 @@ func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, 
 		delete(launch.Environment, core.SessionRawLaunchRecordEnv)
 	}
 	workerstaging.ApplyJevSettings(&launch, &config.Jev)
-	launch.AgentMailboxesEnabled = true
+	launch.AgentMailboxesEnabled = !backend.HostOS().IsWindows()
 	var subagentView *core.SubagentRecord
 	if subagent != nil {
 		view := subagent.ToRecordView()

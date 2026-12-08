@@ -7,7 +7,9 @@ package sessionruntime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -507,6 +509,17 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	if err := store.MarkMailboxEventAcceptedForAttempt(after.Key, command, ordinal, "test-attempt"); err != nil {
 		t.Fatal(err)
 	}
+	uncertain := enqueue("actor-uncertain")
+	database, err := sql.Open("sqlite", store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,'attempt','command','lost acknowledgement')", uncertain.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
 	// Dropping the handle ends the actor.
 	stopActor()
 	select {
@@ -530,6 +543,50 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	}
 	if got != ordinal {
 		t.Fatalf("ordinal = %d, want %d", got, ordinal)
+	}
+	if connection == nil {
+		t.Fatal("mailbox state is checked only after relay synchronization")
+	}
+	if _, err := SyncActorConnection(context.Background(), gate, &target, &connection); err != nil {
+		t.Fatal(err)
+	}
+	hold := gate.AcquireCloseKind(core.LeasedRelaySession, core.CloseKindClose)
+	latestOrdinal := func() uint64 { return connection.OperationalState().LatestOrdinal }
+	beforeHold := latestOrdinal()
+	_, fenced := SubmitActorCommand(context.Background(), gate, &target, &connection, "held-mailbox",
+		core.RelayCommandDeliverMailboxEvent{Event: uncertain}, &repairWaiting)
+	var deferred mailboxAdmissionDeferred
+	if !errors.As(fenced, &deferred) || !IsSubmissionFenced(fenced) {
+		t.Fatalf("held submission error = %v", fenced)
+	}
+	if got := latestOrdinal(); got != beforeHold {
+		t.Fatalf("latest ordinal %d, want %d", got, beforeHold)
+	}
+	hold.Release()
+	freshGate := store.WorkerTestGate()
+	_, uncertainErr := SubmitActorCommand(context.Background(), freshGate, &target, &connection, "uncertain-command",
+		core.RelayCommandDeliverMailboxEvent{Event: uncertain}, &repairWaiting)
+	if !errors.As(uncertainErr, &deferred) {
+		t.Fatalf("uncertain submission error = %v", uncertainErr)
+	}
+	if got := latestOrdinal(); got != beforeHold {
+		t.Fatalf("latest ordinal %d, want %d", got, beforeHold)
+	}
+	failure := SubmitFailureOf(uncertainErr)
+	if failure.Failure.Unconfirmed || failure.Failure.Refused || failure.submissionFenced {
+		t.Fatalf("failure = %+v", failure)
+	}
+	if !strings.Contains(failure.Failure.Message, "session lifecycle or mailbox state prevents submission") {
+		t.Fatalf("message = %q", failure.Failure.Message)
+	}
+	_, snapshotErr := SubmitActorCommand(context.Background(), freshGate, &target, &connection, "missing-outbox-command",
+		core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+			Key: "missing-outbox-row", Source: "test", Wake: true, CreatedAtMs: 1,
+			Body: core.MailboxEventBodyParentMessage{Text: "must not send"},
+		}}, &repairWaiting)
+	snapshotFailure := SubmitFailureOf(snapshotErr)
+	if snapshotErr == nil || snapshotFailure.Failure.Unconfirmed || snapshotFailure.Failure.Refused {
+		t.Fatalf("snapshot failure = %v, %+v", snapshotErr, snapshotFailure)
 	}
 	if err := connection.Detach(context.Background()); err != nil {
 		t.Fatal(err)

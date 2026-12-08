@@ -245,7 +245,13 @@ func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck
 				continue
 			}
 			ssh := core.SshTargetFromSshConnection(&bare.SSH)
-			command := strictSSHValidationCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
+			var command core.CommandSpec
+			if ssh.Os.IsWindows() {
+				// A probe already refuses an unknown host key.
+				command = core.SSHWindowsDirectProbeCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
+			} else {
+				command = strictSSHValidationCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
+			}
 			results = append(results, gitVersionCheck("git.ssh-bare."+id, ssh.Destination, command, executor))
 		}
 	}

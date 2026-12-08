@@ -120,12 +120,33 @@ func LoadMaterializedSessionWithGeneration(sessionID string) (*core.Materialized
 // generation when its frontier is still the one the caller observed. A
 // non-nil replaceQueue replaces the queue in the same transaction.
 func AdvanceProjectionGenerationIfFrontier(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
+	return AdvanceProjectionGenerationIfFrontierWithMirror(sessionID, expectedOrdinal, expectedDigest, replaceQueue, nil)
+}
+
+// MirrorMailboxSeed is the mirror mailbox a restore captured and the fields
+// ordinal of its cut (Rust's `(&CanonicalMailbox, u64)`).
+type MirrorMailboxSeed struct {
+	Mailbox *core.CanonicalMailbox
+	Ordinal uint64
+}
+
+// AdvanceProjectionGenerationIfFrontierWithMirror advances a matching
+// restored frontier and reconciles its mirror mail atomically.
+func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorMailbox *MirrorMailboxSeed) (bool, error) {
 	var queue *[]core.MaterializedQueuedPrompt
 	if replaceQueue != nil {
 		cloned := slices.Clone(*replaceQueue)
 		queue = &cloned
 	}
-	return submitDatabaseWrite("advance projection generation if frontier matches", func(connection *Connection) (bool, error) {
+	var cut *mirrorMailboxCut
+	if mirrorMailbox != nil {
+		built, err := buildMirrorMailboxCut(mirrorMailbox.Mailbox, mirrorMailbox.Ordinal)
+		if err != nil {
+			return false, err
+		}
+		cut = &built
+	}
+	return submitDatabaseWrite("restore projection frontier with mirror mail", func(connection *Connection) (bool, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return false, err
@@ -134,6 +155,11 @@ func AdvanceProjectionGenerationIfFrontier(sessionID string, expectedOrdinal uin
 		matched, err := advanceProjectionGenerationIfFrontierWith(tx, sessionID, expectedOrdinal, expectedDigest, queue)
 		if err != nil {
 			return false, err
+		}
+		if matched && cut != nil {
+			if err := reofferMirrorMailboxEventsInTx(tx, sessionID, cut, false); err != nil {
+				return false, err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return false, err
@@ -2491,6 +2517,51 @@ func SaveMaterializedSession(materialized *core.MaterializedSession) error {
 	return err
 }
 
+// SaveRestoredMaterializedSession installs a restored projection and its
+// mirror mailbox cut in one transaction.
+func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, preserveQueue bool, mirrorMailbox *MirrorMailboxSeed) error {
+	if err := materialized.Validate(); err != nil {
+		return err
+	}
+	materializedCopy := *materialized
+	var cut *mirrorMailboxCut
+	if mirrorMailbox != nil {
+		built, err := buildMirrorMailboxCut(mirrorMailbox.Mailbox, mirrorMailbox.Ordinal)
+		if err != nil {
+			return err
+		}
+		cut = &built
+	}
+	_, err := submitDatabaseWrite("save restored projection with mirror mail", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		exists, err := sessionExists(tx, materializedCopy.SessionID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if !exists {
+			return unitResult{}, fmt.Errorf("unknown session %s", materializedCopy.SessionID)
+		}
+		// The replacement must fence generation zero even without a prior row.
+		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,0) ON CONFLICT(session_id) DO NOTHING", materializedCopy.SessionID); err != nil {
+			return unitResult{}, err
+		}
+		if err := writeMaterializedSession(tx, &materializedCopy, preserveQueue, true); err != nil {
+			return unitResult{}, err
+		}
+		if cut != nil {
+			if err := reofferMirrorMailboxEventsInTx(tx, materializedCopy.SessionID, cut, false); err != nil {
+				return unitResult{}, err
+			}
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 // SaveMoveMaterializedSession rebuilds a Move destination's projection
 // without taking ownership of its queue.
 func SaveMoveMaterializedSession(materialized *core.MaterializedSession) error {
@@ -2832,6 +2903,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		case core.MaterializedMailboxDeliveryEventAccepted:
 			if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms",
 				sessionID, delivery.EventKey, delivery.SenderSessionID, delivery.FromParent, int64(delivery.Ordinal), now); err != nil {
+				return 0, err
+			}
+			if _, err := reconcileProjectedReceiptWith(p.transaction, sessionID, delivery.EventKey); err != nil {
 				return 0, err
 			}
 		case core.MaterializedMailboxDeliveryEventClaimedByCommand:
