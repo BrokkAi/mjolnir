@@ -226,7 +226,15 @@ impl DurableRelay {
                     {
                         RelayResponsePayload::SuspendReservation {
                             ordinal: None,
-                            refused: Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork),
+                            refused: Some(
+                                mj_core::relay::SuspendBusyReason::UnknownBackgroundWork {
+                                    detail: Some(if synced_epoch.is_none() {
+                                        "the Antigravity task inventory refresh returned no result"
+                                    } else {
+                                        "the Antigravity task inventory changed while suspend was checking it"
+                                    }.into()),
+                                },
+                            ),
                         }
                     } else {
                         RelayResponsePayload::IdleReservation { ordinal: None }
@@ -839,9 +847,12 @@ impl DurableRelay {
                     )
                     .or_else(|| {
                         (already_accepted && !barrier_live)
-                            .then_some(mj_core::relay::SuspendBusyReason::ActiveCheckpointBarrier)
+                            .then_some(mj_core::relay::SuspendBusyReason::ActiveCheckpointBarrier {
+                                detail: Some("this suspend reservation was already cancelled or released; a new mj suspend starts a fresh request".into()),
+                            })
                     });
                 if let Some(reason) = refused {
+                    tracing::info!(%command_id, %reason, "refusing suspend reservation");
                     RelayResponsePayload::SuspendReservation {
                         ordinal: None,
                         refused: Some(reason),
@@ -1137,16 +1148,35 @@ impl DurableRelay {
                     .map(|monitor| monitor.description.clone()),
             });
         }
-        if !self.reviewer_admissions.is_empty() || self.snapshot.review_open {
-            return Some(R::ReviewInProgress);
+        if !self.reviewer_admissions.is_empty() {
+            let work: Vec<&str> = self
+                .reviewer_admissions
+                .values()
+                .map(String::as_str)
+                .collect();
+            return Some(R::ReviewInProgress {
+                detail: Some(format!("reviewer work is running: {}", work.join(", "))),
+            });
+        }
+        if self.snapshot.review_open {
+            return Some(R::ReviewInProgress {
+                detail: Some("a review of this session's work is still open".into()),
+            });
         }
         let mut state = self.operational_state();
         let other_active_barrier = state
             .checkpoint_barrier
             .as_deref()
             .is_some_and(|active| ignore_barrier != Some(active));
-        if other_active_barrier || self.pending_checkpoint_barrier_other_than(ignore_barrier) {
-            return Some(R::ActiveCheckpointBarrier);
+        if other_active_barrier {
+            return Some(R::ActiveCheckpointBarrier {
+                detail: Some("another checkpoint of this session is in progress".into()),
+            });
+        }
+        if self.pending_checkpoint_barrier_other_than(ignore_barrier) {
+            return Some(R::ActiveCheckpointBarrier {
+                detail: Some("another checkpoint of this session is waiting to start".into()),
+            });
         }
         if ignore_barrier.is_some() && state.checkpoint_barrier.as_deref() == ignore_barrier {
             state.checkpoint_barrier = None;
@@ -1154,58 +1184,114 @@ impl DurableRelay {
         let no_live_harness = self.has_no_live_harness(preparation);
         let facts = state.facts();
         let now_ms = epoch_millis();
-        if state.has_running_turn_or_retry()
-            || !matches!(
-                state.execution,
-                RelayExecutionState::Idle | RelayExecutionState::Closed
-            )
-            || !state.tools_in_flight.is_empty()
-            || state.clear_context_started_at_ms.is_some()
-            || state.steering.is_some()
-            || state.authentication_retry_intent.is_some()
-            || state.retry_assessment_pending
-            || self.in_place_harness_restart_in_flight.is_some()
-            || self.session_setup
-            || !self.kimi_task_settlements_pending.is_empty()
-            || facts.goal_pending_resume
-            || facts.goal_decision
-            || mj_core::activity::turn_imminent(&facts, now_ms)
-            || (!no_live_harness && facts.acp_ready == Some(false))
-        {
-            return Some(R::RunningOrStartingTurn);
-        }
-        let count = state.background_commands.len()
-            + state.native_agent_count
-            + state.active_agent_terminals.len()
-            + state.active_user_shells.len();
-        if count > 0 {
-            return Some(R::BackgroundTask {
-                detail: format!("{count} active task(s)"),
+        // The assessment of the last turn (Pending or Failed) is deliberately
+        // not a reason: it lives in the durable snapshot, which a checkpoint
+        // carries, and the resumed worker classifies it again.
+        let busy_turn_fact = state.running_turn_or_retry().or_else(|| {
+            [
+                (
+                    !state.tools_in_flight.is_empty(),
+                    "a tool call is in flight",
+                ),
+                (
+                    state.clear_context_started_at_ms.is_some(),
+                    "a context clear is in progress",
+                ),
+                (state.steering.is_some(), "steering is settling"),
+                (
+                    state.authentication_retry_intent.is_some(),
+                    "an authentication retry is waiting",
+                ),
+                (
+                    self.in_place_harness_restart_in_flight.is_some(),
+                    "an in-place harness restart is in flight",
+                ),
+                (self.session_setup, "session setup is running"),
+                (
+                    !self.kimi_task_settlements_pending.is_empty(),
+                    "Kimi task settlements are pending",
+                ),
+                (facts.goal_pending_resume, "a goal is pending resume"),
+                (facts.goal_decision, "a goal decision is pending"),
+                (
+                    mj_core::activity::turn_imminent(&facts, now_ms),
+                    "a notification turn is imminent",
+                ),
+                (
+                    !no_live_harness && facts.acp_ready == Some(false),
+                    "the harness session is still opening",
+                ),
+                // Last, so that a specific fact which also sets the flag (a
+                // context clear, a steer) names itself instead.
+                (
+                    !matches!(
+                        state.execution,
+                        RelayExecutionState::Idle | RelayExecutionState::Closed
+                    ),
+                    "execution is not idle",
+                ),
+            ]
+            .into_iter()
+            .find_map(|(fired, name)| fired.then_some(name))
+        });
+        if let Some(detail) = busy_turn_fact {
+            return Some(R::RunningOrStartingTurn {
+                detail: Some(detail.into()),
             });
         }
-        if !no_live_harness
-            && (state.background_work_known == Some(false)
-                || self.verdict_harness.is_some_and(|h| {
-                    !state
-                        .idle_for(
-                            &mj_core::activity::IdleContext::new(
-                                h,
-                                mj_core::activity::WorkerReplacement::Other,
-                            ),
-                            now_ms,
-                        )
-                        .is_idle()
-                        && matches!(
-                            mj_core::activity::quiet_at(&facts, now_ms),
-                            mj_core::activity::Quiet::Yes
-                        )
-                }))
-        {
-            return Some(R::UnknownBackgroundWork);
+        let active: Vec<String> = [
+            (state.background_commands.len(), "background command(s)"),
+            (state.native_agent_count, "native agent(s)"),
+            (state.active_agent_terminals.len(), "agent terminal(s)"),
+            (state.active_user_shells.len(), "open user shell(s)"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, kind)| format!("{count} {kind}"))
+        .collect();
+        if !active.is_empty() {
+            return Some(R::BackgroundTask {
+                detail: active.join(", "),
+            });
+        }
+        if !no_live_harness {
+            if state.background_work_known == Some(false) {
+                return Some(R::UnknownBackgroundWork {
+                    detail: Some(
+                        "the provider's background task inventory is not synchronized yet".into(),
+                    ),
+                });
+            }
+            // The idle verdict says busy while the quiet check says quiet:
+            // name what the verdict is waiting for.
+            if let Some(h) = self.verdict_harness {
+                let verdict = state.idle_for(
+                    &mj_core::activity::IdleContext::new(
+                        h,
+                        mj_core::activity::WorkerReplacement::Other,
+                    ),
+                    now_ms,
+                );
+                if !verdict.is_idle()
+                    && matches!(
+                        mj_core::activity::quiet_at(&facts, now_ms),
+                        mj_core::activity::Quiet::Yes
+                    )
+                {
+                    return Some(R::UnknownBackgroundWork {
+                        detail: Some(format!(
+                            "the idle check is waiting for: {}",
+                            verdict.reasons().join("; ")
+                        )),
+                    });
+                }
+            }
         }
         if !state.queued_prompts.is_empty() || facts.queued_commands > 0 {
+            let count = state.queued_prompts.len().max(facts.queued_commands);
             return Some(R::QueuedPrompts {
-                count: state.queued_prompts.len().max(facts.queued_commands),
+                count,
+                detail: Some(format!("{count} queued prompt(s) are waiting to be sent")),
             });
         }
         let mailbox_keys: std::collections::BTreeSet<_> = state
@@ -1220,12 +1306,24 @@ impl DurableRelay {
         if !mailbox_keys.is_empty() {
             return Some(R::UndeliveredMailbox {
                 count: mailbox_keys.len(),
+                detail: Some(format!(
+                    "{} mailbox event(s) are awaiting delivery",
+                    mailbox_keys.len()
+                )),
             });
         }
         if !no_live_harness {
             match mj_core::activity::quiet_at(&facts, now_ms) {
-                mj_core::activity::Quiet::Barrier => return Some(R::ActiveCheckpointBarrier),
-                mj_core::activity::Quiet::No(_) => return Some(R::RunningOrStartingTurn),
+                mj_core::activity::Quiet::Barrier => {
+                    return Some(R::ActiveCheckpointBarrier {
+                        detail: Some("a checkpoint barrier is active".into()),
+                    });
+                }
+                mj_core::activity::Quiet::No(reason) => {
+                    return Some(R::RunningOrStartingTurn {
+                        detail: Some(format!("the session is not quiet: {reason}")),
+                    });
+                }
                 mj_core::activity::Quiet::Yes => {}
             }
         }
@@ -1235,7 +1333,9 @@ impl DurableRelay {
             });
         }
         if ignore_barrier.is_some() && self.hold_ended_for.as_deref() == ignore_barrier {
-            return Some(R::RunningOrStartingTurn);
+            return Some(R::RunningOrStartingTurn {
+                detail: Some("relay state changed while suspend was checking the session".into()),
+            });
         }
         None
     }

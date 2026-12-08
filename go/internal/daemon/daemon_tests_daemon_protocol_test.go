@@ -1,0 +1,908 @@
+// Port of mj-daemon/src/daemon/tests.rs, lines 1630 to 3000 (dmn-t2): the
+// daemon's framing, management protocol and shutdown behaviour over real
+// sockets, the missing-target and child-session state tests, and the lifecycle
+// retry test.
+
+package daemon
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func TestDaemonClientEOFDoesNotCancelASubmittedMutation(t *testing.T) {
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	api := startTestDashboardHTTPAPI(t, state)
+	callCtx, abort := context.WithCancel(t.Context())
+	call := make(chan error, 1)
+	go func() {
+		_, err := api.HTTP.SubmitSessionCommand(callCtx, "session-1", client.SessionCommandRequest{
+			CommandID:      "command-1",
+			InheritedDraft: nil,
+			Command:        core.RelayCommandClearQueuedPrompts{},
+		})
+		call <- err
+	}()
+	submit := startupTestRecvSubmit(t, manager, 5*time.Second, "submit request did not reach the manager")
+	abort()
+	if err := <-call; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the aborted call ended with %v, want a cancellation", err)
+	}
+	if !submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 7}) {
+		t.Fatal("daemon incorrectly cancelled a non-reviewer mutation")
+	}
+	api.Stop(t)
+}
+
+// Hard-won: 25abde37: force-stopping a parent failed on an already-stopped child.
+func TestActiveChildSessionIdsSkipsChildrenThatAlreadyStopped(t *testing.T) {
+	state := core.NewStateState()
+	for _, session := range []core.SessionRecord{
+		runtimeTestSession("parent", "workspace", core.SessionStateClosing),
+		runtimeTestSession("running-child", "workspace", core.SessionStateRunning),
+		runtimeTestSession("stopped-child", "workspace", core.SessionStateStopped),
+		runtimeTestSession("unrelated", "workspace", core.SessionStateRunning),
+	} {
+		state.Sessions.Insert(session.ID, session)
+	}
+	for _, child := range []string{"running-child", "stopped-child"} {
+		record := runtimeTestSubagent(child, "parent")
+		state.Subagents.Insert(child, core.SubagentMetadataFrom(&record))
+	}
+
+	children := state.ActiveChildSessionIDs("parent")
+
+	if want := []string{"running-child"}; !reflect.DeepEqual(children, want) {
+		t.Fatalf("active children = %v, want %v", children, want)
+	}
+}
+
+func TestTreeWideLifecycleFindsLiveDepthTwoWorkerUnderParkedOrchestrator(t *testing.T) {
+	state := core.NewStateState()
+	liveD2 := runtimeTestSession("live-d2", "workspace", core.SessionStateRunning)
+	liveD2.Target = core.TargetLocatorLocalBare{WorkerRoot: "/tmp/live-d2"}
+	for _, session := range []core.SessionRecord{
+		runtimeTestSession("primary", "workspace", core.SessionStateRunning),
+		runtimeTestSession("parked-sup", "workspace", core.SessionStateParked),
+		liveD2,
+	} {
+		state.Sessions.Insert(session.ID, session)
+	}
+	supRecord := runtimeTestSubagent("parked-sup", "primary")
+	supRecord.Orchestrator = true
+	d2Record := runtimeTestSubagent("live-d2", "parked-sup")
+	state.Subagents.Insert("parked-sup", core.SubagentMetadataFrom(&supRecord))
+	state.Subagents.Insert("live-d2", core.SubagentMetadataFrom(&d2Record))
+	for _, id := range []string{"primary", "parked-sup", "live-d2"} {
+		state.EnvironmentOwners.Insert(id, "primary")
+	}
+
+	children := state.ActiveChildSessionIDs("primary")
+	found := false
+	for _, child := range children {
+		found = found || child == "live-d2"
+	}
+	if !found {
+		t.Fatalf("active_child_session_ids must include live depth-2 worker under parked orchestrator: %v", children)
+	}
+	if !state.SubagentsOccupyContainer("primary") {
+		t.Fatal("live depth-2 worker under parked orchestrator occupies the primary's container")
+	}
+}
+
+func TestDaemonRecordsDefinitiveMissingWorkspacesWithoutAnAttachedSurface(t *testing.T) {
+	state := testRuntimeState(t)
+	session := runtimeTestSession("missing", "workspace", core.SessionStateRunning)
+	feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+		sessions.Insert(session.ID, session)
+	})
+	attachments := state.attachments()
+	if len(*attachments) != 0 {
+		t.Fatalf("a surface is attached: %v", *attachments)
+	}
+	state.attachmentsField.Unlock()
+	view := client.ManagedSessionView{
+		Connected:            false,
+		ConnectionGeneration: 0,
+		Error:                &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "relay proxy disconnected during hello"},
+	}
+	if _, _, found := state.missingTargetRecord(session.ID, &view); found {
+		t.Fatal("an unreachable relay is a transient failure, not a missing target")
+	}
+	view.Error = &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "working directory /missing is gone"}
+	detail, updatedAt, found := state.missingTargetRecord(session.ID, &view)
+	if !found || detail != "working directory /missing is gone" || updatedAt != session.UpdatedAt {
+		t.Fatalf("missing target record = (%q, %q, %v), want the detail and the session's update time", detail, updatedAt, found)
+	}
+	for _, closing := range []core.SessionState{core.SessionStateClosing, core.SessionStateError} {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut(session.ID).State = closing
+		})
+		if _, _, found := state.missingTargetRecord(session.ID, &view); found {
+			t.Fatalf("a %v session records a missing target", closing)
+		}
+	}
+}
+
+// Hard-won: #1444: a committed missing-target write lost its notice when the following reload failed.
+func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Missing target retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("missing", workspace.ID, core.SessionStateRunning)
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/isolated/recovery.zip",
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-09-03T00:00:00Z",
+		EventFrontier: 1,
+	}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var reloads atomic.Int64
+	failFirstReload := func() (controller.Controller, error) {
+		if reloads.Add(1) == 1 {
+			return controller.Controller{}, errors.New("simulated controller reload failure after commit")
+		}
+		return controller.ControllerLoad()
+	}
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, failFirstReload)
+	const detail = "the worker working directory is missing"
+
+	state.persistMissingTarget(t.Context(), session.ID, detail, session.UpdatedAt)
+
+	stored := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
+		return *owner.controller().State.Sessions.GetShared(session.ID)
+	})
+	if stored.State != core.SessionStateError {
+		t.Fatalf("session state = %v, want Error", stored.State)
+	}
+	if stored.LastError == nil || *stored.LastError != detail {
+		t.Fatalf("last error = %v, want %q", stored.LastError, detail)
+	}
+	notices := state.notices.Lock()
+	defer state.notices.Unlock()
+	if len(*notices) != 2 {
+		t.Fatalf("notices = %d, want 2", len(*notices))
+	}
+	if !strings.Contains((*notices)[0].notice.Text, "retrying") {
+		t.Fatalf("first notice = %q, want one that says it is retrying", (*notices)[0].notice.Text)
+	}
+	if got := (*notices)[1].notice.Text; got != detail {
+		t.Fatalf("last notice = %q, want %q", got, detail)
+	}
+}
+
+func TestLateRuntimeRevisionPublicationCannotMoveCursorBackwards(t *testing.T) {
+	revisions := newRuntimeRevisions(40)
+	subscriber := revisions.subscribe()
+
+	revisions.publishAllocated(42)
+	revisions.publishAllocated(41)
+
+	if got := subscriber.Borrow(); got != 42 {
+		t.Fatalf("cursor = %d, want 42", got)
+	}
+}
+
+func TestFramingRoundTripsPayloadsLargerThanAPipeBuffer(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	sender := make(chan error, 1)
+	go func() {
+		stream, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			sender <- err
+			return
+		}
+		defer stream.Close()
+		sender <- client.WriteFrame(stream, strings.Repeat("x", 512*1024))
+	}()
+	stream, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	received, err := client.ReadFrame[string](stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sender; err != nil {
+		t.Fatalf("send the frame: %v", err)
+	}
+	if len(received) != 512*1024 {
+		t.Fatalf("received %d bytes, want %d", len(received), 512*1024)
+	}
+}
+
+func TestFramingRejectsAnOversizedFrameBeforeAllocatingIt(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	sender := make(chan error, 1)
+	go func() {
+		stream, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			sender <- err
+			return
+		}
+		defer stream.Close()
+		sender <- binary.Write(stream, binary.BigEndian, uint32(client.MaxFrameBytes+1))
+	}()
+	stream, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if _, err := client.ReadFrame[string](stream); err == nil {
+		t.Fatal("an oversized frame was accepted")
+	}
+	if err := <-sender; err != nil {
+		t.Fatalf("send the length: %v", err)
+	}
+}
+
+// protocolTestListener is the `TcpListener::bind((Ipv4Addr::LOCALHOST, 0))` of
+// the protocol tests, with the metadata of a daemon listening on it.
+func protocolTestListener(t *testing.T, token string) (net.Listener, client.DaemonMetadata) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	metadata := testMetadata(netip.MustParseAddrPort(listener.Addr().String()))
+	metadata.Token = token
+	return listener, metadata
+}
+
+// protocolTestServe is the spawned server task of the protocol tests: it
+// accepts one connection and serves it, and reports what serve_client returned.
+func protocolTestServe(listener net.Listener, metadata client.DaemonMetadata, state *RuntimeState, cancellation context.Context) <-chan error {
+	served := make(chan error, 1)
+	go func() {
+		stream, err := listener.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		served <- serveClient(context.Background(), stream, metadata, state, cancellation)
+	}()
+	return served
+}
+
+// A stopping daemon still holds a snapshot in memory, and used to serve
+// it through the whole epilogue -- from a store it had stopped reading.
+// Management stays answered so a client can still see it and stop it.
+func TestDaemonStopsServingDataActionsOnceShutdownBegins(t *testing.T) {
+	state := testRuntimeState(t)
+	listener, metadata := protocolTestListener(t, "right-token")
+	cancellation := newCancellationToken(context.Background())
+	cancelToken(cancellation)
+	server := protocolTestServe(listener, metadata, state, cancellation)
+	stream, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+
+	var requestID uint64
+	ask := func(action client.DaemonAction) client.DaemonResult[client.DaemonReply] {
+		t.Helper()
+		requestID++
+		if err := client.WriteFrame(stream, client.RequestEnvelope{
+			ProtocolVersion: client.ProtocolVersion,
+			RequestID:       requestID,
+			Token:           "right-token",
+			Action:          action,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.Result
+	}
+
+	refused := ask(client.DaemonActionIdentity{})
+	if refused.Err == nil || *refused.Err != "daemon is shutting down; retry to reach a fresh daemon" {
+		t.Fatalf("identity result = %+v, want the shutdown refusal", refused)
+	}
+	if _, ok := ask(client.DaemonActionPing{}).Ok.(client.DaemonReplyPong); !ok {
+		t.Fatal("a ping was not answered with a pong")
+	}
+	if _, ok := ask(client.DaemonActionStatus{}).Ok.(client.DaemonReplyStatus); !ok {
+		t.Fatal("a status request was not answered with a status")
+	}
+	if _, ok := ask(client.DaemonActionStop{}).Ok.(client.DaemonReplyDone); !ok {
+		t.Fatal("a stop request was not answered with done")
+	}
+
+	_ = stream.Close()
+	if err := <-server; err != nil {
+		t.Fatalf("serve the client: %v", err)
+	}
+}
+
+// The forced exit is the daemon's own bound, so it has to fire inside the
+// window a client waiting on a stop is prepared to wait.
+func TestShutdownForceExitFinishesBeforeTheStopDeadline(t *testing.T) {
+	if shutdownForceExitTimeout >= client.StopTimeout {
+		t.Fatalf("the forced exit (%v) must come before the stop deadline (%v)", shutdownForceExitTimeout, client.StopTimeout)
+	}
+}
+
+// Rust pauses its clock and advances it by the stop deadline; here the whole
+// deadline passes on the real clock. A synctest bubble cannot stand in for
+// it, because its clock stands still while a goroutine waits on a socket.
+func TestManagementStopIsBoundedWhenTheDaemonNeverAcknowledges(t *testing.T) {
+	listener, metadata := protocolTestListener(t, "test-token")
+	metadata.Pid = 1
+	inner, err := client.DaemonClientConnect(t.Context(), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	management := client.NewManagementClient(inner)
+	defer management.Close()
+	peer, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	stop := make(chan error, 1)
+	go func() { stop <- management.Stop(t.Context()) }()
+	request, err := client.ReadFrame[client.RequestEnvelope](peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isStop := request.Action.(client.DaemonActionStop); !isStop {
+		t.Fatalf("action = %#v, want a stop", request.Action)
+	}
+	err = <-stop
+	if err == nil || !strings.Contains(err.Error(), "did not acknowledge") {
+		t.Fatalf("stop error = %v, want one saying the daemon did not acknowledge", err)
+	}
+}
+
+func TestDaemonRejectsARequestWithTheWrongOwnerToken(t *testing.T) {
+	state := testRuntimeState(t)
+	listener, metadata := protocolTestListener(t, "right-token")
+	server := protocolTestServe(listener, metadata, state, newCancellationToken(context.Background()))
+	stream, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := client.WriteFrame(stream, client.RequestEnvelope{
+		ProtocolVersion: client.ProtocolVersion,
+		RequestID:       42,
+		Token:           "wrong-token",
+		Action:          client.DaemonActionPing{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.RequestID != 42 {
+		t.Fatalf("request id = %d, want 42", response.RequestID)
+	}
+	if response.Result.Err == nil || *response.Result.Err != "daemon authentication failed" {
+		t.Fatalf("result = %+v, want the authentication refusal", response.Result)
+	}
+	_ = stream.Close()
+	if err := <-server; err != nil {
+		t.Fatalf("serve the client: %v", err)
+	}
+}
+
+func TestTheDaemonRejectsAClientOneProtocolBehindBeforeDispatch(t *testing.T) {
+	state := testRuntimeState(t)
+	listener, metadata := protocolTestListener(t, "right-token")
+	server := protocolTestServe(listener, metadata, state, newCancellationToken(context.Background()))
+	stream, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := client.WriteFrame(stream, client.RequestEnvelope{
+		ProtocolVersion: client.ProtocolVersion - 1,
+		RequestID:       43,
+		Token:           metadata.Token,
+		Action:          client.DaemonActionIdentity{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.RequestID != 43 {
+		t.Fatalf("request id = %d, want 43", response.RequestID)
+	}
+	want := "incompatible daemon protocol " + uintText(client.ProtocolVersion-1) + "; expected " + uintText(client.ProtocolVersion)
+	if response.Result.Err == nil || !strings.Contains(*response.Result.Err, want) {
+		t.Fatalf("result = %+v, want a refusal containing %q", response.Result, want)
+	}
+	_ = stream.Close()
+	if err := <-server; err != nil {
+		t.Fatalf("serve the client: %v", err)
+	}
+}
+
+func uintText(value uint32) string { return strconv.FormatUint(uint64(value), 10) }
+
+// Pins the frozen management subset to its literal protocol-3 wire form.
+// If this test fails, the change breaks cross-version daemon management;
+// version the new behavior some other way.
+func TestManagementWireShapesStayFrozenAcrossProtocolVersions(t *testing.T) {
+	for _, entry := range []struct {
+		action   client.DaemonAction
+		expected string
+	}{
+		{client.DaemonActionPing{}, `{"action": "ping"}`},
+		{client.DaemonActionStatus{}, `{"action": "status"}`},
+		{client.DaemonActionStop{}, `{"action": "stop"}`},
+	} {
+		request := client.RequestEnvelope{ProtocolVersion: 3, RequestID: 7, Token: "tok", Action: entry.action}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		expected := `{"protocol_version": 3, "request_id": 7, "token": "tok", "action": ` + entry.expected + `}`
+		if err := json.Unmarshal([]byte(expected), &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%T encodes as %s, want %s", entry.action, encoded, expected)
+		}
+	}
+
+	var response client.ResponseEnvelope
+	if err := json.Unmarshal([]byte(`{
+		"protocol_version": 3,
+		"request_id": 7,
+		"result": {"Ok": {"reply": "status", "value": {
+			"pid": 4242,
+			"started_at": "2026-09-01T07:48:14Z",
+			"build_version": "0.3.1",
+			"attached_clients": 1,
+			"phone_status": {"state": "disabled"}
+		}}}
+	}`), &response); err != nil {
+		t.Fatal(err)
+	}
+	status, ok := response.Result.Ok.(client.DaemonReplyStatus)
+	if !ok {
+		t.Fatalf("unexpected reply %#v", response.Result)
+	}
+	if status.Status.Pid != 4242 || status.Status.BuildVersion != "0.3.1" {
+		t.Fatalf("status = %+v", status.Status)
+	}
+}
+
+func TestDaemonServesManagementActionsForAnyProtocolVersion(t *testing.T) {
+	// 3 is an older shipped client; 5 stands in for a future one. Both
+	// directions must stay manageable.
+	for _, version := range []uint32{3, 5} {
+		state := testRuntimeState(t)
+		listener, metadata := protocolTestListener(t, "right-token")
+		server := protocolTestServe(listener, metadata, state, newCancellationToken(context.Background()))
+		stream, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.WriteFrame(stream, client.RequestEnvelope{
+			ProtocolVersion: version,
+			RequestID:       44,
+			Token:           "right-token",
+			Action:          client.DaemonActionStatus{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.ProtocolVersion != version {
+			t.Fatalf("reply protocol = %d, want %d: the reply must use the caller's dialect", response.ProtocolVersion, version)
+		}
+		if response.RequestID != 44 {
+			t.Fatalf("request id = %d, want 44", response.RequestID)
+		}
+		status, ok := response.Result.Ok.(client.DaemonReplyStatus)
+		if !ok {
+			t.Fatalf("unexpected reply %#v", response.Result)
+		}
+		if status.Status.BuildVersion != "test" {
+			t.Fatalf("build version = %q, want test", status.Status.BuildVersion)
+		}
+		_ = stream.Close()
+		if err := <-server; err != nil {
+			t.Fatalf("serve the client: %v", err)
+		}
+	}
+}
+
+// protocolTranscript is one released daemon protocol version: the exact
+// frame bodies that version's daemon replies with, as raw JSON so the fixture
+// cannot drift along with this build's types.
+type protocolTranscript struct {
+	protocolVersion uint32
+	daemonBuild     string
+	responses       [2]string
+}
+
+// One transcript per released daemon protocol version, transcribed from
+// the release tags (v0.3.x speaks 3, v0.4.x speaks 4; v0.1/v0.2 predate
+// the daemon). When `PROTOCOL_VERSION` bumps, add the new version here —
+// the frozen management subset means the entry differs only in its
+// version number and build string. Do not edit existing entries: they are
+// what shipped.
+var releasedProtocolTranscripts = []protocolTranscript{
+	{3, "0.3.1",
+		[2]string{
+			`{"protocol_version":3,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-01T07:48:14Z","build_version":"0.3.1","attached_clients":1,"phone_status":{"state":"ready","viewer_url":"https://example.test:1","viewer_code":"690451","qr_login_url":null,"fallback_reason":null}}}}}`,
+			`{"protocol_version":3,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{4, "0.4.1",
+		[2]string{
+			`{"protocol_version":4,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-01T07:48:14Z","build_version":"0.4.1","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":4,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{11, "2.1.0",
+		[2]string{
+			`{"protocol_version":11,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-01T07:48:14Z","build_version":"2.1.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":11,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{14, "2.1.4",
+		[2]string{
+			`{"protocol_version":14,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-01T07:48:14Z","build_version":"2.1.4","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":14,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{15, "2.2.0",
+		[2]string{
+			`{"protocol_version":15,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-01T07:48:14Z","build_version":"2.2.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":15,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{16, "2.4.0",
+		[2]string{
+			`{"protocol_version":16,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-01T07:48:14Z","build_version":"2.4.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":16,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{47, "2.24.0",
+		[2]string{
+			`{"protocol_version":47,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-30T16:21:00Z","build_version":"2.24.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":47,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{48, "2.24.0",
+		[2]string{
+			`{"protocol_version":48,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-30T16:21:00Z","build_version":"2.24.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":48,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{49, "2.24.0",
+		[2]string{
+			`{"protocol_version":49,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-09-30T16:21:00Z","build_version":"2.24.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":49,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{56, "2.34.0",
+		[2]string{
+			`{"protocol_version":56,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-08T00:00:00Z","build_version":"2.34.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":56,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{61, "2.55.0",
+		[2]string{
+			`{"protocol_version":61,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-23T00:00:00Z","build_version":"2.55.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":61,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{62, "2.55.0",
+		[2]string{
+			`{"protocol_version":62,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-25T00:00:00Z","build_version":"2.55.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":62,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{63, "2.58.0",
+		[2]string{
+			`{"protocol_version":63,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-27T00:00:00Z","build_version":"2.58.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":63,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{64, "2.59.1",
+		[2]string{
+			`{"protocol_version":64,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-27T00:00:00Z","build_version":"2.59.1","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":64,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{65, "2.59.1",
+		[2]string{
+			`{"protocol_version":65,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-27T00:00:00Z","build_version":"2.59.1","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":65,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+	{123, "2.74.0",
+		[2]string{
+			`{"protocol_version":123,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-27T00:00:00Z","build_version":"2.74.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":123,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
+}
+
+func TestManagementClientTalksToEveryReleasedProtocolVersion(t *testing.T) {
+	requests := func(version uint32) [2]string {
+		return [2]string{
+			`{"protocol_version": ` + uintText(version) + `, "request_id": 1, "token": "tok", "action": {"action": "status"}}`,
+			`{"protocol_version": ` + uintText(version) + `, "request_id": 2, "token": "tok", "action": {"action": "stop"}}`,
+		}
+	}
+	for _, transcript := range releasedProtocolTranscripts {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := netip.MustParseAddrPort(listener.Addr().String())
+		expectedRequests := requests(transcript.protocolVersion)
+		server := make(chan error, 1)
+		go func() {
+			defer listener.Close()
+			stream, err := listener.Accept()
+			if err != nil {
+				server <- err
+				return
+			}
+			defer stream.Close()
+			for index, response := range transcript.responses {
+				request, err := client.ReadFrame[any](stream)
+				if err != nil {
+					server <- err
+					return
+				}
+				var expected any
+				if err := json.Unmarshal([]byte(expectedRequests[index]), &expected); err != nil {
+					server <- err
+					return
+				}
+				if !reflect.DeepEqual(request, expected) {
+					server <- errors.New("protocol " + uintText(transcript.protocolVersion) + " daemon would reject this frame: " + expectedRequests[index])
+					return
+				}
+				frame := binary.BigEndian.AppendUint32(nil, uint32(len(response)))
+				if _, err := stream.Write(append(frame, response...)); err != nil {
+					server <- err
+					return
+				}
+			}
+			server <- nil
+		}()
+		metadata := client.DaemonMetadata{
+			ProtocolVersion: transcript.protocolVersion,
+			Pid:             4242,
+			Address:         address,
+			Token:           "tok",
+			StartedAt:       "2026-09-01T07:48:14Z",
+			BuildVersion:    transcript.daemonBuild,
+			InstanceID:      "",
+			Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+		}
+		inner, err := client.DaemonClientConnect(t.Context(), metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		management := client.NewManagementClient(inner)
+		status, err := management.Status(t.Context())
+		if err != nil {
+			t.Fatalf("protocol %d status: %v", transcript.protocolVersion, err)
+		}
+		if status.BuildVersion != transcript.daemonBuild {
+			t.Fatalf("protocol %d build = %q, want %q", transcript.protocolVersion, status.BuildVersion, transcript.daemonBuild)
+		}
+		if status.AttachedClients != 1 {
+			t.Fatalf("protocol %d attached clients = %d, want 1", transcript.protocolVersion, status.AttachedClients)
+		}
+		if got := management.ProtocolVersion(); got != transcript.protocolVersion {
+			t.Fatalf("protocol version = %d, want %d", got, transcript.protocolVersion)
+		}
+		if err := management.Stop(t.Context()); err != nil {
+			t.Fatalf("protocol %d stop: %v", transcript.protocolVersion, err)
+		}
+		if err := <-server; err != nil {
+			t.Fatalf("protocol %d: %v", transcript.protocolVersion, err)
+		}
+		management.Close()
+	}
+}
+
+func TestLifecycleRetryWaitsForCancelledOperationThenStarts(t *testing.T) {
+	state := testRuntimeState(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	control := NewLifecycleControl()
+	release := make(chan struct{}, 1)
+	started := make(chan struct{})
+	first, err := state.startOrJoinLifecycleControlled(ctx, "session-1", lifecycleKindSuspend, nil, nil, &control,
+		func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(started)
+			<-release
+			return nil, errors.New("original cancelled")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if !control.RequestCancel("test") {
+		t.Fatal("the running lifecycle did not accept the cancellation")
+	}
+	type started2 struct {
+		watch lifecycleWatch
+		err   error
+	}
+	retried := make(chan started2, 1)
+	go func() {
+		watch, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindSuspend,
+			func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				return daemonLifecycleResultDone{}, nil
+			})
+		retried <- started2{watch, err}
+	}()
+	// Rust polls the retry once and sees it pending.
+	select {
+	case <-retried:
+		t.Fatal("the retry was admitted while the cancelled operation still ran")
+	case <-time.After(200 * time.Millisecond):
+	}
+	notifyPermit(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, first); err == nil {
+		t.Fatal("the cancelled operation reported success")
+	}
+	retry := <-retried
+	if retry.err != nil {
+		t.Fatalf("start the retry: %v", retry.err)
+	}
+	result, err := runtimeStateWaitLifecycleResult(ctx, retry.watch)
+	if err != nil {
+		t.Fatalf("the retry failed: %v", err)
+	}
+	if _, done := result.(daemonLifecycleResultDone); !done {
+		t.Fatalf("the retry finished with %#v, want done", result)
+	}
+}
+
+// Hard-won: 848b4781f: direct CLI removal saved config before failing without the daemon database writer.
+func TestRemoveProjectHTTPRemovesMissingDirectoryFromConfigAndRuntimeFeed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_REMOVE_MISSING_PROJECT_RPC"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+
+	writer := store.InstallIsolatedTestWriter()
+	missing := filepath.Join(os.Getenv("MJ_DATA_DIR"), "missing-project-checkout")
+	if _, err := os.Stat(missing); err == nil {
+		t.Fatalf("%s exists", missing)
+	}
+	const bundleID = "missingpath"
+	bundle := core.ProjectBundle{
+		PrimaryRepo: bundleID,
+		Repositories: []core.ProjectRepository{{
+			ID:           bundleID,
+			Github:       nil,
+			Local:        &missing,
+			Destination:  bundleID,
+			GitRef:       nil,
+			MbxNamespace: nil,
+		}},
+	}
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Bundles[bundleID] = bundle
+		return struct{}{}, config.Validate()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StoreCatalogProject(bundleID, &core.ProjectBundleSnapshot{
+		Bundle:           bundle,
+		Identities:       map[string]core.RepositoryIdentity{bundleID: core.RepositoryIdentityLocal{Root: missing}},
+		NetworkSources:   map[string]core.NetworkGitSource{},
+		PlainDirectories: nil,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writer.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := controller.RemoveBundle(bundleID)
+	if err == nil || !strings.Contains(errorChainText(err), "database writer is not available") {
+		t.Fatalf("unexpected removal failure: %v", err)
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := config.Bundles[bundleID]; !kept {
+		t.Fatal("a removal that failed dropped the bundle from the configuration")
+	}
+	installIsolatedWriter(t)
+
+	state := testRuntimeStateLoadingTheStore(t)
+	var replica client.RuntimeReplica
+	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
+	if _, listed := replica.Projection.Metadata.Config.Get().Bundles[bundleID]; !listed {
+		t.Fatal("the runtime feed does not list the project")
+	}
+
+	api := startTestHTTPAPI(t, state)
+	if err := api.HTTP.RemoveProject(t.Context(), bundleID); err != nil {
+		t.Fatalf("remove the project: %v", err)
+	}
+	api.Stop(t)
+
+	feedApply(t, &replica, feedMustChanges(t, state, feedCursor(&replica), false))
+	if _, listed := replica.Projection.Metadata.Config.Get().Bundles[bundleID]; listed {
+		t.Fatal("the runtime feed still lists the removed project")
+	}
+	config, err = core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := config.Bundles[bundleID]; kept {
+		t.Fatal("the configuration still has the removed project")
+	}
+	catalog, err := store.ReadProjectCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range catalog.Projects {
+		if project.BundleID == bundleID {
+			t.Fatal("the project catalog still has the removed project")
+		}
+	}
+}

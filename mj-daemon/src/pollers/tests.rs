@@ -3566,11 +3566,10 @@ fn credential_sync_notices_name_the_session_by_its_listed_title() {
 fn credential_sync_rejects_targets_captured_before_parking_or_replacement() {
     let running = podman_controller(SessionState::Running);
     let target = credential_sync_targets(&running).pop().unwrap();
-    assert!(credential_sync_target_is_current(running, &target));
-    assert!(!credential_sync_target_is_current(
-        podman_controller(SessionState::Parked),
-        &target,
-    ));
+    // The daemon admits a sync only for a target in the list it publishes
+    // (`target_admission`'s `published`), which is built from these records.
+    assert!(credential_sync_targets(&running).contains(&target));
+    assert!(!credential_sync_targets(&podman_controller(SessionState::Parked)).contains(&target));
     let mut replaced = podman_controller(SessionState::Running);
     replaced
         .state
@@ -3582,7 +3581,7 @@ fn credential_sync_rejects_targets_captured_before_parking_or_replacement() {
         container_id: "b".repeat(64),
         workspace_storage: Default::default(),
     }));
-    assert!(!credential_sync_target_is_current(replaced, &target));
+    assert!(!credential_sync_targets(&replaced).contains(&target));
 }
 
 #[test]

@@ -504,6 +504,14 @@ func (s *WatchSender[T]) IsClosed() bool {
 	return s.state.receivers == 0
 }
 
+// ReceiverCount is `Sender::receiver_count`: how many receivers of the
+// channel are alive.
+func (s *WatchSender[T]) ReceiverCount() int {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+	return s.state.receivers
+}
+
 // Closed is closed once every receiver was dropped (`Sender::closed`). A
 // sender with no receiver yet reports closed immediately.
 func (s *WatchSender[T]) Closed() <-chan struct{} {

@@ -331,7 +331,8 @@ impl RuntimeState {
         work: LifecycleWork,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StartedLifecycle>> + Send + '_>>
     {
-        Box::pin(async move {
+        let refused_session_id = session_id.clone();
+        let admission = Box::pin(async move {
             let mut revisions = self.revisions.subscribe();
             let ticket = Arc::new(());
             let _queued = LifecycleIntent {
@@ -547,6 +548,17 @@ impl RuntimeState {
                     () = cancellation => {}
                 }
             }
+        });
+        Box::pin(async move {
+            let admitted = admission.await;
+            // A suspend refused here never reaches the lifecycle task, whose
+            // completion logs the refusals that happen after admission.
+            if kind == LifecycleKind::Suspend
+                && let Err(error) = &admitted
+            {
+                tracing::info!(session_id = %refused_session_id, ?kind, %error, "suspend refused");
+            }
+            admitted
         })
     }
 
@@ -1258,7 +1270,15 @@ impl RuntimeState {
                             .lifecycle
                             .get(&operation_session_id)
                             .and_then(|active| active.control.cancel_cause());
-                        if !lifecycle_was_accepted && error.refusal.is_some() {
+                        if !lifecycle_was_accepted
+                            && error.refusal.is_some()
+                            && kind == LifecycleKind::Suspend
+                        {
+                            // Every suspend refusal, whether the daemon's own checks or the
+                            // worker's idle reservation refused it, so its reason can be read
+                            // from the log afterward.
+                            tracing::info!(session_id = %operation_session_id, ?kind, reference = %operation_reference, %error, "suspend refused");
+                        } else if !lifecycle_was_accepted && error.refusal.is_some() {
                             tracing::debug!(session_id = %operation_session_id, ?kind, reference = %operation_reference, %error, "lifecycle operation refused");
                         } else if kind == LifecycleKind::ArchiveStopped {
                             // The archive batch reports errors, including those

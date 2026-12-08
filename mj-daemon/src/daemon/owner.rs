@@ -34,23 +34,39 @@ impl PollableWorkerInputs {
     // Credentials use the session's route and its ancestor chain. Unrelated
     // record changes must not invalidate a session already admitted to sync.
     fn session_is_current(&self, owner: &RuntimeStateOwner, session_id: &str) -> bool {
-        if self
+        mj_core::credentials::session_admission(&self.session_facts(owner, session_id))
+            .is_admitted()
+    }
+
+    /// What the daemon knows of the session, read once from its committed
+    /// state. `target_admission` decides from these facts alone.
+    fn session_facts(
+        &self,
+        owner: &RuntimeStateOwner,
+        session_id: &str,
+    ) -> mj_core::credentials::TargetFacts {
+        let mut facts = mj_core::credentials::TargetFacts::current();
+        facts.listed = self
             .ids
             .binary_search_by(|id| id.as_str().cmp(session_id))
-            .is_err()
-            || owner.worker_is_owned(session_id)
-            || owner.in_progress_close_kind(session_id).is_some()
-            || self.moves.get(session_id)
-                != owner
-                    .committed()
-                    .and_then(|committed| committed.moves.get(session_id))
-            || self
-                .moves
-                .get(session_id)
-                .is_some_and(move_fences_in_place_credentials)
-        {
-            return false;
-        }
+            .is_ok();
+        facts.worker_owned = owner.worker_is_owned(session_id);
+        facts.closing = owner.in_progress_close_kind(session_id).is_some();
+        facts.move_changed = self.moves.get(session_id)
+            != owner
+                .committed()
+                .and_then(|committed| committed.moves.get(session_id));
+        facts.move_fenced = self
+            .moves
+            .get(session_id)
+            .is_some_and(move_fences_in_place_credentials);
+        facts.records_changed = !self.records_are_current(owner, session_id);
+        facts
+    }
+
+    /// The session's environment owner, its record and its ancestors' records
+    /// and configuration are the ones the targets were published from.
+    fn records_are_current(&self, owner: &RuntimeStateOwner, session_id: &str) -> bool {
         let state = &owner.controller.state;
         let environment_owner = self.records.environment_owner_id(session_id);
         if environment_owner != state.environment_owner_id(session_id)
@@ -847,22 +863,30 @@ impl RuntimeState {
         ids.into_iter()
             .filter(|id| !present(id))
             .map(|id| {
-                let reason = match owner.controller.state.sessions.get(id) {
-                    None => "session record is absent",
-                    Some(record) if record.last_profile != profile_id => "session changed profiles",
+                use mj_core::credentials::RecordFacts;
+                let record = owner.controller.state.sessions.get(id);
+                let mut facts = mj_core::credentials::TargetFacts::current();
+                facts.record = match record {
+                    None => RecordFacts::Absent,
+                    Some(record) if record.last_profile != profile_id => RecordFacts::OtherProfile,
                     Some(record) if record.state == SessionState::Disconnected => {
-                        "session is disconnected"
+                        RecordFacts::Disconnected
                     }
                     Some(record) if !crate::pollers::session_target_is_pollable(record) => {
-                        "session has no pollable worker"
+                        RecordFacts::NotPollable
                     }
-                    Some(_) if owner.in_progress_close_kind(id).is_some() => "session is closing",
-                    Some(_) if owner.worker_is_owned(id) => "lifecycle operation owns the worker",
-                    Some(_) if !owner.controller.config.profiles.contains_key(profile_id) => {
-                        "profile is missing"
-                    }
-                    Some(_) => {
-                        "no published credential target for this worker's staged home and route"
+                    Some(_) => RecordFacts::Present,
+                };
+                facts.closing = owner.in_progress_close_kind(id).is_some();
+                facts.worker_owned = owner.worker_is_owned(id);
+                facts.profile_missing = !owner.controller.config.profiles.contains_key(profile_id);
+                // The caller asks about sessions that are not in the published
+                // list.
+                facts.published = false;
+                let reason = match mj_core::credentials::target_admission(&facts) {
+                    mj_core::credentials::TargetAdmission::Defer(deferral) => deferral.reason(),
+                    mj_core::credentials::TargetAdmission::Admit => {
+                        unreachable!("an unpublished target is never admitted")
                     }
                 };
                 (id.to_owned(), reason)
@@ -912,26 +936,21 @@ impl RuntimeState {
     ) -> Result<bool> {
         let owner = self.owner();
         owner.ensure_available()?;
-        Ok(owner
-            .credential_inputs
-            .as_ref()
-            .is_some_and(|(prepared, closing)| {
-                !closing.effective.contains_key(&target.session_id)
-                    && prepared.session_is_current(&owner, &target.session_id)
-                    && owner
-                        .controller
-                        .state
-                        .sessions
-                        .get(&target.session_id)
-                        .is_some_and(|session| {
-                            self.session_manager.credential_wakes.profile_is_current(
-                                session,
-                                &owner.controller.config,
-                                target.skips_login_file_sync,
-                            )
-                        })
-                    && self.credential_targets.borrow().contains(target)
-            }))
+        let Some((prepared, closing)) = owner.credential_inputs.as_ref() else {
+            return Ok(false);
+        };
+        let mut facts = prepared.session_facts(&owner, &target.session_id);
+        facts.closing |= closing.effective.contains_key(&target.session_id);
+        let session = owner.controller.state.sessions.get(&target.session_id);
+        facts.ownership_current = session.is_some_and(|session| {
+            self.session_manager.credential_wakes.profile_is_current(
+                session,
+                &owner.controller.config,
+                target.skips_login_file_sync,
+            )
+        });
+        facts.published = self.credential_targets.borrow().contains(target);
+        Ok(mj_core::credentials::target_admission(&facts).is_admitted())
     }
 
     pub(crate) fn subagent_report_parent_ids(&self) -> Vec<String> {

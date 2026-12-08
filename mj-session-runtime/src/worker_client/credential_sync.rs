@@ -3,7 +3,8 @@ use crate::session_manager::{RelayConnectionJob, RelayJobDeferred, SessionManage
 use futures::StreamExt;
 use mj_core::config::harness_authentication_marker;
 use mj_core::credentials::{
-    LoginDeliveryState, RejectedLogins, credential_copy_for_harness, credential_holds_refresh_token,
+    LoginDeliveryState, LoginEnd, LoginReply, LoginStep, LoginView, PinnedReading, RefusalEvidence,
+    RejectedLogins, credential_holds_refresh_token, desired_login, locked_evidence, login_step,
 };
 
 type DeliveryRegistry = Arc<std::sync::Mutex<RejectedLogins>>;
@@ -519,13 +520,15 @@ pub struct CredentialSyncCoordinator {
 }
 
 impl CredentialSyncCoordinator {
+    /// A coordinator with no daemon owner, for test fixtures only: it admits
+    /// the sessions a fixture says are current and nothing else.
     #[doc(hidden)]
     pub fn spawn() -> Self {
-        Self::spawn_inner(
+        Self::spawn_ownerless_with_registry(
             SessionRelays::Direct,
-            None,
             unknown_slopcop_login,
             SYNC_INTERVAL,
+            Default::default(),
         )
     }
 
@@ -533,7 +536,12 @@ impl CredentialSyncCoordinator {
     /// `retry` instead of after the sync interval.
     #[cfg(test)]
     pub fn spawn_with_renewal_retry(retry: Duration) -> Self {
-        Self::spawn_inner(SessionRelays::Direct, None, unknown_slopcop_login, retry)
+        Self::spawn_ownerless_with_registry(
+            SessionRelays::Direct,
+            unknown_slopcop_login,
+            retry,
+            Default::default(),
+        )
     }
 
     pub fn spawn_guarded(
@@ -543,29 +551,47 @@ impl CredentialSyncCoordinator {
     ) -> Self {
         Self::spawn_with_registry(
             SessionRelays::Actors(manager),
-            Some(runtime),
+            runtime,
             mj_core::slopcop::host_login,
             SYNC_INTERVAL,
             rejected,
         )
     }
 
-    fn spawn_inner(
+    /// A coordinator with no owner. Only a test fixture may make one: in
+    /// any other process it is refused, because with no owner to ask, no
+    /// target could be told from one a lifecycle has since parked or moved.
+    #[doc(hidden)]
+    pub fn spawn_ownerless_with_registry(
         relays: SessionRelays,
-        runtime: Option<Arc<dyn CredentialSyncRuntime>>,
         slopcop_login: SlopcopLoginSource,
         renewal_retry: Duration,
+        rejected: DeliveryRegistry,
     ) -> Self {
-        Self::spawn_with_registry(
-            relays,
-            runtime,
-            slopcop_login,
-            renewal_retry,
-            Default::default(),
-        )
+        assert!(
+            cfg!(test) || mj_core::test_hooks::test_fixtures_enabled(),
+            "a credential sync coordinator needs its daemon owner outside a test fixture"
+        );
+        Self::spawn_coordinator(relays, None, slopcop_login, renewal_retry, rejected)
     }
 
     pub fn spawn_with_registry(
+        relays: SessionRelays,
+        runtime: Arc<dyn CredentialSyncRuntime>,
+        slopcop_login: SlopcopLoginSource,
+        renewal_retry: Duration,
+        rejected: DeliveryRegistry,
+    ) -> Self {
+        Self::spawn_coordinator(
+            relays,
+            Some(runtime),
+            slopcop_login,
+            renewal_retry,
+            rejected,
+        )
+    }
+
+    fn spawn_coordinator(
         relays: SessionRelays,
         runtime: Option<Arc<dyn CredentialSyncRuntime>>,
         slopcop_login: SlopcopLoginSource,
@@ -1465,39 +1491,30 @@ fn joined_failures(failures: &[StepFailure]) -> Option<String> {
     (!unique.is_empty()).then(|| unique.join("; "))
 }
 
-// Without a daemon to say which sessions are current, a test run has every
-// session current on its thread, unless it sets this to false (then the
-// session records on disk decide).
+// With no daemon owner to say which sessions are current, nothing is admitted.
+// A test fixture says so for its thread: every session is current by default
+// in a test build, and a test sets `Some(false)` for a session that is not, or
+// `None` for the production shape.
 thread_local! {
-    pub(super) static SESSIONS_ARE_CURRENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(super) static SESSIONS_ARE_CURRENT: std::cell::Cell<Option<bool>> = std::cell::Cell::new(
+        (cfg!(test) || mj_core::test_hooks::test_fixtures_enabled()).then_some(true),
+    );
 }
 
 /// Whether the session is still the one this target describes. A lifecycle
-/// may have completed since the dashboard published its target list.
+/// may have completed since the dashboard published its target list. The
+/// daemon answers from one owner read through `target_admission`.
 async fn target_is_current(
     runtime: Option<&Arc<dyn CredentialSyncRuntime>>,
     target: &CredentialSyncTarget,
 ) -> Result<bool> {
-    if let Some(runtime) = runtime {
-        return runtime.credential_target_is_current(target);
+    match runtime {
+        Some(runtime) => runtime.credential_target_is_current(target),
+        None => Ok(mj_core::credentials::ownerless_admission(
+            SESSIONS_ARE_CURRENT.with(std::cell::Cell::get),
+        )
+        .is_admitted()),
     }
-    if (cfg!(test) || mj_core::test_hooks::test_fixtures_enabled())
-        && SESSIONS_ARE_CURRENT.with(std::cell::Cell::get)
-    {
-        return Ok(true);
-    }
-    let candidate = target.clone();
-    mj_core::runtime::spawn_blocking(move || {
-        // Read only: cancellation may leave this blocking read finishing
-        // after admission has been released.
-        let config = mj_core::config::Config::load()?;
-        let state = crate::database::load_state()?;
-        Ok::<_, anyhow::Error>(super::credential_sync_target_is_current(
-            &config, state, &candidate,
-        ))
-    })
-    .await
-    .context("reload credential sync target")?
 }
 
 /// One session's reconciliation in one pass. `reported` says an earlier pass
@@ -2442,7 +2459,11 @@ pub async fn current_claude_access_token(
     profile: &mj_core::config::HarnessProfile,
 ) -> Option<String> {
     if profile.kind != mj_core::config::HarnessKind::Claude
-        || !profile.auth_scheme().uses_native_login_file()
+        || !mj_core::credentials::custody_machine::copied_login_custody(
+            profile.kind,
+            (&profile.auth_scheme()).into(),
+        )
+        .holds_pullable_copy()
     {
         return None;
     }
@@ -2917,16 +2938,19 @@ pub async fn reconcile_on(
                 // holds the same bytes. The pinned reading was taken after
                 // this failure, so evidence from an earlier failure's pass
                 // can never count. Otherwise the verdict is unknown.
-                *current_access_token = canonical
-                    .pinned
-                    .as_ref()
-                    .filter(|pinned| {
-                        login.read_under_lock
-                            || (pinned.read_under_lock && pinned.bytes == login.bytes)
-                    })
-                    .and_then(|_| {
-                        mj_core::credentials::claude_access_token_fingerprint(&login.bytes)
-                    });
+                let login_token = canonical.pinned.as_ref().and_then(|_| {
+                    mj_core::credentials::claude_access_token_fingerprint(&login.bytes)
+                });
+                *current_access_token = locked_evidence(&RefusalEvidence {
+                    failed: None,
+                    login_token: login_token.as_deref(),
+                    login_under_lock: login.read_under_lock,
+                    pinned: canonical.pinned.as_ref().map(|pinned| PinnedReading {
+                        under_lock: pinned.read_under_lock,
+                        same_bytes: pinned.bytes == login.bytes,
+                    }),
+                })
+                .map(str::to_owned);
                 match reconcile_credentials_observed(
                     client,
                     target,
@@ -3503,113 +3527,134 @@ async fn reconcile_credentials_observed(
         // What the session should hold: the profile's login, as a harness may
         // hold it. For Claude that omits the refresh token, so the copy can
         // never spend the grant the daemon alone refreshes (#1490).
-        let desired_bytes = if kind.copies_omit_refresh_token() {
-            credential_copy_for_harness(kind, &bytes).into_owned()
-        } else {
-            bytes.clone()
+        let (desired_bytes, desired) = desired_login(kind, &current, &bytes);
+        let view = LoginView {
+            kind,
+            canonical: &current,
+            desired: &desired,
+            session: &session,
+            unchanged,
         };
-        let desired = if current.present {
-            CredentialSnapshot::of(kind, &desired_bytes)
-        } else {
-            CredentialSnapshot::absent()
-        };
-        match session_copy_action(kind, &current, &desired, &session) {
-            SyncAction::None => {
-                if current.present
-                    && session.present
-                    && current.fingerprint != session.fingerprint
-                    && current.freshness_epoch_ms.is_none()
-                    && session.freshness_epoch_ms.is_none()
-                {
-                    tracing::warn!(
-                        session_id = %target.session_id,
-                        profile_id = %target.profile_id,
-                        "credential copies differ but neither reports a refresh time; leaving both alone"
-                    );
+        // Every decision after a reply is `login_step`'s; this loop only
+        // performs the request it asks for.
+        let mut step = login_step(&view, LoginReply::Observed);
+        let mut pushed = None;
+        loop {
+            match step {
+                LoginStep::Done(end) => {
+                    return match end {
+                        LoginEnd::InSync {
+                            unchanged,
+                            unordered,
+                        } => {
+                            if unordered {
+                                tracing::warn!(
+                                    session_id = %target.session_id,
+                                    profile_id = %target.profile_id,
+                                    "credential copies differ but neither reports a refresh time; leaving both alone"
+                                );
+                            }
+                            Ok(unchanged.then_some(current))
+                        }
+                        LoginEnd::Pushed => Ok(None),
+                        LoginEnd::PushMismatch => Err(login_install_mismatch(
+                            owner,
+                            target,
+                            &bytes,
+                            pushed.expect("a push precedes a mismatch"),
+                        )),
+                        LoginEnd::CopyIgnored => {
+                            tracing::debug!(
+                                session_id = %target.session_id,
+                                profile_id = %target.profile_id,
+                                "the session's credential copy expires later but holds no refresh token; leaving both alone"
+                            );
+                            Ok(None)
+                        }
+                        LoginEnd::Pulled => Ok(None),
+                        LoginEnd::NoProgress => Err(anyhow!(
+                            "profile {} retained its credentials without accepting the newer session login or observing a changed snapshot",
+                            target.profile_id
+                        )),
+                    };
                 }
-                // Only this original, identical snapshot can identify the login
-                // the failing session held. A concurrent refresh is not evidence
-                // that the newly observed login was refused. A copy without the
-                // refresh token holds the same login.
-                return Ok((unchanged
-                    && current.present
-                    && session.present
-                    && session.fingerprint == desired.fingerprint)
-                    .then_some(current));
-            }
-            SyncAction::Push => {
-                let installed = client
-                    .install_credentials(&desired_bytes)
-                    .await
-                    .context("push profile login")?;
-                if installed.present && installed.fingerprint == desired.fingerprint {
-                    log_credential_transfer("pushed", target, &session, &installed);
-                    actions.push(CredentialSyncAction::Pushed);
-                    return Ok(None);
-                }
-                if session_copy_action(kind, &current, &desired, &installed) != SyncAction::Pull {
-                    return Err(login_install_mismatch(owner, target, &bytes, installed));
-                }
-                session = installed;
-                continue;
-            }
-            SyncAction::Pull => {
-                let received = client.read_credentials().await?;
-                validate_credential_payload(kind, &received).with_context(|| {
-                    format!(
-                        "session {} returned an unusable credential file",
-                        target.session_id
-                    )
-                })?;
-                let incoming = CredentialSnapshot::of(kind, &received);
-                // A copy without the refresh token cannot become the
-                // profile's login, however late it expires, nor bring back a
-                // login the host no longer has (a logout).
-                if kind.copies_omit_refresh_token()
-                    && !credential_holds_refresh_token(kind, &received)
-                {
-                    tracing::debug!(
-                        session_id = %target.session_id,
-                        profile_id = %target.profile_id,
-                        "the session's credential copy expires later but holds no refresh token; leaving both alone"
-                    );
-                    return Ok(None);
-                }
-                // Into where the profile's login is kept: its file, or on a
-                // Mac the Keychain (#1491 review: a session that refreshed
-                // the shared grant holds the only live refresh token).
-                let installed = match owner {
-                    Some(owner) => owner.adopt(target, &received).await,
-                    None => access.install_if_newer(kind, &received).await,
-                }
-                .with_context(|| {
-                    format!(
-                        "install fresher credentials from session {} for profile {}",
-                        target.session_id, target.profile_id
-                    )
-                })?;
-                if installed.installed {
-                    log_credential_transfer("pulled", target, &current, &installed.snapshot);
-                    actions.push(CredentialSyncAction::Pulled);
-                    if !kind.copies_omit_refresh_token() {
-                        return Ok(None);
+                LoginStep::Push => {
+                    let installed = client
+                        .install_credentials(&desired_bytes)
+                        .await
+                        .context("push profile login")?;
+                    // What is reported comes from `login_step`'s answer alone.
+                    step = login_step(&view, LoginReply::Installed(&installed));
+                    if step == LoginStep::Done(LoginEnd::Pushed) {
+                        log_credential_transfer("pushed", target, &session, &installed);
+                        actions.push(CredentialSyncAction::Pushed);
                     }
-                    // The adopted login still sits in the session with its
-                    // refresh token: fall through to reread the profile and
-                    // push the copy without it back.
-                } else {
-                    anyhow::ensure!(
-                        installed.snapshot != current || incoming != session,
-                        "profile {} retained its credentials without accepting the newer session login or observing a changed snapshot",
-                        target.profile_id
+                    pushed = Some(installed);
+                }
+                LoginStep::Pull => {
+                    let received = client.read_credentials().await?;
+                    validate_credential_payload(kind, &received).with_context(|| {
+                        format!(
+                            "session {} returned an unusable credential file",
+                            target.session_id
+                        )
+                    })?;
+                    let incoming = CredentialSnapshot::of(kind, &received);
+                    step = login_step(
+                        &view,
+                        LoginReply::Received {
+                            incoming: &incoming,
+                            holds_refresh_token: credential_holds_refresh_token(kind, &received),
+                        },
                     );
-                    session = incoming;
+                    if step == LoginStep::Adopt {
+                        // Into where the profile's login is kept: its file, or
+                        // on a Mac the Keychain (#1491 review: a session that
+                        // refreshed the shared grant holds the only live
+                        // refresh token).
+                        let installed = match owner {
+                            Some(owner) => owner.adopt(target, &received).await,
+                            None => access.install_if_newer(kind, &received).await,
+                        }
+                        .with_context(|| {
+                            format!(
+                                "install fresher credentials from session {} for profile {}",
+                                target.session_id, target.profile_id
+                            )
+                        })?;
+                        if installed.installed {
+                            log_credential_transfer(
+                                "pulled",
+                                target,
+                                &current,
+                                &installed.snapshot,
+                            );
+                            actions.push(CredentialSyncAction::Pulled);
+                        }
+                        step = login_step(
+                            &view,
+                            LoginReply::Adopted {
+                                incoming: &incoming,
+                                installed: installed.installed,
+                                retained: &installed.snapshot,
+                            },
+                        );
+                    }
+                }
+                LoginStep::Adopt => unreachable!("an adoption follows a received copy"),
+                LoginStep::Reread {
+                    session: next,
+                    pulled: _,
+                } => {
+                    // A destination retained a different generation. Reconcile
+                    // that actual state now, rather than turning a stale
+                    // decision into a clean check. Every repeat follows a
+                    // changed snapshot; no lock spans relay I/O.
+                    session = next;
+                    break;
                 }
             }
         }
-        // A destination retained a different generation. Reconcile that actual
-        // state now, rather than turning a stale decision into a clean check.
-        // Every repeat follows a changed snapshot; no lock spans relay I/O.
         unchanged = false;
         (current, bytes) = match owner {
             Some(owner) => {
@@ -3652,38 +3697,6 @@ fn login_install_mismatch(
             );
     }
     anyhow!("{reason}")
-}
-
-/// Which way a session's copy and the profile's login converge. `desired` is
-/// the profile's login as the session may hold it.
-///
-/// A harness whose copies omit the refresh token never lets a copy replace the
-/// profile unless it is strictly newer (it carries its own login): a copy that
-/// merely expires later has no refresh token to adopt. Otherwise the session
-/// is pushed whenever it differs from `desired`, so a copy staged before that
-/// rule, which still holds the refresh token, converges at the same expiry.
-fn session_copy_action(
-    kind: mj_core::config::HarnessKind,
-    canonical: &CredentialSnapshot,
-    desired: &CredentialSnapshot,
-    session: &CredentialSnapshot,
-) -> SyncAction {
-    let action = reconcile(canonical, session);
-    if !kind.copies_omit_refresh_token() || action == SyncAction::Pull {
-        return action;
-    }
-    if !canonical.present {
-        return action;
-    }
-    if !session.present {
-        return SyncAction::Push;
-    }
-    if session.fingerprint == desired.fingerprint
-        || (canonical.freshness_epoch_ms.is_none() && session.freshness_epoch_ms.is_none())
-    {
-        return SyncAction::None;
-    }
-    SyncAction::Push
 }
 
 /// Record which way a login moved, never its bytes.

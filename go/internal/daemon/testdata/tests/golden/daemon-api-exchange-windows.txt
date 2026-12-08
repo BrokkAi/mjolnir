@@ -1,0 +1,244 @@
+[
+  {
+    "path": "/api/v1/machines/build-cache/preview",
+    "request": {
+      "machine": {
+        "kind": "aws-ec2",
+        "region": "test-region",
+        "launch_template": "test-template",
+        "ssh_user": "test",
+        "address_source": "public-dns"
+      }
+    },
+    "reply": {
+      "Ok": [
+        null,
+        false
+      ]
+    }
+  },
+  {
+    "path": "/api/v1/machines/build-cache/install",
+    "request": {
+      "machine": {
+        "kind": "aws-ec2",
+        "region": "test-region",
+        "launch_template": "test-template",
+        "ssh_user": "test",
+        "address_source": "public-dns"
+      }
+    },
+    "reply": {
+      "Err": "this machine has no persistent container host where mbx can be installed"
+    }
+  },
+  {
+    "path": "/api/v1/archives/sizes",
+    "request": {
+      "paths": {
+        "archived": "<server>/daemon-only.tar",
+        "missing": "<server>/missing.tar",
+        "unreadable": "<server>/daemon-only.tar/invalid\u0000archive"
+      }
+    },
+    "reply": {
+      "Ok": {
+        "archived": {
+          "Ok": 20
+        },
+        "missing": {
+          "Ok": null
+        },
+        "unreadable": {
+          "Err": "<archive metadata error>"
+        }
+      }
+    }
+  },
+  {
+    "path": "/api/v1/machines/targets/test",
+    "request": {
+      "target_id": "missing"
+    },
+    "reply": {
+      "Err": "unknown target template \"missing\""
+    }
+  },
+  {
+    "path": "/api/v1/profiles/login-statuses",
+    "request": null,
+    "reply": {
+      "Ok": {
+        "agent": "SignedOut",
+        "ready": "SignedOut"
+      }
+    }
+  },
+  {
+    "path": "/api/v1/terminal/availability/check",
+    "request": null,
+    "reply": {
+      "Ok": null
+    }
+  },
+  {
+    "path": "/api/v1/setup/discover",
+    "request": {
+      "scope": "Profiles",
+      "machines": []
+    },
+    "reply": {
+      "Ok": {
+        "scope": "Profiles",
+        "config": {
+          "version": 25,
+          "review": {
+            "reviewers": []
+          }
+        },
+        "profile_readiness": {},
+        "rejected_runtimes": [],
+        "machines": []
+      }
+    }
+  },
+  {
+    "path": "/api/v1/setup/discover",
+    "request": {
+      "scope": "Runtimes",
+      "machines": []
+    },
+    "reply": {
+      "Ok": {
+        "scope": "Runtimes",
+        "config": {
+          "version": 25,
+          "review": {
+            "reviewers": []
+          }
+        },
+        "profile_readiness": {},
+        "rejected_runtimes": [
+          {
+            "kind": "podman",
+            "label": "Podman",
+            "detail": "Mjolnir's local Podman target requires Linux or WSL2.",
+            "remediation": null
+          }
+        ],
+        "machines": []
+      }
+    }
+  },
+  {
+    "path": "/api/v1/projects/directories/check",
+    "request": {
+      "paths": [
+        "<server>/server-only-project",
+        "<server>/absent"
+      ]
+    },
+    "reply": {
+      "Ok": [
+        [
+          "<server>/server-only-project",
+          true
+        ],
+        [
+          "<server>/absent",
+          false
+        ]
+      ]
+    }
+  },
+  {
+    "path": "/api/v1/setup/path/resolve",
+    "request": {
+      "machine": {
+        "kind": "local"
+      },
+      "source": "<server>/server-only-project"
+    },
+    "reply": {
+      "Ok": "<server>/server-only-project"
+    }
+  },
+  {
+    "path": "/api/v1/mounts/source/validate",
+    "request": {
+      "target_id": "missing",
+      "source": "<server>/server-only-project"
+    },
+    "reply": {
+      "Err": "Unknown path target"
+    }
+  },
+  {
+    "path": "/api/v1/mounts/session/validate",
+    "request": {
+      "target_id": "missing",
+      "mounts": [
+        {
+          "source": "<server>/server-only-project",
+          "destination": "/project",
+          "read_only": true
+        }
+      ]
+    },
+    "reply": {
+      "Ok": [
+        "<server>/server-only-project",
+        "unknown target template \"missing\""
+      ]
+    }
+  },
+  {
+    "path": "/api/v1/machines/container-path/resolve",
+    "request": {
+      "target_id": "local",
+      "source": "<server>/server-only-project"
+    },
+    "reply": {
+      "Ok": "<server>/server-only-project"
+    }
+  },
+  {
+    "path": "/api/v1/projects/directory/validate",
+    "request": {
+      "target_id": "local",
+      "directory": "<server>/server-only-project"
+    },
+    "reply": {
+      "Ok": {
+        "project_directory": "<server>/server-only-project",
+        "managed_worktree": {
+          "available": false,
+          "default_create": false
+        },
+        "remote_repairs": [],
+        "dirty_repositories": [],
+        "remote_repositories": [],
+        "local_changes_excluded": false
+      }
+    }
+  },
+  {
+    "path": "/api/v1/machines/container-path/resolve",
+    "request": {
+      "target_id": "missing",
+      "source": "<server>/server-only-project"
+    },
+    "reply": {
+      "Err": "Unknown path target"
+    }
+  },
+  {
+    "path": "/api/v1/terminal/spinner-style",
+    "request": {
+      "style": "wave"
+    },
+    "reply": {
+      "Ok": null
+    }
+  }
+]

@@ -15052,7 +15052,7 @@ fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
     assert!(
         matches!(
             relay.suspend_busy_reason(None),
-            Some(SuspendBusyReason::UndeliveredMailbox { count: 1 })
+            Some(SuspendBusyReason::UndeliveredMailbox { count: 1, .. })
         ),
         "state: {:#?}",
         relay.operational_state()
@@ -15234,9 +15234,11 @@ fn reserve_suspend_recheck_rejects_spoiled_or_cancelled_cut() {
         };
         assert!(
             match case {
-                0 => matches!(reason, R::RunningOrStartingTurn),
+                0 =>
+                    matches!(reason, R::RunningOrStartingTurn { detail: Some(ref d) } if d == "relay state changed while suspend was checking the session"),
                 1 => matches!(reason, R::BackgroundTask { .. }),
-                _ => matches!(reason, R::ActiveCheckpointBarrier),
+                _ =>
+                    matches!(reason, R::ActiveCheckpointBarrier { detail: Some(ref d) } if d == "this suspend reservation was already cancelled or released; a new mj suspend starts a fresh request"),
             },
             "{reason:?}"
         );
@@ -15269,10 +15271,63 @@ fn reserve_suspend_recheck_refuses_buffered_turn_before_barrier_ready() {
         RelayResponseBody::Ok {
             payload: RelayResponsePayload::SuspendReservation {
                 ordinal: None,
-                refused: Some(mj_core::relay::SuspendBusyReason::RunningOrStartingTurn)
+                refused: Some(mj_core::relay::SuspendBusyReason::RunningOrStartingTurn {
+                    detail: Some(_)
+                })
             }
         }
     ));
+}
+
+// Hard-won: #1846: idle sessions refused suspend while the last turn's assessment stayed Pending or Failed.
+#[test]
+fn reserve_suspend_accepts_an_idle_session_with_an_unclassified_assessment() {
+    use mj_core::assessment::Status;
+    for failed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        submit_relay(&mut relay, "user-turn", prompt("Do the work."));
+        relay.claim_pending_commands(true).unwrap();
+        finish_prompt(&mut relay, "user-turn");
+        relay.prepare_pending_assessment().unwrap();
+        if failed {
+            let (revision, _, _) = relay.pending_replied_verdict().unwrap();
+            relay
+                .fail_turn_assessment(revision, "classifier_error")
+                .unwrap();
+        }
+        let expected = if failed {
+            Status::Failed
+        } else {
+            Status::Pending
+        };
+        assert_eq!(relay.snapshot.assessment.as_ref().unwrap().status, expected);
+        assert!(relay.operational_state().retry_assessment_pending);
+
+        let response = relay.handle(relay_request(
+            "reserve",
+            RelayRequest::ReserveSuspendIdle {
+                command_id: "suspend-command".into(),
+            },
+        ));
+        assert!(
+            matches!(
+                response.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::SuspendReservation {
+                        ordinal: Some(_),
+                        refused: None
+                    }
+                }
+            ),
+            "failed={failed}: {response:?}"
+        );
+        // The assessment stays in the durable snapshot for the resumed worker.
+        assert_eq!(relay.snapshot.assessment.as_ref().unwrap().status, expected);
+        drop(relay);
+        let relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+        assert_eq!(relay.snapshot.assessment.as_ref().unwrap().status, expected);
+    }
 }
 
 // Hard-won: #1765: suspend must refuse work instead of interrupting it.
@@ -15346,15 +15401,16 @@ fn reserve_suspend_refuses_each_busy_state_without_mutation() {
         };
         assert!(
             match case {
-                0 => matches!(reason, R::RunningOrStartingTurn),
+                0 =>
+                    matches!(reason, R::RunningOrStartingTurn { detail: Some(ref d) } if d == "execution is not idle"),
                 1 => matches!(reason, R::BackgroundTask { .. }),
-                2 => matches!(reason, R::UnknownBackgroundWork),
+                2 => matches!(reason, R::UnknownBackgroundWork { detail: Some(_) }),
                 3 => matches!(reason, R::QueuedPrompts { .. }),
                 4 => matches!(reason, R::UndeliveredMailbox { .. }),
-                5 | 7 => matches!(reason, R::ReviewInProgress),
-                6 | 9 => matches!(reason, R::RunningOrStartingTurn),
-                8 => matches!(reason, R::UndeliveredMailbox { count: 1 }),
-                10 => matches!(reason, R::UnknownBackgroundWork),
+                5 | 7 => matches!(reason, R::ReviewInProgress { .. }),
+                6 | 9 => matches!(reason, R::RunningOrStartingTurn { detail: Some(_) }),
+                8 => matches!(reason, R::UndeliveredMailbox { count: 1, .. }),
+                10 => matches!(reason, R::UnknownBackgroundWork { detail: Some(_) }),
                 _ => unreachable!(),
             },
             "case {case}: {reason:?}, state: {:#?}",
