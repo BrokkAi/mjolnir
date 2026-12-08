@@ -190,3 +190,42 @@ func materializedAt(ordinal uint64) core.MaterializedSession {
 	materialized.AppliedEventDigest = fmt.Sprintf("digest-%d", ordinal)
 	return materialized
 }
+
+// moveRecoveryFixtureS2 is `move_recovery_fixture`: a cancelled Move with the
+// private fields a recovery projection must not publish.
+func moveRecoveryFixtureS2() core.MoveOperation {
+	destinationProfile, destinationTarget := "destination-profile", "destination-target"
+	destinationMounts := []core.AdditionalMount{{Source: "/destination/source", Destination: "/destination/target", Access: core.MountAccessRo}}
+	nativeSessionID, failure := "private-native-id", "private path and token"
+	return core.MoveOperation{
+		AcknowledgeInterruption: false,
+		InPlaceState:            core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced},
+		InPlace:                 false,
+		SourceCheckpointOnly:    false,
+		OperationID:             "move-1",
+		Selection: core.MoveSelection{
+			ClearResourceAllocation: true,
+			SessionID:               "session-1",
+			ProfileID:               &destinationProfile,
+			TargetTemplateID:        &destinationTarget,
+			AdditionalMounts:        &destinationMounts,
+		},
+		SourceProfileID:        "source-profile",
+		SourceTargetTemplateID: "source-target",
+		SourceNativeSessionID:  &nativeSessionID,
+		SourceAdditionalMounts: []core.AdditionalMount{{Source: "/source/source", Destination: "/source/target", Access: core.MountAccessCow}},
+		SourceResourceAllocation: core.SessionResourceAllocationContainer{
+			Cpus:        2,
+			MemoryBytes: 4096,
+		},
+		ConfigurationFingerprint: "private-fingerprint",
+		Queue:                    core.ResumeQueueDispositionStart,
+		Phase:                    core.MovePhaseCancelled,
+		QueueAdmissionStarted:    false,
+		QueueAdmissionFinished:   false,
+		CancellationRequested:    true,
+		CreatedAt:                "now",
+		UpdatedAt:                "now",
+		Error:                    &failure,
+	}
+}
