@@ -626,6 +626,7 @@ func emptyCollection[T any](value T) T {
 		if reflected.IsNil() {
 			reflected.Set(reflect.MakeMap(reflected.Type()))
 		}
+	default:
 	}
 	return value
 }

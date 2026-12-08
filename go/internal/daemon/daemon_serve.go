@@ -141,6 +141,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 		case client.DaemonActionPing, client.DaemonActionStatus, client.DaemonActionStop,
 			client.DaemonActionPrepareUpgrade, client.DaemonActionUpgradeBlockers, client.DaemonActionLaunchIdentity:
 			isManagement = true
+		default:
 		}
 		var result client.DaemonResult[client.DaemonReply]
 		if prove, ok := request.Action.(client.DaemonActionProveIdentity); ok {

@@ -139,6 +139,7 @@ func verdJoinHeldSubmissions(manager *testRemoteManager, failures []client.Submi
 		case sessionruntime.RemoteSessionRequestStopBackgroundTask:
 			manager.stoppedTasks = append(manager.stoppedTasks, request.BackgroundTaskID)
 			request.Reply.Send(nil)
+		default:
 		}
 	}
 	var accepted []acceptedSubmission

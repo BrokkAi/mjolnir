@@ -556,6 +556,7 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, prepar
 			return nil, errors.New("your review has no verdict yet; wait for it, address it, then hand back")
 		case childReviewUnknown:
 			return nil, errors.New("Mjolnir is restarting and cannot check your review yet; call handback again in a moment")
+		case childReviewClosed:
 		}
 		if relation.Orchestrator {
 			active, err := a.orchestratorActiveChildren(ctx, childID)

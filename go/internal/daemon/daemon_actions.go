@@ -161,6 +161,7 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 		if !found || !reflect.DeepEqual(current, target) {
 			return 0, core.RefusalPrecondition("notification is no longer current")
 		}
+	default:
 	}
 	var through *uint64
 	var commandOrdinal *uint64
