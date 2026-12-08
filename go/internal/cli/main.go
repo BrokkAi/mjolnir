@@ -784,20 +784,57 @@ func runLoggingPanics(parsed cli, logFile *string) error {
 // (as GOMAXPROCS) is measured when the daemon is ported.
 const maxRuntimeThreads = 16
 
-// run runs the parsed command and the bounded shutdown that follows. The
-// dashboard's startup update check and its detach notice run with the
-// dashboard, which is not ported.
+// run runs the parsed command and the bounded shutdown that follows.
 func run(parsed cli, logFile *string) error {
 	runtime := core.CurrentRuntime()
 	ctx := context.Background()
 	_, daemon := parsed.command.(commandDaemonRun)
-	result := runCommand(ctx, parsed.command, parsed.workspace, parsed.noSplash, logFile)
-	if daemon {
+	var updateNotice controller.StartupUpdateNotice
+	if opensWorkspaceDashboard(parsed.command) {
+		// Interactive dashboard startup is the one place an update may be
+		// checked, prompted for, and applied on every launch. The whole flow
+		// finishes before daemon startup and the TUI takes over the terminal;
+		// a successful upgrade never returns because the process re-execs. A
+		// failure is reported inside the dashboard, which starts regardless.
+		updateNotice = controller.StartupUpdateOutcomeDashboardNotice(controller.CheckPromptAndApply(ctx))
+	}
+	exit, result := runCommandExit(ctx, parsed.command, parsed.workspace, updateNotice, parsed.noSplash, logFile)
+	runtimeShutdownStarted := time.Now()
+	// A dashboard that detached, was interrupted, or hands the terminal to an
+	// upgraded executable has already drained durable mutations and restored
+	// its terminal.
+	var detached *string
+	finishedDashboard := false
+	if result == nil {
+		switch exit := exit.(type) {
+		case dashboardExitDetached:
+			notice := detachNotice(exit.sessions)
+			detached = &notice
+			finishedDashboard = true
+		case dashboardExitInterrupted, dashboardExitRestart:
+			finishedDashboard = true
+		}
+	}
+	switch {
+	case daemon:
 		shutdownDaemonRuntime(runtime)
-	} else {
+	case finishedDashboard:
+		// Do not let disposable blocking reads delay process exit.
+		shutdownDashboardRuntime(runtime)
+		if detached != nil {
+			fmt.Println(*detached)
+		}
+	default:
 		core.Shutdown(runtime, core.BlockingWorkAwait{}, runtimeShutdownGrace)
 	}
-	return result
+	logQuitTimings(runtimeShutdownStarted)
+	if result != nil {
+		return result
+	}
+	if restart, ok := exit.(dashboardExitRestart); ok {
+		return restart.resume.restart(restart.target)
+	}
+	return nil
 }
 
 // detachNotice is what a detaching terminal says it leaves behind: the
@@ -1217,31 +1254,13 @@ func stdinAndStdoutAreTerminals() bool {
 	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
 }
 
-// runCommand runs one parsed command. Rust returns the dashboard's
-// DashboardExit and takes the startup update notice (mj-controller's
-// StartupUpdateNotice); both belong to the dashboard, which is not ported, so
-// the Go declaration returns only the error until dashboard.rs is.
+// runCommand runs one parsed command that does not open the dashboard; the
+// ones that do (the dashboard, `go`, `simple` and the workspace manager) are
+// runCommandExit's, which runs the rest through this.
 func runCommand(ctx context.Context, parsed command, requestedWorkspace *string, noSplash bool, logFile *string) error {
-	// The dashboard, `go` and `simple` first ask a computer that never ran a
-	// daemon where it runs; the question belongs to the dashboard and runs
-	// with it.
 	switch parsed := parsed.(type) {
-	case nil:
-		return fmt.Errorf("the dashboard: %w", errNotPorted)
-	case commandGo:
-		if requestedWorkspace != nil {
-			return errors.New("mj go selects its workspace from the folder; omit --workspace")
-		}
-		return fmt.Errorf("mj go: %w", errNotPorted)
-	case commandSimple:
-		if requestedWorkspace != nil {
-			return errors.New("mj simple selects its workspace from the folder; omit --workspace")
-		}
-		return fmt.Errorf("mj simple: %w", errNotPorted)
 	case commandWorkspaces:
 		switch command := parsed.args.command.(type) {
-		case nil:
-			return fmt.Errorf("the dashboard's workspace manager: %w", errNotPorted)
 		case workspacesCommandList:
 			return workspacesList(ctx, command.args)
 		case workspacesCommandCreate:
@@ -3231,63 +3250,3 @@ func doctorFailure(json bool) error {
 
 // Rust re-exports mj_core::state::short_id here as the prefix every message
 // uses when it names a session; Go callers use core.ShortID.
-
-// terminalGuard owns the terminal while a dashboard runs: raw mode, the
-// alternate screen, mouse capture, bracketed paste, unambiguous key
-// reporting where the terminal supports it, and the window title. Rust draws
-// through ratatui over crossterm; the Charm terminal handle it holds in Go is
-// chosen when the dashboard is ported, so until then the guard refuses to
-// take the terminal rather than half-own it.
-type terminalGuard struct {
-	// noticeOwnership keeps notices off stderr for the whole life of the
-	// guard: claimed before raw mode is enabled, released after the terminal
-	// is restored.
-	noticeOwnership     *terminalNoticeOwnership
-	keyboardEnhancement bool
-	// title is the window title last written, so it is only rewritten when
-	// it changes and cleared on exit only if it was ever set.
-	title *string
-}
-
-// errTerminalNotPorted is why the guard does not take the terminal.
-var errTerminalNotPorted = fmt.Errorf("the dashboard's terminal: %w", errNotPorted)
-
-// terminalGuardEnter takes the terminal (TerminalGuard::enter). The first
-// entry asks the terminal for its background before anything reads input.
-func terminalGuardEnter() (*terminalGuard, error) {
-	return nil, errTerminalNotPorted
-}
-
-// draw draws one frame as a synchronized update (DEC mode 2026), so a
-// terminal applies the frame as a whole; terminals without the mode ignore
-// it.
-func (g *terminalGuard) draw(render func(*chat.Frame)) error {
-	return errTerminalNotPorted
-}
-
-// ringBell rings the terminal bell. Terminals, multiplexers, and SSH clients
-// pass BEL through, which is what makes it the one signal that works
-// everywhere.
-func (g *terminalGuard) ringBell() error {
-	return errTerminalNotPorted
-}
-
-// setTitle sets the terminal window title, writing only when it changed.
-func (g *terminalGuard) setTitle(title string) error {
-	return errTerminalNotPorted
-}
-
-// copyToTerminalClipboard hands text to the terminal's own clipboard with
-// OSC 52, the path that works over SSH and inside multiplexers, where the
-// desktop clipboard the process can reach is the wrong machine's.
-func (g *terminalGuard) copyToTerminalClipboard(text string) error {
-	return errTerminalNotPorted
-}
-
-// close restores the terminal (Rust's Drop), then lets notices reach stderr
-// again. A guard that never took the terminal has nothing to restore.
-func (g *terminalGuard) close() {
-	if g.noticeOwnership != nil {
-		g.noticeOwnership.Close()
-	}
-}

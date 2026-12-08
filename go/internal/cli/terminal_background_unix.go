@@ -7,15 +7,16 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"math"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/x/term"
+	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -29,21 +30,16 @@ const terminalBackgroundAnswerTimeout = 2 * time.Second
 // primary device attributes (DA1).
 const terminalBackgroundQuery = "\x1b]11;?\x1b\\\x1b[c"
 
-// askTerminalBackground writes the query to standard output and reads the
-// replies from the descriptor the input reader uses: standard input when it
-// is the terminal, otherwise the controlling terminal. The bytes are not
-// logged: keys typed while mj starts arrive here too.
-func askTerminalBackground() (*chat.Rgb, error) {
-	input := int(os.Stdin.Fd())
-	if !term.IsTerminal(os.Stdin.Fd()) {
-		tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
-		if err != nil {
-			return nil, err
-		}
-		defer tty.Close()
-		input = int(tty.Fd())
+// askTerminalBackground writes the query to the console's output and reads
+// the replies from the descriptor the input reader uses, which is standard
+// input in the dashboard. The bytes are not logged: keys typed while mj
+// starts arrive here too.
+func askTerminalBackground(console uv.Console) (*chat.Rgb, error) {
+	input, err := consoleInput(console)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := os.Stdout.WriteString(terminalBackgroundQuery); err != nil {
+	if _, err := io.WriteString(console.Writer(), terminalBackgroundQuery); err != nil {
 		return nil, err
 	}
 	asked := time.Now()
@@ -62,6 +58,15 @@ func askTerminalBackground() (*chat.Rgb, error) {
 		"reported", background != nil,
 	)
 	return background, nil
+}
+
+// consoleInput is the descriptor console's input is read from.
+func consoleInput(console uv.Console) (int, error) {
+	file, ok := console.Reader().(interface{ Fd() uintptr })
+	if !ok {
+		return 0, fmt.Errorf("the terminal input %T has no file descriptor", console.Reader())
+	}
+	return int(file.Fd()), nil
 }
 
 // readTerminalReplies reads one byte at a time from input, so nothing after
