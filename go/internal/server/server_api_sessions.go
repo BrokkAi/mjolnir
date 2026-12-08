@@ -886,11 +886,7 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if err != nil {
 		return nil, err
 	}
-	limit := sessionwiki.DefaultWikiLimit
-	if query.Limit != nil {
-		limit = int(*query.Limit)
-	}
-	limit = min(max(limit, 1), sessionwiki.MaxWikiLimit)
+	limit := clampUsize(query.Limit, sessionwiki.DefaultWikiLimit, 1, sessionwiki.MaxWikiLimit)
 	text := ""
 	if query.Q != nil {
 		text = *query.Q
@@ -900,6 +896,16 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history search failed: %v", err))
 	}
 	return JSONResponse(http.StatusOK, page), nil
+}
+
+// clampUsize is `value.unwrap_or(fallback).clamp(low, high)` on a `usize`
+// query member.
+func clampUsize(value *uint, fallback, low, high int) int {
+	n := uint(fallback)
+	if value != nil {
+		n = *value
+	}
+	return int(min(max(n, uint(low)), uint(high)))
 }
 
 // wikiSession tells what the index knows about one session, including whether
@@ -933,11 +939,7 @@ func wikiBrief(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	if err != nil {
 		return nil, err
 	}
-	maxChars := defaultBriefChars
-	if query.MaxChars != nil {
-		maxChars = int(*query.MaxChars)
-	}
-	maxChars = min(max(maxChars, 1), maxBriefChars)
+	maxChars := clampUsize(query.MaxChars, defaultBriefChars, 1, maxBriefChars)
 	markdown, err := backend.WikiBrief(ctx, wikiID, maxChars)
 	if err != nil {
 		return nil, ApiFailureUnavailable(fmt.Sprintf("session history briefing failed: %v", err))
@@ -960,16 +962,8 @@ func wikiHits(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	if err != nil {
 		return nil, err
 	}
-	contextMessages := 1
-	if query.ContextMessages != nil {
-		contextMessages = int(*query.ContextMessages)
-	}
-	contextMessages = min(max(contextMessages, 0), maxHitContext)
-	perMessageChars := defaultHitChars
-	if query.PerMessageChars != nil {
-		perMessageChars = int(*query.PerMessageChars)
-	}
-	perMessageChars = min(max(perMessageChars, 1), maxBriefChars)
+	contextMessages := clampUsize(query.ContextMessages, 1, 0, maxHitContext)
+	perMessageChars := clampUsize(query.PerMessageChars, defaultHitChars, 1, maxBriefChars)
 	transcript, err := backend.WikiHits(ctx, wikiID, query.Q, contextMessages, perMessageChars)
 	if err != nil {
 		return nil, ApiFailureUnavailable(fmt.Sprintf("session history transcript hits failed: %v", err))

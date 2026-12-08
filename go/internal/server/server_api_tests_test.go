@@ -203,7 +203,6 @@ func TestOptionsPublishTheDaemonVerdictsWithoutClassifyingHostCapacity(t *testin
 // admitted.
 // Hard-won: a95e5e66: launch admission accepted targets that could not supply a worker.
 func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
-	defer skipIfUnported(t)
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})

@@ -88,6 +88,12 @@ func (s *ShutdownState) signalledChan() <-chan struct{} { return s.notify }
 // or refused.
 var errRuntimeShuttingDown = errors.New("runtime is shutting down")
 
+// IsRuntimeShuttingDown reports whether err is the error of a BlockOn or a
+// spawned off-worker task that shutdown cancelled or refused.
+func IsRuntimeShuttingDown(err error) bool {
+	return errors.Is(err, errRuntimeShuttingDown)
+}
+
 // BlockOnWith runs future to completion from blocking work, treating runtime
 // shutdown as a cancellation: future's context is cancelled when shutdown is
 // signalled, and the call then fails with "runtime is shutting down".
@@ -411,6 +417,12 @@ func (h *JoinHandle[T]) Join(ctx context.Context) (T, error) {
 type Watch[T any] struct {
 	mu    sync.Mutex
 	value T
+	// version counts the values sent, so a receiver that keeps the version
+	// it last read knows whether it has seen the current value
+	// (watch::Receiver::has_changed).
+	version uint64
+	// closed is set by Close: the sending side is gone.
+	closed bool
 	// changed is the channel Changed hands out until the next SendReplace;
 	// nil until a reader asks for it.
 	changed chan struct{}
@@ -435,6 +447,7 @@ func (w *Watch[T]) SendReplace(value T) T {
 	defer w.mu.Unlock()
 	old := w.value
 	w.value = value
+	w.version++
 	if w.changed != nil {
 		close(w.changed)
 		w.changed = nil
@@ -452,6 +465,7 @@ func (w *Watch[T]) SendModify(modify func(*T)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	modify(&w.value)
+	w.version++
 	if w.changed != nil {
 		close(w.changed)
 		w.changed = nil
@@ -462,11 +476,35 @@ func (w *Watch[T]) SendModify(modify func(*T)) {
 	w.subscribers = nil
 }
 
+// SendIfModified changes the value in place and wakes every waiter only when
+// modify reports true (tokio's send_if_modified); it returns that report.
+func (w *Watch[T]) SendIfModified(modify func(*T) bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !modify(&w.value) {
+		return false
+	}
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
+	for subscriber := range w.subscribers {
+		close(subscriber)
+	}
+	w.subscribers = nil
+	return true
+}
+
 // Changed is closed at the next SendReplace after this call. Readers share
 // it until then.
 func (w *Watch[T]) Changed() <-chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		gone := make(chan struct{})
+		close(gone)
+		return gone
+	}
 	if w.changed == nil {
 		w.changed = make(chan struct{})
 	}
@@ -480,16 +518,49 @@ func (w *Watch[T]) Changed() <-chan struct{} {
 func (w *Watch[T]) Subscribe() (changed <-chan struct{}, stop func()) {
 	subscriber := make(chan struct{})
 	w.mu.Lock()
-	if w.subscribers == nil {
-		w.subscribers = map[chan struct{}]struct{}{}
+	if w.closed {
+		// Nothing is ever sent again: the wait ends at once.
+		close(subscriber)
+	} else {
+		if w.subscribers == nil {
+			w.subscribers = map[chan struct{}]struct{}{}
+		}
+		w.subscribers[subscriber] = struct{}{}
 	}
-	w.subscribers[subscriber] = struct{}{}
 	w.mu.Unlock()
 	return subscriber, func() {
 		w.mu.Lock()
 		delete(w.subscribers, subscriber)
 		w.mu.Unlock()
 	}
+}
+
+// Read is the current value with its version: the number of values sent so
+// far, which a receiver compares with the one it last read to know whether
+// the value is new to it, and whether the sending side is gone (Close).
+func (w *Watch[T]) Read() (value T, version uint64, closed bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.value, w.version, w.closed
+}
+
+// Close is the sending side going away (tokio: dropping the watch::Sender):
+// the value stays readable, every waiter wakes, and no value is sent again.
+func (w *Watch[T]) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	w.closed = true
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
+	for subscriber := range w.subscribers {
+		close(subscriber)
+	}
+	w.subscribers = nil
 }
 
 // Unbounded is tokio's unbounded mpsc channel: Send never blocks, and fails

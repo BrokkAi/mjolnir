@@ -685,7 +685,6 @@ func TestSessionReviewApiRejectsStoredLegacyFields(t *testing.T) {
 }
 
 func TestSessionReviewApiForwardsAnExplicitlyEmptyReviewerList(t *testing.T) {
-	defer skipIfUnported(t)
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	response, request := startSessionAwaitingAction(t, app, server,
 		startBody(`, "review":{"mode":"push","reviewers":[]}`))
@@ -702,7 +701,6 @@ func TestSessionReviewApiForwardsAnExplicitlyEmptyReviewerList(t *testing.T) {
 
 // Hard-won: 06cfc1cfe: reviewer-only flags replaced before-push review with end-of-turn.
 func TestSessionReviewApiAcceptsInheritAndForwardsItsSettings(t *testing.T) {
-	defer skipIfUnported(t)
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	response, request := startSessionAwaitingAction(t, app, server,
 		startBody(`, "review":{"mode":"inherit","reviewers":[{"model":"gpt-6-astra","effort":"high"}]}`))

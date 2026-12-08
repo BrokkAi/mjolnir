@@ -3,13 +3,21 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	mjtranscript "github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // preparedImport is a session bundle read from the request body, verified and
@@ -26,12 +34,213 @@ type preparedImport struct {
 // preparation owns its files until verification and staging stop (see
 // cancelImportPreparation).
 func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/imports.rs prepare")
+	reader := &importBodyReader{ctx: ctx, body: body}
+	var headerLength [4]byte
+	if _, err := io.ReadFull(reader, headerLength[:]); err != nil {
+		return nil, ApiFailureBadRequest(fmt.Sprintf("read import header length: %s", ioErrorText(err)))
+	}
+	length := binary.BigEndian.Uint32(headerLength[:])
+	if uint64(length) > client.MaxFrameBytes {
+		return nil, ApiFailureBadRequest("import header exceeds the daemon frame limit")
+	}
+	header := make([]byte, length)
+	if _, err := io.ReadFull(reader, header); err != nil {
+		return nil, ApiFailureBadRequest(fmt.Sprintf("read import header: %s", ioErrorText(err)))
+	}
+	var metadata client.ImportSessionMetadata
+	err := core.SerdeJSONValueError(header)
+	if err == nil {
+		err = metadata.UnmarshalJSON(header)
+	}
+	if err != nil {
+		return nil, ApiFailureBadRequest(fmt.Sprintf("decode import header: %v", err))
+	}
+	session, bundle := metadata.Session, metadata.Bundle
+	if session.ID == "" {
+		return nil, ApiFailureBadRequest("invalid imported session id")
+	}
+	for _, character := range session.ID {
+		if !('a' <= character && character <= 'z' || 'A' <= character && character <= 'Z' || '0' <= character && character <= '9' || character == '-') {
+			return nil, ApiFailureBadRequest("invalid imported session id")
+		}
+	}
+
+	layout := core.CurrentDataLayout()
+	if err := os.MkdirAll(layout.UploadsDir(), 0o777); err != nil {
+		return nil, fmt.Errorf("create import upload directory: %w", err)
+	}
+	uploaded, err := os.CreateTemp(layout.UploadsDir(), ".tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create import upload: %w", err)
+	}
+	// The uploaded copy is only the input of the verification: it goes away
+	// whatever the outcome, as a dropped NamedTempFile does.
+	defer os.Remove(uploaded.Name())
+	if _, err := io.Copy(uploaded, reader); err != nil {
+		uploaded.Close()
+		return nil, fmt.Errorf("stream import upload: %w", err)
+	}
+	if err := uploaded.Close(); err != nil {
+		return nil, fmt.Errorf("flush import upload: %w", err)
+	}
+
+	// The preparation owns its files until verification and staging stop; the
+	// request ending (Rust: the future being dropped) stops them.
+	stopped := &atomic.Bool{}
+	cancel := cancelImportPreparation{flag: stopped}
+	defer cancel.Close()
+	stopOnCancel := context.AfterFunc(ctx, cancel.Close)
+	defer stopOnCancel()
+
+	verified, err := checkpoint.VerifyArchiveStreamingCancellable(uploaded.Name(), stopped)
+	if err != nil {
+		return nil, err
+	}
+	if session.Checkpoint == nil {
+		return nil, errors.New("imported session has no checkpoint")
+	}
+	if verified.ArchiveSha256 != session.Checkpoint.Sha256 {
+		return nil, errors.New("import archive digest mismatch")
+	}
+	materialized, err := mjtranscript.MaterializedSessionFromCanonical(session.ID, &verified.CanonicalSession)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(layout.SessionsDir(), 0o777); err != nil {
+		return nil, fmt.Errorf("create session archive directory: %w", err)
+	}
+	staged, err := os.CreateTemp(layout.SessionsDir(), ".tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create staged import archive: %w", err)
+	}
+	fail := func(err error) (*preparedImport, error) {
+		staged.Close()
+		os.Remove(staged.Name())
+		return nil, err
+	}
+	input, err := os.Open(uploaded.Name())
+	if err != nil {
+		return fail(err)
+	}
+	defer input.Close()
+	buffer := make([]byte, 64*1024)
+	for {
+		if stopped.Load() {
+			return fail(errors.New("import preparation cancelled"))
+		}
+		count, readErr := input.Read(buffer)
+		if count > 0 {
+			if _, err := staged.Write(buffer[:count]); err != nil {
+				return fail(err)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return fail(readErr)
+		}
+	}
+	if err := staged.Sync(); err != nil {
+		return fail(fmt.Errorf("sync imported archive: %w", err))
+	}
+	return &preparedImport{session: &session, bundle: bundle, materialized: materialized, staged: staged}, nil
+}
+
+// discard removes the staged archive of an import that was never registered
+// (Rust drops the NamedTempFile). It does nothing once register has run.
+func (p *preparedImport) discard() {
+	if p.staged == nil {
+		return
+	}
+	p.staged.Close()
+	os.Remove(p.staged.Name())
+	p.staged = nil
+}
+
+// importBodyReader reads the import body and stops once the request's
+// context ends. It has no Rust counterpart: Rust drops the preparation
+// future, which stops its reads.
+type importBodyReader struct {
+	ctx  context.Context
+	body io.Reader
+}
+
+func (r *importBodyReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if r.body == nil {
+		return 0, io.EOF
+	}
+	return r.body.Read(p)
+}
+
+// ioErrorText is how Rust's `io::Error` reads for the failures of a body: an
+// early end is "unexpected end of file".
+func ioErrorText(err error) string {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "unexpected end of file"
+	}
+	return err.Error()
 }
 
 // register commits the prepared import to the store.
 func (p *preparedImport) register() error {
-	panic("unported: mj-server/src/server/api/terminal_operations/imports.rs PreparedImport::register")
+	session, bundle, materialized, staged := p.session, p.bundle, p.materialized, p.staged
+	// Registering consumes the staged file, whatever the outcome.
+	p.staged = nil
+	if session.Checkpoint == nil {
+		staged.Close()
+		os.Remove(staged.Name())
+		return errors.New("imported session has no checkpoint")
+	}
+	destination := filepath.Join(core.CurrentDataLayout().SessionsDir(), session.ID+".hel.zip")
+	session.Checkpoint.ArchivePath = destination
+	// persist_noclobber: the archive appears at its destination only when
+	// nothing is there yet.
+	linkErr := os.Link(staged.Name(), destination)
+	staged.Close()
+	os.Remove(staged.Name())
+	if linkErr != nil {
+		return linkErr
+	}
+	registered := func() error {
+		if bundle != nil {
+			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				existing, found := config.Bundles[bundle.BundleID]
+				if !found {
+					if config.Bundles == nil {
+						config.Bundles = map[string]core.ProjectBundle{}
+					}
+					config.Bundles[bundle.BundleID] = bundle.Bundle
+					return struct{}{}, nil
+				}
+				current, err := core.SerdeJSON(existing)
+				if err != nil {
+					return struct{}{}, err
+				}
+				imported, err := core.SerdeJSON(bundle.Bundle)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if !bytes.Equal(current, imported) {
+					return struct{}{}, fmt.Errorf("bundle %s changed during import; retry the import", core.RustDebugString(bundle.BundleID))
+				}
+				return struct{}{}, nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return store.SaveImportedSession(session, &materialized)
+	}()
+	if registered != nil {
+		if err := os.Remove(destination); err != nil {
+			return fmt.Errorf("remove failed import archive: %w", err)
+		}
+	}
+	return registered
 }
 
 // cancelImportPreparation is the flag the preparation goroutine polls; setting
@@ -40,5 +249,5 @@ type cancelImportPreparation struct{ flag *atomic.Bool }
 
 // Close is Rust's Drop: it sets the flag.
 func (c cancelImportPreparation) Close() {
-	panic("unported: mj-server/src/server/api/terminal_operations/imports.rs CancelImportPreparation::drop")
+	c.flag.Store(true)
 }

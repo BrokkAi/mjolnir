@@ -6,12 +6,21 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type nativeOwners = core.SnapshotMap[string, core.SnapshotMap[string, core.NativeAgentSummary]]
@@ -55,88 +64,683 @@ type runtimeCapture struct {
 }
 
 func (r *runtimeCapture) browserView(cache *viewerPublication) server.ViewerSnapshot {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeCapture::browser_view")
+	return cache.project(&r.runtime, &r.browser, r.sequence, r.capturedAt)
 }
 
 // Scoped views kept for reuse; one per terminal scope covers the usual case.
 const scopedViews int = 32
 
+// The history budget: how many publications, and how many bytes of their
+// deltas, stay replayable. Rust writes them inline in `retain`.
+const (
+	historyEntries = 4096
+	historyBytes   = 16 * 1024 * 1024
+)
+
 func (r *runtimeHistory) cursor() client.RuntimeCursor {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::cursor")
+	return client.RuntimeCursor{
+		AlertSequence: 0,
+		Incarnation:   r.incarnation,
+		Sequence:      r.sequence,
+	}
 }
 
 func (r *runtimeHistory) retain(next client.RuntimeProjection, browser browserInputs) error {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::retain")
+	if r.incarnation == "" {
+		incarnation, err := core.NewCommandID("runtime-feed")
+		if err != nil {
+			return err
+		}
+		r.incarnation = incarnation
+	}
+	size := 0
+	if len(r.snapshots) > 0 {
+		previous := &r.snapshots[len(r.snapshots)-1]
+		delta := client.RuntimeDeltaBetween(&previous.runtime, &next)
+		if delta.IsEmpty() && previous.browser.sameAs(&browser) {
+			return nil
+		}
+		encoded, err := core.SerdeJSON(delta)
+		if err != nil {
+			return err
+		}
+		size = len(encoded)
+	}
+	r.sequence++
+	// `u64::try_from(epoch_millis()).unwrap_or_default() / 1_000`
+	capturedAt := uint64(0)
+	if millis := core.EpochMillis(); millis > 0 {
+		capturedAt = uint64(millis) / 1_000
+	}
+	r.snapshots = append(r.snapshots, runtimeCapture{
+		sequence:   r.sequence,
+		runtime:    next,
+		browser:    browser,
+		capturedAt: capturedAt,
+		bytes:      size,
+	})
+	r.bytes += size
+	for len(r.snapshots) > 1 && (len(r.snapshots) > historyEntries || r.bytes > historyBytes) {
+		r.bytes -= r.snapshots[0].bytes
+		// Release the evicted publication's references with its slot.
+		r.snapshots[0] = runtimeCapture{}
+		r.snapshots = r.snapshots[1:]
+	}
+	// The current projection is required even when one change exceeds the
+	// history budget. It establishes a new snapshot boundary without retaining
+	// that oversized change as a replayable batch.
+	if r.bytes > historyBytes {
+		r.snapshots[len(r.snapshots)-1].bytes = 0
+		r.bytes = 0
+	}
+	// A view of an evicted publication can no longer be served, and would
+	// keep that publication's rows and tails alive.
+	oldest := r.snapshots[0].sequence
+	r.scopedField = slices.DeleteFunc(r.scopedField, func(held struct {
+		V0 uint64
+		V1 *client.ScopedProjection
+	}) bool {
+		return held.V0 < oldest
+	})
+	return nil
 }
 
 // A session's tail as it was at `cursor`. Answering from the retained
 // version rather than the newest one is what makes every delta after
 // `cursor` apply to it.
 func (r *runtimeHistory) sessionTail(cursor *client.RuntimeCursor, sessionID string) client.SessionTailReply {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::session_tail")
+	if cursor.Incarnation != r.incarnation {
+		return client.SessionTailReply{Kind: client.SessionTailReplyResetRequired}
+	}
+	projection := r.snapshot(cursor.Sequence)
+	if projection == nil {
+		return client.SessionTailReply{Kind: client.SessionTailReplyResetRequired}
+	}
+	tail := projection.Transcripts.GetShared(sessionID)
+	if tail == nil {
+		return client.SessionTailReply{Kind: client.SessionTailReplyNoTail}
+	}
+	return client.SessionTailReplyOf(tail)
 }
 
 func (r *runtimeHistory) index(sequence uint64) (int, bool) {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::index")
+	if len(r.snapshots) == 0 || sequence < r.snapshots[0].sequence {
+		return 0, false
+	}
+	offset := sequence - r.snapshots[0].sequence
+	if offset >= uint64(len(r.snapshots)) {
+		return 0, false
+	}
+	return int(offset), true
 }
 
 func (r *runtimeHistory) snapshot(sequence uint64) *client.RuntimeProjection {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::snapshot")
+	index, ok := r.index(sequence)
+	if !ok {
+		return nil
+	}
+	return &r.snapshots[index].runtime
 }
 
 func (r *runtimeHistory) latestBrowserView() *server.ViewerSnapshot {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::latest_browser_view")
+	if r.latestView != nil && r.latestView.V0 == r.sequence {
+		return r.latestView.V1
+	}
+	if len(r.snapshots) == 0 {
+		panic("captured browser view")
+	}
+	capture := &r.snapshots[len(r.snapshots)-1]
+	built := capture.browserView(&r.viewer)
+	view := &built
+	r.latestView = &struct {
+		V0 uint64
+		V1 *server.ViewerSnapshot
+	}{V0: r.sequence, V1: view}
+	if r.browserWatch != nil {
+		r.browserWatch.SendReplace(*view)
+	}
+	return view
 }
 
 func (r *runtimeHistory) browserViews(requested *client.RuntimeCursor) server.BrowserViews {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::browser_views")
+	cursor := r.cursor()
+	current := r.latestBrowserView()
+	var base *server.ViewerSnapshot
+	if requested != nil && requested.Incarnation == cursor.Incarnation {
+		if index, ok := r.index(requested.Sequence); ok {
+			capture := &r.snapshots[index]
+			if capture.sequence == cursor.Sequence {
+				base = current
+			} else {
+				// Walk the dependency differences in reverse. Unaffected rows
+				// keep their allocations and the latest cache keeps its state.
+				scratch := cloneViewerPublication(&r.viewer)
+				view := capture.browserView(&scratch)
+				base = &view
+			}
+		}
+	}
+	return server.BrowserViews{Cursor: cursor, Current: current, Base: base}
+}
+
+// cloneViewerPublication is `ViewerPublication::clone`: the persistent maps
+// share their nodes, and the plain maps are copied so a projection on the
+// copy cannot edit the original's.
+func cloneViewerPublication(v *viewerPublication) viewerPublication {
+	clone := *v
+	clone.nativeAgents = make(map[string][]core.NativeAgent, len(v.nativeAgents))
+	for id, agents := range v.nativeAgents {
+		clone.nativeAgents[id] = slices.Clone(agents)
+	}
+	clone.reviews = make(map[string][]client.RuntimeReviewView, len(v.reviews))
+	for id, reviews := range v.reviews {
+		clone.reviews[id] = slices.Clone(reviews)
+	}
+	clone.moveRecoveries = maps.Clone(v.moveRecoveries)
+	clone.operations = maps.Clone(v.operations)
+	clone.dirty = maps.Clone(v.dirty)
+	clone.projectDirty = maps.Clone(v.projectDirty)
+	return clone
 }
 
 // The retained publication at `sequence` scoped to `parents`. A view
 // served earlier is reused; otherwise the newest earlier view for the same
 // parents is advanced, and only a scope never served is filtered whole.
 func (r *runtimeHistory) scoped(sequence uint64, parents map[string]struct{}) *client.ScopedProjection {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::scoped")
+	after := r.snapshot(sequence)
+	if after == nil {
+		return nil
+	}
+	sameScope := func(view *client.ScopedProjection) bool {
+		return maps.Equal(view.Projection.SubagentParents, parents)
+	}
+	for _, held := range r.scopedField {
+		if held.V0 == sequence && sameScope(held.V1) {
+			return held.V1
+		}
+	}
+	var baseView *client.ScopedProjection
+	var before *client.RuntimeProjection
+	for i := len(r.scopedField) - 1; i >= 0; i-- {
+		held := r.scopedField[i]
+		if held.V0 >= sequence || !sameScope(held.V1) {
+			continue
+		}
+		if snapshot := r.snapshot(held.V0); snapshot != nil {
+			baseView, before = held.V1, snapshot
+			break
+		}
+	}
+	var built client.ScopedProjection
+	if baseView != nil {
+		built = baseView.Advance(before, after)
+	} else {
+		built = client.NewScopedProjection(after, maps.Clone(parents))
+	}
+	view := &built
+	r.scopedField = append(r.scopedField, struct {
+		V0 uint64
+		V1 *client.ScopedProjection
+	}{V0: sequence, V1: view})
+	if len(r.scopedField) > scopedViews {
+		r.scopedField[0].V1 = nil
+		r.scopedField = r.scopedField[1:]
+	}
+	return view
 }
 
 func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor, parents map[string]struct{}) client.RuntimeFrame {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeHistory::frame_for_subagent_parents")
+	cursor := r.cursor()
+	cursor.SubagentParents = maps.Clone(parents)
+	sequence := r.sequence
+	if requested != nil && !maps.Equal(requested.SubagentParents, parents) {
+		requested = nil
+	}
+	// Scope the client's base first so the current view can advance from it.
+	var before *client.ScopedProjection
+	if requested != nil && requested.Incarnation == r.incarnation {
+		before = r.scoped(requested.Sequence, parents)
+	}
+	current := r.scoped(sequence, parents)
+	if current == nil {
+		panic("captured projection")
+	}
+	switch {
+	case requested == nil:
+		projection := current.Projection
+		return client.RuntimeFrame{Kind: client.RuntimeFrameSnapshot, Cursor: cursor, Projection: &projection}
+	case before != nil:
+		from := *requested
+		from.SubagentParents = maps.Clone(requested.SubagentParents)
+		changes := client.RuntimeDeltaBetween(&before.Projection, &current.Projection)
+		return client.RuntimeFrame{Kind: client.RuntimeFrameDelta, From: from, Cursor: cursor, Changes: &changes}
+	default:
+		return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
+	}
 }
 
 // Whether a record was added, removed, or changed in what
 // [`mj_client::runtime_feed::launch_recency`] reads. Most publications change
 // neither, and the summary reads every record.
 func launchInputsChanged(before *client.RuntimeProjection, after *client.RuntimeProjection) bool {
-	panic("unported: mj-daemon/src/daemon/feed.rs launch_inputs_changed")
+	type inputs struct {
+		bundleID         string
+		lastProfile      string
+		targetTemplateID string
+		createdAt        string
+	}
+	inputsOf := func(record *core.SessionRecord) (inputs, bool) {
+		if record == nil {
+			return inputs{}, false
+		}
+		return inputs{record.BundleID, record.LastProfile, record.TargetTemplateID, record.CreatedAt}, true
+	}
+	for id, record := range before.Records.Changes(after.Records, deepEqualValues[core.SessionRecord]) {
+		beforeInputs, beforeOK := inputsOf(before.Records.GetShared(id))
+		afterInputs, afterOK := inputsOf(record)
+		if beforeOK != afterOK || beforeInputs != afterInputs {
+			return true
+		}
+	}
+	return false
 }
 
 // Every session, stopped ones included, for the in-process web server.
 // Terminal clients receive a scoped projection through
 // [`Self::runtime_changes_for_subagent_parents`].
 func (r *RuntimeState) runtimePublication() (client.RuntimeProjection, error) {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::runtime_publication")
+	if _, err := r.captureRuntime(); err != nil {
+		return client.RuntimeProjection{}, err
+	}
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	return history.full, nil
 }
 
 func (r *RuntimeState) browserViews(requested *client.RuntimeCursor) (server.BrowserViews, error) {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::browser_views")
+	if _, err := r.captureRuntime(); err != nil {
+		return server.BrowserViews{}, err
+	}
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	return history.browserViews(requested), nil
 }
 
 func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[server.ViewerSnapshot], error) {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::subscribe_browser_views")
+	if _, err := r.captureRuntime(); err != nil {
+		return nil, err
+	}
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	current := history.latestBrowserView()
+	if history.browserWatch == nil {
+		sender, initial := sessionruntime.NewWatch(*current)
+		// Subscribers come from `Subscribe`; Rust drops the first receiver.
+		initial.Close()
+		history.browserWatch = sender
+	}
+	return history.browserWatch.Subscribe(), nil
 }
 
 func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *sessionruntime.WatchReceiver[uint64]) error {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::follow_browser_views")
+	for revisions.Changed(ctx) == nil {
+		revisions.BorrowAndUpdate()
+		if _, err := core.SpawnBlockingIn(ctx, func() error {
+			_, err := r.browserViews(nil)
+			return err
+		}).Join(ctx); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("daemon stopped publishing runtime revisions to the browser")
+}
+
+// ownerCapture is what one pass under the operational owner reads. History
+// serialization never holds the owner: only immutable roots and the bounded
+// active-operation projection cross that lock.
+type ownerCapture struct {
+	full         client.RuntimeProjection
+	browser      browserInputs
+	nativeOwners nativeOwners
+	committed    *store.CommittedState
 }
 
 func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::capture_runtime")
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	reviews := r.reviewHost.Views()
+	captured, err := withOwner2(r, func(owner *runtimeStateOwner) (ownerCapture, error) {
+		if err := owner.ensureAvailable(); err != nil {
+			return ownerCapture{}, err
+		}
+		controllerView := owner.controller()
+		committed := owner.committed()
+		var moves core.SnapshotMap[string, core.MoveOperation]
+		var retired store.RetiredContainerAllocations
+		var native nativeOwners
+		if committed != nil {
+			moves = committed.Moves
+			retired = committed.RetiredContainerAllocations
+			native = committed.NativeAgents
+		}
+		lifecycles := runtimeStateActiveLifecyclesWith(owner)
+		records := owner.projectedRecords()
+		var browser browserInputs
+		r.browser.With(func(state *browserState) {
+			browser = state.capture(owner, &history.full, &records)
+		})
+		return ownerCapture{
+			full: client.RuntimeProjection{
+				Revision:          r.revisions.current(),
+				Records:           records,
+				Subagents:         controllerView.State.Subagents,
+				EnvironmentOwners: controllerView.State.EnvironmentOwners,
+				Sessions:          owner.sessions,
+				Transcripts:       owner.transcripts,
+				SessionCPU:        r.sessionManager.SessionCPU.Borrow(),
+				Moves:             moves,
+				Metadata: client.RuntimeMetadata{
+					OperatorPresence:  controllerView.State.OperatorPresence,
+					Config:            owner.configSnapshot,
+					DefaultTargets:    maps.Clone(controllerView.Config.DefaultTargets),
+					ContainerSizes:    controllerView.State.ContainerSizes,
+					MountHistory:      controllerView.State.MountHistory,
+					LaunchPreferences: controllerView.State.LaunchPreferences(),
+					Lifecycles:        lifecycles,
+					ContainerCapacities: history.capacity.project(
+						r,
+						&controllerView.State.Sessions,
+						retired,
+					),
+				},
+			},
+			browser:      browser,
+			nativeOwners: native,
+			committed:    owner.committedSnapshot(),
+		}, nil
+	})
+	if err != nil {
+		return client.RuntimeCursor{}, err
+	}
+	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
+
+	var availabilityReport *setup.AvailabilityReport
+	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
+	history.installedEngines.observeCheck(availabilityReport)
+	projected := project(availabilityReport, full.Metadata.Config.Get(), &history.installedEngines)
+	previousAvailability := history.full.Metadata.Availability
+	if reflect.DeepEqual(previousAvailability.Get(), &projected) {
+		full.Metadata.Availability = previousAvailability
+	} else {
+		full.Metadata.Availability = core.NewSharedSnapshot(projected)
+	}
+	full.Metadata.ContainerUpgradeSessions = maps.Clone(history.full.Metadata.ContainerUpgradeSessions)
+	if full.Metadata.ContainerUpgradeSessions == nil {
+		full.Metadata.ContainerUpgradeSessions = map[string]struct{}{}
+	}
+	for id, record := range history.full.Records.Changes(full.Records, deepEqualValues[core.SessionRecord]) {
+		if record != nil && core.ContainerSettingsUpgradeSupported(record) {
+			full.Metadata.ContainerUpgradeSessions[id] = struct{}{}
+		} else {
+			delete(full.Metadata.ContainerUpgradeSessions, id)
+		}
+	}
+	full.Metadata.FailedLaunchRetries = maps.Clone(history.full.Metadata.FailedLaunchRetries)
+	if full.Metadata.FailedLaunchRetries == nil {
+		full.Metadata.FailedLaunchRetries = map[string]struct{}{}
+	}
+	refreshFailedLaunch := func(id string) {
+		record := full.Records.GetShared(id)
+		if record != nil && store.FailedFirstLaunch(record, full.Subagents.ContainsKey(id), full.Moves.GetShared(id)) {
+			full.Metadata.FailedLaunchRetries[id] = struct{}{}
+		} else {
+			delete(full.Metadata.FailedLaunchRetries, id)
+		}
+	}
+	for id := range history.full.Records.Changes(full.Records, deepEqualValues[core.SessionRecord]) {
+		refreshFailedLaunch(id)
+	}
+	for id := range history.full.Subagents.Changes(full.Subagents, deepEqualValues[core.SubagentMetadata]) {
+		refreshFailedLaunch(id)
+	}
+	for id := range history.full.Moves.Changes(full.Moves, deepEqualValues[core.MoveOperation]) {
+		refreshFailedLaunch(id)
+	}
+	full.NativeAgents = history.full.NativeAgents
+	sameOwnerChildren := func(a, b *core.SnapshotMap[string, core.NativeAgentSummary]) bool {
+		return a.Equal(*b, deepEqualValues[core.NativeAgentSummary])
+	}
+	for ownerID, children := range history.nativeOwners.Changes(native, sameOwnerChildren) {
+		var before, after core.SnapshotMap[string, core.NativeAgentSummary]
+		if held := history.nativeOwners.GetShared(ownerID); held != nil {
+			before = *held
+		}
+		if children != nil {
+			after = *children
+		}
+		for child, value := range before.Changes(after, deepEqualValues[core.NativeAgentSummary]) {
+			if old := before.GetShared(child); old != nil {
+				full.NativeAgents.Remove(old.Agent.ViewID())
+			}
+			if value != nil {
+				full.NativeAgents.Insert(value.Agent.ViewID(), *value)
+			}
+		}
+	}
+	full.Metadata.Workspaces = r.workspaces().Borrow()
+	full.Metadata.WorkspaceNames = make(map[string]string, len(full.Metadata.Workspaces))
+	for _, workspace := range full.Metadata.Workspaces {
+		full.Metadata.WorkspaceNames[workspace.ID] = workspace.Name
+	}
+	full.Metadata.Reviews = reviews
+	r.notices.With(func(notices *[]surfaceNotice) {
+		full.Metadata.Notices = make([]client.RuntimeNotice, 0, len(*notices))
+		public := make([]client.RuntimeNotice, 0, len(*notices))
+		for _, entry := range *notices {
+			full.Metadata.Notices = append(full.Metadata.Notices, entry.notice)
+			if entry.publicText != nil {
+				visible := entry.notice
+				visible.Text = *entry.publicText
+				public = append(public, visible)
+			}
+		}
+		if len(history.snapshots) > 0 {
+			previous := history.snapshots[len(history.snapshots)-1].browser.notices
+			if slices.Equal(*previous.Get(), public) {
+				browser.notices = previous
+				return
+			}
+		}
+		browser.notices = core.NewSharedSnapshot(public)
+	})
+	r.uiRequests.With(func(board *uiRequestBoard) {
+		full.Metadata.UIRequests = board.published()
+	})
+	r.quota.With(func(board *quotaBoard) {
+		full.Metadata.Quotas = board.snapshot
+	})
+	if feed := r.capacityFeed(); feed != nil {
+		if history.hostCapacity == nil {
+			projection := newHostCapacityProjection(feed)
+			history.hostCapacity = &projection
+		}
+		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project()
+	} else {
+		full.Metadata.Storage = targets.ViewsSnapshot()
+	}
+	if catalog, ok := r.profileCatalog.Get(); ok {
+		full.Metadata.ProfileCapabilities = catalog.Snapshot()
+	} else {
+		full.Metadata.ProfileCapabilities = core.SharedSnapshot[core.ProfileCapabilitiesSnapshot]{}
+	}
+	if launch := r.recentLaunch.Borrow(); launch != nil {
+		held := *launch
+		full.Metadata.RecentLaunch = &held
+	}
+	if launchInputsChanged(&history.full, &full) {
+		full.Metadata.LaunchRecency = core.NewSharedSnapshot(client.LaunchRecencyOf(full.Records))
+	} else {
+		full.Metadata.LaunchRecency = history.full.Metadata.LaunchRecency
+	}
+	projectActivity(&full, &history.attentionSource, committed, history.committed)
+	source := full
+	update(&history.attentionSource, &full, committed)
+	// Preserve decorated rows as well as the attention tree across polls.
+	sessions := history.full.Sessions
+	for id, view := range history.attentionSource.Sessions.Changes(source.Sessions, client.RuntimeSessionViewEqual) {
+		if view == nil {
+			sessions.Remove(id)
+			continue
+		}
+		decorated := *view
+		decorated.Attention = core.SessionAttentionUnknown
+		if attention := full.Metadata.SessionAttention.GetShared(id); attention != nil {
+			decorated.Attention = *attention
+		}
+		sessions.Insert(id, decorated)
+	}
+	for id, state := range history.full.Metadata.SessionAttention.Changes(full.Metadata.SessionAttention, func(a, b *core.SessionAttention) bool { return *a == *b }) {
+		view := sessions.GetShared(id)
+		if view == nil {
+			continue
+		}
+		attention := core.SessionAttentionUnknown
+		if state != nil {
+			attention = *state
+		}
+		if view.Attention != attention {
+			sessions.GetMut(id).Attention = attention
+		}
+	}
+	full.Sessions = sessions
+	stampNeedsPerson(&full, &history.full)
+	if err := history.retain(full, browser); err != nil {
+		return client.RuntimeCursor{}, err
+	}
+	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
+	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
+	source.Metadata.NotificationCards = full.Metadata.NotificationCards
+	source.Metadata.FormHolders = full.Metadata.FormHolders
+	source.Metadata.SessionAttention = full.Metadata.SessionAttention
+	source.Verdicts = full.Verdicts
+	history.attentionSource = source
+	history.nativeOwners = native
+	history.committed = committed
+	history.full = full
+	return history.cursor(), nil
 }
 
 func (r *RuntimeState) sessionTail(sessionID string, cursor *client.RuntimeCursor) client.SessionTailReply {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::session_tail")
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	return history.sessionTail(cursor, sessionID)
 }
 
 func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cursor *client.RuntimeCursor, wait bool, subagentParents map[string]struct{}) (client.RuntimeFrame, error) {
-	panic("unported: mj-daemon/src/daemon/feed.rs RuntimeState::runtime_changes_for_subagent_parents")
+	// Subscribe and mark the observed notification BEFORE capture. A change
+	// during capture remains pending, so attachment cannot lose its wakeup.
+	revisions := r.revisions.subscribe()
+	defer revisions.Close()
+	revisions.BorrowAndUpdate()
+	mayWait := wait
+	for {
+		if _, err := r.captureRuntime(); err != nil {
+			return client.RuntimeFrame{}, err
+		}
+		type captured struct {
+			frame       client.RuntimeFrame
+			sameRuntime bool
+			metadata    client.RuntimeMetadata
+		}
+		view, err := func() (captured, error) {
+			history := r.feed.Lock()
+			defer r.feed.Unlock()
+			current := history.cursor()
+			sameRuntime := cursor != nil && cursor.Incarnation == current.Incarnation &&
+				cursor.Sequence == current.Sequence && maps.Equal(cursor.SubagentParents, subagentParents)
+			metadata := history.full.Metadata
+			frame := history.frameForSubagentParents(cursor, subagentParents)
+			if frame.Kind == client.RuntimeFrameResetRequired {
+				resetCursor := history.cursor()
+				resetCursor.SubagentParents = maps.Clone(subagentParents)
+				scoped := history.scoped(resetCursor.Sequence, subagentParents)
+				if scoped == nil {
+					return captured{}, errors.New("current runtime scope")
+				}
+				projection := scoped.Projection
+				frame = client.RuntimeFrame{Kind: client.RuntimeFrameSnapshot, Cursor: resetCursor, Projection: &projection}
+			}
+			return captured{frame, sameRuntime, metadata}, nil
+		}()
+		if err != nil {
+			return client.RuntimeFrame{}, err
+		}
+		frame := view.frame
+		// A frozen frame can receive a newer alert frontier, never an older
+		// frontier paired with a newer runtime cursor. Subscribe before both.
+		var after *uint64
+		if cursor != nil {
+			sequence := cursor.AlertSequence
+			after = &sequence
+		}
+		type alertRead struct {
+			high   uint64
+			events []client.AlertEvent
+		}
+		read, readErr := store.Blocking(ctx, func() (alertRead, error) {
+			high, events, err := store.AlertEventsSince(after)
+			return alertRead{high, events}, err
+		})
+		if readErr != nil && ctx.Err() != nil {
+			return client.RuntimeFrame{}, ctx.Err()
+		}
+		// An unreadable alert ledger must not stop runtime updates. A client
+		// that already holds a frontier keeps it, with no events, and gets
+		// them on a later request once the ledger reads again. A fresh
+		// attach has no frontier to keep, and its read touches only the
+		// sequence, so a failure there means the store itself is unreadable.
+		if readErr != nil {
+			if after == nil {
+				return client.RuntimeFrame{}, readErr
+			}
+			slog.Warn("alert events could not be read; serving runtime updates without them",
+				"error", readErr.Error(), "after", *after)
+			read = alertRead{high: *after}
+		}
+		high, events := read.high, read.events
+		if mayWait && view.sameRuntime && after != nil && *after == high {
+			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			// A timeout and a closed feed both just end the wait.
+			_ = revisions.Changed(waitCtx)
+			cancel()
+			if err := ctx.Err(); err != nil {
+				return client.RuntimeFrame{}, err
+			}
+			mayWait = false
+			continue
+		}
+		switch frame.Kind {
+		case client.RuntimeFrameSnapshot:
+			frame.Cursor.AlertSequence = high
+			frame.Projection.Metadata.AlertHighSequence = high
+			frame.Projection.Metadata.AlertEvents = events
+		case client.RuntimeFrameDelta:
+			frame.Cursor.AlertSequence = high
+			if frame.Changes.Metadata != nil || after == nil || *after != high {
+				if frame.Changes.Metadata == nil {
+					metadata := view.metadata
+					frame.Changes.Metadata = &metadata
+				}
+				frame.Changes.Metadata.AlertHighSequence = high
+				frame.Changes.Metadata.AlertEvents = events
+			}
+		case client.RuntimeFrameResetRequired:
+		default:
+			return client.RuntimeFrame{}, fmt.Errorf("unknown runtime frame kind %d", frame.Kind)
+		}
+		return frame, nil
+	}
 }

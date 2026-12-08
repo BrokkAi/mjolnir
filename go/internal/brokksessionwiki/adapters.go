@@ -508,39 +508,6 @@ func dataDir() (string, bool) {
 	return filepath.Join(home, ".local", "share"), true
 }
 
-// unportedAdapter stands in for the Adapter methods of an adapter whose
-// module is not ported yet.
-type unportedAdapter struct {
-	module string
-}
-
-func (a unportedAdapter) NativeID(string) (string, bool) {
-	panic("unported: brokk-sessionwiki " + a.module + " native_id")
-}
-func (a unportedAdapter) Name() string { panic("unported: brokk-sessionwiki " + a.module + " name") }
-func (a unportedAdapter) Root() (string, bool) {
-	panic("unported: brokk-sessionwiki " + a.module + " root")
-}
-func (a unportedAdapter) Discover() Discovered {
-	panic("unported: brokk-sessionwiki " + a.module + " discover")
-}
-func (a unportedAdapter) Parse(string) (*Session, error) {
-	panic("unported: brokk-sessionwiki " + a.module + " parse")
-}
-func (a unportedAdapter) Store() *Store { panic("unported: brokk-sessionwiki " + a.module + " store") }
-func (a unportedAdapter) ParseKey(string) (*Session, error) {
-	panic("unported: brokk-sessionwiki " + a.module + " parse_key")
-}
-func (a unportedAdapter) ModifiedAt(string) (time.Time, bool) {
-	panic("unported: brokk-sessionwiki " + a.module + " modified_at")
-}
-func (a unportedAdapter) PathKeyDepth() (int, bool) {
-	panic("unported: brokk-sessionwiki " + a.module + " path_key_depth")
-}
-func (a unportedAdapter) ReconcileScope() (string, bool) {
-	panic("unported: brokk-sessionwiki " + a.module + " reconcile_scope")
-}
-
 var (
 	_ Adapter = (*Codex)(nil)
 	_ Adapter = (*CodexHistory)(nil)

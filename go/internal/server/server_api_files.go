@@ -416,7 +416,7 @@ func elicitations(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, v1Elicitations(session.PendingElicitations)), nil
+	return JSONResponse(http.StatusOK, emptyCollection(v1Elicitations(session.PendingElicitations))), nil
 }
 
 // respondElicitation is `POST
@@ -624,6 +624,7 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	response.Header.Set("Content-Length", strconv.FormatUint(fetched.Len(), 10))
 	response.Header.Set(FetchedPathHeader, core.FormURLEncode(fetched.Path))
 	response.Body = &fetchedBody{fetched: &fetched, reader: fetched.Reader(), shutdown: state.shutdown}
+	response.AbortOnReadError = true
 	return response, nil
 }
 

@@ -2,8 +2,7 @@
 //
 // A start request that waits for the controller's answer runs on a goroutine of
 // its own (startSessionAwaitingAction), as the Rust tests spawn the future. A
-// panic in such a request, a stub another unit has not filled yet, surfaces on
-// the test goroutine, where `defer skipIfUnported(t)` sees it.
+// panic in such a request surfaces on the test goroutine.
 
 package server
 
@@ -47,7 +46,7 @@ func startSessionAwaitingAction(t *testing.T, app http.Handler, server *testServ
 	case action := <-forwarded:
 		return response, action
 	case <-response.done:
-		// Await panics when the handler did: a stub another unit fills.
+		// Await panics when the handler did.
 		answered := response.Await(t)
 		t.Fatalf("start returned before its action: %d %s", answered.Code, answered.Body.String())
 	case <-ctx.Done():
@@ -87,7 +86,6 @@ func startBodyText(t *testing.T, response *httptest.ResponseRecorder) string {
 }
 
 func TestBareSessionStartWithPrimaryForwardsModelAndEffortToFollowup(t *testing.T) {
-	defer skipIfUnported(t)
 	preferencesPath := filepath.Join(t.TempDir(), "go.json")
 	xhigh := "xhigh"
 	backend := &FakeBackend{
@@ -123,7 +121,6 @@ func TestBareSessionStartWithPrimaryForwardsModelAndEffortToFollowup(t *testing.
 }
 
 func TestModelFirstSessionStartSelectsTheProfileThatOffersTheModel(t *testing.T) {
-	defer skipIfUnported(t)
 	preferencesPath := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferencesPath, "codex-1", "podman")
 	backend := &FakeBackend{
@@ -164,7 +161,6 @@ func TestModelFirstSessionStartSelectsTheProfileThatOffersTheModel(t *testing.T)
 
 // Hard-won: 0bb46ff94: the create API checked the enabled-only snapshot, so `mj new --profile <disabled>` was refused.
 func TestSessionStartAcceptsANamedDisabledProfileButNotADisabledSavedDefault(t *testing.T) {
-	defer skipIfUnported(t)
 	preferencesPath := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferencesPath, "gemini", "podman")
 	app, server := apiAppWithPreferences(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
@@ -216,7 +212,6 @@ func TestModelFirstSessionStartReportsIncompatibleProfilesInTheApiError(t *testi
 }
 
 func TestStartWithoutLaterHistoryNeedsAtAndReachesTheController(t *testing.T) {
-	defer skipIfUnported(t)
 	app, server := apiApp(t, &FakeBackend{}, nil)
 
 	response := startRequest(app, startBody(`,"no_later_history":true`))
@@ -248,7 +243,6 @@ func TestStartWithoutLaterHistoryNeedsAtAndReachesTheController(t *testing.T) {
 
 // Hard-won: d91504f8: API-created container sessions had no CPU or memory limits.
 func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{}
 	app, server := apiApp(t, backend, nil)
 
@@ -321,7 +315,6 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 
 // Hard-won: e47f4581: session creation ignored configured profiles outside the sub-agent pool.
 func TestStartWithoutAProfileSelectsFromAllConfiguredProfilesByQuota(t *testing.T) {
-	defer skipIfUnported(t)
 	preferences := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferences, "codex-1", "podman")
 	eligibleCandidates := accounts.SubagentCandidates{
@@ -405,7 +398,6 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 }
 
 func TestStartWithoutAProfileLoadBalancesWithAndWithoutExplicitEffort(t *testing.T) {
-	defer skipIfUnported(t)
 	preferences := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferences, "codex-1", "podman")
 	backend := &FakeBackend{
@@ -459,7 +451,6 @@ func TestStartWithoutAProfileLoadBalancesWithAndWithoutExplicitEffort(t *testing
 
 // Hard-won: #1534: model-first starts forwarded the request alias instead of the selected harness value.
 func TestModelFirstSonnetAliasUsesTheSelectedProfilesLaunchValue(t *testing.T) {
-	defer skipIfUnported(t)
 	recordedBytes, err := os.ReadFile(filepath.Join("testdata", "start", "claude-antigravity-models.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -534,7 +525,6 @@ func TestModelFirstSonnetAliasUsesTheSelectedProfilesLaunchValue(t *testing.T) {
 }
 
 func TestStartWithoutASavedDefaultSelectsAModelWithAnExplicitTarget(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered: []accounts.SubagentCandidate{
@@ -652,7 +642,6 @@ func TestStartWithoutAProfileRefusesAnEffortTheSelectedModelDoesNotOffer(t *test
 // client can add the remedy that fits it.
 // Hard-won: 9fe54d8e: API refusals directed browser callers to CLI-only flags.
 func TestStartAnswersAnUnavailableSubagentModelWithACode(t *testing.T) {
-	defer skipIfUnported(t)
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	body := startBody(`,"subagents":{"mode":"single_model","model":"fake-model"}`)
 	response, request := startSessionAwaitingAction(t, app, server, body)
@@ -674,7 +663,6 @@ func TestStartAnswersAnUnavailableSubagentModelWithACode(t *testing.T) {
 
 // Hard-won: d91504f8: API-created container sessions had no CPU or memory limits.
 func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T) {
-	defer skipIfUnported(t)
 	host := core.HostContainerSize{Cpus: 16, MemoryBytes: 64 << 30}
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		for i := range snapshot.Targets {
@@ -727,7 +715,6 @@ func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T)
 // as other unusable names are, in words a new user can act on.
 // Hard-won: 26ae8304: a reserved workspace name returned 500 for caller error.
 func TestTheReservedWorkspaceNameIsRefusedAsTheCallersMistake(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{workspaces: fakeWorkspacesEmpty()}
 	app, _ := apiApp(t, backend, nil)
 
@@ -775,7 +762,6 @@ func TestStartRejectsARequestThatStillSendsAnIdempotencyKey(t *testing.T) {
 // Integration: the API chooses the controller-side fetch remote, then uses
 // the canonical project identifier returned by the controller.
 func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredentials(t *testing.T) {
-	defer skipIfUnported(t)
 	repository := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -847,7 +833,6 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 }
 
 func TestStartWithoutIdentifiersUsesTheSavedDefault(t *testing.T) {
-	defer skipIfUnported(t)
 	path := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, path, "codex-1", "podman")
 	app, server := apiAppWithPreferences(t, &FakeBackend{}, nil, path)

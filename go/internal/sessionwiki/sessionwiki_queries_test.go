@@ -5,9 +5,11 @@
 package sessionwiki
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -420,15 +422,49 @@ func TestQueryRowsReturnsTheIndexedTargetProfileAndHarness(t *testing.T) {
 // representation.
 func jsonField(t testing.TB, value any, key string) any {
 	t.Helper()
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
+	switch object := value.(type) {
+	case jsonvalue.Object:
+		field, ok := object.Get(key)
+		if !ok {
+			t.Fatalf("no field %q in %v", key, object.Keys())
+		}
+		return plainJSONField(t, field)
+	case map[string]any:
+		field, ok := object[key]
+		if !ok {
+			t.Fatalf("no field %q in %v", key, object)
+		}
+		return field
+	default:
 		t.Fatalf("%T is not a JSON object", value)
+		return nil
 	}
-	field, ok := object.Get(key)
-	if !ok {
-		t.Fatalf("no field %q in %v", key, object.Keys())
+}
+
+// plainJSONField is a history result member as the JSON a client reads, which
+// is what the Rust tests see in their serde_json::Value: the typed rows the
+// history code returns (for example []client.WikiRow) become []any of
+// map[string]any. Members that are already plain JSON values pass through.
+func plainJSONField(t testing.TB, field any) any {
+	t.Helper()
+	switch field.(type) {
+	case nil, bool, string, []any, map[string]any, jsonvalue.Object:
+		return field
 	}
-	return field
+	switch reflect.TypeOf(field).Kind() {
+	case reflect.Slice, reflect.Struct, reflect.Map, reflect.Pointer:
+	default:
+		return field
+	}
+	encoded, err := core.SerdeJSON(field)
+	if err != nil {
+		t.Fatalf("encode %T as JSON: %v", field, err)
+	}
+	var plain any
+	if err := json.Unmarshal(encoded, &plain); err != nil {
+		t.Fatalf("decode %T as plain JSON: %v", field, err)
+	}
+	return plain
 }
 
 // historyStringIDs is the strings at key of each element of the array at

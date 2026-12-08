@@ -217,7 +217,7 @@ func listWorkspaceDrafts(ctx context.Context, state *serverState, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, drafts), nil
+	return JSONResponse(http.StatusOK, emptyCollection(drafts)), nil
 }
 
 // recoverDraft is `GET /api/v1/drafts/{draft_id}`. Extractors: Path<String>,
