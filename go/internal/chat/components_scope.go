@@ -38,8 +38,8 @@ const (
 
 // clickTarget identifies what a press landed on, so the release can be
 // checked against the same item of the same list contents.
-type clickTarget[K comparable] struct {
-	id K
+type clickTarget struct {
+	id any
 	// item is the list row, tab, or popup option under the pointer;
 	// hasItem is false when there is none (and item is then 0).
 	item     int
@@ -50,11 +50,54 @@ type clickTarget[K comparable] struct {
 
 // clickTargetsEqual compares two optional click targets as Rust compares
 // `Option<ClickTarget>`.
-func clickTargetsEqual[K comparable](a, b *clickTarget[K]) bool {
+func clickTargetsEqual(a, b *clickTarget) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+// formActionKind says which Interaction a formAction stands for.
+type formActionKind uint8
+
+const (
+	// actionNone is the nil Interaction.
+	actionNone formActionKind = iota
+	actionActivate
+	actionToggle
+	actionSelect
+	actionComboBoxCommit
+	actionComboBoxDismiss
+	actionComplete
+	actionPathCommit
+	actionPathDismiss
+	actionEdit
+	actionCancel
+)
+
+// formAction is [Interaction] with the control id boxed: the one value the
+// non-generic core produces and consumes, so no Interaction[K] is built (or
+// compiled) outside the shells. id, index and edit are set as the matching
+// Interaction type sets ID, Index and Edit.
+type formAction struct {
+	kind  formActionKind
+	id    any
+	index int
+	edit  FieldEdit
+}
+
+// formResult is [EventResult] of a formAction.
+type formResult struct {
+	consumed bool
+	action   formAction
+}
+
+func formIgnored() formResult { return formResult{} }
+
+func formHandled() formResult { return formResult{consumed: true} }
+
+func formWith(action formAction) formResult {
+	return formResult{consumed: true, action: action}
 }
 
 // FieldEdit is a user-visible edit delivered by a [TextField].
@@ -354,8 +397,8 @@ type regionSpan struct {
 }
 
 // scopeControl is one registered control (Rust's private `Control`).
-type scopeControl[K comparable] struct {
-	id                 K
+type scopeControl struct {
+	id                 any
 	flag               *focusFlag
 	area               uv.Rectangle
 	enabled            bool
@@ -388,9 +431,9 @@ const (
 
 // pointerOwner is what owns a press/release gesture: a control or the
 // modal dismissal target.
-type pointerOwner[K comparable] struct {
+type pointerOwner struct {
 	kind pointerOwnerKind
-	id   K
+	id   any
 }
 
 type pointerHitKind uint8
@@ -401,13 +444,13 @@ const (
 )
 
 // pointerHit is what a pointer position lands on.
-type pointerHit[K comparable] struct {
+type pointerHit struct {
 	kind pointerHitKind
-	id   K
+	id   any
 }
 
-func newScopeControl[K comparable](id K, kind ControlKind) scopeControl[K] {
-	return scopeControl[K]{
+func newScopeControl(id any, kind ControlKind) scopeControl {
+	return scopeControl{
 		id:      id,
 		flag:    &focusFlag{},
 		enabled: true,
@@ -417,17 +460,17 @@ func newScopeControl[K comparable](id K, kind ControlKind) scopeControl[K] {
 }
 
 // navigable is rat_focus's `HasFocus::navigable` for a control.
-func (c *scopeControl[K]) navigable() bool {
+func (c *scopeControl) navigable() bool {
 	return c.active && c.enabled
 }
 
 // rowIsEnabled is `row_enabled.get(row).copied().unwrap_or(true)`.
-func (c *scopeControl[K]) rowIsEnabled(row int) bool {
+func (c *scopeControl) rowIsEnabled(row int) bool {
 	return row < 0 || row >= len(c.rowEnabled) || c.rowEnabled[row]
 }
 
 // rowItem is `row_map.get(row).copied().flatten()`.
-func (c *scopeControl[K]) rowItem(row int) (int, bool) {
+func (c *scopeControl) rowItem(row int) (int, bool) {
 	if row < 0 || row >= len(c.rowMap) || c.rowMap[row] == nil {
 		return 0, false
 	}
@@ -435,7 +478,7 @@ func (c *scopeControl[K]) rowItem(row int) (int, bool) {
 }
 
 // popupItem is `popup_row_map.get(row).copied().flatten()`.
-func (c *scopeControl[K]) popupItem(row int) (int, bool) {
+func (c *scopeControl) popupItem(row int) (int, bool) {
 	if row < 0 || row >= len(c.popupRowMap) || c.popupRowMap[row] == nil {
 		return 0, false
 	}
@@ -443,7 +486,7 @@ func (c *scopeControl[K]) popupItem(row int) (int, bool) {
 }
 
 // rowOf is the first display row standing for item.
-func (c *scopeControl[K]) rowOf(item int) (int, bool) {
+func (c *scopeControl) rowOf(item int) (int, bool) {
 	for row, entry := range c.rowMap {
 		if entry != nil && *entry == item {
 			return row, true
@@ -631,8 +674,8 @@ func (t *focusTree) prevNavigable(start int) int {
 }
 
 // lastClick is a completed click and the time it completed.
-type lastClick[K comparable] struct {
-	target clickTarget[K]
+type lastClick struct {
+	target clickTarget
 	at     time.Time
 }
 
@@ -643,39 +686,41 @@ type formViewport struct {
 	contentHeight int
 }
 
-// Form is a persistent, screen-local collection of interactive controls.
+// formCore is the whole implementation of [Form]: a persistent,
+// screen-local collection of interactive controls, keyed by the control id
+// boxed in an any.
 //
-// Controls retain their identity when a screen redraws. Call
-// [Form.BeginFrame], register controls in visual order while rendering, and
-// finish with [Form.EndFrame]. The focus tree is rebuilt from the
-// registrations and keeps the focused control when possible.
-//
-// The zero value is not ready for use; create one with [NewForm]. Copy a
-// form with [Form.Clone]: a plain copy shares its controls' focus state.
-type Form[K comparable] struct {
-	controls          []scopeControl[K]
-	order             []K
-	lastOrder         []K
+// [Form] is a thin generic shell over it, so the focus, layout, hit-testing
+// and key and pointer routing compile once, in this package, rather than
+// once per control-id type in every package that declares a Form. The ids
+// are comparable, so they compare, and key maps, as boxed values do. Every
+// method a shell calls is //go:noinline for the same reason: an inlined body
+// would be compiled into the caller's package again. See formcanary in
+// testdata, which fails when a core symbol leaks out of this package.
+type formCore struct {
+	controls          []scopeControl
+	order             []any
+	lastOrder         []any
 	focusTree         focusTree
-	pointerOwner      *pointerOwner[K]
+	pointerOwner      *pointerOwner
 	dismissArea       uv.Rectangle
 	dismissEnabled    bool
 	dismissActive     bool
-	pendingFocus      *K
-	pressedTarget     *clickTarget[K]
-	lastClick         *lastClick[K]
+	pendingFocus      *any
+	pressedTarget     *clickTarget
+	lastClick         *lastClick
 	eventTime         time.Time
-	defaultAction     *K
-	blockedActivation *K
+	defaultAction     *any
+	blockedActivation *any
 	viewport          *formViewport
-	viewportFocus     *K
+	viewportFocus     *any
 	viewportReveal    bool
 	viewportActive    bool
 }
 
-// NewForm creates an empty form.
-func NewForm[K comparable]() Form[K] {
-	return Form[K]{
+// newFormCore creates an empty form core.
+func newFormCore() formCore {
+	return formCore{
 		eventTime:      time.Now(),
 		viewportReveal: true,
 	}
@@ -683,7 +728,7 @@ func NewForm[K comparable]() Form[K] {
 
 // optionalKey copies an optional key, so the copy does not alias the
 // original's storage.
-func optionalKey[K comparable](id *K) *K {
+func optionalKey(id *any) *any {
 	if id == nil {
 		return nil
 	}
@@ -692,8 +737,8 @@ func optionalKey[K comparable](id *K) *K {
 }
 
 // optionalKeysEqual compares two optional keys as Rust compares
-// `Option<K>`.
-func optionalKeysEqual[K comparable](a, b *K) bool {
+// `Option<any>`.
+func optionalKeysEqual(a, b *any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
@@ -701,7 +746,7 @@ func optionalKeysEqual[K comparable](a, b *K) bool {
 }
 
 // focusedKey is Focused as an optional key.
-func (f *Form[K]) focusedKey() *K {
+func (f *formCore) focusedKey() *any {
 	if id, ok := f.Focused(); ok {
 		return &id
 	}
@@ -715,7 +760,9 @@ func (f *Form[K]) focusedKey() *K {
 // deactivating it here would leave the title bar's × unclickable for every
 // event handled between two frames. Whether it may be used is
 // dismissEnabled, which the owning dialog sets during the same update.
-func (f *Form[K]) BeginUpdate() {
+//
+//go:noinline
+func (f *formCore) BeginUpdate() {
 	f.order = f.order[:0]
 	for i := range f.controls {
 		f.controls[i].active = false
@@ -724,7 +771,9 @@ func (f *Form[K]) BeginUpdate() {
 
 // BeginFrame marks the start of a render pass. Registrations from the
 // previous pass are hidden.
-func (f *Form[K]) BeginFrame() {
+//
+//go:noinline
+func (f *formCore) BeginFrame() {
 	f.BeginUpdate()
 	f.viewportActive = false
 	for i := range f.controls {
@@ -738,7 +787,9 @@ func (f *Form[K]) BeginFrame() {
 // Viewport lays out this form's scrolling body. Focus changes reveal the
 // entire half-open content row block; ordinary redraws preserve wheel
 // scrolling.
-func (f *Form[K]) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *RowRange) FormViewport {
+//
+//go:noinline
+func (f *formCore) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *RowRange) FormViewport {
 	// A newly focused control may not have registered in this render yet.
 	focused := optionalKey(f.pendingFocus)
 	if focused == nil {
@@ -766,7 +817,9 @@ func (f *Form[K]) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *R
 // RevealFocused reveals the focused block on the next layout, even if focus
 // did not change. Use after validation adds error or help rows beneath an
 // existing field.
-func (f *Form[K]) RevealFocused() {
+//
+//go:noinline
+func (f *formCore) RevealFocused() {
 	f.viewportReveal = true
 }
 
@@ -774,25 +827,33 @@ func (f *Form[K]) RevealFocused() {
 // screen-owned history. TextField and PathField register TextInput's
 // capability automatically; custom history owners set this after rendering
 // and during declaration.
-func (f *Form[K]) SetFieldUsesVerticalKeys(id K, usesVerticalKeys bool) {
+//
+//go:noinline
+func (f *formCore) SetFieldUsesVerticalKeys(id any, usesVerticalKeys bool) {
 	if control := f.controlMut(id); control != nil {
 		control.usesVerticalKeys = usesVerticalKeys
 	}
 }
 
 // SetDefaultAction marks the primary action without moving keyboard focus.
-func (f *Form[K]) SetDefaultAction(id K) {
+//
+//go:noinline
+func (f *formCore) SetDefaultAction(id any) {
 	f.defaultAction = &id
 }
 
 // IsDefaultAction reports whether id is the primary action.
-func (f *Form[K]) IsDefaultAction(id K) bool {
+//
+//go:noinline
+func (f *formCore) IsDefaultAction(id any) bool {
 	return f.defaultAction != nil && *f.defaultAction == id
 }
 
 // SetListActivation chooses command-menu or selection-list activation for a
 // declared control.
-func (f *Form[K]) SetListActivation(id K, activation ListActivation) {
+//
+//go:noinline
+func (f *formCore) SetListActivation(id any, activation ListActivation) {
 	if control := f.controlMut(id); control != nil {
 		control.activation = activation
 	}
@@ -801,7 +862,9 @@ func (f *Form[K]) SetListActivation(id K, activation ListActivation) {
 // SetListContents identifies list contents independently of selection
 // styling and redraws. Changing the items invalidates any gesture begun
 // against the old items.
-func (f *Form[K]) SetListContents(id K, contents []string) {
+//
+//go:noinline
+func (f *formCore) SetListContents(id any, contents []string) {
 	if control := f.controlMut(id); control != nil && !slices.Equal(control.contents, contents) {
 		control.revision++
 		control.contents = contents
@@ -810,7 +873,7 @@ func (f *Form[K]) SetListContents(id K, contents []string) {
 
 // SetListIdentity identifies domain items when distinct items can have
 // identical visible labels.
-func (f *Form[K]) SetListIdentity(id K, identity string) {
+func (f *formCore) SetListIdentity(id any, identity string) {
 	f.SetSharedListIdentity(id, identity)
 }
 
@@ -818,7 +881,9 @@ func (f *Form[K]) SetListIdentity(id K, identity string) {
 // computed elsewhere and shares with the control. Rust skips the text
 // comparison when it is the same Arc<str>; a Go string equal to itself
 // compares by pointer first, so the one method serves both.
-func (f *Form[K]) SetSharedListIdentity(id K, identity string) {
+//
+//go:noinline
+func (f *formCore) SetSharedListIdentity(id any, identity string) {
 	if control := f.controlMut(id); control != nil && control.identity != identity {
 		control.revision++
 		control.identity = identity
@@ -826,7 +891,9 @@ func (f *Form[K]) SetSharedListIdentity(id K, identity string) {
 }
 
 // ControlArea returns the last registered hitbox area for id, if present.
-func (f *Form[K]) ControlArea(id K) (uv.Rectangle, bool) {
+//
+//go:noinline
+func (f *formCore) ControlArea(id any) (uv.Rectangle, bool) {
 	if control := f.control(id); control != nil {
 		return control.area, true
 	}
@@ -834,7 +901,9 @@ func (f *Form[K]) ControlArea(id K) (uv.Rectangle, bool) {
 }
 
 // Register registers a control with its exact drawn hitbox.
-func (f *Form[K]) Register(id K, kind ControlKind, area uv.Rectangle, enabled bool) {
+//
+//go:noinline
+func (f *formCore) Register(id any, kind ControlKind, area uv.Rectangle, enabled bool) {
 	f.registerWithCursorMap(id, kind, area, enabled, nil)
 }
 
@@ -843,7 +912,9 @@ func (f *Form[K]) Register(id K, kind ControlKind, area uv.Rectangle, enabled bo
 //
 // The target is independent of regular controls so a footer Cancel button
 // can retain its own hitbox and keyboard focus.
-func (f *Form[K]) RegisterDismiss(area uv.Rectangle, enabled bool) {
+//
+//go:noinline
+func (f *formCore) RegisterDismiss(area uv.Rectangle, enabled bool) {
 	f.dismissArea = area
 	f.dismissEnabled = enabled
 	f.dismissActive = true
@@ -851,7 +922,7 @@ func (f *Form[K]) RegisterDismiss(area uv.Rectangle, enabled bool) {
 
 // registerControl writes a full registration: what every register_* method
 // sets, with the maps and popup each one supplies.
-func (f *Form[K]) registerControl(id K, kind ControlKind, area uv.Rectangle, enabled bool, apply func(control *scopeControl[K])) {
+func (f *formCore) registerControl(id any, kind ControlKind, area uv.Rectangle, enabled bool, apply func(control *scopeControl)) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
 	control.area = area
@@ -875,8 +946,8 @@ func (f *Form[K]) registerControl(id K, kind ControlKind, area uv.Rectangle, ena
 
 // registerWithCursorMap registers a control and the screen columns
 // corresponding to field cursors.
-func (f *Form[K]) registerWithCursorMap(id K, kind ControlKind, area uv.Rectangle, enabled bool, cursorMap []cursorStop) {
-	f.registerControl(id, kind, area, enabled, func(control *scopeControl[K]) {
+func (f *formCore) registerWithCursorMap(id any, kind ControlKind, area uv.Rectangle, enabled bool, cursorMap []cursorStop) {
+	f.registerControl(id, kind, area, enabled, func(control *scopeControl) {
 		control.cursorMap = cursorMap
 		if controlKindIsField(kind) {
 			control.editorArea = area
@@ -884,14 +955,14 @@ func (f *Form[K]) registerWithCursorMap(id K, kind ControlKind, area uv.Rectangl
 	})
 }
 
-func (f *Form[K]) registerWithRegions(id K, kind ControlKind, area uv.Rectangle, enabled bool, regionMap []regionSpan) {
-	f.registerControl(id, kind, area, enabled, func(control *scopeControl[K]) {
+func (f *formCore) registerWithRegions(id any, kind ControlKind, area uv.Rectangle, enabled bool, regionMap []regionSpan) {
+	f.registerControl(id, kind, area, enabled, func(control *scopeControl) {
 		control.regionMap = regionMap
 	})
 }
 
-func (f *Form[K]) registerWithRows(id K, kind ControlKind, area uv.Rectangle, enabled bool, rowMap []*int, rowEnabled []bool) {
-	f.registerControl(id, kind, area, enabled, func(control *scopeControl[K]) {
+func (f *formCore) registerWithRows(id any, kind ControlKind, area uv.Rectangle, enabled bool, rowMap []*int, rowEnabled []bool) {
+	f.registerControl(id, kind, area, enabled, func(control *scopeControl) {
 		control.rowMap = rowMap
 		control.rowEnabled = rowEnabled
 	})
@@ -899,7 +970,7 @@ func (f *Form[K]) registerWithRows(id K, kind ControlKind, area uv.Rectangle, en
 
 // registerInlineEditor registers the editor within a compound control
 // without adding a tab stop.
-func (f *Form[K]) registerInlineEditor(id K, area uv.Rectangle, cursorMap []cursorStop) {
+func (f *formCore) registerInlineEditor(id any, area uv.Rectangle, cursorMap []cursorStop) {
 	if control := f.controlMut(id); control != nil {
 		control.editorArea = area
 		control.cursorMap = cursorMap
@@ -909,8 +980,8 @@ func (f *Form[K]) registerInlineEditor(id K, area uv.Rectangle, cursorMap []curs
 
 // registerCombobox registers a scalar combobox field and, when expanded, its
 // popup hitbox.
-func (f *Form[K]) registerCombobox(id K, kind ControlKind, area uv.Rectangle, enabled bool, popupArea uv.Rectangle, popupRowMap []*int) {
-	f.registerControl(id, kind, area, enabled, func(control *scopeControl[K]) {
+func (f *formCore) registerCombobox(id any, kind ControlKind, area uv.Rectangle, enabled bool, popupArea uv.Rectangle, popupRowMap []*int) {
+	f.registerControl(id, kind, area, enabled, func(control *scopeControl) {
 		control.popupArea = popupArea
 		control.popupRowMap = popupRowMap
 	})
@@ -920,7 +991,7 @@ func (f *Form[K]) registerCombobox(id K, kind ControlKind, area uv.Rectangle, en
 // registered itself. Unlike registerCombobox this only adds the popup
 // geometry, so a path field keeps the cursor map its text editor just
 // registered.
-func (f *Form[K]) registerPopup(id K, popupArea uv.Rectangle, popupRowMap []*int) {
+func (f *formCore) registerPopup(id any, popupArea uv.Rectangle, popupRowMap []*int) {
 	if control := f.controlMut(id); control != nil {
 		control.popupArea = popupArea
 		control.popupRowMap = popupRowMap
@@ -929,8 +1000,8 @@ func (f *Form[K]) registerPopup(id K, popupArea uv.Rectangle, popupRowMap []*int
 
 // registerWithMultilineCursorMap registers screen cells corresponding to
 // cursors in a wrapped field.
-func (f *Form[K]) registerWithMultilineCursorMap(id K, kind ControlKind, area uv.Rectangle, enabled bool, cursorMap []multilineCursorStop) {
-	f.registerControl(id, kind, area, enabled, func(control *scopeControl[K]) {
+func (f *formCore) registerWithMultilineCursorMap(id any, kind ControlKind, area uv.Rectangle, enabled bool, cursorMap []multilineCursorStop) {
+	f.registerControl(id, kind, area, enabled, func(control *scopeControl) {
 		control.multilineCursorMap = cursorMap
 		if controlKindIsField(kind) {
 			control.editorArea = area
@@ -942,7 +1013,9 @@ func (f *Form[K]) registerWithMultilineCursorMap(id K, kind ControlKind, area uv
 // inside area, such as the bars of a chart. A click anywhere in area over a
 // column's [start, end) screen span selects it, and the left and right
 // arrows move the selection, the way they move a tab strip's.
-func (f *Form[K]) RegisterColumns(id K, area uv.Rectangle, selected int, columns [][2]int, enabled bool) {
+//
+//go:noinline
+func (f *formCore) RegisterColumns(id any, area uv.Rectangle, selected int, columns [][2]int, enabled bool) {
 	kind := ControlKindTabs{Len: len(columns), Selected: selected}
 	f.DeclareWithEnabled(id, kind, enabled)
 	regions := make([]regionSpan, 0, len(columns))
@@ -956,13 +1029,17 @@ func (f *Form[K]) RegisterColumns(id K, area uv.Rectangle, selected int, columns
 //
 // The declaration uses a zero geometry; a later render registration should
 // replace it.
-func (f *Form[K]) Declare(id K, kind ControlKind) {
+//
+//go:noinline
+func (f *formCore) Declare(id any, kind ControlKind) {
 	f.DeclareWithEnabled(id, kind, true)
 }
 
 // DeclareWithEnabled declares a control for event handling with an explicit
 // enabled state.
-func (f *Form[K]) DeclareWithEnabled(id K, kind ControlKind, enabled bool) {
+//
+//go:noinline
+func (f *formCore) DeclareWithEnabled(id any, kind ControlKind, enabled bool) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
 	if !sameControlKindVariant(control.kind, kind) || controlKindLengthChanged(control.kind, kind) {
@@ -1004,7 +1081,9 @@ func controlKindLengthChanged(before, after ControlKind) bool {
 
 // Clear removes all active controls while retaining their stable identities
 // for future frames.
-func (f *Form[K]) Clear() {
+//
+//go:noinline
+func (f *formCore) Clear() {
 	f.viewport = nil
 	f.viewportActive = false
 	f.viewportFocus = nil
@@ -1029,7 +1108,9 @@ func (f *Form[K]) Clear() {
 
 // SetRowEnabled updates choice availability after a background result
 // without waiting for another render or invalidating the list's hitboxes.
-func (f *Form[K]) SetRowEnabled(id K, enabled []bool) {
+//
+//go:noinline
+func (f *formCore) SetRowEnabled(id any, enabled []bool) {
 	if control := f.controlMut(id); control != nil {
 		control.rowEnabled = enabled
 	}
@@ -1037,7 +1118,9 @@ func (f *Form[K]) SetRowEnabled(id K, enabled []bool) {
 
 // ResetGeometry clears hitboxes and cursor maps while retaining
 // declarations and focus identities.
-func (f *Form[K]) ResetGeometry() {
+//
+//go:noinline
+func (f *formCore) ResetGeometry() {
 	f.viewportActive = false
 	for i := range f.controls {
 		control := &f.controls[i]
@@ -1053,7 +1136,7 @@ func (f *Form[K]) ResetGeometry() {
 
 // activeLeaves is the focus tree's leaves: the active controls in visual
 // order.
-func (f *Form[K]) activeLeaves() []focusLeaf {
+func (f *formCore) activeLeaves() []focusLeaf {
 	leaves := make([]focusLeaf, 0, len(f.order))
 	for _, id := range f.order {
 		if control := f.activeControl(id); control != nil {
@@ -1065,7 +1148,9 @@ func (f *Form[K]) activeLeaves() []focusLeaf {
 
 // EndFrame rebuilds the focus tree and repairs focus after controls
 // appeared or disappeared.
-func (f *Form[K]) EndFrame(initial K) {
+//
+//go:noinline
+func (f *formCore) EndFrame(initial any) {
 	previousFocus := f.focusedKey()
 	if candidate := optionalKey(f.pendingFocus); candidate != nil || previousFocus != nil {
 		if candidate == nil {
@@ -1084,13 +1169,13 @@ func (f *Form[K]) EndFrame(initial K) {
 		f.pointerOwner = nil
 	}
 
-	var preserved *K
+	var preserved *any
 	if previousFocus != nil && f.isEligible(*previousFocus) {
 		preserved = previousFocus
 	}
 	pending := f.pendingFocus
 	f.pendingFocus = nil
-	var wanted *K
+	var wanted *any
 	switch {
 	case pending != nil && f.isEligible(*pending):
 		wanted = pending
@@ -1112,11 +1197,13 @@ func (f *Form[K]) EndFrame(initial K) {
 }
 
 // Focused returns the focused control, if any.
-func (f *Form[K]) Focused() (K, bool) {
+//
+//go:noinline
+func (f *formCore) Focused() (any, bool) {
 	if f.pendingFocus != nil && f.isEligible(*f.pendingFocus) {
 		return *f.pendingFocus, true
 	}
-	var none K
+	var none any
 	if flag := f.focusTree.focused(); flag != nil {
 		for i := range f.controls {
 			if f.controls[i].flag == flag {
@@ -1128,7 +1215,9 @@ func (f *Form[K]) Focused() (K, bool) {
 }
 
 // Focus requests focus for a stable control id.
-func (f *Form[K]) Focus(id K) {
+//
+//go:noinline
+func (f *formCore) Focus(id any) {
 	if current, ok := f.Focused(); !ok || current != id {
 		f.viewportReveal = true
 	}
@@ -1145,19 +1234,25 @@ func (f *Form[K]) Focus(id K) {
 }
 
 // Contains reports whether the given point is in any active control hitbox.
-func (f *Form[K]) Contains(x, y int) bool {
+//
+//go:noinline
+func (f *formCore) Contains(x, y int) bool {
 	_, ok := f.hit(x, y)
 	return ok
 }
 
 // Handle handles keyboard and mouse input for the form.
-func (f *Form[K]) Handle(event tea.Msg) EventResult[Interaction[K]] {
+//
+//go:noinline
+func (f *formCore) Handle(event tea.Msg) formResult {
 	return f.HandleAt(event, time.Now())
 }
 
 // HandleAt handles input with an explicit monotonic time, also useful for
 // deterministic tests.
-func (f *Form[K]) HandleAt(event tea.Msg, now time.Time) EventResult[Interaction[K]] {
+//
+//go:noinline
+func (f *formCore) HandleAt(event tea.Msg, now time.Time) formResult {
 	f.eventTime = now
 	switch event.(type) {
 	case tea.WindowSizeMsg, tea.PasteMsg, tea.BlurMsg, tea.MouseWheelMsg:
@@ -1169,7 +1264,7 @@ func (f *Form[K]) HandleAt(event tea.Msg, now time.Time) EventResult[Interaction
 	if isPress && press.Code == tea.KeyEnter && f.blockedActivation != nil {
 		id := *f.blockedActivation
 		if !f.IsEnabled(id) {
-			return EventResultHandled[Interaction[K]]()
+			return formHandled()
 		}
 		f.Focus(id)
 		f.blockedActivation = nil
@@ -1179,7 +1274,7 @@ func (f *Form[K]) HandleAt(event tea.Msg, now time.Time) EventResult[Interaction
 	return f.handleInner(event)
 }
 
-func (f *Form[K]) handleInner(event tea.Msg) EventResult[Interaction[K]] {
+func (f *formCore) handleInner(event tea.Msg) formResult {
 	if result, ok := f.handlePointer(event); ok {
 		return result
 	}
@@ -1191,20 +1286,24 @@ func (f *Form[K]) handleInner(event tea.Msg) EventResult[Interaction[K]] {
 	}
 	if paste, ok := event.(tea.PasteMsg); ok {
 		if id, ok := f.Focused(); ok && controlKindIsField(f.kind(id)) {
-			return EventResultWithAction[Interaction[K]](InteractionEdit[K]{ID: id, Edit: FieldEditPaste{Text: paste.Content}})
+			return formWith(formAction{kind: actionEdit, id: id, edit: FieldEditPaste{Text: paste.Content}})
 		}
 	}
-	return EventResultIgnored[Interaction[K]]()
+	return formIgnored()
 }
 
 // CapturesPointer reports whether a mouse control owns a press/release
 // gesture.
-func (f *Form[K]) CapturesPointer() bool {
+//
+//go:noinline
+func (f *formCore) CapturesPointer() bool {
 	return f.pointerOwner != nil
 }
 
 // CancelPointer cancels a captured mouse gesture.
-func (f *Form[K]) CancelPointer() {
+//
+//go:noinline
+func (f *formCore) CancelPointer() {
 	f.pointerOwner = nil
 	f.pressedTarget = nil
 	f.lastClick = nil
@@ -1212,12 +1311,16 @@ func (f *Form[K]) CancelPointer() {
 
 // IsEnabled reports whether the control is declared and accepts keyboard
 // focus.
-func (f *Form[K]) IsEnabled(id K) bool {
+//
+//go:noinline
+func (f *formCore) IsEnabled(id any) bool {
 	return f.isEligible(id)
 }
 
 // IsFocused reports whether a control currently has input focus.
-func (f *Form[K]) IsFocused(id K) bool {
+//
+//go:noinline
+func (f *formCore) IsFocused(id any) bool {
 	if !f.isEligible(id) {
 		return false
 	}
@@ -1227,25 +1330,33 @@ func (f *Form[K]) IsFocused(id K) bool {
 
 // IsArmed reports whether a control currently owns a mouse press/release
 // gesture.
-func (f *Form[K]) IsArmed(id K) bool {
-	return f.pointerOwner != nil && *f.pointerOwner == pointerOwner[K]{kind: pointerOwnerControl, id: id}
+//
+//go:noinline
+func (f *formCore) IsArmed(id any) bool {
+	return f.pointerOwner != nil && *f.pointerOwner == pointerOwner{kind: pointerOwnerControl, id: id}
 }
 
 // DismissIsArmed reports whether the modal dismissal target owns an active
 // press.
-func (f *Form[K]) DismissIsArmed() bool {
+//
+//go:noinline
+func (f *formCore) DismissIsArmed() bool {
 	return f.pointerOwner != nil && f.pointerOwner.kind == pointerOwnerDismiss
 }
 
 // Selected returns the current selection metadata for a list, combobox, or
 // tab strip.
-func (f *Form[K]) Selected(id K) (int, bool) {
+//
+//go:noinline
+func (f *formCore) Selected(id any) (int, bool) {
 	return controlKindSelected(f.kind(id))
 }
 
 // ListOffset returns the first display row currently visible for a choice
 // list.
-func (f *Form[K]) ListOffset(id K) int {
+//
+//go:noinline
+func (f *formCore) ListOffset(id any) int {
 	if control := f.control(id); control != nil {
 		return control.listOffset
 	}
@@ -1254,7 +1365,9 @@ func (f *Form[K]) ListOffset(id K) int {
 
 // SetSelected updates selection metadata immediately, allowing batched key
 // events before redraw.
-func (f *Form[K]) SetSelected(id K, selected int) {
+//
+//go:noinline
+func (f *formCore) SetSelected(id any, selected int) {
 	control := f.controlMut(id)
 	if control == nil {
 		return
@@ -1273,13 +1386,13 @@ func (f *Form[K]) SetSelected(id K, selected int) {
 	}
 }
 
-func (f *Form[K]) setListOffset(id K, offset int) {
+func (f *formCore) setListOffset(id any, offset int) {
 	if control := f.controlMut(id); control != nil {
 		control.listOffset = offset
 	}
 }
 
-func (f *Form[K]) ensureControl(id K, kind ControlKind) int {
+func (f *formCore) ensureControl(id any, kind ControlKind) int {
 	for index := range f.controls {
 		if f.controls[index].id == id {
 			return index
@@ -1289,7 +1402,7 @@ func (f *Form[K]) ensureControl(id K, kind ControlKind) int {
 	return len(f.controls) - 1
 }
 
-func (f *Form[K]) control(id K) *scopeControl[K] {
+func (f *formCore) control(id any) *scopeControl {
 	for index := range f.controls {
 		if f.controls[index].id == id {
 			return &f.controls[index]
@@ -1298,41 +1411,41 @@ func (f *Form[K]) control(id K) *scopeControl[K] {
 	return nil
 }
 
-func (f *Form[K]) controlMut(id K) *scopeControl[K] {
+func (f *formCore) controlMut(id any) *scopeControl {
 	return f.control(id)
 }
 
-func (f *Form[K]) activeControl(id K) *scopeControl[K] {
+func (f *formCore) activeControl(id any) *scopeControl {
 	if control := f.control(id); control != nil && control.active {
 		return control
 	}
 	return nil
 }
 
-func (f *Form[K]) kind(id K) ControlKind {
+func (f *formCore) kind(id any) ControlKind {
 	if control := f.control(id); control != nil {
 		return control.kind
 	}
 	return ControlKindButton{}
 }
 
-func (f *Form[K]) isEligible(id K) bool {
+func (f *formCore) isEligible(id any) bool {
 	control := f.activeControl(id)
 	return control != nil && control.enabled
 }
 
-func (f *Form[K]) dismissIsEligible() bool {
+func (f *formCore) dismissIsEligible() bool {
 	return f.dismissActive && f.dismissEnabled
 }
 
-func (f *Form[K]) pointerOwnerIsEligible(owner pointerOwner[K]) bool {
+func (f *formCore) pointerOwnerIsEligible(owner pointerOwner) bool {
 	if owner.kind == pointerOwnerDismiss {
 		return f.dismissIsEligible()
 	}
 	return f.isEligible(owner.id)
 }
 
-func (f *Form[K]) fallback(previousFocus *K, previousOrder []K) (K, bool) {
+func (f *formCore) fallback(previousFocus *any, previousOrder []any) (any, bool) {
 	skip := 0
 	if previousFocus != nil {
 		if start := slices.Index(previousOrder, *previousFocus); start >= 0 {
@@ -1349,7 +1462,7 @@ func (f *Form[K]) fallback(previousFocus *K, previousOrder []K) (K, bool) {
 			return id, true
 		}
 	}
-	var none K
+	var none any
 	return none, false
 }
 
@@ -1358,23 +1471,23 @@ func pointIn(x, y int, area uv.Rectangle) bool {
 	return uv.Pos(x, y).In(area)
 }
 
-func (f *Form[K]) hit(x, y int) (pointerHit[K], bool) {
+func (f *formCore) hit(x, y int) (pointerHit, bool) {
 	if f.dismissActive && pointIn(x, y, f.dismissArea) {
-		return pointerHit[K]{kind: pointerHitDismiss}, true
+		return pointerHit{kind: pointerHitDismiss}, true
 	}
 	// An open popup is painted over later controls, so it wins even when its
 	// owner registered earlier in tab order.
 	for i := len(f.order) - 1; i >= 0; i-- {
 		if control := f.activeControl(f.order[i]); control != nil && pointIn(x, y, control.popupArea) {
-			return pointerHit[K]{kind: pointerHitControl, id: control.id}, true
+			return pointerHit{kind: pointerHitControl, id: control.id}, true
 		}
 	}
 	for i := len(f.order) - 1; i >= 0; i-- {
 		if control := f.activeControl(f.order[i]); control != nil && pointIn(x, y, control.area) {
-			return pointerHit[K]{kind: pointerHitControl, id: control.id}, true
+			return pointerHit{kind: pointerHitControl, id: control.id}, true
 		}
 	}
-	return pointerHit[K]{}, false
+	return pointerHit{}, false
 }
 
 // componentKeyMods is a key's modifiers as crossterm reports them: the lock
@@ -1399,7 +1512,7 @@ func isCharKey(code rune) bool {
 	return code >= ' ' && code != tea.KeyBackspace && code < tea.KeyExtended
 }
 
-func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
+func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 	var key tea.Key
 	var press tea.KeyPressMsg
 	switch msg := event.(type) {
@@ -1408,17 +1521,17 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 		key = msg.Key()
 	case tea.KeyReleaseMsg:
 		if _, ok := f.Focused(); ok {
-			return EventResultHandled[Interaction[K]](), true
+			return formHandled(), true
 		}
-		return EventResultIgnored[Interaction[K]](), true
+		return formIgnored(), true
 	default:
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
-	with := func(action Interaction[K]) (EventResult[Interaction[K]], bool) {
-		return EventResultWithAction(action), true
+	with := func(action formAction) (formResult, bool) {
+		return formWith(action), true
 	}
-	handled := func() (EventResult[Interaction[K]], bool) {
-		return EventResultHandled[Interaction[K]](), true
+	handled := func() (formResult, bool) {
+		return formHandled(), true
 	}
 	isPress := !key.IsRepeat
 	mods := componentKeyMods(key.Mod)
@@ -1431,17 +1544,17 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 	// neither survives the modifier gate below.
 	if isPress && hasFocused && controlKindIsPathField(f.kind(focusedID)) &&
 		(code == 0 || (mods == tea.ModCtrl && code == ' ')) {
-		return with(InteractionComplete[K]{ID: focusedID})
+		return with(formAction{kind: actionComplete, id: focusedID})
 	}
 	if ordinary && isTab(key) {
 		if hasFocused && controlKindIsExpandedPathField(f.kind(focusedID)) {
 			// Tab still moves focus; the popup closes behind it.
 			f.focusPendingSibling(!isBackTab(key))
-			return with(InteractionPathDismiss[K]{ID: focusedID})
+			return with(formAction{kind: actionPathDismiss, id: focusedID})
 		}
 		if hasFocused {
 			if combo, ok := f.kind(focusedID).(ControlKindComboBox); ok && combo.Expanded {
-				return with(InteractionComboBoxCommit[K]{ID: focusedID, Index: combo.Selected})
+				return with(formAction{kind: actionComboBoxCommit, id: focusedID, index: combo.Selected})
 			}
 		}
 		f.focusPendingSibling(!isBackTab(key))
@@ -1449,16 +1562,16 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 	}
 	if isPress && ordinary && code == tea.KeyEscape {
 		if hasFocused && controlKindIsExpandedComboBox(f.kind(focusedID)) {
-			return with(InteractionComboBoxDismiss[K]{ID: focusedID})
+			return with(formAction{kind: actionComboBoxDismiss, id: focusedID})
 		}
 		if hasFocused && controlKindIsExpandedPathField(f.kind(focusedID)) {
-			return with(InteractionPathDismiss[K]{ID: focusedID})
+			return with(formAction{kind: actionPathDismiss, id: focusedID})
 		}
-		return with(InteractionCancel[K]{})
+		return with(formAction{kind: actionCancel})
 	}
 
 	if !hasFocused {
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
 	id := focusedID
 	kind := f.kind(id)
@@ -1469,7 +1582,7 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 	if ordinary && (code == tea.KeyUp || code == tea.KeyDown) {
 		control := f.control(id)
 		if control == nil {
-			return EventResult[Interaction[K]]{}, false
+			return formResult{}, false
 		}
 		combo, isCombo := kind.(ControlKindComboBox)
 		if controlKindIsButton(kind) ||
@@ -1482,47 +1595,47 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 	}
 	if controlKindIsButton(kind) {
 		if isPress && ordinary && (code == tea.KeyEnter || code == ' ') {
-			return with(InteractionActivate[K]{ID: id})
+			return with(formAction{kind: actionActivate, id: id})
 		}
 		if ordinary && (code == tea.KeyLeft || code == tea.KeyRight) {
 			f.focusSibling(id, code == tea.KeyRight, true)
 			return handled()
 		}
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
 	// An open completion popup takes the navigation keys and Enter; every
 	// other key, including letters, stays text so typing keeps editing.
 	if path, ok := kind.(ControlKindPathField); ordinary && ok && path.Expanded {
 		if isPress && code == tea.KeyEnter {
-			return with(InteractionPathCommit[K]{ID: id, Index: path.Selected})
+			return with(formAction{kind: actionPathCommit, id: id, index: path.Selected})
 		}
 		if !isCharKey(code) {
 			if next, ok := listSelection(code, mods, path.Selected, path.Len); ok {
 				f.SetSelected(id, next)
-				return with(InteractionSelect[K]{ID: id, Index: next})
+				return with(formAction{kind: actionSelect, id: id, index: next})
 			}
 		}
 	}
 	if controlKindIsField(kind) {
 		if isPress && ordinary && code == tea.KeyEnter {
-			return with(InteractionActivate[K]{ID: id})
+			return with(formAction{kind: actionActivate, id: id})
 		}
-		return with(InteractionEdit[K]{ID: id, Edit: FieldEditKey{Key: press}})
+		return with(formAction{kind: actionEdit, id: id, edit: FieldEditKey{Key: press}})
 	}
 	if isPress && controlKindIsCheckbox(kind) && ordinary && (code == tea.KeyEnter || code == ' ') {
-		return with(InteractionToggle[K]{ID: id})
+		return with(formAction{kind: actionToggle, id: id})
 	}
 	if combo, ok := kind.(ControlKindComboBox); ordinary && ok {
 		if isPress && (code == ' ' || code == tea.KeyEnter) {
 			if combo.Expanded {
-				return with(InteractionComboBoxCommit[K]{ID: id, Index: combo.Selected})
+				return with(formAction{kind: actionComboBoxCommit, id: id, index: combo.Selected})
 			}
-			return with(InteractionActivate[K]{ID: id})
+			return with(formAction{kind: actionActivate, id: id})
 		}
 		if combo.Expanded {
 			if next, ok := listSelection(code, mods, combo.Selected, combo.Len); ok {
 				f.SetSelected(id, next)
-				return with(InteractionSelect[K]{ID: id, Index: next})
+				return with(formAction{kind: actionSelect, id: id, index: next})
 			}
 		}
 	}
@@ -1533,7 +1646,7 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 		if isPress && (code == ' ' || code == tea.KeyEnter) {
 			control := f.control(id)
 			if control == nil {
-				return EventResult[Interaction[K]]{}, false
+				return formResult{}, false
 			}
 			allowed := list.Selected < list.Len
 			if len(control.rowMap) > 0 {
@@ -1544,9 +1657,9 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 				return handled()
 			}
 			if code == tea.KeyEnter {
-				return with(InteractionActivate[K]{ID: id})
+				return with(formAction{kind: actionActivate, id: id})
 			}
-			return with(InteractionToggle[K]{ID: id})
+			return with(formAction{kind: actionToggle, id: id})
 		}
 		next, hasNext := f.listSelection(id, code, mods, list.Selected, list.Len)
 		// At either end, arrows leave the list for the surrounding controls.
@@ -1559,22 +1672,22 @@ func (f *Form[K]) handleKey(event tea.Msg) (EventResult[Interaction[K]], bool) {
 		}
 		if hasNext {
 			f.SetSelected(id, next)
-			return with(InteractionSelect[K]{ID: id, Index: next})
+			return with(formAction{kind: actionSelect, id: id, index: next})
 		}
 	}
 	if tabs, ok := kind.(ControlKindTabs); ordinary && ok {
 		if next, ok := tabSelection(code, tabs.Selected, tabs.Len); ok {
 			f.SetSelected(id, next)
-			return with(InteractionSelect[K]{ID: id, Index: next})
+			return with(formAction{kind: actionSelect, id: id, index: next})
 		}
 	}
 	if isPress && ordinary && controlKindIsTabStrip(kind) && code == tea.KeyEnter {
-		return with(InteractionActivate[K]{ID: id})
+		return with(formAction{kind: actionActivate, id: id})
 	}
-	return EventResult[Interaction[K]]{}, false
+	return formResult{}, false
 }
 
-func (f *Form[K]) focusSibling(current K, forward bool, buttonsOnly bool) bool {
+func (f *formCore) focusSibling(current any, forward bool, buttonsOnly bool) bool {
 	index := slices.Index(f.order, current)
 	if index < 0 {
 		return false
@@ -1605,7 +1718,7 @@ func (f *Form[K]) focusSibling(current K, forward bool, buttonsOnly bool) bool {
 	return false
 }
 
-func (f *Form[K]) focusPendingSibling(forward bool) bool {
+func (f *formCore) focusPendingSibling(forward bool) bool {
 	if f.focusTree.focused() != nil {
 		previous := f.focusedKey()
 		var changed bool
@@ -1657,7 +1770,7 @@ func (f *Form[K]) focusPendingSibling(forward bool) bool {
 	return false
 }
 
-func (f *Form[K]) listSelection(id K, code rune, modifiers tea.KeyMod, selected int, length int) (int, bool) {
+func (f *formCore) listSelection(id any, code rune, modifiers tea.KeyMod, selected int, length int) (int, bool) {
 	control := f.control(id)
 	if control == nil {
 		return 0, false
@@ -1754,13 +1867,13 @@ func classifyMouse(event tea.Msg) (kind mouseEventKind, button tea.MouseButton, 
 	return mouseKindNone, tea.MouseNone, 0, 0
 }
 
-func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], bool) {
+func (f *formCore) handlePointer(event tea.Msg) (formResult, bool) {
 	if _, ok := event.(tea.MouseMsg); !ok {
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
 	kind, button, x, y := classifyMouse(event)
-	handled := func() (EventResult[Interaction[K]], bool) {
-		return EventResultHandled[Interaction[K]](), true
+	handled := func() (formResult, bool) {
+		return formHandled(), true
 	}
 	if f.pointerOwner != nil {
 		switch {
@@ -1786,22 +1899,22 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 					return handled()
 				}
 			}
-			var interaction Interaction[K]
+			var interaction formAction
 			if owner.kind == pointerOwnerControl {
 				interaction = f.pointerInteraction(owner.id, x, y)
 			} else {
-				interaction = InteractionCancel[K]{}
+				interaction = formAction{kind: actionCancel}
 			}
-			if interaction != nil {
-				return EventResultWithAction(interaction), true
+			if interaction.kind != actionNone {
+				return formWith(interaction), true
 			}
 			return handled()
 		default:
-			return EventResult[Interaction[K]]{}, false
+			return formResult{}, false
 		}
 	}
 	if kind == mouseKindScrollUp || kind == mouseKindScrollDown {
-		var target *scopeControl[K]
+		var target *scopeControl
 		length, selected := 0, 0
 		if hit, ok := f.hit(x, y); ok && hit.kind == pointerHitControl {
 			if control := f.control(hit.id); control != nil && control.enabled {
@@ -1822,11 +1935,11 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 		}
 		if target == nil {
 			if f.viewport == nil {
-				return EventResult[Interaction[K]]{}, false
+				return formResult{}, false
 			}
 			viewport, height := f.viewport.viewport, f.viewport.contentHeight
 			if !f.viewportActive || !pointIn(x, y, viewport.areaRect()) {
-				return EventResult[Interaction[K]]{}, false
+				return formResult{}, false
 			}
 			// ChoiceList wheel events move by one row too.
 			offset := viewport.Offset() + 1
@@ -1854,30 +1967,30 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 		f.Focus(id)
 		if next, ok := f.listSelection(id, code, 0, selected, length); ok {
 			f.SetSelected(id, next)
-			return EventResultWithAction[Interaction[K]](InteractionSelect[K]{ID: id, Index: next}), true
+			return formWith(formAction{kind: actionSelect, id: id, index: next}), true
 		}
 		return handled()
 	}
 	if kind != mouseKindDown || button != tea.MouseLeft {
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
 	hit, ok := f.hit(x, y)
 	if !ok {
 		f.CancelPointer()
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
 	if hit.kind == pointerHitDismiss {
 		if !f.dismissEnabled {
 			return handled()
 		}
 		f.lastClick = nil
-		f.pointerOwner = &pointerOwner[K]{kind: pointerOwnerDismiss}
+		f.pointerOwner = &pointerOwner{kind: pointerOwnerDismiss}
 		return handled()
 	}
 	id := hit.id
 	control := f.control(id)
 	if control == nil {
-		return EventResult[Interaction[K]]{}, false
+		return formResult{}, false
 	}
 	enabled, controlKind := control.enabled, control.kind
 	cursor := cursorAt(control, x, y)
@@ -1892,7 +2005,7 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 	if previous, ok := f.Focused(); ok && previous != id && controlKindIsExpandedPathField(f.kind(previous)) {
 		f.CancelPointer()
 		f.Focus(id)
-		return EventResultWithAction[Interaction[K]](InteractionPathDismiss[K]{ID: previous}), true
+		return formWith(formAction{kind: actionPathDismiss, id: previous}), true
 	}
 	control = f.control(id)
 	inPopup := (controlKindIsComboBox(controlKind) || controlKindIsPathField(controlKind)) && pointIn(x, y, control.popupArea)
@@ -1918,11 +2031,11 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 	// so it arms the gesture before the field's editor claims it.
 	if inPopup && controlKindIsPathField(controlKind) {
 		f.pressedTarget = target
-		f.pointerOwner = &pointerOwner[K]{kind: pointerOwnerControl, id: id}
+		f.pointerOwner = &pointerOwner{kind: pointerOwnerControl, id: id}
 		return handled()
 	}
 	if controlKindIsField(controlKind) || editor {
-		return EventResultWithAction[Interaction[K]](InteractionEdit[K]{ID: id, Edit: FieldEditCursor{Offset: cursor}}), true
+		return formWith(formAction{kind: actionEdit, id: id, edit: FieldEditCursor{Offset: cursor}}), true
 	}
 	if controlKindIsButton(controlKind) ||
 		controlKindIsCheckbox(controlKind) ||
@@ -1930,13 +2043,13 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 		controlKindIsComboBox(controlKind) ||
 		controlKindIsTabStrip(controlKind) {
 		f.pressedTarget = target
-		f.pointerOwner = &pointerOwner[K]{kind: pointerOwnerControl, id: id}
+		f.pointerOwner = &pointerOwner{kind: pointerOwnerControl, id: id}
 		return handled()
 	}
-	return EventResult[Interaction[K]]{}, false
+	return formResult{}, false
 }
 
-func (f *Form[K]) pointerOwnerContains(owner pointerOwner[K], x, y int) bool {
+func (f *formCore) pointerOwnerContains(owner pointerOwner, x, y int) bool {
 	if owner.kind == pointerOwnerDismiss {
 		return f.dismissIsEligible() && pointIn(x, y, f.dismissArea)
 	}
@@ -1947,12 +2060,12 @@ func (f *Form[K]) pointerOwnerContains(owner pointerOwner[K], x, y int) bool {
 		(pointIn(x, y, control.area) || pointIn(x, y, control.popupArea))
 }
 
-func (f *Form[K]) clickTarget(id K, x, y int) *clickTarget[K] {
+func (f *formCore) clickTarget(id any, x, y int) *clickTarget {
 	control := f.activeControl(id)
 	if control == nil {
 		return nil
 	}
-	target := clickTarget[K]{id: id, area: control.area, revision: control.revision}
+	target := clickTarget{id: id, area: control.area, revision: control.revision}
 	switch {
 	case controlKindIsChoiceList(control.kind):
 		row := max(y-control.area.Min.Y, 0) + control.listOffset
@@ -1983,32 +2096,32 @@ func (f *Form[K]) clickTarget(id K, x, y int) *clickTarget[K] {
 	return &target
 }
 
-func (f *Form[K]) pointerInteraction(id K, x, y int) Interaction[K] {
+func (f *formCore) pointerInteraction(id any, x, y int) formAction {
 	control := f.control(id)
 	if control == nil {
-		return nil
+		return formAction{}
 	}
 	switch kind := control.kind.(type) {
 	case ControlKindButton:
-		return InteractionActivate[K]{ID: id}
+		return formAction{kind: actionActivate, id: id}
 	case ControlKindCheckbox:
-		return InteractionToggle[K]{ID: id}
+		return formAction{kind: actionToggle, id: id}
 	case ControlKindChoiceList:
 		row := max(y-control.area.Min.Y, 0) + control.listOffset
 		if (len(control.rowMap) == 0 && row >= kind.Len) || !control.rowIsEnabled(row) {
-			return nil
+			return formAction{}
 		}
 		selected := row
 		if len(control.rowMap) > 0 {
 			item, ok := control.rowItem(row)
 			if !ok {
-				return nil
+				return formAction{}
 			}
 			selected = item
 		}
 		target := f.clickTarget(id, x, y)
 		if target == nil {
-			return nil
+			return formAction{}
 		}
 		activate := control.activation == ListActivationSingleClick
 		if !activate && f.lastClick != nil && f.lastClick.target == *target {
@@ -2019,60 +2132,62 @@ func (f *Form[K]) pointerInteraction(id K, x, y int) Interaction[K] {
 		if activate {
 			f.lastClick = nil
 		} else {
-			f.lastClick = &lastClick[K]{target: *target, at: f.eventTime}
+			f.lastClick = &lastClick{target: *target, at: f.eventTime}
 		}
 		f.SetSelected(id, selected)
 		if activate {
-			return InteractionActivate[K]{ID: id}
+			return formAction{kind: actionActivate, id: id}
 		}
-		return InteractionSelect[K]{ID: id, Index: selected}
+		return formAction{kind: actionSelect, id: id, index: selected}
 	case ControlKindTabs:
 		for _, region := range control.regionMap {
 			if x >= region.start && x < region.end {
 				if region.index >= kind.Len {
-					return nil
+					return formAction{}
 				}
 				f.SetSelected(id, region.index)
-				return InteractionSelect[K]{ID: id, Index: region.index}
+				return formAction{kind: actionSelect, id: id, index: region.index}
 			}
 		}
-		return nil
+		return formAction{}
 	case ControlKindComboBox:
 		if kind.Expanded && pointIn(x, y, control.popupArea) {
 			index, ok := control.popupItem(max(y-control.popupArea.Min.Y, 0))
 			if !ok {
-				return nil
+				return formAction{}
 			}
 			f.SetSelected(id, index)
-			return InteractionComboBoxCommit[K]{ID: id, Index: index}
+			return formAction{kind: actionComboBoxCommit, id: id, index: index}
 		}
 		if kind.Expanded {
-			return InteractionComboBoxDismiss[K]{ID: id}
+			return formAction{kind: actionComboBoxDismiss, id: id}
 		}
-		return InteractionActivate[K]{ID: id}
+		return formAction{kind: actionActivate, id: id}
 	case ControlKindPathField:
 		if kind.Expanded && pointIn(x, y, control.popupArea) {
 			index, ok := control.popupItem(max(y-control.popupArea.Min.Y, 0))
 			if !ok {
-				return nil
+				return formAction{}
 			}
 			f.SetSelected(id, index)
-			return InteractionPathCommit[K]{ID: id, Index: index}
+			return formAction{kind: actionPathCommit, id: id, index: index}
 		}
 		// A click in the field itself keeps the cursor placement the press
 		// already emitted.
-		return nil
+		return formAction{}
 	case ControlKindTextField:
-		return nil
+		return formAction{}
 	}
 	panic(fmt.Sprintf("unclassified ControlKind %T", control.kind))
 }
 
 // Clone copies the form for a draft: the focused control carries over, a
 // physical pointer gesture does not.
-func (f *Form[K]) Clone() Form[K] {
+//
+//go:noinline
+func (f *formCore) Clone() formCore {
 	focused := f.focusedKey()
-	clone := NewForm[K]()
+	clone := newFormCore()
 	clone.order = slices.Clone(f.order)
 	clone.lastOrder = slices.Clone(f.lastOrder)
 	clone.pendingFocus = focused
@@ -2094,7 +2209,7 @@ func (f *Form[K]) Clone() Form[K] {
 	// A physical pointer gesture belongs to the original view, never a draft
 	// copy.
 	clone.pointerOwner = nil
-	clone.controls = make([]scopeControl[K], 0, len(f.controls))
+	clone.controls = make([]scopeControl, 0, len(f.controls))
 	for i := range f.controls {
 		control := &f.controls[i]
 		cloned := newScopeControl(control.id, control.kind)
@@ -2126,14 +2241,16 @@ func (f *Form[K]) Clone() Form[K] {
 
 // Equal compares the active controls' identities, areas, enabled states and
 // kinds, and the focused control.
-func (f *Form[K]) Equal(other *Form[K]) bool {
+//
+//go:noinline
+func (f *formCore) Equal(other *formCore) bool {
 	type summary struct {
-		id      K
+		id      any
 		area    uv.Rectangle
 		enabled bool
 		kind    ControlKind
 	}
-	active := func(form *Form[K]) []summary {
+	active := func(form *formCore) []summary {
 		var summaries []summary
 		for _, control := range form.controls {
 			if control.active {
@@ -2146,7 +2263,9 @@ func (f *Form[K]) Equal(other *Form[K]) bool {
 }
 
 // String renders the form's Debug summary.
-func (f *Form[K]) String() string {
+//
+//go:noinline
+func (f *formCore) String() string {
 	_, hasFocus := f.Focused()
 	return fmt.Sprintf(
 		"Form { control_count: %d, active_count: %d, has_focus: %t, captures_pointer: %t }",
@@ -2154,7 +2273,7 @@ func (f *Form[K]) String() string {
 	)
 }
 
-func (f *Form[K]) rebuildWithoutPreviousFocus() {
+func (f *formCore) rebuildWithoutPreviousFocus() {
 	f.focusTree = buildFocusTree(f.focusTree, f.activeLeaves())
 }
 
@@ -2209,7 +2328,7 @@ func listSelection(code rune, modifiers tea.KeyMod, selected int, rows int) (int
 // rowSelectable reports whether a display row can be selected: it is
 // enabled, it stands for an item, and it is not another row of the item
 // already selected.
-func rowSelectable[K comparable](control *scopeControl[K], row int, selected int) bool {
+func rowSelectable(control *scopeControl, row int, selected int) bool {
 	enabled := row >= len(control.rowEnabled) || control.rowEnabled[row]
 	item := control.rowMap[row]
 	return enabled && item != nil && *item != selected
@@ -2217,7 +2336,7 @@ func rowSelectable[K comparable](control *scopeControl[K], row int, selected int
 
 // stepRows walks times selectable rows from from, stopping at the end of the
 // list and returning the last row reached.
-func stepRows[K comparable](control *scopeControl[K], from int, selected int, forward bool, times int) (int, bool) {
+func stepRows(control *scopeControl, from int, selected int, forward bool, times int) (int, bool) {
 	rows := len(control.rowMap)
 	current := from
 	reached, ok := 0, false
@@ -2247,7 +2366,7 @@ func stepRows[K comparable](control *scopeControl[K], from int, selected int, fo
 	return reached, ok
 }
 
-func pageTarget[K comparable](control *scopeControl[K], current int, forward bool) (int, bool) {
+func pageTarget(control *scopeControl, current int, forward bool) (int, bool) {
 	rows := len(control.rowMap)
 	areaRows := max(control.area.Dy(), 1)
 	selectable := func(row int) bool { return control.rowIsEnabled(row) && control.rowMap[row] != nil }
@@ -2292,7 +2411,7 @@ func absDiff(a, b int) int {
 	return b - a
 }
 
-func cursorAt[K comparable](control *scopeControl[K], x, y int) int {
+func cursorAt(control *scopeControl, x, y int) int {
 	if len(control.multilineCursorMap) > 0 {
 		rowDistance := -1
 		for _, stop := range control.multilineCursorMap {
