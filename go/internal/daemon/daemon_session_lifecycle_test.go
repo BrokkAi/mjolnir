@@ -36,7 +36,7 @@ func lifecycleTestState(t *testing.T) *RuntimeState {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
-	state := lifecycleTestState(t)
+	state := testRuntimeState(t)
 	// A lifecycle's own task reaches these before it publishes its result.
 	skipWhenUnported(t, func() {
 		_, _ = blocking(context.Background(), func() (struct{}, error) { return struct{}{}, nil })
