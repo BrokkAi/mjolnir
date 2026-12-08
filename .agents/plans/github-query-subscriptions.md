@@ -2,7 +2,7 @@
 
 This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It must be maintained in accordance with `.agents/PLANS.md` at the repository root.
 
-Tracking issue: BrokkAi/mjolnir#1835. Deferred follow-up: BrokkAi/mjolnir#1836 (free text matched in comments).
+Tracking issue: BrokkAi/mjolnir#1835. Deferred follow-ups: BrokkAi/mjolnir#1836 (free text matched in comments), BrokkAi/mjolnir#1858 (remove a session's subscriptions when its repositories are replaced).
 
 
 ## Purpose / Big Picture
@@ -30,7 +30,9 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) Review round 3 was not clean; design check with the user; the user chose the simplified design (Decision Log, first entry).
 - [x] (2026-12-07) Milestone 7: simplified to the user's chosen design (own repositories, items created after subscribing); `author:app/<slug>` fixed.
 - [x] (2026-12-07) Review rounds 4 and 5 fixes: follow registers once, first-poll cursor and reconciliation boundary, credential-less sessions, eligibility for sessions newer than the snapshot.
-- [ ] Milestone 6: review; merge upstream; compile; push to `origin/master`.
+- [x] (2026-12-08) Review round 6 was not clean; second design check with the user; the user chose the recommended option (Decision Log, first entry). Issue #1858 filed; the round-6 repository-scope finding was overridden with that reason.
+- [ ] Milestone 8: merge `origin/master` (schema revision becomes 188), then take the cutoff from the feed cursor inside the insert transaction and remove the insert scan, the facets table, the reconciliation rewind, and `QueryEligibility`.
+- [ ] Milestone 6: review; compile; push to `origin/master`.
 
 
 ## Surprises & Discoveries
@@ -43,15 +45,22 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 - Observation (live check): GitHub's issues endpoint returns nothing for a `since` anywhere on 1970-01-01. Evidence, 2026-12-07: `gh api 'repos/BrokkAi/mjolnir/issues?state=all&sort=updated&direction=asc&per_page=100&since=…'` returned 0 items for `since=1970-01-01T00:00:00Z` and `1970-01-01T00:00:01Z`, and 100 for `1970-01-02T00:00:00Z` and `2007-01-01T00:00:00Z`. This mattered only for the full-history read, which the simplified design removes.
 
+- Observation (review rounds 4 to 6): after the first narrowing, the findings came from two places. (1) The moment a subscription is saved: the cutoff was the time of the tool call, but which items the feed has read is decided by the feed's own cursor, which moves on its own schedule. Each fix (seeding the cursor on the first poll, lowering the reconciliation boundary) narrowed the gap and the next round found another way through it, the last one an in-flight reconciliation page undoing the lowered boundary. (2) Eligibility: a snapshot of each session's repositories, taken by the watcher, disagreed with the owner of session projects (a brand-new session missing from the snapshot; follow-created watches not checked). Evidence: the reviews of ..e13d05526 and ..11da07eb3. A session's project can be replaced on resume (`mj-controller/src/controller/resume.rs`) and sub-agent placement (`mj-controller/src/controller/subagents.rs`).
+
+- Observation: `origin/master` took schema revision 187 (`WINDOWS_SSH_TARGET_REVISION`) while this work was unpushed, so this work's revision becomes 188.
+
 - Observation (three review rounds): reporting existing items that start to match ("enters the result set") needs a correct stored copy of every item's earlier state. Keeping that copy correct produced most of the review findings: entries lost while the history read ran, a race while saving a subscription, a history read finishing early on tied timestamps, the history read blocking other notifications, a stale copy after a period when nobody watched the repository, and an older same-second read overwriting a newer one. Allowing queries on repositories outside the session's own produced the rest: which credential to probe with, metadata versus issues access, anonymous fallbacks for feeds and timelines, and continued delivery after access is lost. Evidence: the reviews of da4cde027..823dd833b, ..5d6e0327b and ..c781fb92c.
 
 
 ## Decision Log
 
+- Decision (2026-12-08, user, after the round-6 design check; supersedes the insert scan, the `github_seen_item_facets` table, seeding the cursor at the tool-call time, the reconciliation-boundary rewind, `QueryEligibility`, and the tool-call time as the cutoff): the store decides a subscription's cutoff inside the transaction that inserts it. In that transaction it creates the repository's feed cursor at the current time (whole seconds) if none exists, reads the cursor's `updated_at`, and sets the cutoff to the later of that value and the current time. Only feed pages (`record_github_page`, main and reconciliation) evaluate query subscriptions; the single-item hydrate path stores items without evaluating them. Delivery is not filtered by the session's current repositories: query subscriptions and their `follow` watches behave like `gh_subscribe(target)` subscriptions when a session's repositories are replaced, and #1858 tracks removing both kinds at the place where the project is replaced.
+  Rationale: the cutoff is now never earlier than the cursor, and the feed reads every item updated after its cursor in a transaction that commits after the insert (main pages restart from one second before the cursor; reconciliation never runs ahead of the main cursor, see `reconcile_repository`). So every item created at or after the cutoff is evaluated by a later page, and nothing written before the insert needs to be scanned. Because the cutoff is also never earlier than the current time, a cursor left old by a repository nobody polled for a while does not cause old items to be reported. The remaining imprecision is GitHub's whole-second timestamps and the difference between GitHub's clock and ours, which the watcher already has. Eligibility is removed because it was a second owner of "which repositories does this session have"; registration still refuses other repositories and `--no-github-credentials` sessions, and that flag does not change during a session's life (recovery restores it from the ownership marker in `mj-controller/src/controller/recovery_scan.rs`).
+
 - Decision (2026-12-07, user, after the design check; supersedes "notify when an item enters the result set", the snapshot comparison, the full-history read and everything built for it, and queries on repositories outside the session's own): a query subscription covers one of the subscribing session's own GitHub repositories, and it reports each issue or PR created at or after the subscription's `created_at`, once, the first time Mjolnir stores a state of it that matches. Existing items are never reported.
   Rationale: the two recurring groups of review findings came from (a) keeping every item's earlier state correct and (b) reading repositories with a credential other than the session's. This rule needs no earlier state: "created after subscribing" is in every feed item, and "once" is enforced by a mailbox event key without a timestamp. Limiting queries to the session's own repositories means the daemon already polls them with the credential that serves that session, so no probe, no anonymous fallback, and no second access policy exist. A new issue labelled shortly after it is opened is still reported. The cost, accepted by the user: an old issue that later gains a label is not reported, and other repositories cannot be watched.
 
-- Decision (2026-12-07, round 4 review): query subscriptions are refused for a session started with `--no-github-credentials`, and `QueryEligibility` excludes such sessions, so nothing is delivered to them even if a row exists.
+- Decision (2026-12-07, round 4 review; the `QueryEligibility` part superseded on 2026-12-08): query subscriptions are refused for a session started with `--no-github-credentials`.
   Rationale: the feed is read with Mjolnir's own credentials, while such a session reads GitHub anonymously (`gh_subscribe(target)` rejects private items for it). A query could deliver private titles and bodies. The refusal says to start a session without the flag; `gh_subscribe(target)` still works for public items.
 
 - Decision (2026-12-07, round 3 review): `author:app/<slug>` and `-author:app/<slug>` match the feed login `<slug>[bot]`, case-insensitively.
@@ -64,17 +73,9 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - Decision: single-repository queries only, with free text matched in the title and body. Organization-wide queries are out of scope; comment text is deferred to #1836.
   Date/Author: 2026-12-07, user.
 
-- Decision: the match decision runs inside the store transaction that records each item (`record_github_page`, and `observe_github_seen_item` for the single-item hydrate path), through a `GithubQueryMatcher` trait object supplied by `mj-github-watch`, so `mj-store` does not know the query language.
-  Rationale: one serialized decision point. A subscription saved concurrently with a page commit either sees the page's items in its insert scan or is seen by the page's write, never neither.
+- Decision: the match decision runs inside the store transaction that records each feed page (`record_github_page`; the hydrate path no longer evaluates, see the 2026-12-08 entry), through a `GithubQueryMatcher` trait object supplied by `mj-github-watch`, so `mj-store` does not know the query language.
+  Rationale: one serialized decision point. A page committed after the insert sees the subscription; the cutoff rule makes any page committed before it irrelevant.
   Date/Author: 2026-12-07, Claude (parent and implementer).
-
-- Decision: saving a subscription scans, in the same transaction, the repository's stored items created at or after the subscription's `created_at`, and reports those that match.
-  Rationale: `created_at` is the time the tool call was made; a feed page can commit a new matching item between that time and the insert.
-  Date/Author: 2026-12-07, Claude (parent), from round 1 review.
-
-- Decision: the feed stores each item's open/closed state, labels, and assignees in a side table, `github_seen_item_facets`, written with the item in the same transaction and with the same "keep only the newer state" rule.
-  Rationale: the insert scan above must match stored items, and labels and assignees are not in `github_seen_items`. A side table avoids appending often-read columns after that table's large `body` column.
-  Date/Author: 2026-12-07, Claude (parent).
 
 - Decision: store the query text, not a parsed form, and parse it again when loaded. Every accepted input must parse back from its normalized text to the same query: `author:`/`assignee:` values must be GitHub logins (letters, digits, hyphens, optionally ending in `[bot]`, or `app/<slug>`), repository parts use letters, digits, `-`, `_` and `.`, labels and phrases are quoted whenever bare text would read differently, and free text keeps the user's spelling and is lowercased per token only when compared.
   Rationale: one representation. Review rounds 1 and 2 found stored text that changed meaning (`"OR"`, `-author:"alice bob"`, `İstanbul`).
@@ -95,16 +96,16 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - Decision: `gh_unsubscribe` and `gh_subscriptions` cover query subscriptions only. `/clear` and session deletion remove query subscriptions as they remove item subscriptions.
   Date/Author: 2026-12-07, Claude (parent).
 
-- Decision: revision 187 is breaking: it raises the minimum compatible revision to 187.
-  Rationale: an older writer's `/clear` would not delete query subscriptions, and an older feed writer would leave facets stale.
-  Date/Author: 2026-12-07, Claude (parent), from round 1 review. Revision 187 is unpushed, so it is changed in place.
+- Decision: the migration (revision 188 after the upstream merge) is breaking: it raises the minimum compatible revision to 188.
+  Rationale: an older writer's `/clear` would not delete query subscriptions.
+  Date/Author: 2026-12-07, Claude (parent), from round 1 review; renumbered 2026-12-08. The revision is unpushed, so it is changed in place.
 
-- Superseded decisions, kept for the record: "enters the result set" with a stored earlier state per item; a full-history read per repository (first inside the poll cycle, then in its own loop) with `history_until`/`history_through`/`history_complete` cursor columns and a 2007 start date; `pending`/`active` status; `new`/`entered`/`unconfirmed` change kinds; a registration probe of the issues endpoint with the session credential; an anonymous fallback for feed reads (`GithubApi::get_json_or_public`); polling repositories outside the session's projects for query subscribers (`load_github_query_subscribers`). All are removed by Milestone 7.
+- Superseded decisions, kept for the record: "enters the result set" with a stored earlier state per item; a full-history read per repository (first inside the poll cycle, then in its own loop) with `history_until`/`history_through`/`history_complete` cursor columns and a 2007 start date; `pending`/`active` status; `new`/`entered`/`unconfirmed` change kinds; a registration probe of the issues endpoint with the session credential; an anonymous fallback for feed reads (`GithubApi::get_json_or_public`); polling repositories outside the session's projects for query subscribers (`load_github_query_subscribers`). All are removed by Milestone 7. Superseded on 2026-12-08 and removed by Milestone 8: the insert scan and the `github_seen_item_facets` table; the tool-call time as the cutoff (`requested_at_ms`); lowering `reconciled_through` when a subscription is saved; `QueryEligibility` and `PollControl::queries`; query evaluation on the hydrate path (`observe_github_seen_item`'s matcher).
 
 
 ## Outcomes & Retrospective
 
-Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removes both groups of findings by design. To be completed after Milestone 7.
+Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removed both groups of findings by design. Three more rounds then found the remaining defects at the two places where a second copy of a fact existed: the cutoff (a clock time beside the feed cursor) and eligibility (a snapshot beside the session's project). Milestone 8 removes both copies. To be completed after Milestone 8.
 
 
 ## Context and Orientation
@@ -128,7 +129,11 @@ The GitHub watcher tests are in `mod tests` at the bottom of `mj-github-watch/sr
 
 ## Plan of Work
 
-Milestones 1 to 5 of the first design are implemented in the commits listed in Progress. Milestone 7 changes that code to the chosen design. The end state is described here in full.
+Milestones 1 to 5 of the first design are implemented in the commits listed in Progress. Milestone 7 changed that code to the narrowed design, and Milestone 8 makes the changes in the 2026-12-08 decision. The end state is described here in full.
+
+### Merge first (Milestone 8)
+
+Merge `origin/master` into `master` before the code changes (`git fetch`, `git merge origin/master`; never rebase). Two files conflict, both on the schema revision: upstream's `WINDOWS_SSH_TARGET_REVISION = 187` stays as it is, and this work's revision becomes `GITHUB_QUERY_REVISION = 188`, applied after upstream's block. `SCHEMA_VERSION` and the test constant `MINIMUM_COMPATIBLE_VERSION` become `GITHUB_QUERY_REVISION`; upstream's Windows migration test keeps passing once the latest revision is 188 (adjust only the assertions that assume 187 is the latest, as this work did for the revision-186 test); rename this work's `v187` helpers and `revision_187` tests to 188. Check the whole workspace compiles before committing the merge.
 
 ### Query language (`mj-github-watch/src/query.rs`, done; one fix)
 
@@ -136,15 +141,17 @@ Milestones 1 to 5 of the first design are implemented in the commits listed in P
 
 ### Store (`mj-store`)
 
-Revision 187 (breaking; raises the minimum compatible revision to 187) creates exactly two things: `github_seen_item_facets(owner, repo, number, updated_at, state, labels, assignees, PRIMARY KEY(owner, repo, number))`, and `github_query_subscriptions(id INTEGER PRIMARY KEY, session_id, owner, repo, follow, clear_ordinal, created_at, query)` with indexes on `session_id` and `(owner, repo)`, removed with the session like item subscriptions. It no longer adds any column to `github_watch_cursors`, and the subscription table has no `active_from`.
+Revision 188 (breaking; raises the minimum compatible revision to 188) creates only `github_query_subscriptions(id INTEGER PRIMARY KEY, session_id, owner, repo, follow, clear_ordinal, created_at, query)` with indexes on `session_id` and `(owner, repo)`, removed with the session like item subscriptions. It creates no facets table and adds no column to `github_watch_cursors`.
 
-In `mj-store/src/database/github_watch.rs`, `write_seen_item` stores the item and its facets; when the write won the "newer" rule, it evaluates each query subscription of the repository: report when `item.created_at >= subscription.created_at` and the matcher returns `Some(true)` for the new state. It never loads or compares the previous state. The mailbox event key is `github-query:<id>:<owner>/<repo>#<number>` (no timestamp), so an item is reported at most once per subscription; `follow` registers the item as `gh_subscribe(target)` would (role `Participant`). `insert_github_query_subscription(new, matcher)` checks the clear ordinal and that the session is live, returns an identical existing subscription unchanged, otherwise inserts and, in the same transaction, scans the repository's stored items created at or after `created_at` and reports those that match. `list_github_query_subscriptions(session_id)` returns the rows; `delete_github_query_subscription(session_id, id)` deletes only the owner's row; `clear_github_subscriptions_with` deletes the session's query subscriptions. Remove `GithubFeedProgress::History`, the history columns and helpers (`history_remaining`, `history_is_complete`, `GITHUB_HISTORY_START`, `load_github_history_pending`), and `load_github_query_subscribers`.
+In `mj-store/src/database/github_watch.rs`, `record_github_page` stores each item through `write_seen_item`; when the write won the "newer" rule, it evaluates each query subscription of the repository against the page's item (its in-memory `facets`, which are no longer stored): report when `item.created_at >= subscription.created_at` and the matcher returns `Some(true)`. It never loads or compares a stored state. The mailbox event key is `github-query:<id>:<owner>/<repo>#<number>` (no timestamp), so an item is reported at most once per subscription; `follow` registers the item as `gh_subscribe(target)` would (role `Participant`), only when the report was newly queued. `observe_github_seen_item` (the hydrate path) and `upsert_github_seen_item` store items without evaluating queries and take no matcher.
 
-The matcher decides delivery eligibility as well as matching: `GithubQueryMatcher::matches` returns `None` for a subscription whose session no longer lists the repository among its GitHub repositories, so a session that loses a repository stops receiving its matches. Build the eligible set from the watcher's state snapshot where the matcher is created, and pass it in.
+`insert_github_query_subscription(new)` takes no time and no matcher. In one transaction it checks the clear ordinal and that the session is live, and returns an identical existing subscription unchanged. Otherwise it takes the current time in whole seconds, creates the repository's cursor at that time if none exists (`INSERT … ON CONFLICT DO NOTHING`, as `github_repo_cursor` does), reads the cursor's `updated_at`, stores the later of the two as the subscription's `created_at`, and inserts. It does not scan stored items and does not change `reconciled_through`. `list_github_query_subscriptions(session_id)` returns the rows; `delete_github_query_subscription(session_id, id)` deletes only the owner's row; `clear_github_subscriptions_with` deletes the session's query subscriptions. Remove `load_github_query_subscribers` and anything that only served the facets table.
+
+The matcher only matches: `GithubQueryMatcher::matches` returns `None` only when the stored text no longer parses.
 
 ### Watcher (`mj-github-watch/src/service.rs`)
 
-`subscribe_session_query_at` applies `checked_subscription_owner`, parses the query with the session's single repository as the default, and requires the query's repository to be one of `session_github_repositories(session)`. Otherwise it fails with: `query subscriptions cover this session's GitHub repositories (<list>); <owner>/<repo> is not one of them. Start a session on <owner>/<repo> to watch it.` It makes no GitHub request. It inserts the subscription and returns `subscription_id`, `repository`, `query` (normalized), and `interpretation`; there is no `status` or `note`. `list_session_queries` returns `subscription_id`, `repository`, `query`, `interpretation`, and `follow`. Remove `history_loop`, `history_pass`, `read_repository_history`, `FeedRange::History` (keep `FeedRange` only if the main and reconciliation ranges still need it), the poll-set extension for query subscribers, `GithubApi::with_public_fallback`, `get_json_or_public` and its state, and the registration probe. `run` goes back to running only the poll loop. Keep `back_off_feed` only if the poll loop still uses it.
+`subscribe_session_query_at` (rename it if it no longer takes a time) applies `checked_subscription_owner`, refuses `--no-github-credentials` sessions, parses the query with the session's single repository as the default, and requires the query's repository to be one of `session_github_repositories(session)`. Otherwise it fails with: `query subscriptions cover this session's GitHub repositories (<list>); <owner>/<repo> is not one of them. Start a session on <owner>/<repo> to watch it.` It makes no GitHub request and does not compute a cutoff. It inserts the subscription and returns `subscription_id`, `repository`, `query` (normalized), and `interpretation`; there is no `status` or `note`. `list_session_queries` returns `subscription_id`, `repository`, `query`, `interpretation`, and `follow`. Remove `history_loop`, `history_pass`, `read_repository_history`, `FeedRange::History` (keep `FeedRange` only if the main and reconciliation ranges still need it), the poll-set extension for query subscribers, `GithubApi::with_public_fallback`, `get_json_or_public` and its state, and the registration probe. `run` goes back to running only the poll loop. Keep `back_off_feed` only if the poll loop still uses it. Remove `QueryEligibility` and `PollControl::queries`; `QueryMatcher` keeps only the per-subscription parse cache.
 
 ### Mailbox event (`mj-core/src/mailbox.rs`)
 
@@ -159,8 +166,8 @@ The `gh_subscribe` description says the query covers one of this session's GitHu
 Remove the tests for history reads, ties, pending status, change kinds, the anonymous fallback, and the held-up history read, and the fake-server features only they use. Keep and adapt the follow, clear, and unsubscribe coverage. Scenario tests against the fake server:
 
 1. An existing matching item, an existing item that gains the `bug` label after subscribing, and an existing item that is edited are never reported. A new matching issue is reported once; a later update to it is not reported again. A new issue that does not match when opened and gains the `bug` label later is reported once, at that point.
-2. A matching item created after the cutoff and committed before the insert is reported by the insert scan, once.
-3. A query naming a repository outside the session's repositories is refused with the message above. A subscription whose session no longer lists the repository receives nothing.
+2. Cursor boundary, the tricky condition this design rests on: (a) a repository nobody has polled: subscribing creates the cursor, an item created after subscribing and before the first poll is reported by that poll; (b) a stale cursor (an hour old): items created before subscribing that the catch-up read returns are not reported, an item created after subscribing is; (c) a cursor ahead of the local clock (feed items dated a minute in the future, as with a GitHub clock ahead of ours): the cutoff equals the cursor, an item created at the cutoff that the feed stored before the insert is reported once by the next read, and an item created before the cutoff is not.
+3. A query naming a repository outside the session's repositories is refused with the message above.
 
 The daemon API test and the older-worker mailbox test follow the new result and event shapes. Documentation in `docs/src/content/docs/github-watch.md` describes the chosen behaviour and its limits.
 
@@ -171,7 +178,7 @@ Work in the repository root. Build with plain `cargo` (mbx caching is configured
 
     cargo test -p brokk-mj-github-watch
     cargo test -p brokk-mj-store --lib github
-    cargo test -p brokk-mj-store --lib revision_187
+    cargo test -p brokk-mj-store --lib revision_188
     TZ=UTC cargo test -p brokk-mj-core golden_mailbox_agent_context
     cargo test -p brokk-mj-daemon a_github_query_match_reaches
     cargo test -p brokk-mj-daemon server_runtime::api::tests
@@ -185,14 +192,14 @@ Check that every filter ran at least one test: Cargo reports success when a filt
 ## Validation and Acceptance
 
 1. `gh_subscribe(query: "is:issue label:bug")` in a session on BrokkAi/mjolnir returns `subscription_id`, the repository, the normalized query, and an interpretation sentence. `org:BrokkAi is:issue` fails naming `org:`. `repo:other/repo is:issue` fails with the "not one of this session's repositories" message.
-2. In the integration tests: existing items are never reported; a new matching item is reported exactly once; a new item that matches only after a later label is reported once; the insert scan reports an item committed between the cutoff and the insert.
+2. In the integration tests: existing items are never reported; a new matching item is reported exactly once; a new item that matches only after a later label is reported once; the three cursor-boundary cases in Plan of Work, Tests, item 2, hold.
 3. `gh_subscriptions` lists the subscription, and `gh_unsubscribe("ghq-1")` stops further reports.
 4. An older-protocol worker receives the event as text.
 
 
 ## Idempotence and Recovery
 
-Revision 187 runs once under the migration ladder. Each report is written in the same transaction as the item state that caused it, with a key per subscription and item, so a retried commit or a re-read of the same item cannot report it twice.
+Revision 188 runs once under the migration ladder. Each report is written in the same transaction as the item state that caused it, with a key per subscription and item, so a retried commit or a re-read of the same item cannot report it twice.
 
 
 ## Artifacts and Notes
@@ -202,7 +209,9 @@ The live check of the first design (isolated instance `ghq-test`, deleted afterw
 
 ## Interfaces and Dependencies
 
-No new crates. In `mj-github-watch/src/query.rs`: `GithubQuery`, `GithubItemState`, `parse_github_query`, and `GithubQuery::{owner, repo, matches, interpretation, normalized}`. In `mj-store/src/database/github_watch.rs`: `GithubItemFacets`, `GithubQueryMatcher`, `GithubQuerySubscription`, `NewGithubQuerySubscription`, `insert_github_query_subscription`, `list_github_query_subscriptions`, `delete_github_query_subscription`, and the matcher parameter on `record_github_page` and `observe_github_seen_item`. In `mj-core/src/mailbox.rs`: `MailboxEventBody::GithubQueryMatch`. In `mj-core/src/relay`: relay protocol 110. In `mj-core/src/subagent.rs`: the extended `SubscribeGithub`, `UnsubscribeGithub`, and `ListGithubSubscriptions`.
+No new crates. In `mj-github-watch/src/query.rs`: `GithubQuery`, `GithubItemState`, `parse_github_query`, and `GithubQuery::{owner, repo, matches, interpretation, normalized}`. In `mj-store/src/database/github_watch.rs`: `GithubItemFacets` (in memory only), `GithubQueryMatcher`, `GithubQuerySubscription`, `NewGithubQuerySubscription` (no `created_at`), `insert_github_query_subscription`, `list_github_query_subscriptions`, `delete_github_query_subscription`, and the matcher parameter on `record_github_page`. In `mj-core/src/mailbox.rs`: `MailboxEventBody::GithubQueryMatch`. In `mj-core/src/relay`: relay protocol 110. In `mj-core/src/subagent.rs`: the extended `SubscribeGithub`, `UnsubscribeGithub`, and `ListGithubSubscriptions`.
 
 
 Revision note (2026-12-07): rewritten after the round-3 design check. The user chose to limit query subscriptions to the session's own repositories and to report only items created after subscribing. The history read, snapshot comparison, pending status, and cross-repository credential handling are removed; the superseded decisions are summarized in the Decision Log.
+
+Revision note (2026-12-08): after the round-6 design check, the user chose to take the cutoff from the feed cursor inside the insert transaction and to drop delivery eligibility. Plan of Work, the Decision Log, Surprises, tests and steps are updated; the upstream merge and the revision renumbering to 188 are added as the first step of Milestone 8.
