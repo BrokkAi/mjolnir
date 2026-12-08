@@ -2096,7 +2096,11 @@ pub enum SuspendBusyReason {
         detail: String,
     },
     UnknownBackgroundWork,
-    RunningOrStartingTurn,
+    /// `detail` names the fact that fired; workers that predate it send none.
+    RunningOrStartingTurn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     QueuedPrompts {
         count: usize,
     },
@@ -2119,7 +2123,12 @@ impl std::fmt::Display for SuspendBusyReason {
             ),
             Self::BackgroundTask { detail } => write!(f, "background work: {detail}"),
             Self::UnknownBackgroundWork => write!(f, "background work inventory is unknown"),
-            Self::RunningOrStartingTurn => write!(f, "a turn is running or starting"),
+            Self::RunningOrStartingTurn { detail: None } => {
+                write!(f, "a turn is running or starting")
+            }
+            Self::RunningOrStartingTurn {
+                detail: Some(detail),
+            } => write!(f, "a turn is running or starting ({detail})"),
             Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
             Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
             Self::ReviewInProgress => write!(f, "a review is in progress"),
@@ -2208,6 +2217,48 @@ mod stacked_review_protocol_tests {
                 .unwrap()
                 .get("stacked")
                 .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod suspend_busy_reason_tests {
+    use super::*;
+
+    /// The enum as a worker that predates `detail` shipped it.
+    #[derive(Deserialize, Debug, PartialEq)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum OldSuspendBusyReason {
+        RunningOrStartingTurn,
+    }
+
+    #[test]
+    fn running_or_starting_turn_detail_is_compatible_both_ways() {
+        let old: SuspendBusyReason =
+            serde_json::from_str(r#"{"kind":"running_or_starting_turn"}"#).unwrap();
+        assert_eq!(
+            old,
+            SuspendBusyReason::RunningOrStartingTurn { detail: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"running_or_starting_turn"}"#
+        );
+        let new = SuspendBusyReason::RunningOrStartingTurn {
+            detail: Some("tool call in flight".into()),
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+            OldSuspendBusyReason::RunningOrStartingTurn
+        );
+        assert_eq!(
+            serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+            new
+        );
+        assert_eq!(
+            new.to_string(),
+            "a turn is running or starting (tool call in flight)"
         );
     }
 }

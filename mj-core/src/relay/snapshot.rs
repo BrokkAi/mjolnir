@@ -1424,18 +1424,32 @@ impl RelayOperationalState {
 
     #[must_use]
     pub fn has_running_turn_or_retry(&self) -> bool {
-        self.active_prompt.is_some()
-            || self.harness_turn.is_some()
-            || self.goal.running()
-            || self
-                .capacity_retry
-                .as_ref()
-                .is_some_and(|retry| !retry.submitted)
-            || self
-                .continuation
-                .quota_recovery
-                .as_ref()
-                .is_some_and(|retry| !retry.submitted)
+        self.running_turn_or_retry().is_some()
+    }
+
+    /// The first fact that makes a turn or a retry of one count as running.
+    #[must_use]
+    pub fn running_turn_or_retry(&self) -> Option<&'static str> {
+        [
+            (self.active_prompt.is_some(), "a prompt is active"),
+            (self.harness_turn.is_some(), "the harness is in a turn"),
+            (self.goal.running(), "a goal is running"),
+            (
+                self.capacity_retry
+                    .as_ref()
+                    .is_some_and(|retry| !retry.submitted),
+                "a capacity retry is armed",
+            ),
+            (
+                self.continuation
+                    .quota_recovery
+                    .as_ref()
+                    .is_some_and(|retry| !retry.submitted),
+                "a quota recovery is armed",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(fired, name)| fired.then_some(name))
     }
 
     /// Whether nothing the worker owns would be destroyed by killing it now.

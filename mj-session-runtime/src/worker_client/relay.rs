@@ -1690,7 +1690,9 @@ impl RelayClient {
         command_id: String,
     ) -> Result<std::result::Result<u64, mj_core::relay::SuspendBusyReason>> {
         match self
-            .call(RelayRequest::ReserveSuspendIdle { command_id })
+            .call(RelayRequest::ReserveSuspendIdle {
+                command_id: command_id.clone(),
+            })
             .await?
         {
             RelayResponsePayload::SuspendReservation {
@@ -1700,7 +1702,12 @@ impl RelayClient {
             RelayResponsePayload::SuspendReservation {
                 ordinal: None,
                 refused: Some(reason),
-            } => Ok(Err(reason)),
+            } => {
+                // The one place every suspend surface (CLI, TUI, web, phone,
+                // parent close, recovery) passes through when the worker refuses.
+                tracing::info!(session_id = %self.session_id, %command_id, %reason, "suspend refused by worker");
+                Ok(Err(reason))
+            }
             _ => bail!("relay returned an unexpected suspend reservation response"),
         }
     }
