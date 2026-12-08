@@ -161,17 +161,7 @@ const homeEditRetryWait = 5 * 60 * time.Second
 // pass.
 const recentEditWindow = 2 * 30 * time.Second
 
-// homeCatalogInputs are the files in a profile home that decide what a
-// session advertises: the harness's own configuration, which names the
-// model provider and the default model, and the model catalog Mjolnir
-// merges over a provider's list. Staging copies `home/<name>` verbatim, so
-// the owner watches exactly what a probe will stage. Reads never touch these
-// from a read path; the home watch and the probes read them, from background
-// tasks.
-var homeCatalogInputs = [3]string{"config.toml", "models.json", "settings.json"}
-
-// fileStat is one watched input's cheap identity. A nil *fileStat is an
-// absent file.
+// fileStat is one watched input's cheap identity.
 type fileStat struct {
 	// mtime is the modification time in Unix nanoseconds; hasMtime false is
 	// Rust's None, for a platform that reports none.
@@ -180,36 +170,59 @@ type fileStat struct {
 	size     uint64
 }
 
-// fileStatsEqual compares two stats as Rust compares `Option<FileStat>`.
-func fileStatsEqual(a, b *fileStat) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
+// watchedInputKind is the variant of a watchedInput (Rust enum
+// `WatchedInput`).
+type watchedInputKind int
 
-// hashesEqual compares two content hashes as Rust compares
-// `Option<[u8; 32]>`.
-func hashesEqual(a, b *[32]byte) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
+const (
+	// watchedMissing is an absent file.
+	watchedMissing watchedInputKind = iota
+	// watchedUnreadable is present, but not a readable regular file: a
+	// directory, a FIFO or other special file, or a file whose permissions
+	// forbid reading. Only regular files are ever read, so a FIFO cannot
+	// stall a pass. It is never reused from the stat cache, so a fixed
+	// permission is seen at once, and it digests apart from both Missing and
+	// Regular.
+	watchedUnreadable
+	// watchedRegular carries its stat and the hash of its contents, taken
+	// when the stat last changed or the file may have been rewritten inside
+	// one mtime tick.
+	watchedRegular
+)
 
-// watchedInput is one catalog input's observed state: its stat and the hash
-// of its contents, taken when the stat last changed or the file may have
-// been rewritten inside one mtime tick. Both are nil for an absent file.
+// watchedInput is one catalog input's observed state. stat and hash are
+// meaningful only for watchedRegular.
 type watchedInput struct {
-	stat *fileStat
-	hash *[32]byte
+	kind watchedInputKind
+	stat fileStat
+	hash [32]byte
+}
+
+// contentEq reports whether both are the same content. The stat is metadata:
+// rewriting a file with identical bytes is no edit.
+func (i watchedInput) contentEq(other watchedInput) bool {
+	switch {
+	case i.kind == watchedRegular && other.kind == watchedRegular:
+		return i.hash == other.hash
+	default:
+		return i.kind == other.kind
+	}
+}
+
+// homeKey is a watched home: the directory and the harness whose
+// configuration files live there.
+type homeKey struct {
+	path string
+	kind core.HarnessKind
 }
 
 // homeFiles is the observed catalog-input state of one home. The digest
 // compares content, not metadata: rewriting a file with identical bytes only
 // refreshes the stat, so it never registers as an edit.
 type homeFiles struct {
-	inputs [3]watchedInput
+	// inputs has one entry per HarnessKind.CatalogInputPaths entry, in that
+	// order.
+	inputs []watchedInput
 	digest [32]byte
 }
 
@@ -242,14 +255,22 @@ var retryDelays = [6]time.Duration{
 // — the home state the failure is about, which a retry window should arm
 // against so a fresh edit bypasses it.
 type attemptError struct {
-	message    string
+	message string
+	// refusal is the refusal the failure carries, kept so a reader serving
+	// the cached message still reports it as the person's to fix.
+	refusal    *core.Refusal
 	retryable  bool
 	homeDigest *[32]byte
 }
 
 func newAttemptError(err error, homeDigest *[32]byte) *attemptError {
+	var refusal *core.Refusal
+	if found, ok := core.RefusalOf(err); ok {
+		refusal = &found
+	}
 	return &attemptError{
 		message:    err.Error(),
+		refusal:    refusal,
 		retryable:  !DiscoveryIsUnsupported(err),
 		homeDigest: homeDigest,
 	}
@@ -315,7 +336,7 @@ const (
 )
 
 // entry is Rust's `Entry` enum: Pending(attempt), Ready(choices) or
-// Failed{attempt, error}.
+// Failed{attempt, error, refusal, home_digest, retry_at}.
 type entry struct {
 	kind entryKind
 	// attempt is the owning attempt of a Pending or Failed entry.
@@ -324,6 +345,16 @@ type entry struct {
 	choices core.ProfileConfig
 	// err is a Failed entry's message.
 	err string
+	// refusal is the refusal a Failed entry's failure carries, kept so a
+	// reader serving the cached message still reports it as the person's to
+	// fix.
+	refusal *core.Refusal
+	// homeDigest is the catalog-input digest the failed attempt read before
+	// it ran. A home whose digest differs has been edited since.
+	homeDigest *[32]byte
+	// retryAt is when the owner's backoff probes again; nil when nothing will
+	// retry on its own.
+	retryAt *time.Time
 }
 
 func (e entry) state() core.CapabilityState[core.ProfileConfig] {
@@ -380,7 +411,7 @@ type inner struct {
 	// homeStats is the catalog-input state of each watched home, a pure
 	// polling optimization: content hashes are reused while a file's stat
 	// holds, so a pass that no edit touched reads no file.
-	homeStats map[string]homeFiles
+	homeStats map[homeKey]homeFiles
 	// homeSettled is the catalog-input digest each served entry was probed
 	// from, recorded when that entry's probe succeeds. The home watch
 	// compares every served entry of an identity against the current files,
@@ -408,6 +439,27 @@ func (in *inner) probesAutomatically(def *definition) bool {
 	}
 	_, enabled := config.EnabledProfile(def.id)
 	return enabled
+}
+
+// retryableFailures are the failed entries a retry could still fix, each with
+// the attempt that failed. A reader of the home takes this before it reads
+// the home, so what it observed can only replace the failures it was
+// observed against, never a newer failure of a later attempt.
+func (in *inner) retryableFailures() []failedAttempt {
+	var failures []failedAttempt
+	for _, key := range sortedCacheKeys(in.entries) {
+		if e := in.entries[key]; e.kind == entryFailed && e.retryAt != nil {
+			failures = append(failures, failedAttempt{key: key, attempt: e.attempt})
+		}
+	}
+	return failures
+}
+
+// failedAttempt is a Failed entry's key and the attempt that failed (Rust: a
+// `(CacheKey, Attempt)` pair).
+type failedAttempt struct {
+	key     cacheKey
+	attempt *probeAttempt
 }
 
 // convergedAtOneDigest reports whether every non-Failed entry of identity
@@ -1127,7 +1179,7 @@ func (c *ProfileCatalog) startWatchingHomes() {
 // earlier records the old digest, and one that fails records nothing.
 func (c *ProfileCatalog) watchHomes() {
 	in, unlock := c.lock()
-	identitiesByHome := map[string]map[string]bool{}
+	identitiesByHome := map[homeKey]map[string]bool{}
 	for identity, def := range in.definitions {
 		if def.cancellation.Err() != nil {
 			continue
@@ -1140,10 +1192,11 @@ func (c *ProfileCatalog) watchHomes() {
 		if err != nil {
 			home = profile.Home
 		}
-		if identitiesByHome[home] == nil {
-			identitiesByHome[home] = map[string]bool{}
+		key := homeKey{path: home, kind: profile.Kind}
+		if identitiesByHome[key] == nil {
+			identitiesByHome[key] = map[string]bool{}
 		}
-		identitiesByHome[home][identity] = true
+		identitiesByHome[key][identity] = true
 	}
 	stats := maps.Clone(in.homeStats)
 	settled := maps.Clone(in.homeSettled)
@@ -1153,25 +1206,37 @@ func (c *ProfileCatalog) watchHomes() {
 			served = append(served, key)
 		}
 	}
+	// The digest each retryable failure read, as for settled.
+	type failedDigest struct {
+		identity string
+		digest   [32]byte
+	}
+	var failed []failedDigest
+	for _, key := range sortedCacheKeys(in.entries) {
+		if e := in.entries[key]; e.kind == entryFailed && e.homeDigest != nil && e.retryAt != nil {
+			failed = append(failed, failedDigest{identity: key.identity, digest: *e.homeDigest})
+		}
+	}
+	observedFailures := in.retryableFailures()
 	unlock()
 
 	type polledHome struct {
 		files homeFiles
 		ok    bool
 	}
-	polled := map[string]polledHome{}
+	polled := map[homeKey]polledHome{}
 	for home := range identitiesByHome {
 		var previous *homeFiles
 		if files, ok := stats[home]; ok {
 			previous = &files
 		}
-		files, ok := pollHomeFiles(home, previous)
+		files, ok := pollHomeFiles(home.path, home.kind, previous)
 		polled[home] = polledHome{files: files, ok: ok}
 	}
 	stale := map[string]bool{}
 	converged := map[string]bool{}
 	digestByIdentity := map[string][32]byte{}
-	updates := map[string]homeFiles{}
+	updates := map[homeKey]homeFiles{}
 	for home, result := range polled {
 		if !result.ok {
 			// A hard read error keeps the previous stats, so the next pass
@@ -1181,9 +1246,10 @@ func (c *ProfileCatalog) watchHomes() {
 		current := result.files
 		// A probe reads the whole home; the poll may reuse a hash taken
 		// before a timestamp-preserving rewrite (cp -p) hid an edit from the
-		// stat. When the poll saw no change yet a settled digest disagrees,
-		// the poll is behind: re-hash in full so the identity converges
-		// instead of churning a re-probe every pass.
+		// stat. When the poll saw no change yet a settled digest, or the
+		// digest a retryable failure read, disagrees, the poll is behind:
+		// re-hash in full so the identity converges instead of churning a
+		// re-probe every pass.
 		previous, hadPrevious := stats[home]
 		pollBlind := hadPrevious && previous.digest == current.digest && func() bool {
 			for identity := range identitiesByHome[home] {
@@ -1192,12 +1258,17 @@ func (c *ProfileCatalog) watchHomes() {
 						return true
 					}
 				}
+				for _, failure := range failed {
+					if failure.identity == identity && failure.digest != current.digest {
+						return true
+					}
+				}
 			}
 			return false
 		}()
 		if pollBlind {
-			if fresh, ok := hashHomeInputs(home); ok {
-				current = homeFiles{digest: homeDigest(&fresh), inputs: fresh}
+			if fresh, ok := hashHomeInputs(home.path, home.kind); ok {
+				current = homeFiles{digest: homeDigest(home.kind, fresh), inputs: fresh}
 			}
 		}
 		// The stat cache is only a polling optimization; store whatever the
@@ -1265,6 +1336,11 @@ func (c *ProfileCatalog) watchHomes() {
 		// window suppress a lagging sibling that never failed.
 		c.refresh(func(key cacheKey, _ *core.ProfileConfig) bool { return due[key.identity] })
 	}
+	// A Failed entry serves no answer, so the pass above cannot see it go
+	// stale. One whose attempt read an older home than the edit just
+	// observed is replaced now; an unchanged home leaves it to its owner's
+	// backoff.
+	c.reprobeEditedFailures(observedFailures, digestByIdentity)
 	in, unlock = c.lock()
 	defer unlock()
 	for home, files := range updates {
@@ -1282,6 +1358,53 @@ func (c *ProfileCatalog) watchHomes() {
 			delete(in.homeSettled, key)
 		}
 	}
+}
+
+// reprobeEditedFailures replaces every observed Failed entry whose attempt
+// read a home other than the one current records for its identity with a
+// fresh probe, bypassing the owner's backoff: the person fixed what failed.
+// Only the home watch, which owns every observation of a profile home, calls
+// this; a reader serves the cached failure and never reads the home. A
+// re-probe that fails again records the digest it read, so an unchanged home
+// is not re-probed until its backoff elapses. Returns whether any started.
+//
+// current was read from the home after observed was taken from the entries.
+// An entry replaced since, by a probe that read a newer home, no longer owns
+// its observed attempt and is left to its own digest.
+func (c *ProfileCatalog) reprobeEditedFailures(observed []failedAttempt, current map[string][32]byte) bool {
+	var started []startedAttempt
+	in, unlock := c.edit()
+	var keys []cacheKey
+	for _, failure := range observed {
+		e, ok := in.entries[failure.key]
+		if !ok || !e.owns(failure.attempt) {
+			continue
+		}
+		// A failure with no retry due is one no retry can fix, so an edit
+		// cannot either.
+		digest, known := current[failure.key.identity]
+		if e.kind == entryFailed && e.retryAt != nil && known && !(e.homeDigest != nil && *e.homeDigest == digest) {
+			keys = append(keys, failure.key)
+		}
+	}
+	for _, key := range keys {
+		def, ok := in.definitions[key.identity]
+		if !ok || def.cancellation.Err() != nil || !in.probesAutomatically(&def) {
+			continue
+		}
+		attempt := c.attemptRefresh(&def, key.modelOption())
+		in.entries[key] = entry{kind: entryPending, attempt: attempt}
+		started = append(started, startedAttempt{key: key, attempt: attempt})
+	}
+	unlock()
+	if len(started) == 0 {
+		return false
+	}
+	c.publish()
+	for _, claimed := range started {
+		c.spawn(claimed.key, claimed.attempt)
+	}
+	return true
 }
 
 // editRetryWait is how long after a failed edit re-probe the home watch
@@ -1469,7 +1592,7 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 			return DiscoverFor(context.Background(), *config, id, selected, cancellation, refresh)
 		}
 	}
-	home, hasHome := definitionHome(def)
+	home, hasHome := definitionHomeAndKind(def)
 	return newProbeAttempt(func() (probeOutcome, *attemptError) {
 		// Read the catalog inputs before the probe stages them. The home
 		// watch later compares what a probe read, not when it finished, so
@@ -1477,8 +1600,8 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 		// records nothing and stays pending.
 		var digestAtStart *[32]byte
 		if hasHome {
-			if inputs, ok := hashHomeInputs(home); ok {
-				digest := homeDigest(&inputs)
+			if inputs, ok := hashHomeInputs(home.path, home.kind); ok {
+				digest := homeDigest(home.kind, inputs)
 				digestAtStart = &digest
 			}
 		}
@@ -1521,6 +1644,7 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 		}
 		outcome, failure := attempt.outcome, attempt.err
 		var started []startedAttempt
+		delay := retryDelays[min(failures, len(retryDelays)-1)]
 		in, unlock := c.edit()
 		if e, ok := in.entries[key]; !ok || !e.owns(attempt) {
 			unlock()
@@ -1542,7 +1666,21 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 				started = append(started, c.claimModels(in, &def, key.identity, &choices, outcome.homeDigest)...)
 			}
 		} else {
-			in.entries[key] = entry{kind: entryFailed, attempt: attempt, err: failure.message}
+			// The same delay the owner sleeps below, so a reader can say when
+			// the next attempt is due.
+			var retryAt *time.Time
+			if def := in.definitions[key.identity]; failure.retryable && in.probesAutomatically(&def) {
+				due := time.Now().Add(delay)
+				retryAt = &due
+			}
+			in.entries[key] = entry{
+				kind:       entryFailed,
+				attempt:    attempt,
+				err:        failure.message,
+				refusal:    failure.refusal,
+				homeDigest: failure.homeDigest,
+				retryAt:    retryAt,
+			}
 			profile := in.definitions[key.identity].id
 			if failure.retryable {
 				slog.Warn("profile capability hydration failed; retrying with backoff", "profile", profile, "model", debugModel(key), "error", failure.message)
@@ -1560,7 +1698,6 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 		if failure == nil || !failure.retryable {
 			return
 		}
-		delay := retryDelays[min(failures, len(retryDelays)-1)]
 		failures++
 		timer := time.NewTimer(delay)
 		select {
@@ -1632,11 +1769,11 @@ func (c *ProfileCatalog) fetch(ctx context.Context, config *core.Config, id stri
 				return core.ProfileConfig{}, ctx.Err()
 			}
 			if failure != nil {
-				return core.ProfileConfig{}, errors.New(failure.message)
+				return core.ProfileConfig{}, failedEntryError(failure.message, failure.refusal, nil, false)
 			}
 			defaultModel = outcome.choices.Model
 		default:
-			return core.ProfileConfig{}, errors.New(cached.err)
+			return core.ProfileConfig{}, failedEntryError(cached.err, cached.refusal, cached.retryAt, true)
 		}
 	} else {
 		defaultModel = selected
@@ -1717,6 +1854,9 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 	key := newCacheKey(identity, model)
 	revisions := c.subscribe()
 	defer revisions.close()
+	// The entry this call last waited on a probe for. A failure it waited for
+	// is fresh; any other is a cached one, and says so.
+	var waitedKey *cacheKey
 	for {
 		// Subscribe before inspecting ownership, so completion cannot be
 		// missed. Readers never drive or publish the supervisor's attempt.
@@ -1738,8 +1878,10 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 		}
 		var current entry
 		var started *probeAttempt
+		readKey := key
 		if existing, ok := in.entries[key]; key.hasModel && defaultEntry.kind != entryReady {
 			current = defaultEntry
+			readKey = newCacheKey(key.identity, nil)
 		} else if ok {
 			current = existing
 		} else {
@@ -1758,8 +1900,11 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 		case entryReady:
 			return cloneChoices(current.choices), nil
 		case entryFailed:
-			return core.ProfileConfig{}, errors.New(current.err)
+			cached := waitedKey == nil || *waitedKey != readKey
+			return core.ProfileConfig{}, failedEntryError(current.err, current.refusal, current.retryAt, cached)
 		case entryPending:
+			waited := readKey
+			waitedKey = &waited
 		}
 		// Shutdown also cancels this definition; report the owning cause
 		// consistently when both tokens are ready.
@@ -1796,6 +1941,7 @@ func (c *ProfileCatalog) fetchLive(ctx context.Context, key cacheKey, model *str
 	if model != nil {
 		// Efforts are discovered against the default catalogue; wait for it
 		// the way a shared reader would.
+		waited := false
 		for {
 			in, unlock := c.lock()
 			defaultEntry, ok := in.entries[newCacheKey(key.identity, nil)]
@@ -1804,8 +1950,9 @@ func (c *ProfileCatalog) fetchLive(ctx context.Context, key cacheKey, model *str
 				break
 			}
 			if ok && defaultEntry.kind == entryFailed {
-				return core.ProfileConfig{}, errors.New(defaultEntry.err)
+				return core.ProfileConfig{}, failedEntryError(defaultEntry.err, defaultEntry.refusal, defaultEntry.retryAt, !waited)
 			}
+			waited = true
 			if c.cancellation.Err() != nil || cancellation.Err() != nil {
 				return core.ProfileConfig{}, stopped()
 			}
@@ -1830,7 +1977,7 @@ func (c *ProfileCatalog) fetchLive(ctx context.Context, key cacheKey, model *str
 		attempt = existing.attempt
 	case ok && existing.kind == entryFailed:
 		unlock()
-		return core.ProfileConfig{}, errors.New(existing.err)
+		return core.ProfileConfig{}, failedEntryError(existing.err, existing.refusal, existing.retryAt, true)
 	default:
 		def := in.definitions[key.identity]
 		attempt = c.attempt(&def, key.modelOption())
@@ -1848,9 +1995,43 @@ func (c *ProfileCatalog) fetchLive(ctx context.Context, key cacheKey, model *str
 		return core.ProfileConfig{}, ctx.Err()
 	}
 	if failure != nil {
-		return core.ProfileConfig{}, errors.New(failure.message)
+		return core.ProfileConfig{}, failedEntryError(failure.message, failure.refusal, nil, false)
 	}
 	return cloneChoices(outcome.choices), nil
+}
+
+// failedEntryError is the error a reader returns for a failed entry. A
+// failure served from the cache says so and how to get past it: the person
+// fixes the profile, which the home watch picks up, or restarts the daemon,
+// or waits for the owner's next attempt. The refusal, when the failure
+// carries one, travels with it.
+func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time, servedFromCache bool) error {
+	base := message
+	if refusal != nil {
+		base = refusal.Message()
+	}
+	text := base
+	if servedFromCache && retryAt != nil {
+		remaining := max(int64(time.Until(*retryAt)/time.Second), 1)
+		text = fmt.Sprintf("%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)", base, remaining)
+	}
+	// With no retry due, none can help: say nothing about fixing it.
+	if refusal == nil {
+		return errors.New(text)
+	}
+	var kept core.Refusal
+	switch refusal.Kind() {
+	case core.RefusalKindPrecondition:
+		kept = core.RefusalPrecondition(text)
+	case core.RefusalKindUnusable:
+		kept = core.RefusalUnusable(text)
+	default:
+		panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
+	}
+	if code, ok := refusal.Code(); ok {
+		kept = kept.WithCode(code)
+	}
+	return kept
 }
 
 // Live is a copy of the adopted configuration.
@@ -2190,7 +2371,7 @@ func (c *ProfileCatalog) lock() (in *inner, unlock func()) {
 		c.inner.entries = map[cacheKey]entry{}
 		c.inner.wanted = map[string]map[string]bool{}
 		c.inner.refreshing = map[cacheKey]*probeAttempt{}
-		c.inner.homeStats = map[string]homeFiles{}
+		c.inner.homeStats = map[homeKey]homeFiles{}
 		c.inner.homeSettled = map[cacheKey][32]byte{}
 		c.inner.homeEditRetryAfter = map[string]homeEditRetry{}
 	}
@@ -2268,125 +2449,138 @@ func upgradeDefinitionsEqual(a, b []upgradeDefinition) bool {
 	})
 }
 
-// definitionHome is the expanded home directory a definition's probe stages
-// from, when the profile is still enabled in the definition's configuration.
-func definitionHome(def *definition) (string, bool) {
+// definitionHomeAndKind is the expanded home directory a definition's probe
+// stages from, and the harness whose configuration files live there, when the
+// profile is still enabled in the definition's configuration.
+func definitionHomeAndKind(def *definition) (homeKey, bool) {
 	profile, ok := def.config.EnabledProfile(def.id)
 	if !ok {
-		return "", false
+		return homeKey{}, false
 	}
 	home, err := core.ExpandLocal(profile.Home)
 	if err != nil {
-		return profile.Home, true
+		home = profile.Home
 	}
-	return home, true
-}
-
-// statHomeInput is one catalog input's stat; nil when it is absent. Any
-// other error is a hard I/O error.
-func statHomeInput(path string) (*fileStat, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &fileStat{mtime: info.ModTime().UnixNano(), hasMtime: true, size: uint64(info.Size())}, nil
+	return homeKey{path: home, kind: profile.Kind}, true
 }
 
 // hashHomeInputs is the catalog-input state of home, read in full.
 // pollHomeFiles calls this only for inputs whose stat changed or may have
 // been rewritten inside one mtime tick; probes call it at launch to record
 // what they staged from. False on a hard I/O error.
-func hashHomeInputs(home string) ([3]watchedInput, bool) {
-	var inputs [3]watchedInput
-	for index, name := range homeCatalogInputs {
-		path := filepath.Join(home, name)
-		stat, err := statHomeInput(path)
+//
+// The inputs are the files HarnessKind.CatalogInputPaths names for kind: the
+// harness's own configuration and the files that change what its discovery
+// reports. Staging copies `home/<name>` verbatim, so the owner watches what a
+// probe will stage. Read paths never touch these; the home watch and the
+// probes read them, from background tasks.
+func hashHomeInputs(home string, kind core.HarnessKind) ([]watchedInput, bool) {
+	names := kind.CatalogInputPaths()
+	inputs := make([]watchedInput, 0, len(names))
+	for _, name := range names {
+		input, err := readWatchedInput(filepath.Join(home, name), nil)
 		if err != nil {
-			return inputs, false
+			return nil, false
 		}
-		inputs[index] = watchedInput{hash: hashHomeInput(path, stat != nil), stat: stat}
+		inputs = append(inputs, input)
 	}
 	return inputs, true
 }
 
 // pollHomeFiles is the current catalog-input state of home. previous is the
-// state the last watch pass saw: an input whose stat is unchanged keeps its
-// content hash, so a pass that no edit touched reads no file. An input
-// whose mtime is recent is re-hashed even when its stat matches: filesystems
-// with one-second mtime granularity can hide a same-length rewrite inside an
-// unchanged (mtime, size) pair. A hard I/O error (anything but a missing
-// input) returns false; the home keeps its previous state and is retried on
-// the next pass rather than being treated as edited.
-func pollHomeFiles(home string, previous *homeFiles) (homeFiles, bool) {
-	var inputs [3]watchedInput
+// state the last watch pass saw: a regular input whose stat is unchanged
+// keeps its content hash, so a pass that no edit touched reads no file. An
+// input whose mtime is recent is re-hashed even when its stat matches:
+// filesystems with one-second mtime granularity can hide a same-length
+// rewrite inside an unchanged (mtime, size) pair. A hard I/O error on an
+// input's metadata (an unreadable parent directory, say) returns false; the
+// home keeps its previous state and is retried on the next pass rather than
+// being treated as edited.
+func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (homeFiles, bool) {
+	names := kind.CatalogInputPaths()
+	// A previous state read for other inputs describes nothing here.
+	if previous != nil && len(previous.inputs) != len(names) {
+		previous = nil
+	}
+	inputs := make([]watchedInput, 0, len(names))
 	contentChanged := previous == nil
-	for index, name := range homeCatalogInputs {
-		path := filepath.Join(home, name)
-		stat, err := statHomeInput(path)
-		if err != nil {
-			slog.Debug("home catalog watch skipped this pass", "home", home, "input", name, "error", err.Error())
-			return homeFiles{}, false
-		}
+	for index, name := range names {
 		var previousInput *watchedInput
 		if previous != nil {
 			previousInput = &previous.inputs[index]
 		}
-		recentlyWritten := false
-		if stat != nil && stat.hasMtime {
-			mtime := time.Unix(0, stat.mtime)
-			now := time.Now()
-			recentlyWritten = !now.Before(mtime) && now.Sub(mtime) < recentEditWindow
+		input, err := readWatchedInput(filepath.Join(home, name), previousInput)
+		if err != nil {
+			slog.Debug("home catalog watch skipped this pass", "home", home, "input", name, "error", err.Error())
+			return homeFiles{}, false
 		}
-		var input watchedInput
-		if !recentlyWritten && previousInput != nil && fileStatsEqual(previousInput.stat, stat) {
-			input = *previousInput
-		} else {
-			input = watchedInput{hash: hashHomeInput(path, stat != nil), stat: stat}
-		}
-		if previousInput == nil || !hashesEqual(previousInput.hash, input.hash) {
+		if previousInput == nil || !previousInput.contentEq(input) {
 			contentChanged = true
 		}
-		inputs[index] = input
+		inputs = append(inputs, input)
 	}
 	digest := [32]byte{}
 	if contentChanged {
-		digest = homeDigest(&inputs)
+		digest = homeDigest(kind, inputs)
 	} else {
 		digest = previous.digest
 	}
 	return homeFiles{inputs: inputs, digest: digest}, true
 }
 
-// hashHomeInput is the content hash of one catalog input; nil when the
-// input is absent. A file that cannot be read races the directory scan and
-// is observed as absent for this pass; a spurious re-probe from that is
-// safe, and the next pass sees the file again.
-func hashHomeInput(path string, present bool) *[32]byte {
-	if !present {
-		return nil
+// readWatchedInput is one catalog input as it is now. Only a metadata error
+// other than a missing file is an error. Anything present that is not a
+// regular file is watchedUnreadable without being opened, so a FIFO cannot
+// block the watch; a regular file that cannot be read is too. previous lets a
+// regular file whose stat is unchanged and not recently written keep its hash
+// without being read.
+func readWatchedInput(path string, previous *watchedInput) (watchedInput, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return watchedInput{kind: watchedMissing}, nil
+		}
+		return watchedInput{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return watchedInput{kind: watchedUnreadable}, nil
+	}
+	stat := fileStat{mtime: info.ModTime().UnixNano(), hasMtime: true, size: uint64(info.Size())}
+	mtime := time.Unix(0, stat.mtime)
+	now := time.Now()
+	recentlyWritten := !now.Before(mtime) && now.Sub(mtime) < recentEditWindow
+	if !recentlyWritten && previous != nil && previous.kind == watchedRegular && previous.stat == stat {
+		return *previous, nil
 	}
 	bytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil
+	switch {
+	case err == nil:
+		return watchedInput{kind: watchedRegular, stat: stat, hash: sha256.Sum256(bytes)}, nil
+	case errors.Is(err, fs.ErrNotExist):
+		// Removed between the metadata and the read.
+		return watchedInput{kind: watchedMissing}, nil
+	default:
+		return watchedInput{kind: watchedUnreadable}, nil
 	}
-	hash := sha256.Sum256(bytes)
-	return &hash
 }
 
 // homeDigest is the identity of a home's catalog inputs: every input's name
-// and either an absent marker or its content hash.
-func homeDigest(inputs *[3]watchedInput) [32]byte {
+// and either a marker for what is not a readable file or its content hash.
+func homeDigest(kind core.HarnessKind, inputs []watchedInput) [32]byte {
 	hasher := sha256.New()
-	for index, name := range homeCatalogInputs {
+	for index, name := range kind.CatalogInputPaths() {
+		if index >= len(inputs) {
+			break
+		}
 		hasher.Write([]byte(name))
-		if hash := inputs[index].hash; hash != nil {
-			hasher.Write([]byte{1})
-			hasher.Write(hash[:])
-		} else {
+		switch input := inputs[index]; input.kind {
+		case watchedMissing:
 			hasher.Write([]byte{0})
+		case watchedRegular:
+			hasher.Write([]byte{1})
+			hasher.Write(input.hash[:])
+		case watchedUnreadable:
+			hasher.Write([]byte{2})
 		}
 	}
 	var digest [32]byte

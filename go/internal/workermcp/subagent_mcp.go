@@ -946,12 +946,19 @@ func reviewToolDefinitions() []jsonvalue.Object {
 			"Request review of committed work before pushing. Reviews HEAD of each worktree in `paths` together, in one review (default: the repository that contains your working directory). The verdict arrives later as a Mjolnir message.",
 			subagentObject(
 				"type", "object",
-				"properties", subagentObject("paths", subagentObject(
-					"type", "array",
-					"minItems", 1,
-					"items", subagentObject("type", "string"),
-					"description", "Worktrees of workspace repositories to review together.",
-				)),
+				"properties", subagentObject(
+					"paths", subagentObject(
+						"type", "array",
+						"minItems", 1,
+						"items", subagentObject("type", "string"),
+						"description", "Worktrees of workspace repositories to review together.",
+					),
+					"base", subagentObject(
+						"type", "string",
+						"enum", []any{"auto", "default"},
+						"description", "Comparison base for this review. Omit or pass \"auto\" to use a published remote prerequisite branch when stacked on a non-default branch; pass \"default\" to review the full diff against the repository's default branch (required before pushing a stacked branch directly to the default branch).",
+					),
+				),
 				"additionalProperties", false,
 			),
 		),
@@ -997,7 +1004,29 @@ func reviewToolDefinitions() []jsonvalue.Object {
 }
 
 type requestReviewArgs struct {
-	Paths *[]string `json:"paths"`
+	Paths *[]string   `json:"paths"`
+	Base  *reviewBase `json:"base"`
+}
+
+// reviewBase is Rust's `ReviewBase` enum, snake_case.
+type reviewBase string
+
+const (
+	reviewBaseAuto    reviewBase = "auto"
+	reviewBaseDefault reviewBase = "default"
+)
+
+func (b *reviewBase) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		return fmt.Errorf("invalid type: %s, expected a string", strings.TrimSpace(string(data)))
+	}
+	switch reviewBase(name) {
+	case reviewBaseAuto, reviewBaseDefault:
+		*b = reviewBase(name)
+		return nil
+	}
+	return fmt.Errorf("unknown variant `%s`, expected `auto` or `default`", name)
 }
 
 func (a *requestReviewArgs) UnmarshalJSON(data []byte) error {
@@ -1050,6 +1079,7 @@ func reviewAction(name string, arguments json.RawMessage) (core.SubagentToolActi
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, err
 		}
+		defaultBase := args.Base != nil && *args.Base == reviewBaseDefault
 		if args.Paths != nil && len(*args.Paths) == 0 {
 			return nil, errors.New("request_review paths cannot be empty; omit it for the repository of your working directory")
 		}
@@ -1060,7 +1090,7 @@ func reviewAction(name string, arguments json.RawMessage) (core.SubagentToolActi
 		if slices.ContainsFunc(paths, func(path string) bool { return strings.TrimSpace(path) == "" }) {
 			return nil, errors.New("request_review paths cannot contain an empty path")
 		}
-		return core.SubagentToolActionRequestReview{Paths: paths}, nil
+		return core.SubagentToolActionRequestReview{Paths: paths, DefaultBase: defaultBase}, nil
 	case "override_review":
 		if subagentMCPHasMember(arguments, "reason") && !subagentMCPHasMember(arguments, "overrides") {
 			return nil, errors.New("override_review now takes `overrides`, a list of {finding, reason} entries, one per finding you will not fix")

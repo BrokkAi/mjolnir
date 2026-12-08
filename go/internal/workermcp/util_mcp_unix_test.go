@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -71,19 +72,35 @@ func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
 	if tools := mcpField(disabled, "result", "tools").([]any); len(tools) != 0 {
 		t.Fatalf("a launch without the gate advertised %v", tools)
 	}
-	rejected := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, false, "tools/call",
-		map[string]any{"name": "gh_subscribe", "arguments": map[string]any{"target": "#1"}})
-	if mcpField(rejected, "result", "isError") != true {
-		t.Fatalf("%v", rejected)
+	for _, name := range []string{"gh_subscribe", "gh_unsubscribe", "gh_subscriptions"} {
+		rejected := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, false, "tools/call",
+			map[string]any{"name": name, "arguments": map[string]any{"target": "#1", "subscription_id": "ghq-1"}})
+		if mcpField(rejected, "result", "isError") != true {
+			t.Fatalf("%s: %v", name, rejected)
+		}
 	}
 	enabled := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, true, "tools/list", map[string]any{})
-	tool := mcpField(enabled, "result", "tools").([]any)[0]
-	if mcpField(tool, "name") != "gh_subscribe" {
-		t.Fatalf("%v", tool)
+	tools := mcpField(enabled, "result", "tools").([]any)
+	names := []string{}
+	for _, entry := range tools {
+		names = append(names, mcpField(entry, "name").(string))
 	}
-	annotations := mcpField(tool, "annotations").(map[string]any)
+	if !reflect.DeepEqual(names, []string{"gh_subscribe", "gh_unsubscribe", "gh_subscriptions"}) {
+		t.Fatalf("%v", names)
+	}
+	annotations := mcpField(tools[0], "annotations").(map[string]any)
 	if annotations["readOnlyHint"] != false || annotations["destructiveHint"] != false || annotations["idempotentHint"] != true ||
 		len(annotations) != 3 {
+		t.Fatalf("annotations %v", annotations)
+	}
+	// Either of target or query, so neither is required by the schema.
+	if required := mcpField(tools[0], "inputSchema", "required").([]any); len(required) != 0 {
+		t.Fatalf("required %v", required)
+	}
+	if required := mcpField(tools[1], "inputSchema", "required").([]any); !reflect.DeepEqual(required, []any{"subscription_id"}) {
+		t.Fatalf("required %v", required)
+	}
+	if annotations := mcpField(tools[2], "annotations").(map[string]any); !reflect.DeepEqual(annotations, map[string]any{"readOnlyHint": true}) {
 		t.Fatalf("annotations %v", annotations)
 	}
 	worker := make(chan error, 1)

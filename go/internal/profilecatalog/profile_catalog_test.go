@@ -8,7 +8,10 @@ package profilecatalog
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -484,6 +487,172 @@ func requestWhileHeld(ctx context.Context, catalog *ProfileCatalog, config *core
 	synctest.Wait()
 	hold.send(true)
 	return <-request
+}
+
+const (
+	dshBrokenPatch = "plugins: []\nmodel: @preset/example\n"
+	dshFixedPatch  = "plugins: []\nmodel: \"@preset/example\"\n"
+)
+
+func writeDshPatch(t *testing.T, root, text string) {
+	t.Helper()
+	path := filepath.Join(root, "dsh", core.DshSdkProfilePatchPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o666); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dshPatchProbe is a probe that refuses while the DSH profile's SDK patch
+// holds an unquoted `@preset`, as the profile readiness check does.
+func dshPatchProbe(root string, calls *atomic.Int64) Probe {
+	patch := filepath.Join(root, "dsh", core.DshSdkProfilePatchPath)
+	return func(profile string) ProbeRun {
+		calls.Add(1)
+		return func(context.Context) (core.ProfileConfig, error) {
+			text, err := os.ReadFile(patch)
+			if err != nil {
+				return core.ProfileConfig{}, err
+			}
+			if strings.Contains(string(text), "model: @") {
+				return core.ProfileConfig{}, core.RefusalPrecondition(
+					fmt.Sprintf("profile %s: DSH profile patch is not valid YAML", core.RustDebugString(profile)))
+			}
+			return TestChoices(profile), nil
+		}
+	}
+}
+
+// Hard-won: #1802: a cached discovery failure outlived the fix to the profile file the owner never watched.
+func TestACachedFailureIsServedWithGuidanceUntilTheDshPatchIsFixed(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		writeDshPatch(t, root, dshBrokenPatch)
+		calls := newCalls()
+		config, _ := homesConfig(root, []ProfileCandidate{{ID: "dsh", Kind: core.HarnessKindDsh}})
+		catalog := withProbe(shutdown, dshPatchProbe(root, calls))
+		catalog.SyncNow(context.Background(), &config)
+		expectCalls(t, calls, 1, "the startup probe")
+
+		// An unchanged file serves the cached failure without probing, says
+		// it is cached and how to get past it, and stays a refusal.
+		for range 2 {
+			_, err := catalog.Capabilities(context.Background(), []string{"dsh"})
+			if err == nil {
+				t.Fatal("the patch is still broken")
+			}
+			text := err.Error()
+			for _, part := range []string{"is not valid YAML", "cached failure", "mj daemon restart", "retry in"} {
+				if !strings.Contains(text, part) {
+					t.Fatalf("%q is not in %s", part, text)
+				}
+			}
+			refusal, ok := core.RefusalOf(err)
+			if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("%s: %+v %v", text, refusal, ok)
+			}
+		}
+		expectCalls(t, calls, 1, "no re-probe without an edit")
+
+		// The home watch notices the fix and invalidates the failure, so the
+		// next read succeeds with no backoff wait and no reload.
+		writeDshPatch(t, root, dshFixedPatch)
+		catalog.watchHomes()
+		choices, err := catalog.Capabilities(context.Background(), []string{"dsh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !modelIs(choices[0].Model, "dsh-model") {
+			t.Fatalf("model %v", choices[0].Model)
+		}
+		expectCalls(t, calls, 2, "the fixed patch re-probed once")
+	})
+}
+
+// Hard-won: #1802: the home watch never read a DSH profile's SDK patch or revisited a failed entry.
+func TestTheHomeWatchReprobesAFailedDshProfileWhenItsPatchIsFixed(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		writeDshPatch(t, root, dshBrokenPatch)
+		calls := newCalls()
+		config, _ := homesConfig(root, []ProfileCandidate{{ID: "dsh", Kind: core.HarnessKindDsh}})
+		catalog := withProbe(shutdown, dshPatchProbe(root, calls))
+		catalog.SyncNow(context.Background(), &config)
+		expectCalls(t, calls, 1, "the startup probe")
+
+		catalog.watchHomes()
+		catalog.watchHomes()
+		expectCalls(t, calls, 1, "an unchanged home leaves the failure to the owner's backoff")
+
+		writeDshPatch(t, root, dshFixedPatch)
+		catalog.watchHomes()
+		waitUntil(t, "the fixed patch re-probes to a ready entry", func() bool {
+			in, unlock := catalog.lock()
+			defer unlock()
+			for key, e := range in.entries {
+				if !key.hasModel && e.kind == entryReady {
+					return true
+				}
+			}
+			return false
+		})
+		expectCalls(t, calls, 2, "the fixed patch re-probed once")
+		catalog.watchHomes()
+		expectCalls(t, calls, 2, "a settled home re-probes nothing")
+	})
+}
+
+// A home observation replaces only the failures it was observed against: a
+// newer failure, from a probe that read a newer home, is left to its own
+// backoff however old the observed digest is.
+func TestAStaleHomeObservationDoesNotReplaceANewerFailure(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		writeDshPatch(t, root, dshBrokenPatch)
+		calls := newCalls()
+		config, _ := homesConfig(root, []ProfileCandidate{{ID: "dsh", Kind: core.HarnessKindDsh}})
+		catalog := withProbe(shutdown, dshPatchProbe(root, calls))
+		catalog.SyncNow(context.Background(), &config)
+		expectCalls(t, calls, 1, "the startup probe")
+
+		// Observed while the first failure was current.
+		in, unlock := catalog.lock()
+		observed := in.retryableFailures()
+		unlock()
+		if len(observed) != 1 {
+			t.Fatalf("%d observed failures", len(observed))
+		}
+		identity := observed[0].key.identity
+
+		// The owner's retry fails again against a newer home before the
+		// observer, which hashed the home earlier, takes the lock.
+		writeDshPatch(t, root, "plugins: []\nmodel: @preset/newer\n")
+		catalog.RereadFailed("dsh")
+		waitUntil(t, "the retry fails against the newer home", func() bool {
+			if calls.Load() < 2 {
+				return false
+			}
+			in, unlock := catalog.lock()
+			defer unlock()
+			return in.entries[newCacheKey(identity, nil)].kind == entryFailed
+		})
+
+		stale := map[string][32]byte{identity: bytes32(0xAB)}
+		if catalog.reprobeEditedFailures(observed, stale) {
+			t.Fatal("a probe was started")
+		}
+		expectCalls(t, calls, 2, "no probe was started")
+	})
+}
+
+func bytes32(value byte) [32]byte {
+	var out [32]byte
+	for index := range out {
+		out[index] = value
+	}
+	return out
 }
 
 // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.

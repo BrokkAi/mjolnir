@@ -84,12 +84,12 @@ func utilMCPRequest(socket, tool string, arguments any) (*core.UtilMcpRpcRespons
 	if runtime.GOOS == "windows" {
 		return nil, errors.New("mj-util worker sockets require Unix")
 	}
-	// Web fetch has a 30s HTTP deadline; gh_subscribe shares the sub-agent
-	// worker/daemon reply budget (120s) so the worker's own deadline fires
-	// first. Local control calls answer immediately.
+	// Web fetch has a 30s HTTP deadline; the GitHub subscription tools share
+	// the sub-agent worker/daemon reply budget (120s) so the worker's own
+	// deadline fires first. Local control calls answer immediately.
 	var timeout time.Duration
 	switch tool {
-	case "gh_subscribe":
+	case "gh_subscribe", "gh_unsubscribe", "gh_subscriptions":
 		timeout = ReplyTimeout
 	case "web_fetch":
 		timeout = 60 * time.Second
@@ -118,15 +118,17 @@ func utilMCPDefinition(name string) any {
 	)
 	switch name {
 	case "gh_subscribe":
-		description = "Subscribe this session to future comments, reviews, and pull request state changes (merged, closed, reopened) on a GitHub issue or pull request — the same notifications delivered for items this session creates."
+		description = "Subscribe this session to GitHub activity. Give exactly one of `target` or `query`. With `target`, you are notified of future comments, reviews, and pull request state changes (merged, closed, reopened) on that issue or pull request — the same notifications delivered for items this session creates. With `query`, you are notified once for each issue or pull request created after you subscribe, the first time it matches a GitHub search of one of this session's GitHub repositories (a new issue that gains a matching label later is reported then); items that existed when you subscribed are never reported, and other repositories are refused. A query supports repo:owner/name, is:issue, is:pr, is:open, is:closed, author:, -author:, assignee:, -assignee:, no:assignee, label: (repeat for all, or comma-separate for any), -label:, no:label, in:title, in:body, plain words and \"quoted phrases\" matched as whole words in the title and body; anything else, including org:, milestone:, created:, OR and comment text, is refused. With `follow`, each reported item is also followed for comments as `target` would. A query subscription lasts until you cancel it with gh_unsubscribe; gh_subscriptions lists them."
 		properties = jsonvalue.Object{
 			{Key: "target", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "GitHub issue or pull request URL (e.g. https://github.com/owner/repo/pull/123), owner/repo#123, or #123 when this session has a single GitHub repository."})},
+			{Key: "query", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "GitHub issue search text such as `is:issue label:bug crash`, or a github.com issues or pulls search URL copied from the browser. Uses repo:owner/name naming one of this session's GitHub repositories, or the session's single GitHub repository when omitted."})},
+			{Key: "follow", Value: utilMCPProperty(member{Key: "type", Value: "boolean"}, member{Key: "default", Value: false}, member{Key: "description", Value: "With `query`: also follow each reported item for comments and state changes."})},
 		}
-		required = []any{"target"}
+		required = []any{}
 	case "gh_unsubscribe":
-		description = "Cancel one of this session's GitHub query subscriptions."
+		description = "Cancel a GitHub query subscription made with gh_subscribe(query)."
 		properties = jsonvalue.Object{
-			{Key: "subscription_id", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "The ghq-<id> a query subscription returned."})},
+			{Key: "subscription_id", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "The subscription id, such as ghq-1, returned by gh_subscribe or listed by gh_subscriptions."})},
 		}
 		required = []any{"subscription_id"}
 	case "gh_subscriptions":
@@ -202,12 +204,15 @@ func utilMCPDefinition(name string) any {
 		{Key: "description", Value: description},
 		{Key: "inputSchema", Value: schema},
 	}
-	if name == "gh_subscribe" {
+	switch name {
+	case "gh_subscribe", "gh_unsubscribe":
 		definition.Set("annotations", jsonvalue.Object{
 			{Key: "readOnlyHint", Value: false},
 			{Key: "destructiveHint", Value: false},
 			{Key: "idempotentHint", Value: true},
 		})
+	case "gh_subscriptions":
+		definition.Set("annotations", jsonvalue.Object{{Key: "readOnlyHint", Value: true}})
 	}
 	return definition
 }

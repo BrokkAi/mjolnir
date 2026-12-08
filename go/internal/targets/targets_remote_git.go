@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -20,7 +21,49 @@ type RemoteGitExecutor struct {
 	SSH      core.SshTarget
 }
 
+// windowsGitCommand is a Git command on a Windows host. `cmd.exe` expands `%`
+// even inside double quotes (Git formats such as `--format=%(objectname)`
+// contain it) and cannot carry a `"`, so a command with either, or an
+// environment override, runs through PowerShell, which starts Git with the
+// arguments as written; every other command runs directly. Both leave Git's
+// stdout bytes unchanged.
+func windowsGitCommand(ssh *core.SshTarget, command *core.CommandSpec) core.CommandSpec {
+	argv := append([]string{command.Program}, command.Args...)
+	if len(command.Env) == 0 && !slices.ContainsFunc(argv, func(argument string) bool {
+		return strings.ContainsAny(argument, `%"`)
+	}) {
+		return core.SSHWindowsDirectCommand(core.SshTrafficClassControl, ssh, argv)
+	}
+	script, err := func() (string, error) {
+		var script strings.Builder
+		for _, name := range slices.Sorted(maps.Keys(command.Env)) {
+			if err := core.ValidateInheritedEnvironmentName(name); err != nil {
+				return "", err
+			}
+			literal, err := core.PowershellLiteral(command.Env[name])
+			if err != nil {
+				return "", err
+			}
+			script.WriteString("$env:" + name + " = " + literal + "; ")
+		}
+		call, err := core.PowershellNativeCall(command.Program, command.Args)
+		if err != nil {
+			return "", err
+		}
+		script.WriteString(call)
+		return script.String(), nil
+	}()
+	return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err)
+}
+
 func (e *RemoteGitExecutor) remote(command *core.CommandSpec) core.CommandSpec {
+	if e.SSH.Os.IsWindows() {
+		remote := windowsGitCommand(&e.SSH, command).WithPurpose(command.Purpose)
+		if command.IsShutdownOnly() {
+			return remote.ShutdownOnly()
+		}
+		return remote
+	}
 	arguments := []string{"env"}
 	for _, key := range slices.Sorted(maps.Keys(command.Env)) {
 		arguments = append(arguments, key+"="+command.Env[key])

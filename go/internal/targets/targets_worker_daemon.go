@@ -52,7 +52,7 @@ const WorkerControlUnstagedStatus = 78
 // is in `mj-worker/src/worker_stop.rs`.
 func installedWorkerScript(workerRoot string, subcommand string, args string, whenNoBinary string) ControlScript {
 	root := core.PosixQuote(workerRoot)
-	return newControlScript(workerRoot, fmt.Sprintf(`hel_root=%[1]s
+	return newControlScript(workerRoot, &windowsControl{subcommand: subcommand, kill: strings.Contains(args, "--kill")}, fmt.Sprintf(`hel_root=%[1]s
 if [ -e "$hel_root/hel" ]; then
     hel_bin=
     for hel_candidate in "$hel_root/hel" "$hel_root"/%[2]s*; do
@@ -132,21 +132,54 @@ func RunStagedControlCommand(
 // without parsing shell text.
 type ControlScript struct {
 	// root is nil for a script that runs no control worker.
-	root   *string
-	script string
+	root *string
+	// windows is what the same control command is on a Windows host, where
+	// it runs `hel.exe worker <subcommand>` directly instead of this script.
+	// Lost by composing the script with other shell, which has no Windows
+	// form.
+	windows *windowsControl
+	script  string
 }
 
-func newControlScript(root string, script string) ControlScript {
-	return ControlScript{root: &root, script: script}
+type windowsControl struct {
+	subcommand string
+	kill       bool
+}
+
+func newControlScript(root string, windows *windowsControl, script string) ControlScript {
+	return ControlScript{root: &root, windows: windows, script: script}
 }
 
 func ControlScriptWithoutControl(script string) ControlScript {
-	return ControlScript{root: nil, script: script}
+	return ControlScript{root: nil, windows: nil, script: script}
 }
 
 func (s ControlScript) MapScript(compose func(string) string) ControlScript {
 	s.script = compose(s.script)
+	s.windows = nil
 	return s
+}
+
+// IntoLocatorCommand is this control command run at locator: the script under
+// `sh -c`, or on a Windows host `hel.exe worker <subcommand>` run directly (a
+// Windows root has no control worker to stage). A composed script has no
+// Windows form, so on a Windows host it becomes a command the executor
+// refuses.
+func (s ControlScript) IntoLocatorCommand(class core.SshTrafficClass, locator *core.TargetsTargetLocator, purpose string) ControlCommand {
+	if locator.Kind == core.TargetsTargetLocatorSshBare && s.windows != nil && s.root != nil && locator.SSH.Os.IsWindows() {
+		// A retired root may never have received its worker (a failed
+		// create), so a kill runs `hel.exe` only where it exists.
+		var command core.CommandSpec
+		if s.windows.kill {
+			command = WindowsCleanupCommand(locator.SSH, *s.root, nil, true)
+		} else {
+			command = WindowsWorkerControlCommand(locator.SSH, *s.root, s.windows.subcommand, false)
+		}
+		return ControlCommand{root: nil, command: command.WithPurpose(purpose)}
+	}
+	return s.IntoCommand(func(script string) core.CommandSpec {
+		return core.LocatorCommand(class, locator, []string{"sh", "-c", script}).WithPurpose(purpose)
+	})
 }
 
 func (s ControlScript) IntoCommand(wrap func(string) core.CommandSpec) ControlCommand {
@@ -377,6 +410,9 @@ func ClearRelayStatePlan(locator *core.TargetsTargetLocator, sessionID string) (
 	if err := core.VerifyLocator(locator, sessionID); err != nil {
 		return nil, err
 	}
+	if err := EnsureNotWindows(locator, "clearing a worker's relay state"); err != nil {
+		return nil, err
+	}
 	sessionWorkerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
 		return nil, err
@@ -412,6 +448,15 @@ func ClearRelayStatePlan(locator *core.TargetsTargetLocator, sessionID string) (
 	return &plan, nil
 }
 
+// EnsureNotWindows refuses an operation that has no form on a Windows host,
+// before anything is built or run, naming it.
+func EnsureNotWindows(locator *core.TargetsTargetLocator, operation string) error {
+	if locator.HostOS().IsWindows() {
+		return fmt.Errorf("%s is not yet supported on Windows targets", operation)
+	}
+	return nil
+}
+
 // StopWorkerPlan stops the session's worker with the staged control worker.
 // The plan stages it first when it runs.
 func StopWorkerPlan(locator *core.TargetsTargetLocator, sessionID string, purpose string) (WorkerControlPlan, error) {
@@ -421,10 +466,7 @@ func StopWorkerPlan(locator *core.TargetsTargetLocator, sessionID string, purpos
 	}
 	script := StopWorkerDaemonScript(root)
 	return NewWorkerControlPlan(purpose, []ControlCommand{
-		script.IntoCommand(func(script string) core.CommandSpec {
-			return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
-				WithPurpose(purpose)
-		}),
+		script.IntoLocatorCommand(core.SshTrafficClassControl, locator, purpose),
 	}, locator, sessionID)
 }
 
@@ -453,6 +495,9 @@ func RetainedNativeWorkerResetPlan(locator *core.TargetsTargetLocator, sessionID
 
 func workerResetPlan(locator *core.TargetsTargetLocator, sessionID string, previousProfileRoot *string) (WorkerControlPlan, error) {
 	if err := core.VerifyLocator(locator, sessionID); err != nil {
+		return WorkerControlPlan{}, err
+	}
+	if err := EnsureNotWindows(locator, "resetting a worker root"); err != nil {
 		return WorkerControlPlan{}, err
 	}
 	sessionWorkerRoot, err := core.WorkerRoot(locator, sessionID)
