@@ -1,0 +1,325 @@
+package daemon
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+)
+
+func fetchTransferSSHLayout(session string) controller.SessionExportLayout {
+	return controller.SessionExportLayout{
+		Backend: core.TargetsTargetLocator{
+			Kind: core.TargetsTargetLocatorSshBare,
+			SSH: &core.SshTarget{
+				Destination: "ubuntu@203.0.113.9",
+				SSHArgs:     []string{},
+			},
+			Workspace: fmt.Sprintf(".local/share/hel/workspaces/%s", session),
+			WorkerID:  nil,
+		},
+		WorkspaceRoot:     "/w",
+		PrimaryRepository: "project",
+		Repositories:      nil,
+		ReportRoot:        "/reports",
+		ManagedWorktree:   nil,
+	}
+}
+
+func fetchTransferFetched(t *testing.T, kind checkpoint.FetchedKind) *checkpoint.FetchedPath {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "fetched")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetched, err := checkpoint.FetchedPathFromFile(kind, "/w/out", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fetched.Close() })
+	return fetched
+}
+
+func TestRemoteFetchCompressesTheReadAndOnlyAFileStore(t *testing.T) {
+	skipWhenUnported(t, func() {
+		hostBare := core.TargetsTargetLocator{
+			Kind: core.TargetsTargetLocatorSshHostBare,
+			SSH: &core.SshTarget{
+				Destination: "ubuntu@203.0.113.9",
+				SSHArgs:     []string{},
+			},
+			DataRoot: "/old",
+		}
+		if got := remoteSSH(&hostBare); got == nil || got.Destination != "ubuntu@203.0.113.9" {
+			t.Fatalf("remote_ssh = %v", got)
+		}
+		read, err := readCommand(fetchTransferSSHLayout("child-session"), "child-session", "hel", []string{"fetch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !read.SSHGzipStdout || read.SSHGzipStdin {
+			t.Fatalf("the read compresses stdout only: %+v", read)
+		}
+		for _, test := range []struct {
+			kind       checkpoint.FetchedKind
+			compressed bool
+		}{{checkpoint.FetchedKindFile, true}, {checkpoint.FetchedKindDirectory, false}} {
+			store, err := storeCommand(
+				fetchTransferSSHLayout("parent-session"),
+				"parent-session",
+				"child-session",
+				fetchTransferFetched(t, test.kind),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if store.SSHGzipStdin != test.compressed {
+				t.Fatalf("%v: ssh_gzip_stdin = %v", test.kind, store.SSHGzipStdin)
+			}
+			if store.SSHGzipStdout {
+				t.Fatalf("%v: the store does not compress stdout", test.kind)
+			}
+		}
+	})
+}
+
+// runSameHostScript runs the same-host script on this machine, with `TMPDIR`
+// pointing at `scratch` so the test can see what the script leaves behind.
+func runSameHostScript(t *testing.T, source string, destination string, scratch string) core.ProcessOutput {
+	t.Helper()
+	return runSameHostScriptWithPath(t, source, destination, scratch, nil)
+}
+
+// runSameHostScriptWithPath is [`runSameHostScript`] with `PATH` replaced, to
+// model a host without perl.
+func runSameHostScriptWithPath(t *testing.T, source string, destination string, scratch string, path *string) core.ProcessOutput {
+	t.Helper()
+	shell := func(body string) []string { return []string{"sh", "-c", body, "w"} }
+	script := sameHostFetchScript(shell(source), shell(destination))
+	command := exec.Command("/bin/sh", "-c", script)
+	environment := os.Environ()
+	if path != nil {
+		environment = slices.DeleteFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, "PATH=") })
+		environment = append(environment, "PATH="+*path)
+	}
+	command.Env = append(environment, "TMPDIR="+scratch, "MJ_TEST_SCRATCH="+scratch)
+	output, err := core.RunWithInput(command, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return output
+}
+
+// sameHostSourceOf is a source that writes a header line and then a payload
+// file.
+func sameHostSourceOf(kind string, length *uint64, payload string) string {
+	lengthMember := ""
+	if length != nil {
+		lengthMember = fmt.Sprintf(`,"length":%d`, *length)
+	}
+	return fmt.Sprintf(`printf '%%s\n' '{"kind":"%s","path":"/w/it'\''s ünï.bin"%s}'; cat '%s'`, kind, lengthMember, payload)
+}
+
+// sameHostStore is a destination that keeps its stdin and arguments where the
+// test can read them.
+const sameHostStore = `cat >"$MJ_TEST_SCRATCH/stored" && printf '%s\n' "$@" >"$MJ_TEST_SCRATCH/args"; printf '{"saved":true}'`
+
+func sameHostLeftover(t *testing.T, scratch string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(scratch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "mj-fetch-") {
+			names = append(names, entry.Name())
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func skipUnlessUnix(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+}
+
+func TestSameHostFetchHandsThePayloadToTheStoreWithoutLeavingASpool(t *testing.T) {
+	skipUnlessUnix(t)
+	dir := t.TempDir()
+	// More than a pipe buffer, with bytes a text-mode copy would damage.
+	payload := make([]byte, 200_000)
+	for i := range payload {
+		payload[i] = byte(uint32(i) % 251)
+	}
+	file := filepath.Join(dir, "payload")
+	if err := os.WriteFile(file, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+
+	for _, test := range []struct {
+		kind      string
+		directory bool
+	}{{"file", false}, {"directory", true}} {
+		length := uint64(len(payload))
+		output := runSameHostScript(t,
+			sameHostSourceOf(test.kind, &length, file),
+			// `w` is `$0`, so the store sees only the appended arguments.
+			sameHostStore,
+			scratch,
+		)
+		if !output.Status.Success() {
+			t.Fatalf("%s: %s", test.kind, output.Stderr)
+		}
+		if string(output.Stdout) != `{"saved":true}` {
+			t.Fatalf("%s: stdout = %q", test.kind, output.Stdout)
+		}
+		stored, err := os.ReadFile(filepath.Join(scratch, "stored"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(stored, payload) {
+			t.Fatalf("%s: the store did not receive the payload (%d bytes)", test.kind, len(stored))
+		}
+		args, err := os.ReadFile(filepath.Join(scratch, "args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		directoryFlag := ""
+		if test.directory {
+			directoryFlag = "--directory\n"
+		}
+		expected := fmt.Sprintf("--source\n/w/it's ünï.bin\n--length\n%d\n%s", len(payload), directoryFlag)
+		if string(args) != expected {
+			t.Fatalf("%s: args = %q, want %q", test.kind, args, expected)
+		}
+		if left := sameHostLeftover(t, scratch); len(left) != 0 {
+			t.Fatalf("%s: leftover %v", test.kind, left)
+		}
+	}
+}
+
+func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
+	skipUnlessUnix(t)
+	scratch := t.TempDir()
+	refused := runSameHostScript(t,
+		fmt.Sprintf("echo 'path is outside the export root'; exit %d", checkpoint.ExportRefusedExitCode),
+		sameHostStore,
+		scratch,
+	)
+	if refused.Status.ExitCode() != checkpoint.ExportRefusedExitCode {
+		t.Fatalf("refused exit = %d", refused.Status.ExitCode())
+	}
+	if string(refused.Stdout) != "path is outside the export root\n" {
+		t.Fatalf("refused stdout = %q", refused.Stdout)
+	}
+
+	// A full disk or a dying worker: the status is the source's own.
+	failed := runSameHostScript(t, "echo disk full >&2; exit 7", sameHostStore, scratch)
+	if failed.Status.ExitCode() != 7 {
+		t.Fatalf("failed exit = %d", failed.Status.ExitCode())
+	}
+	if !strings.Contains(string(failed.Stderr), "disk full") {
+		t.Fatalf("failed stderr = %q", failed.Stderr)
+	}
+
+	if _, err := os.Stat(filepath.Join(scratch, "stored")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the store never ran")
+	}
+	if left := sameHostLeftover(t, scratch); len(left) != 0 {
+		t.Fatalf("leftover %v", left)
+	}
+}
+
+func TestSameHostFetchRejectsAShortOrMalformedSpoolBeforeStoring(t *testing.T) {
+	skipUnlessUnix(t)
+	dir := t.TempDir()
+	payload := filepath.Join(dir, "payload")
+	if err := os.WriteFile(payload, bytes.Repeat([]byte{7}, 100_000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	short, none := uint64(100_001), (*uint64)(nil)
+	for _, test := range []struct{ source, message string }{
+		// The source exited cleanly but the spool is shorter than it promised.
+		{sameHostSourceOf("file", &short, payload), "incomplete fetch transfer"},
+		{sameHostSourceOf("listing", none, payload), "unexpected fetched kind"},
+		{`printf 'not json\n'`, "decode fetched path header"},
+		{":", "no header line"},
+	} {
+		output := runSameHostScript(t, test.source, sameHostStore, scratch)
+		if output.Status.ExitCode() != 70 {
+			t.Fatalf("%s: exit = %d", test.message, output.Status.ExitCode())
+		}
+		if !strings.Contains(string(output.Stderr), test.message) {
+			t.Fatalf("%s: stderr = %q", test.message, output.Stderr)
+		}
+		if _, err := os.Stat(filepath.Join(scratch, "stored")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the store ran", test.message)
+		}
+		if left := sameHostLeftover(t, scratch); len(left) != 0 {
+			t.Fatalf("%s: leftover %v", test.message, left)
+		}
+	}
+}
+
+func TestHostWithoutPerlIsRefusedBeforeAnythingIsSpooledAndFallsBack(t *testing.T) {
+	skipUnlessUnix(t)
+	scratch := t.TempDir()
+	noTools := t.TempDir()
+	output := runSameHostScriptWithPath(t,
+		`touch "$MJ_TEST_SCRATCH/source-ran"`,
+		sameHostStore,
+		scratch,
+		&noTools,
+	)
+	if output.Status.ExitCode() != int(noPerlExit) {
+		t.Fatalf("exit = %d, want %d", output.Status.ExitCode(), noPerlExit)
+	}
+	if !strings.Contains(string(output.Stderr), noPerlSentinel) {
+		t.Fatalf("stderr = %q", output.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(scratch, "source-ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the source never ran")
+	}
+	if _, err := os.Stat(filepath.Join(scratch, "stored")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the store never ran")
+	}
+	if left := sameHostLeftover(t, scratch); len(left) != 0 {
+		t.Fatalf("no temp dir: %v", left)
+	}
+
+	outcome := func(status int, stderr string) ([]byte, bool, error) {
+		return sameHostOutcome(core.CommandOutput{Status: status, Stdout: []byte("payload"), Stderr: []byte(stderr)})
+	}
+	if body, found, err := outcome(int(noPerlExit), noPerlSentinel); body != nil || found || err != nil {
+		t.Fatalf("a host without perl falls back: %q %v %v", body, found, err)
+	}
+	skipWhenUnported(t, func() {
+		// A source or store that happens to exit 71 is a real failure.
+		_, _, err := outcome(int(noPerlExit), "worker exploded")
+		var failed server.ExportErrorFailed
+		if !errors.As(err, &failed) {
+			t.Fatalf("exit 71 without the sentinel is a failure: %v", err)
+		}
+		body, found, err := outcome(0, "")
+		if err != nil || !found || string(body) != "payload" {
+			t.Fatalf("a clean exit carries the body: %q %v %v", body, found, err)
+		}
+	})
+}
