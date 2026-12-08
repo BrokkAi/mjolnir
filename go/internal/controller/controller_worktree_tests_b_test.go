@@ -615,3 +615,448 @@ func TestResumeCompatibilityNamesATargetThatIsGone(t *testing.T) {
 		t.Fatalf("%s", reason)
 	}
 }
+
+// worktreeTestsBArchiveInput is the archive the origin-seeded clone test writes:
+// one repository, an idle session at the genesis event frontier.
+func worktreeTestsBArchiveInput(repository checkpoint.RepositorySnapshot) checkpoint.ArchiveInput {
+	return checkpoint.ArchiveInput{
+		Session: core.SessionManifest{
+			ID:              "sess-origin-seed",
+			Title:           "Origin Seed",
+			HarnessKind:     core.HarnessKindCodex,
+			ProfileID:       "codex",
+			NativeSessionID: "native-1",
+			CreatedAt:       "2026-11-21T00:00:00Z",
+			CheckpointedAt:  "2026-11-21T00:00:00Z",
+			HelVersion:      core.PackageVersion,
+			RelayVersion:    "",
+			AdapterVersion:  "",
+		},
+		Target: core.TargetManifest{
+			TemplateID: "local-bare",
+			TargetKind: "local-bare",
+			Details:    map[string]string{},
+		},
+		Bundle: core.BundleManifest{
+			ID:                "project",
+			PrimaryRepository: "project",
+		},
+		CanonicalSession: core.CanonicalSessionSnapshot{
+			UncertainSteering:    nil,
+			PendingPromptContext: nil,
+			CommandLedger:        nil,
+			AssessmentState:      nil,
+			NotificationStack:    nil,
+			EventFrontier:        0,
+			EventFrontierDigest:  core.EventFrontierGenesisDigest,
+			Session: core.CanonicalSessionState{
+				Execution:        core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
+				LastActivityAtMs: nil,
+				SessionTitle:     nil,
+				Configuration:    core.SessionConfiguration{},
+			},
+			Transcript:        []core.CanonicalTranscriptItem{},
+			QueuedPrompts:     []core.CanonicalQueuedPrompt{},
+			Mailbox:           nil,
+			NativeUseEvidence: nil,
+		},
+		NativeArtifacts: []core.NativeArtifact{},
+		Repositories:    []checkpoint.RepositorySnapshot{repository},
+	}
+}
+
+func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *testing.T) {
+	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "origin.git")
+	requireNoError(t, os.MkdirAll(origin, 0o777))
+	store.TestGit(origin, []string{"init", "--bare", "--initial-branch=main"})
+
+	source := filepath.Join(temp, "source")
+	store.TestGit(temp, []string{"clone", origin, source})
+	store.TestGit(source, []string{"config", "user.name", "Test"})
+	store.TestGit(source, []string{"config", "user.email", "test@example.com"})
+	requireNoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("base\n"), 0o666))
+	store.TestGit(source, []string{"add", "README.md"})
+	store.TestGit(source, []string{"commit", "-m", "initial"})
+	store.TestGit(source, []string{"push", "-u", "origin", "main"})
+	baseCommit := store.TestGit(source, []string{"rev-parse", "HEAD"})
+
+	worktreeRoot := filepath.Join(temp, "clones", "sess-origin-seed")
+	worktree := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           worktreeRoot,
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             &baseCommit,
+	}
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny))
+
+	// Create an unpushed branch, stash, staged edit, and unstaged edit in the managed clone.
+	store.TestGit(worktreeRoot, []string{"config", "user.name", "Test"})
+	store.TestGit(worktreeRoot, []string{"config", "user.email", "test@example.com"})
+	store.TestGit(worktreeRoot, []string{"checkout", "-b", "feature/origin-seed"})
+	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "feature.txt"), []byte("committed\n"), 0o666))
+	store.TestGit(worktreeRoot, []string{"add", "feature.txt"})
+	store.TestGit(worktreeRoot, []string{"commit", "-m", "unpushed commit"})
+	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "README.md"), []byte("stashed\n"), 0o666))
+	store.TestGit(worktreeRoot, []string{"stash", "push", "-m", "saved stash"})
+	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "feature.txt"), []byte("staged\n"), 0o666))
+	store.TestGit(worktreeRoot, []string{"add", "feature.txt"})
+	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "README.md"), []byte("unstaged\n"), 0o666))
+
+	// Capture an OriginDelta archive from the managed clone.
+	originURL := origin
+	captured, err := checkpoint.CaptureSessionSnapshot(
+		checkpoint.SystemGit{},
+		[]checkpoint.RepositoryInput{{
+			ID:             "project",
+			Checkout:       worktreeRoot,
+			Ownership:      checkpoint.CheckoutOwnershipManaged(),
+			OriginOverride: &originURL,
+			PackPath:       filepath.Join(temp, "origin-seed.pack"),
+			Exclusions:     checkpoint.ExclusionSource{Kind: checkpoint.ExclusionSourceOrigin},
+			KeepDir:        nil,
+		}},
+		checkpoint.SessionCaptureConsent{},
+	)
+	requireNoError(t, err)
+	snapshot, ok := captured.Repositories["project"]
+	if !ok {
+		t.Fatal("the capture holds no snapshot for the project")
+	}
+	archivePath := filepath.Join(temp, "origin-seed.hel.zip")
+	originDelta := snapshot.Metadata
+	branch := "refs/heads/feature/origin-seed"
+	archiveInput := worktreeTestsBArchiveInput(checkpoint.RepositorySnapshot{
+		OriginDeltaPack: snapshot.Pack,
+		Metadata: core.RepositoryMetadata{
+			ID:                     "project",
+			RelativeDestination:    "project",
+			CheckoutSubdirectory:   nil,
+			Origin:                 originURL,
+			PushURLs:               []string{},
+			RemoteWorkspace:        false,
+			PlainDirectory:         false,
+			BaseCommit:             "",
+			HeadCommit:             snapshot.Metadata.Head.Commit,
+			Branch:                 &branch,
+			ReviewRefsMetadataOnly: false,
+			ReviewBaselineRef:      nil,
+			SavedRefs:              nil,
+			StashStack:             []core.SavedStashEntry{},
+			GitOperation:           nil,
+			OriginDelta:            &originDelta,
+		},
+		CommittedBundle:   []byte{},
+		StagedPatch:       []byte{},
+		UnstagedPatch:     []byte{},
+		UntrackedTar:      []byte{},
+		OperationPayloads: nil,
+		LinkedWorktrees:   []checkpoint.LinkedWorktreeSnapshot{},
+	})
+	_, err = checkpoint.WriteArchiveHashed(archivePath, &archiveInput)
+	requireNoError(t, err)
+	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
+	requireNoError(t, err)
+
+	// First prove that when source_repository still exists but worktree.base_commit
+	// is no longer reachable there, OriginDelta restore still succeeds without
+	// requiring the legacy launch commit.
+	requireNoError(t, os.RemoveAll(worktreeRoot))
+	worktreeMissingBase := worktree
+	missingBase := "0000000000000000000000000000000000000001"
+	worktreeMissingBase.BaseCommit = &missingBase
+	_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &worktreeMissingBase, archivePath, &verified.Manifest)
+	requireNoError(t, err)
+	if got := store.TestGit(worktreeRoot, []string{"symbolic-ref", "--short", "HEAD"}); got != "feature/origin-seed" {
+		t.Fatalf("restored branch = %q, want feature/origin-seed", got)
+	}
+	content, err := os.ReadFile(filepath.Join(worktreeRoot, "feature.txt"))
+	requireNoError(t, err)
+	if string(content) != "staged\n" {
+		t.Fatalf("feature.txt = %q, want staged", content)
+	}
+	store.TestGit(worktreeRoot, []string{"fsck", "--full"})
+
+	// Retire the clone and completely delete the source repository!
+	requireNoError(t, os.RemoveAll(worktreeRoot))
+	requireNoError(t, os.RemoveAll(source))
+	if _, err := os.Stat(source); err == nil {
+		t.Fatal("the source repository still exists")
+	}
+
+	// Restore must seed directly from origin_url and recover all state.
+	_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &worktree, archivePath, &verified.Manifest)
+	requireNoError(t, err)
+	if got := store.TestGit(worktreeRoot, []string{"symbolic-ref", "--short", "HEAD"}); got != "feature/origin-seed" {
+		t.Fatalf("restored branch = %q, want feature/origin-seed", got)
+	}
+	content, err = os.ReadFile(filepath.Join(worktreeRoot, "feature.txt"))
+	requireNoError(t, err)
+	if string(content) != "staged\n" {
+		t.Fatalf("feature.txt = %q, want staged", content)
+	}
+	content, err = os.ReadFile(filepath.Join(worktreeRoot, "README.md"))
+	requireNoError(t, err)
+	if string(content) != "unstaged\n" {
+		t.Fatalf("README.md = %q, want unstaged", content)
+	}
+	if !strings.Contains(store.TestGit(worktreeRoot, []string{"stash", "list"}), "saved stash") {
+		t.Fatal("stash should be restored")
+	}
+	store.TestGit(worktreeRoot, []string{"fsck", "--full"})
+
+	// Verify SSH managed clone origin-delta resume seeds the empty clone via
+	// the remote executor and delegates snapshot unpacking to target-side
+	// `restore_repositories` (rather than refusing non-local targets).
+	localSSHShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" {
+			t.Errorf("expected ssh command: %+v", command)
+		}
+		if len(command.Args) == 0 {
+			panic("ssh command carries remote shell script")
+		}
+		script := command.Args[len(command.Args)-1]
+		shell := core.NewCommandSpec("/bin/sh", []string{"-c", script})
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+	sshCloneRoot := filepath.Join(temp, "ssh-clone-root")
+	sshWorktree := worktree
+	sshWorktree.WorktreeRoot = sshCloneRoot
+	sshWorktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
+	sshOutcome, err := restoreManagedCloneOriginDelta(localSSHShim, &sshWorktree, archivePath, &verified.Manifest)
+	requireNoError(t, err)
+	if _, seeded := sshOutcome.(managedCloneRestoreOutcomeSeededForRemoteRestore); !seeded {
+		t.Fatalf("SSH outcome = %T, want SeededForRemoteRestore", sshOutcome)
+	}
+	if _, err := os.Stat(filepath.Join(sshCloneRoot, ".git")); err != nil {
+		t.Fatalf("the SSH clone has no .git: %v", err)
+	}
+	sshRelayRoot := filepath.Join(temp, "ssh-relay-root")
+	sshHarnessHome := filepath.Join(temp, "ssh-harness-home")
+	workspaceRoot := filepath.Dir(sshCloneRoot)
+	primaryRoot := sshCloneRoot
+	sshRestoreSpec := checkpoint.CheckpointRestoreSpec{
+		ArchivePath:           archivePath,
+		WorkspaceRoot:         workspaceRoot,
+		ReportRoot:            nil,
+		RelayRoot:             sshRelayRoot,
+		HarnessHome:           sshHarnessHome,
+		RestoreRepositories:   true,
+		RestoreNative:         false,
+		QueuePolicy:           checkpoint.QueueRestorePolicyDiscard,
+		PrimaryRepositoryRoot: &primaryRoot,
+	}
+	requireNoError(t, os.MkdirAll(sshRelayRoot, 0o777))
+	requireNoError(t, os.MkdirAll(sshHarnessHome, 0o777))
+	requireNoError(t, checkpoint.RestoreCheckpoint(&sshRestoreSpec, checkpoint.SystemGit{}))
+	if got := store.TestGit(sshCloneRoot, []string{"symbolic-ref", "--short", "HEAD"}); got != "feature/origin-seed" {
+		t.Fatalf("SSH restored branch = %q, want feature/origin-seed", got)
+	}
+	content, err = os.ReadFile(filepath.Join(sshCloneRoot, "feature.txt"))
+	requireNoError(t, err)
+	if string(content) != "staged\n" {
+		t.Fatalf("SSH feature.txt = %q, want staged", content)
+	}
+	content, err = os.ReadFile(filepath.Join(sshCloneRoot, "README.md"))
+	requireNoError(t, err)
+	if string(content) != "unstaged\n" {
+		t.Fatalf("SSH README.md = %q, want unstaged", content)
+	}
+	if !strings.Contains(store.TestGit(sshCloneRoot, []string{"stash", "list"}), "saved stash") {
+		t.Fatal("stash should be restored on SSH managed clone")
+	}
+	store.TestGit(sshCloneRoot, []string{"fsck", "--full"})
+
+	// Legacy checkpoints still require base_commit in source_repository before
+	// deleting a managed clone, so retiring with LegacySourceCommit must refuse
+	// and leave the clone intact when source_repository is absent.
+	originDeltaCheckpoint := core.CheckpointMetadata{
+		CreatedAt:     "2026-11-21T00:00:00Z",
+		ArchivePath:   archivePath,
+		Sha256:        verified.ArchiveSha256,
+		EventFrontier: 0,
+	}
+	if got := cloneRetirementPrerequisiteForCheckpoint(&originDeltaCheckpoint); got != cloneRetirementPrerequisiteNone {
+		t.Fatalf("origin-delta prerequisite = %v, want None", got)
+	}
+	legacyCheckpoint := originDeltaCheckpoint
+	legacyCheckpoint.ArchivePath = filepath.Join(temp, "legacy-or-unreadable.hel.zip")
+	if got := cloneRetirementPrerequisiteForCheckpoint(&legacyCheckpoint); got != cloneRetirementPrerequisiteLegacySourceCommit {
+		t.Fatalf("legacy prerequisite = %v, want LegacySourceCommit", got)
+	}
+	legacyError := retireCheckoutForTest(core.ProcessExecutor{}, &worktree, cloneRetirementPrerequisiteLegacySourceCommit)
+	if legacyError == nil {
+		t.Fatal("a legacy retirement succeeded without its source repository")
+	}
+	if !strings.Contains(legacyError.Error(), "verify clone recovery prerequisite") {
+		t.Fatalf("expected legacy source prerequisite failure, got: %v", legacyError)
+	}
+	if _, err := os.Stat(worktreeRoot); err != nil {
+		t.Fatal("failed legacy prerequisite check must leave the clone intact")
+	}
+
+	// Retiring after an OriginDelta checkpoint skips the source_repository
+	// check and removes the managed clone even with source_repository absent.
+	requireNoError(t, retireCheckoutForTest(core.ProcessExecutor{}, &worktree, cloneRetirementPrerequisiteForCheckpoint(&originDeltaCheckpoint)))
+	if _, err := os.Stat(worktreeRoot); err == nil {
+		t.Fatal("the managed clone survived its retirement")
+	}
+}
+
+// Hard-won: 90fc17a2b: managed clone removal left files in owner-read-only directories.
+func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	temp := t.TempDir()
+	clone := filepath.Join(temp, "managed clone")
+	readOnly := filepath.Join(clone, "nested", "read only")
+	outside := filepath.Join(temp, "outside")
+	requireNoError(t, os.MkdirAll(readOnly, 0o777))
+	requireNoError(t, os.Mkdir(outside, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(readOnly, "file"), []byte("remove me"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(outside, "file"), []byte("keep me"), 0o666))
+	requireNoError(t, os.Symlink(outside, filepath.Join(readOnly, "link")))
+	requireNoError(t, os.Chmod(outside, 0o500))
+	requireNoError(t, os.Chmod(readOnly, 0o500))
+	// Whatever happens, leave nothing the temporary directory cannot remove.
+	t.Cleanup(func() {
+		_ = os.Chmod(outside, 0o700)
+		_ = os.Chmod(readOnly, 0o700)
+	})
+	worktree := core.ManagedWorktree{
+		SourceRepository:       filepath.Join(temp, "source"),
+		SourceProjectDirectory: filepath.Join(temp, "source"),
+		WorktreeRoot:           clone,
+		Branch:                 "main",
+		BaseCommit:             nil,
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		Kind:                   core.ManagedCheckoutKindClone,
+	}
+
+	retired := retireCheckoutForTest(core.ProcessExecutor{}, &worktree, cloneRetirementPrerequisiteNone)
+	info, err := os.Stat(outside)
+	requireNoError(t, err)
+	outsideMode := info.Mode().Perm()
+	requireNoError(t, os.Chmod(outside, 0o700))
+	requireNoError(t, retired)
+	if _, err := os.Lstat(clone); err == nil {
+		t.Fatal("the clone survived its retirement")
+	}
+	if outsideMode != 0o500 {
+		t.Fatalf("outside mode = %o, want 500", outsideMode)
+	}
+	content, err := os.ReadFile(filepath.Join(outside, "file"))
+	requireNoError(t, err)
+	if string(content) != "keep me" {
+		t.Fatalf("outside file = %q, want keep me", content)
+	}
+}
+
+func isDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func TestScopedLinkedWorktreeRemovalPreservesSiblingsAndLockedRegistrations(t *testing.T) {
+	temp := t.TempDir()
+	source := filepath.Join(temp, "source")
+	requireNoError(t, os.MkdirAll(source, 0o777))
+	store.TestGit(source, []string{"init", "-b", "main"})
+	store.TestGit(source, []string{"config", "user.name", "Test"})
+	store.TestGit(source, []string{"config", "user.email", "test@example.com"})
+	requireNoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("base\n"), 0o666))
+	store.TestGit(source, []string{"add", "README.md"})
+	store.TestGit(source, []string{"commit", "-m", "initial"})
+
+	worktreesAdmin := filepath.Join(source, ".git/worktrees")
+
+	// Create a prunable (missing-checkout) sibling and a locked missing-checkout sibling.
+	prunableSibling := filepath.Join(temp, "sibling-prunable")
+	store.TestGit(source, []string{"worktree", "add", "-b", "sibling-prunable", prunableSibling})
+	prunableAdmin := filepath.Join(worktreesAdmin, "sibling-prunable")
+	if !isDirectory(prunableAdmin) {
+		t.Fatal("the prunable sibling has no admin directory")
+	}
+	requireNoError(t, os.RemoveAll(prunableSibling))
+
+	lockedSibling := filepath.Join(temp, "sibling-locked")
+	store.TestGit(source, []string{"worktree", "add", "-b", "sibling-locked", lockedSibling})
+	store.TestGit(source, []string{"worktree", "lock", lockedSibling})
+	lockedSiblingAdmin := filepath.Join(worktreesAdmin, "sibling-locked")
+	if !isDirectory(lockedSiblingAdmin) {
+		t.Fatal("the locked sibling has no admin directory")
+	}
+	requireNoError(t, os.RemoveAll(lockedSibling))
+
+	makeWorktree := func(name string, branch string) core.ManagedWorktree {
+		return core.ManagedWorktree{
+			Kind:                   core.ManagedCheckoutKindWorktree,
+			SourceProjectDirectory: source,
+			SourceRepository:       source,
+			WorktreeRoot:           filepath.Join(source, ".mj/worktrees", name),
+			Branch:                 branch,
+			Target:                 core.ManagedWorktreeTargetLocal{},
+			BaseCommit:             nil,
+		}
+	}
+
+	// Case 1: present checkout is removed without pruning siblings.
+	present := makeWorktree("sess-present", "mj/sess-present")
+	requireNoError(t, os.MkdirAll(filepath.Dir(present.WorktreeRoot), 0o777))
+	store.TestGit(source, []string{"worktree", "add", "-b", present.Branch, present.WorktreeRoot})
+	if !isDirectory(filepath.Join(worktreesAdmin, "sess-present")) {
+		t.Fatal("the present checkout has no admin directory")
+	}
+	requireNoError(t, cleanupUnstartedCheckout(core.ProcessExecutor{}, &present, BranchDispositionKeep))
+	if _, err := os.Lstat(present.WorktreeRoot); err == nil {
+		t.Fatal("the present checkout survived")
+	}
+	if _, err := os.Lstat(filepath.Join(worktreesAdmin, "sess-present")); err == nil {
+		t.Fatal("the present checkout's admin directory survived")
+	}
+	if !isDirectory(prunableAdmin) {
+		t.Fatal("prunable sibling admin dir must not be pruned")
+	}
+	if !isDirectory(lockedSiblingAdmin) {
+		t.Fatal("locked sibling admin dir must not be pruned")
+	}
+
+	// Case 2: already-missing unlocked checkout removes only its own admin dir.
+	missing := makeWorktree("sess-missing", "mj/sess-missing")
+	requireNoError(t, os.MkdirAll(filepath.Dir(missing.WorktreeRoot), 0o777))
+	store.TestGit(source, []string{"worktree", "add", "-b", missing.Branch, missing.WorktreeRoot})
+	if !isDirectory(filepath.Join(worktreesAdmin, "sess-missing")) {
+		t.Fatal("the missing checkout has no admin directory")
+	}
+	requireNoError(t, os.RemoveAll(missing.WorktreeRoot))
+	requireNoError(t, cleanupUnstartedCheckout(core.ProcessExecutor{}, &missing, BranchDispositionKeep))
+	if _, err := os.Lstat(filepath.Join(worktreesAdmin, "sess-missing")); err == nil {
+		t.Fatal("the missing checkout's admin directory survived")
+	}
+	if !isDirectory(prunableAdmin) {
+		t.Fatal("prunable sibling admin dir must survive missing-checkout cleanup")
+	}
+	if !isDirectory(lockedSiblingAdmin) {
+		t.Fatal("locked sibling admin dir must survive missing-checkout cleanup")
+	}
+
+	// Case 3: already-missing LOCKED checkout preserves its admin dir.
+	missingLocked := makeWorktree("sess-locked", "mj/sess-locked")
+	requireNoError(t, os.MkdirAll(filepath.Dir(missingLocked.WorktreeRoot), 0o777))
+	store.TestGit(source, []string{"worktree", "add", "-b", missingLocked.Branch, missingLocked.WorktreeRoot})
+	store.TestGit(source, []string{"worktree", "lock", missingLocked.WorktreeRoot})
+	requireNoError(t, os.RemoveAll(missingLocked.WorktreeRoot))
+	requireNoError(t, cleanupUnstartedCheckout(core.ProcessExecutor{}, &missingLocked, BranchDispositionKeep))
+	if !isDirectory(filepath.Join(worktreesAdmin, "sess-locked")) {
+		t.Fatal("locked missing worktree admin dir must be preserved")
+	}
+	if !isDirectory(prunableAdmin) {
+		t.Fatal("the prunable sibling admin dir was pruned")
+	}
+	if !isDirectory(lockedSiblingAdmin) {
+		t.Fatal("the locked sibling admin dir was pruned")
+	}
+}
