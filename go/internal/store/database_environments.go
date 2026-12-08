@@ -922,9 +922,19 @@ func FinishEnvironmentRuntimeRemoval(environmentID string) error {
 		if _, err := transaction.Exec("UPDATE environments SET phase='active',placement_json=?2 WHERE environment_id=?1", environmentID, string(encoded)); err != nil {
 			return struct{}{}, err
 		}
+		archivedRecipients, err := committedStrings(transaction, "SELECT session_id FROM sessions WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=?1) AND session_id<>?2 AND state IN ('running','disconnected') AND archived=1",
+			environmentID, environment.OwnerSessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
 		if _, err := transaction.Exec("UPDATE sessions SET state='error',last_error='The shared environment was stopped for recovery.' WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=?1) AND session_id<>?2 AND state IN ('running','disconnected')",
 			environmentID, environment.OwnerSessionID); err != nil {
 			return struct{}{}, err
+		}
+		for _, sessionID := range archivedRecipients {
+			if err := settleRecipientKeep(transaction, sessionID); err != nil {
+				return struct{}{}, err
+			}
 		}
 		return struct{}{}, transaction.Commit()
 	})
@@ -1205,7 +1215,10 @@ func BeginSessionDestroy(sessionID string) ([]string, error) {
 			return nil, err
 		}
 		defer transaction.Rollback()
-		if _, err := transaction.Exec("UPDATE sessions SET state='destroying' WHERE session_id=?1", sessionID); err != nil {
+		if _, err := transaction.Exec("UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=?1", sessionID); err != nil {
+			return nil, err
+		}
+		if _, err := settleRecipientMailboxWith(transaction, sessionID, "recipient destroyed before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
 			return nil, err
 		}
 		if _, err := transaction.Exec("UPDATE environments SET phase='retiring' WHERE owner_session_id=?1 AND phase='active'", sessionID); err != nil {

@@ -39,6 +39,11 @@ const windowsSSHTargetRevision int64 = 187
 const githubQueryRevision int64 = 188
 const schemaVersion int64 = githubQueryRevision
 
+// closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
+// before reading it: migration fixtures load historical schemas that lack it.
+// Only tests set it (Rust's cfg(test) branch).
+var closeKindColumnMayBeMissing bool
+
 // StoreSchemaVersion is the schema revision this build reads and writes,
 // for migration peers to compare.
 const StoreSchemaVersion int64 = schemaVersion
