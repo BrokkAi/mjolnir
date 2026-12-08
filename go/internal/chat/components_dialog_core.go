@@ -141,12 +141,12 @@ func actionLabels(buttons []buttonSpec) []string {
 }
 
 // orderedActions applies the pending-submission rewrite and returns the
-// semantic order.
+// semantic order, mutating the caller-owned boxed slice in place.
 //
 // Every action layout reads this, so a stacked column and a row cannot
 // disagree about labels or order.
 func (d *dialogCore) orderedActions(form *formCore, buttons []buttonSpec) []buttonSpec {
-	ordered := slices.Clone(buttons)
+	ordered := buttons
 	if d.submissionPending {
 		for i := range ordered {
 			if form.IsDefaultAction(ordered[i].ID) {
