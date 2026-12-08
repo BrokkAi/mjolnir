@@ -20360,10 +20360,7 @@ async fn close_refuses_worker_prompt_without_holding_barrier() {
         .await
         .unwrap_err();
     let message = format!("{error:#}");
-    assert!(
-        message.contains("queued prompt") || message.contains("turn is running or starting"),
-        "{message}"
-    );
+    assert!(message.contains("prompt is active"), "{message}");
     assert_eq!(
         mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
         Some(SessionState::Running)
@@ -20515,8 +20512,7 @@ async fn close_refuses_real_worker_starting_without_holding_barrier() {
         .await
         .unwrap_err();
     assert!(
-        format!("{error:#}").contains("queued prompt")
-            || format!("{error:#}").contains("turn is running or starting"),
+        format!("{error:#}").contains("prompt is active"),
         "{error:#}"
     );
     assert_eq!(
