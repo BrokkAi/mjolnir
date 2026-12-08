@@ -39,8 +39,6 @@ import (
 // The imports of the second half of this file (dmn-a2), kept apart so the
 // first half's can change without touching them.
 import (
-	"errors"
-	"fmt"
 	"io"
 	"math"
 	"strings"
