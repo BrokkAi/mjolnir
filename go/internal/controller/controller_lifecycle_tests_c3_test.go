@@ -1,0 +1,605 @@
+// Port of the tests of mj-controller/src/controller/lifecycle/tests.rs from
+// `origin_delta_move_reuses_the_source_lease_until_quiescence` through
+// `legacy_destroying_finishes_from_installed_checkpoint_without_relay_or_export`
+// (part C, third file). The Go-only conventions are listed in
+// controller_lifecycle_tests_c_test.go.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// Hard-won: d64ca35d9: cross-target Move held the source relay while OriginDelta tried to lease it again.
+func TestOriginDeltaMoveReusesTheSourceLeaseUntilQuiescence(t *testing.T) {
+	lifecycleCRequireLinux(t)
+	const child = "MJ_TEST_ORIGIN_DELTA_MOVE_LEASE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayManagedWorktreeSyncProtocol)).
+			Env("MJ_INSTANCE", "origin-delta-move-lease").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
+	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, false)
+	session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+	localBare, ok := session.Target.(core.TargetLocatorLocalBare)
+	if !ok {
+		t.Fatal("expected a local worker")
+	}
+	workerRoot := localBare.WorkerRoot
+	attachLocalManagedClone(session, clone, origin)
+	PersistControllerFixture(&controller)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+	requireNoError(t, err)
+	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+
+	stat, err := os.ReadFile("/proc/self/stat")
+	requireNoError(t, err)
+	closing := strings.LastIndex(string(stat), ")")
+	if closing < 0 {
+		t.Fatalf("no ) in %q", stat)
+	}
+	fields := strings.Fields(string(stat)[closing+1:])
+	if len(fields) <= 19 {
+		t.Fatalf("too few fields in %q", stat)
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	requireNoError(t, err)
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendCapability, core.WorkerIdentity{
+		Pid:   uint32(os.Getpid()),
+		Start: start,
+	}))
+	core.InstallFakeWorkerFrom(
+		core.ScriptOnlyFakeDispatcher(),
+		workerRoot,
+		"hel",
+		fmt.Sprintf(`if [ "$1 $2" = "worker build-id" ]; then
+    echo "%s"
+    exit 0
+fi
+if [ "$1 $2" = "worker liveness" ]; then
+    [ "$3" = "--help" ] && exit 0
+    echo alive
+    exit 0
+fi
+if [ "$1 $2" = "worker quiesce" ]; then
+    echo "injected quiescence refusal" >&2
+    exit 1
+fi
+exit 2
+`, core.WorkerBuildStamp()),
+	)
+
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	sourceRelay, err := moveSourceRelayLease(ctx, &admission, &channels.Control, core.LatchRelaySession)
+	requireNoError(t, err)
+	defer sourceRelay.Drop()
+	heldRelay := sourceRelay.take()
+	if heldRelay == nil {
+		t.Fatal("Move holds the live relay")
+	}
+	if got := controllerRelayLeaseConnectionMut(&heldRelay).ProtocolVersion(); got != core.RelayManagedWorktreeSyncProtocol {
+		t.Fatalf("protocol version = %d, want %d", got, core.RelayManagedWorktreeSyncProtocol)
+	}
+	pending := "hidden context before origin-delta stop"
+	requireNoError(t, controllerRelayLeaseConnectionMut(&heldRelay).InstallPromptContext(ctx, pending))
+	operation := SourceRecoveryOperation(controller.State.Sessions.Index(core.LatchRelaySession))
+
+	// Rust: `tokio::time::timeout(15s, ..)`; a timeout cancels the call.
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, 1)
+	go func() {
+		_, err := controller.suspendSessionControlledWithManager(
+			callCtx,
+			&admission,
+			core.LatchRelaySession,
+			core.ProcessExecutor{},
+			&channels.Control,
+			&struct {
+				V0 *core.MoveOperation
+				V1 *core.MovePreparation
+			}{V0: &operation, V1: nil},
+			SourceTargetDispositionRetainForInPlaceSwap,
+			checkpointExportPolicyOriginDelta,
+			&core.SuspendConsent{},
+			nil,
+			heldRelay,
+			latchExclusivityInterrupt,
+			nil,
+			SuspendSettlementSuspend,
+		)
+		results <- err
+	}()
+	var suspendErr error
+	select {
+	case suspendErr = <-results:
+	case <-time.After(15 * time.Second):
+		cancel()
+		t.Fatal("origin-delta Move suspend must reuse the lease and finish")
+	}
+	suspendErr = lifecycleCError(t, suspendErr, "the origin-delta Move suspend succeeded")
+	if !strings.Contains(lifecycleCLossyChain(suspendErr), "injected quiescence refusal") {
+		t.Fatal(lifecycleCLossyChain(suspendErr))
+	}
+	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
+		t.Fatalf("state = %v", got)
+	}
+	snapshot, err := worker.ReadRelaySnapshot(filepath.Join(data, "relay"))
+	requireNoError(t, err)
+	if snapshot.PendingPromptContext == nil {
+		t.Fatal("the relay lost its pending prompt context")
+	}
+	if snapshot.PendingPromptContext.Text != pending {
+		t.Fatalf("pending prompt context = %q", snapshot.PendingPromptContext.Text)
+	}
+	lease, err := handle.LeaseConnection(ctx, &admission)
+	requireNoError(t, err)
+	lease.Release()
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+}
+
+func TestOlderWorkerSuspendPreflightRefusesBeforeTouchingWorker(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_OLDER_WORKER_PREFLIGHT"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "older-worker-preflight").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	temp := t.TempDir()
+	sessionID := "older-worker-preflight"
+	origin, clone := initManagedCloneWithOrigin(t, temp, sessionID)
+	requireNoError(t, os.WriteFile(filepath.Join(clone, "untracked.txt"), []byte("dirty\n"), 0o666))
+
+	session := store.CheckpointTestSession(sessionID)
+	session.State = core.SessionStateRunning
+	attachLocalManagedClone(&session, clone, origin)
+	config := lifecycleCLocalBareConfig("local-bare")
+	session.TargetTemplateID = "local-bare"
+	workerRoot := filepath.Join(temp, "workers", sessionID)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	// Deliberately NO suspend-worker.json (older worker).
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+
+	controller := lifecycleCController(config, sessionID, session)
+	PersistControllerFixture(&controller)
+
+	policy, err := controller.explicitSuspendExportPolicy(sessionID)
+	requireNoError(t, err)
+	if policy != checkpointExportPolicyOriginDelta {
+		t.Fatalf("older worker on local managed clone with origin must not fall back to v2 capture: %v", policy)
+	}
+
+	admission := store.SessionAdmission(sessionID)
+	err = controller.SuspendSessionControlled(ctx, &admission, sessionID, core.ProcessExecutor{})
+	err = lifecycleCError(t, err, "untracked file must fail preflight before touching the older worker")
+	if !strings.Contains(lifecycleCLossyChain(err), "untracked.txt") {
+		t.Fatalf("expected untracked file refusal, got: %s", lifecycleCLossyChain(err))
+	}
+	if got := controller.State.Sessions.Index(sessionID).State; got != core.SessionStateRunning {
+		t.Fatalf("state = %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(workerRoot, core.WorkerSuspendAccepted)); err == nil {
+		t.Fatal("refused preflight must not write suspend-operation.json")
+	}
+	if _, err := os.Stat(filepath.Join(clone, "untracked.txt")); err != nil {
+		t.Fatalf("the untracked file is gone: %v", err)
+	}
+}
+
+// Rust: `SkipHarnessPrepExecutor`, declared in
+// `older_worker_suspend_fails_clearly_when_lease_cannot_be_acquired_without_v2_fallback`.
+type olderWorkerBusyLeaseSkipHarnessPrepExecutor struct {
+	core.CommandExecutorDefaults
+}
+
+func (olderWorkerBusyLeaseSkipHarnessPrepExecutor) PauseDeadline() *core.DeadlinePause {
+	return core.ProcessExecutor{}.PauseDeadline()
+}
+
+func (olderWorkerBusyLeaseSkipHarnessPrepExecutor) CancellationRequestedWithoutDeadline() bool {
+	return false
+}
+
+func (e olderWorkerBusyLeaseSkipHarnessPrepExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e olderWorkerBusyLeaseSkipHarnessPrepExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e olderWorkerBusyLeaseSkipHarnessPrepExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e olderWorkerBusyLeaseSkipHarnessPrepExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.ExecuteCleanup(command)
+}
+
+func (olderWorkerBusyLeaseSkipHarnessPrepExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "export target checkpoint" {
+		panic(fmt.Sprintf("assertion `left != right` failed: older worker suspend must not fall back to version-2 export\n  left: %s\n right: %s",
+			core.RustDebugString(command.Purpose), core.RustDebugString("export target checkpoint")))
+	}
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		// The stand-in relay represents an older worker that is still live.
+		return core.CommandOutput{Status: 0, Stdout: []byte("alive\n"), Stderr: []byte{}}, nil
+	}
+	if strings.Contains(command.Purpose, "harness") ||
+		strings.Contains(command.Purpose, "prepare") ||
+		strings.Contains(command.Purpose, "runtime") {
+		return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+	}
+	return core.ProcessExecutor{}.Execute(command)
+}
+
+func (olderWorkerBusyLeaseSkipHarnessPrepExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if command.Purpose == "export target checkpoint" {
+		panic(fmt.Sprintf("assertion `left != right` failed: older worker suspend must not fall back to version-2 export\n  left: %s\n right: %s",
+			core.RustDebugString(command.Purpose), core.RustDebugString("export target checkpoint")))
+	}
+	return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
+}
+
+func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallback(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_OLDER_WORKER_BUSY_LEASE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		workerBin := filepath.Join(directory, "worker-source")
+		// Rust writes the script directly. A Go test binary forks from other
+		// goroutines, and a child forked while the file is open for writing
+		// keeps it busy past the close (ETXTBSY, #1036), so the write holds
+		// the fork lock.
+		func() {
+			syscall.ForkLock.Lock()
+			defer syscall.ForkLock.Unlock()
+			requireNoError(t, os.WriteFile(workerBin, []byte(fmt.Sprintf("#!/bin/sh\n# %s\nexit 0\n", core.WorkerBuildStamp())), 0o666))
+		}()
+		requireNoError(t, os.Chmod(workerBin, 0o755))
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "older-worker-busy-lease").
+			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayManagedWorktreeSyncProtocol-1)).
+			Env("MJ_WORKER_BINARY", workerBin).
+			IsolatedStore(directory))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	requireNoError(t, os.MkdirAll(filepath.Join(data, "relay"), 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(data, "relay/unsettled-cancellation"), []byte("keep running"), 0o666))
+	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
+	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateRunning, true)
+	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
+	workerRoot := filepath.Join(data, "workers", core.LatchRelaySession)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	// Deliberately NO suspend-worker.json (older worker).
+	func() {
+		session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+		session.TargetTemplateID = "local"
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+		attachLocalManagedClone(session, clone, origin)
+	}()
+	PersistControllerFixture(&controller)
+	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+	requireNoError(t, err)
+	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	_, err = controller.SuspendSessionManagedControlled(
+		ctx,
+		&admission,
+		core.LatchRelaySession,
+		olderWorkerBusyLeaseSkipHarnessPrepExecutor{},
+		&channels.Control,
+		&core.SuspendConsent{},
+		nil,
+		SuspendSettlementSuspend,
+	)
+	err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
+		t.Fatalf("expected clear busy-worker refusal, got: %s", lifecycleCLossyChain(err))
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatal("checkpoint refusal must reach clients")
+	}
+	if !strings.Contains(refusal.Message(), "--without-checkpoint") {
+		t.Fatalf("refusal = %q", refusal.Message())
+	}
+	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
+		t.Fatalf("state = %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(workerRoot, core.WorkerSuspendAccepted)); err == nil {
+		t.Fatal("failed upgrade must clear suspend-operation.json")
+	}
+}
+
+// The legacy Closing session behind the stand-in relay: an untracked file in
+// its managed clone, no installed checkpoint, a local bare target. Rust
+// repeats it in `legacy_closing_with_idle_relay_enters_origin_delta_and_refuses_without_consent`
+// and `legacy_closing_with_running_relay_enters_origin_delta_and_refuses_without_consent`.
+func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
+	t.Helper()
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
+	requireNoError(t, os.WriteFile(filepath.Join(clone, "untracked.txt"), []byte("pre-upgrade\n"), 0o666))
+	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateClosing, running)
+	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
+	workerRoot := filepath.Join(data, "workers", core.LatchRelaySession)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	func() {
+		session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+		session.State = core.SessionStateClosing
+		session.Checkpoint = nil
+		session.TargetTemplateID = "local"
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+		attachLocalManagedClone(session, clone, origin)
+	}()
+	PersistControllerFixture(&controller)
+
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	_, err := controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		core.LatchRelaySession,
+		core.ProcessExecutor{},
+		&channels.Control,
+		&core.SuspendConsent{},
+		func(context.Context) error { return nil },
+		SuspendSettlementSuspend,
+	)
+	what := "legacy Closing with Idle relay and untracked file must refuse"
+	if running {
+		what = "legacy Closing with Running relay and untracked file must refuse"
+	}
+	err = lifecycleCError(t, err, what)
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if !strings.Contains(lifecycleCLossyChain(err), "suspend requested before the upgrade needs consent") {
+		t.Fatalf("expected pre-upgrade consent notice, got: %s", lifecycleCLossyChain(err))
+	}
+	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
+		t.Fatalf("state = %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(clone, "untracked.txt")); err != nil {
+		t.Fatalf("the untracked file is gone: %v", err)
+	}
+}
+
+func TestLegacyClosingWithIdleRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_LEGACY_CLOSING_IDLE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "legacy-closing-idle").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	lifecycleCLegacyClosingWithUntracked(t, false)
+}
+
+func TestLegacyClosingWithRunningRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_LEGACY_CLOSING_RUNNING"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "legacy-closing-running").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	lifecycleCLegacyClosingWithUntracked(t, true)
+}
+
+// Rust's two legacy-closing tests that finish from an installed checkpoint
+// seal the relay the same way: BeginCheckpoint, Close at the cut it
+// publishes, CompleteCheckpoint. `waitForClosed` is the one difference.
+func lifecycleCSealRelayLikeAPreviousRelease(ctx context.Context, t *testing.T, handle *sessionruntime.ManagedSessionHandle, admission *core.SessionAdmission, waitForClosed bool) {
+	t.Helper()
+	lease, err := handle.LeaseConnection(ctx, admission)
+	requireNoError(t, err)
+	barrierID, err := core.NewCommandID("legacy-seal")
+	requireNoError(t, err)
+	_, err = lease.ConnectionMut().Submit(ctx, barrierID, core.RelayCommandBeginCheckpoint{
+		Reason:                     nil,
+		PreservesUncertainSteering: false,
+	})
+	requireNoError(t, err)
+	var expected core.RelayCursor
+	for ready := false; !ready; {
+		snapshot, err := lease.ConnectionMut().Sync(ctx)
+		requireNoError(t, err)
+		if cursor := snapshot.Operational.Get().CheckpointReady; cursor != nil {
+			expected = *cursor
+			ready = true
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	closeID, err := core.NewCommandID("legacy-close")
+	requireNoError(t, err)
+	_, err = lease.ConnectionMut().Submit(ctx, closeID, core.RelayCommandClose{
+		BarrierCommandID: barrierID,
+		Expected:         expected,
+	})
+	requireNoError(t, err)
+	completeID, err := core.NewCommandID("legacy-complete")
+	requireNoError(t, err)
+	_, err = lease.ConnectionMut().Submit(ctx, completeID, core.RelayCommandCompleteCheckpoint{
+		BarrierCommandID: barrierID,
+	})
+	requireNoError(t, err)
+	if waitForClosed {
+		requireNoError(t, waitForRelayClosed(ctx, lease.ConnectionMut()))
+	}
+	lease.Release()
+}
+
+func TestLegacyClosingWithClosedRelayFinishesFromInstalledCheckpoint(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_LEGACY_CLOSING_CLOSED"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "legacy-closing-closed").
+			Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	// Seal the relay to Closed before recovery, mimicking a previous-release close after seal.
+	lifecycleCSealRelayLikeAPreviousRelease(ctx, t, handle, &admission, true)
+	archivePath := filepath.Join(data, "legacy-closed.tar.zst")
+	verified := WriteCheckpointGateArchive(archivePath, core.LatchRelaySession, 1)
+	controller.State.Sessions.IndexMut(core.LatchRelaySession).Checkpoint = &verified
+	PersistControllerFixture(&controller)
+
+	_, err := controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		core.LatchRelaySession,
+		noExportExecutor{},
+		&channels.Control,
+		&core.SuspendConsent{},
+		nil,
+		SuspendSettlementSuspend,
+	)
+	requireNoError(t, err)
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateStopped {
+		t.Fatalf("state = %v", got)
+	}
+}
+
+func TestLegacyClosingWithClosingRelayWaitsAndFinishesFromInstalledCheckpoint(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_LEGACY_CLOSING_CLOSING"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "legacy-closing-closing").
+			Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	// Seal the relay (BeginCheckpoint + Close + CompleteCheckpoint) without waiting for Closed first.
+	lifecycleCSealRelayLikeAPreviousRelease(ctx, t, handle, &admission, false)
+	archivePath := filepath.Join(data, "legacy-closing.tar.zst")
+	verified := WriteCheckpointGateArchive(archivePath, core.LatchRelaySession, 1)
+	controller.State.Sessions.IndexMut(core.LatchRelaySession).Checkpoint = &verified
+	PersistControllerFixture(&controller)
+
+	_, err := controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		core.LatchRelaySession,
+		noExportExecutor{},
+		&channels.Control,
+		&core.SuspendConsent{},
+		nil,
+		SuspendSettlementSuspend,
+	)
+	requireNoError(t, err)
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateStopped {
+		t.Fatalf("state = %v", got)
+	}
+}
+
+func TestLegacyDestroyingFinishesFromInstalledCheckpointWithoutRelayOrExport(t *testing.T) {
+	lifecycleCRequireUnix(t)
+	const child = "MJ_TEST_LEGACY_DESTROYING"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "legacy-destroying").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	temp := t.TempDir()
+	sessionID := "legacy-destroying"
+	workerRoot := filepath.Join(temp, "workers", sessionID)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	session := store.CheckpointTestSession(sessionID)
+	session.State = core.SessionStateDestroying
+	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	archivePath := filepath.Join(temp, "legacy-destroying.tar.zst")
+	verified := WriteCheckpointGateArchive(archivePath, sessionID, 1)
+	session.Checkpoint = &verified
+	controller := lifecycleCController(lifecycleCLocalBareConfig("local-bare"), sessionID, session)
+	PersistControllerFixture(&controller)
+
+	// Empty session manager: Destroying must not query any relay.
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(sessionID)
+	_, err = controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		sessionID,
+		noExportExecutor{},
+		&channels.Control,
+		&core.SuspendConsent{},
+		nil,
+		SuspendSettlementSuspend,
+	)
+	requireNoError(t, err)
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if got := controller.State.Sessions.Index(sessionID).State; got != core.SessionStateStopped {
+		t.Fatalf("state = %v", got)
+	}
+}

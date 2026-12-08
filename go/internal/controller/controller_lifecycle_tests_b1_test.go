@@ -1,8 +1,8 @@
 // Port of the tests of mj-controller/src/controller/lifecycle/tests.rs from
 // `destroying_a_managed_clone_releases_its_mbx_build_state_once_the_checkout_is_gone`
-// through `lifecycle_recovers_published_suspend_and_seals_newer_destroying_generation`
-// (part B): releasing mbx build state when a workspace goes, destroying
-// sessions and sub-agents, and suspending without a checkpoint.
+// through `report_removal_failure_does_not_fail_child_destroy` (part B, first
+// third): releasing mbx build state when a workspace goes, and destroying
+// sessions and sub-agents.
 
 package controller
 
