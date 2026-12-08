@@ -557,3 +557,5 @@ pub fn native_login_missing(custody: Custody, file_present: bool, supplies_key: 
     custody.holds_pullable_copy() && !file_present && !supplies_key
 }
 
+#[cfg(test)]
+mod model;
