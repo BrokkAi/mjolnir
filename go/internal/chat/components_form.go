@@ -67,6 +67,9 @@ func interactionOf[K comparable](action formAction) Interaction[K] {
 		return InteractionEdit[K]{ID: keyOf[K](action.id), Edit: action.edit}
 	case actionCancel:
 		return InteractionCancel[K]{}
+	case actionOpaque:
+		interaction, _ := action.opaque.(Interaction[K])
+		return interaction
 	default:
 	}
 	return nil
@@ -96,8 +99,12 @@ func actionOf[K comparable](interaction Interaction[K]) formAction {
 		return formAction{kind: actionEdit, id: interaction.ID, edit: interaction.Edit}
 	case InteractionCancel[K]:
 		return formAction{kind: actionCancel}
+	case nil:
+		return formAction{}
 	}
-	return formAction{}
+	// A pointer to one of the above: Dialog treats it as the caller's own
+	// action, neither a Cancel nor an Activate, and hands it back unchanged.
+	return formAction{kind: actionOpaque, opaque: interaction}
 }
 
 // resultOf is the typed event result for a core result.

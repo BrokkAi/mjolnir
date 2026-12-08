@@ -73,6 +73,10 @@ const (
 	actionPathDismiss
 	actionEdit
 	actionCancel
+	// actionOpaque carries an interaction the shells did not make, such as a
+	// pointer to an Interaction type (their methods have value receivers, so
+	// a pointer satisfies Interaction too), through a dialog untouched.
+	actionOpaque
 )
 
 // formAction is [Interaction] with the control id boxed: the one value the
@@ -84,6 +88,8 @@ type formAction struct {
 	id    any
 	index int
 	edit  FieldEdit
+	// opaque is the original Interaction[K] of an actionOpaque.
+	opaque any
 }
 
 // formResult is [EventResult] of a formAction.

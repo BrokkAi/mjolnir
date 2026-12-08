@@ -139,3 +139,39 @@ func TestFormAndDialogInstantiationsStayDistinctTypes(t *testing.T) {
 		}
 	}
 }
+
+// Interaction's methods have value receivers, so a caller can hand
+// RequestDismissal a pointer to Cancel or Activate. It is the caller's own
+// action: returned on a clean dismissal, held and replayed after a discard,
+// and never taken for a scoped Activate.
+func TestRequestDismissalPassesPointerInteractionsThrough(t *testing.T) {
+	for name, action := range map[string]Interaction[uint8]{
+		"cancel":       &InteractionCancel[uint8]{},
+		"activate":     &InteractionActivate[uint8]{ID: 2},
+		"nil cancel":   (*InteractionCancel[uint8])(nil),
+		"nil activate": (*InteractionActivate[uint8])(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			clean := dialogEditor()
+			if got := clean.RequestDismissal(action); !got.Consumed || got.Action != action {
+				t.Fatalf("clean dismissal = %#v, want the supplied action", got)
+			}
+
+			dirty := dialogEditor()
+			dirty.TrackDraft([]string{"edited"})
+			// A scope that is clean does not excuse a pointer Activate.
+			dirty.TrackDraftPart("other", []string{"x"})
+			dirty.SetDismissalScope(2, "other")
+			if got := dirty.RequestDismissal(action); !got.Consumed || got.Action != nil {
+				t.Fatalf("dirty dismissal = %#v, want handled", got)
+			}
+			if !dirty.ConfirmationOpen() {
+				t.Fatal("dirty dismissal did not ask")
+			}
+			dirty.Handle(key(tea.KeyRight))
+			if got := dirty.Handle(key(tea.KeyEnter)); !got.Consumed || got.Action != action {
+				t.Fatalf("discard = %#v, want the supplied action replayed", got)
+			}
+		})
+	}
+}

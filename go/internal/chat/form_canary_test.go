@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // TestFormAndDialogCoresStayInChat compiles a package that declares Forms and
@@ -26,26 +28,29 @@ func TestFormAndDialogCoresStayInChat(t *testing.T) {
 		t.Helper()
 		command := exec.Command("go", args...)
 		command.Dir = root
-		// The canary is judged as the compiler builds it by default. An empty
-		// GOFLAGS counts as unset, so a persisted `go env -w GOFLAGS=...` (for
-		// instance -gcflags=all=-l, which stops inlining and hides a removed
-		// //go:noinline) would still apply; GOENV=off ignores that file.
+		// The canary is judged as the compiler builds it by default. A persisted
+		// `go env -w GOFLAGS=...` (for instance -gcflags=all=-l, which stops
+		// inlining and hides a removed //go:noinline) applies unless GOFLAGS is
+		// set to something, and an empty value counts as unset. So GOFLAGS is
+		// overridden with a flag that changes nothing here, while GOENV, and
+		// with it GOPROXY, GOMODCACHE and GOTOOLCHAIN, stays as the user set it.
 		var env []string
 		for _, entry := range os.Environ() {
 			name, _, _ := strings.Cut(entry, "=")
-			if strings.EqualFold(name, "GOFLAGS") || strings.EqualFold(name, "GOENV") || strings.EqualFold(name, "CGO_ENABLED") {
+			if strings.EqualFold(name, "GOFLAGS") || strings.EqualFold(name, "CGO_ENABLED") {
 				continue
 			}
 			env = append(env, entry)
 		}
-		command.Env = append(env, "GOENV=off", "GOFLAGS=", "CGO_ENABLED=0")
-		var stderr bytes.Buffer
-		command.Stderr = &stderr
-		output, err := command.Output()
+		command.Env = append(env, "GOFLAGS=-buildvcs=false", "CGO_ENABLED=0")
+		output, err := core.Capture(t.Context(), command)
 		if err != nil {
-			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+			t.Fatalf("go %s: %v", strings.Join(args, " "), err)
 		}
-		return output
+		if !output.Status.Success() {
+			t.Fatalf("go %s: %s\n%s", strings.Join(args, " "), output.Status, output.Stderr)
+		}
+		return output.Stdout
 	}
 	archive := strings.TrimSpace(string(goTool(
 		"list", "-export", "-f", "{{.Export}}", "./internal/chat/testdata/formcanary",
