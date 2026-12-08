@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1692,9 +1691,9 @@ func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
 			wait := sessionruntime.WaitObservation{Subagent: true}
 			wait.ObserveWorkerTurn(connected)
 			var decision *sessionruntime.WaitDecision
+			_, idle := wait.Execution.(core.MaterializedExecutionStateIdle)
 			if turn := wait.LastTurnOutcome; turn != nil &&
-				progress.LastCompletedOrdinal != nil && turn.CompletedOrdinal == *progress.LastCompletedOrdinal &&
-				wait.Execution == core.MaterializedExecutionIdle {
+				progress.LastCompletedOrdinal != nil && turn.CompletedOrdinal == *progress.LastCompletedOrdinal && idle {
 				decision = wait.TurnEnd(turn)
 			}
 			if decision == nil {
@@ -1816,7 +1815,7 @@ func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, profileID str
 	if err != nil {
 		return nil, nil
 	}
-	profile, found := config.Profiles.Get(profileID)
+	profile, found := config.Profiles[profileID]
 	if !found {
 		return nil, nil
 	}
