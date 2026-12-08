@@ -558,7 +558,7 @@ func (c *Controller) cleanupStoppedTargetUnderSyncExclusion(ctx context.Context,
 		return err
 	}
 	defer syncExclusion.Release()
-	return c.CleanupStoppedTarget(sessionID, executor, syncExclusion)
+	return c.CleanupStoppedTarget(ctx, sessionID, executor, syncExclusion)
 }
 
 // Finish an in-place Move whose daemon stopped after the source was

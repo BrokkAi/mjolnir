@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -69,6 +70,46 @@ func optionalValue(value *string) any {
 		return nil
 	}
 	return *value
+}
+
+// finishedReportOf is `serde_json::from_value::<SubagentFinishedReport>(entry)`.
+func finishedReportOf(entry *jsonvalue.Object) (core.SubagentFinishedReport, error) {
+	encoded, err := jsonvalue.Marshal(*entry)
+	if err != nil {
+		return core.SubagentFinishedReport{}, err
+	}
+	var report core.SubagentFinishedReport
+	if err := json.Unmarshal(encoded, &report); err != nil {
+		return core.SubagentFinishedReport{}, err
+	}
+	return report, nil
+}
+
+// finishIdentityEqual is `==` on two `Option<SubagentFinishIdentity>`.
+func finishIdentityEqual(left, right *core.SubagentFinishIdentity) bool {
+	return reflect.DeepEqual(left, right)
+}
+
+// loadedTurnProfile is what `load_session_turn_profile_model` answers: the
+// profile a turn ran on and its model, when the turn stored a selection.
+type loadedTurnProfile struct {
+	profile string
+	model   *string
+	found   bool
+}
+
+// reportCoversRecovery is whether the child's report already answers the turn
+// a quota recovery waits on, so the recovery is not what the parent sees.
+func reportCoversRecovery(progress *childProgress, recovery *core.QuotaRecovery) bool {
+	switch selection := progress.reportView.(type) {
+	case childReportSelectionSelected:
+		return selection.value != nil && selection.value.Handback != nil &&
+			selection.value.Turn.CommandID == recovery.CompletedCommandID
+	case childReportSelectionUnloaded:
+		_, delivered := progress.Report.(core.ReportStateDelivered)
+		return delivered
+	}
+	return false
 }
 
 // stringsValue is a `Vec<String>` as `json!` holds it.
