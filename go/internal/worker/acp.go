@@ -581,7 +581,7 @@ func reloadResolutionRefused(message string) ReloadResolution {
 type reloadAck struct {
 	mu       sync.Mutex
 	resolved chan<- ReloadResolution
-	action   *committedReloadAction
+	action   interface{ discard() }
 }
 
 // newReloadAck owns resolved, a channel with room for the one answer.
@@ -590,7 +590,7 @@ func newReloadAck(resolved chan<- ReloadResolution) *reloadAck {
 }
 
 // newReloadAckFor owns resolved and the Git setup of action as well.
-func newReloadAckFor(resolved chan<- ReloadResolution, action *committedReloadAction) *reloadAck {
+func newReloadAckFor(resolved chan<- ReloadResolution, action interface{ discard() }) *reloadAck {
 	return &reloadAck{resolved: resolved, action: action}
 }
 

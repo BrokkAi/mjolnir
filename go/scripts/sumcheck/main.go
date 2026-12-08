@@ -18,7 +18,7 @@
 // naming them in the cases, and a `_` arm, `if let` or `matches!` with a
 // default case.
 //
-// Usage, from go/:
+// Usage, from go/ (and again from go/voice-worker, a separate module):
 //
 //	go -C scripts/sumcheck build -o "$tmp/sumcheck" . && go vet -vettool="$tmp/sumcheck" ./...
 //
@@ -26,10 +26,10 @@
 // `-exhaustive=false -sumtype=false -fix ./...`.
 //
 // baseline.txt lists the switches the port had when this check arrived; see
-// baseline.go. Remove a line when its switch is fixed. To regenerate it, run
-// the built binary from go/ with
-// `-baseline-write="$PWD/scripts/sumcheck/baseline.txt" ./...` on an emptied
-// file, then `sort -u -o` it.
+// baseline.go. Remove a line when its switch is fixed. To regenerate it,
+// empty the file, run the built binary with `-baseline-write=<absolute path
+// of baseline.txt> ./...` from go/ and from go/voice-worker, then
+// `LC_ALL=C sort -u -o` the file.
 package main
 
 import (

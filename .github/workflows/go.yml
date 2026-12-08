@@ -6,9 +6,11 @@ name: Go
 # fail while the copies differ). Rust-only commits do not start it, and it is
 # not part of ci.yml, so release.yml never waits on it.
 #
-# Linux only, like the other check-in lanes. The Go build needs cgo
-# (tree-sitter), so a cross-compile for macOS or Windows cannot stand in for a
-# native runner. The end-to-end scenario suite (tests/e2e/go_port_scenarios.py)
+# Linux only, like the other check-in lanes. The main go/ module is pure Go
+# (CGO_ENABLED=0): tree-sitter-bash was replaced by mvdan.cc/sh/v3/syntax and
+# the cgo voice-worker moved into its own module, go/voice-worker. That lets
+# the static job cross-compile mj and mj-worker for macOS, Windows and Linux
+# arm64; a native runner is still the only way to run them there. The end-to-end scenario suite (tests/e2e/go_port_scenarios.py)
 # and the TUI scripts spend model credits or need a signed-in harness; they run
 # by hand and stay out of every workflow. Everything here replays recorded
 # frames or uses fakes and makes no model calls.
@@ -67,17 +69,42 @@ jobs:
           echo "$unformatted" >&2
           exit 1
         fi
+    # CGO_ENABLED=0 keeps cgo from creeping back into the main module.
     - name: go build
+      env:
+        CGO_ENABLED: "0"
       run: go build ./...
     - name: go vet
+      env:
+        CGO_ENABLED: "0"
       run: go vet ./...
     # Rust's match is exhaustive at compile time; this checks the port's
     # switches the same way (see go/scripts/sumcheck/main.go). Switches that
     # predate the check are listed in its baseline.txt until they are fixed.
     - name: exhaustiveness check
+      env:
+        CGO_ENABLED: "0"
       run: |
         go -C scripts/sumcheck build -o "$RUNNER_TEMP/sumcheck" .
         go vet -vettool="$RUNNER_TEMP/sumcheck" ./...
+        CGO_ENABLED=1 go -C voice-worker vet -vettool="$RUNNER_TEMP/sumcheck" ./...
+    - name: cross-compile mj and mj-worker
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        out="$(mktemp -d)"
+        trap 'rm -rf "$out"' EXIT
+        for target in darwin/arm64 darwin/amd64 windows/amd64 linux/arm64; do
+          echo "building for $target"
+          GOOS="${target%/*}" GOARCH="${target#*/}" go build -o "$out/" ./cmd/mj ./cmd/mj-worker
+        done
+    # The optional voice sidecar is a separate module that needs cgo (malgo).
+    - name: voice-worker build, vet and test
+      run: |
+        go -C voice-worker build -o /dev/null .
+        go -C voice-worker vet ./...
+        go -C voice-worker test -count=1 ./...
+        go -C voice-worker mod tidy -diff
     # Rust rounds a product before adding to it; Go may fuse the two on arm64
     # and on amd64 at GOAMD64=v3. The checker prints every place that could
     # differ and nothing when there is none (run it with `-fix` to repair).
@@ -116,6 +143,8 @@ jobs:
         - leg: rest
           packages: ''
     env:
+      # The main module is pure Go. CGO_ENABLED=0 also keeps tests off cgo.
+      CGO_ENABLED: "0"
       # TZ: the chat and tui goldens render local times. LC_ALL and LANGUAGE:
       # tests compare English tool output.
       TZ: UTC

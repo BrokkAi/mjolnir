@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -25,6 +26,8 @@ import (
 //
 //go:embed baseline.txt
 var baselineText string
+
+const portModule = "github.com/BrokkAi/mjolnir/go"
 
 var baselineWrite = flag.String("baseline-write", "",
 	"append every finding's baseline line to this file instead of checking against the baseline (run the binary directly, not through go vet, then sort -u the file)")
@@ -119,21 +122,20 @@ func enclosingFunc(pass *analysis.Pass, d analysis.Diagnostic) string {
 	return "-"
 }
 
-// relativeFile is the path below the directory holding go.mod, with forward
+// relativeFile is the path below go/ (the directory whose go.mod declares
+// portModule, which also holds the voice-worker module), with forward
 // slashes, so baseline lines do not depend on the checkout location.
 func relativeFile(name string) string {
 	for dir := filepath.Dir(name); ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		if data, err := os.ReadFile(filepath.Join(dir, "go.mod")); err == nil && modfile.ModulePath(data) == portModule {
 			if rel, err := filepath.Rel(dir, name); err == nil {
 				return filepath.ToSlash(rel)
 			}
-			break
 		}
 		if filepath.Dir(dir) == dir {
-			break
+			return filepath.ToSlash(name)
 		}
 	}
-	return filepath.ToSlash(name)
 }
 
 func appendLines(path string, lines []string) error {

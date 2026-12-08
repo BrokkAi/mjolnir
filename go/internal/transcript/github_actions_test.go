@@ -281,6 +281,8 @@ func TestFailuresReadOnlyAndOpaqueOutputs(t *testing.T) {
 		"gh pr comment --web",
 		"gh pr view 5",
 		"gh issue list",
+		"unset GH_REPO; gh issue view 42 --json url",
+		`[ -n "$GH_REPO" ] && gh issue view 42 --json url`,
 		"gh api repos/o/r/issues/5",
 		"curl https://api.github.com/repos/o/r/issues/5",
 		"git status",
@@ -299,5 +301,13 @@ func TestFailuresReadOnlyAndOpaqueOutputs(t *testing.T) {
 		if got := ExtractGithubToolActions(call, nil, nil); !reflect.DeepEqual(got, ToolGithubActions{}) {
 			t.Fatalf("%s: %+v", status, got)
 		}
+	}
+	// Truncated/unclosed quotes on a partial parse must not panic.
+	for _, malformed := range []string{
+		`gh issue comment 5 --body "unclosed`,
+		`gh issue comment 5 --body 'unclosed`,
+		`FOO="unclosed gh issue comment 5`,
+	} {
+		_ = githubActionsRun(malformed, url)
 	}
 }

@@ -74,7 +74,7 @@ The 2026-11-24 audit of the ported tests (below) found the same weakening habits
   - Add `-race` to that workflow and fix the races it reports (#1851).
   - The scenario suite and the comparison against Rust (see "Resume here").
   - Audit leftovers: a `ReviewSlot` that ends before every reviewer registers keeps their placements (needs registration to take the reservation out of the shared cell first); `core.moveSelectionEqual` should be exported (`ctl-m` used a local helper); `delegationLoop.stop` waits for jobs to exit where Rust aborts them; the policy's copy of the quota reports is replaced on every publish because `profilecatalog.QuotaReports` has its own lock; Go's `err.Error()` includes the whole chain where Rust's `to_string()` is the outermost message, so a few ported assertions are looser than Rust's; `admit_phone_action` marks a session active before upgrade admission and may not release it (unconfirmed in Rust); log fields Rust writes with `{:?}` are lowercase Go strings; the Rust test `history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin` never runs its body (#1850) and the Rust test `failed_archive_removal_retains_session_metadata_for_retry` fails before reaching the archive removal, so its Go port is as weak as the original.
-  - Not verified here: Windows and macOS builds (cgo blocks a cross-compile), a live `mj acp` session, `mj image build` and `mj image status` against a daemon, `tests/e2e/tui_*.py` (tmux-based, hard-wired to the Rust worker binary), `migrate_e2e` (needs `/usr/sbin/sshd`).
+  - Not verified here: Windows and macOS builds (the main module is now pure Go and CI cross-compiles `mj` and `mj-worker` for them; no run on a real macOS or Windows host), a live `mj acp` session, `mj image build` and `mj image status` against a daemon, `tests/e2e/tui_*.py` (tmux-based, hard-wired to the Rust worker binary), `migrate_e2e` (needs `/usr/sbin/sshd`).
 - [ ] Later releases: replay commit by commit after milestone 4.
 
 
@@ -206,9 +206,13 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Rationale: 42 of mj-core's modules form one dependency cycle, which Go packages cannot express.
   Date/Author: 2026-11-20, agent.
 
-- Decision: keep tree-sitter-bash through cgo for mj-transcript's shell command summaries.
+- Decision (superseded 2026-12-08, below): keep tree-sitter-bash through cgo for mj-transcript's shell command summaries.
   Rationale: Rust uses the same C parser and its error recovery, which the summaries depend on. Cost: a C cross-compiler for Windows/macOS cross builds and static Linux workers.
   Date/Author: 2026-11-20, agent.
+
+- Decision: the main `go/` module is pure Go (`CGO_ENABLED=0`). tree-sitter-bash (cgo) is replaced by `mvdan.cc/sh/v3/syntax` for mj-transcript's shell command summaries and mj-worker's `gh` permission boundary, and voice-worker (`malgo`, cgo) is its own module, `go/voice-worker/`, built separately as `mj-voice-worker`.
+  Rationale: `mj` and `mj-worker` now cross-compile for macOS, Windows and Linux arm64 without a C toolchain, and CI builds them that way so cgo cannot return to `go/`. The voice worker is an optional sidecar, so its cgo audio dependency need not constrain the main build.
+  Date/Author: 2026-12-08, agent with the owner.
 
 - Decision: when Rust extracts modules into a new crate, the Go code moves to the new crate's package and keeps its Go names.
   Date/Author: 2026-11-23, agent.
@@ -331,4 +335,4 @@ Everything is additive under `go/`, `tests/e2e/go_port_scenarios.py` and this pl
 
 ## Interfaces and Dependencies
 
-Go 1.27.4 (2026-12-08; the `go` directive in go/go.mod, the pin in mise.toml), cgo with a C compiler (tree-sitter-bash). Modules include cobra, BurntSushi/toml, go-toml/v2, acp-go v0.15.0 (tracks Rust agent-client-protocol 5.5.1; moved 2026-12-02 in 18b654d25), bubbletea/v2, lipgloss/v2, ultraviolet, modernc.org/sqlite, klauspost/compress, yaml v3, hujson. Host prerequisites on Fedora for some tests: `perl-Digest-SHA perl-File-Copy perl-JSON-PP` (provides `shasum`); run tests with `LC_ALL=C.UTF-8 LANGUAGE=en`.
+Go 1.27.4 (2026-12-08; the `go` directive in go/go.mod, the pin in mise.toml), no cgo in the main module (`CGO_ENABLED=0`; the `go/voice-worker` module needs cgo and a C compiler). Modules include cobra, BurntSushi/toml, go-toml/v2, acp-go v0.15.0 (tracks Rust agent-client-protocol 5.5.1; moved 2026-12-02 in 18b654d25), bubbletea/v2, lipgloss/v2, ultraviolet, modernc.org/sqlite, mvdan.cc/sh/v3, klauspost/compress, yaml v3, hujson. Host prerequisites on Fedora for some tests: `perl-Digest-SHA perl-File-Copy perl-JSON-PP` (provides `shasum`); run tests with `LC_ALL=C.UTF-8 LANGUAGE=en`.
