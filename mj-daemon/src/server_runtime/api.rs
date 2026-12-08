@@ -6047,8 +6047,16 @@ impl SubagentBackend for ApiBackend {
         Box::pin(async move {
             let cancelled = Arc::default();
             let cancellation = super::ProcessCancellationGuard(Arc::clone(&cancelled));
+            let session_id = request.session_id.clone();
             // The rewrite must finish observing cancellation before releasing session admission.
-            let result = mj_core::runtime::spawn(exports.purge_untracked(request, cancelled)).await;
+            let result = mj_core::runtime::spawn(async move {
+                let result = exports.purge_untracked(request, cancelled).await;
+                if let Err(PurgeUntrackedFailure::Internal(message)) = &result {
+                    tracing::warn!(session_id, error = %message, "purge untracked failed");
+                }
+                result
+            })
+            .await;
             drop(cancellation);
             Ok(result.unwrap_or_else(|error| {
                 let message = if error.is_panic() {

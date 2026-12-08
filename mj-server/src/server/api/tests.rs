@@ -21,6 +21,130 @@ use super::super::{
 
 const MAILBOX_EVENT_RETRY_CHILD: &str = "MJ_API_MAILBOX_EVENT_RETRY_CHILD";
 
+// Hard-won: suspend checkpoint errors reached the terminal as 500 without a daemon log entry.
+#[tokio::test]
+async fn terminal_suspend_internal_failure_is_logged_with_request_context() {
+    #[derive(Clone)]
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let output = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || LogWriter(output.clone()))
+        .finish();
+    if !mj_targets::test_isolation::global_log_in_isolated_child(
+        module_path!(),
+        "terminal_suspend_internal_failure_is_logged_with_request_context",
+        subscriber,
+    ) {
+        return;
+    }
+
+    let backend = Arc::new(FakeBackend {
+        profile_backend: true,
+        ..Default::default()
+    });
+    let (mut options, _actions, _snapshots, _bundles, _client_state) =
+        api_options_with_client_state(backend, |_| {}, absent_preferences_path(), None);
+    options.set_loopback_token("terminal-token".into());
+    let app = router(options);
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/lifecycle/start")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"operation":"suspend","options":{"session_id":"refused"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(log.lock().unwrap().is_empty());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/lifecycle/start")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"operation":"suspend","options":{"session_id":"session-1"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        json_body(response).await["error"],
+        "list structural Git state: not a directory"
+    );
+    let wait = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/lifecycle/wait")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"session_id":"session-2","operation_id":"operation-1"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wait.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let sync = app
+        .oneshot(
+            Request::post("/api/v1/sessions/session-3/sync")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("HTTP API internal error").count(), 3, "{log}");
+    for expected in [
+        "WARN",
+        "POST",
+        "/api/v1/sessions/lifecycle/start",
+        "session_id=\"session-1\"",
+        "500",
+        "list structural Git state: not a directory",
+    ] {
+        assert!(log.contains(expected), "missing {expected}: {log}");
+    }
+    let wait_line = log
+        .lines()
+        .find(|line| line.contains("/api/v1/sessions/lifecycle/wait"))
+        .unwrap();
+    assert!(
+        wait_line.contains("session_id=\"session-2\""),
+        "{wait_line}"
+    );
+    let sync_line = log
+        .lines()
+        .find(|line| line.contains("sync fixture failed"))
+        .unwrap();
+    assert!(
+        sync_line.contains("/api/v1/sessions/session-3/sync"),
+        "{sync_line}"
+    );
+}
+
 #[tokio::test]
 async fn import_acknowledgement_keeps_admission_with_its_response_bytes() {
     let gate = Arc::new(mj_store::upgrade::Gate::default());

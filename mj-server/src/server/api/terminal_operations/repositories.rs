@@ -87,6 +87,7 @@ async fn session_project_source(
     State(state): State<ServerState>,
     Json(request): Json<SessionProjectSourceRequest>,
 ) -> Result<Json<ProjectSourceIdentity>, ApiFailure> {
+    crate::server::routes::record_request_session(&request.session_id);
     let backend = dashboard_backend(&state)?;
     super::run_terminal_read(&state, backend.session_project_source(request)).await
 }
@@ -103,6 +104,7 @@ async fn destroy_recovery(
     State(state): State<ServerState>,
     Json(request): Json<DestroyRecoveryRequest>,
 ) -> Result<Json<()>, ApiFailure> {
+    crate::server::routes::record_request_session(&request.session_id);
     let admission = state
         .upgrade_gate
         .enter_destroy_unless_draining(&request.session_id)
@@ -120,6 +122,7 @@ async fn resume_repository_preflight(
     State(state): State<ServerState>,
     Json(request): Json<ResumeRepositoryPreflightRequest>,
 ) -> Result<Json<ResumeRepositorySourcePreflight>, ApiFailure> {
+    crate::server::routes::record_request_session(&request.session_id);
     let backend = dashboard_backend(&state)?;
     super::run_terminal_read(&state, backend.resume_repository_preflight(request)).await
 }
@@ -128,6 +131,7 @@ async fn replace_resume_repository_origin(
     State(state): State<ServerState>,
     Json(request): Json<ReplaceResumeRepositoryOriginRequest>,
 ) -> Result<Json<ResumeRepositorySourcePreflight>, ApiFailure> {
+    crate::server::routes::record_request_session(&request.session_id);
     let backend = dashboard_backend(&state)?;
     backend
         .replace_resume_repository_origin(request, state.shutdown.clone())

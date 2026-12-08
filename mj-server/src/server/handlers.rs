@@ -966,6 +966,7 @@ pub(super) async fn preflight_resume(
     State(state): State<ServerState>,
     Json(request): Json<PreflightResumeRequest>,
 ) -> Result<Json<PreflightResume>, ApiError> {
+    super::routes::record_request_session(&request.session_id);
     if !state
         .snapshot_rx
         .borrow()
@@ -1022,14 +1023,14 @@ pub(super) async fn prepare_move(
         })?;
     let hint = preparation.recovery_hint();
     let mut response = serde_json::to_value(preparation)
-        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        .map_err(|error| ApiError::from(super::api::ApiFailure::internal(error.to_string())))?;
     if query
         .get("include_recovery_hint")
         .is_some_and(|value| value == "true")
         && hint.is_some()
     {
         response["recovery_hint"] = serde_json::to_value(hint)
-            .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            .map_err(|error| ApiError::from(super::api::ApiFailure::internal(error.to_string())))?;
     }
     Ok(Json(response))
 }

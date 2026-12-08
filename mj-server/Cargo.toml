@@ -59,6 +59,7 @@ mime = "0.3"
 percent-encoding = "2"
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 mj-review.workspace = true
 # Cross-runtime fixtures stay local; versionless dev dependencies are not published.
 mj-worker = { path = "../mj-worker", package = "brokk-mj-worker-runtime" }

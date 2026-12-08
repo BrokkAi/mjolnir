@@ -115,6 +115,9 @@ pub(super) async fn purge_untracked(
     Json(request): Json<PurgeUntrackedRequest>,
 ) -> Result<Json<PurgeUntrackedResponse>, ApiFailure> {
     validate_purge_untracked_request(&request)?;
+    if let Some(session_id) = &request.session_id {
+        crate::server::routes::record_request_session(session_id);
+    }
     let report = state
         .subagent
         .as_deref()

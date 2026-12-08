@@ -143,7 +143,20 @@ pub(super) fn router(options: ServerOptions) -> Router {
             upgrade_gate,
             upgrade_admission,
         ))
+        .layer(axum::middleware::from_fn(request_trace))
         .with_state(state)
+}
+
+async fn request_trace(request: Request, next: Next) -> Response<Body> {
+    use tracing::Instrument as _;
+
+    let path = request.uri().path();
+    let span = tracing::warn_span!("http_request", method = %request.method(), path, session_id = tracing::field::Empty);
+    next.run(request).instrument(span).await
+}
+
+pub(super) fn record_request_session(session_id: &str) {
+    tracing::Span::current().record("session_id", session_id);
 }
 
 /// Reject new HTTP work after handoff admission closes. An open request or

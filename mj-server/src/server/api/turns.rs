@@ -932,6 +932,7 @@ pub(super) async fn upgrade_container(
             "upgrade selection belongs to another session",
         ));
     }
+    crate::server::routes::record_request_session(&request.selection.session_id);
     send_action(&state, ControllerAction::UpgradeContainer { request }).await
 }
 
