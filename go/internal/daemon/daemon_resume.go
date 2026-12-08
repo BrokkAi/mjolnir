@@ -6,6 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -13,6 +20,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 const archiveHandoffRefusal = "archive_handoff_yield"
@@ -20,27 +29,131 @@ const archiveHandoffRefusal = "archive_handoff_yield"
 // One selection for both archive execution and its reclaimable preview.
 // Rust: `RuntimeState::archive_selection`.
 func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time.Time, days uint32) (sessionwiki.ArchiveSelection, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::archive_selection")
+	selection, err := sessionwiki.SelectSessionsToArchiveFromState(&controllerArg.State, now, days)
+	if err != nil {
+		return sessionwiki.ArchiveSelection{}, err
+	}
+	selection.Ready = slices.DeleteFunc(selection.Ready, func(id string) bool {
+		return controllerArg.DeferredCleanupFailureUnchanged(id)
+	})
+	return selection, nil
 }
 
 // Reserve the host resources a resume would create before its potentially
 // long preflight begins. The lease lives until the daemon has published
 // the resumed session as `Provisioning` or the lifecycle ends.
 func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::reserve_resume_container_capacity")
+	sessionID := request.SessionID
+	requestedAllocation := request.ResourceAllocation
+	allocation, err := blocking(ctx, func() (core.SessionResourceAllocation, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		session := loaded.State.Sessions.GetShared(sessionID)
+		if session == nil {
+			return nil, fmt.Errorf("unknown session %s", core.RustDebugString(sessionID))
+		}
+		if requestedAllocation != nil {
+			return requestedAllocation, nil
+		}
+		return session.ResourceAllocation, nil
+	})
+	if err != nil {
+		return containerCapacityLease{}, false, err
+	}
+	admission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, allocation, &request.SessionID, map[string]struct{}{}, nil)
+	if err != nil {
+		return containerCapacityLease{}, false, err
+	}
+	lease, held := admission.intoLease()
+	return lease, held, nil
 }
 
 func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, sessionID string) (bool, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::loss_affected_worker_is_attached")
+	workers, err := blocking(ctx, func() ([]string, error) { return controller.LossAffectedWorkers(sessionID) })
+	if err != nil {
+		return false, err
+	}
+	for _, worker := range workers {
+		handle, err := r.sessionManager.FindSession(ctx, worker)
+		if err != nil {
+			return false, err
+		}
+		if handle != nil && handle.CurrentView().Connected {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Inspect the actor's attachment before probing a target for explicit recovery.
 func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::inspect_disconnected_target")
+	handle, err := r.sessionManager.FindSession(ctx, session.ID)
+	if err != nil {
+		return controller.ConfirmedTargetLoss{}, false, err
+	}
+	if handle != nil && handle.CurrentView().Connected {
+		return controller.ConfirmedTargetLoss{}, false, nil
+	}
+	attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
+	if err != nil {
+		return controller.ConfirmedTargetLoss{}, false, err
+	}
+	if attached {
+		return controller.ConfirmedTargetLoss{}, false, nil
+	}
+	id := session.ID
+	var executor core.CancellableProcessExecutor
+	if control != nil {
+		executor = control.executor()
+	} else {
+		executor = core.NewCancellableProcessExecutor(new(atomic.Bool))
+	}
+	loss, err := blocking(ctx, func() (controller.TargetLossClassification, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		return controller.ClassifyTargetLoss(&loaded, id, &executor)
+	})
+	if err != nil {
+		return controller.ConfirmedTargetLoss{}, false, err
+	}
+	switch classification := loss.(type) {
+	case controller.TargetLossClassificationLost:
+		return *classification.Value, true, nil
+	case controller.TargetLossClassificationMissing:
+		return controller.ConfirmedTargetLoss{}, false, nil
+	case controller.TargetLossClassificationReachable:
+		if session.State != core.SessionStateError && session.State != core.SessionStateDisconnected && session.State != core.SessionStateStopped {
+			return controller.ConfirmedTargetLoss{}, false, errors.New("The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again")
+		}
+		return controller.ConfirmedTargetLoss{}, false, nil
+	}
+	return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("unknown target loss classification %T", loss)
 }
 
 func (r *RuntimeState) admitDisconnectedTargetLoss(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::admit_disconnected_target_loss")
+	loss, found, err := r.inspectDisconnectedTarget(ctx, session, control)
+	if err != nil || !found {
+		return controller.ConfirmedTargetLoss{}, false, err
+	}
+	record := *session
+	evidence := loss
+	changed, err := blocking(ctx, func() (core.SessionState, error) {
+		return controller.CommitConfirmedTargetLoss(&record, &evidence)
+	})
+	if err != nil {
+		return controller.ConfirmedTargetLoss{}, false, err
+	}
+	if err := r.ReloadController(ctx); err != nil {
+		return controller.ConfirmedTargetLoss{}, false, err
+	}
+	if changed != core.SessionStateError && changed != core.SessionStateStopped {
+		return controller.ConfirmedTargetLoss{}, false, errors.New("The target is gone and this session has no recovery copy")
+	}
+	return loss, true, nil
 }
 
 // Resume a session, and return nothing.
@@ -51,23 +164,398 @@ func (r *RuntimeState) admitDisconnectedTargetLoss(ctx context.Context, session 
 // several-hundred-megabyte buffer and then refused to send it. The
 // projection is already durable; a viewer reads it from the store.
 func (r *RuntimeState) ResumeSession(ctx context.Context, request client.ResumeSessionRequest) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::resume_session")
+	started, err := r.startResumeSession(ctx, request, NewLifecycleControl())
+	if err != nil {
+		return err
+	}
+	_, err = waitStartedLifecycle(ctx, started)
+	return err
+}
+
+// endWithLifecycle runs end once the lifecycle holds a result, or its task
+// ended without one. What a lifecycle's work took is moved into the work's
+// closure in Rust and goes when the closure does, including when the
+// lifecycle never ran it (the request joined an identical operation already
+// running, or its task ended first). Here the work releases what it took when
+// it ends, and this releases it for a work that did not run.
+func endWithLifecycle(what string, sessionID string, result lifecycleWatch, end func()) {
+	watcher := result.Clone()
+	goLogged(what, func() {
+		defer watcher.Close()
+		if _, err := runtimeStateWaitLifecycleResult(context.Background(), watcher); err != nil {
+			slog.Debug("the lifecycle holding admission ended with a failure", "session_id", sessionID, "task", what, "error", errorChainText(err))
+		}
+		end()
+	})
+}
+
+// acquireWorkspaceResumeGate takes the read side of a workspace's resume
+// gate, or gives up when the resume is cancelled first (tokio's biased
+// `select!` between `wait_until_cancelled` and `read_owned`). A read lock
+// that arrives after the resume gave up is released at once.
+func acquireWorkspaceResumeGate(ctx context.Context, gate *controller.RwLock[struct{}], control *LifecycleControl) error {
+	if control.Cancelled.Load() {
+		return errors.New("Resume cancelled before workspace admission")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cancelled, stopCancelled := watchCancelled(ctx, control)
+	defer stopCancelled()
+	acquired := make(chan struct{})
+	go func() {
+		gate.RLock()
+		close(acquired)
+	}()
+	giveUp := func() {
+		go func() {
+			<-acquired
+			gate.RUnlock()
+		}()
+	}
+	select {
+	case <-acquired:
+		return nil
+	case <-cancelled:
+		giveUp()
+		return errors.New("Resume cancelled before workspace admission")
+	case <-ctx.Done():
+		giveUp()
+		return ctx.Err()
+	}
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::start_resume_session")
+	return r.startResumeSessionInner(ctx, request, control, false)
 }
 
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::start_resume_session_inner")
+	gate := r.workspaceResumeGate(request.WorkspaceID)
+	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
+		return startedLifecycle{}, err
+	}
+	hold := &restartWorkspaceHold{gate: gate}
+	holdTransferred := false
+	defer func() {
+		if !holdTransferred {
+			hold.release()
+		}
+	}()
+	retry, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	if retry != nil {
+		record := *retry
+		if request.WorkspaceID != record.WorkspaceID ||
+			request.ProfileID != record.LastProfile ||
+			request.TargetTemplateID != record.TargetTemplateID ||
+			(request.AdditionalMounts != nil && !slices.Equal(*request.AdditionalMounts, record.AdditionalMounts)) ||
+			(request.ResourceAllocation != nil && !reflect.DeepEqual(request.ResourceAllocation, record.ResourceAllocation)) ||
+			request.RepositoryPreflight != nil ||
+			request.DiscardQueue {
+			return startedLifecycle{}, core.RefusalPrecondition("Retry launch uses the session's stored launch request. Retry without changing its settings.")
+		}
+		encoded, err := core.SerdeJSON(request)
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		return r.startFailedLaunchRetry(ctx, record, string(encoded), control)
+	}
+	sessionID := request.SessionID
+	profileID := request.ProfileID
+	targetTemplateID := request.TargetTemplateID
+	admissionTargetTemplateID := targetTemplateID
+	workspaceID := request.WorkspaceID
+	rebindWorkspaceID := workspaceID
+	operationSessionID := sessionID
+	var encodedKey []byte
+	if fromParent {
+		encodedKey, err = core.SerdeJSON([]any{request, fromParent})
+	} else {
+		encodedKey, err = core.SerdeJSON(request)
+	}
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	key := string(encodedKey)
+	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindResume,
+		lifecycleStartRequest(key, &workspaceID, &control),
+		acceptance,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			// The acceptance sender ends with the work, accepted or not.
+			defer accepted.Close()
+			defer hold.release()
+			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
+			if err != nil {
+				return nil, err
+			}
+			if fromParent {
+				scheduled, err := blocking(ctx, func() (bool, error) {
+					child, err := store.LoadSubagent(sessionID)
+					if err != nil {
+						return false, err
+					}
+					return child != nil && child.ResumeWithParent, nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				if !scheduled || session == nil || session.State != core.SessionStateStopped {
+					accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+					return daemonLifecycleResultDone{}, nil
+				}
+			}
+			attached := false
+			if session != nil && session.State == core.SessionStateRunning {
+				handle, err := state.sessionManager.FindSession(ctx, sessionID)
+				if err != nil {
+					return nil, err
+				}
+				attached = handle != nil && handle.CurrentView().Connected
+			}
+			// A stopped raw checkout has no live locator. Only a
+			// mirror-backed conversion needs its retained host classified;
+			// an ordinary in-place Resume must keep its existing path.
+			stoppedConversion := false
+			if session != nil && session.State == core.SessionStateStopped && session.Target == nil {
+				converting, err := blocking(ctx, func() (bool, error) {
+					loaded, err := controller.ControllerLoad()
+					if err != nil {
+						return false, err
+					}
+					record := loaded.State.Sessions.GetShared(sessionID)
+					if record == nil {
+						return false, nil
+					}
+					checkout, err := loaded.State.Checkout(sessionID)
+					if err != nil {
+						return false, err
+					}
+					plan, err := client.ResumeCompatibilityWithCheckout(record, checkout, &loaded.Config, admissionTargetTemplateID)
+					return err == nil && plan == client.ResumePlanNeedsDaemonDecision, nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				stoppedConversion = converting
+			}
+			var loss *controller.ConfirmedTargetLoss
+			if session != nil && !attached &&
+				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
+					controller.RecordedPlacementIsRemote(session.Target)) || stoppedConversion) {
+				admitted, found, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					loss = &admitted
+				}
+			}
+			if session != nil && session.State == core.SessionStateRunning &&
+				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
+				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
+					return nil, err
+				}
+				return daemonLifecycleResultDone{}, nil
+			}
+			// Suspend may have produced this stopped placement while
+			// Resume waited. The admitted owner finishes its cleanup;
+			// a second lifecycle cannot acquire this session now.
+			if session != nil && session.State == core.SessionStateStopped && session.Target != nil {
+				syncExclusion, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
+				if err != nil {
+					return nil, err
+				}
+				// The exclusion goes with the cleanup, whether or not it ran.
+				defer syncExclusion.Release()
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					defer syncExclusion.Release()
+					loaded, err := controller.ControllerLoad()
+					if err != nil {
+						return struct{}{}, err
+					}
+					executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+					return struct{}{}, loaded.CleanupStoppedTarget(ctx, sessionID, &executor, syncExclusion)
+				}); err != nil {
+					return nil, err
+				}
+				if err := state.ReloadController(ctx); err != nil {
+					return nil, err
+				}
+			}
+			capacityReservation, reserved, err := state.reserveResumeContainerCapacity(ctx, &request)
+			if err != nil {
+				return nil, err
+			}
+			if reserved {
+				defer capacityReservation.Drop()
+			}
+			if _, err := blocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.ReassignResumableSessionWorkspace(sessionID, rebindWorkspaceID)
+			}); err != nil {
+				return nil, err
+			}
+			type loadedController struct {
+				controller controller.Controller
+				err        error
+			}
+			load, err := core.SpawnBlocking(func() loadedController {
+				loaded, err := controller.ControllerLoad()
+				return loadedController{controller: loaded, err: err}
+			}).Join(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("load controller for daemon resume task: %w", err)
+			}
+			if load.err != nil {
+				return nil, load.err
+			}
+			loaded := load.controller
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			if _, err := loaded.ResumeSessionWithConfirmedLoss(
+				ctx,
+				sessionID,
+				request.ProfileID,
+				request.TargetTemplateID,
+				store.SessionResumeOptions{
+					AdditionalMounts:   request.AdditionalMounts,
+					ResourceAllocation: request.ResourceAllocation,
+					DiscardQueue:       request.DiscardQueue,
+				},
+				request.RepositoryPreflight,
+				loss,
+				&executor,
+				func() { accepted.SendReplace(&sessionruntime.Result[struct{}]{}) },
+			); err != nil {
+				return nil, err
+			}
+			// The projection stays where it was written. A viewer reads
+			// it from the store; shipping it back through the daemon
+			// reply put a whole transcript in one IPC frame.
+			resumed := sessionID
+			if _, err := blocking(ctx, func() (struct{}, error) {
+				child, err := store.LoadSubagent(resumed)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if child != nil && child.ResumeWithParent {
+					if err := store.SetSubagentResumeWithParent(resumed, false); err != nil {
+						return struct{}{}, err
+					}
+				}
+				operation, err := store.LoadMoveOperation(resumed)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if operation != nil && core.MayRetireAfterExplicitResume(operation) {
+					core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindExplicitResumeRetired})
+					operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+					if err := store.SaveMoveOperation(operation); err != nil {
+						return struct{}{}, err
+					}
+				}
+				return struct{}{}, nil
+			}); err != nil {
+				return nil, err
+			}
+			if !fromParent {
+				if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
+					return nil, err
+				}
+			}
+			return daemonLifecycleResultDone{}, nil
+		})
+	if err != nil {
+		accepted.Close()
+		return startedLifecycle{}, err
+	}
+	// The work gives the hold up when it ends. A request that joined an
+	// identical Resume already running, or whose task ended before it ran
+	// the work, never runs it; the hold then ends with the lifecycle's result.
+	holdTransferred = true
+	endWithLifecycle("resume workspace admission", sessionID, result.result, func() {
+		hold.release()
+		accepted.Close()
+	})
+	r.setLifecycleResumeDestination(operationSessionID, profileID, targetTemplateID)
+	return result, nil
 }
 
 func (r *RuntimeState) resumeOwnedChildren(ctx context.Context, parentID string, control *LifecycleControl) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::resume_owned_children")
+	children, err := blocking(ctx, func() (map[string]client.ResumeSessionRequest, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		state := &loaded.State
+		requests := map[string]client.ResumeSessionRequest{}
+		relations, err := store.ListSubagents(parentID)
+		if err != nil {
+			return nil, err
+		}
+		for _, relation := range relations {
+			id := relation.ChildSessionID
+			owns, known := state.OwnsEnvironment(id)
+			if relation.ResumeWithParent && known && owns && state.Sessions.Index(id).State == core.SessionStateStopped {
+				record := state.Sessions.Index(id)
+				requests[id] = client.ResumeSessionRequest{
+					SessionID:           id,
+					WorkspaceID:         record.WorkspaceID,
+					ProfileID:           record.LastProfile,
+					TargetTemplateID:    record.TargetTemplateID,
+					AdditionalMounts:    nil,
+					ResourceAllocation:  nil,
+					DiscardQueue:        false,
+					RepositoryPreflight: nil,
+				}
+			}
+		}
+		return requests, nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(children) == 0 {
+		return nil
+	}
+	executor := newDaemonStageReportingExecutor(control.executor(), r, parentID)
+	if err := executor.BeginResumableWork(); err != nil {
+		return err
+	}
+	// A BTreeMap iterates by key.
+	ids := make([]string, 0, len(children))
+	for id := range children {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	failures := pmapSessions(ctx, ids,
+		func(ctx context.Context, id string) error {
+			request := children[id]
+			started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), true)
+			if err != nil {
+				return err
+			}
+			_, err = waitStartedLifecycle(ctx, started)
+			return err
+		},
+		func() {},
+		func(ctx context.Context) struct{} {
+			<-ctx.Done()
+			return struct{}{}
+		})
+	if err := executor.EndResumableWork("finish parent resume after children"); err != nil {
+		return err
+	}
+	if len(failures) > 0 {
+		r.pushPublicNotice(parentID, fmt.Sprintf("Some child sessions could not resume. %s", strings.Join(failures, "; ")))
+	}
+	return nil
 }
 
 func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID string, branch controller.BranchDisposition) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::start_destroy_stopped_session")
+	return r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
 }
 
 // Discard the record of a session that ended as `Lost`: its managed
@@ -80,7 +568,86 @@ func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID
 // discard work. A teardown that fails leaves the row where it is, with
 // its cause, and says so.
 func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::discard_lost_session")
+	short := core.ShortID(sessionID)
+	removed, err := blocking(ctx, func() (bool, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return false, err
+		}
+		session := loaded.State.Sessions.GetShared(sessionID)
+		return session != nil && controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config), nil
+	})
+	if err != nil {
+		slog.Warn("could not check removed host before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
+		return
+	}
+	if removed {
+		return
+	}
+	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
+	if err != nil {
+		slog.Warn("could not inspect worker attachment before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
+		return
+	}
+	if attached {
+		return
+	}
+	type ownedClone struct {
+		path  string
+		found bool
+	}
+	owned, err := blocking(ctx, func() (ownedClone, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return ownedClone{}, err
+		}
+		if session := loaded.State.Sessions.GetShared(sessionID); session != nil &&
+			controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
+			return ownedClone{}, errors.New("host removed from configuration; keeping lost session")
+		}
+		checkoutRecord, err := loaded.State.Checkout(sessionID)
+		if err != nil {
+			return ownedClone{}, err
+		}
+		managed, isManaged := checkoutRecord.(core.CheckoutManagedWorktree)
+		if !isManaged || managed.Worktree == nil || managed.Worktree.Kind != core.ManagedCheckoutKindClone {
+			return ownedClone{}, nil
+		}
+		checkout := managed.Worktree
+		if !loaded.State.Sessions.ContainsKey(sessionID) {
+			return ownedClone{}, nil
+		}
+		exists, err := targets.PathExistsOnManagedTarget(core.ProcessExecutor{}, checkout.Target, checkout.WorktreeRoot)
+		if err != nil {
+			return ownedClone{}, err
+		}
+		if exists {
+			return ownedClone{path: checkout.WorktreeRoot, found: true}, nil
+		}
+		return ownedClone{}, nil
+	})
+	if err != nil {
+		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
+		return
+	}
+	if owned.found {
+		r.pushNotice(sessionID, fmt.Sprintf(
+			"Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection",
+			short, owned.path,
+		))
+		return
+	}
+	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil)
+	if err != nil {
+		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
+		r.pushNotice(sessionID, fmt.Sprintf("Session %s was lost, but its record could not be removed: %s", short, errorChainText(err)))
+		return
+	}
+	text := fmt.Sprintf("Session %s was lost because its managed target no longer exists; its record was removed.", short)
+	if kept {
+		text += fmt.Sprintf(" Its checkout has uncommitted changes, so it was kept at %s.", retained)
+	}
+	r.pushNotice(sessionID, text)
 }
 
 // Archive every stopped session older than `older_than_days` whose
@@ -89,7 +656,168 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 // The whole job belongs in a background task: it runs a full index sync,
 // which walks every tool's store, and then one lifecycle per session.
 func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays uint32) (int, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::archive_aged_sessions")
+	if err := r.Wiki().SyncNow(ctx, true); err != nil {
+		return 0, fmt.Errorf("sync SessionWiki before archiving stopped sessions: %w", err)
+	}
+	// A draining daemon leaves archive preparation for the next tick.
+	preparation, err := core.UpgradeActivityUnlessDraining("SessionWiki archive preparation")
+	if err != nil {
+		slog.Debug("a daemon upgrade is waiting; the SessionWiki archive pass waits for the next daemon")
+		return 0, nil
+	}
+	releasePreparation := sync.OnceFunc(preparation.Release)
+	defer releasePreparation()
+	// Recheck a small bounded batch of older clone checkpoints. A remote
+	// that was offline during suspension may now prove its saved refs.
+	type refreshable struct {
+		session  core.SessionRecord
+		checkout core.ManagedWorktree
+	}
+	candidates, err := blocking(ctx, func() ([]refreshable, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		cutoff := time.Now().UTC().AddDate(0, 0, -int(olderThanDays))
+		var sessions []refreshable
+		for session := range loaded.State.Sessions.Values() {
+			if session.State != core.SessionStateStopped {
+				continue
+			}
+			updated, parseErr := time.Parse(time.RFC3339Nano, session.UpdatedAt)
+			if parseErr != nil || updated.After(cutoff) {
+				continue
+			}
+			if evidence := session.Publication; evidence != nil &&
+				(evidence.State == core.PublicationStatePublished || evidence.Dirty || evidence.Stashed) {
+				continue
+			}
+			checkout, err := loaded.State.Checkout(session.ID)
+			if err != nil {
+				continue
+			}
+			managed, isManaged := checkout.(core.CheckoutManagedWorktree)
+			if !isManaged || managed.Worktree == nil || managed.Worktree.Kind != core.ManagedCheckoutKindClone {
+				continue
+			}
+			sessions = append(sessions, refreshable{session: *session, checkout: *managed.Worktree})
+		}
+		checkedAt := func(item *refreshable) *string {
+			if item.session.Publication == nil {
+				return nil
+			}
+			return &item.session.Publication.CheckedAt
+		}
+		slices.SortStableFunc(sessions, func(a, b refreshable) int {
+			left, right := checkedAt(&a), checkedAt(&b)
+			switch {
+			case left == nil && right == nil:
+				return 0
+			case left == nil:
+				return -1
+			case right == nil:
+				return 1
+			}
+			return strings.Compare(*left, *right)
+		})
+		if len(sessions) > 4 {
+			sessions = sessions[:4]
+		}
+		return sessions, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	type refreshOutcome struct {
+		id         string
+		assessment core.PublicationAssessment
+		found      bool
+	}
+	checks := make([]*core.JoinHandle[refreshOutcome], 0, len(candidates))
+	for _, candidate := range candidates {
+		checks = append(checks, core.SpawnBlocking(func() refreshOutcome {
+			assessment, found := controller.RefreshStoppedClonePublicationForWorktree(&candidate.session, &candidate.checkout)
+			return refreshOutcome{id: candidate.session.ID, assessment: assessment, found: found}
+		}))
+	}
+	refreshed := false
+	for _, check := range checks {
+		done, err := check.Join(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("publication refresh task failed: %w", err)
+		}
+		if done.found {
+			updated, err := blocking(ctx, func() (bool, error) {
+				return store.SetPublicationAssessmentIfCurrent(done.id, &done.assessment)
+			})
+			if err != nil {
+				return 0, err
+			}
+			refreshed = refreshed || updated
+		}
+	}
+	if refreshed {
+		if err := r.ReloadController(ctx); err != nil {
+			return 0, err
+		}
+		r.publishRevision()
+	}
+	selection, err := blocking(ctx, func() (sessionwiki.ArchiveSelection, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return sessionwiki.ArchiveSelection{}, err
+		}
+		return runtimeStateArchiveSelection(&loaded, time.Now().UTC(), olderThanDays)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("select the stopped sessions old enough to archive: %w", err)
+	}
+	// Each archive takes its own admission after entering the lifecycle
+	// queue. The batch must not hold admission while queued behind cleanup.
+	releasePreparation()
+	for _, sessionID := range selection.Unindexed {
+		slog.Warn("The history index holds no conversation for this stopped session; keeping it", "session_id", sessionID)
+	}
+	if len(selection.Ready) == 0 {
+		return 0, nil
+	}
+	archived := 0
+archiving:
+	for _, sessionID := range selection.Ready {
+		_, child := selection.BorrowedChildren[sessionID]
+		err := r.archiveStoppedSession(ctx, sessionID)
+		if err == nil {
+			remains, err := blocking(ctx, func() (bool, error) {
+				record, err := store.ReadDurableSessionRecord(sessionID)
+				return record != nil, err
+			})
+			if err != nil {
+				return 0, err
+			}
+			if remains {
+				continue
+			}
+			archived++
+			slog.Info("archived a stopped session; top-level conversations are retained in session history",
+				"session_id", sessionID, "older_than_days", olderThanDays, "child", child)
+			continue
+		}
+		refusal, refused := core.RefusalOf(err)
+		if code, coded := refusal.Code(); refused && coded && code == archiveHandoffRefusal {
+			slog.Debug("archive yielded to daemon handoff", "session_id", sessionID)
+			break archiving
+		}
+		if refused {
+			slog.Debug("archive refused", "session_id", sessionID, "error", errorChainText(err))
+			continue
+		}
+		slog.Warn("could not archive a stopped session", "session_id", sessionID, "error", errorChainText(err))
+	}
+	if archived > 0 {
+		// Flip the rows the job just emptied to archived.
+		r.Wiki().RequestSync(false)
+	}
+	return archived, nil
 }
 
 // Destroy a stopped session the way the archive job wants: the record,
@@ -98,12 +826,140 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 // A top-level conversation stays searchable and restorable through
 // SessionWiki; child conversations are excluded.
 func (r *RuntimeState) archiveStoppedSession(ctx context.Context, sessionID string) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::archive_stopped_session")
+	_, _, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindArchiveStopped, controller.BranchDispositionDeleteIfMerged, controller.CheckoutDispositionRemove, nil)
+	return err
 }
 
 // Answers with the managed checkout the teardown kept, if it kept one.
 func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID string, kind lifecycleKind, branch controller.BranchDisposition, checkout controller.CheckoutDisposition, loss *controller.ConfirmedTargetLoss) (string, bool, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::tear_down_stopped_session")
+	// Preserve the root conversation before tearing down its children.
+	// Children are intentionally excluded from SessionWiki.
+	r.indexBeforeDestroy(ctx, sessionID)
+	if kind != lifecycleKindArchiveStopped {
+		children, err := blocking(ctx, func() ([]string, error) {
+			relations, err := store.ListSubagents(sessionID)
+			if err != nil {
+				return nil, err
+			}
+			ids := make([]string, 0, len(relations))
+			for _, child := range relations {
+				ids = append(ids, child.ChildSessionID)
+			}
+			return ids, nil
+		})
+		if err != nil {
+			return "", false, err
+		}
+		if err := r.stopSubagents(ctx, children, lifecycleKindStopSubagent, nil); err != nil {
+			return "", false, err
+		}
+	}
+	exists, err := blocking(ctx, func() (bool, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return false, err
+		}
+		return loaded.State.Sessions.ContainsKey(sessionID), nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if !exists {
+		return "", false, nil
+	}
+	// The retained path is produced inside the lifecycle task, which can
+	// only answer with a `DaemonLifecycleResult`, so it comes back here.
+	type keptCheckout struct {
+		mu   sync.Mutex
+		path string
+		kept bool
+	}
+	retained := &keptCheckout{}
+	if _, err := r.runLifecycle(ctx, sessionID, kind,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			liveSync, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			defer liveSync.Release()
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return nil, err
+			}
+			if kind == lifecycleKindDestroyStopped {
+				session := loaded.State.Sessions.GetShared(sessionID)
+				if session == nil {
+					return nil, errors.New("session disappeared before lost cleanup")
+				}
+				if controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
+					return nil, errors.New("host removed from configuration; keeping lost session")
+				}
+			}
+			if loss != nil {
+				attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
+				if err != nil {
+					return nil, err
+				}
+				if attached {
+					return nil, errors.New("a worker on the removed placement reconnected")
+				}
+				session := loaded.State.Sessions.GetShared(sessionID)
+				if session == nil {
+					return nil, errors.New("session disappeared before lost cleanup")
+				}
+				if session.State != core.SessionStateLost || !loss.StillMatches(session, &loaded.Config) {
+					return nil, errors.New("session placement changed before lost cleanup")
+				}
+			}
+			if kind == lifecycleKindArchiveStopped {
+				children, err := store.ListSubagents(sessionID)
+				if err != nil {
+					return nil, err
+				}
+				if len(children) > 0 {
+					slog.Debug("archive deferred until children are archived", "session_id", sessionID)
+					return daemonLifecycleResultDone{}, nil
+				}
+				protected, err := sessionwiki.ArchiveProtectsOwnedSessions(&loaded.State, sessionID)
+				if err != nil {
+					return nil, err
+				}
+				if protected {
+					return nil, errors.New("stopped session has an owning child to preserve")
+				}
+			}
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			// If archive won the queue before automatic cleanup, finish
+			// the stopped target's checkpoint-preserving retirement
+			// without holding daemon handoff admission.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil &&
+				session.State == core.SessionStateStopped && session.Target != nil {
+				if err := executor.BeginResumableWork(); err != nil {
+					return nil, err
+				}
+				if err := loaded.CleanupStoppedTargetResumable(ctx, sessionID, &executor, liveSync); err != nil {
+					return nil, err
+				}
+			}
+			if kind == lifecycleKindArchiveStopped {
+				if err := loaded.GuardStoppedArchiveRecovery(sessionID, &executor); err != nil {
+					return nil, err
+				}
+			}
+			path, kept, err := loaded.DestroySessionControlledWithCheckoutAndLoss(ctx, sessionID, &executor, branch, checkout, loss)
+			if err != nil {
+				return nil, err
+			}
+			retained.mu.Lock()
+			retained.path, retained.kept = path, kept
+			retained.mu.Unlock()
+			return daemonLifecycleResultDone{}, nil
+		}); err != nil {
+		return "", false, err
+	}
+	retained.mu.Lock()
+	defer retained.mu.Unlock()
+	return retained.path, retained.kept, nil
 }
 
 // Preserve a top-level session before destroy so its conversation remains
@@ -114,7 +970,15 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 // refused for this: when the index cannot take the sessions, the log
 // says why and the destroy goes ahead.
 func (r *RuntimeState) indexBeforeDestroy(ctx context.Context, sessionID string) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::index_before_destroy")
+	outcome := r.Wiki().IndexBeforeDestroy(ctx, sessionID, sessionwiki.DestroySyncWait)
+	switch outcome := outcome.(type) {
+	case sessionwiki.IndexedBeforeDestroyUnavailable:
+		slog.Info("destroying a session without indexing it in SessionWiki", "session_id", sessionID, "reason", outcome.Reason)
+	case sessionwiki.IndexedBeforeDestroyFailed:
+		slog.Warn("could not add a session to the history index before destroying it", "session_id", sessionID, "reason", outcome.Reason)
+	default:
+		slog.Debug("indexed a session in SessionWiki before destroying it", "session_id", sessionID, "outcome", fmt.Sprintf("%+v", outcome))
+	}
 }
 
 // Permanently destroy a session from any state, cancelling whatever
@@ -122,15 +986,29 @@ func (r *RuntimeState) indexBeforeDestroy(ctx context.Context, sessionID string)
 // decision; see [`Controller::force_destroy_session`]. The session's git
 // branch survives unless `branch` says to delete it.
 func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::force_destroy_session")
+	started, err := r.startDestroySession(ctx, sessionID, branch, lifecycleKindForceDestroy, true, destroyRequestAccepted)
+	if err != nil {
+		return err
+	}
+	_, err = waitStartedLifecycle(ctx, started)
+	return err
 }
 
 func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::recover_destruction")
+	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestRecovery)
+	if err != nil {
+		return err
+	}
+	_, err = waitStartedLifecycle(ctx, started)
+	return err
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::start_destroy_session")
+	requestedSessionID := sessionID
+	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {
+		V0 bool
+		V1 destroyRequest
+	}{V0: index, V1: request}, nil)
 }
 
 // Destroys one finished reviewer child the way a parent's suspend stops
@@ -138,7 +1016,7 @@ func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string
 // review is over and retries this with backoff; a child already gone is
 // the caller's business, not an error here.
 func (r *RuntimeState) destroyReviewerChild(ctx context.Context, child string) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::destroy_reviewer_child")
+	return r.stopSubagents(ctx, []string{child}, lifecycleKindStopSubagent, nil)
 }
 
 // Destroy a parent's sub-agents, each with its own subtree, all at once.
@@ -149,25 +1027,249 @@ func (r *RuntimeState) destroyReviewerChild(ctx context.Context, child string) e
 // failure is reported. `requested_session_id` names the session the user
 // acted on, for notices; without it each child is its own request.
 func (r *RuntimeState) stopSubagents(ctx context.Context, children []string, kind lifecycleKind, requestedSessionID *string) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::stop_subagents")
+	return r.stopSubagentsWithLoss(ctx, children, kind, requestedSessionID, nil)
 }
 
 func (r *RuntimeState) stopSubagentsWithLoss(ctx context.Context, children []string, kind lifecycleKind, requestedSessionID *string, loss *controller.ConfirmedTargetLoss) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::stop_subagents_with_loss")
+	// Bound fan-out to the host's logical parallelism: a tree with 1,700+
+	// subagents otherwise spawns that many concurrent lifecycle threads,
+	// `Controller::load()` copies and worker-stop subprocesses at once (#1640).
+	concurrency := max(runtime.NumCPU(), 1)
+	pending := make(chan string)
+	outcomes := make(chan *string, len(children))
+	var workers sync.WaitGroup
+	for range min(concurrency, len(children)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for childID := range pending {
+				requested := childID
+				if requestedSessionID != nil {
+					requested = *requestedSessionID
+				}
+				var failure *string
+				func() {
+					// A task that panics is a failure of its child, never a lost one.
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							text := fmt.Sprintf("stop sub-agent %s: %s", childID, panicAsError(recovered))
+							failure = &text
+						}
+					}()
+					// A sub-agent borrows its parent's worker and never owns a
+					// managed worktree, so it has no branch of its own to keep.
+					if err := r.destroyIndexedTree(ctx, childID, controller.BranchDispositionKeep, kind, requested, loss); err != nil {
+						text := errorChainText(fmt.Errorf("stop sub-agent %s: %w", childID, err))
+						failure = &text
+					}
+				}()
+				outcomes <- failure
+			}
+		}()
+	}
+	for _, childID := range children {
+		pending <- childID
+	}
+	close(pending)
+	workers.Wait()
+	close(outcomes)
+	var failures []string
+	for failure := range outcomes {
+		if failure != nil {
+			failures = append(failures, *failure)
+		}
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
 }
 
 // [`Self::force_destroy_session`] for `session_id` and, first, its
 // sub-agents. `kind` is `ForceDestroy`, or `StopSubagent` for a sub-agent
 // its parent's suspend stops; its own sub-agents go the same way.
 func (r *RuntimeState) destroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, loss *controller.ConfirmedTargetLoss) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::destroy_indexed_tree")
+	started, err := r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID,
+		// This child continues its parent's accepted teardown.
+		struct {
+			V0 bool
+			V1 destroyRequest
+		}{V0: false, V1: destroyRequestAccepted},
+		loss)
+	if err != nil {
+		return err
+	}
+	_, err = waitStartedLifecycle(ctx, started)
+	return err
 }
 
 func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, operation struct {
 	V0 bool
 	V1 destroyRequest
 }, inheritedLoss *controller.ConfirmedTargetLoss) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs RuntimeState::start_destroy_indexed_tree")
+	index, request := operation.V0, operation.V1
+	encodedKey, err := core.SerdeJSON([]any{kind.label(), branch == controller.BranchDispositionDelete, request == destroyRequestRecovery})
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	key := string(encodedKey)
+	joined, found, err := r.joinLifecycle(sessionID, kind, key)
+	if err != nil {
+		return startedLifecycle{}, err
+	}
+	if found {
+		return joined, nil
+	}
+	var acceptedWork *core.UpgradeWork
+	if request != destroyRequestAwaitingReceipt {
+		work, err := core.UpgradeDestroyActivity(requestedSessionID)
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		acceptedWork = work
+	}
+	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	started, err := r.admitPreparedLifecycle(ctx, sessionID, kind, request.lifecycleStart(key), acceptance,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			// The acceptance sender and the accepted-work hold end with the
+			// work, accepted or not.
+			defer accepted.Close()
+			defer acceptedWork.Release()
+			loss := inheritedLoss
+			if inheritedLoss == nil && kind == lifecycleKindForceDestroy && requestedSessionID == sessionID {
+				candidate, err := blocking(ctx, func() (*controller.ConfirmedTargetLoss, error) {
+					loaded, err := controller.ControllerLoad()
+					if err != nil {
+						return nil, err
+					}
+					session := loaded.State.Sessions.GetShared(sessionID)
+					if session == nil {
+						return nil, nil
+					}
+					removed, found := controller.RemovedPlacementLoss(session, &loaded.Config)
+					if !found {
+						return nil, nil
+					}
+					return &removed, nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				loss = candidate
+				if candidate != nil {
+					attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
+					if err != nil {
+						return nil, err
+					}
+					if attached {
+						loss = nil
+					}
+				}
+			}
+			retired, err := blocking(ctx, func() (bool, error) {
+				session, err := store.LoadRetiredHarnessSession(sessionID)
+				return session != nil, err
+			})
+			if err != nil {
+				return nil, err
+			}
+			if retired && request == destroyRequestRecovery {
+				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				return daemonLifecycleResultDone{}, nil
+			}
+			if retired && kind != lifecycleKindStopSubagent {
+				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+			} else {
+				children, err := blocking(ctx, func() ([]string, error) {
+					if retired {
+						peers, err := store.BoundEnvironmentMemberIDs(sessionID)
+						if err != nil {
+							return nil, err
+						}
+						relations, err := store.ListSubagentsAmong(sessionID, peers)
+						if err != nil {
+							return nil, err
+						}
+						ids := make([]string, 0, len(relations))
+						for _, child := range relations {
+							ids = append(ids, child.ChildSessionID)
+						}
+						return ids, nil
+					}
+					children, err := store.BeginSessionDestroy(sessionID)
+					if err != nil {
+						return nil, err
+					}
+					if kind == lifecycleKindStopSubagent {
+						peers, err := store.BoundEnvironmentMemberIDs(sessionID)
+						if err != nil {
+							return nil, err
+						}
+						children = slices.DeleteFunc(children, func(id string) bool { return !slices.Contains(peers, id) })
+					}
+					return children, nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				if index && !retired {
+					state.indexBeforeDestroy(ctx, sessionID)
+				}
+				if err := state.stopSubagentsWithLoss(ctx, children, kind, &requestedSessionID, loss); err != nil {
+					return nil, err
+				}
+				if !retired {
+					exists, err := blocking(ctx, func() (bool, error) {
+						record, err := store.ReadDurableSessionRecord(sessionID)
+						return record != nil, err
+					})
+					if err != nil {
+						return nil, err
+					}
+					if !exists {
+						return daemonLifecycleResultDone{}, nil
+					}
+				}
+			}
+			return blocking(ctx, func() (daemonLifecycleResult, error) {
+				loaded, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+				var outcome controller.DestroyOutcome
+				if kind == lifecycleKindStopSubagent {
+					outcome, err = loaded.StopSubagent(ctx, sessionID, &executor)
+				} else {
+					outcome, err = loaded.ForceDestroySessionWithLoss(ctx, sessionID, &executor, branch, loss)
+				}
+				if err != nil {
+					return nil, err
+				}
+				for _, warning := range outcome.Warnings {
+					if requestedSessionID != sessionID {
+						state.pushPublicNotice(requestedSessionID, warning)
+					}
+					state.pushPublicNotice(sessionID, warning)
+				}
+				sessionruntime.ReleaseMoveQueueHold(sessionID)
+				return daemonLifecycleResultDone{}, nil
+			})
+		})
+	if err != nil {
+		accepted.Close()
+		acceptedWork.Release()
+		return startedLifecycle{}, err
+	}
+	// The work gives these up when it ends. A request that joined an
+	// identical destroy already running, or whose task ended before it ran
+	// the work, never runs it; they then end with the lifecycle's result.
+	endWithLifecycle("destroy acceptance", sessionID, started.result, func() {
+		acceptedWork.Release()
+		accepted.Close()
+	})
+	return started, nil
 }
 
 // How a destroy reached the daemon, which decides what a draining daemon may

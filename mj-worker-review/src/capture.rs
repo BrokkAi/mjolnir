@@ -1750,6 +1750,10 @@ pub(super) mod push_tests {
 
     #[test]
     #[cfg(unix)]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "Git on macOS rejects non-UTF-8 ref names; Linux covers the byte-preserving paths"
+    )]
     fn non_utf8_branch_and_remote_refs_do_not_block_capture() {
         use std::os::unix::ffi::OsStringExt;
         let temp = repository();
