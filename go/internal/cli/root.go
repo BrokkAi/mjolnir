@@ -817,8 +817,8 @@ func asUsageError(root *cobra.Command, err error) error {
 }
 
 // Main runs mj with the process arguments and returns its exit code.
-func Main(args []string, stdout, stderr io.Writer) int {
-	root := newCommandTree(runMain)
+func Main(args []string, stdout, stderr io.Writer, hooks DaemonHooks) int {
+	root := newCommandTree(func(parsed cli) error { return runMain(parsed, hooks) })
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 )
 
 // podmanController is `podman_controller`: one session of the given state,
@@ -55,18 +56,18 @@ func podmanController(state core.SessionState) controller.Controller {
 // user about a download.
 type refreshReports struct {
 	mu      sync.Mutex
-	reports []ImageRefreshReport
+	reports []daemonfeed.ImageRefreshReport
 }
 
-func (r *refreshReports) record() func(ImageRefreshReport) {
-	return func(report ImageRefreshReport) {
+func (r *refreshReports) record() func(daemonfeed.ImageRefreshReport) {
+	return func(report daemonfeed.ImageRefreshReport) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.reports = append(r.reports, report)
 	}
 }
 
-func (r *refreshReports) taken() []ImageRefreshReport {
+func (r *refreshReports) taken() []daemonfeed.ImageRefreshReport {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	taken := r.reports

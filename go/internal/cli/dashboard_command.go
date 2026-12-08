@@ -40,7 +40,7 @@ func opensDashboard(parsed command) bool {
 
 // runCommandExit is Rust's run_command: it runs one parsed command and says
 // how a dashboard it opened ended.
-func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *string, updateNotice controller.StartupUpdateNotice, noSplash bool, logFile *string) (dashboardExit, error) {
+func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *string, updateNotice controller.StartupUpdateNotice, noSplash bool, logFile *string, hooks DaemonHooks) (dashboardExit, error) {
 	// A computer that has never run a daemon is asked where it runs before
 	// anything connects to one. `go` and `simple` prepare their project
 	// against the daemon, so the answer has to come before they do. They
@@ -65,7 +65,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 	}
 	switch parsed := parsed.(type) {
 	case nil:
-		return runWorkspaceDashboard(ctx, requestedWorkspace, false, nil, updateNotice, noSplash)
+		return runWorkspaceDashboard(ctx, requestedWorkspace, false, nil, updateNotice, noSplash, hooks)
 	case commandGo:
 		if requestedWorkspace != nil {
 			return nil, errors.New("mj go selects its workspace from the folder; omit --workspace")
@@ -83,7 +83,7 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 			return nil, prepared.err
 		}
 		// `mj go` never runs the startup update check.
-		return runWorkspaceDashboard(ctx, nil, false, &dashboardGo{mode: prepared.mode, setup: setup}, nil, noSplash)
+		return runWorkspaceDashboard(ctx, nil, false, &dashboardGo{mode: prepared.mode, setup: setup}, nil, noSplash, hooks)
 	case commandSimple:
 		if requestedWorkspace != nil {
 			return nil, errors.New("mj simple selects its workspace from the folder; omit --workspace")
@@ -100,14 +100,14 @@ func runCommandExit(ctx context.Context, parsed command, requestedWorkspace *str
 			return nil, prepared.err
 		}
 		// `mj simple` never runs the startup update check or setup flow.
-		return runWorkspaceDashboard(ctx, nil, false, &dashboardGo{mode: prepared.mode}, nil, noSplash)
+		return runWorkspaceDashboard(ctx, nil, false, &dashboardGo{mode: prepared.mode}, nil, noSplash, hooks)
 	case commandWorkspaces:
 		if parsed.args.command == nil {
-			return runWorkspaceDashboard(ctx, requestedWorkspace, true, nil, updateNotice, noSplash)
+			return runWorkspaceDashboard(ctx, requestedWorkspace, true, nil, updateNotice, noSplash, hooks)
 		}
 	default:
 	}
-	return dashboardExitNormal{}, runCommand(ctx, parsed, requestedWorkspace, noSplash, logFile)
+	return dashboardExitNormal{}, runCommand(ctx, parsed, requestedWorkspace, noSplash, logFile, hooks)
 }
 
 // preparedGoMode is what goPrepare and simplePrepare return, carried out of

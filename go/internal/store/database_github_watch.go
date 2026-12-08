@@ -24,6 +24,9 @@ func clearGithubSubscriptionsWith(conn Queryer, sessionID string, ordinal uint64
 	if _, err := conn.Exec("DELETE FROM github_watch_subscriptions WHERE session_id = ?1", sessionID); err != nil {
 		return err
 	}
+	if _, err := conn.Exec("DELETE FROM github_query_subscriptions WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
 	if _, err := conn.Exec("DELETE FROM github_watch_self_actions WHERE session_id = ?1", sessionID); err != nil {
 		return err
 	}
@@ -58,6 +61,15 @@ type GithubRepoCursor struct {
 	ReconciledThrough string
 }
 
+// GithubItemFacets is what the feed says about an item beyond its text: the
+// state a query tests. It lives only in memory, from the feed page that
+// carried it to the matcher.
+type GithubItemFacets struct {
+	Open      bool
+	Labels    []string
+	Assignees []string
+}
+
 type GithubSeenItem struct {
 	Number    int64
 	Kind      string
@@ -67,6 +79,47 @@ type GithubSeenItem struct {
 	Body      string
 	CreatedAt string
 	UpdatedAt string
+	// Facets is nil for an item read back from the store, which keeps no
+	// facets.
+	Facets *GithubItemFacets
+}
+
+// GithubQuerySubscription is a session's subscription to a GitHub search
+// query.
+type GithubQuerySubscription struct {
+	ID        int64
+	SessionID string
+	Owner     string
+	Repo      string
+	Follow    bool
+	CreatedAt string
+	Query     string
+}
+
+type NewGithubQuerySubscription struct {
+	SessionID    string
+	Owner        string
+	Repo         string
+	Follow       bool
+	ClearOrdinal uint64
+	// RequestID is the delegation request that asked, so a replay of it
+	// finds its outcome.
+	RequestID string
+	// RequestedBeforeClear: the request was made before the session's last
+	// `/clear`. A replay that already produced a subscription still returns
+	// it; any other is refused.
+	RequestedBeforeClear bool
+	Query                string
+}
+
+// GithubQueryMatcher decides, inside the write transaction that stores an
+// item, whether the item matches a stored query. The store does not know the
+// query language; the caller supplies it.
+type GithubQueryMatcher interface {
+	// Matches is nil when the subscription cannot be evaluated for this item:
+	// its text no longer parses, or the item has no facets. The subscription
+	// is then skipped for the item.
+	Matches(subscription *GithubQuerySubscription, item *GithubSeenItem) *bool
 }
 
 type GithubSubscriptionRole int
@@ -172,23 +225,27 @@ func (GithubFeedProgressReconciled) isGithubFeedProgress() {}
 
 // RecordGithubPage: recording never depends on classification or delivery.
 // Each page is durable.
-func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progress GithubFeedProgress) error {
-	_, err := submitDatabaseWrite("record_github_page", func(connection *Connection) (struct{}, error) {
+//
+// The page's items, its cursor, and every query report it causes are one
+// transaction.
+func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progress GithubFeedProgress, matcher GithubQueryMatcher) error {
+	enqueued, err := submitDatabaseWrite("record_github_page", func(connection *Connection) (bool, error) {
 		tx, err := connection.Begin()
 		if err != nil {
-			return struct{}{}, err
+			return false, err
 		}
 		defer tx.Rollback()
-		for _, item := range items {
-			if _, err := tx.Exec(`INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(owner, repo, number) DO UPDATE SET kind=excluded.kind, title=excluded.title,
-                    url=excluded.url, author=excluded.author, body=excluded.body,
-                    created_at=excluded.created_at, updated_at=excluded.updated_at
-                 WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)`,
-				owner, repo, item.Number, item.Kind, item.Title, item.URL, item.Author, item.Body, item.CreatedAt, item.UpdatedAt); err != nil {
-				return struct{}{}, err
+		subscriptions, err := querySubscriptionsForRepository(tx, owner, repo)
+		if err != nil {
+			return false, err
+		}
+		enqueued := false
+		for index := range items {
+			stored, err := writeSeenItem(tx, owner, repo, &items[index], subscriptions, matcher)
+			if err != nil {
+				return false, err
 			}
+			enqueued = stored || enqueued
 		}
 		var query, through string
 		switch progress := progress.(type) {
@@ -201,14 +258,321 @@ func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progres
                  AND julianday(reconciled_through) <= julianday(?3)`
 			through = progress.Through
 		default:
-			return struct{}{}, fmt.Errorf("unknown GitHub feed progress %T", progress)
+			return false, fmt.Errorf("unknown GitHub feed progress %T", progress)
 		}
 		if _, err := tx.Exec(query, owner, repo, through); err != nil {
-			return struct{}{}, err
+			return false, err
 		}
-		return struct{}{}, tx.Commit()
+		return enqueued, tx.Commit()
 	})
+	if err != nil {
+		return err
+	}
+	if enqueued {
+		NotifyMailboxOutboxChanged()
+	}
+	return nil
+}
+
+func querySubscriptionsForRepository(tx Queryer, owner, repo string) ([]GithubQuerySubscription, error) {
+	return valuesQueryMap(tx, `SELECT id, session_id, owner, repo, follow, created_at, query
+         FROM github_query_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY id`, []any{owner, repo}, scanQuerySubscription)
+}
+
+func scanQuerySubscription(rows *sql.Rows) (GithubQuerySubscription, error) {
+	var subscription GithubQuerySubscription
+	err := rows.Scan(&subscription.ID, &subscription.SessionID, &subscription.Owner, &subscription.Repo,
+		&subscription.Follow, &subscription.CreatedAt, &subscription.Query)
+	return subscription, err
+}
+
+// writeSeenItem stores an item's newest state and reports it to each query
+// subscription of the repository that it is new to: created at or after the
+// subscription, and matching the stored state. Nothing earlier is consulted;
+// the event key names the subscription and item, so each is reported once. It
+// is whether mail was queued.
+func writeSeenItem(tx Queryer, owner, repo string, item *GithubSeenItem, subscriptions []GithubQuerySubscription, matcher GithubQueryMatcher) (bool, error) {
+	changed, err := changedRows(tx.Exec(`INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(owner, repo, number) DO UPDATE SET kind=excluded.kind, title=excluded.title,
+            url=excluded.url, author=excluded.author, body=excluded.body,
+            created_at=excluded.created_at, updated_at=excluded.updated_at
+         WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)`,
+		owner, repo, item.Number, item.Kind, item.Title, item.URL, item.Author, item.Body, item.CreatedAt, item.UpdatedAt))
+	if err != nil {
+		return false, err
+	}
+	if changed == 0 {
+		return false, nil
+	}
+	enqueued := false
+	for index := range subscriptions {
+		if isNewMatch(matcher, &subscriptions[index], item) {
+			delivered, err := deliverQueryMatch(tx, &subscriptions[index], item)
+			if err != nil {
+				return false, err
+			}
+			enqueued = delivered || enqueued
+		}
+	}
+	return enqueued, nil
+}
+
+// isNewMatch is whether item was created at or after the subscription and
+// matches it.
+func isNewMatch(matcher GithubQueryMatcher, subscription *GithubQuerySubscription, item *GithubSeenItem) bool {
+	if githubEarlier(item.CreatedAt, subscription.CreatedAt) {
+		return false
+	}
+	matched := matcher.Matches(subscription, item)
+	return matched != nil && *matched
+}
+
+// deliverQueryMatch queues the match for the subscribing session, and with
+// follow registers the item as gh_subscribe(target) would. The event key
+// names the subscription and item, so a re-read or a replayed commit cannot
+// report one twice.
+func deliverQueryMatch(tx Queryer, subscription *GithubQuerySubscription, item *GithubSeenItem) (bool, error) {
+	key := fmt.Sprintf("github-query:%d:%s/%s#%d", subscription.ID, subscription.Owner, subscription.Repo, item.Number)
+	body := item.Body[:floorCharBoundaryAt(item.Body, core.MailboxCommentBodyLimit)]
+	itemKind := core.GithubItemKindIssue
+	if item.Kind == "pull_request" {
+		itemKind = core.GithubItemKindPullRequest
+	}
+	repository := subscription.Owner + "/" + subscription.Repo
+	event, err := githubMailboxEventJSON(key, core.MailboxEventBodyGithubQueryMatch{
+		SubscriptionID: fmt.Sprintf("ghq-%d", subscription.ID),
+		Query:          subscription.Query,
+		ItemKind:       itemKind,
+		Number:         uint64(item.Number),
+		Title:          item.Title,
+		Author:         item.Author,
+		Body:           body,
+		Repo:           &repository,
+	}, true, item.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	enqueued, err := enqueueGithubEvent(tx, key, subscription.SessionID, event, true)
+	if err != nil {
+		return false, err
+	}
+	// Only the first report registers: registering again on a re-read would
+	// rewind the item's timeline cursors to the item's `updated_at`.
+	if enqueued && subscription.Follow {
+		// From the state that matched, so a comment after it is not missed.
+		if err := registerGithubWatch(tx, &GithubWatchRegistration{
+			Owner:        subscription.Owner,
+			Repo:         subscription.Repo,
+			Number:       item.Number,
+			SessionID:    subscription.SessionID,
+			ClearOrdinal: 0,
+			Role:         GithubSubscriptionRoleParticipant,
+			SubscribedAt: item.UpdatedAt,
+			Kind:         item.Kind,
+			Title:        item.Title,
+			URL:          item.URL,
+			CreatedAt:    item.CreatedAt,
+			SelfAction:   nil,
+		}); err != nil {
+			return false, err
+		}
+	}
+	return enqueued, nil
+}
+
+// floorCharBoundaryAt is the largest index at most maximum that is a UTF-8
+// character boundary of text (Rust's str::floor_char_boundary).
+func floorCharBoundaryAt(text string, maximum int) int {
+	boundary := min(maximum, len(text))
+	for boundary > 0 && boundary < len(text) && text[boundary]&0xC0 == 0x80 {
+		boundary--
+	}
+	return boundary
+}
+
+// GithubQuerySaved is what saving a query subscription came to.
+//
+//sumtype:decl
+type GithubQuerySaved interface {
+	isGithubQuerySaved()
+}
+
+// GithubQuerySavedSaved holds the subscription's id: new, identical to an
+// existing one, or the one the same request made before.
+type GithubQuerySavedSaved struct{ ID int64 }
+
+// GithubQuerySavedSessionCleared: the session was cleared or closed since the
+// request read its clear state.
+type GithubQuerySavedSessionCleared struct{}
+
+// GithubQuerySavedRequestedBeforeClear: the request was made before the
+// session's last `/clear`.
+type GithubQuerySavedRequestedBeforeClear struct{}
+
+func (GithubQuerySavedSaved) isGithubQuerySaved()                {}
+func (GithubQuerySavedSessionCleared) isGithubQuerySaved()       {}
+func (GithubQuerySavedRequestedBeforeClear) isGithubQuerySaved() {}
+
+// InsertGithubQuerySubscription saves a query subscription for a session
+// that has not been cleared or closed, or returns the id of the session's
+// identical one. The request's id is recorded with the id it produced, in
+// the same transaction, so a replay of the request returns that outcome, even
+// if the subscription was cancelled since, instead of acting twice.
+//
+// The store decides the cutoff, in this transaction: the later of the
+// current time and the repository's feed cursor, which the insert creates at
+// the current time if none exists. The feed reads every item updated after
+// its cursor, restarting one second before it, in a page that commits after
+// this insert, and reconciliation never runs ahead of it. So every item
+// created at or after the cutoff is written again by a later page and
+// evaluated there.
+func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQuerySaved, error) {
+	return submitDatabaseWrite("insert_github_query_subscription", func(connection *Connection) (GithubQuerySaved, error) {
+		tx, err := connection.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		var replayed int64
+		found, err := valuesOptional(tx.QueryRow("SELECT subscription_id FROM github_query_requests WHERE session_id=?1 AND request_id=?2",
+			request.SessionID, request.RequestID).Scan(&replayed))
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return GithubQuerySavedSaved{ID: replayed}, nil
+		}
+		if request.RequestedBeforeClear {
+			return GithubQuerySavedRequestedBeforeClear{}, nil
+		}
+		frontier, err := githubClearFrontierWith(tx, request.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if frontier == nil || *frontier != request.ClearOrdinal {
+			return GithubQuerySavedSessionCleared{}, nil
+		}
+		var live bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')", request.SessionID).Scan(&live); err != nil {
+			return nil, err
+		}
+		if !live {
+			return GithubQuerySavedSessionCleared{}, nil
+		}
+		var existing int64
+		found, err = valuesOptional(tx.QueryRow(`SELECT id FROM github_query_subscriptions
+                 WHERE session_id=?1 AND owner=?2 AND repo=?3 AND query=?4 AND follow=?5`,
+			request.SessionID, request.Owner, request.Repo, request.Query, request.Follow).Scan(&existing))
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if err := recordQueryRequest(tx, &request, existing); err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return GithubQuerySavedSaved{ID: existing}, nil
+		}
+		now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+		if _, err := tx.Exec(`INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
+             VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING`, request.Owner, request.Repo, now); err != nil {
+			return nil, err
+		}
+		var cursor string
+		if err := tx.QueryRow("SELECT updated_at FROM github_watch_cursors WHERE owner=?1 AND repo=?2", request.Owner, request.Repo).Scan(&cursor); err != nil {
+			return nil, err
+		}
+		// GitHub reports whole seconds, so compare whole seconds: a cursor the
+		// first poll created a moment ago must not exclude an item created
+		// later in the same second. The feed rereads that second, since it
+		// restarts one second before the cursor.
+		parsed, ok := core.ParseChronoRFC3339(cursor)
+		if !ok {
+			return nil, fmt.Errorf("invalid GitHub feed cursor %s", core.RustDebugString(cursor))
+		}
+		cursor = parsed.UTC().Format("2006-01-02T15:04:05Z")
+		// A cursor ahead of our clock, as with a GitHub clock ahead of ours,
+		// sets the cutoff; a stale one never does, so old items are not
+		// reported.
+		cutoff := now
+		if githubEarlier(now, cursor) {
+			cutoff = cursor
+		}
+		result, err := tx.Exec(`INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, query)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+			request.SessionID, request.Owner, request.Repo, request.Follow, int64(request.ClearOrdinal), cutoff, request.Query)
+		if err != nil {
+			return nil, err
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		if err := recordQueryRequest(tx, &request, id); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return GithubQuerySavedSaved{ID: id}, nil
+	})
+}
+
+func recordQueryRequest(tx Queryer, request *NewGithubQuerySubscription, subscriptionID int64) error {
+	_, err := tx.Exec("INSERT OR IGNORE INTO github_query_requests(session_id, request_id, subscription_id) VALUES (?1, ?2, ?3)",
+		request.SessionID, request.RequestID, subscriptionID)
 	return err
+}
+
+// ListGithubQuerySubscriptions is the session's query subscriptions, oldest
+// first.
+func ListGithubQuerySubscriptions(sessionID string) ([]GithubQuerySubscription, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	subscriptions, err := valuesQueryMap(connection, `SELECT id, session_id, owner, repo, follow, created_at, query
+         FROM github_query_subscriptions WHERE session_id=?1 ORDER BY id`, []any{sessionID}, scanQuerySubscription)
+	if subscriptions == nil {
+		subscriptions = []GithubQuerySubscription{}
+	}
+	return subscriptions, err
+}
+
+// DeleteGithubQuerySubscription is whether subscription id is now cancelled
+// for sessionID, which only its owner can do. The cancellation is recorded in
+// the transaction that deletes the row, so a replayed request, which finds no
+// row, still succeeds; an id the session never held is not found. Ids are
+// never reused, so a record cannot be mistaken for a later subscription, and
+// `/clear` keeps them.
+func DeleteGithubQuerySubscription(sessionID string, id int64) (bool, error) {
+	return submitDatabaseWrite("delete_github_query_subscription", func(connection *Connection) (bool, error) {
+		tx, err := connection.Begin()
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		deleted, err := changedRows(tx.Exec("DELETE FROM github_query_subscriptions WHERE id=?1 AND session_id=?2", id, sessionID))
+		if err != nil {
+			return false, err
+		}
+		if deleted > 0 {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO github_query_cancellations(session_id, subscription_id) VALUES (?1, ?2)", sessionID, id); err != nil {
+				return false, err
+			}
+		}
+		cancelled := deleted > 0
+		if !cancelled {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM github_query_cancellations WHERE session_id=?1 AND subscription_id=?2)", sessionID, id).Scan(&cancelled); err != nil {
+				return false, err
+			}
+		}
+		return cancelled, tx.Commit()
+	})
 }
 
 // ClaimGithubReconciliation claims before requesting pages so failures and
@@ -251,7 +615,7 @@ func LoadGithubSeenItems(owner string, repo string) ([]GithubSeenItem, error) {
 
 // enqueueGithubEvent is whether a row was stored. A key already present, and
 // a target that is gone, store nothing.
-func enqueueGithubEvent(tx *sql.Tx, key string, target string, json string, wake bool) (bool, error) {
+func enqueueGithubEvent(tx Queryer, key string, target string, json string, wake bool) (bool, error) {
 	result, err := tx.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at)
          VALUES (?1, ?2, ?3, ?4, 0, ?5) ON CONFLICT(event_key) DO NOTHING`,
 		key, target, json, wake, core.FormatChronoRFC3339(time.Now()))
@@ -750,16 +1114,7 @@ func commitGithubWatchRegistrationWith(c *Connection, reg GithubWatchRegistratio
 	if !live {
 		return false, nil
 	}
-	role := "creator"
-	if reg.Role == GithubSubscriptionRoleParticipant {
-		role = "participant"
-	}
-	if _, err := tx.Exec("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",
-		reg.Owner, reg.Repo, reg.Number, reg.SessionID, role, reg.SubscribedAt); err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",
-		reg.Owner, reg.Repo, reg.Number, reg.Kind, reg.Title, reg.URL, reg.CreatedAt, reg.SubscribedAt); err != nil {
+	if err := registerGithubWatch(tx, &reg); err != nil {
 		return false, err
 	}
 	if a := reg.SelfAction; a != nil {
@@ -774,6 +1129,24 @@ func commitGithubWatchRegistrationWith(c *Connection, reg GithubWatchRegistratio
 		}
 	}
 	return true, tx.Commit()
+}
+
+// registerGithubWatch records that a session follows an item, keeping the
+// earliest start.
+func registerGithubWatch(tx Queryer, reg *GithubWatchRegistration) error {
+	role := "creator"
+	if reg.Role == GithubSubscriptionRoleParticipant {
+		role = "participant"
+	}
+	if _, err := tx.Exec("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",
+		reg.Owner, reg.Repo, reg.Number, reg.SessionID, role, reg.SubscribedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",
+		reg.Owner, reg.Repo, reg.Number, reg.Kind, reg.Title, reg.URL, reg.CreatedAt, reg.SubscribedAt); err != nil {
+		return err
+	}
+	return nil
 }
 
 // MappedGithubEvent is an event mapped from a timeline read, before
