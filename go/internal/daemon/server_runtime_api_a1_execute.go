@@ -72,6 +72,19 @@ func optionalValue(value *string) any {
 	return *value
 }
 
+// finishedReportOf is `serde_json::from_value::<SubagentFinishedReport>(entry)`.
+func finishedReportOf(entry *jsonvalue.Object) (core.SubagentFinishedReport, error) {
+	encoded, err := jsonvalue.Marshal(*entry)
+	if err != nil {
+		return core.SubagentFinishedReport{}, err
+	}
+	var report core.SubagentFinishedReport
+	if err := json.Unmarshal(encoded, &report); err != nil {
+		return core.SubagentFinishedReport{}, err
+	}
+	return report, nil
+}
+
 // finishIdentityEqual is `==` on two `Option<SubagentFinishIdentity>`.
 func finishIdentityEqual(left, right *core.SubagentFinishIdentity) bool {
 	return reflect.DeepEqual(left, right)
