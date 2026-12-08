@@ -7,11 +7,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -534,5 +539,125 @@ for line in sys.stdin:
 		if strings.Contains(string(methods), "session/prompt") {
 			t.Fatalf("the brief reached the bridge: %s", methods)
 		}
+	}
+}
+
+// Hard-won: #1786: a worker closed its control connections before writing the exit record that explained why.
+func TestAClientThatSeesTheWorkerCloseFindsItsExitRecordAlreadyWritten(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "worker")
+	home := filepath.Join(temp, "harness-home")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(temp, "release-refusal")
+	script := filepath.Join(temp, "bridge.py")
+	// The bridge refuses the seeded model only once the test has connected,
+	// so the refusal happens while a client is attached.
+	if err := os.WriteFile(script, []byte(`import json, os, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if "id" not in request:
+        continue
+    response = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        response["result"] = {"protocolVersion": 1}
+    elif method == "session/new":
+        response["result"] = {"sessionId": "test", "modes": {
+            "currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}]},
+            "configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "default",
+             "options": [{"value": "default", "name": "Default"},
+                         {"value": "selected", "name": "Selected"}]}]}
+    elif method == "session/set_config_option":
+        while not os.path.exists(sys.argv[1]):
+            time.sleep(0.01)
+        response["error"] = {"code": -32603, "message": "selected model refused"}
+    else:
+        response["result"] = {}
+    print(json.dumps(response), flush=True)
+`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(temp, "launch.json")
+	writeJSON(t, config, map[string]any{
+		"session_id": recoverySession, "harness": "codex",
+		"bridge_command": "python3", "bridge_args": []string{script, release},
+		"environment": map[string]any{}, "target_environment": map[string]any{"MJ_INSTANCE": "qa-exit-record-before-eof"},
+		"cwd": temp, "execution_policy": "configured_approvals",
+		"harness_home": home,
+		"initial_commands": []core.InitialWorkerCommand{
+			{CommandID: "seed-model", Command: core.RelayCommandSetConfig{Key: "model", Value: "selected"}},
+			{CommandID: "seed-brief", Command: textPrompt("do the work")},
+		},
+	})
+
+	// Stage the worker and control worker so the teardown can stop the whole
+	// process tree (worker + bridge) before the temp directory is removed on
+	// any exit path.
+	stageWorkers(t, root)
+	child := exec.Command(workerExecutable, "worker", "run", "--root", root, "--config", config)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reaped := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(reaped)
+	}()
+	stopped := false
+	stopTree := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		stop := targets.StopWorkerDaemonScript(root)
+		_, _ = runControlScript(core.NewBoundedProcessExecutor(ioTimeout), stop)
+		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
+		_ = child.Process.Kill()
+		<-reaped
+	}
+	defer stopTree()
+	deadline := time.Now().Add(ioTimeout)
+	var client net.Conn
+	for {
+		connection, err := net.Dial("unix", filepath.Join(root, "control.sock"))
+		if err == nil {
+			client = connection
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("no control socket: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer client.Close()
+	_ = client.SetReadDeadline(time.Now().Add(ioTimeout))
+	if err := os.WriteFile(release, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	// The worker never writes to this client, so the first read returns when
+	// the worker closes the connection. Nothing may be awaited after that.
+	var byteBuffer [1]byte
+	_, closed := client.Read(byteBuffer[:])
+	record, recordErr := os.ReadFile(filepath.Join(root, core.WorkerExitFile))
+	stopTree()
+	if closed == nil || !(errors.Is(closed, io.EOF) || errors.Is(closed, syscall.ECONNRESET)) {
+		t.Fatalf("the worker did not close its client: %v", closed)
+	}
+	if recordErr != nil {
+		t.Fatal(recordErr)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(record, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	failure, _ := parsed["harness_startup_failure"].(map[string]any)
+	message, _ := failure["message"].(string)
+	if !strings.Contains(message, "selected model refused") {
+		t.Fatalf("the client saw the close before the exit record: %s", record)
 	}
 }

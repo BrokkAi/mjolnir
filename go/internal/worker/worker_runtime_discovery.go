@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -176,10 +177,11 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 	task := core.Spawn(func() error {
 		return RunWithShutdown(shutdownContext, launch, commands, RuntimeEventSenderFrom(updates))
 	})
-	discovery, discoveryErr := func() (core.ProfileConfig, error) {
+	discovery := func() discoveryOutcome {
 		timeout := time.NewTimer(240 * time.Second)
 		defer timeout.Stop()
 		warning := ""
+		fault := ""
 		var initialModels *[]core.SessionConfigChoice
 		for {
 			var event core.RuntimeEvent
@@ -190,12 +192,12 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 				select {
 				case event = <-updates.receiver():
 				default:
-					return core.ProfileConfig{}, errors.New("discovery harness stopped before reporting choices")
+					return discoveryOutcome{kind: discoveryHarnessStopped, warning: warning, fault: fault}
 				}
 			case <-timeout.C:
-				return core.ProfileConfig{}, errors.New("profile discovery timed out")
+				return discoveryOutcome{kind: discoveryFailed, err: errors.New("profile discovery timed out")}
 			case <-ctx.Done():
-				return core.ProfileConfig{}, ctx.Err()
+				return discoveryOutcome{kind: discoveryFailed, err: ctx.Err()}
 			}
 			switch event := event.(type) {
 			case core.RuntimeEventSessionConfigured:
@@ -224,15 +226,15 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 					}
 				}
 				if value == nil {
-					return discovered(harness, event.ConfigOptions, models), nil
+					return discoveryOutcome{kind: discoveryReady, config: discovered(harness, event.ConfigOptions, models)}
 				}
 				initialModels = &models
 				select {
 				case commands <- CommandRequestSetConfig{RequestID: "discover-model", Key: "model", Value: *value}:
 				case <-task.Done():
-					return core.ProfileConfig{}, errors.New("channel closed")
+					return discoveryOutcome{kind: discoveryHarnessStopped, warning: warning, fault: fault}
 				case <-timeout.C:
-					return core.ProfileConfig{}, errors.New("profile discovery timed out")
+					return discoveryOutcome{kind: discoveryFailed, err: errors.New("profile discovery timed out")}
 				}
 			case core.RuntimeEventConfigApplied:
 				if event.RequestID != "discover-model" {
@@ -243,17 +245,17 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 					models = *initialModels
 					initialModels = nil
 				}
-				return discovered(harness, event.ConfigOptions, models), nil
+				return discoveryOutcome{kind: discoveryReady, config: discovered(harness, event.ConfigOptions, models)}
 			case core.RuntimeEventCommandRejected:
-				return core.ProfileConfig{}, fmt.Errorf("discover model configuration: %s", event.Message)
+				return discoveryOutcome{kind: discoveryFailed, err: fmt.Errorf("discover model configuration: %s", event.Message)}
 			case core.RuntimeEventCommandInterrupted:
-				return core.ProfileConfig{}, fmt.Errorf("discover model configuration: %s", event.Message)
+				return discoveryOutcome{kind: discoveryFailed, err: fmt.Errorf("discover model configuration: %s", event.Message)}
 			case core.RuntimeEventWarning:
 				warning = event.Message
 			case core.RuntimeEventSessionFault:
-				warning = event.Message
+				fault = event.Message
 			case core.RuntimeEventStopped:
-				return core.ProfileConfig{}, fmt.Errorf("discovery harness stopped: %s", warning)
+				return discoveryOutcome{kind: discoveryHarnessStopped, warning: warning, fault: fault}
 			default:
 			}
 		}
@@ -285,7 +287,9 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 	closeTimer := time.NewTimer(closeTimeout)
 	finished, cleanupErr := cleanup(closeTimer.C, true)
 	closeTimer.Stop()
+	result := cleanupResult{err: cleanupErr}
 	if !finished {
+		result.timedOut = true
 		shutdown()
 		// Closing the transport lets the supervisor terminate its process
 		// group.
@@ -303,16 +307,82 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 			cleanupErr = errors.New("profile discovery forced shutdown timed out")
 		}
 	}
-	return preserveDiscovery(discovery, discoveryErr, cleanupErr)
+	result.err = cleanupErr
+	return preserveDiscovery(discovery, result)
 }
 
-// preserveDiscovery is Rust's preserve_discovery over two Results: a
-// cleanup failure is logged and never replaces the discovery's own outcome.
-func preserveDiscovery(discovery core.ProfileConfig, discoveryErr error, cleanupErr error) (core.ProfileConfig, error) {
-	if cleanupErr != nil {
-		slog.Warn("profile discovery cleanup failed", "discovery_succeeded", discoveryErr == nil, "error", cleanupErr.Error())
+type discoveryOutcomeKind int
+
+const (
+	discoveryReady discoveryOutcomeKind = iota
+	discoveryFailed
+	// discoveryHarnessStopped: the harness exited or closed its event
+	// stream first. The real cause is whatever the runtime task returned,
+	// so it is read from cleanup. fault is the runtime's report of its own
+	// failure; when cleanup returns the failure itself, this repeats it.
+	discoveryHarnessStopped
+)
+
+// discoveryOutcome is how the discovery conversation with the harness ended.
+type discoveryOutcome struct {
+	kind    discoveryOutcomeKind
+	config  core.ProfileConfig
+	err     error
+	warning string
+	fault   string
+}
+
+// cleanupResult is how shutting the harness down ended: the runtime task's
+// result (an error is the harness's own failure), or, when timedOut, the
+// error describing the harness that did not close in time and was
+// terminated.
+type cleanupResult struct {
+	timedOut bool
+	err      error
+}
+
+// preserveDiscovery is Rust's preserve_discovery: a cleanup failure is
+// logged and never replaces the discovery's own outcome, except that a
+// harness that stopped first reports the cause its runtime returned.
+func preserveDiscovery(discovery discoveryOutcome, cleanup cleanupResult) (core.ProfileConfig, error) {
+	warnCleanup := func(discoverySucceeded bool, err error) {
+		slog.Warn("profile discovery cleanup failed", "discovery_succeeded", discoverySucceeded, "error", err.Error())
 	}
-	return discovery, discoveryErr
+	switch discovery.kind {
+	case discoveryReady:
+		if cleanup.err != nil {
+			warnCleanup(true, cleanup.err)
+		}
+		return discovery.config, nil
+	case discoveryFailed:
+		if cleanup.err != nil {
+			warnCleanup(false, cleanup.err)
+		}
+		return core.ProfileConfig{}, discovery.err
+	case discoveryHarnessStopped:
+		if !cleanup.timedOut && cleanup.err != nil {
+			// The bridge's raw stderr is for the log; the caller gets the
+			// cause alone.
+			slog.Warn("profile discovery harness failed", "error", WorkerExitReason(cleanup.err))
+			reason := WorkerExitCause(cleanup.err)
+			if discovery.warning != "" && !strings.Contains(reason, discovery.warning) {
+				reason = discovery.warning + ": " + reason
+			}
+			return core.ProfileConfig{}, errors.New(reason)
+		}
+		if cleanup.timedOut && cleanup.err != nil {
+			warnCleanup(false, cleanup.err)
+		}
+		detail := discovery.fault
+		if detail == "" {
+			detail = discovery.warning
+		}
+		if detail == "" {
+			return core.ProfileConfig{}, errors.New("discovery harness stopped before reporting choices")
+		}
+		return core.ProfileConfig{}, fmt.Errorf("discovery harness stopped before reporting choices: %s", detail)
+	}
+	panic(fmt.Sprintf("unclassified discovery outcome %d", discovery.kind))
 }
 
 func discovered(harness core.HarnessKind, options []schema.SessionConfigOption, models []core.SessionConfigChoice) core.ProfileConfig {

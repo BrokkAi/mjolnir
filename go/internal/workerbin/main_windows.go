@@ -1,0 +1,70 @@
+// Part of the port of mj-worker-bin/src/main.rs: its `cfg(windows)` arms.
+
+//go:build windows
+
+package workerbin
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// workerJob is the job holding this worker process. It is never closed: the
+// kernel closes it at process teardown, and closing it here would kill this
+// process before its exit record and status are out (Rust `mem::forget`).
+var workerJob *core.OwnedJob
+
+// setupWorkerJob puts the worker in its own named kill-on-close job, before
+// the startup record, so a failure leaves an exit record naming the step.
+func setupWorkerJob() error {
+	pid := uint32(os.Getpid())
+	birth, err := core.ProcessBirthIdentity(pid)
+	if err != nil {
+		return err
+	}
+	job, err := core.OwnedJobAssignCurrentProcessNamed(core.WorkerJobName(pid, birth))
+	if err != nil {
+		return err
+	}
+	workerJob = job
+	return nil
+}
+
+// workerLaunchLeaf declares `worker launch`, which exists only on Windows.
+func workerLaunchLeaf(
+	leaf func(name, about string, hidden bool, declare func(flags *pflag.FlagSet), command func() workerCommand) *cobra.Command,
+	path func(flags *pflag.FlagSet, target *string, id, help string),
+	launch *workerCommandLaunch,
+) *cobra.Command {
+	return leaf("launch", "Launch a detached native worker", false,
+		func(flags *pflag.FlagSet) {
+			path(flags, &launch.root, "root", "")
+			path(flags, &launch.config, "config", "")
+		}, func() workerCommand { return *launch })
+}
+
+// launchDetachedWorker starts `worker run` detached and prints its pid.
+func launchDetachedWorker(launch workerCommandLaunch) error {
+	sessionID, err := core.NewSessionID()
+	if err != nil {
+		return err
+	}
+	log := filepath.Join(launch.root, fmt.Sprintf("worker-launch-%s.log", sessionID))
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	command := exec.Command(executable, "worker", "run", "--root", launch.root, "--config", launch.config)
+	pid, err := core.SpawnDetachedWorkerWindows(command, log)
+	if err != nil {
+		return err
+	}
+	return writeStdout([]byte(fmt.Sprintf("%d\n", pid)))
+}

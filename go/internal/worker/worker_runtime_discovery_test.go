@@ -77,12 +77,53 @@ func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
 
 func TestDiscoveryCleanupErrorsDoNotReplaceResults(t *testing.T) {
 	config := discovered(core.HarnessKindKimi, nil, nil)
-	if _, err := preserveDiscovery(config, nil, errors.New("cleanup failure")); err != nil {
+	if _, err := preserveDiscovery(
+		discoveryOutcome{kind: discoveryReady, config: config},
+		cleanupResult{err: errors.New("cleanup failure")},
+	); err != nil {
 		t.Fatal(err)
 	}
-	_, err := preserveDiscovery(core.ProfileConfig{}, errors.New("original discovery failure"), errors.New("cleanup failure"))
+	_, err := preserveDiscovery(
+		discoveryOutcome{kind: discoveryFailed, err: errors.New("original discovery failure")},
+		cleanupResult{err: errors.New("cleanup failure")},
+	)
 	if err == nil || err.Error() != "original discovery failure" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Hard-won: #1801: discovery replaced the bridge's startup error with
+// "discovery harness stopped before reporting choices".
+func TestDiscoveryReportsBridgeStartupCauseWithoutRawStderr(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "harness.py")
+	if err := os.WriteFile(script, []byte("import sys\nsys.stderr.write('token sk-secret-diagnostic\\n')\nsys.stderr.flush()\nsys.exit(3)\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	launch := discoveryLaunchSpec(core.HarnessKindKimi, core.ExecutionPolicyConfiguredApprovals,
+		"python3", []string{script}, map[string]string{}, root)
+	_, err := discoveryProbe(context.Background(), launch, nil)
+	if err == nil {
+		t.Fatal("discovery of a bridge that exits at startup succeeded")
+	}
+	text := err.Error()
+	if strings.Contains(text, "stopped before reporting choices") {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "ACP runtime failed:") {
+		t.Fatal(text)
+	}
+	// Raw bridge stderr is for the log, never the returned error.
+	if strings.Contains(text, "ACP bridge stderr") {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "sk-secret-diagnostic") {
+		t.Fatal(text)
+	}
+	// The runtime may observe the exit itself or see the stream end first;
+	// both reports carry the exit status and must name the bridge.
+	if !strings.Contains(text, "ACP bridge exited") || !strings.Contains(text, "exit status: 3") {
+		t.Fatal(text)
 	}
 }
 
