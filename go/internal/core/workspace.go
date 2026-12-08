@@ -45,7 +45,7 @@ func (s PaneSize) Cycled() PaneSize {
 	switch s {
 	case PaneSizeMinimized:
 		return PaneSizeStandard
-	case PaneSizeStandard:
+	case PaneSizeStandard, "": // the zero value is Rust's default, Standard
 		return PaneSizeMaximized
 	case PaneSizeMaximized:
 		return PaneSizeMinimized

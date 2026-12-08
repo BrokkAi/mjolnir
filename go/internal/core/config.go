@@ -934,7 +934,7 @@ func (s SubagentConfig) Choices(taskType SubagentTaskType) []SubagentChoice {
 		return s.Oracle
 	case SubagentTaskTypeOrchestrator:
 		return s.Primary
-	case SubagentTaskTypeStraightforward:
+	case SubagentTaskTypeStraightforward, "":
 		return s.Straightforward
 	}
 	panic(fmt.Sprintf("unclassified subagent task type %v", taskType))

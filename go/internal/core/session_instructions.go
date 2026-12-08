@@ -46,7 +46,7 @@ func InstructionRoleFromLaunch(config *WorkerLaunchConfig) *InstructionRole {
 		return role(InstructionRoleOracle)
 	case SubagentKindReviewer:
 		return role(InstructionRoleReviewer)
-	case SubagentKindWorker:
+	case SubagentKindWorker, "":
 		return role(InstructionRoleWorker)
 	}
 	panic(fmt.Sprintf("unclassified subagent kind %v", *config.SubagentKind))
@@ -203,7 +203,7 @@ var OrchestratorInstructions = "You are a Mjolnir orchestrator sub-agent. You ow
 
 func StandingInstructions(role SubagentMcpRole, harness HarnessKind, reviewRole *ReviewChildRole) string {
 	switch role {
-	case SubagentMcpRoleParent:
+	case SubagentMcpRoleParent, "": // the zero value is Rust's default, parent
 		if harness == HarnessKindCodex {
 			return codexServerInstructions
 		}

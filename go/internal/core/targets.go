@@ -3917,7 +3917,7 @@ func (p ImagePullPolicy) Describe(image string) string {
 		return "Pull only if missing"
 	case ImagePullPolicyNever:
 		return "Never pull"
-	case ImagePullPolicyAuto:
+	case ImagePullPolicyAuto, "": // the zero value is Rust's default, Auto
 		if p.Resolve(image) == ImagePullPolicyNewer {
 			return "Pull if missing at launch; refresh :latest in background"
 		}

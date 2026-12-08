@@ -398,7 +398,7 @@ func (m ClaudePermissionMode) ACPMode() string {
 		return "acceptEdits"
 	case ClaudePermissionModeManual:
 		return "default"
-	case ClaudePermissionModeAuto:
+	case ClaudePermissionModeAuto, "": // the zero value is Rust's default, Auto
 		return "auto"
 	}
 	panic(fmt.Sprintf("unclassified claude permission mode %v", m))
@@ -1399,7 +1399,7 @@ func museStagedSetting() *StagedSetting {
 func HarnessKindClaudeGuardianEnforcement(mode ClaudePermissionMode) ExecutionEnforcement {
 	var label string
 	switch mode {
-	case ClaudePermissionModeAuto:
+	case ClaudePermissionModeAuto, "": // the zero value is Rust's default, Auto
 		label = "auto / guardian"
 	case ClaudePermissionModeAcceptEdits:
 		label = "acceptEdits / guardian"
