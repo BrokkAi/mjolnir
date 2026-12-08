@@ -1,0 +1,625 @@
+// Port of the tests of mj-controller/src/controller/lifecycle/tests.rs from
+// `lifecycle_refuses_to_destroy_from_replaced_suspend_generation` through
+// `lifecycle_recovers_published_suspend_and_seals_newer_destroying_generation`
+// (part B, last third): recovering an interrupted suspend or Move from the
+// generation it published.
+
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "stale-suspend-generation"
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateClosing
+	state := core.NewStateState()
+	state.Sessions.Insert(id, session)
+	controller := Controller{Config: core.DefaultConfig(), State: state}
+	PersistControllerFixture(&controller)
+	_, err := store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	_, err = store.PublishGeneration(id, 2, 1, "two", "{}", true)
+	requireNoError(t, err)
+	lifecycleBInScope(id, func(ctx context.Context) {
+		owner, err := store.Require(ctx, id)
+		requireNoError(t, err)
+		guard, err := holdLiveSyncOnBlockingThread(ctx, owner)
+		requireNoError(t, err)
+		defer guard.Release()
+		err = controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{})
+		if err == nil {
+			t.Fatal("a replaced generation was verified")
+		}
+		if !strings.Contains(alternateErrorText(err), "no longer published") {
+			t.Fatalf("%v", alternateErrorText(err))
+		}
+	})
+	if got := controller.State.Sessions.Index(id).State; got != core.SessionStateClosing {
+		t.Fatalf("state = %v", got)
+	}
+	published, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	if published == nil {
+		t.Fatal("no generation is published")
+	}
+	if published.IsSealed {
+		t.Fatal("the replaced generation was sealed")
+	}
+}
+
+func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
+	lifecycleBRequireUnix(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := t.TempDir()
+	id := "published-rollback"
+	controller, workerRoot := interruptedLocalSuspendFixture(t, directory, id)
+	checkout := filepath.Join(directory, "checkout")
+	requireNoError(t, os.MkdirAll(checkout, 0o777))
+	controller.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true))
+	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), core.ProcessExecutor{}))
+	_, err = store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	_, err = controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		id,
+		core.ProcessExecutor{},
+		&manager.Control,
+		&core.SuspendConsent{},
+		func(context.Context) error { panic("rollback entered teardown") },
+		SuspendSettlementSuspend,
+	)
+	if err == nil {
+		t.Fatal("the recovery succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "cancelled") {
+		t.Fatalf("%v", alternateErrorText(err))
+	}
+	if got := controller.State.Sessions.Index(id).State; got != core.SessionStateParked {
+		t.Fatalf("state = %v: %v", got, alternateErrorText(err))
+	}
+	generation, err := store.LoadSuspendGeneration(id)
+	requireNoError(t, err)
+	if generation != nil {
+		t.Fatalf("suspend generation = %+v", generation)
+	}
+	if _, err := os.Stat(checkout); err != nil {
+		t.Fatalf("the checkout went: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workerRoot, core.WorkerSuspendRestart)); err == nil {
+		t.Fatal("the restart record remains")
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
+
+// The fields file a final mirror holds, and the manifest entry that names it.
+func lifecycleBFieldsFile(t *testing.T) ([]byte, checkpoint.ManifestFile) {
+	t.Helper()
+	fields, err := core.SerdeJSON(core.SyncWorkerFields{
+		Ordinal:           0,
+		AssessmentState:   nil,
+		NotificationStack: nil,
+		Mailbox: core.CheckpointMailboxRead{
+			Mailbox:     core.CanonicalMailbox{},
+			WakePrompts: map[string][]json.RawMessage{},
+		},
+		NativeUseEvidence:    nil,
+		PendingPromptContext: nil,
+	})
+	requireNoError(t, err)
+	digest := sha256.Sum256(fields)
+	hash := core.LowerHex(digest[:])
+	return fields, checkpoint.ManifestFile{
+		Path:        "fields.json",
+		SyncType:    core.SyncTypeWholeFile,
+		Inode:       nil,
+		Storage:     "fields.json",
+		Len:         uint64(len(fields)),
+		Sha256:      &hash,
+		ChunkHashes: []string{},
+		TailSha256:  nil,
+		PageSize:    nil,
+		PageHashes:  []string{},
+		Patches:     []checkpoint.SqlitePatch{},
+	}
+}
+
+func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
+	lifecycleBRequireUnix(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := t.TempDir()
+	id := "move-clean-receipt"
+	controller, root := interruptedLocalSuspendFixture(t, directory, id)
+	checkout := filepath.Join(directory, "checkout")
+	requireNoError(t, os.MkdirAll(checkout, 0o777))
+	controller.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	controller.State.EnvironmentOwners.Insert(id, id)
+	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, false))
+	receipt, err := json.Marshal(core.SuspendReceipt{Operation: attempt.captureScope().Operation, Error: nil})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerSuspendReceipt), receipt, 0o666))
+	core.InstallFakeWorker(root, "hel", "exit 0")
+	fields, fieldsFile := lifecycleBFieldsFile(t)
+	manifest := checkpoint.Manifest{
+		Files:               []checkpoint.ManifestFile{fieldsFile},
+		RepositoriesCovered: []string{},
+		PrimaryRepository:   nil,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "suspend",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         true,
+		GitNotices:          []string{},
+	}
+	mirror := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	requireNoError(t, os.MkdirAll(mirror, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(mirror, "fields.json"), fields, 0o666))
+	empty := core.MaterializedSessionEmpty(id)
+	requireNoError(t, store.SaveMaterializedSession(&empty))
+	manifestJSON, err := core.SerdeJSON(manifest)
+	requireNoError(t, err)
+	_, err = store.PublishGeneration(id, 1, 0, "one", string(manifestJSON), false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
+	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	_, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.recoverMoveFinalCapture(ctx, &admission, id, &operation, core.ProcessExecutor{}, &manager.Control)
+	})
+	requireNoError(t, err)
+	if operation.RecoverySession == nil {
+		t.Fatal("the recovery recorded no session")
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
+
+func TestRecoverMoveFinalCaptureErrorReceiptRollsBackWithoutRequest(t *testing.T) {
+	lifecycleBRequireUnix(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := t.TempDir()
+	id := "move-error-receipt"
+	controller, workerRoot := interruptedLocalSuspendFixture(t, directory, id)
+	checkout := filepath.Join(directory, "checkout")
+	requireNoError(t, os.MkdirAll(checkout, 0o777))
+	controller.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true))
+	refused := "stop refused"
+	receipt, err := json.Marshal(core.SuspendReceipt{Operation: attempt.captureScope().Operation, Error: &refused})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerSuspendReceipt), receipt, 0o666))
+	_, err = store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	_, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.recoverMoveFinalCapture(ctx, &admission, id, &operation, core.ProcessExecutor{}, &manager.Control)
+	})
+	if err == nil {
+		t.Fatal("the recovery succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "stop refused") {
+		t.Fatalf("%v", alternateErrorText(err))
+	}
+	if got := controller.State.Sessions.Index(id).State; got != core.SessionStateParked {
+		t.Fatalf("state = %v", got)
+	}
+	generation, err := store.LoadSuspendGeneration(id)
+	requireNoError(t, err)
+	if generation != nil {
+		t.Fatalf("suspend generation = %+v", generation)
+	}
+	if _, err := os.Stat(checkout); err != nil {
+		t.Fatalf("the checkout went: %v", err)
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
+
+func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	id := "recover-suspend-unusable"
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateClosing
+	projectDirectory := "/project"
+	session.ProjectDirectory = &projectDirectory
+	state := core.NewStateState()
+	state.Sessions.Insert(id, session)
+	controller := Controller{Config: core.DefaultConfig(), State: state}
+	PersistControllerFixture(&controller)
+	_, err := store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	controller.State.Sessions.GetMut(id).State = core.SessionStateDestroying
+	requireNoError(t, store.SaveLifecycleSession(controller.State.Sessions.Index(id)))
+	_, err = store.PublishGeneration(id, 2, 1, "two", "{}", true)
+	requireNoError(t, err)
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	_, err = controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		id,
+		core.ProcessExecutor{},
+		&manager.Control,
+		&core.SuspendConsent{},
+		nil,
+		SuspendSettlementSuspend,
+	)
+	if err == nil {
+		t.Fatal("the recovery succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "no verified checkpoint archive exists") {
+		t.Fatalf("%v", alternateErrorText(err))
+	}
+	if got := controller.State.Sessions.Index(id).State; got != core.SessionStateDestroying {
+		t.Fatalf("state = %v", got)
+	}
+	generation, err := store.LoadSuspendGeneration(id)
+	requireNoError(t, err)
+	if want := (&store.SuspendGeneration{Generation: 1, HistoryOnly: false}); !reflect.DeepEqual(generation, want) {
+		t.Fatalf("suspend generation = %+v, want %+v", generation, want)
+	}
+	directory := t.TempDir()
+	archive := WriteCheckpointGateArchive(directory, id, 7)
+	createdAt := archive.CreatedAt
+	controller.State.Sessions.GetMut(id).Checkpoint = &archive
+	_, err = controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		id,
+		core.ProcessExecutor{},
+		&manager.Control,
+		&core.SuspendConsent{},
+		nil,
+		SuspendSettlementSuspend,
+	)
+	if err == nil {
+		t.Fatal("the recovery succeeded")
+	}
+	message := alternateErrorText(err)
+	if !strings.Contains(message, createdAt) {
+		t.Fatalf("%v does not name %q", message, createdAt)
+	}
+	if !strings.Contains(message, "mj destroy will remove the session") {
+		t.Fatalf("%v", message)
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
+
+// Hard-won: 7a98e860d: an invalid final mirror could lead to target teardown.
+func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
+	lifecycleBRequireUnix(t)
+	const child = "MJ_INVALID_SUSPEND_MIRROR_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "invalid-suspend-mirror").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	data, set := os.LookupEnv("MJ_DATA_DIR")
+	if !set {
+		t.Fatal("MJ_DATA_DIR is not set")
+	}
+	origin, checkout := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
+	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
+	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	session.TargetTemplateID = "local"
+	session.Checkpoint = nil
+	attachLocalManagedClone(session, checkout, origin)
+	local, isLocal := session.Target.(core.TargetLocatorLocalBare)
+	if !isLocal {
+		t.Fatal("expected a local worker")
+	}
+	workerRoot := local.WorkerRoot
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	PersistControllerFixture(&controller)
+	marker := filepath.Join(workerRoot, "started")
+	proxy := LatchRelayProxyCommand(filepath.Join(data, "relay"))
+	core.InstallFakeWorker(workerRoot, "hel", fmt.Sprintf(
+		"case \"$1 $2\" in\n'worker liveness') if [ -e '%[1]s' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '%[1]s';;\n'worker proxy') %[2]s;;\n*) exit 1;;\nesac\n",
+		marker, proxy))
+	_, err := store.PublishGeneration(core.LatchRelaySession, 1, 0, "invalid", "{}", false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(core.LatchRelaySession, 1, false))
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	var childStopped atomic.Bool
+	_, err = controller.RecoverInterruptedCloseManaged(
+		ctx,
+		&admission,
+		core.LatchRelaySession,
+		core.ProcessExecutor{},
+		&channels.Control,
+		&core.SuspendConsent{},
+		func(context.Context) error {
+			childStopped.Store(true)
+			return nil
+		},
+		SuspendSettlementSuspend,
+	)
+	if err == nil {
+		t.Fatal("the recovery succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "verification") {
+		t.Fatalf("%v", alternateErrorText(err))
+	}
+	if childStopped.Load() {
+		t.Fatal("verification failure must not cascade to owned children")
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("retained worker was not restarted: %v", alternateErrorText(err))
+	}
+	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
+		t.Fatalf("state = %v", got)
+	}
+	if _, err := os.Stat(checkout); err != nil {
+		t.Fatalf("the checkout went: %v", err)
+	}
+	if controller.State.Sessions.Index(core.LatchRelaySession).Target == nil {
+		t.Fatal("the session lost its target")
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
+func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	fields, fieldsFile := lifecycleBFieldsFile(t)
+	manifest := checkpoint.Manifest{
+		Files:               []checkpoint.ManifestFile{fieldsFile},
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   nil,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "suspend",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	for _, scenario := range []struct {
+		id          string
+		newer       bool
+		missingFile bool
+		direct      bool
+		historyOnly bool
+		lateDelete  bool
+	}{
+		{"recover-suspend-final", false, false, false, false, false},
+		{"recover-suspend-newer", true, false, false, false, false},
+		{"recover-suspend-missing-file", false, true, false, false, false},
+		// Hard-won: 7a98e860d: uninterrupted suspend tore down an unverifiable mirror.
+		{"direct-suspend-missing-file", false, true, true, false, false},
+		{"direct-suspend-late-delete", false, false, true, false, true},
+		{"raw-suspend-teardown", false, false, true, false, false},
+		{"recover-history-only", false, false, false, true, false},
+	} {
+		id, newer, missingFile, direct, historyOnly, lateDelete := scenario.id, scenario.newer, scenario.missingFile, scenario.direct, scenario.historyOnly, scenario.lateDelete
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateClosing
+		session.Target = nil
+		if missingFile {
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", id)}
+		}
+		rawCheckout := t.TempDir()
+		requireNoError(t, os.WriteFile(filepath.Join(rawCheckout, "user-file"), []byte("keep me"), 0o666))
+		session.ProjectDirectory = &rawCheckout
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		controller := Controller{Config: core.DefaultConfig(), State: state}
+		PersistControllerFixture(&controller)
+		controller.State.EnvironmentOwners.Insert(id, id)
+		directory := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+		requireNoError(t, os.MkdirAll(directory, 0o777))
+		requireNoError(t, os.WriteFile(filepath.Join(directory, "fields.json"), fields, 0o666))
+		scenarioManifest := manifest
+		scenarioManifest.Files = slices.Clone(manifest.Files)
+		scenarioManifest.RepositoriesCovered = slices.Clone(manifest.RepositoriesCovered)
+		if historyOnly {
+			scenarioManifest.HistoryOnly = true
+			scenarioManifest.RepositoriesCovered = []string{}
+		} else {
+			for _, file := range MirrorGitParts(id, []string{"project"}) {
+				if file.Path != "fields.json" {
+					scenarioManifest.Files = append(scenarioManifest.Files, file)
+				}
+			}
+		}
+		manifestJSON, err := core.SerdeJSON(scenarioManifest)
+		requireNoError(t, err)
+		empty := core.MaterializedSessionEmpty(id)
+		requireNoError(t, store.SaveMaterializedSession(&empty))
+		_, err = store.PublishGeneration(id, 1, 0, "first", string(manifestJSON), false)
+		requireNoError(t, err)
+		requireNoError(t, store.RecordSuspendGeneration(id, 1, historyOnly))
+		if missingFile {
+			requireNoError(t, os.Remove(filepath.Join(directory, "fields.json")))
+		}
+		if newer {
+			controller.State.Sessions.GetMut(id).State = core.SessionStateDestroying
+			requireNoError(t, store.SaveLifecycleSession(controller.State.Sessions.Index(id)))
+			_, err = store.PublishGeneration(id, 2, 1, "second", string(manifestJSON), true)
+			requireNoError(t, err)
+		}
+		if !missingFile {
+			mirror, err := store.LoadPublishedGeneration(id)
+			requireNoError(t, err)
+			if mirror == nil {
+				t.Fatalf("%s: no generation is published", id)
+			}
+			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, core.ProcessExecutor{}))
+			if historyOnly {
+				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, core.ProcessExecutor{}) == nil {
+					t.Fatalf("%s: a full suspend must reject a history-only generation", id)
+				}
+			}
+		}
+		admission := store.SessionAdmission(id)
+		var recoveryErr error
+		if direct {
+			_, recoveryErr = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
+				guard, err := manager.Control.HoldLiveSync(ctx, id)
+				if err != nil {
+					return false, err
+				}
+				defer guard.Release()
+				if err := controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{}); err != nil {
+					return false, err
+				}
+				if lateDelete {
+					if err := os.Remove(filepath.Join(directory, "fields.json")); err != nil {
+						return false, err
+					}
+				}
+				return controller.destroyAfterVerifiedGeneration(ctx, id, 1, core.ProcessExecutor{}, SuspendSettlementSuspend, guard)
+			})
+		} else {
+			var beforeClose BeforeClose
+			if missingFile {
+				beforeClose = func(context.Context) error { return errors.New("unverified mirror entered teardown") }
+			}
+			_, recoveryErr = controller.RecoverInterruptedCloseManaged(
+				ctx,
+				&admission,
+				id,
+				core.ProcessExecutor{},
+				&manager.Control,
+				&core.SuspendConsent{},
+				beforeClose,
+				SuspendSettlementSuspend,
+			)
+		}
+		if missingFile || lateDelete {
+			if recoveryErr == nil {
+				t.Fatalf("%s: the recovery of an invalid mirror succeeded", id)
+			}
+			if !strings.Contains(alternateErrorText(recoveryErr), "verification") {
+				t.Fatalf("%s: %v", id, alternateErrorText(recoveryErr))
+			}
+			mirror, err := store.LoadPublishedGeneration(id)
+			requireNoError(t, err)
+			if mirror == nil {
+				t.Fatalf("%s: no generation is published", id)
+			}
+			if mirror.Generation != 1 {
+				t.Fatalf("%s: generation = %d", id, mirror.Generation)
+			}
+			if mirror.IsSealed {
+				t.Fatalf("%s: invalid mirror was sealed", id)
+			}
+			if controller.State.Sessions.Index(id).State == core.SessionStateStopped {
+				t.Fatalf("%s: the session was stopped", id)
+			}
+			if lateDelete && controller.State.Sessions.Index(id).State != core.SessionStateClosing {
+				t.Fatalf("%s: state = %v", id, controller.State.Sessions.Index(id).State)
+			}
+			if _, err := os.Stat(filepath.Join(rawCheckout, "user-file")); err != nil {
+				t.Fatalf("%s: the user's file went: %v", id, err)
+			}
+			continue
+		}
+		requireNoError(t, recoveryErr)
+		contents, err := os.ReadFile(filepath.Join(rawCheckout, "user-file"))
+		requireNoError(t, err)
+		if string(contents) != "keep me" {
+			t.Fatalf("%s: user-file = %q", id, contents)
+		}
+		mirror, err := store.LoadPublishedGeneration(id)
+		requireNoError(t, err)
+		if mirror == nil {
+			t.Fatalf("%s: no generation is published", id)
+		}
+		wantGeneration := int64(1)
+		if newer {
+			wantGeneration = 2
+		}
+		if mirror.Generation != wantGeneration {
+			t.Fatalf("%s: generation = %d, want %d", id, mirror.Generation, wantGeneration)
+		}
+		if !mirror.IsSealed {
+			t.Fatalf("%s: the mirror is not sealed", id)
+		}
+		if got := controller.State.Sessions.Index(id).State; got != core.SessionStateStopped {
+			t.Fatalf("%s: state = %v", id, got)
+		}
+		generation, err := store.LoadSuspendGeneration(id)
+		requireNoError(t, err)
+		if generation != nil {
+			t.Fatalf("%s: suspend generation = %+v", id, generation)
+		}
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
