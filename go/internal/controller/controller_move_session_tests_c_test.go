@@ -14,6 +14,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -58,6 +59,14 @@ func tcRelaySnapshot(t *testing.T, relayRoot string) core.RelaySnapshot {
 	snapshot, err := worker.ReadRelaySnapshot(relayRoot)
 	requireNoError(t, err)
 	return snapshot
+}
+
+// tcStep names the step a fixture error came from, which `t.Helper` hides.
+func tcStep(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", step, err)
 }
 
 // Rust: `Result::unwrap_err`.
@@ -113,7 +122,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		parent := sourceSession
 		parent.ID = "parent-move"
 		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(filepath.Dir(fixture.WorkerRoot), parent.ID)}
-		requireNoError(t, store.SaveSession(&parent))
+		requireNoError(t, tcStep("save the parent session", store.SaveSession(&parent)))
 		encoded, err := json.Marshal(map[string]any{
 			"child_session_id": sourceSession.ID, "parent_session_id": parent.ID,
 			"task_name": "move child", "profile_id": InPlaceSourceProfile,
@@ -123,9 +132,9 @@ func stagedRunCase(t *testing.T, mode string) {
 		requireNoError(t, err)
 		var relation core.SubagentRecord
 		requireNoError(t, json.Unmarshal(encoded, &relation))
-		requireNoError(t, store.SaveSubagentSession(&sourceSession, &relation))
+		requireNoError(t, tcStep("save the sub-agent session", store.SaveSubagentSession(&sourceSession, &relation)))
 		fixture.Controller.State, err = store.LoadState()
-		requireNoError(t, err)
+		requireNoError(t, tcStep("load the state", err))
 		group := core.GeneratedPromptSubagentSpawnID(relation.Kind.StartupRequestKey(relation.RequestKey))
 		prompt := store.StartupStepID(group, "prompt")
 		seed, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
@@ -145,6 +154,9 @@ func stagedRunCase(t *testing.T, mode string) {
 		}
 		_, err = seed.RecordCommandCompleted(prompt, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 		requireNoError(t, err)
+		// Rust drops the seed here, which releases the relay root for the
+		// relay the Move starts.
+		seed.Shutdown()
 	}
 	before := stagedLiveFiles(t, fixture.WorkerRoot)
 	var marker string
@@ -634,6 +646,8 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	}
 	_, err = seed.RecordCommandCompleted("cmd-cancel-history", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 	requireNoError(t, err)
+	// Rust: `drop(seed)`.
+	seed.Shutdown()
 	operation.InPlaceState.FenceDispatch(storeID)
 	operation.InPlaceState.RecordHeldCommandIDs(capturedPendingCommandIDs)
 	requireNoError(t, store.SaveMoveOperation(&operation))
@@ -939,6 +953,8 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 	if seedOperational.StoreID == nil {
 		t.Fatal("the seed relay has no store id")
 	}
+	// Rust: the temporary relay is dropped at the end of the statement.
+	seed.Shutdown()
 	operation.InPlaceState.FenceDispatch(*seedOperational.StoreID)
 	worker.SeedInPlaceHold(relayRoot, operation.OperationID, true)
 	requireNoError(t, store.SaveMoveOperation(&operation))
