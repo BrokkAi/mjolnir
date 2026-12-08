@@ -4,9 +4,24 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Retire the source environment for a Move that has crossed `DestinationOwns`,
@@ -15,7 +30,37 @@ import (
 // Changed from the generated declaration: `ctx` carries the worker permit that
 // Rust reads from its task-local in `retire_owned_environment`.
 func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::retire_move_source_if_needed")
+	switch operation.Phase {
+	case core.MovePhaseSourceRetired, core.MovePhaseQueueAdmitted, core.MovePhaseCompleted:
+		return nil
+	}
+	id := operation.Selection.SessionID
+	sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
+	if err != nil {
+		return err
+	}
+	if sourceEnvironment != nil {
+		executor.NotifyNotice("Retiring source environment")
+		// The timer ends with the retirement, before the phase is recorded.
+		err := func() error {
+			timing := newMovePhaseTimer(id, "source environment retirement")
+			defer timing.Drop()
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			_, _, retired := retireOwnedEnvironment(ctx, *sourceEnvironment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove)
+			if err := executor.EndResumableWork("record Move source retirement"); err != nil {
+				return err
+			}
+			return retired
+		}()
+		if err != nil {
+			return err
+		}
+	}
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSourceRetired})
+	operation.UpdatedAt = now()
+	return store.CommitMoveSourceRetired(operation)
 }
 
 // Recover a pre-149 `LegacyMoveOperation` BEFORE deleting its durable row:
@@ -27,27 +72,596 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 //     complete pending queue admission when `!queue_admission_finished`, and
 //     return a finish-forward notice.
 func (c *Controller) RecoverLegacyMoveOperation(ctx context.Context, sessionID string, legacy *core.LegacyMoveOperation, executor core.CommandExecutor) (string, error) {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::recover_legacy_move_operation")
+	var session *core.SessionRecord
+	if found, ok := c.State.Sessions.Get(sessionID); ok {
+		session = &found
+	}
+	switch ClassifyLegacyMoveOwnership(legacy, session) {
+	case MoveOwnershipSource:
+		if legacy.PreparedDestination != nil && legacy.PreparedDestination.OwnsResource() {
+			shim := legacyShimMoveOperation(sessionID, legacy, session)
+			if err := c.CleanupPreparedMoveDestination(ctx, &shim, executor); err != nil {
+				return "", err
+			}
+		}
+		if record, ok := c.State.Sessions.Get(sessionID); ok &&
+			(record.State == core.SessionStateClosing || record.State == core.SessionStateDestroying) {
+			workerAlive := false
+			if record.Target != nil {
+				// A backend, root or probe that cannot be resolved counts as a
+				// worker that is not alive, as Rust's `is_ok_and` does.
+				if backend, err := targets.BackendLocator(record.Target, &record, &c.Config); err == nil {
+					if root, err := core.WorkerRoot(&backend, sessionID); err == nil {
+						if out, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root); err == nil {
+							workerAlive = out.Status == 0 &&
+								(string(out.Stdout) == "alive\n" || string(out.Stdout) == "starting\n")
+						}
+					}
+				}
+			}
+			notice := LegacySourceRollbackNotice(legacy.OperationID)
+			updated := record
+			switch {
+			case workerAlive:
+				updated.State = core.SessionStateRunning
+				updated.LastError = nil
+			case updated.Target != nil:
+				updated.State = core.SessionStateError
+				updated.LastError = &notice
+			case updated.Checkpoint != nil:
+				updated.State = core.SessionStateStopped
+				updated.LastError = &notice
+			default:
+				updated.State = core.SessionStateLost
+				updated.LastError = &notice
+			}
+			updated.UpdatedAt = now()
+			if err := store.SaveResumedSession(&updated, nil); err != nil {
+				return "", err
+			}
+			c.State.Sessions.Insert(sessionID, updated)
+		}
+		return LegacySourceRollbackNotice(legacy.OperationID), nil
+	default:
+		sourceEnvironment, err := store.MoveSourceEnvironment(legacy.OperationID)
+		if err != nil {
+			return "", err
+		}
+		if sourceEnvironment != nil {
+			if _, _, err := retireOwnedEnvironment(ctx, *sourceEnvironment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
+				return "", err
+			}
+		}
+		if record := c.State.Sessions.GetShared(sessionID); !legacy.QueueAdmissionFinished &&
+			record != nil && record.State == core.SessionStateRunning {
+			forward := legacyShimMoveOperation(sessionID, legacy, record)
+			forward.Phase = core.MovePhaseSourceRetired
+			forward.QueueAdmissionStarted = true
+			forward.QueueAdmissionFinished = false
+			forward.DestinationTarget = legacy.DestinationTarget
+			if forward.DestinationTarget == nil {
+				forward.DestinationTarget = record.Target
+			}
+			forward.DestinationNativeSessionID = legacy.DestinationNativeSessionID
+			if forward.DestinationNativeSessionID == nil {
+				forward.DestinationNativeSessionID = record.NativeSessionID
+			}
+			if forward.Checkpoint != nil || forward.Queue == core.ResumeQueueDispositionDiscard {
+				if err := c.admitMoveQueue(ctx, &forward, executor); err != nil {
+					return "", err
+				}
+			}
+		}
+		return fmt.Sprintf("Finished forward recovery for upgraded Move %s on destination.", legacy.OperationID), nil
+	}
 }
 
 func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::admit_move_queue")
+	timingID := operation.Selection.SessionID
+	timing := newMovePhaseTimer(timingID, "queue admission")
+	defer timing.Drop()
+	id := timingID
+	relay, err := func() (*sessionruntime.StandaloneSession, error) {
+		checkingDestination := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
+		defer checkingDestination.End()
+		destination := c.State.Sessions.GetShared(id)
+		if destination == nil {
+			return nil, fmt.Errorf("unknown session %s", id)
+		}
+		if !(destination.State == core.SessionStateRunning &&
+			reflect.DeepEqual(destination.Target, operation.DestinationTarget) &&
+			reflect.DeepEqual(destination.NativeSessionID, operation.DestinationNativeSessionID)) {
+			return nil, errors.New("cannot prove the same ready destination; refusing to replay potentially executed work")
+		}
+		spec, err := c.ReconnectCommand(id)
+		if err != nil {
+			return nil, err
+		}
+		pinStore := func(operation *core.MoveOperation, storeID *string) error {
+			switch core.DestinationStoreDecisionOf(operation.DestinationStoreID, storeID) {
+			case core.DestinationStoreDecisionMissing:
+				return errors.New("destination worker does not expose its durable store identity; upgrade the worker before admitting queued work")
+			case core.DestinationStoreDecisionChanged:
+				return errors.New("destination relay storage was replaced; refusing to replay potentially executed work")
+			case core.DestinationStoreDecisionAlreadyPinned:
+			case core.DestinationStoreDecisionPin:
+				// No command can be admitted until this identity is durable.
+				core.MoveMachineStep(operation, core.MoveMachineEventDestinationStorePinned(*storeID))
+				if err := store.SaveMoveOperation(operation); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		// Prove the store before the session connection syncs the
+		// projection: a replaced store's older frontier is refused by
+		// projection repair (ba25f8468), which would hide this cause.
+		probe, err := sessionruntime.ConnectRelayClient(ctx, &spec, id)
+		if err != nil {
+			return nil, err
+		}
+		probed, probeErr := probe.Status(ctx)
+		if err := probe.Detach(ctx); err != nil {
+			return nil, err
+		}
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		if err := pinStore(operation, probed.StoreID); err != nil {
+			return nil, err
+		}
+		relay, err := sessionruntime.ConnectCommand(ctx, &spec, id)
+		if err != nil {
+			return nil, err
+		}
+		keep := false
+		defer func() {
+			if !keep {
+				relay.Close()
+			}
+		}()
+		if err := pinStore(operation, relay.OperationalState().StoreID); err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(relay.OperationalState().NativeSessionID, operation.DestinationNativeSessionID) {
+			return nil, errors.New("destination relay native identity changed; refusing queue replay")
+		}
+		keep = true
+		return relay, nil
+	}()
+	if err != nil {
+		return err
+	}
+	// The relay is dropped on every path out, as Rust drops it.
+	defer relay.Close()
+	// The destination's restore left the archived source's pending mail
+	// for this point, after the ownership commit: until then a failed Move
+	// hands the session back to a source that still holds it.
+	type capturedQueue struct {
+		queuedPrompts []core.CanonicalQueuedPrompt
+		mailbox       *core.CanonicalMailbox
+	}
+	var captured *capturedQueue
+	switch {
+	case operation.QueueAdmissionFinished:
+	case operation.SourceSnapshot != nil:
+		snapshot := operation.SourceSnapshot
+		var mailbox *core.CanonicalMailbox
+		if snapshot.Mailbox != nil {
+			cloned := *snapshot.Mailbox
+			mailbox = &cloned
+		}
+		captured = &capturedQueue{queuedPrompts: slices.Clone(snapshot.QueuedPrompts), mailbox: mailbox}
+	case operation.RestoreArtifact() != nil:
+		checkpointMetadata := operation.RestoreArtifact()
+		verified, err := checkpoint.VerifyArchiveStreaming(checkpointMetadata.ArchivePath)
+		if err != nil {
+			return err
+		}
+		if !(verified.ArchiveSha256 == checkpointMetadata.Sha256 && verified.Manifest.Session.ID == id) {
+			return errors.New("move queue checkpoint verification failed")
+		}
+		captured = &capturedQueue{
+			queuedPrompts: verified.CanonicalSession.QueuedPrompts,
+			mailbox:       verified.CanonicalSession.Mailbox,
+		}
+	default:
+		generation, err := store.LoadSuspendGeneration(id)
+		if err != nil {
+			return err
+		}
+		switch {
+		case generation != nil:
+			queuedPrompts, mailbox, err := c.moveMirrorQueue(operation)
+			if err != nil {
+				return err
+			}
+			captured = &capturedQueue{queuedPrompts: queuedPrompts, mailbox: mailbox}
+		case operation.Queue == core.ResumeQueueDispositionDiscard:
+			captured = &capturedQueue{queuedPrompts: []core.CanonicalQueuedPrompt{}}
+		default:
+			return errors.New("move queue snapshot is missing")
+		}
+	}
+	if captured != nil && operation.Queue == core.ResumeQueueDispositionStart {
+		if err := func() error {
+			startingQueue := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageStarting})
+			defer startingQueue.End()
+			executor.NotifyNotice("Starting queued work")
+			retained := operation.QueueCommandIDsFromPrompts(captured.queuedPrompts)
+			if operation.InPlaceContinuationCommandID != nil {
+				retained[*operation.InPlaceContinuationCommandID] = struct{}{}
+			}
+			operationID := operation.OperationID
+			if err := relay.UpdateCommandRetention(ctx, &operationID, retained, false); err != nil {
+				return err
+			}
+			if operation.QuotaStopReason != nil && !operation.QueueAdmissionFinished {
+				if executor.CancellationRequested() {
+					return errors.New("move cancelled during queue admission; destination retained")
+				}
+				commandID, command, err := quotaMoveContinuationCommand(operation)
+				if err != nil {
+					return err
+				}
+				// The destination store is pinned above before any submission.
+				// Its durable ledger deduplicates this operation across retries,
+				// including a crash after acceptance but before our next save.
+				if _, err := relay.SubmitAccepted(ctx, commandID, command); err != nil {
+					if !isSupersededChildQuotaContinuation(c.State.Subagents.ContainsKey(id), err) {
+						return err
+					}
+					slog.Info("worker rejected superseded child quota continuation", "session_id", id, "error", err.Error())
+				}
+			}
+			heldPrompt := ""
+			hasHeldPrompt := false
+			if steering := relay.OperationalState().Steering; steering != nil {
+				heldPrompt, hasHeldPrompt = steering.UncertainHeldPrompt()
+			}
+			for i := range captured.queuedPrompts {
+				queued := &captured.queuedPrompts[i]
+				if hasHeldPrompt && heldPrompt == queued.CommandID {
+					continue
+				}
+				if executor.CancellationRequested() {
+					return errors.New("move cancelled during queue admission; destination retained")
+				}
+				var command core.RelayCommand
+				switch queued.Kind.Kind {
+				case core.CanonicalQueuedCommandKindSetConfig:
+					command = core.RelayCommandSetConfig{Key: queued.Kind.Key, Value: queued.Kind.Value}
+				default:
+					blocks := make([]acpschema.ContentBlock, 0, len(queued.Content))
+					for _, content := range queued.Content {
+						var block acpschema.ContentBlock
+						if err := json.Unmarshal(content, &block); err != nil {
+							return err
+						}
+						blocks = append(blocks, block)
+					}
+					command = core.RelayCommandPrompt{Prompt: blocks}
+				}
+				if _, err := relay.SubmitAccepted(ctx, queued.CommandID, command); err != nil {
+					return err
+				}
+			}
+			return nil
+		}(); err != nil {
+			return err
+		}
+	}
+	// Mail joins behind the admitted queue, whichever way the queue went:
+	// discarding queued prompts never discards messages sent to the session.
+	if captured != nil {
+		for _, mail := range deferredMailCommandsFromMailbox(captured.mailbox) {
+			if executor.CancellationRequested() {
+				return errors.New("move cancelled during queue admission; destination retained")
+			}
+			if _, err := relay.SubmitAccepted(ctx, mail.V0, mail.V1); err != nil {
+				return err
+			}
+		}
+	}
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindQueueAdmissionFinished})
+	if err := store.FinishMoveQueueAdmission(operation); err != nil {
+		return err
+	}
+	RestoreMoveQueueHold(operation)
+	queueSentence := "Queued work was accepted."
+	if operation.Queue == core.ResumeQueueDispositionDiscard {
+		queueSentence = "Queued work was discarded; ready and idle."
+	}
+	sourceProfile := operation.SourceProfileID
+	sourceTarget := operation.SourceTargetTemplateID
+	destinationProfile := *operation.Selection.ProfileID
+	destinationTarget := *operation.Selection.TargetTemplateID
+	// The two moves are different events for the person reading the
+	// conversation: one rebuilt the environment, the other kept it.
+	var text string
+	switch {
+	case operation.QuotaStopReason != nil:
+		text = fmt.Sprintf("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. %s",
+			sourceProfile, destinationProfile, *operation.QuotaStopReason, queueSentence)
+	case operation.InPlace:
+		text = fmt.Sprintf("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. %s The interrupted prompt was not replayed.",
+			sourceProfile, sourceTarget, destinationProfile, destinationTarget, queueSentence)
+	default:
+		text = fmt.Sprintf("Moved from %s / %s to %s / %s in a fresh environment. %s The interrupted prompt was not replayed.",
+			sourceProfile, sourceTarget, destinationProfile, destinationTarget, queueSentence)
+	}
+	if _, err := relay.Submit(ctx, fmt.Sprintf("%s-notice", operation.OperationID), core.RelayCommandRecordNotice{Text: text}); err != nil {
+		return err
+	}
+	// Queue completion is already durable. Pin release is cleanup, retried
+	// by ordinary attachment from this operation's finished record.
+	operationID := operation.OperationID
+	if err := relay.UpdateCommandRetention(ctx, &operationID, map[string]struct{}{}, false); err != nil {
+		slog.Warn("Move completed; receipt-pin cleanup will retry on attachment",
+			"operation_id", operation.OperationID,
+			"session_id", operation.Selection.SessionID,
+			"error", err.Error())
+	}
+	return nil
 }
 
 func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.CanonicalQueuedPrompt, *core.CanonicalMailbox, error) {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::move_mirror_queue")
+	id := operation.Selection.SessionID
+	published, err := store.LoadSuspendGeneration(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if published == nil {
+		return nil, nil, errors.New("Move generation intent is missing")
+	}
+	generation := published.Generation
+	source := operation.RecoverySession
+	if source == nil {
+		return nil, nil, errors.New("Move source session is missing")
+	}
+	selection, err := selectRestoreSource(source, &c.Config, restoreScopeFullRestore, &generation)
+	if err != nil {
+		return nil, nil, err
+	}
+	if selection.MirrorFields == nil {
+		return nil, nil, errors.New("Move generation has no worker fields")
+	}
+	fields := selection.MirrorFields
+	materialized, err := store.LoadSessionQueuedPrompts(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	queued, err := transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
+	if err != nil {
+		return nil, nil, err
+	}
+	restoreQueue(&queued, fields.Mailbox.WakePrompts)
+	mailbox := fields.Mailbox.Mailbox
+	return queued, &mailbox, nil
 }
 
 // A captured Move still clones the recorded origin before unpacking the
 // transfer. Check it while the source barrier can still be released.
 func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, manifest *core.ArchiveManifest, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::validate_move_bundle_sources")
+	var target core.TargetTemplate
+	if operation.Selection.TargetTemplateID != nil {
+		target = c.Config.Targets[*operation.Selection.TargetTemplateID]
+	}
+	if target == nil || target.Container() == nil {
+		return nil
+	}
+	origin := ""
+	found := false
+	for i := range manifest.Repositories {
+		candidate := manifest.Repositories[i].Metadata.Origin
+		if candidate != "" && core.IsHostOnlyGitSource(candidate) {
+			origin, found = candidate, true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	var host string
+	if operation.SourceTarget == nil {
+		host = "the source host"
+	} else if sourceHost := core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host; sourceHost != core.LocalStorageHost {
+		host = sourceHost
+	} else {
+		// Read the name of the engine host, outside the source container.
+		command := core.NewCommandSpec("hostname", nil).WithPurpose("identify the source container host")
+		host = "the local container host"
+		if output, err := executor.Execute(&command); err == nil && output.Status == 0 && utf8.Valid(output.Stdout) {
+			if name := strings.TrimSpace(string(output.Stdout)); name != "" {
+				host = name
+			}
+		}
+	}
+	return core.RefusalPrecondition(fmt.Sprintf(
+		"Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.",
+		core.DisplayURL(origin), host, host))
 }
 
 func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core.MoveOperation, preparation *core.MovePreparation, manager *sessionruntime.SessionManagerControl, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::validate_move_generation")
+	id := operation.Selection.SessionID
+	published, err := store.LoadSuspendGeneration(id)
+	if err != nil {
+		return err
+	}
+	if published == nil {
+		return errors.New("Move generation intent is missing")
+	}
+	generation := published.Generation
+	source := operation.RecoverySession
+	if source == nil {
+		return errors.New("Move source session is missing")
+	}
+	guard, err := manager.HoldLiveSync(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer guard.Release()
+	selection, err := selectRestoreSource(source, &c.Config, restoreScopeFullRestore, &generation)
+	if err != nil {
+		return err
+	}
+	if operation.Selection.TargetTemplateID == nil {
+		return errors.New("Move destination target is missing")
+	}
+	if selection.Mirror == nil {
+		return errors.New("selected mirror was not verified")
+	}
+	if err := validateMirrorRestoreLocation(source, &c.Config, *operation.Selection.TargetTemplateID, selection.Mirror.Manifest(), executor); err != nil {
+		return err
+	}
+	prepared, err := c.prepareMirrorArchive(source, &selection, false, nil, guard)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := prepared.Archive.Close(); err != nil {
+			slog.Warn("could not remove the transient mirror archive", "session_id", id, "error", err.Error())
+		}
+	}()
+	validation := *operation
+	record, err := store.LoadPublishedGeneration(id)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return errors.New("Move generation disappeared")
+	}
+	validation.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   prepared.Archive.Path,
+		Sha256:        prepared.Archive.Sha256,
+		CreatedAt:     record.PublishedAt,
+		EventFrontier: prepared.Frontier,
+	}
+	token, hasToken, err := c.githubTokenForRepositoryPreflight(ctx, id)
+	if err != nil {
+		return err
+	}
+	var githubToken *string
+	if hasToken {
+		githubToken = &token
+	}
+	if preparation == nil {
+		preparation = operation.AcceptedPreparation
+	}
+	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
 }
 
 func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken *string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::validate_move_checkpoint")
+	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
+	defer verifying.End()
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return err
+	}
+	current := Controller{Config: config, State: c.State}
+	fingerprint, err := current.moveConfigurationFingerprint(&operation.Selection)
+	if err != nil {
+		return err
+	}
+	if fingerprint != operation.ConfigurationFingerprint {
+		return errors.New("destination configuration changed during move")
+	}
+	id := operation.Selection.SessionID
+	// Rust indexes `self.state.sessions[id]` where it needs the record, which
+	// panics for a missing session; here that is the same point's error.
+	sessionOf := func() (*core.SessionRecord, error) {
+		session := c.State.Sessions.GetShared(id)
+		if session == nil {
+			return nil, fmt.Errorf("unknown session %s", id)
+		}
+		return session, nil
+	}
+	bundleMove := !operation.InPlace
+	skipDaemonCheckpointPreflight := false
+	queueUnchanged := func(actual []string) error {
+		expected := make([]string, 0, len(preparation.QueuedCommands))
+		for i := range preparation.QueuedCommands {
+			expected = append(expected, preparation.QueuedCommands[i].CommandID)
+		}
+		if !slices.Equal(actual, expected) {
+			return errors.New("pending queue changed before checkpoint capture; source retained, confirm Move again")
+		}
+		return nil
+	}
+	if bundleMove || preparation != nil {
+		if snapshot := operation.SourceSnapshot; snapshot != nil {
+			if bundleMove && snapshot.Manifest != nil {
+				manifest := snapshot.Manifest
+				if err := current.validateMoveBundleSources(operation, manifest, executor); err != nil {
+					return err
+				}
+				skipDaemonCheckpointPreflight = true
+				for i := range manifest.Repositories {
+					metadata := &manifest.Repositories[i].Metadata
+					if !(metadata.OriginDelta != nil || metadata.RemoteWorkspace) {
+						skipDaemonCheckpointPreflight = false
+						break
+					}
+				}
+			} else {
+				skipDaemonCheckpointPreflight = true
+			}
+			if preparation != nil {
+				actual := make([]string, 0, len(snapshot.QueuedPrompts))
+				for i := range snapshot.QueuedPrompts {
+					actual = append(actual, snapshot.QueuedPrompts[i].CommandID)
+				}
+				if err := queueUnchanged(actual); err != nil {
+					return err
+				}
+			}
+		} else {
+			session, err := sessionOf()
+			if err != nil {
+				return err
+			}
+			checkpointMetadata := operation.RestoreArtifact()
+			if checkpointMetadata == nil {
+				checkpointMetadata = session.Checkpoint
+			}
+			if checkpointMetadata == nil {
+				return errors.New("no move checkpoint")
+			}
+			verified, err := checkpoint.VerifyArchiveStreaming(checkpointMetadata.ArchivePath)
+			if err != nil {
+				return err
+			}
+			if bundleMove {
+				if err := current.validateMoveBundleSources(operation, &verified.Manifest, executor); err != nil {
+					return err
+				}
+			}
+			if preparation != nil {
+				actual := make([]string, 0, len(verified.CanonicalSession.QueuedPrompts))
+				for i := range verified.CanonicalSession.QueuedPrompts {
+					actual = append(actual, verified.CanonicalSession.QueuedPrompts[i].CommandID)
+				}
+				if err := queueUnchanged(actual); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	session, err := sessionOf()
+	if err != nil {
+		return err
+	}
+	if _, _, err := current.validateMoveDestinationPaths(session, *operation.Selection.TargetTemplateID, executor); err != nil {
+		return err
+	}
+	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
+		preflight, err := c.PreflightResumeRepositorySourcesWithToken(id, *operation.Selection.TargetTemplateID, githubToken, executor)
+		if err != nil {
+			return err
+		}
+		if moved, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved); ok {
+			return fmt.Errorf("destination repository source is missing checkpoint commit %s; source retained", moved.Value.MissingCommit)
+		}
+	}
+	return nil
 }
