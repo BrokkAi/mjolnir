@@ -804,7 +804,33 @@ func run(parsed cli, logFile *string) error {
 // them all. run prints it once the dashboard returns dashboardExitDetached,
 // which runCommand does not pass up yet.
 func detachNotice(sessions detachedSessions) string {
-	panic("unported: mj-cli/src/main.rs detach_notice")
+	stopAll := mjCommand("daemon stop --suspend-sessions")
+	switch sessions := sessions.(type) {
+	case detachedSessionsKnown:
+		if sessions.count == 0 {
+			return fmt.Sprintf(
+				"The Mjolnir daemon is still running with no active sessions. `%s` stops it.",
+				mjCommand("daemon stop"))
+		}
+		plural, verb := "s", ""
+		if sessions.count == 1 {
+			plural, verb = "", "s"
+		}
+		return fmt.Sprintf(
+			"The Mjolnir daemon is still running, and %d active session%s keep%s working; "+
+				"Mjolnir reattaches to them on your next invocation.\n"+
+				"`%s` suspends every session and stops the daemon.",
+			sessions.count, plural, verb, stopAll)
+	case detachedSessionsDaemonNotRunning:
+		return fmt.Sprintf(
+			"The Mjolnir daemon is not running. Sessions whose workers are still running "+
+				"keep working; `%s` suspends them.",
+			stopAll)
+	}
+	return fmt.Sprintf(
+		"Active sessions keep working; Mjolnir reattaches to them on your next invocation.\n"+
+			"`%s` suspends every session and stops the daemon.",
+		stopAll)
 }
 
 // mjCommand is an `mj` command line for this instance, for a message to
@@ -2191,7 +2217,147 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 // starts, keeps this client attached to the daemon while it runs, and
 // detaches when it returns.
 func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, openWorkspaceManager bool, goStart *dashboardGo, updateNotice controller.StartupUpdateNotice, noSplash bool) (dashboardExit, error) {
-	panic("unported: mj-cli/src/main.rs run_workspace_dashboard")
+	resume, err := loadUpgradeResume(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if resume != nil {
+		goStart = nil
+	}
+	interactive := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+	var clientID string
+	if resume != nil {
+		clientID = resume.ClientID
+	} else {
+		workspaceID, err := core.NewWorkspaceID()
+		if err != nil {
+			return nil, err
+		}
+		clientID = fmt.Sprintf("tui-%d-%s", os.Getpid(), workspaceID)
+	}
+	var goMode *tui.GoMode
+	goSetup := false
+	if goStart != nil {
+		mode := goStart.mode
+		goMode, goSetup = &mode, goStart.setup
+	}
+	var screen *dashboardScreen
+	if interactive && !noSplash && resume == nil && splashWanted() {
+		screen, err = enterDashboardScreen()
+		if err != nil {
+			return nil, err
+		}
+	}
+	var resumedWorkspace, requested *string
+	if resume != nil {
+		workspaceID := resume.WorkspaceID
+		resumedWorkspace = &workspaceID
+	} else if requestedWorkspace != nil {
+		name := *requestedWorkspace
+		requested = &name
+	}
+	// A JoinHandle cannot be aborted, so the startup runs under a context
+	// that ends with this function, which is Rust's loading.abort().
+	startupCtx, abortStartup := context.WithCancel(ctx)
+	defer abortStartup()
+	startup := core.Spawn(func() splashLoad[dashboardStartup] {
+		started, err := startDashboard(startupCtx, resumedWorkspace, requested, goMode, clientID, interactive)
+		return splashLoad[dashboardStartup]{value: started, err: err}
+	})
+	// The splash takes the terminal first and plays while startup runs. A
+	// terminal resuming after an upgrade goes straight back to work.
+	var started dashboardStartup
+	if screen != nil {
+		outcome, err := playUntilLoaded(screen, startup, func(started *dashboardStartup) chat.Color {
+			if started.loaded == nil {
+				return chat.ColorReset
+			}
+			return started.loaded.background()
+		})
+		if err != nil {
+			abortStartup()
+			screen.terminal.close()
+			return nil, err
+		}
+		switch outcome.kind {
+		case splashReady:
+			// The dashboard plays the rest of the splash while it starts.
+			started = outcome.value
+			screen.splash = outcome.playback
+		case splashFailed:
+			// Giving the terminal back first puts the error in the normal
+			// scrollback.
+			abortStartup()
+			screen.terminal.close()
+			return nil, outcome.err
+		default:
+			abortStartup()
+			screen.terminal.close()
+			return dashboardExitInterrupted{}, nil
+		}
+	} else {
+		loaded, err := startup.Join(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("dashboard startup task failed: %w", err)
+		}
+		if loaded.err != nil {
+			return nil, loaded.err
+		}
+		started = loaded.value
+	}
+	var startGo *dashboardGo
+	if started.goMode != nil {
+		startGo = &dashboardGo{mode: *started.goMode, setup: goSetup}
+	}
+
+	// Attach only once the dashboard is certain to run, so a startup that
+	// fails or is cancelled never leaves an attachment behind.
+	if err := started.http.Attach(ctx, clientID); err != nil {
+		if screen != nil {
+			screen.terminal.close()
+		}
+		return nil, err
+	}
+	attachmentCtx, cancelAttachment := context.WithCancel(ctx)
+	defer cancelAttachment()
+	attachment := MaintainAttachment(attachmentCtx, clientID)
+	var result dashboardExit
+	var runErr error
+	if started.loaded != nil {
+		if screen == nil {
+			screen, runErr = enterDashboardScreen()
+		}
+		if runErr == nil {
+			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, resume, updateNotice)
+		}
+	} else {
+		printNoninteractiveWelcome()
+		result = dashboardExitNormal{}
+	}
+	dashboardDropFinishedAt := time.Now()
+	// The detach below must run even when the caller's context has ended.
+	teardown := context.WithoutCancel(ctx)
+	attachmentShutdownStartedAt := time.Now()
+	cancelAttachment()
+	if _, err := attachment.Task.Join(teardown); err != nil {
+		slog.Warn("workspace attachment task failed", "error", err.Error())
+	}
+	attachmentShutdown := time.Since(attachmentShutdownStartedAt)
+	detachConnectStartedAt := time.Now()
+	var detachConnect, detachRequest time.Duration
+	currentDaemon, err := connectExistingHTTP(teardown)
+	detachConnect = time.Since(detachConnectStartedAt)
+	if err != nil {
+		slog.Warn("daemon unavailable while dashboard detached", "error", err.Error())
+	} else {
+		detachRequestStartedAt := time.Now()
+		if err := currentDaemon.Detach(teardown, clientID); err != nil {
+			slog.Warn("could not detach dashboard from workspace", "error", err.Error())
+		}
+		detachRequest = time.Since(detachRequestStartedAt)
+	}
+	recordAttachmentTeardown(dashboardDropFinishedAt, attachmentShutdown, detachConnect, detachRequest)
+	return result, runErr
 }
 
 func printNoninteractiveWelcome() {
@@ -2211,7 +2377,78 @@ type dashboardStartup struct {
 // startDashboard connects to the daemon, chooses the workspace, and loads
 // the store. It runs as its own task so the splash can animate meanwhile.
 func startDashboard(ctx context.Context, resumedWorkspace, requestedWorkspace *string, goMode *tui.GoMode, clientID string, interactive bool) (dashboardStartup, error) {
-	panic("unported: mj-cli/src/main.rs start_dashboard")
+	daemon, err := ConnectOrStart(ctx)
+	if err != nil {
+		return dashboardStartup{}, err
+	}
+	defer daemon.Close()
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return dashboardStartup{}, err
+	}
+	workspaces, err := api.ListWorkspaces(ctx)
+	if err != nil {
+		return dashboardStartup{}, err
+	}
+	var selected string
+	switch {
+	case resumedWorkspace != nil && slices.ContainsFunc(workspaces, func(workspace core.WorkspaceRecord) bool {
+		return workspace.ID == *resumedWorkspace
+	}):
+		selected = *resumedWorkspace
+	case goMode != nil:
+		selected, err = resolveGoWorkspace(ctx, api, goMode)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+	case requestedWorkspace != nil:
+		wanted := strings.ToLower(strings.TrimSpace(*requestedWorkspace))
+		index := slices.IndexFunc(workspaces, func(candidate core.WorkspaceRecord) bool {
+			return strings.ToLower(candidate.Name) == wanted
+		})
+		if index < 0 {
+			return dashboardStartup{}, unknownWorkspace(*requestedWorkspace, workspaces)
+		}
+		selected = workspaces[index].ID
+	case len(workspaces) > 0:
+		// The listing is alphabetical; reopen the most recently opened one.
+		// max_by_key keeps the last of equally recent ones.
+		latest := workspaces[0]
+		for _, candidate := range workspaces[1:] {
+			if candidate.LastOpenedAt >= latest.LastOpenedAt {
+				latest = candidate
+			}
+		}
+		selected = latest.ID
+	default:
+		name, err := suggestedWorkspaceName(workspaces)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		created, err := api.CreateWorkspace(ctx, name)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		selected = created.ID
+	}
+	if err := api.TouchWorkspace(ctx, selected); err != nil {
+		return dashboardStartup{}, err
+	}
+	var loaded *loadedDashboard
+	if interactive {
+		// Listed again: choosing may have created a workspace.
+		startupWorkspaces, err := api.ListWorkspaces(ctx)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		startup, err := api.DashboardStartup(ctx, clientID, selected)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		dashboard := loadedDashboardFromDaemon(selected, clientID, startupWorkspaces, startup)
+		loaded = &dashboard
+	}
+	return dashboardStartup{http: api, goMode: goMode, loaded: loaded}, nil
 }
 
 // resolveStoreWorkspace is the id of the workspace requested by name, or of
