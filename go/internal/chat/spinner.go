@@ -121,8 +121,10 @@ func (i SpinnerInk) GoString() string {
 		return "Warm"
 	case SpinnerInkKindHot:
 		return "Hot"
+	case SpinnerInkKindRed:
+		return fmt.Sprintf("Red(%d)", i.Level)
 	}
-	return fmt.Sprintf("Red(%d)", i.Level)
+	panic(fmt.Sprintf("unclassified SpinnerInkKind %d", i.Kind))
 }
 
 // SpinnerRun is one maximal same-ink run of a frame.
@@ -297,6 +299,8 @@ func inkColor(ink SpinnerInk) Color {
 		return palette.Warning
 	case SpinnerInkKindHot:
 		return palette.Error
+	case SpinnerInkKindRed:
+		// The gradient level is computed below.
 	}
 	level := uint16(min(ink.Level, scanRedMax))
 	maximum := uint16(scanRedMax)

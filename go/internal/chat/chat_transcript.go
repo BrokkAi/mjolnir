@@ -881,6 +881,7 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 					notice, hasNotice = "Loading tool details…", true
 				case HydratedToolDetailUnavailable:
 					notice, hasNotice = "Tool details unavailable: "+detail.Reason, true
+				default:
 				}
 				if hasNotice {
 					blank := len(rows) - 1
@@ -1696,6 +1697,7 @@ func (s *ChatState) resolvedAnchor() TranscriptAnchor {
 		if anchor.Entry < len(s.entries) {
 			return anchor
 		}
+	default:
 	}
 	return s.tailViewport(max(s.lastViewportHeight, 1)).top.anchor()
 }
@@ -2250,6 +2252,7 @@ func (s *ChatState) transcriptRowsFrom(start AnchorRow, count int) ([]CopiedRow,
 			case client.EntryCollapseExpanded:
 				entry := s.renderCache.detailEntry(&s.entries[index], collapse)
 				copies = trackTranscriptEntry(entry, width, client.TranscriptRenderModeRich, ToolViewExpanded{}).Copies
+			default:
 			}
 		}
 		for offset, line := range picked {

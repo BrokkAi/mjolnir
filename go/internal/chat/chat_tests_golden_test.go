@@ -93,8 +93,9 @@ func chatActionDebug(action ChatAction) string {
 		return "StartTurnReview"
 	case ChatActionCycleFocus:
 		return fmt.Sprintf("CycleFocus { reverse: %t }", action.Reverse)
+	default:
+		return fmt.Sprintf("%#v", action)
 	}
-	return fmt.Sprintf("%#v", action)
 }
 
 func chatActionsDebug(actions []ChatAction) string {

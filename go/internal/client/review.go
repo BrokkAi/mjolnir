@@ -5,6 +5,7 @@
 package client
 
 import (
+	"fmt"
 	"iter"
 	"path/filepath"
 	"strings"
@@ -124,8 +125,9 @@ func (v RuntimeReviewView) IsWorking() bool {
 	case core.TurnReviewPhaseCapturingDelta, core.TurnReviewPhaseLaunchingReviewer,
 		core.TurnReviewPhaseWritingBrief, core.TurnReviewPhaseRunning:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // ActivityLabel is a compact activity label for session lists and headers;
@@ -144,8 +146,11 @@ func (v RuntimeReviewView) ActivityLabel() (string, bool) {
 			return "Findings", true
 		case core.ReviewVerdictFailed:
 			return "Review failed", true
+		case nil, core.ReviewVerdictClean:
+			return "Review complete", true
 		}
-		return "Review complete", true
+		panic(fmt.Sprintf("unclassified ReviewVerdict %T", phase.Verdict))
+	default:
 	}
 	if len(v.Questions) > 0 {
 		return "Question", true

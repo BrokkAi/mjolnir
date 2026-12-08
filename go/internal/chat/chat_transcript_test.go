@@ -2416,6 +2416,7 @@ func debugChatAction(action ChatAction) string {
 		return "OpenLink(" + debugString(action.URL) + ")"
 	case ChatActionCopyLink:
 		return "CopyLink(" + debugString(action.URL) + ")"
+	default:
+		return fmt.Sprintf("%#v", action)
 	}
-	return fmt.Sprintf("%#v", action)
 }

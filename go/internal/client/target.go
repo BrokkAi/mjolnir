@@ -35,8 +35,9 @@ func ManagedWorktreeTarget(template core.TargetTemplate) (core.ManagedWorktreeTa
 		// decides whether a resume stays put.
 		sshArgs := core.SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile)
 		return core.ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: sshArgs}, nil
+	default:
+		return nil, errors.New("managed raw worktrees require a bare target")
 	}
-	return nil, errors.New("managed raw worktrees require a bare target")
 }
 
 // ResumePlan is what a resume has to do to the session record before it
@@ -168,6 +169,7 @@ func resumeNeedsDaemonDecision(session *core.SessionRecord, checkout core.Checko
 	switch session.Target.(type) {
 	case core.TargetLocatorSshBare, core.TargetLocatorSshHostBare:
 		return true
+	default:
 	}
 	_, sshBare := config.Targets[session.TargetTemplateID].(core.TargetTemplateSshBare)
 	return sshBare
