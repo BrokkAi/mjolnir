@@ -3087,6 +3087,8 @@ if owner == 'login':
     // Where the scenario is, for the report if it times out.
     let progress = std::sync::Mutex::new(String::new());
     let note = |text: String| *progress.lock().unwrap() = text;
+    // Processes the scenario waits on, whoever their parent is by then.
+    let recorded = std::sync::Mutex::new(Vec::<u32>::new());
     let deadline = Instant::now() + Duration::from_secs(30);
     let data = storage.path().join("data");
     let (metadata, endpoint) = loop {
@@ -3141,6 +3143,7 @@ if owner == 'login':
                     eprintln!("login ending={ending}: helper {pid} belongs to the daemon");
                     other_probes.push(stream);
                 };
+                recorded.lock().unwrap().push(pid.try_into().unwrap());
                 note("the preparation helper is connected; ending the login".into());
                 eprintln!("login ending={ending}: helper connected");
                 assert_eq!(
@@ -3220,6 +3223,7 @@ if owner == 'login':
                         .unwrap()
                         .parse()
                         .unwrap();
+                    recorded.lock().unwrap().push(child.try_into().unwrap());
                     if mode == 1 {
                         // Fill the PTY input while the harness is not reading;
                         // disconnect must still reach the process-group owner.
@@ -3325,13 +3329,14 @@ if owner == 'login':
                 ),
                 Err(error) => (String::new(), format!("could not run ps: {error}")),
             };
-            let rows: Vec<(u32, u32, &str)> = listing
+            let rows: Vec<(u32, u32, u32, &str)> = listing
                 .lines()
                 .filter_map(|line| {
                     let mut fields = line.split_whitespace();
                     let pid = fields.next()?.parse().ok()?;
                     let parent = fields.next()?.parse().ok()?;
-                    Some((pid, parent, line))
+                    let group = fields.next()?.parse().ok()?;
+                    Some((pid, parent, group, line))
                 })
                 .collect();
             let mut family = vec![daemon_pid];
@@ -3340,20 +3345,23 @@ if owner == 'login':
             while next < family.len() {
                 let owner = family[next];
                 next += 1;
-                for (pid, parent, line) in &rows {
+                for (pid, parent, _, line) in &rows {
                     if *parent == owner {
                         family.push(*pid);
                         processes.push(*line);
                     }
                 }
             }
-            // A helper whose parent already exited belongs to no family.
+            // A process whose parent already exited belongs to no family, so
+            // look up the ones the scenario recorded, and their groups, directly.
+            let recorded = recorded.lock().unwrap();
             processes.extend(
                 rows.iter()
-                    .filter(|(pid, _, line)| {
-                        !family.contains(pid) && line.contains("preparation.py")
+                    .filter(|(pid, _, group, _)| {
+                        !family.contains(pid)
+                            && (recorded.contains(pid) || recorded.contains(group))
                     })
-                    .map(|(_, _, line)| *line),
+                    .map(|(_, _, _, line)| *line),
             );
             let processes = processes.join("\n");
             panic!(
