@@ -210,6 +210,20 @@ pub fn refused_login_message(profile_id: &str) -> String {
     format!("login refused; automatic renewal failed; run `mj login --profile {profile_id}`")
 }
 
+/// What the person sees when the provider refused a refresh token and the
+/// daemon stopped sending it: the cause as far as it is known (an HTTP 4xx
+/// answer says nothing more), and what to do.
+pub fn renewal_refused_message(profile_id: &str, status: Option<u16>) -> String {
+    match status {
+        Some(status) => format!(
+            "automatic renewal was refused by the provider (HTTP {status}); sign in again with `mj login --profile {profile_id}`"
+        ),
+        None => format!(
+            "automatic renewal was refused by the provider's sign-in policy; sign in again with `mj login --profile {profile_id}`"
+        ),
+    }
+}
+
 impl ProfileQuota {
     /// The primary seven-day allowance used for weekly pace and tank summaries.
     /// Prefers an unscoped weekly window; for Antigravity (which only reports

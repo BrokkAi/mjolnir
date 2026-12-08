@@ -268,12 +268,25 @@ impl QuotaReportPublication {
         check: ClaudeGrantCheck,
         rejected: bool,
     ) -> bool {
-        let error = (rejected
-            && matches!(
-                check,
-                ClaudeGrantCheck::Failed | ClaudeGrantCheck::Waiting { due_at_ms: None }
-            ))
-        .then(|| mj_client::quota::refused_login_message(profile_id));
+        // A refused renewal needs no session to say so: the provider refused
+        // the refresh token, and the person has to sign in. Otherwise a failed
+        // renewal is shown once a session was refused on this login.
+        let error = match check {
+            ClaudeGrantCheck::Refused { kind } => Some(match kind {
+                claude_usage::RefusalKind::Http(status) => {
+                    mj_client::quota::renewal_refused_message(profile_id, Some(status))
+                }
+                claude_usage::RefusalKind::SignInPolicy => {
+                    mj_client::quota::renewal_refused_message(profile_id, None)
+                }
+            }),
+            ClaudeGrantCheck::Failed | ClaudeGrantCheck::Waiting { due_at_ms: None }
+                if rejected =>
+            {
+                Some(mj_client::quota::refused_login_message(profile_id))
+            }
+            _ => None,
+        };
         if self.login_error == error {
             return false;
         }
@@ -591,6 +604,10 @@ pub enum ClaudeGrantCheck {
     Renewed { due_at_ms: Option<i64> },
     /// The refresh failed. The error is already logged with its safe category.
     Failed,
+    /// The provider refused this login's refresh token (HTTP 400, 401 or 403,
+    /// or the warning that it was consumed). It is not sent again until the
+    /// stored login changes; the person has to sign in again.
+    Refused { kind: claude_usage::RefusalKind },
 }
 
 /// Renew a Claude profile's grant ahead of its expiry (#1490). The daemon is
@@ -666,6 +683,13 @@ pub async fn refresh_claude_grant(
         }
         // Due, but a handoff is waiting: the next daemon decides again.
         Ok(claude_usage::GrantRefresh::Deferred) => ClaudeGrantCheck::Deferred,
+        Ok(claude_usage::GrantRefresh::Refused { kind }) => {
+            tracing::warn!(
+                profile_id = %request.profile_id,
+                "the provider refused the Claude refresh token; renewal waits for the login to change"
+            );
+            ClaudeGrantCheck::Refused { kind }
+        }
         Ok(claude_usage::GrantRefresh::Current { due_at_ms }) => ClaudeGrantCheck::Waiting {
             due_at_ms: Some(due_at_ms),
         },
@@ -1310,6 +1334,8 @@ fn codex_login_needs_refresh(
             .zip(last_refresh_millis)
             .map(|(expiry, refreshed)| expiry.saturating_sub(refreshed)),
         refusal: Refusal::None,
+        refresh_fingerprint: None,
+        refused_fingerprint: None,
     };
     refresh_decision(rule, &facts, now_millis, Admission::Open, Some(&facts))
         == RefreshDecision::Exchange
@@ -1409,6 +1435,8 @@ impl KimiCredentials {
             expires_at_ms: (self.expires_at != 0).then(|| self.expires_at.saturating_mul(1000)),
             lifetime_ms: Some(self.expires_in.saturating_mul(1000)),
             refusal,
+            refresh_fingerprint: None,
+            refused_fingerprint: None,
         }
     }
 }

@@ -471,6 +471,8 @@ pub(super) async fn renew_claude_grant_when_due(
     updates: Option<tokio::sync::mpsc::Sender<QuotaUpdate>>,
 ) {
     let mut previous_due_at_ms = None;
+    // Whether the last check was a refusal, so the end of one is announced.
+    let mut was_refused = false;
     loop {
         let (current, rejected_logins) = {
             let batch = batches.borrow_and_update();
@@ -501,6 +503,22 @@ pub(super) async fn renew_claude_grant_when_due(
             &rejected_logins,
         )
         .await;
+        // The refusal itself is recorded by the slot's renewal owner; this only
+        // tells the person, and tells them no more once the login changed.
+        let is_refused = matches!(
+            check,
+            mj_controller::quota::ClaudeGrantCheck::Refused { .. }
+        );
+        // A failed or deferred check says nothing about the refusal.
+        let settled = !matches!(
+            check,
+            mj_controller::quota::ClaudeGrantCheck::Failed
+                | mj_controller::quota::ClaudeGrantCheck::Deferred
+        );
+        let refusal_news = is_refused || (was_refused && settled);
+        if settled {
+            was_refused = is_refused;
+        }
         let due_at_ms = match check {
             mj_controller::quota::ClaudeGrantCheck::Waiting { due_at_ms }
             | mj_controller::quota::ClaudeGrantCheck::Renewed { due_at_ms } => due_at_ms,
@@ -520,6 +538,7 @@ pub(super) async fn renew_claude_grant_when_due(
             )
             && (!rejected_logins.is_empty()
                 || login_changed
+                || refusal_news
                 || matches!(
                     check,
                     mj_controller::quota::ClaudeGrantCheck::Renewed { .. }

@@ -5,15 +5,15 @@
 //! this module independent from the UI state machine so the parser can be
 //! tested against captured command output without spawning `claude`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use mj_core::credentials::{
     Admission, GrantFacts, RefreshDecision, RefreshRule, Refusal, exchange_renewed,
-    refresh_decision, refresh_due_at,
+    refresh_decision, refresh_due_at, refresh_token_fingerprint,
 };
 use serde_json::Value;
 
@@ -57,6 +57,10 @@ pub enum ClaudeUsageError {
     NotSignedIn,
     LoginExpired,
     Refresh(String),
+    /// The provider refused the refresh token: HTTP 400, 401 or 403 from the
+    /// exchange, or Claude Code's warning that the token was consumed. The
+    /// same token is not sent again until the stored login changes.
+    RefreshRefused(RefusalKind, String),
     Query(String),
     Parse,
     /// The endpoint answered 429. The delay is what `Retry-After` asked for,
@@ -70,12 +74,26 @@ impl fmt::Display for ClaudeUsageError {
             Self::TimedOut => write!(f, "claude /usage timed out"),
             Self::NotSignedIn => write!(f, "Claude Code is not signed in"),
             Self::LoginExpired => write!(f, "{LOGIN_EXPIRED}"),
-            Self::Refresh(error) => write!(f, "refresh Claude login: {error}"),
+            Self::Refresh(error) | Self::RefreshRefused(_, error) => {
+                write!(f, "refresh Claude login: {error}")
+            }
             Self::Query(error) => write!(f, "query Claude usage: {error}"),
             Self::Parse => write!(f, "could not parse claude /usage output"),
             Self::RateLimited(_) => write!(f, "rate limited"),
         }
     }
+}
+
+/// How the provider refused a refresh token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// The token exchange answered this HTTP status: 400, 401 or 403. The
+    /// status alone does not say why (a spent or revoked grant, and a rejected
+    /// client ID, answer alike).
+    Http(u16),
+    /// The exchange succeeded and the organization's sign-in policy refused the
+    /// new login, which consumed the refresh token.
+    SignInPolicy,
 }
 
 /// Whether the usage query asks the CLI directly: macOS, where the login lives
@@ -452,66 +470,42 @@ async fn refresh_and_retry(
     rejected_token: Option<String>,
     launcher: ClaudeLauncher,
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
-    let program = launcher.locate(&environment).await?;
-    // Held until the renewal has persisted the new login, even if this
-    // future is dropped (see `run_claude_refresh`).
-    let admission = admit_renewal(crate::upgrade::gate())?;
+    // The usage query renews through the same owner as the daemon's scheduled
+    // check: one function per login slot may spend this refresh token.
     let source = LoginSource::File { home: home.clone() };
-    let locks = source.lock().await?;
-    let active = read_credentials(&home).await?;
-    // A usage request renews no earlier than it must: the login it reads again
-    // under the lock is reused unless it expired, was refused or has no token.
-    let now_ms = mj_core::clock::epoch_millis();
-    let rule = RefreshRule::AT_EXPIRY;
-    let facts = |credentials: &Value, refusal: Refusal| GrantFacts {
-        refreshable: true,
-        expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
-        lifetime_ms: None,
-        refusal,
-    };
-    // This request got here because the login was expired or refused.
-    let first = GrantFacts {
-        refusal: Refusal::Refused,
-        ..facts(&active, Refusal::Refused)
-    };
-    let token = oauth_access_token(&active, now_ms).ok();
-    let refusal = match token {
-        Some(token) if rejected_token.as_deref() != Some(token) => Refusal::None,
-        _ => Refusal::Refused,
-    };
-    match refresh_decision(
-        rule,
-        &first,
-        now_ms,
-        Admission::Open,
-        Some(&facts(&active, refusal)),
-    ) {
-        RefreshDecision::Reuse => {
-            let token = token.ok_or_else(|| {
-                ClaudeUsageError::Refresh("the reread login has no usable access token".into())
-            })?;
-            drop(locks);
-            return query_api(client, usage_url, token, &active).await;
-        }
-        RefreshDecision::Exchange => {}
-        RefreshDecision::Wait { .. } | RefreshDecision::Lock | RefreshDecision::Defer(_) => {
-            return Err(ClaudeUsageError::Refresh(
-                "the renewal decision did not follow the lock".into(),
-            ));
-        }
-    }
-    let credentials = renew_locked(
-        active,
+    let found = renew_login(
         &source,
+        Reason::Usage {
+            rejected_token: rejected_token.as_deref(),
+        },
+        mj_core::clock::epoch_millis(),
         environment,
         executor,
-        Renewal {
-            _locks: locks,
-            _admission: admission,
-            program,
-        },
+        &launcher,
+        crate::upgrade::gate(),
     )
     .await?;
+    let credentials = match found {
+        Found::Renewed { credentials, .. } => credentials,
+        // Not due after all: another process replaced the login first.
+        Found::Current { .. } => read_credentials(&home).await?,
+        Found::NotRefreshable => {
+            return Err(ClaudeUsageError::Refresh(
+                "the login has no refresh token to renew".into(),
+            ));
+        }
+        Found::Deferred => {
+            return Err(ClaudeUsageError::Refresh(
+                "the login renewal waits for the daemon handoff".into(),
+            ));
+        }
+        Found::Refused(kind) => {
+            return Err(ClaudeUsageError::RefreshRefused(
+                kind,
+                kind.describe().to_owned(),
+            ));
+        }
+    };
     let token = oauth_access_token(&credentials, mj_core::clock::epoch_millis())
         .map_err(|error| ClaudeUsageError::Refresh(error.to_string()))?;
     query_api(client, usage_url, token, &credentials).await
@@ -528,6 +522,8 @@ pub fn grant_due_at(expires_at_ms: i64) -> i64 {
             expires_at_ms: Some(expires_at_ms),
             lifetime_ms: None,
             refusal: Refusal::None,
+            refresh_fingerprint: None,
+            refused_fingerprint: None,
         },
     )
     .unwrap_or(i64::MAX)
@@ -549,6 +545,9 @@ pub enum GrantRefresh {
     /// Due, but a daemon handoff is waiting. The renewal did not start; the
     /// next daemon decides again from the file.
     Deferred,
+    /// The provider refused this login's refresh token, now or on an earlier
+    /// check. It is not sent again until the stored login changes.
+    Refused { kind: RefusalKind },
     /// The login was renewed, by this call or by another daemon that held the
     /// native lock first. `expires_at_ms` is the new expiry.
     Renewed {
@@ -560,7 +559,7 @@ pub enum GrantRefresh {
 pub struct GrantRefreshTrigger<'a> {
     pub now_ms: i64,
     /// Identity of the access token used by the authentication-failed turn.
-    pub rejected_logins: &'a std::collections::BTreeSet<String>,
+    pub rejected_logins: &'a BTreeSet<String>,
 }
 
 /// Renew the profile's login when refused or when less than
@@ -577,46 +576,185 @@ pub async fn refresh_grant_if_due(
     gate: &Arc<crate::upgrade::Gate>,
     trigger: GrantRefreshTrigger<'_>,
 ) -> Result<GrantRefresh, ClaudeUsageError> {
-    let GrantRefreshTrigger {
-        now_ms,
-        rejected_logins,
-    } = trigger;
-    let rule = claude_refresh_rule();
+    let found = renew_login(
+        &source,
+        Reason::Scheduled {
+            rejected_logins: trigger.rejected_logins,
+        },
+        trigger.now_ms,
+        environment,
+        executor,
+        launcher,
+        gate,
+    )
+    .await?;
+    Ok(match found {
+        Found::NotRefreshable => GrantRefresh::NotRefreshable,
+        Found::Current { due_at_ms } => GrantRefresh::Current { due_at_ms },
+        Found::Deferred => GrantRefresh::Deferred,
+        Found::Refused(kind) => GrantRefresh::Refused { kind },
+        Found::Renewed {
+            by_this_call,
+            credentials,
+        } => GrantRefresh::Renewed {
+            by_this_call,
+            expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
+        },
+    })
+}
+
+/// Why a renewal is asked for: it sets the rule and the evidence of refusal.
+#[derive(Clone, Copy)]
+enum Reason<'a> {
+    /// The daemon's scheduled check: due ahead of expiry, or when a session's
+    /// turn was refused on this login.
+    Scheduled {
+        rejected_logins: &'a BTreeSet<String>,
+    },
+    /// A usage request found the login expired or refused.
+    Usage { rejected_token: Option<&'a str> },
+}
+
+/// What the renewal owner found.
+enum Found {
+    NotRefreshable,
+    Current {
+        due_at_ms: i64,
+    },
+    Deferred,
+    Renewed {
+        by_this_call: bool,
+        credentials: Value,
+    },
+    Refused(RefusalKind),
+}
+
+impl RefusalKind {
+    /// What the notice and the log say, without anything the provider sent.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Http(400) => "the provider refused the refresh token (HTTP 400)",
+            Self::Http(401) => "the provider refused the refresh token (HTTP 401)",
+            Self::Http(_) => "the provider refused the refresh token (HTTP 403)",
+            Self::SignInPolicy => {
+                "the provider's sign-in policy refused the renewed login, which consumed the refresh token"
+            }
+        }
+    }
+}
+
+/// The one record of a login slot: the refresh token the provider refused, and
+/// how. It lives in this process's memory, so a restarted daemon (an upgrade
+/// that fixed a client ID, say) tries once more and records it again.
+#[derive(Default)]
+struct SlotRecord {
+    refused: Option<(u64, RefusalKind)>,
+}
+
+type Slots = std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<SlotRecord>>>>;
+
+static SLOTS: OnceLock<Slots> = OnceLock::new();
+
+/// The slot's record, keyed by the canonical directory of its credential file,
+/// the one `lock_slot` names: two profile ids on one home share it. Holding
+/// its lock is holding the slot's renewal: the daemon has one place that can
+/// spend a Claude refresh token, whichever path asked.
+async fn slot_record(
+    source: &LoginSource,
+) -> Result<Arc<tokio::sync::Mutex<SlotRecord>>, ClaudeUsageError> {
+    let marker = source.marker();
+    let directory = marker.parent().map(PathBuf::from).unwrap_or_default();
+    let canonical = tokio::fs::canonicalize(&directory)
+        .await
+        .unwrap_or(directory);
+    let key = mj_core::credentials::lock_slot(mj_core::config::HarnessKind::Claude, &canonical)
+        .map(|spec| spec.home)
+        .unwrap_or(canonical);
+    let mut slots = SLOTS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("login slots poisoned");
+    Ok(slots.entry(key).or_default().clone())
+}
+
+/// The slot's only renewer. It takes the slot, then the native locks, rereads
+/// the login, asks [`refresh_decision`], exchanges, and records a refusal: all
+/// callers, the scheduled check and the usage query, go through here.
+async fn renew_login(
+    source: &LoginSource,
+    reason: Reason<'_>,
+    now_ms: i64,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    launcher: &ClaudeLauncher,
+    gate: &Arc<crate::upgrade::Gate>,
+) -> Result<Found, ClaudeUsageError> {
+    let slot = slot_record(source).await?;
+    let mut record = slot.lock().await;
+    let rule = match reason {
+        Reason::Scheduled { .. } => claude_refresh_rule(),
+        Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
+    };
     let started = std::time::Instant::now();
     // Whether this process could spend the login, and when it is due. A
-    // refresh token the login lacks, or an expiry it does not name, leaves
-    // nothing to renew.
-    let facts = |credentials: &Value, at_ms: i64| -> GrantFacts {
+    // refresh token the login lacks, or (for the scheduled check) an expiry it
+    // does not name, leaves nothing to renew.
+    let facts = |credentials: &Value, at_ms: i64, refused: Option<u64>| -> GrantFacts {
         let expires_at_ms = credentials.get("claudeAiOauth").and_then(oauth_expires_at);
-        let refused = oauth_access_token(credentials, at_ms)
-            .ok()
-            .is_some_and(|token| {
+        let token = oauth_access_token(credentials, at_ms).ok();
+        let access_refused = match reason {
+            Reason::Scheduled { rejected_logins } => token.is_some_and(|token| {
                 rejected_logins.contains(&mj_core::credentials::credential_fingerprint(
                     token.as_bytes(),
                 ))
-            });
+            }),
+            Reason::Usage { rejected_token } => token.is_none() || token == rejected_token,
+        };
         GrantFacts {
-            refreshable: oauth_has_refresh_token(credentials) && expires_at_ms.is_some(),
+            refreshable: oauth_has_refresh_token(credentials)
+                && (expires_at_ms.is_some() || matches!(reason, Reason::Usage { .. })),
             expires_at_ms,
             lifetime_ms: None,
-            refusal: if refused {
+            refusal: if access_refused {
                 Refusal::Refused
             } else {
                 Refusal::None
             },
+            refresh_fingerprint: credentials
+                .pointer("/claudeAiOauth/refreshToken")
+                .and_then(Value::as_str)
+                .filter(|token| !token.is_empty())
+                .map(refresh_token_fingerprint),
+            refused_fingerprint: refused,
         }
     };
     let credentials = match source.read().await {
         Ok(credentials) => credentials,
-        Err(ClaudeUsageError::NotSignedIn) => return Ok(GrantRefresh::NotRefreshable),
+        Err(ClaudeUsageError::NotSignedIn) => return Ok(Found::NotRefreshable),
         Err(error) => return Err(error),
     };
-    let first = facts(&credentials, now_ms);
+    // A changed login is not the one that was refused: the record ends.
+    let current = facts(&credentials, now_ms, None).refresh_fingerprint;
+    if record
+        .refused
+        .is_some_and(|(refused, _)| Some(refused) != current)
+    {
+        record.refused = None;
+    }
+    let refused = |record: &SlotRecord| record.refused.map(|(fingerprint, _)| fingerprint);
+    let refusal_kind = |record: &SlotRecord| {
+        record
+            .refused
+            .map(|(_, kind)| kind)
+            .unwrap_or(RefusalKind::Http(0))
+    };
+    let first = facts(&credentials, now_ms, refused(&record));
     match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
-        RefreshDecision::Wait { due_at_ms: None } => return Ok(GrantRefresh::NotRefreshable),
+        RefreshDecision::Wait { due_at_ms: None } => return Ok(Found::NotRefreshable),
         RefreshDecision::Wait {
             due_at_ms: Some(due_at_ms),
-        } => return Ok(GrantRefresh::Current { due_at_ms }),
+        } => return Ok(Found::Current { due_at_ms }),
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(&record))),
         RefreshDecision::Lock => {}
         RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
             return Err(ClaudeUsageError::Refresh(
@@ -636,7 +774,7 @@ pub async fn refresh_grant_if_due(
             tracing::debug!(%error, "deferring the Claude login renewal until after the daemon handoff");
             // The gate refused: the decision names the deferral.
             return match refresh_decision(rule, &first, now_ms, Admission::Draining, None) {
-                RefreshDecision::Defer(_) => Ok(GrantRefresh::Deferred),
+                RefreshDecision::Defer(_) => Ok(Found::Deferred),
                 _ => Err(error),
             };
         }
@@ -646,22 +784,17 @@ pub async fn refresh_grant_if_due(
     // The wait for the lock took time: the reread login is judged at the moment
     // it was read, not at the moment the check began.
     let locked_ms = now_ms.saturating_add(started.elapsed().as_millis() as i64);
-    match refresh_decision(
-        rule,
-        &first,
-        locked_ms,
-        Admission::Open,
-        Some(&facts(&active, locked_ms)),
-    ) {
-        RefreshDecision::Wait { .. } => return Ok(GrantRefresh::NotRefreshable),
+    let locked = facts(&active, locked_ms, refused(&record));
+    match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
+        RefreshDecision::Wait { .. } => return Ok(Found::NotRefreshable),
+        // Another daemon or Claude Code renewed it while this one waited.
         RefreshDecision::Reuse => {
-            // Another daemon or Claude Code renewed it while this one waited.
-            let expires_at_ms = active.get("claudeAiOauth").and_then(oauth_expires_at);
-            return Ok(GrantRefresh::Renewed {
+            return Ok(Found::Renewed {
                 by_this_call: false,
-                expires_at_ms,
+                credentials: active,
             });
         }
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(&record))),
         RefreshDecision::Exchange => {}
         RefreshDecision::Lock | RefreshDecision::Defer(_) => {
             return Err(ClaudeUsageError::Refresh(
@@ -669,16 +802,29 @@ pub async fn refresh_grant_if_due(
             ));
         }
     }
+    let spent = locked.refresh_fingerprint;
     let renewal = Renewal {
         _locks: locks,
         _admission: admission,
         program,
     };
-    let renewed = renew_locked(active, &source, environment, executor, renewal).await?;
-    Ok(GrantRefresh::Renewed {
-        by_this_call: true,
-        expires_at_ms: renewed.get("claudeAiOauth").and_then(oauth_expires_at),
-    })
+    match renew_locked(active, source, environment, executor, renewal).await {
+        Ok(credentials) => {
+            record.refused = None;
+            Ok(Found::Renewed {
+                by_this_call: true,
+                credentials,
+            })
+        }
+        // The provider refused the token. It is recorded while this function
+        // still owns the slot, so no other path can send it first.
+        Err(ClaudeUsageError::RefreshRefused(kind, error)) if spent.is_some() => {
+            tracing::warn!(%error, "the provider refused the Claude refresh token; it is not sent again until the login changes");
+            record.refused = spent.map(|fingerprint| (fingerprint, kind));
+            Ok(Found::Refused(kind))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Where the login a renewal works on is kept, and how Claude Code is told to
@@ -699,15 +845,19 @@ pub enum LoginSource {
 }
 
 impl LoginSource {
-    /// Take the native refresh locks every writer of this login takes.
-    async fn lock(&self) -> Result<mj_core::credentials::CredentialWriteGuard, ClaudeUsageError> {
-        let marker = match self {
+    /// The credential file whose directory names the slot and carries its locks.
+    fn marker(&self) -> PathBuf {
+        match self {
             Self::File { home } => home.join(".credentials.json"),
             Self::Keychain { lock_marker, .. } => lock_marker.clone(),
-        };
+        }
+    }
+
+    /// Take the native refresh locks every writer of this login takes.
+    async fn lock(&self) -> Result<mj_core::credentials::CredentialWriteGuard, ClaudeUsageError> {
         mj_core::credentials::CredentialWriteGuard::acquire(
             mj_core::config::HarnessKind::Claude,
-            &marker,
+            &self.marker(),
         )
         .await
         .map_err(|error| ClaudeUsageError::Refresh(error.to_string()))
@@ -914,35 +1064,66 @@ fn successful_refresh_output(output: CommandOutput) -> Result<(), ClaudeUsageErr
             .into_iter()
             .find_map(claude_refresh_failure_category);
         let detail = category
-            .map(|category| format!(": {category}"))
+            .map(|category| format!(": {}", category.text))
             .unwrap_or_default();
-        Err(ClaudeUsageError::Refresh(format!(
+        let message = format!(
             "Claude auth login exited with status {}{detail}",
             output.status,
-        )))
+        );
+        Err(match category.and_then(|category| category.refusal) {
+            Some(kind) => ClaudeUsageError::RefreshRefused(kind, message),
+            None => ClaudeUsageError::Refresh(message),
+        })
     }
 }
 
-fn claude_refresh_failure_category(bytes: &[u8]) -> Option<&'static str> {
-    // Native auth login prints `Login failed: ${error.message}`. Axios can
-    // also dump request bodies containing tokens: never return captured text.
-    // Match complete status messages so token text or e.g. 4010 is not a status.
+/// What Claude Code's failed `auth login` said, as fixed text.
+#[derive(Clone, Copy)]
+struct FailureCategory {
+    text: &'static str,
+    /// Set when the provider refused the refresh token: it is not retried.
+    refusal: Option<RefusalKind>,
+}
+
+/// Classify a failed refresh-token login by its output. Claude Code 2.1.326
+/// (the pin) writes `Couldn't log in: ${error.message}`; for the provider's
+/// 4xx answers the message is `Request failed with status code N`, whatever the
+/// OAuth error code (a spent grant and a rejected client ID alike), which it
+/// does not print. Only 400, 401 and 403 are refusals; a 5xx, DNS or connection
+/// failure is retried at the interval. The one grant-specific text is the
+/// warning appended when the exchange worked and the organization refused the
+/// new login. Evidence: `.agents/docs/login-model/claude-refresh-failure-output.md`.
+fn claude_refresh_failure_category(bytes: &[u8]) -> Option<FailureCategory> {
+    // Axios can also dump request bodies containing tokens: never return
+    // captured text. Match complete status messages so token text or e.g. 4010
+    // is not a status.
+    let http = |status, text| FailureCategory {
+        text,
+        refusal: Some(RefusalKind::Http(status)),
+    };
+    let network = |text| FailureCategory {
+        text,
+        refusal: None,
+    };
     for line in String::from_utf8_lossy(bytes).lines().map(str::trim) {
-        let message = line
-            .strip_prefix("Login failed: ")
-            .or_else(|| line.strip_prefix("AxiosError: "));
-        match message {
-            Some("Request failed with status code 400") => return Some("HTTP 400 rejection"),
-            Some("Request failed with status code 401") => return Some("HTTP 401 rejection"),
-            Some("Request failed with status code 403") => return Some("HTTP 403 rejection"),
+        match line.strip_prefix("Couldn't log in: ") {
+            Some("Request failed with status code 400") => {
+                return Some(http(400, "HTTP 400 rejection"));
+            }
+            Some("Request failed with status code 401") => {
+                return Some(http(401, "HTTP 401 rejection"));
+            }
+            Some("Request failed with status code 403") => {
+                return Some(http(403, "HTTP 403 rejection"));
+            }
             Some(message)
                 if message.starts_with("getaddrinfo ENOTFOUND ")
                     || message.starts_with("getaddrinfo EAI_AGAIN ") =>
             {
-                return Some("DNS lookup failure");
+                return Some(network("DNS lookup failure"));
             }
             Some(message) if message.starts_with("connect ECONNREFUSED ") => {
-                return Some("network connection refused");
+                return Some(network("network connection refused"));
             }
             _ => {}
         }
@@ -951,7 +1132,10 @@ fn claude_refresh_failure_category(bytes: &[u8]) -> Option<&'static str> {
         if line
             == "The refresh token in CLAUDE_CODE_OAUTH_REFRESH_TOKEN was used for this attempt and cannot be used again; issue a new one to retry."
         {
-            return Some("native sign-in policy refusal after token exchange");
+            return Some(FailureCategory {
+                text: "native sign-in policy refusal after token exchange",
+                refusal: Some(RefusalKind::SignInPolicy),
+            });
         }
     }
     None
@@ -1402,43 +1586,77 @@ Last 7d · 5966 requests · 78 sessions
     }
 
     // Hard-won: #1485: discarded native failures hid the reason while raw Axios output can expose tokens.
+    // The messages are what Claude Code 2.1.326, the pin, prints
+    // (`.agents/docs/login-model/claude-refresh-failure-output.md`); the refusals
+    // are #1832. Only HTTP 400, 401, 403 and the consumed-token warning refuse.
     #[test]
     fn refresh_failure_categories_never_disclose_native_output() {
         let cases = [
             (
-                "Login failed: Request failed with status code 400",
+                "Couldn't log in: Request failed with status code 400",
                 ": HTTP 400 rejection",
+                Some(RefusalKind::Http(400)),
             ),
             (
-                "AxiosError: Request failed with status code 401",
+                "Couldn't log in: Request failed with status code 401",
                 ": HTTP 401 rejection",
+                Some(RefusalKind::Http(401)),
             ),
             (
-                "Login failed: Request failed with status code 403",
+                "Couldn't log in: Request failed with status code 403",
                 ": HTTP 403 rejection",
+                Some(RefusalKind::Http(403)),
             ),
             (
-                "Login failed: getaddrinfo ENOTFOUND private.example",
+                "Couldn't log in: getaddrinfo ENOTFOUND private.example",
                 ": DNS lookup failure",
+                None,
             ),
             (
-                "Login failed: getaddrinfo EAI_AGAIN private.example",
+                "Couldn't log in: getaddrinfo EAI_AGAIN private.example",
                 ": DNS lookup failure",
+                None,
             ),
             (
-                "Login failed: connect ECONNREFUSED 127.0.0.1:8443",
+                "Couldn't log in: connect ECONNREFUSED 127.0.0.1:8443",
                 ": network connection refused",
+                None,
             ),
             (
                 "Private organization refused sign-in\nThe refresh token in CLAUDE_CODE_OAUTH_REFRESH_TOKEN was used for this attempt and cannot be used again; issue a new one to retry.",
                 ": native sign-in policy refusal after token exchange",
+                Some(RefusalKind::SignInPolicy),
             ),
-            ("Login failed: Request failed with status code 4010", ""),
-            ("Login failed: provider sent private response 401", ""),
-            ("Login failed: unknown private failure", ""),
-            ("Login failed: Request failed with status code 500", ""),
+            (
+                "Couldn't log in: Request failed with status code 4010",
+                "",
+                None,
+            ),
+            (
+                "Couldn't log in: provider sent private response 401",
+                "",
+                None,
+            ),
+            ("Couldn't log in: unknown private failure", "", None),
+            // A server error is retried, not a refusal.
+            (
+                "Couldn't log in: Request failed with status code 500",
+                "",
+                None,
+            ),
+            (
+                "Couldn't log in: Request failed with status code 503",
+                "",
+                None,
+            ),
+            // The prefix of an earlier build, which this one never prints.
+            (
+                "Login failed: Request failed with status code 400",
+                "",
+                None,
+            ),
         ];
-        for (message, category) in cases {
+        for (message, category, refusal) in cases {
             // Simulate Axios's token-bearing request dump and independent
             // stdout, including arbitrary bytes that must never be echoed.
             let mut stderr = format!(
@@ -1459,11 +1677,13 @@ Last 7d · 5966 requests · 78 sessions
                     stderr,
                 })
                 .unwrap_err();
+                let text = format!("Claude auth login exited with status 7{category}");
                 assert_eq!(
                     error,
-                    ClaudeUsageError::Refresh(format!(
-                        "Claude auth login exited with status 7{category}"
-                    )),
+                    match refusal {
+                        Some(kind) => ClaudeUsageError::RefreshRefused(kind, text),
+                        None => ClaudeUsageError::Refresh(text),
+                    },
                     "classification must return only fixed text for {message:?}"
                 );
             }
@@ -1471,7 +1691,7 @@ Last 7d · 5966 requests · 78 sessions
         assert!(
             successful_refresh_output(CommandOutput {
                 status: 0,
-                stdout: b"Login failed: Request failed with status code 401".to_vec(),
+                stdout: b"Couldn't log in: Request failed with status code 401".to_vec(),
                 stderr: b"SECRET_SUCCESS_SENTINEL".to_vec(),
             })
             .is_ok()
@@ -1532,6 +1752,184 @@ Last 7d · 5966 requests · 78 sessions
                 stdout: b"Approximate local usage".to_vec(),
                 stderr: Vec::new(),
             })
+        }
+    }
+
+    /// A `claude auth login` that fails with `stderr` and counts its starts.
+    #[derive(Clone)]
+    struct FailingLogin {
+        stderr: &'static str,
+        starts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CommandExecutor for FailingLogin {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            self.starts
+                .lock()
+                .unwrap()
+                .push(command.env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"].clone());
+            Ok(CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: self.stderr.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    fn login_due_in_an_hour(refresh: &str) -> Value {
+        let mut login = credentials(
+            "access-1",
+            Some(refresh),
+            mj_core::clock::epoch_millis() + 3_600_000,
+        );
+        login["claudeAiOauth"]["scopes"] = serde_json::json!(["user:inference"]);
+        login
+    }
+
+    /// #1832: the provider's refusal of a refresh token (HTTP 400, 401 or 403)
+    /// stops every path that could spend it, until the stored login changes.
+    /// The scheduled check and the usage query renew through one owner per login
+    /// slot, and two homes that are one directory are one slot.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_refresh_token_stops_every_renewal_path_until_the_login_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&home, &alias).unwrap();
+        let write = |refresh: &str| {
+            std::fs::write(
+                home.join(".credentials.json"),
+                serde_json::to_vec(&login_due_in_an_hour(refresh)).unwrap(),
+            )
+            .unwrap();
+        };
+        write("refresh-1");
+        let executor = FailingLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            starts: Arc::default(),
+        };
+        let gate = Arc::new(crate::upgrade::Gate::default());
+        let launcher = ClaudeLauncher::Program(PathBuf::from("claude"));
+        let none = BTreeSet::new();
+        let client = reqwest::Client::new();
+        let scheduled = |home: &std::path::Path| {
+            refresh_grant_if_due(
+                LoginSource::File {
+                    home: home.to_path_buf(),
+                },
+                HashMap::new(),
+                Arc::new(executor.clone()),
+                &launcher,
+                &gate,
+                GrantRefreshTrigger {
+                    now_ms: mj_core::clock::epoch_millis(),
+                    rejected_logins: &none,
+                },
+            )
+        };
+        let usage = |home: &std::path::Path| {
+            refresh_and_retry(
+                &client,
+                "http://127.0.0.1:1/usage",
+                home.to_path_buf(),
+                HashMap::new(),
+                Arc::new(executor.clone()),
+                Some("access-1".into()),
+                launcher.clone(),
+            )
+        };
+        let refused = GrantRefresh::Refused {
+            kind: RefusalKind::Http(400),
+        };
+        // The first path to see the refusal records it; the exchange ran once.
+        assert_eq!(scheduled(&home).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 1);
+        // The scheduled check, the usage query and the same home under another
+        // name send nothing.
+        assert_eq!(scheduled(&home).await.unwrap(), refused);
+        assert_eq!(scheduled(&alias).await.unwrap(), refused);
+        let error = usage(&home).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ClaudeUsageError::RefreshRefused(RefusalKind::Http(400), _)
+            ),
+            "{error:?}"
+        );
+        assert!(matches!(
+            usage(&alias).await.unwrap_err(),
+            ClaudeUsageError::RefreshRefused(..)
+        ));
+        assert_eq!(executor.starts.lock().unwrap().len(), 1);
+        // A different login is a different refresh token: it is tried.
+        write("refresh-2");
+        assert_eq!(scheduled(&home).await.unwrap(), refused);
+        assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
+    }
+
+    /// A server error, a DNS failure or a refused connection is not the
+    /// provider refusing the token: the next check tries it again.
+    #[tokio::test]
+    async fn a_transient_renewal_failure_is_retried() {
+        for stderr in [
+            "Couldn't log in: Request failed with status code 503\n",
+            "Couldn't log in: getaddrinfo ENOTFOUND api.anthropic.com\n",
+            "Couldn't log in: connect ECONNREFUSED 127.0.0.1:443\n",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                home.path().join(".credentials.json"),
+                serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+            )
+            .unwrap();
+            let executor = FailingLogin {
+                stderr,
+                starts: Arc::default(),
+            };
+            for _ in 0..2 {
+                let error = refresh_grant_if_due(
+                    LoginSource::File {
+                        home: home.path().to_path_buf(),
+                    },
+                    HashMap::new(),
+                    Arc::new(executor.clone()),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(error, ClaudeUsageError::Refresh(_)), "{error:?}");
+            }
+            assert_eq!(executor.starts.lock().unwrap().len(), 2, "{stderr}");
         }
     }
 

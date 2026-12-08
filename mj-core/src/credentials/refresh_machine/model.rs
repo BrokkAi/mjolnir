@@ -245,6 +245,8 @@ impl Env {
             lifetime_ms: matches!(self.kind, HarnessKind::Codex | HarnessKind::Kimi)
                 .then_some(self.life_ms),
             refusal: Refusal::None,
+            refresh_fingerprint: None,
+            refused_fingerprint: None,
         }
     }
 }

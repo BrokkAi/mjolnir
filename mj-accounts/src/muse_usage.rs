@@ -323,6 +323,8 @@ impl MuseLogin {
             expires_at_ms: self.expires_at.map(|seconds| seconds.saturating_mul(1000)),
             lifetime_ms: None,
             refusal,
+            refresh_fingerprint: None,
+            refused_fingerprint: None,
         }
     }
 }
@@ -360,7 +362,10 @@ async fn fresh_access_token(
             };
         }
         RefreshDecision::Lock => {}
-        RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
+        RefreshDecision::Defer(_)
+        | RefreshDecision::Reuse
+        | RefreshDecision::Exchange
+        | RefreshDecision::Refused => {
             bail!("the Muse refresh decision skipped the lock")
         }
     }
