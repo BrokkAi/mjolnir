@@ -157,6 +157,11 @@ pub fn provision_plan_named(
             workspace_prefix: _,
         } => {
             validate_ssh(ssh)?;
+            ensure!(
+                !ssh.os.is_windows(),
+                "a managed clone is not supported on a Windows target (#1791); \
+                 the session runs in the selected checkout"
+            );
             let workspace = workspace_for(template, session_id)?;
             commands.push(
                 ssh_command(SshTrafficClass::Control, ssh, ["mkdir", "-p", &workspace])
@@ -263,14 +268,17 @@ pub fn provision_bare_project_plan(
     project_directory: &str,
 ) -> Result<CommandPlan> {
     let project = std::path::Path::new(project_directory);
-    validate_bare_project_path(project)?;
     match template {
-        TargetTemplate::LocalBare => {}
+        TargetTemplate::LocalBare => validate_bare_project_path(SshHostOs::Posix, project)?,
         TargetTemplate::SshBare { ssh, .. } => {
+            validate_bare_project_path(ssh.os, project)?;
             validate_ssh(ssh)?;
             workspace_for(template, session_id)?;
         }
-        _ => bail!("raw project directories require a bare target"),
+        _ => {
+            validate_bare_project_path(SshHostOs::Posix, project)?;
+            bail!("raw project directories require a bare target")
+        }
     }
     Ok(CommandPlan {
         description: format!("provision Mjolnir session {session_id}"),

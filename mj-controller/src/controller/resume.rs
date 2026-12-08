@@ -3348,6 +3348,7 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
+        self.ensure_supported_on_windows_target(session_id, Some(target_id), "resume")?;
         crate::worker_lifecycle::run(session_id, "resume session with origin", executor, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
         let owner = crate::worker_lifecycle::require(session_id)?;

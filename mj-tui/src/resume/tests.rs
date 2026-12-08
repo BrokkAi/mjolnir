@@ -199,6 +199,7 @@ fn unavailable_import_explains_why_and_copies_its_id_without_closing() {
 
 fn state_with(sessions: Vec<SessionRecord>) -> State {
     State {
+        close_kinds: Default::default(),
         last_oracle_choices: Default::default(),
         operator_presence: Default::default(),
         last_subagent_policies: Default::default(),
@@ -1132,6 +1133,7 @@ fn golden_resume_dialog_table() {
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             permissions: mj_core::config::PermissionMode::Yolo,
             workspace_prefix: ".local/share/hel/workspaces".into(),

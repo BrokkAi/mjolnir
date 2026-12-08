@@ -515,6 +515,9 @@ impl RuntimeState {
                         };
                         let mut controller = blocking(Controller::load).await?;
                         controller.state.sessions.get(&session_id).context("unknown session")?;
+                        // Before any admission or worker probe, whose answers would
+                        // read as transient: a Windows target cannot suspend at all.
+                        controller.ensure_supported_on_windows_target(&session_id, None, "suspend")?;
                         let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
                         let is_subagent = controller.state.subagents.contains_key(&session_id);
                         if invocation == SuspendInvocation::Parent

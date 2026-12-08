@@ -311,6 +311,7 @@ fn a_slow_worker_byte_stream_outlives_the_operation_deadline_but_short_commands_
         ssh: SshTarget {
             destination: "user@example.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: "workspace".into(),
         worker_id: None,
@@ -1354,6 +1355,7 @@ fn ssh_container_script_reuses_verified_pins_heals_corruption_and_cleans_failed_
         ssh: SshTarget {
             destination: "fake".into(),
             ssh_args: vec![],
+            os: Default::default(),
         },
         container_id: targets::resource_name(id).unwrap(),
         borrowed_from: None,

@@ -1452,6 +1452,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "user@remote.example".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: "/remote/clone".into(),
             worker_id: Some(SESSION.into()),

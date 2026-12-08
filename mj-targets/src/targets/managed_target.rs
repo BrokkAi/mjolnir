@@ -15,6 +15,7 @@ pub fn managed_target_ssh(target: &ManagedWorktreeTarget) -> Option<SshTarget> {
         } => Some(SshTarget {
             destination: destination.clone(),
             ssh_args: ssh_args.clone(),
+            os: Default::default(),
         }),
     }
 }
