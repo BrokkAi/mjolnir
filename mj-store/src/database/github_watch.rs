@@ -425,7 +425,9 @@ fn deliver_query_match(
         &item.updated_at,
     )?;
     let enqueued = enqueue_github_event(tx, &key, &subscription.session_id, &json, true)?;
-    if subscription.follow {
+    // Only the first report registers: registering again on a re-read would
+    // rewind the item's timeline cursors to the item's `updated_at`.
+    if enqueued && subscription.follow {
         // From the state that matched, so a comment after it is not missed.
         register_github_watch(
             tx,
@@ -471,6 +473,13 @@ pub fn insert_github_query_subscription(
             if !live {
                 return Ok((None, false));
             }
+            // A repository nobody has polled yet starts being read at the
+            // cutoff, so an item created before the first poll is still read.
+            tx.execute(
+                "INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
+                 VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING",
+                params![new.owner, new.repo, new.created_at],
+            )?;
             // The same request again, such as a replay after a daemon handoff,
             // finds the subscription it made.
             let existing = tx
