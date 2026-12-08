@@ -4,7 +4,10 @@
 package cli
 
 import (
+	"context"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -197,6 +200,62 @@ type dashboardImportRequest struct {
 }
 
 // spawnDashboardImport runs request off the loop, reporting on updates.
-func spawnDashboardImport(controller *controller.Controller, request dashboardImportRequest, updates chan<- dashboardImportUpdate, tracker client.CriticalOperationTracker) {
-	panic("unported: mj-cli/src/import.rs spawn_dashboard_import")
+func spawnDashboardImport(source *controller.Controller, request dashboardImportRequest, updates chan<- dashboardImportUpdate, tracker client.CriticalOperationTracker) {
+	cancelled := request.cancelled
+	taskID := request.taskID
+	guard := tracker.BeginCancellable("importing session", cancelled)
+	workerController := cloneImportController(source)
+	core.SpawnBlocking(func() struct{} {
+		defer guard.Release()
+		var detailMu sync.Mutex
+		lastDetailUpdate := time.Now().Add(-time.Second)
+		report := func(step int, total *int, message string, force bool) {
+			if cancelled.Load() {
+				return
+			}
+			update := dashboardImportUpdateProgress{taskID: taskID, step: step, total: total, message: message}
+			if force {
+				updates <- update
+				return
+			}
+			detailMu.Lock()
+			defer detailMu.Unlock()
+			now := time.Now()
+			if now.Sub(lastDetailUpdate) < 250*time.Millisecond {
+				return
+			}
+			select {
+			case updates <- update:
+				lastDetailUpdate = now
+			default:
+			}
+		}
+		sharesMachine, sharesMachineErr := daemonSharesThisMachine(context.Background())
+		result, err := importSessionFromProfile(&workerController, &request.pending, request.safety, sharesMachine, sharesMachineErr, cancelled, report)
+		if imported, ok := result.(dashboardImportTaskResultImported); ok && err == nil {
+			success := imported.success
+			if session := success.controller.State.Sessions.GetMut(success.sessionID); session != nil {
+				session.WorkspaceID = request.workspaceID
+			}
+			session := success.controller.State.Sessions.GetMut(success.sessionID)
+			if session == nil {
+				panic("imported record")
+			}
+			bundle := client.ImportedBundle{
+				BundleID: session.BundleID,
+				Bundle:   success.controller.Config.Bundles[session.BundleID],
+			}
+			persisted, persistErr := persistImportedSessionCancellable(session, &bundle, cancelled, &importRegistering{taskID: taskID, updates: updates})
+			switch {
+			case persistErr != nil:
+				result, err = nil, persistErr
+			case !persisted:
+				result = dashboardImportTaskResultCancelled{}
+			}
+		} else if cancelled.Load() {
+			result, err = dashboardImportTaskResultCancelled{}, nil
+		}
+		updates <- dashboardImportUpdateFinished{taskID: taskID, pending: request.pending, result: result, err: err}
+		return struct{}{}
+	})
 }
