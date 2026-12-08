@@ -191,30 +191,14 @@ type IntoResponse interface {
 
 // ErrorResponse renders a handler's error: an *ApiError, *ApiFailure or
 // *Rejection by its own IntoResponse, anything else as the 500
-// `ApiFailure::from(anyhow::Error)` makes.
-func ErrorResponse(err error) *Response {
+// `ApiFailure::from(anyhow::Error)` makes, which logs the request context ctx
+// carries.
+func ErrorResponse(ctx context.Context, err error) *Response {
 	var rejection *Rejection
 	if errors.As(err, &rejection) {
 		return rejection.IntoResponse()
 	}
-	return ApiFailureFromError(err).IntoResponse()
-}
-
-// requestErrorResponse is ErrorResponse for a failure inside a request: an
-// internal failure is logged first with the request's context.
-func requestErrorResponse(r *http.Request, err error) *Response {
-	var rejection *Rejection
-	if errors.As(err, &rejection) {
-		return rejection.IntoResponse()
-	}
-	failure := ApiFailureFromError(err)
-	// A client that disconnected abandoned the request: the context error that
-	// answers it is not a daemon failure. Rust drops the cancelled handler.
-	disconnected := r.Context().Err() != nil && errors.Is(err, r.Context().Err())
-	if failure.internal && !failure.logged && !disconnected {
-		logInternalFailure(r.Context(), failure)
-	}
-	return failure.IntoResponse()
+	return ApiFailureFromError(ctx, err).IntoResponse()
 }
 
 // Rejection is an extractor's refusal: the plain-text answer axum makes of a
@@ -1087,10 +1071,10 @@ func (h *routerHandler) runChain(r *http.Request, layers []Middleware, final fun
 	// request context the layers outside it recorded.
 	respond := func(r *http.Request, response *Response, err error) *Response {
 		if err != nil {
-			return requestErrorResponse(r, err)
+			return ErrorResponse(r.Context(), err)
 		}
 		if response == nil {
-			return requestErrorResponse(r, errors.New("handler returned no response"))
+			return ErrorResponse(r.Context(), errors.New("handler returned no response"))
 		}
 		return response
 	}

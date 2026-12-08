@@ -140,7 +140,7 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	report, err := state.subagent.PurgeUntracked(ctx, request)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	if report.Failed {
 		return nil, ApiFailureFromPurgeUntracked(report.Err)

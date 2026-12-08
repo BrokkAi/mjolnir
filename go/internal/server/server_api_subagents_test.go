@@ -462,19 +462,19 @@ func mjolnirPolicy() *core.SubagentPolicy {
 }
 
 func TestNewSpawnAssignmentsUseOnlyValidatedInstructions(t *testing.T) {
-	prompt, err := buildSubagentPrompt("  Read src/lib.rs:1-20 and report.\n")
+	prompt, err := buildSubagentPrompt(context.Background(), "  Read src/lib.rs:1-20 and report.\n")
 	if err != nil || prompt != "Read src/lib.rs:1-20 and report." {
 		t.Fatalf("prompt = %q, %v", prompt, err)
 	}
 	for _, text := range []string{"   ", " !shell"} {
-		if _, err := buildSubagentPrompt(text); err == nil {
+		if _, err := buildSubagentPrompt(context.Background(), text); err == nil {
 			t.Fatalf("%q was accepted", text)
 		}
 	}
-	if _, err := buildSubagentPrompt(strings.Repeat("🦀", maxSubagentContextBytes/4)); err != nil {
+	if _, err := buildSubagentPrompt(context.Background(), strings.Repeat("🦀", maxSubagentContextBytes/4)); err != nil {
 		t.Fatalf("a handoff at the limit was refused: %v", err)
 	}
-	if _, err := buildSubagentPrompt(strings.Repeat("🦀", maxSubagentContextBytes/4+1)); err == nil {
+	if _, err := buildSubagentPrompt(context.Background(), strings.Repeat("🦀", maxSubagentContextBytes/4+1)); err == nil {
 		t.Fatal("a handoff over the limit was accepted")
 	}
 	for _, member := range []struct{ key, value string }{

@@ -307,12 +307,12 @@ func requireAPIAuth(state *serverState, r *http.Request, next Next) (*Response, 
 		if errors.As(err, &refusal) && refusal.status == http.StatusUnauthorized {
 			return nil, NewApiFailure(http.StatusUnauthorized, "supply the API token from the api-token file as a bearer token")
 		}
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(r.Context(), err)
 	}
 	recordClientSSHAgent(r.Header)
 	response := next(r)
 	if err := renewViewerResponse(state, &cookie, response); err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(r.Context(), err)
 	}
 	return response, nil
 }

@@ -429,7 +429,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 	}
 	turnID, err := backend.SubmitHumanPromptWithID(ctx, sessionID, text, commandID)
 	if err != nil {
-		return 0, ApiFailureFromError(err)
+		return 0, ApiFailureFromError(ctx, err)
 	}
 	return turnID, nil
 }
@@ -858,7 +858,7 @@ func suspend(ctx context.Context, state *serverState, r *http.Request) (*Respons
 	}
 	if consent.Interrupt {
 		if err := backend.CancelStart(ctx, sessionID); err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
 	if _, err := sendAction(ctx, state, ControllerActionSuspend{
@@ -918,7 +918,7 @@ func destroy(ctx context.Context, state *serverState, r *http.Request) (*Respons
 		return nil, err
 	}
 	if err := backend.CancelStart(ctx, sessionID); err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	return sendAction(ctx, state, ControllerActionDestroy{SessionID: sessionID})
 }
@@ -1081,7 +1081,7 @@ func clearQueue(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	} else {
 		generated, err := core.NewSessionID()
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		commandID = "api-clear-queue-" + generated
 	}
@@ -1094,14 +1094,14 @@ func clearQueue(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	handle, err := backend.SessionHandle(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	if handle == nil {
 		return nil, ApiFailureConflict("session has no live worker")
 	}
 	turnID, err := handle.Submit(ctx, commandID, core.RelayCommandClearQueuedPrompts{})
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	return JSONResponse(http.StatusAccepted, PromptResponse{TurnID: turnID}), nil
 }

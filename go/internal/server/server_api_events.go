@@ -75,7 +75,7 @@ func events(ctx context.Context, state *serverState, r *http.Request) (*Response
 	first, err := backend.Events(ctx, filter, afterSeq)
 	if err != nil {
 		snapshots.Close()
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	if afterSeq != nil && *afterSeq > first.LatestSeq {
 		snapshots.Close()

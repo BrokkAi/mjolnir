@@ -188,13 +188,13 @@ func TestErrorsRenderAsTheirOwnResponse(t *testing.T) {
 		{errors.New("disk on fire"), 500, `{"error":"disk on fire"}`},
 		{&Rejection{Status: 422, Message: "bad"}, 422, "bad"},
 	} {
-		response := ErrorResponse(check.err)
+		response := ErrorResponse(context.Background(), check.err)
 		body, _ := io.ReadAll(response.Body)
 		if response.Status != check.status || string(body) != check.body {
 			t.Errorf("%v = %d %q, want %d %q", check.err, response.Status, body, check.status, check.body)
 		}
 	}
-	handoff := ErrorResponse(ApiFailureHandoff())
+	handoff := ErrorResponse(context.Background(), ApiFailureHandoff())
 	if handoff.Status != 503 || handoff.Header.Get("Retry-After") != "1" || handoff.Header.Get(UpgradeHeader) != "pending" {
 		t.Errorf("handoff = %d %v", handoff.Status, handoff.Header)
 	}

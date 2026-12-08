@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,37 +25,15 @@ type ApiFailure struct {
 	Message string
 	// Code names a refusal's reason for a client that chooses its own remedy.
 	Code *string
-	// internal marks a 500 made by ApiFailureInternal. Rust logs it as it is
-	// made, inside the request's `http_request` span. Go has no ambient span, so
-	// the router logs it with the request context when it renders the failure
-	// (logInternalFailure).
-	internal bool
-	// logged marks an internal failure that was already logged where it was
-	// made (runAdmittedMutation), so the router does not log it again.
-	logged bool
-	// cause is the error this failure answers for, kept so errors.Is and
-	// errors.As reach it (a client disconnect is a context error).
-	cause error
 }
 
-// Unwrap is the error the failure was made from, if any.
-func (f *ApiFailure) Unwrap() error { return f.cause }
-
-// ApiFailureInternal is `ApiFailure::internal`: a 500 that the daemon logs, at
-// WARN with the request's method, path and session, when the router answers
-// with it.
-func ApiFailureInternal(message string) *ApiFailure {
-	failure := NewApiFailure(http.StatusInternalServerError, message)
-	failure.internal = true
-	return failure
-}
-
-// ApiFailureInternalCause is ApiFailureInternal for a failure whose message
-// text is made from cause: errors.Is and errors.As still see cause.
-func ApiFailureInternalCause(message string, cause error) *ApiFailure {
-	failure := ApiFailureInternal(message)
-	failure.cause = cause
-	return failure
+// ApiFailureInternal is `ApiFailure::internal`: a 500 that is logged as it is
+// made, at WARN with the request's method, path and session. Rust makes it
+// inside the request's `http_request` span; Go has no ambient span, so ctx is
+// the request's context (or one derived from it, such as an admitted task's).
+func ApiFailureInternal(ctx context.Context, message string) *ApiFailure {
+	logInternalFailure(ctx, http.StatusInternalServerError, message)
+	return NewApiFailure(http.StatusInternalServerError, message)
 }
 
 // NewApiFailure is `ApiFailure::new`.
@@ -135,10 +114,7 @@ func statusCodeDisplay(status int) string {
 
 // apiFailureFromApiError is `From<ApiError> for ApiFailure`.
 func apiFailureFromApiError(err *apiError) *ApiFailure {
-	failure := NewApiFailure(err.status, err.message).WithCode(err.code)
-	failure.internal = err.internal
-	failure.cause = err.cause
-	return failure
+	return NewApiFailure(err.status, err.message).WithCode(err.code)
 }
 
 // ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
@@ -146,8 +122,12 @@ func apiFailureFromApiError(err *apiError) *ApiFailure {
 // return the typed failure itself); a core.Refusal in the chain is a 409 for a
 // precondition and a 400 for an unusable request, with the refusal's message
 // and code, and the handoff refusal is the handoff failure; anything else is a
-// 500 carrying the whole chain (`{error:#}`), as Rust answers.
-func ApiFailureFromError(err error) *ApiFailure {
+// 500 carrying the whole chain (`{error:#}`), as Rust answers, and logged as it
+// is made (ApiFailureInternal) with the request context ctx carries. The error
+// that ends a request whose client went away is that request's own context
+// error: Rust drops the cancelled future before it makes the failure, so that
+// 500 is answered without a log entry.
+func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 	var failure *ApiFailure
 	if errors.As(err, &failure) {
 		return failure
@@ -172,7 +152,10 @@ func ApiFailureFromError(err error) *ApiFailure {
 		}
 		return out
 	}
-	return ApiFailureInternalCause(err.Error(), err)
+	if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return NewApiFailure(http.StatusInternalServerError, err.Error())
+	}
+	return ApiFailureInternal(ctx, err.Error())
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. A

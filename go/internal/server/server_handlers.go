@@ -577,7 +577,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			}
 			selection, err := ResolvePrimarySessionSelection(ctx, backend, nil, subagents.PrimaryChoices())
 			if err != nil {
-				failure := ApiFailureFromError(err)
+				failure := ApiFailureFromError(ctx, err)
 				return nil, newApiError(failure.Status, failure.Message)
 			}
 			created.ProfileID = selection.ProfileID
@@ -1176,14 +1176,14 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	hint, hasHint := preparation.RecoveryHint()
 	response, err := serdeObject(&preparation, "move preparation")
 	if err != nil {
-		return nil, apiErrorFromFailure(ApiFailureInternalCause(err.Error(), err))
+		return nil, apiErrorFromFailure(ApiFailureInternal(ctx, err.Error()))
 	}
 	if query["include_recovery_hint"] == "true" && hasHint {
 		response.Set("recovery_hint", hint)
 	}
 	body, err := valueResponse(http.StatusOK, response)
 	if err != nil {
-		return nil, apiErrorFromFailure(ApiFailureInternalCause(err.Error(), err))
+		return nil, apiErrorFromFailure(ApiFailureInternal(ctx, err.Error()))
 	}
 	return body, nil
 }

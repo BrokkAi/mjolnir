@@ -239,7 +239,11 @@ func TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext(t *tes
 		defer close(served)
 		app.ServeHTTP(httptest.NewRecorder(), httpRequest)
 	}()
-	<-started
+	select {
+	case <-started:
+	case <-served:
+		t.Fatal("probe request exited before entering admitted mutation")
+	}
 	disconnect()
 	<-served
 	if got := log.String(); got != "" {
@@ -352,6 +356,44 @@ func TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs(t *testin
 			t.Fatalf("%s: internal error log entries = %d, want 1: %s", target, got, logged)
 		}
 		log.Reset()
+	}
+}
+
+// The automatic primary profile selection of `POST /api/v1/actions` makes its
+// failure with ApiFailureFromError before the viewer action maps it to the
+// ApiError it answers with, so the failure is logged at its creation and the
+// response keeps its message.
+func TestAutomaticPrimarySelectionFailureIsLoggedAndKeepsItsResponse(t *testing.T) {
+	log := &lockedLog{}
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestAutomaticPrimarySelectionFailureIsLoggedAndKeepsItsResponse", slog.NewTextHandler(log, nil)) {
+		return
+	}
+	// The fake reports no session profile candidates, an untyped failure.
+	backend := &FakeBackend{subagentConfiguration: &core.SubagentConfig{
+		Primary: []core.SubagentChoice{{Model: "kimi-code/k3"}, {Model: "codex/gpt-5"}},
+	}}
+	app, _ := apiApp(t, backend, nil)
+	response := postJSON(app, "/api/v1/actions", apiBearer, `{"action":"new","bundle_id":"b","target_id":"t"}`)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["error"]; got != "session profile candidates are unavailable" {
+		t.Fatalf("error = %v", got)
+	}
+	logged := log.String()
+	if got := strings.Count(logged, "HTTP API internal error"); got != 1 {
+		t.Fatalf("internal error log entries = %d, want 1: %s", got, logged)
+	}
+	for _, expected := range []string{
+		"level=WARN",
+		"method=POST",
+		"path=/api/v1/actions",
+		"status=500",
+		`error="session profile candidates are unavailable"`,
+	} {
+		if !strings.Contains(logged, expected) {
+			t.Fatalf("missing %s: %s", expected, logged)
+		}
 	}
 }
 

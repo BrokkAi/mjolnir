@@ -21,7 +21,7 @@ func profileLoginErrors(ctx context.Context, state *serverState, r *http.Request
 	}
 	errors, err := backend.ProfileLoginErrors()
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	return JSONResponse(http.StatusOK, errors), nil
 }
@@ -54,7 +54,7 @@ func profileConfig(ctx context.Context, state *serverState, r *http.Request) (*R
 		choices, err = backend.ProfileConfig(ctx, profileID, query.Model, false)
 	}
 	if err != nil {
-		return nil, discoveryFailure("profile discovery failed", err)
+		return nil, discoveryFailure(ctx, "profile discovery failed", err)
 	}
 	return JSONResponse(http.StatusOK, choices), nil
 }
@@ -63,9 +63,9 @@ func profileConfig(ctx context.Context, state *serverState, r *http.Request) (*R
 // reason the person can act on, such as a profile file that is not valid YAML,
 // so it keeps its own status and code; any other failure is the harness being
 // unavailable, named by context.
-func discoveryFailure(context string, err error) *ApiFailure {
+func discoveryFailure(ctx context.Context, context string, err error) *ApiFailure {
 	if _, ok := core.RefusalOf(err); ok {
-		return ApiFailureFromError(err)
+		return ApiFailureFromError(ctx, err)
 	}
 	detail := err.Error()
 	if strings.HasPrefix(detail, context+": ") {
@@ -99,7 +99,7 @@ func subagentOptions(ctx context.Context, state *serverState, r *http.Request) (
 			return backend.ProfileConfig(ctx, id, model, false)
 		})
 	if err != nil {
-		return nil, discoveryFailure("subagent discovery failed", err)
+		return nil, discoveryFailure(ctx, "subagent discovery failed", err)
 	}
 	return JSONResponse(http.StatusOK, options), nil
 }
@@ -150,7 +150,7 @@ func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		Key:       request.Key,
 		Value:     request.Value,
 	}); err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	backend, err := backend(state)
 	if err != nil {
@@ -162,14 +162,14 @@ func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	snapshot := state.snapshotRx.Borrow()
 	record, err := requireSessionRecord(&snapshot, sessionID)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	session := ApiSessionFromViewer(record)
 	// The snapshot has not caught up with the change that just succeeded, so
 	// the answer reports what the session itself holds.
 	harness, err := core.ParseHarnessKind(session.HarnessKind)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	if options, owned, ok := liveSessionConfigOptions(ctx, state, sessionID, harness); ok {
 		retained := options[:0:0]

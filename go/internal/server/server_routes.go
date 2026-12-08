@@ -241,8 +241,12 @@ func recordRequestSession(ctx context.Context, sessionID string) {
 // logInternalFailure is the WARN Rust's `ApiFailure::internal` writes inside
 // the request's span: the span's method, path and (when recorded) session ID
 // are attributes of the record.
-func logInternalFailure(ctx context.Context, failure *ApiFailure) {
-	attrs := []any{"status", failure.Status, "error", failure.Message}
+func logInternalFailure(ctx context.Context, status int, message string) {
+	attrs := []any{"status", status, "error", message}
+	if ctx == nil {
+		slog.Warn("HTTP API internal error", attrs...)
+		return
+	}
 	if trace, ok := ctx.Value(requestTraceKey{}).(*requestTrace); ok {
 		trace.mu.Lock()
 		sessionID := trace.sessionID

@@ -48,7 +48,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	eventJSON, err := core.SerdeJSON(event)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	// The admission stays with the write, so an upgrade handoff waits for it.
 	admission, err := state.upgradeGate.Enter("API mailbox event")
@@ -58,7 +58,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 	defer admission.Release()
 	enqueued, err := store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), request.Wake, false)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
 		return nil, ApiFailureNotFound(fmt.Sprintf("session %s no longer exists", sessionID))
@@ -89,7 +89,7 @@ func sendMessage(ctx context.Context, state *serverState, r *http.Request) (*Res
 		// a retry names the same turn.
 		target, err := backend.ResolveMessageTarget(ctx, sessionID)
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		requestID := request.RequestID
 		turnID, err := submitPrompt(ctx, state, target, request.Text, &requestID)
@@ -107,7 +107,7 @@ func sendMessage(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	response, err := backend.DeliverMessage(ctx, *request.SenderSessionID, sessionID, request.Text, request.RequestID, core.EpochMillis())
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	return JSONResponse(http.StatusAccepted, response), nil
 }

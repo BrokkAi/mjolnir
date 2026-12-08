@@ -133,7 +133,7 @@ func listSessions(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if state.subagent != nil {
 		loginErrors, err = state.subagent.ProfileLoginErrors()
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
 	snapshot := state.snapshotRx.Borrow()
@@ -184,11 +184,11 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if backend, err := backend(state); err == nil {
 		session.LiveCheckpointPublishedAt, err = backend.LiveCheckpointPublishedAt(ctx, sessionID)
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		loginErrors, err := backend.ProfileLoginErrors()
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		session.ProfileLoginError = nil
 		if loginError, found := loginErrors[session.ProfileID]; found {
@@ -196,7 +196,7 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		}
 		turn, err := backend.TurnState(ctx, sessionID)
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		if turn != nil && turn.LastTurnOutcome != nil {
 			if diagnostic := turn.LastTurnOutcome.Diagnostic; diagnostic != nil {
@@ -208,7 +208,7 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		}
 		handle, err := backend.SessionHandle(ctx, sessionID)
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		if handle != nil {
 			view := handle.View()
@@ -217,7 +217,7 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 				// Use the setter's live configuration source; the dashboard can lag.
 				harness, err := core.ParseHarnessKind(session.HarnessKind)
 				if err != nil {
-					return nil, ApiFailureFromError(err)
+					return nil, ApiFailureFromError(ctx, err)
 				}
 				options := SessionConfigView(harness, operational)
 				FilterPolicyConfigOptions(&options, enforcement, operational.ConfigOptions)
@@ -319,7 +319,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	}
-	profileHint, targetID, err := resolveLaunch(state, &request)
+	profileHint, targetID, err := resolveLaunch(ctx, state, &request)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +345,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		case request.Effort == nil:
 			subagents, err := backend.SubagentConfig(ctx)
 			if err != nil {
-				return nil, ApiFailureFromError(err)
+				return nil, ApiFailureFromError(ctx, err)
 			}
 			if subagents.PrimaryConfigured() {
 				selection, err := ResolvePrimarySessionSelection(ctx, backend, profileHint, subagents.PrimaryChoices())
@@ -372,12 +372,12 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if modelSelection == nil && (request.Model != nil || request.Effort != nil) {
 		choices, err := backend.ProfileConfig(ctx, profileID, request.Model, false)
 		if err != nil {
-			return nil, discoveryFailure("profile discovery failed", err)
+			return nil, discoveryFailure(ctx, "profile discovery failed", err)
 		}
 		if ValidateSelectors(&choices, request.Model, request.Effort) != nil {
 			choices, err = backend.ProfileConfig(ctx, profileID, request.Model, true)
 			if err != nil {
-				return nil, discoveryFailure("profile discovery failed", err)
+				return nil, discoveryFailure(ctx, "profile discovery failed", err)
 			}
 		}
 		if err := ValidateSelectors(&choices, request.Model, request.Effort); err != nil {
@@ -445,7 +445,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		if failure := backend.ValidateGithubBundle(ctx, bundleID); failure != nil {
 			var selection *sessionruntime.GithubBundleSelectionError
 			if !errors.As(failure, &selection) {
-				return nil, ApiFailureFromError(failure)
+				return nil, ApiFailureFromError(ctx, failure)
 			}
 			switch selection.Kind {
 			case sessionruntime.GithubBundleSelectionErrorKindUnknownBundle:
@@ -523,7 +523,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		Effort: selectedEffort,
 		Prompt: request.Prompt,
 	}); err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	notice := accepted.Notice
 	if stripped {
@@ -582,7 +582,7 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // A saved default can name something the user has since deleted. That is
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
-func resolveLaunch(state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
+func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
 	snapshot := state.snapshotRx.Borrow()
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
@@ -612,7 +612,7 @@ func resolveLaunch(state *serverState, request *StartSessionRequest) (profile *s
 		}
 		if refusal != nil {
 			if request.ProfileID != nil {
-				return nil, "", ApiFailureFromError(refusal)
+				return nil, "", ApiFailureFromError(ctx, refusal)
 			}
 			return nil, "", ApiFailureBadRequest(fmt.Sprintf(
 				"the saved default names an unknown profile \"%s\"; name a profile_id", *profileID))
@@ -620,7 +620,7 @@ func resolveLaunch(state *serverState, request *StartSessionRequest) (profile *s
 	}
 	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
 		if request.TargetID != nil {
-			return nil, "", ApiFailureFromError(refusal)
+			return nil, "", ApiFailureFromError(ctx, refusal)
 		}
 		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
 			"the saved default names an unknown target \"%s\"; name a target_id", targetID))
@@ -837,7 +837,7 @@ func wikiSyncRequest(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	status, err := backend.WikiSyncRequest()
 	if err != nil {
-		return nil, ApiFailureInternalCause(fmt.Sprintf("session history sync failed: %v", err), err)
+		return nil, ApiFailureFromError(ctx, fmt.Errorf("session history sync failed: %w", err))
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -871,7 +871,7 @@ func wikiSyncWatch(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, apiFailureShutdown(state)
 	}
 	if err != nil {
-		return nil, ApiFailureInternalCause(fmt.Sprintf("session history sync watch failed: %v", err), err)
+		return nil, ApiFailureFromError(ctx, fmt.Errorf("session history sync watch failed: %w", err))
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -893,7 +893,7 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	page, err := backend.WikiSearch(ctx, text, limit)
 	if err != nil {
-		return nil, ApiFailureInternalCause(fmt.Sprintf("session history search failed: %v", err), err)
+		return nil, ApiFailureFromError(ctx, fmt.Errorf("session history search failed: %w", err))
 	}
 	return JSONResponse(http.StatusOK, page), nil
 }
@@ -1035,7 +1035,7 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 			Effort: request.Effort,
 			Prompt: nil,
 		}); err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		return restored, nil
 	})

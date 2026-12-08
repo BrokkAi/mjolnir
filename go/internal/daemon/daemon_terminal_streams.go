@@ -124,7 +124,9 @@ func (r *RuntimeState) TerminalOpenLogin(request client.LoginTerminalRequest, sh
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return "", nil, server.ApiFailureFromError(fmt.Errorf("locate daemon login executable: %w", err))
+		// The handler's caller makes the failure from this error, so it is
+		// logged with the request's context.
+		return "", nil, fmt.Errorf("locate daemon login executable: %w", err)
 	}
 	var arguments []string
 	if instance, ok := core.InstanceName(); ok {
@@ -145,7 +147,7 @@ func (r *RuntimeState) TerminalOpenLogin(request client.LoginTerminalRequest, sh
 	)
 	id, stream, err := r.openLoginStream(command, request.Cols, request.Rows, shutdown)
 	if err != nil {
-		return "", nil, server.ApiFailureFromError(err)
+		return "", nil, err
 	}
 	return id, stream, nil
 }

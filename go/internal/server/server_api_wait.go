@@ -191,7 +191,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		if handle == nil || handle.IsStopped() {
 			handle, err = backend.SessionHandle(ctx, sessionID)
 			if err != nil {
-				return WaitResponse{}, ApiFailureFromError(err)
+				return WaitResponse{}, ApiFailureFromError(ctx, err)
 			}
 			if handle != nil {
 				current = wakeSession
@@ -199,7 +199,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		}
 		durableRevision, err := backend.WaitRevision(sessionID)
 		if err != nil {
-			return WaitResponse{}, ApiFailureFromError(err)
+			return WaitResponse{}, ApiFailureFromError(ctx, err)
 		}
 		// Check shared durable identity before copying reports or interpreting
 		// startup steps. Unrelated streaming sessions must cost no such reads.
@@ -221,11 +221,11 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		if !unchanged {
 			startStatus, err = backend.StartStatus(ctx, sessionID)
 			if err != nil {
-				return WaitResponse{}, ApiFailureFromError(err)
+				return WaitResponse{}, ApiFailureFromError(ctx, err)
 			}
 			childReport, err = backend.SubagentReport(ctx, sessionID)
 			if err != nil {
-				return WaitResponse{}, ApiFailureFromError(err)
+				return WaitResponse{}, ApiFailureFromError(ctx, err)
 			}
 		}
 		var inputs *waitInputs
@@ -264,7 +264,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 			if live == nil || live.Snapshot == nil {
 				durable, err = backend.TurnState(ctx, sessionID)
 				if err != nil {
-					return WaitResponse{}, ApiFailureFromError(err)
+					return WaitResponse{}, ApiFailureFromError(ctx, err)
 				}
 			}
 			// The backend owns what a child's record and worker view say
@@ -644,7 +644,7 @@ func finishWait(
 	if decision.Turn != nil {
 		turnSummary, err := backend.TurnSummary(ctx, sessionID, *decision.Turn)
 		if err != nil {
-			return WaitResponse{}, ApiFailureFromError(err)
+			return WaitResponse{}, ApiFailureFromError(ctx, err)
 		}
 		summary = &turnSummary
 	}

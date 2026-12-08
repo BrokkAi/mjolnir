@@ -58,7 +58,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		snapshot := state.snapshotRx.Borrow()
 		parent, err := requireSessionRecord(&snapshot, parentSessionID)
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		parentHarnessKind, parentProfileID, parentPolicy = parent.HarnessKind, parent.ProfileID, parent.Subagents
 	}
@@ -69,7 +69,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if !parentHarness.SupportsDelegationTools() {
 		return nil, ApiFailureConflict(fmt.Sprintf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName()))
 	}
-	initialPrompt, err := buildSubagentPrompt(request.Instructions)
+	initialPrompt, err := buildSubagentPrompt(ctx, request.Instructions)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	// request it is asked to run twice.
 	requestKey, err := core.NewSessionID()
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	model := selection.Model
 	var workingDirectory string
@@ -266,10 +266,10 @@ func cloneOptionalString(value *string) *string {
 // drawAndReserve draws candidates in place through the backend's shared
 // telemetry store and wraps the reservation of the first one in a slot (empty
 // when none survived).
-func drawAndReserve[T accounts.ScheduledCandidateRef](store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot) (ReservationSlot, error) {
+func drawAndReserve[T accounts.ScheduledCandidateRef](ctx context.Context, store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot) (ReservationSlot, error) {
 	reservation, err := accounts.DrawAndReserve(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds())
 	if err != nil {
-		return ReservationSlot{}, ApiFailureFromError(err)
+		return ReservationSlot{}, ApiFailureFromError(ctx, err)
 	}
 	return NewReservationSlot(reservation), nil
 }
@@ -285,7 +285,7 @@ func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend
 	}
 	config, err := backend.SubagentConfig(ctx)
 	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(err)
+		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
 	choices := config.EffectiveChoices(*policy, taskType)
 	if len(choices) == 0 {
@@ -302,7 +302,7 @@ func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend
 	selected, err := resolveChoicesSelection(ctx, backend, choices,
 		modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: parentProfile}, &category)
 	if err != nil {
-		failure := ApiFailureFromError(err)
+		failure := ApiFailureFromError(ctx, err)
 		var origin string
 		if policy.OverrideChoice(taskType) != nil {
 			origin = fmt.Sprintf("session --subagent-%s override", taskType.ID())
@@ -354,7 +354,7 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return ids
 	}).Join(ctx)
 	if err != nil {
-		return ProviderSessionSelection{}, ApiFailureFromError(fmt.Errorf("resolve provider profiles: %w", err))
+		return ProviderSessionSelection{}, ApiFailureFromError(ctx, fmt.Errorf("resolve provider profiles: %w", err))
 	}
 	if len(matching) == 0 {
 		return ProviderSessionSelection{}, ApiFailureBadRequest(fmt.Sprintf(
@@ -362,7 +362,7 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 	}
 	candidates, err := backend.SessionProfileCandidates(ctx)
 	if err != nil {
-		return ProviderSessionSelection{}, ApiFailureFromError(err)
+		return ProviderSessionSelection{}, ApiFailureFromError(ctx, err)
 	}
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
@@ -443,14 +443,14 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 	}
 	powerRanking, err := backend.PowerRanking(ctx)
 	if err != nil {
-		return ProviderSessionSelection{}, ApiFailureFromError(err)
+		return ProviderSessionSelection{}, ApiFailureFromError(ctx, err)
 	}
 	telemetryStore := backend.QuotaTelemetryStore()
 	drawPool := make([]*accounts.ScheduledCandidate, len(eligible))
 	for index := range eligible {
 		drawPool[index] = &eligible[index].scheduled
 	}
-	reservation, err := drawAndReserve(telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking)
+	reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking)
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
@@ -499,7 +499,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
 	}
 	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(err)
+		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	var allModels []core.SessionConfigChoice
@@ -569,14 +569,14 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	}
 	powerRanking, err := backend.PowerRanking(ctx)
 	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(err)
+		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
 	anchor, placement := source.anchorAndPlacement(category)
 	telemetryStore := backend.QuotaTelemetryStore()
 	var selectionErrors []string
 	for len(eligible) > 0 {
 		drawPool := slices.Clone(eligible)
-		reservation, err := drawAndReserve(telemetryStore, &drawPool, placement, category, anchor, &powerRanking)
+		reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, placement, category, anchor, &powerRanking)
 		if err != nil {
 			return SubagentSelection{}, err
 		}
@@ -741,7 +741,7 @@ func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend
 		if err != nil {
 			failure := lastError
 			if failure == nil {
-				failure = ApiFailureFromError(err)
+				failure = ApiFailureFromError(ctx, err)
 			}
 			return SubagentSelection{}, withCouldNotCheck(failure, unavailableProfiles, lastErrorListed)
 		}
@@ -785,7 +785,7 @@ func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend
 		if err == nil {
 			return selected, nil
 		}
-		failure := ApiFailureFromError(err)
+		failure := ApiFailureFromError(ctx, err)
 		if strings.Contains(failure.Message, "Could not check:") {
 			lastErrorListed = checkedIDs
 		} else {
@@ -839,7 +839,7 @@ func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend Sub
 			"review profile %s is unavailable: %v", core.RustDebugString(profile), err))
 	}
 	if err := ValidateSelectors(&choices, &model, nil); err != nil {
-		return SubagentSelection{}, ApiFailureFromError(err)
+		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
 	return selection(profile, model, cloneOptionalString(effort)), nil
 }
@@ -869,7 +869,7 @@ func resolveModelProfileSelectionMatching(
 		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
 	}
 	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(err)
+		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
 	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category)
 }
@@ -940,7 +940,7 @@ func resolveModelProfileSelectionFrom(
 	if len(matching) == 0 {
 		if len(allOffered) > 0 && profileID != nil {
 			if err := ValidateSelectors(&allOffered[0].Choices, &model, nil); err != nil {
-				return SubagentSelection{}, ApiFailureFromError(err)
+				return SubagentSelection{}, ApiFailureFromError(ctx, err)
 			}
 		}
 		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(model, allOffered, unavailable, source.profileDescription()))
@@ -983,7 +983,7 @@ func resolveModelProfileSelectionFrom(
 		}
 		powerRanking, err := backend.PowerRanking(ctx)
 		if err != nil {
-			return SubagentSelection{}, ApiFailureFromError(err)
+			return SubagentSelection{}, ApiFailureFromError(ctx, err)
 		}
 		anchor, placement := source.anchorAndPlacement(category)
 		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement}
@@ -994,7 +994,7 @@ func resolveModelProfileSelectionFrom(
 	for len(matching) > 0 {
 		var reservation ReservationSlot
 		if draw != nil {
-			slot, err := drawAndReserve(draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking)
+			slot, err := drawAndReserve(ctx, draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking)
 			if err != nil {
 				return SubagentSelection{}, err
 			}
@@ -1253,19 +1253,19 @@ func awaitSessionRecord(ctx context.Context, state *serverState, sessionID strin
 					// The publisher is gone: nothing more will arrive.
 					return ApiSession{}, apiFailureShutdown(state)
 				}
-				return ApiSession{}, ApiFailureFromError(err)
+				return ApiSession{}, ApiFailureFromError(ctx, err)
 			}
 		case <-deadline.C:
 			snapshot := snapshotRx.Borrow()
 			record, err := requireSessionRecord(&snapshot, sessionID)
 			if err != nil {
-				return ApiSession{}, ApiFailureFromError(err)
+				return ApiSession{}, ApiFailureFromError(ctx, err)
 			}
 			return ApiSessionFromViewer(record), nil
 		case <-state.shutdown.Done():
 			return ApiSession{}, apiFailureShutdown(state)
 		case <-ctx.Done():
-			return ApiSession{}, ApiFailureFromError(ctx.Err())
+			return ApiSession{}, ApiFailureFromError(ctx, ctx.Err())
 		}
 	}
 }
@@ -1277,7 +1277,7 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 	{
 		snapshot := state.snapshotRx.Borrow()
 		if _, err := requireSessionRecord(&snapshot, parentSessionID); err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
 	backend, err := backend(state)
@@ -1286,7 +1286,7 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 	}
 	records, err := backend.ListSubagents(ctx, parentSessionID)
 	if err != nil {
-		return nil, ApiFailureFromError(err)
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	snapshot := state.snapshotRx.Borrow()
 	subagents := make([]SubagentView, 0, len(records))
@@ -1297,7 +1297,7 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 		}
 		session, err := requireSessionRecord(&snapshot, record.ChildSessionID)
 		if err != nil {
-			return nil, ApiFailureFromError(err)
+			return nil, ApiFailureFromError(ctx, err)
 		}
 		subagents = append(subagents, SubagentView{
 			ParentSessionID: parentSessionID,
@@ -1310,10 +1310,10 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 
 // buildSubagentPrompt: new assignments have one text input; children read
 // their own source files.
-func buildSubagentPrompt(instructions string) (string, error) {
+func buildSubagentPrompt(ctx context.Context, instructions string) (string, error) {
 	prompt := strings.TrimSpace(instructions)
 	if err := validatePromptText(prompt, false); err != nil {
-		return "", ApiFailureFromError(err)
+		return "", ApiFailureFromError(ctx, err)
 	}
 	if len(prompt) > maxSubagentContextBytes {
 		return "", ApiFailureBadRequest(fmt.Sprintf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes))
@@ -1357,9 +1357,9 @@ func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, par
 		if err != nil {
 			var exportErr ExportError
 			if errors.As(err, &exportErr) {
-				return "", ApiFailureFromExportError(exportErr)
+				return "", ApiFailureFromExportError(ctx, exportErr)
 			}
-			return "", ApiFailureFromError(err)
+			return "", ApiFailureFromError(ctx, err)
 		}
 		if !utf8.Valid(content) {
 			return "", ApiFailureBadRequest(fmt.Sprintf("source file %s is not UTF-8 text", sourceRange.File))

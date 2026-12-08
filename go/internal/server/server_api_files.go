@@ -59,7 +59,7 @@ func diff(ctx context.Context, state *serverState, r *http.Request) (*Response, 
 	}
 	diff, err := backend.Diff(ctx, sessionID, options)
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(ctx, err)
 	}
 	if options.JSON {
 		var details checkpoint.SessionDiff
@@ -345,7 +345,7 @@ func writeFile(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	written, err := backend.WriteFile(ctx, sessionID, query.Path, upload, expectedLen, query.Overwrite)
 	channel.abort()
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(ctx, err)
 	}
 	return JSONResponse(http.StatusOK, WriteFileResponse{Path: query.Path, Bytes: written}), nil
 }
@@ -400,12 +400,12 @@ func parseContentLength(value string) (uint64, bool) {
 
 // exportFailure is `From<ExportError> for ApiFailure`: a refused export
 // answers 409 with its reason, a failed one is the failure itself.
-func exportFailure(err error) error {
+func exportFailure(ctx context.Context, err error) error {
 	var exportErr ExportError
 	if errors.As(err, &exportErr) {
-		return ApiFailureFromExportError(exportErr)
+		return ApiFailureFromExportError(ctx, exportErr)
 	}
-	return ApiFailureFromError(err)
+	return ApiFailureFromError(ctx, err)
 }
 
 // elicitations is `GET /api/v1/sessions/{session_id}/elicitations`: the
@@ -608,7 +608,7 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 			return backend.ReadFile(ctx, sessionID, path, mode)
 		})
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(ctx, err)
 	}
 	var contentType string
 	switch fetched.Kind {
@@ -653,7 +653,7 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 				return backend.ExportPatch(ctx, sessionID)
 			})
 		if err != nil {
-			return nil, exportFailure(err)
+			return nil, exportFailure(ctx, err)
 		}
 		// Git writes the patch bytes as they are in the files, so no charset
 		// is claimed for them.
@@ -680,7 +680,7 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 		}
 		pushed, err := backend.PushBranch(ctx, sessionID, branch)
 		if err != nil {
-			return nil, exportFailure(err)
+			return nil, exportFailure(ctx, err)
 		}
 		return JSONResponse(http.StatusOK, pushed), nil
 	case ExportKindBundle:
@@ -691,7 +691,7 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 				return backend.Bundle(ctx, sessionID)
 			})
 		if err != nil {
-			return nil, exportFailure(err)
+			return nil, exportFailure(ctx, err)
 		}
 		// The filename reaches a header, so keep it to characters that cannot
 		// end the quoted string or split the response.

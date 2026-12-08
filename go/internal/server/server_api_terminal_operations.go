@@ -555,7 +555,7 @@ func transcribeAudio(ctx context.Context, state *serverState, r *http.Request) (
 		if err != nil {
 			// The extractor's refusal answers as it is, as Rust's
 			// `Ok(refusal.into_response())` does.
-			return ErrorResponse(err), nil
+			return ErrorResponse(ctx, err), nil
 		}
 		text, err := backend.TerminalTranscribeAudio(ctx, profile.PreferredProfile, audio)
 		if err != nil {
@@ -678,7 +678,7 @@ func runDetached[T any](ctx context.Context, label string, work func(ctx context
 	select {
 	case result := <-done:
 		if result.err != nil {
-			return zero, ApiFailureFromError(result.err)
+			return zero, ApiFailureFromError(ctx, result.err)
 		}
 		return result.value, nil
 	case <-ctx.Done():
