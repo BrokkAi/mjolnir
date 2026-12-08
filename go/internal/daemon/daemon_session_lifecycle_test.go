@@ -19,19 +19,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
-// emptyTestController is `empty_test_controller` of daemon/tests.rs, which
-// has no Go port yet.
-func emptyTestController() (controller.Controller, error) {
-	return controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}, nil
-}
-
-// testRuntimeState is `test_runtime_state` of daemon/tests.rs, which has no
-// Go port yet. It builds the same state: a remote session manager, its gate,
-// and a controller that loads empty. It has no worker upgrade coordinator
-// (WorkerUpgradeCoordinator::spawn is not ported yet), which the lifecycle
-// tests never reach. The store is a private directory of the test, so the
-// lifecycle's own reads and writes never touch a real instance.
-func testRuntimeState(t *testing.T) *RuntimeState {
+// lifecycleTestState is `test_runtime_state()` for a lifecycle test. The
+// store is a private directory of the test, so the lifecycle's own reads and
+// writes (the failure record, the pending notice delivery) never touch a real
+// instance. It skips the test while a function the lifecycle's task reaches
+// is still a stub of the port.
+func lifecycleTestState(t *testing.T) *RuntimeState {
 	t.Helper()
 	// Not t.TempDir: a lifecycle's daemon-owned follow-up work (the pending
 	// notice delivery) may still be opening the store as the test ends, and
@@ -43,47 +36,19 @@ func testRuntimeState(t *testing.T) *RuntimeState {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
-	remote, err := sessionruntime.SpawnRemoteSessionManager(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := remote.Shutdown.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the session manager down: %v", err)
-		}
-	})
-	initial, _ := emptyTestController()
-	var state *RuntimeState
-	requirePorted(t, func() {
-		state = runtimeStateNewWithControllerLoader(remote.Control, initial, remote.Control.SessionGate, nil, nil, emptyTestController)
-	})
+	state := lifecycleTestState(t)
 	// A lifecycle's own task reaches these before it publishes its result.
-	requirePorted(t, func() {
+	skipWhenUnported(t, func() {
 		_, _ = blocking(context.Background(), func() (struct{}, error) { return struct{}{}, nil })
 		_ = reachTestHook(context.Background(), "lifecycle_reservation_before_result_publication")
 	})
 	return state
 }
 
-// requirePorted skips the test when what probe calls is still a stub of the
-// port, naming the stub, and runs it for real once it is filled in.
-func requirePorted(t *testing.T, probe func()) {
-	t.Helper()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if text, ok := recovered.(string); ok && strings.HasPrefix(text, "unported: ") {
-				t.Skipf("needs %s (not yet ported)", strings.TrimPrefix(text, "unported: "))
-			}
-			panic(recovered)
-		}
-	}()
-	probe()
-}
-
 // Hard-won: #1507: quit waited for completion instead of daemon ownership transfer.
 func TestLifecycleAcceptanceWaitsForPreparationButNotExecution(t *testing.T) {
 	ctx := context.Background()
-	state := testRuntimeState(t)
+	state := lifecycleTestState(t)
 	prepared, preparation := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
 	release := controller.NewNotify()
 	started, err := state.admitPreparedLifecycle(ctx, "session-acceptance", lifecycleKindResume,
@@ -180,9 +145,9 @@ func TestLifecycleAcceptanceWaitsForPreparationButNotExecution(t *testing.T) {
 
 func TestUnavailableLifecycleObservationCrossesTheWireAsATypedError(t *testing.T) {
 	ctx := context.Background()
-	state := testRuntimeState(t)
+	state := lifecycleTestState(t)
 	// The failed Restart records its public failure on the session.
-	requirePorted(t, func() { _, _ = new(controller.Controller).RecordFailedClose("probe", "probe", nil) })
+	skipWhenUnported(t, func() { _, _ = new(controller.Controller).RecordFailedClose("probe", "probe", nil) })
 	failed, err := state.admitPreparedLifecycle(ctx, "failed-observation", lifecycleKindRestart,
 		lifecycleStartRequest("selected-checkpoint", nil, nil), nil,
 		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {

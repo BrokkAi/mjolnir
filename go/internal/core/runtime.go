@@ -476,6 +476,25 @@ func (w *Watch[T]) SendModify(modify func(*T)) {
 	w.subscribers = nil
 }
 
+// SendIfModified changes the value in place and wakes every waiter only when
+// modify reports true (tokio's send_if_modified); it returns that report.
+func (w *Watch[T]) SendIfModified(modify func(*T) bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !modify(&w.value) {
+		return false
+	}
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
+	for subscriber := range w.subscribers {
+		close(subscriber)
+	}
+	w.subscribers = nil
+	return true
+}
+
 // Changed is closed at the next SendReplace after this call. Readers share
 // it until then.
 func (w *Watch[T]) Changed() <-chan struct{} {
