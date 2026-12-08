@@ -1,0 +1,885 @@
+// Port of the `#[cfg(test)]` module of mj-controller/src/controller/recovery_scan.rs.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+const failedAdoptionChild = "MJ_TEST_FAILED_ADOPTION_CHILD"
+
+// adoptOrphanWorker is the `#[cfg(test)]` method `Controller::adopt_orphan_worker`:
+// an adoption nobody can cancel, behind a gate of its own.
+func (c *Controller) adoptOrphanWorker(ctx context.Context, sessionID string, targetID string, profileOverride *string, bundleOverride *string, allInstances bool, executor core.CommandExecutor) error {
+	request := client.RecoveryAdoptionRequest{
+		SessionID:    sessionID,
+		TargetID:     targetID,
+		Profile:      profileOverride,
+		Bundle:       bundleOverride,
+		AllInstances: allInstances,
+	}
+	outcome := c.AdoptOrphanWorkerControlled(ctx, &request, executor, AdoptionControl{
+		Cancelled:     context.Background(),
+		Progress:      nil,
+		Installed:     nil,
+		LifecycleGate: core.NewRecoveryGate(),
+	})
+	// Rust drops the outcome's admission with the rest of it.
+	outcome.Admission.Release()
+	return outcome.Result.Err
+}
+
+// resolveRecoveryWorkspaceID is the `#[cfg(test)]` function
+// `resolve_recovery_workspace_id`: worker markers can outlive the controller
+// database that created them. Keep a workspace marker only when this
+// controller knows its identity; otherwise group the adopted worker under one
+// durable recovery workspace.
+func resolveRecoveryWorkspaceID(markedWorkspaceID string) (string, error) {
+	if markedWorkspaceID == core.DefaultWorkspaceID {
+		return markedWorkspaceID, nil
+	}
+	workspaces, err := store.ListWorkspaces()
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(workspaces, func(workspace core.WorkspaceRecord) bool { return workspace.ID == markedWorkspaceID }) {
+		return markedWorkspaceID, nil
+	}
+	recovered, err := store.CreateOrGetWorkspace("Recovered")
+	if err != nil {
+		return "", err
+	}
+	return recovered.ID, nil
+}
+
+func skipWhenWindowsHasNoLocalBare(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	}
+}
+
+// Hard-won: 91163d55: failed orphan adoption became non-retryable instead of preserving ownership
+func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
+	skipWhenWindowsHasNoLocalBare(t)
+	// MJ_DATA_DIR is process-global, so the database-backed half runs in
+	// an exact child test with its own data directory.
+	if !checkpointTestsInChild(t, failedAdoptionChild, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	// Alone in this child process, so it installs the one writer.
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		sessionID := "0123456789abcdef0123456789abcdef"
+		workers := t.TempDir()
+		// Exactly what an adoption commits before its handshake, on a worker
+		// root that holds no worker binary, so the handshake cannot succeed.
+		record := adoptedSessionRecord(
+			sessionID,
+			"local-bare",
+			"codex",
+			core.HarnessKindCodex,
+			"project",
+			core.DefaultWorkspaceID,
+			core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(workers, sessionID)},
+		)
+		unfinished, err := adoptionUnfinished(&record, "local-bare")
+		requireNoError(t, err)
+		if !unfinished {
+			t.Fatal("the record adoption commits must be the record adoption can retry")
+		}
+		original := "the original worker failure"
+		record.LastError = &original
+		requireNoError(t, store.SaveSession(&record))
+		config := core.DefaultConfig()
+		config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+		state := core.NewStateState()
+		state.Sessions.Insert(sessionID, record)
+		controller := Controller{Config: config, State: state}
+
+		// Hard-won: 3210bf3: validation failures overwrote a session the request never owned.
+		unchanged, err := store.ReadDurableSessionRecord(sessionID)
+		requireNoError(t, err)
+		if unchanged == nil {
+			t.Fatal("the saved session is missing")
+		}
+		for _, attempt := range []struct {
+			target  string
+			profile *string
+			bundle  *string
+		}{
+			{"different-target", nil, nil},
+			{"local-bare", ctlStr("different-profile"), nil},
+			{"local-bare", nil, ctlStr("different-bundle")},
+		} {
+			if err := controller.adoptOrphanWorker(ctx, sessionID, attempt.target, attempt.profile, attempt.bundle, false, core.ProcessExecutor{}); err == nil {
+				t.Fatalf("adopting with target %q, profile %v, bundle %v must fail", attempt.target, attempt.profile, attempt.bundle)
+			}
+			current, err := store.ReadDurableSessionRecord(sessionID)
+			requireNoError(t, err)
+			if !reflect.DeepEqual(current, unchanged) {
+				t.Fatalf("a validation failure rewrote the session: %+v, want %+v", current, unchanged)
+			}
+			if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+				t.Fatalf("active labels = %v", labels)
+			}
+		}
+
+		failure := controller.adoptOrphanWorker(ctx, sessionID, "local-bare", nil, nil, false, core.ProcessExecutor{})
+		if failure == nil {
+			t.Fatal("a worker root without a worker cannot complete the handshake")
+		}
+		if !strings.Contains(failure.Error(), "orphan relay") {
+			t.Fatalf("unexpected failure: %v", failure)
+		}
+		session := controller.State.Sessions.GetShared(sessionID)
+		if session == nil || session.LastError == nil {
+			t.Fatal("the failed handshake was recorded on the session")
+		}
+		recorded := *session.LastError
+		if !strings.Contains(recorded, "orphan adoption failed") {
+			t.Fatalf("unexpected recorded failure: %s", recorded)
+		}
+		if session.State != core.SessionStateDisconnected {
+			t.Fatalf("state = %v", session.State)
+		}
+		stored, err := store.LoadState()
+		requireNoError(t, err)
+		if stored.Sessions.GetShared(sessionID).LastError == nil || *stored.Sessions.GetShared(sessionID).LastError != recorded {
+			t.Fatalf("the adoption failure was not persisted: %v", stored.Sessions.GetShared(sessionID).LastError)
+		}
+
+		retry := controller.adoptOrphanWorker(ctx, sessionID, "local-bare", nil, nil, false, core.ProcessExecutor{})
+		if retry == nil {
+			t.Fatal("the worker is still unreachable")
+		}
+		if !strings.Contains(retry.Error(), "orphan relay") {
+			t.Fatalf("adoption did not retry the handshake: %v", retry)
+		}
+		if strings.Contains(retry.Error(), "already tracked") {
+			t.Fatalf("a session adoption never finished blocked its own retry: %v", retry)
+		}
+	})
+}
+
+const recoveryWorkspaceChild = "MJ_TEST_RECOVERY_WORKSPACE_CHILD"
+
+func TestOrphanWorkspaceIdsAreReconciledBeforeAdoptionPersistence(t *testing.T) {
+	skipWhenWindowsHasNoLocalBare(t)
+	if !checkpointTestsInChild(t, recoveryWorkspaceChild, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		defaultID, err := resolveRecoveryWorkspaceID(core.DefaultWorkspaceID)
+		requireNoError(t, err)
+		if defaultID != core.DefaultWorkspaceID {
+			t.Fatalf("default = %q", defaultID)
+		}
+
+		known, err := store.CreateOrGetWorkspace("Known")
+		requireNoError(t, err)
+		knownID, err := resolveRecoveryWorkspaceID(known.ID)
+		requireNoError(t, err)
+		if knownID != known.ID {
+			t.Fatalf("known = %q, want %q", knownID, known.ID)
+		}
+
+		recovered, err := resolveRecoveryWorkspaceID("workspace-from-old-controller")
+		requireNoError(t, err)
+		repeated, err := resolveRecoveryWorkspaceID("another-old-workspace")
+		requireNoError(t, err)
+		if repeated != recovered {
+			t.Fatalf("repeated = %q, want %q", repeated, recovered)
+		}
+		workspaces, err := store.ListWorkspaces()
+		requireNoError(t, err)
+		count := 0
+		for _, workspace := range workspaces {
+			if workspace.Name == "Recovered" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("workspaces named Recovered = %d, want 1", count)
+		}
+
+		sessionID := "0123456789abcdef0123456789abcdef"
+		workers := t.TempDir()
+		record := adoptedSessionRecord(
+			sessionID,
+			"local-bare",
+			"codex",
+			core.HarnessKindCodex,
+			"project",
+			recovered,
+			core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(workers, sessionID)},
+		)
+		requireNoError(t, store.SaveSession(&record))
+		loaded, err := store.LoadState()
+		requireNoError(t, err)
+		if loaded.Sessions.GetShared(sessionID).WorkspaceID != recovered {
+			t.Fatalf("workspace = %q, want %q", loaded.Sessions.GetShared(sessionID).WorkspaceID, recovered)
+		}
+
+		// Adoption has already committed the reconciled workspace. Exercise
+		// the post-save handshake path with the same fake used by the retry
+		// regression, which leaves and persists a diagnostic on failure.
+		state := core.NewStateState()
+		state.Sessions.Insert(sessionID, record)
+		config := core.DefaultConfig()
+		config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+		controller := Controller{Config: config, State: state}
+		failure := controller.adoptOrphanWorker(ctx, sessionID, "local-bare", nil, nil, false, core.ProcessExecutor{})
+		if failure == nil {
+			t.Fatal("a worker root without a worker cannot complete the handshake")
+		}
+		if !strings.Contains(failure.Error(), "orphan relay") {
+			t.Fatalf("unexpected failure: %v", failure)
+		}
+		stored, err := store.LoadState()
+		requireNoError(t, err)
+		session := stored.Sessions.GetShared(sessionID)
+		if session.WorkspaceID != recovered {
+			t.Fatalf("workspace = %q, want %q", session.WorkspaceID, recovered)
+		}
+		if session.LastError == nil || !strings.Contains(*session.LastError, "orphan adoption failed") {
+			t.Fatalf("last error = %v", session.LastError)
+		}
+	})
+}
+
+func TestInterruptedCreateCannotBeRetriedAsAnOrphanAdoption(t *testing.T) {
+	const child = "MJ_TEST_CREATE_ADOPTION_FENCE"
+	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_INSTANCE", "create-adoption-fence").IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		record := adoptedSessionRecord(
+			"0123456789abcdef0123456789abcdef",
+			"local-bare",
+			"codex",
+			core.HarnessKindCodex,
+			"project",
+			core.DefaultWorkspaceID,
+			core.TargetLocatorLocalBare{WorkerRoot: "/workers/0123456789abcdef0123456789abcdef"},
+		)
+		requireNoError(t, store.SaveNewSession(&record, nil, nil, false))
+		unfinished, err := adoptionUnfinished(&record, "local-bare")
+		requireNoError(t, err)
+		if unfinished {
+			t.Fatal("a session whose creation was interrupted was offered for adoption")
+		}
+
+		intents, err := store.LoadSessionCreateIntents()
+		requireNoError(t, err)
+		if len(intents) == 0 {
+			t.Fatal("the interrupted create left no intent")
+		}
+		requireNoError(t, store.DiscardSessionCreateIntent(record.ID, intents[0].OperationID))
+		unfinished, err = adoptionUnfinished(&record, "local-bare")
+		requireNoError(t, err)
+		if !unfinished {
+			t.Fatal("a session whose creation intent was discarded was refused adoption")
+		}
+	})
+}
+
+func TestASessionThatCompletedItsHandshakeIsNotAdoptableAgain(t *testing.T) {
+	record := adoptedSessionRecord(
+		"0123456789abcdef0123456789abcdef",
+		"local-bare",
+		"codex",
+		core.HarnessKindCodex,
+		"project",
+		core.DefaultWorkspaceID,
+		core.TargetLocatorLocalBare{WorkerRoot: "/workers/0123456789abcdef0123456789abcdef"},
+	)
+	native := "native-session"
+	record.NativeSessionID = &native
+	unfinished, err := adoptionUnfinished(&record, "local-bare")
+	requireNoError(t, err)
+	if unfinished {
+		t.Fatal("a session that completed its handshake is adoptable again")
+	}
+
+	record.NativeSessionID = nil
+	unfinished, err = adoptionUnfinished(&record, "other-target")
+	requireNoError(t, err)
+	if unfinished {
+		t.Fatal("a record adopted onto another target is not this target's retry")
+	}
+}
+
+// recoveryContainer is the container template of the Podman and Docker
+// targets these tests scan, with the workspace storage its test names.
+func recoveryContainer(storage core.PodmanWorkspaceStorage) core.ContainerTemplate {
+	return core.ContainerTemplate{
+		Image:            "ignored",
+		PullPolicy:       core.ImagePullPolicyAuto,
+		WorkspaceStorage: storage,
+	}
+}
+
+func TestRecoveryContainerScanRequiresBothManagedAndSessionLabels(t *testing.T) {
+	template := core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+	document, err := json.Marshal([]any{
+		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "0123456789abcdef0123456789abcdef", "dev.mj.instance": "qa0916"}},
+		map[string]any{"Labels": map[string]any{"dev.mj.managed": "false", "dev.mj.session": "not-owned"}},
+		map[string]any{"configuration": map[string]any{"labels": "dev.mj.managed=true,dev.mj.session=abcdef0123456789abcdef0123456789"}},
+	})
+	requireNoError(t, err)
+	candidates, err := candidatesFromContainerJSON("local", template, document)
+	requireNoError(t, err)
+	if len(candidates) != 2 {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].SessionID != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("session = %q", candidates[0].SessionID)
+	}
+	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "qa0916" {
+		t.Fatalf("instance = %v", candidates[0].InstanceID)
+	}
+	if candidates[1].InstanceID != nil {
+		t.Fatalf("a container without an instance label is of unknown origin: %v", *candidates[1].InstanceID)
+	}
+}
+
+// recoveryListing emulates discovery of a container with no readable worker
+// marker.
+type recoveryListing struct {
+	listing  string
+	teardown *recoveryContainerTeardown
+}
+
+type recoveryContainerTeardown struct {
+	allowRemove        bool
+	allowRevoke        bool
+	revocationCommands atomic.Int64
+	removed            atomic.Bool
+}
+
+func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "podman" && len(command.Args) > 0 && command.Args[0] == "ps" {
+			return core.CommandOutput{Status: 0, Stdout: []byte(l.listing)}, nil
+		}
+		if teardown := l.teardown; teardown != nil {
+			switch command.Purpose {
+			case "remove temporary Move authorized_keys entry", "remove temporary Move SSH key and known_hosts":
+				if command.Program != "ssh" {
+					t.Errorf("program = %q", command.Program)
+				}
+				args := strings.Join(command.Args, " ")
+				if !strings.Contains(args, "builder@test-remote") {
+					t.Errorf("args = %q", args)
+				}
+				if !strings.Contains(args, "retired-move") {
+					t.Errorf("args = %q", args)
+				}
+				teardown.revocationCommands.Add(1)
+				status := 1
+				if teardown.allowRevoke {
+					status = 0
+				}
+				return core.CommandOutput{Status: status}, nil
+			}
+			if slices.Contains(command.Args, "mj-remove-container") {
+				if !teardown.allowRemove {
+					return core.CommandOutput{}, errors.New("host unavailable during container removal")
+				}
+				teardown.removed.Store(true)
+			}
+			if command.Program == "sh" {
+				present := slices.Contains(command.Args, "mj-confirm-podman-absent") && !teardown.removed.Load()
+				status := 0
+				if present {
+					status = 1
+				}
+				return core.CommandOutput{Status: status}, nil
+			}
+		}
+		return core.CommandOutput{Status: 1}, nil
+	}}
+}
+
+func podmanScanController(record core.SessionRecord) (Controller, *recoveryListing) {
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+	listing, err := json.Marshal([]any{
+		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": record.ID}},
+	})
+	if err != nil {
+		panic(fmt.Sprintf("called unwrap on an error: %v", err))
+	}
+	state := core.NewStateState()
+	state.Sessions.Insert(record.ID, record)
+	return Controller{Config: config, State: state}, &recoveryListing{listing: string(listing)}
+}
+
+func erroredPodmanSession(t *testing.T, sessionID string) core.SessionRecord {
+	t.Helper()
+	container, err := core.ResourceName(sessionID)
+	requireNoError(t, err)
+	record := adoptedSessionRecord(
+		sessionID,
+		"local",
+		"codex",
+		core.HarnessKindCodex,
+		"project",
+		core.DefaultWorkspaceID,
+		core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}},
+	)
+	// What a failed provision or a failed move writes: the session is
+	// remembered, the locator that could tear its container down is not.
+	record.State = core.SessionStateError
+	record.Target = nil
+	return record
+}
+
+const moveOwnershipScanChild = "MJ_TEST_MOVE_OWNERSHIP_SCAN"
+
+func isolatedScan(t *testing.T) bool {
+	t.Helper()
+	return checkpointTestsInChild(t, moveOwnershipScanChild, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_INSTANCE", "move-ownership-scan").IsolatedStore(root)
+	})
+}
+
+func TestRetiredHarnessDestroyRetriesAndOrphanRecoveryKeepsTheCheckpoint(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() { retiredHarnessDestroyRetries(t, []bool{false, true}) })
+}
+
+func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
+	t.Helper()
+	ctx := context.Background()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session := erroredPodmanSession(t, sessionID)
+	container, err := core.ResourceName(sessionID)
+	requireNoError(t, err)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	directory := t.TempDir()
+	checkpoint := core.CheckpointMetadata{
+		ArchivePath:   filepath.Join(directory, "checkpoint.hel.zip"),
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     session.CreatedAt,
+		EventFrontier: 0,
+	}
+	session.Checkpoint = &checkpoint
+	keyPath := filepath.Join(directory, "move-key")
+	knownHostsPath := filepath.Join(directory, "move-known-hosts")
+	var operation core.MoveOperation
+	document, err := json.Marshal(map[string]any{
+		"operation_id":              "retired-move",
+		"selection":                 map[string]any{"session_id": sessionID},
+		"source_profile_id":         session.LastProfile,
+		"source_target_template_id": session.TargetTemplateID,
+		"source_additional_mounts":  []any{},
+		"configuration_fingerprint": "",
+		"queue":                     "discard",
+		"phase":                     "failed",
+		"queue_admission_started":   false,
+		"queue_admission_finished":  false,
+		"cancellation_requested":    false,
+		"created_at":                session.CreatedAt,
+		"updated_at":                session.UpdatedAt,
+		"granted_keys": []any{map[string]any{
+			"host":             "test-host",
+			"comment":          "mj-move",
+			"private_key_path": keyPath,
+			"known_hosts_path": knownHostsPath,
+		}},
+	})
+	requireNoError(t, err)
+	requireNoError(t, json.Unmarshal(document, &operation))
+	remoteKey := "/remote/mj-move-retired-move.key"
+	authorizedKeys := "/remote/authorized_keys"
+	workerBin := "/remote/hel"
+	operation.GrantedKeys = append(operation.GrantedKeys, core.GrantedMoveKey{
+		Host:               "test-remote",
+		Comment:            "mj-move-retired-move",
+		PrivateKeyPath:     &remoteKey,
+		KnownHostsPath:     nil,
+		AuthorizedKeysPath: &authorizedKeys,
+		WorkerBin:          &workerBin,
+		SSHTarget:          &core.SshTarget{Destination: "builder@test-remote", SSHArgs: []string{}},
+	})
+	controller, listing := podmanScanController(session)
+	controller.State.Sessions.Remove(sessionID)
+
+	for _, orphan := range orphans {
+		requireNoError(t, os.WriteFile(checkpoint.ArchivePath, []byte("checkpoint"), 0o600))
+		requireNoError(t, os.WriteFile(keyPath, []byte("ephemeral key fixture"), 0o600))
+		requireNoError(t, os.WriteFile(knownHostsPath, []byte("known hosts fixture"), 0o600))
+		requireNoError(t, store.SaveSession(&session))
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		requireNoError(t, store.RetireTestHarness(sessionID))
+		listing.teardown = &recoveryContainerTeardown{}
+		executor := listing.executor(t)
+		destroy := func() error {
+			return store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
+				if orphan {
+					return controller.DestroyOrphanWorker(ctx, sessionID, "local", sessionID, true, executor)
+				}
+				_, err := controller.ForceDestroySession(sessionID, executor, BranchDispositionKeep)
+				return err
+			})
+		}
+		if !orphan {
+			err := destroy()
+			if err == nil || !strings.Contains(err.Error(), "could not revoke all temporary Move SSH credentials") {
+				t.Fatalf("%v", err)
+			}
+			row, err := store.LoadRetiredHarnessSession(sessionID)
+			requireNoError(t, err)
+			if row == nil || row.OwnedEnvironment == nil || row.OwnedEnvironment.Phase != store.EnvironmentPhaseActive {
+				t.Fatalf("retired session = %+v", row)
+			}
+			granted, err := store.LoadMoveGrantedKeys(sessionID)
+			requireNoError(t, err)
+			if granted == nil || granted.OperationID != operation.OperationID {
+				t.Fatalf("granted keys = %+v", granted)
+			}
+			if !reflect.DeepEqual(granted.Keys, operation.GrantedKeys[1:]) {
+				t.Fatalf("keys = %+v, want %+v", granted.Keys, operation.GrantedKeys[1:])
+			}
+			listing.teardown.allowRevoke = true
+		}
+		err := destroy()
+		if err == nil || !strings.Contains(err.Error(), "host unavailable") {
+			t.Fatalf("%v", err)
+		}
+		retained, err := store.LoadRetiredHarnessSession(sessionID)
+		requireNoError(t, err)
+		if retained == nil || retained.OwnedEnvironment == nil || retained.OwnedEnvironment.Phase != store.EnvironmentPhaseRetiring {
+			t.Fatalf("retained session = %+v", retained)
+		}
+		stored, err := store.LoadSessionCheckpoint(sessionID)
+		requireNoError(t, err)
+		if !reflect.DeepEqual(stored, &checkpoint) {
+			t.Fatalf("checkpoint = %+v, want %+v", stored, &checkpoint)
+		}
+		if isFile(keyPath) != orphan {
+			t.Fatalf("key file present = %v, want %v", isFile(keyPath), orphan)
+		}
+		listing.teardown.allowRemove = true
+		requireNoError(t, destroy())
+		if !listing.teardown.removed.Load() {
+			t.Fatal("the container was not removed")
+		}
+		// The successful revocation is durable before the failed teardown.
+		// Only the first two attempts can reach SSH.
+		want := int64(4)
+		if orphan {
+			want = 0
+		}
+		if got := listing.teardown.revocationCommands.Load(); got != want {
+			t.Fatalf("revocation commands = %d, want %d", got, want)
+		}
+		row, err := store.LoadRetiredHarnessSession(sessionID)
+		requireNoError(t, err)
+		storedCheckpoint, err := store.LoadSessionCheckpoint(sessionID)
+		requireNoError(t, err)
+		if orphan {
+			if row == nil || row.OwnedEnvironment == nil || row.OwnedEnvironment.Phase != store.EnvironmentPhaseReclaimed {
+				t.Fatalf("row = %+v", row)
+			}
+			if !reflect.DeepEqual(storedCheckpoint, &checkpoint) {
+				t.Fatalf("checkpoint = %+v, want %+v", storedCheckpoint, &checkpoint)
+			}
+			if !isFile(checkpoint.ArchivePath) {
+				t.Fatal("the checkpoint archive was removed")
+			}
+			if !isFile(keyPath) || !isFile(knownHostsPath) {
+				t.Fatal("an orphan destroy removed the Move credentials")
+			}
+		} else {
+			if row != nil {
+				t.Fatalf("row = %+v", row)
+			}
+			if storedCheckpoint != nil {
+				t.Fatalf("checkpoint = %+v", storedCheckpoint)
+			}
+			environments, err := store.WorkerEnvironments(sessionID)
+			requireNoError(t, err)
+			if len(environments) != 0 {
+				t.Fatalf("environments = %+v", environments)
+			}
+			if _, err := os.Stat(checkpoint.ArchivePath); err == nil {
+				t.Fatal("the checkpoint archive remains")
+			}
+			if _, err := os.Stat(keyPath); err == nil {
+				t.Fatal("the Move key remains")
+			}
+			if _, err := os.Stat(knownHostsPath); err == nil {
+				t.Fatal("the Move known hosts remain")
+			}
+		}
+	}
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// Hard-won: 75136459: recovery missed a container after its errored session stopped naming it
+func TestAContainerAnErroredSessionNoLongerNamesIsAnOrphan(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		state := core.NewStateState()
+		requireNoError(t, store.SaveState(&state))
+		sessionID := "0123456789abcdef0123456789abcdef"
+		controller, listing := podmanScanController(erroredPodmanSession(t, sessionID))
+
+		scan := controller.ScanOrphanWorkers(listing.executor(t), true)
+
+		if len(scan.Candidates) != 1 {
+			t.Fatalf("the errored session's container was not offered: %+v", scan)
+		}
+		candidate := scan.Candidates[0]
+		if candidate.SessionID != sessionID {
+			t.Fatalf("session = %q", candidate.SessionID)
+		}
+		if candidate.TrackedSession == nil || *candidate.TrackedSession != core.SessionStateError {
+			t.Fatalf("recovery must say the session id is still taken, so only destroy applies: %v", candidate.TrackedSession)
+		}
+	})
+}
+
+func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		state := core.NewStateState()
+		requireNoError(t, store.SaveState(&state))
+		sessionID := "0123456789abcdef0123456789abcdef"
+		record := erroredPodmanSession(t, sessionID)
+		// The same failure, except the record kept its locator: the session's
+		// own forced destroy still reaches the container, so recovery stays out.
+		container, err := core.ResourceName(sessionID)
+		requireNoError(t, err)
+		record.Target = core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		controller, listing := podmanScanController(record)
+
+		scan := controller.ScanOrphanWorkers(listing.executor(t), true)
+
+		if len(scan.Candidates) != 0 {
+			t.Fatalf("a container the controller can still drive was offered for destruction: %+v", scan)
+		}
+	})
+}
+
+func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		state := core.NewStateState()
+		requireNoError(t, store.SaveState(&state))
+		sessionID := "0123456789abcdef0123456789abcdef"
+		record := erroredPodmanSession(t, sessionID)
+		// Provisioning writes the locator as it runs, so a scan that catches
+		// the window between `podman run` and locator discovery must not
+		// mistake the new container for a leftover.
+		record.State = core.SessionStateProvisioning
+		controller, listing := podmanScanController(record)
+
+		scan := controller.ScanOrphanWorkers(listing.executor(t), true)
+
+		if len(scan.Candidates) != 0 {
+			t.Fatalf("a container still being provisioned was offered for destruction: %+v", scan)
+		}
+	})
+}
+
+func recoveryCandidate(sessionID string, instanceID *string) core.RecoveryCandidate {
+	return core.RecoveryCandidate{
+		SessionID:        sessionID,
+		TargetTemplateID: "local",
+		Locator:          core.TargetLocatorLocalDocker{ContainerID: "mj-" + sessionID},
+		Ownership:        nil,
+		InstanceID:       instanceID,
+		TrackedSession:   nil,
+	}
+}
+
+// Hard-won: 18de1bb4: default orphan scan exposed resources belonging to other or unstamped instances
+func TestDefaultScanScopeHidesOtherAndUnknownInstances(t *testing.T) {
+	scan := core.RecoveryScan{
+		Candidates: []core.RecoveryCandidate{
+			recoveryCandidate("mine", ctlStr("qa")),
+			recoveryCandidate("theirs", ctlStr("prod")),
+			recoveryCandidate("legacy", nil),
+		},
+		InstanceID: "qa",
+	}
+	restrictToInstance(&scan)
+	var sessions []string
+	for _, candidate := range scan.Candidates {
+		sessions = append(sessions, candidate.SessionID)
+	}
+	if !slices.Equal(sessions, []string{"mine"}) {
+		t.Fatalf("sessions = %v", sessions)
+	}
+	if scan.HiddenOtherInstances != 2 {
+		t.Fatalf("hidden = %d", scan.HiddenOtherInstances)
+	}
+}
+
+// Hard-won: 18de1bb4: destructive recovery acted on another or unstamped instance without opt-in
+func TestActingOnAnotherOrUnknownInstanceRequiresTheExplicitFlag(t *testing.T) {
+	mine := recoveryCandidate("mine", ctlStr("qa"))
+	requireNoError(t, requireInstanceAccess(&mine, "qa", false))
+
+	theirs := recoveryCandidate("theirs", ctlStr("prod"))
+	other := requireInstanceAccess(&theirs, "qa", false)
+	if other == nil {
+		t.Fatal("another instance's worker is refused by default")
+	}
+	if !strings.Contains(other.Error(), `belongs to instance "prod"`) {
+		t.Fatalf("%v", other)
+	}
+	requireNoError(t, requireInstanceAccess(&theirs, "qa", true))
+
+	legacy := recoveryCandidate("legacy", nil)
+	unknown := requireInstanceAccess(&legacy, "qa", false)
+	if unknown == nil {
+		t.Fatal("a worker without a stamp is refused by default")
+	}
+	if !strings.Contains(unknown.Error(), "no instance stamp") {
+		t.Fatalf("%v", unknown)
+	}
+	requireNoError(t, requireInstanceAccess(&legacy, "qa", true))
+}
+
+// Hard-won: 4f38727b: orphan destruction left the Podman workspace volume behind
+func TestAPodmanOrphanDestroyPlanRemovesItsWorkspaceVolume(t *testing.T) {
+	// `destroy_orphan_worker` rescans, so this drives the two steps it runs
+	// on the candidate it finds: the scan's locator and the close plan
+	// built from it. Those are what carried the container-layer default.
+	session := "0123456789abcdef0123456789abcdef"
+	template := core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+	document, err := json.Marshal([]any{
+		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": session}},
+	})
+	requireNoError(t, err)
+
+	candidates, err := candidatesFromContainerJSON("local", template, document)
+	requireNoError(t, err)
+
+	if len(candidates) != 1 {
+		t.Fatalf("expected one orphan candidate, got %+v", candidates)
+	}
+	candidate := candidates[0]
+	container, err := core.ResourceName(session)
+	requireNoError(t, err)
+	volume := container + "-workspace"
+	podman, ok := candidate.Locator.(core.TargetLocatorLocalPodman)
+	if !ok {
+		t.Fatalf("candidate locator = %+v", candidate.Locator)
+	}
+	if storage, ok := podman.WorkspaceStorage.(core.PodmanWorkspaceLocatorVolume); !ok || storage.Name != volume {
+		t.Fatalf("candidate locator lost the volume storage: %+v", candidate.Locator)
+	}
+	backend, err := recoveryBackendLocator(template, candidate.Locator, session)
+	requireNoError(t, err)
+	plan, err := targets.ClosePlan(&backend, session)
+	requireNoError(t, err)
+	removesVolume := false
+	for _, command := range plan.Scripts() {
+		if slices.Contains(command.Args, volume) && slices.ContainsFunc(command.Args, func(argument string) bool {
+			return strings.Contains(argument, "podman volume rm")
+		}) {
+			removesVolume = true
+		}
+	}
+	if !removesVolume {
+		t.Fatalf("destroy plan does not remove the workspace volume: %+v", plan)
+	}
+}
+
+func TestRecoveryDockerScanAcceptsJSONLinesAndBuildsADockerLocator(t *testing.T) {
+	template := core.TargetTemplateLocalDocker{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+	session := "0123456789abcdef0123456789abcdef"
+	output := fmt.Sprintf("{\"Labels\":\"dev.mj.managed=true,dev.mj.session=%s,dev.mj.instance=abc123\"}\n{\"Labels\":\"dev.mj.managed=false,dev.mj.session=ignored\"}\n", session)
+
+	candidates, err := candidatesFromContainerJSON("docker", template, []byte(output))
+	requireNoError(t, err)
+
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].SessionID != session {
+		t.Fatalf("session = %q", candidates[0].SessionID)
+	}
+	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "abc123" {
+		t.Fatalf("instance = %v", candidates[0].InstanceID)
+	}
+	container, err := core.ResourceName(session)
+	requireNoError(t, err)
+	docker, ok := candidates[0].Locator.(core.TargetLocatorLocalDocker)
+	if !ok || docker.ContainerID != container {
+		t.Fatalf("locator = %+v", candidates[0].Locator)
+	}
+}
+
+func TestRecoveryAwsScanUsesExactTaggedInstanceAndAddress(t *testing.T) {
+	document, err := json.Marshal(map[string]any{"Reservations": []any{map[string]any{"Instances": []any{map[string]any{
+		"InstanceId":       "i-exact",
+		"PrivateIpAddress": "10.0.0.7",
+		"Tags": []any{
+			map[string]any{"Key": "dev.mj.managed", "Value": "true"},
+			map[string]any{"Key": "dev.mj.session", "Value": "0123456789abcdef0123456789abcdef"},
+			map[string]any{"Key": "dev.mj.instance", "Value": "qa0916"},
+		},
+	}}}}})
+	requireNoError(t, err)
+	candidates, err := candidatesFromAwsJSON("aws", core.AwsAddressSourcePrivateIP, document)
+	requireNoError(t, err)
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "qa0916" {
+		t.Fatalf("instance = %v", candidates[0].InstanceID)
+	}
+	ec2, ok := candidates[0].Locator.(core.TargetLocatorAwsEc2)
+	if !ok || ec2.InstanceID != "i-exact" || ec2.Address == nil || *ec2.Address != "10.0.0.7" {
+		t.Fatalf("locator = %+v", candidates[0].Locator)
+	}
+}
