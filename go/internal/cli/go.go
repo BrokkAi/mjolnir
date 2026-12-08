@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -160,6 +161,52 @@ func savedWorkspaceModes() ([]tui.GoMode, error) {
 		})
 	}
 	return modes, nil
+}
+
+// resolveGoRecipe is go.rs's resolve_recipe: a saved fast-start recipe made
+// ready to launch from directory. Blocking: a container target asks the
+// daemon for the directory's quick bundle.
+func resolveGoRecipe(config *core.Config, directory string, recipe core.GoRecipe) (core.GoRecipe, error) {
+	// The settings key is whatever `[keys]` says it is, so the advice names
+	// the binding in force rather than a key that may have been rebound.
+	settings := "Settings"
+	if labels := config.Keybinds().Labels(core.KeyActionOpenSettings); len(labels) > 0 {
+		settings = labels[0] + " Settings"
+	}
+	if _, ok := config.EnabledProfile(recipe.ProfileID); !ok {
+		return core.GoRecipe{}, fmt.Errorf(
+			"Saved account %s is unavailable. Use Change setup to choose an account, or %s to restore it.",
+			core.RustDebugString(recipe.ProfileID), settings)
+	}
+	target, ok := config.Targets[recipe.TargetID]
+	if !ok {
+		return core.GoRecipe{}, fmt.Errorf(
+			"Saved target %s is unavailable. Use Change setup or %s to restore it.",
+			core.RustDebugString(recipe.TargetID), settings)
+	}
+	switch target.(type) {
+	case core.TargetTemplateLocalBare:
+		recipe.ProjectDirectory = &directory
+	case core.TargetTemplateSshBare:
+		if recipe.ProjectDirectory == nil {
+			return core.GoRecipe{}, errors.New("Choose the remote project folder once using Change setup. A local path is not a remote path.")
+		}
+	default:
+		recipe.ProjectDirectory = nil
+		if recipe.BundleID == nil {
+			// The daemon owns the configuration, and project creation is a
+			// configuration write plus a catalog write. Ask it, rather than
+			// creating the bundle in this client.
+			bundleID, err := quickBundleForDirectory(context.Background(), directory)
+			if err != nil {
+				return core.GoRecipe{}, err
+			}
+			recipe.BundleID = &bundleID
+		}
+		createManagedWorktree := false
+		recipe.CreateManagedWorktree = &createManagedWorktree
+	}
+	return recipe, nil
 }
 
 // directoryWorkspace is the workspace `mj go` opens for a folder, if one
