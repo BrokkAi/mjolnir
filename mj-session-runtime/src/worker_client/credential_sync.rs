@@ -5345,4 +5345,61 @@ mod delivery_registration_tests {
         profile.begin_delivery(None, &pass);
         assert!(!rejected(&registry));
     }
+
+    // The same, with the session returning while an install is in flight: the
+    // returning pass registers its new generation before the old install's
+    // reply arrives. The reply is the old pass's, which no longer owns the
+    // entry, but the evidence is about the login and the target, so the
+    // returning pass does not send the login again.
+    #[tokio::test]
+    async fn a_reply_to_an_install_in_flight_survives_the_target_returning() {
+        let home = tempfile::tempdir().unwrap();
+        let login = serde_json::to_vec(&serde_json::json!({
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": "access"},
+            "last_refresh": "2026-09-25T21:00:00Z",
+        }))
+        .unwrap();
+        std::fs::write(home.path().join("auth.json"), &login).unwrap();
+        let mut target = target();
+        target.harness = mj_core::config::HarnessKind::Codex;
+        target.profile_home = home.path().to_path_buf();
+        let registry = DeliveryRegistry::default();
+        let profile = ProfileLogin::new(None, registry.clone());
+        profile.refresh(None, &target, false).await;
+        let fingerprint = profile.fingerprint(&target).expect("a readable login");
+        let observed = CredentialSnapshot::of(
+            mj_core::config::HarnessKind::Codex,
+            br#"{"auth_mode":"chatgpt","tokens":{"access_token":"kept"},"last_refresh":"2026-09-25T20:30:00Z"}"#,
+        );
+        let first = registry
+            .lock()
+            .unwrap()
+            .consume_targets(vec![target.clone()]);
+        let in_flight = first.pass_target_of(&target);
+        profile.begin_delivery(None, &in_flight);
+        registry.lock().unwrap().consume_targets(vec![]);
+        let returned = registry
+            .lock()
+            .unwrap()
+            .consume_targets(vec![target.clone()]);
+        let returning = returned.pass_target_of(&target);
+        assert!(returning.generation > in_flight.generation);
+        profile.begin_delivery(None, &returning);
+        // The old install's reply: the worker did not keep the login.
+        let _ = login_install_mismatch(
+            Some(&profile),
+            &target,
+            in_flight.generation,
+            &login,
+            observed.clone(),
+        );
+        let registry = registry.lock().unwrap();
+        assert!(registry.delivery_mismatch(&target, &fingerprint, &observed));
+        assert_eq!(
+            registry.delivery_state("profile", "child"),
+            Some(LoginDeliveryState::Pending),
+            "the returning pass's entry stays its own"
+        );
+    }
 }

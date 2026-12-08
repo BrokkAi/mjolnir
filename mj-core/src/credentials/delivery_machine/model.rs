@@ -238,6 +238,9 @@ enum Mutant {
     /// A new generation of the same target erases the rejection, as a
     /// registration that replaces the whole entry does.
     RegisterClearsRejection,
+    /// The rejection is written only when the pass owns the delivery entry, at
+    /// its generation: the status rule applied to the evidence.
+    EvidenceNeedsGeneration,
     /// An unreadable login concludes only the pass's own entry: a session that
     /// left the list and came back keeps its old pending entry.
     UnreadableDoesNotRegister,
@@ -591,6 +594,9 @@ struct Budget {
     alter: u8,
     unreadable: u8,
     retarget: u8,
+    /// Publications that leave a session out of the target list and put it back
+    /// with the same target.
+    flicker: u8,
     failures: u8,
 }
 
@@ -618,6 +624,7 @@ impl Budget {
             alter: 0,
             unreadable: 0,
             retarget: 0,
+            flicker: 0,
             failures: 0,
         }
     }
@@ -689,6 +696,10 @@ enum Action {
     /// The session's target changes within the profile (its configuration or
     /// route is published anew).
     Retarget(usize),
+    /// A publication leaves the session out of the target list; the one that
+    /// puts it back, with the same target, follows.
+    ListLeave(usize),
+    ListReturn(usize),
     /// The coordinator consumes the newest publication of a session's target.
     Consume(usize),
     /// The profile's login cannot be read, or can be again.
@@ -982,6 +993,27 @@ impl Delivery {
         )
         .renewed()
         .ticks(3)
+    }
+
+    /// A publication drops the session from the target list and puts it back
+    /// unchanged while an install is in flight, so the returning pass registers
+    /// its new generation before the old install's reply arrives, or the reply
+    /// arrives while the session is out of the list.
+    fn returning_in_flight(mutant: Mutant) -> Self {
+        Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.alter = 1;
+                b.flicker = 1;
+            },
+        )
+        .renewed()
+        .split_registration()
+        .ticks(2)
     }
 
     /// A session's target is published anew while the worker's install does not
@@ -2125,11 +2157,46 @@ impl Delivery {
                 if step == LoginStep::Done(LoginEnd::PushMismatch)
                     && let Some(fp) = job.req_fp
                 {
-                    s.ev.rejected = Some((
-                        fp,
-                        flight.snap,
-                        self.value_at(s, i, self.pass_stamp(s, job.pass, i)),
-                    ));
+                    let pass_stamp = self.pass_stamp(s, job.pass, i);
+                    let value = self.value_at(s, i, pass_stamp);
+                    s.ev.rejected = Some((fp, flight.snap, value));
+                    // The evidence is kept while the install is of the profile's
+                    // current login and the consumed publication does not give
+                    // the session another target (it may be out of the list and
+                    // come back unchanged), whatever the generation or whose
+                    // entry it is now. The mutant also needs the pass to own the
+                    // entry, as the status write does.
+                    let owns_entry = s.daemon.delivery[i].is_some_and(|delivery| {
+                        delivery.fp == fp
+                            && self.entry_update(
+                                s,
+                                i,
+                                DeliveryChange::Conclude,
+                                Some((delivery.owner, delivery.stamp)),
+                                0,
+                                pass_stamp,
+                            ) == EntryUpdate::Replace
+                    });
+                    let current_login = s
+                        .daemon
+                        .published
+                        .and_then(|reading| self.delivery_fp(&reading))
+                        == Some(fp);
+                    let current_target = match s.daemon.member[i] {
+                        Member::This => value == self.value_at(s, i, s.daemon.stamp[i]),
+                        Member::Neither => true,
+                        Member::Other => false,
+                    };
+                    if current_login
+                        && current_target
+                        && (self.mutant != Mutant::EvidenceNeedsGeneration || owns_entry)
+                    {
+                        s.daemon.rejection[i] = Some(Rejection {
+                            fp,
+                            read_back: flight.snap,
+                            value,
+                        });
+                    }
                 }
                 if step == LoginStep::Done(LoginEnd::PushMismatch)
                     && let Some(delivery) = s.daemon.delivery[i]
@@ -2143,11 +2210,6 @@ impl Delivery {
                         self.pass_stamp(s, job.pass, i),
                     ) == EntryUpdate::Replace
                 {
-                    s.daemon.rejection[i] = Some(Rejection {
-                        fp: delivery.fp,
-                        read_back: flight.snap,
-                        value: self.value_at(s, i, self.pass_stamp(s, job.pass, i)),
-                    });
                     s.daemon.delivery[i] = Some(Deliv {
                         state: DState::Concluded { confirmed: false },
                         ..delivery
@@ -2408,6 +2470,16 @@ impl Model for Delivery {
             }
             if b.retarget > 0 && self.fault_on(i) && w.alive && w.life == Life::Live {
                 out.push(Action::Retarget(i));
+            }
+            if b.flicker > 0
+                && self.fault_on(i)
+                && w.life == Life::Live
+                && d.channel_member[i] == Member::This
+            {
+                out.push(Action::ListLeave(i));
+            }
+            if w.life == Life::Live && d.channel_member[i] == Member::Neither {
+                out.push(Action::ListReturn(i));
             }
             if d.channel[i] != d.stamp[i] {
                 out.push(Action::Consume(i));
@@ -2805,6 +2877,19 @@ impl Model for Delivery {
                 s.daemon.retargeted[i] = true;
                 self.target_changed(&mut s, i);
                 s.daemon.valued[i] |= 1 << s.daemon.channel[i];
+            }
+            Action::ListLeave(i) => {
+                s.budget.flicker -= 1;
+                s.daemon.channel[i] += 1;
+                s.daemon.channel_member[i] = Member::Neither;
+                if !self.lagging {
+                    self.consume(&mut s, i);
+                }
+            }
+            Action::ListReturn(i) => {
+                // The session is wanted again, with the target it had.
+                s.daemon.wake[i] = true;
+                self.target_changed(&mut s, i);
             }
             Action::Consume(i) => self.consume(&mut s, i),
             Action::AlterInstall(i) => {
@@ -3315,6 +3400,7 @@ mod tests {
             "configure" => &["a_worker_retries_its_failed_turn"],
             "lagging" => &["a_rejected_install_is_remembered"],
             "returning_rejection" => &["a_rejected_install_is_remembered"],
+            "returning_in_flight" => &["a_rejected_install_is_remembered"],
             "lagging_membership" => &[],
             _ => &[],
         }
@@ -3394,6 +3480,11 @@ mod tests {
     #[test]
     fn login_delivery_machine_lagging_scenario() {
         check_scenario("lagging", Delivery::lagging);
+    }
+
+    #[test]
+    fn login_delivery_machine_returning_in_flight_scenario() {
+        check_scenario("returning_in_flight", Delivery::returning_in_flight);
     }
 
     #[test]
@@ -3524,6 +3615,7 @@ mod tests {
         login_delivery_machine_mutant_pass_reads_newer_publication: (Mutant::PassReadsNewerPublication, "lagging", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_unreadable_clears_mismatch: (Mutant::UnreadableClearsMismatch, "mismatch", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_register_clears_rejection: (Mutant::RegisterClearsRejection, "returning_rejection", "a_rejected_install_is_not_sent_again"),
+        login_delivery_machine_mutant_evidence_needs_generation: (Mutant::EvidenceNeedsGeneration, "returning_in_flight", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_empty_entry_skips_the_rule: (Mutant::EmptyEntrySkipsTheRule, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
         login_delivery_machine_mutant_settle_unconditionally: (Mutant::SettleUnconditionally, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
         login_delivery_machine_mutant_skip_without_settling: (Mutant::SkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"),
@@ -3555,6 +3647,7 @@ mod tests {
             "stale_pass" => Delivery::stale_pass,
             "mismatch" => Delivery::mismatch,
             "returning_rejection" => Delivery::returning_rejection,
+            "returning_in_flight" => Delivery::returning_in_flight,
             "lagging_membership" => Delivery::lagging_membership,
             "return_unreadable" => Delivery::return_unreadable,
             "lagging" => Delivery::lagging,

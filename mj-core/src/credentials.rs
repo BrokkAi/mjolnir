@@ -1525,9 +1525,16 @@ impl RejectedLogins {
         }
     }
 
-    /// A pass records what became of its own delivery, and the worker's
-    /// read-back when the worker rejected it. An entry that is no longer the
-    /// pass's is left alone.
+    /// A pass records what became of its install: two writes with different
+    /// owners. The delivery status goes to the pass's own entry only; an entry
+    /// that is no longer the pass's is left alone. The worker's read-back, when
+    /// it rejected the install, is a fact about one login on one target, so it
+    /// is kept unless the consumed publication gives the session another
+    /// target, whatever the generation or whose entry it is now: a pass that
+    /// registered a new generation before the reply arrived, or a session that
+    /// is out of the list when the reply arrives and comes back unchanged,
+    /// still does not send the login again. The caller checked that
+    /// `fingerprint` is the profile's current login.
     pub fn conclude_delivery(
         &mut self,
         pass: &PassTarget<'_>,
@@ -1535,19 +1542,32 @@ impl RejectedLogins {
         state: LoginDeliveryState,
         read_back: Option<CredentialSnapshot>,
     ) {
+        if let Some(read_back) = read_back
+            && self.is_not_retargeted(pass.target)
+        {
+            self.rejections.insert(
+                pass.target.session_id.clone(),
+                InstallRejection {
+                    target: pass.target.clone(),
+                    fingerprint: fingerprint.to_owned(),
+                    read_back,
+                },
+            );
+        }
         if self.may_change(DeliveryChange::Conclude, pass) {
-            if let Some(read_back) = read_back {
-                self.rejections.insert(
-                    pass.target.session_id.clone(),
-                    InstallRejection {
-                        target: pass.target.clone(),
-                        fingerprint: fingerprint.to_owned(),
-                        read_back,
-                    },
-                );
-            }
             self.put_delivery(pass, fingerprint, state);
         }
+    }
+
+    /// The consumed publication does not give this target's session another
+    /// target. A session that is not in it has no target to contradict this
+    /// one, and may come back with it unchanged.
+    fn is_not_retargeted(&self, target: &CredentialSyncTarget) -> bool {
+        self.published.as_ref().is_none_or(|published| {
+            published
+                .pass_target(&target.session_id)
+                .is_none_or(|current| current.target == target)
+        })
     }
 
     fn put_delivery(
