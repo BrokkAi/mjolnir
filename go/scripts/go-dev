@@ -33,9 +33,9 @@ subcmd="$1"
 shift
 if [[ "$subcmd" == build || "$subcmd" == install || "$subcmd" == test || "$subcmd" == run ]]; then
 	if [[ "$subcmd" == build || "$subcmd" == install ]]; then
-		CGO_ENABLED="${CGO_ENABLED:-0}" GOGC="${GOGC:-400}" exec go -C "$go_dir" "$subcmd" '-gcflags=all=-N -l -dwarf=false' '-ldflags=-w' "$@"
+		CGO_ENABLED="${CGO_ENABLED:-0}" GOGC="${GOGC:-400}" MJ_GO_DEV=1 exec go -C "$go_dir" "$subcmd" '-gcflags=all=-N -l -dwarf=false' '-ldflags=-w' "$@"
 	else
-		CGO_ENABLED="${CGO_ENABLED:-0}" exec go -C "$go_dir" "$subcmd" '-gcflags=all=-N -l -dwarf=false' '-ldflags=-w' "$@"
+		CGO_ENABLED="${CGO_ENABLED:-0}" MJ_GO_DEV=1 exec go -C "$go_dir" "$subcmd" '-gcflags=all=-N -l -dwarf=false' '-ldflags=-w' "$@"
 	fi
 else
 	CGO_ENABLED="${CGO_ENABLED:-0}" exec go -C "$go_dir" "$subcmd" "$@"
