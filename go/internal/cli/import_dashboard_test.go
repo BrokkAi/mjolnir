@@ -1,9 +1,7 @@
 // Port of the tests of mj-cli/src/import.rs that exercise what the dashboard
 // uses: the native session discovery and locating a session across homes.
-//
 // The tests of the `mj import` command itself (import_native, import_source,
-// indexed_import_source and the argument parsing) are not ported: that
-// command is not declared in Go yet and main.go refuses it.
+// indexed_import_source and the argument parsing) are in import_test.go.
 
 package cli
 

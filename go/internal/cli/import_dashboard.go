@@ -460,12 +460,17 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 // state: state.clone() }`: the import adds bundles to the configuration, so
 // it gets a copy of its own. The state's records are copy-on-write.
 func cloneImportController(source *controller.Controller) controller.Controller {
-	config := core.DeepClone(source.Config)
+	return controller.Controller{Config: cloneImportConfig(&source.Config), State: source.State}
+}
+
+// cloneImportConfig is Rust's `config.clone()`.
+func cloneImportConfig(source *core.Config) core.Config {
+	config := core.DeepClone(*source)
 	for id, profile := range config.Profiles {
-		profile.Environment = source.Config.Profiles[id].Environment.Clone()
+		profile.Environment = source.Profiles[id].Environment.Clone()
 		config.Profiles[id] = profile
 	}
-	return controller.Controller{Config: config, State: source.State}
+	return config
 }
 
 func importSessionFromProfile(
