@@ -9,6 +9,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,25 @@ func runtimeTestConfig() core.Config {
 		}},
 	}
 	return config
+}
+
+// isolateTestStore gives the test its own data and configuration directories,
+// so a RuntimeState built in it (whose review host and lifecycle tasks open
+// the store) never touches the instance this shell exports. A child started
+// by isolateRuntimeFeedTest already has its own store. The directory is not
+// t.TempDir: a daemon task may still be writing into it as the test ends.
+func isolateTestStore(t *testing.T) {
+	t.Helper()
+	if os.Getenv("MJ_TEST_RUNTIME_FEED_ISOLATED") != "" {
+		return
+	}
+	root, err := os.MkdirTemp("", "daemon-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 }
 
 // testControllerLoader is `empty_test_controller`.
