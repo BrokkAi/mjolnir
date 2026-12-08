@@ -2484,6 +2484,7 @@ fn every_live_session_of_a_profile_is_synced_including_a_child_in_a_remote_conta
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             container: mj_core::config::ContainerTemplate {
                 gpus: None,
@@ -3506,6 +3507,7 @@ fn an_uninstalled_local_engine_is_skipped_by_the_image_refresh() {
         &ImageHost::SshDocker(mj_controller::targets::SshTarget {
             destination: "build@example".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         }),
         None,
     ));

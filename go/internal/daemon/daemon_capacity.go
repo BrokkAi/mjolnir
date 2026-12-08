@@ -13,12 +13,23 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math/bits"
+	"reflect"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type containerCapacityInput struct {
@@ -28,9 +39,19 @@ type containerCapacityInput struct {
 	memoryIsPool bool
 }
 
+// equal is the derived `PartialEq`.
+func (c *containerCapacityInput) equal(other *containerCapacityInput) bool {
+	return slices.Equal(c.targetIDs, other.targetIDs) && c.total == other.total && c.memoryIsPool == other.memoryIsPool
+}
+
 type containerCapacityCommitment struct {
-	targetIDs  []string
+	targetIDs []string
+	// allocation is nil when the source's size is unknown (`None`).
 	allocation core.SessionResourceAllocation
+}
+
+func (c *containerCapacityCommitment) equal(other *containerCapacityCommitment) bool {
+	return slices.Equal(c.targetIDs, other.targetIDs) && reflect.DeepEqual(c.allocation, other.allocation)
 }
 
 type containerCapacityReservation struct {
@@ -43,29 +64,97 @@ type containerCapacityReservation struct {
 	source *containerCapacityCommitment
 }
 
+// equal is the derived `PartialEq`.
+func (c *containerCapacityReservation) equal(other *containerCapacityReservation) bool {
+	if c.leases != other.leases || c.hardMemory != other.hardMemory ||
+		!slices.Equal(c.targetIDs, other.targetIDs) || !reflect.DeepEqual(c.allocation, other.allocation) {
+		return false
+	}
+	if (c.source == nil) != (other.source == nil) {
+		return false
+	}
+	return c.source == nil || c.source.equal(other.source)
+}
+
 // Owns one in-memory resume or move reservation until the lifecycle either
 // publishes its durable `Provisioning` record or ends. Joined holders retain
 // that reservation until the last holder finishes.
+//
+// Rust releases the lease when it is dropped; here its owner calls Drop on
+// every exit path. Copies share one release, so a second Drop does nothing.
 type containerCapacityLease struct {
 	state     *RuntimeState
 	sessionID string
+	released  *atomic.Bool
+}
+
+func (r *RuntimeState) newContainerCapacityLease(sessionID string) containerCapacityLease {
+	return containerCapacityLease{state: r, sessionID: sessionID, released: new(atomic.Bool)}
 }
 
 // Keeps create admission locked until its durable record exists, or owns an
 // existing session's reservation through its lifecycle.
+//
+// Rust releases both when the admission is dropped; here its owner calls Drop
+// (or IntoLease) on every exit path. Copies share one release.
 type containerAdmission struct {
-	guard   *struct{}
+	// held is the create admission lock while this admission keeps it.
+	held    *admissionGuard
 	lease   *containerCapacityLease
 	warning *string
 }
 
+// admissionGuard is the held `container_admission` lock, released once.
+type admissionGuard struct {
+	once  sync.Once
+	mutex *controller.Mutex[struct{}]
+}
+
+func (g *admissionGuard) release() {
+	if g != nil {
+		g.once.Do(g.mutex.Unlock)
+	}
+}
+
 func (c *containerAdmission) intoLease() (containerCapacityLease, bool) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs ContainerAdmission::into_lease")
+	c.held.release()
+	if c.lease == nil {
+		return containerCapacityLease{}, false
+	}
+	lease := *c.lease
+	c.lease = nil
+	return lease, true
+}
+
+// Drop releases the create admission and the lease the admission still owns.
+func (c *containerAdmission) Drop() {
+	c.held.release()
+	if c.lease != nil {
+		c.lease.Drop()
+		c.lease = nil
+	}
 }
 
 // Rust: `Drop::drop`.
 func (c *containerCapacityLease) Drop() {
-	panic("unported: mj-daemon/src/daemon/capacity.rs ContainerCapacityLease::drop")
+	if c.released == nil || !c.released.CompareAndSwap(false, true) {
+		return
+	}
+	reservations := c.state.containerReservations.Lock()
+	reservation, held := (*reservations)[c.sessionID]
+	if !held {
+		c.state.containerReservations.Unlock()
+		panic("a live capacity lease retains its reservation")
+	}
+	reservation.leases--
+	if reservation.leases == 0 {
+		delete(*reservations, c.sessionID)
+		c.state.containerReservations.Unlock()
+		c.state.publishRevision()
+		return
+	}
+	(*reservations)[c.sessionID] = reservation
+	c.state.containerReservations.Unlock()
 }
 
 type capacityReadings = map[string]capacityReading
@@ -74,6 +163,9 @@ const secondsPerMinute uint64 = 60
 
 const historyMinutes int = 60
 
+// A capacityReading in a published `capacityReadings` is never changed: the
+// service replaces the entry with a copy it edited, so readers hold whole
+// snapshots without a lock.
 type capacityReading struct {
 	latest       core.TargetCapacityState
 	minutes      []*minuteCapacityBucket
@@ -82,7 +174,40 @@ type capacityReading struct {
 
 // Rust: `Default::default` for `CapacityReading`.
 func defaultCapacityReading() capacityReading {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityReading::default")
+	return capacityReading{minutes: make([]*minuteCapacityBucket, historyMinutes)}
+}
+
+// clone is a reading that shares nothing with c, to edit and publish.
+func (c capacityReading) clone() capacityReading {
+	copied := c
+	copied.minutes = make([]*minuteCapacityBucket, historyMinutes)
+	for slot, bucket := range c.minutes {
+		if bucket != nil {
+			held := *bucket
+			copied.minutes[slot] = &held
+		}
+	}
+	if c.latest.Usage != nil {
+		usage := *c.latest.Usage
+		copied.latest.Usage = &usage
+	}
+	return copied
+}
+
+// uint128 is the `u128` the minute buckets sum memory in.
+type uint128 struct{ hi, lo uint64 }
+
+func (u uint128) add(other uint128) uint128 {
+	lo, carry := bits.Add64(u.lo, other.lo, 0)
+	hi, _ := bits.Add64(u.hi, other.hi, carry)
+	return uint128{hi: hi, lo: lo}
+}
+
+// quotientLow64 is `(u / divisor) as u64`.
+func (u uint128) quotientLow64(divisor uint64) uint64 {
+	_, remainder := bits.Div64(0, u.hi, divisor)
+	quotient, _ := bits.Div64(remainder, u.lo, divisor)
+	return quotient
 }
 
 // Rust derives: Default
@@ -94,16 +219,120 @@ type minuteCapacityBucket struct {
 	cpuSum      uint64
 	cpuCount    uint32
 	cpuMax      *uint8
-	memSumBytes uint64
+	memSumBytes uint128
 	memMaxBytes uint64
 }
 
 func (c *capacityReading) apply(kind core.DeploymentCapacityKind, result sessionruntime.Result[*core.DeploymentCapacityUsage], sampledAt uint64, generation uint64) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityReading::apply")
+	var probeError *string
+	var usage *core.DeploymentCapacityUsage
+	if result.Err != nil {
+		text := result.Err.Error()
+		probeError = &text
+	} else {
+		usage = result.Value
+	}
+	c.latest.Apply(usage, probeError, sampledAt, generation)
+	if kind != core.DeploymentCapacityKindHost {
+		return
+	}
+	if len(c.minutes) != historyMinutes {
+		// A reading built without `defaultCapacityReading` has no slots yet.
+		minutes := make([]*minuteCapacityBucket, historyMinutes)
+		copy(minutes, c.minutes)
+		c.minutes = minutes
+	}
+	minute := sampledAt / secondsPerMinute
+	oldestMinute := satSub(max(c.newestMinute, minute), uint64(historyMinutes)-1)
+	if minute > c.newestMinute {
+		c.newestMinute = minute
+		for slot, bucket := range c.minutes {
+			if bucket != nil && bucket.minuteEpoch < oldestMinute {
+				c.minutes[slot] = nil
+			}
+		}
+	}
+	if result.Err != nil || usage == nil {
+		return
+	}
+	if minute < oldestMinute {
+		return
+	}
+	memory := usage.HostMemory().UsedBytes
+	// The 60 retained minute epochs have distinct slots, including when
+	// an epoch reading moves backwards within the window.
+	slot := int(minute % uint64(historyMinutes))
+	bucket := c.minutes[slot]
+	if bucket == nil {
+		bucket = &minuteCapacityBucket{minuteEpoch: minute, firstSample: sampledAt, lastSample: sampledAt}
+		c.minutes[slot] = bucket
+	}
+	bucket.firstSample = min(bucket.firstSample, sampledAt)
+	bucket.lastSample = max(bucket.lastSample, sampledAt)
+	bucket.sampleCount++
+	if usage.CPUPercent != nil {
+		cpu := *usage.CPUPercent
+		bucket.cpuSum += uint64(cpu)
+		bucket.cpuCount++
+		if bucket.cpuMax == nil || cpu > *bucket.cpuMax {
+			bucket.cpuMax = &cpu
+		}
+	}
+	bucket.memSumBytes = bucket.memSumBytes.add(uint128{lo: memory})
+	bucket.memMaxBytes = max(bucket.memMaxBytes, memory)
+}
+
+func satSub(a, b uint64) uint64 {
+	if a < b {
+		return 0
+	}
+	return a - b
 }
 
 func (c *capacityReading) summary() (core.CapacityWindowSummary, bool) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityReading::summary")
+	first, last := uint64(0), uint64(0)
+	var sampleCount uint32
+	var cpuCount uint32
+	var cpuSum uint64
+	var memSum uint128
+	var cpuMax *uint8
+	var memMax uint64
+	found := false
+	for _, bucket := range c.minutes {
+		if bucket == nil {
+			continue
+		}
+		if !found {
+			first, last = bucket.firstSample, bucket.lastSample
+			found = true
+		}
+		first = min(first, bucket.firstSample)
+		last = max(last, bucket.lastSample)
+		sampleCount += bucket.sampleCount
+		cpuCount += bucket.cpuCount
+		cpuSum += bucket.cpuSum
+		memSum = memSum.add(bucket.memSumBytes)
+		if bucket.cpuMax != nil && (cpuMax == nil || *bucket.cpuMax > *cpuMax) {
+			peak := *bucket.cpuMax
+			cpuMax = &peak
+		}
+		memMax = max(memMax, bucket.memMaxBytes)
+	}
+	if !found {
+		return core.CapacityWindowSummary{}, false
+	}
+	summary := core.CapacityWindowSummary{
+		WindowSeconds:      last - first + 1,
+		SampleCount:        sampleCount,
+		CPUPercentMax:      cpuMax,
+		MemoryUsedBytesAvg: memSum.quotientLow64(uint64(sampleCount)),
+		MemoryUsedBytesMax: memMax,
+	}
+	if cpuCount != 0 {
+		average := float64(cpuSum) / float64(cpuCount)
+		summary.CPUPercentAvg = &average
+	}
+	return summary, true
 }
 
 // Host rows are retained in runtime history, so build them at most once per
@@ -117,19 +346,38 @@ type hostCapacityProjection struct {
 
 // Rust: `HostCapacityProjection::new`.
 func newHostCapacityProjection(feed *capacityFeed) hostCapacityProjection {
-	panic("unported: mj-daemon/src/daemon/capacity.rs HostCapacityProjection::new")
+	probes := feed.targets.Clone()
+	states := feed.states.Clone()
+	probes.MarkChanged()
+	states.MarkChanged()
+	return hostCapacityProjection{targets: probes, states: states}
 }
 
 func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]client.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs HostCapacityProjection::project")
+	h.states.BorrowAndUpdateWith(func(states capacityReadings, statesChanged bool) {
+		h.targets.BorrowAndUpdateWith(func(inputs capacityProbeSet, probesChanged bool) {
+			// Keep the reading lock until the storage snapshot is captured. A
+			// sample updates both under that lock.
+			storage := targets.ViewsSnapshot()
+			if statesChanged || probesChanged || !storage.PtrEq(h.storage) {
+				rows := projectHostRows(&inputs, states, *storage.Get())
+				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b client.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
+					h.rows = core.NewSharedSnapshot(rows)
+				}
+				h.storage = storage
+			}
+		})
+	})
+	return h.rows, h.storage
 }
 
 // What the capacity service shares with the surfaces that show capacity.
 type capacityFeed struct {
 	targets *sessionruntime.WatchReceiver[capacityProbeSet]
 	// The one owner of each target's last good reading, sample time, latest
-	// failure and empty-fleet answer. The poller updates an entry in a single
-	// `send_modify`, so every reader sees a whole entry.
+	// failure and empty-fleet answer. The service replaces an entry with an
+	// edited copy in a single `SendModify`, so every reader sees a whole entry
+	// and never a map being written.
 	states  *sessionruntime.WatchReceiver[capacityReadings]
 	refresh *sessionruntime.WatchSender[uint64]
 }
@@ -139,33 +387,82 @@ type capacityFeed struct {
 // observed usage in place; admission can still rely on the durable
 // committed-allocation count rather than an empty reading.
 func (c *capacityFeed) readingForTarget(targetID string) (core.DeploymentCapacityTarget, core.DeploymentCapacityUsage, bool) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityFeed::reading_for_target")
+	target, found := c.targetFor(targetID)
+	if !found {
+		return core.DeploymentCapacityTarget{}, core.DeploymentCapacityUsage{}, false
+	}
+	reading, known := c.states.Borrow()[target.ID]
+	if !known || reading.latest.Usage == nil {
+		return core.DeploymentCapacityTarget{}, core.DeploymentCapacityUsage{}, false
+	}
+	return target, *reading.latest.Usage, true
 }
 
 // The deployment target containing `target_id`, even when no successful
 // reading has arrived yet.
 func (c *capacityFeed) targetFor(targetID string) (core.DeploymentCapacityTarget, bool) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityFeed::target_for")
+	for _, target := range c.targets.Borrow().targets {
+		if slices.Contains(target.TargetIDs, targetID) {
+			return target, true
+		}
+	}
+	return core.DeploymentCapacityTarget{}, false
 }
 
 func (c *capacityFeed) usageForTarget(targetID string) (core.DeploymentCapacityUsage, bool) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityFeed::usage_for_target")
+	_, usage, found := c.readingForTarget(targetID)
+	return usage, found
 }
 
 // Every host and fleet with its latest reading and storage verdicts.
 func (c *capacityFeed) hostRows() []core.HostCapacityRow {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityFeed::host_rows")
+	var rows []client.RuntimeHostCapacity
+	c.states.BorrowWith(func(states capacityReadings) {
+		c.targets.BorrowWith(func(inputs capacityProbeSet) {
+			storage := targets.ViewsSnapshot()
+			rows = projectHostRows(&inputs, states, *storage.Get())
+		})
+	})
+	readings := make([]core.HostCapacityRow, len(rows))
+	for index := range rows {
+		readings[index] = rows[index].Reading
+	}
+	return readings
 }
 
 // Ask for a new reading of every host. The service coalesces requests
 // and publishes the latest generation together with freshly derived
 // definitions. Only probes started with those inputs can answer it.
 func (c *capacityFeed) requestRefresh() bool {
-	panic("unported: mj-daemon/src/daemon/capacity.rs CapacityFeed::request_refresh")
+	c.refresh.SendModify(func(requested *uint64) { *requested++ })
+	return !c.refresh.IsClosed()
 }
 
 func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage []core.TargetStorageView) []client.RuntimeHostCapacity {
-	panic("unported: mj-daemon/src/daemon/capacity.rs project_host_rows")
+	empty := core.TargetCapacityState{}
+	rows := make([]client.RuntimeHostCapacity, 0, len(inputs.targets))
+	for index := range inputs.targets {
+		target := &inputs.targets[index]
+		entry, known := states[target.ID]
+		state := &empty
+		if known {
+			state = &entry.latest
+		}
+		row := client.RuntimeHostCapacity{
+			Reading:    core.NewHostCapacityRow(target, state, storage),
+			Refreshing: inputs.refreshing(state),
+		}
+		if known {
+			if summary, found := entry.summary(); found {
+				row.Last1h = &summary
+			}
+		}
+		if state.Usage != nil {
+			row.DiskTotalBytes = state.Usage.DiskTotalBytes
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // The shortest gap between two recomputations of the probe targets. Every
@@ -174,71 +471,360 @@ func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage 
 const targetRefreshGap time.Duration = 1 * time.Second
 
 func (r *RuntimeState) capacityFeed() *capacityFeed {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::capacity_feed")
+	feed, found := r.capacity.Get()
+	if !found {
+		return nil
+	}
+	return &feed
 }
 
 // The physical CPU and RAM totals for the host containing `target_id`.
 // A first launch may arrive before the periodic poll has produced a
 // reading, so this samples the existing deployment target on demand.
 func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID string) (containerCapacityInput, bool, error) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::container_capacity_input")
+	feed := r.capacityFeed()
+	if feed == nil {
+		return containerCapacityInput{}, false, nil
+	}
+	target, found := feed.targetFor(targetID)
+	if !found || target.Kind != core.DeploymentCapacityKindHost {
+		return containerCapacityInput{}, false, nil
+	}
+	usage, found := feed.usageForTarget(targetID)
+	if !found {
+		sampled, answered, err := sampleCapacityTarget(ctx, target)
+		if err != nil {
+			return containerCapacityInput{}, false, err
+		}
+		if !answered {
+			return containerCapacityInput{}, false, fmt.Errorf("no CPU and memory reading is available for target %s", core.RustDebugString(targetID))
+		}
+		usage = sampled
+	}
+	return containerCapacityInput{
+		targetIDs:    target.TargetIDs,
+		total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
+		memoryIsPool: usage.MemoryPool,
+	}, true, nil
 }
 
 func (r *RuntimeState) containerCapacityReservations() map[string]containerCapacityReservation {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::container_capacity_reservations")
+	reservations := r.containerReservations.Lock()
+	defer r.containerReservations.Unlock()
+	return maps.Clone(*reservations)
 }
 
 // Joining and retaining the reservation are one decision with its release.
 // A different launch must not inherit a prior operation's admission.
 func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, hardMemory bool) (containerCapacityLease, bool, error) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::joined_container_capacity_lease")
+	reservations := r.containerReservations.Lock()
+	defer r.containerReservations.Unlock()
+	reservation, found := (*reservations)[sessionID]
+	if !found {
+		return containerCapacityLease{}, false, nil
+	}
+	if !sameTargetGroup(reservation.targetIDs, input.targetIDs) ||
+		!reflect.DeepEqual(reservation.allocation, allocation) ||
+		reservation.hardMemory != hardMemory {
+		return containerCapacityLease{}, false, core.RefusalPrecondition(
+			"another container launch with different sizing or a different target is already in progress; wait for it to finish and retry",
+		)
+	}
+	reservation.leases++
+	(*reservations)[sessionID] = reservation
+	return r.newContainerCapacityLease(sessionID), true, nil
 }
 
 func (r *RuntimeState) reserveContainerCapacityWithSource(sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, source *containerCapacityCommitment, hardMemory bool) containerCapacityLease {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::reserve_container_capacity_with_source")
+	reservations := r.containerReservations.Lock()
+	if _, occupied := (*reservations)[sessionID]; occupied {
+		r.containerReservations.Unlock()
+		panic("serialized launch admission already joined any existing reservation")
+	}
+	(*reservations)[sessionID] = containerCapacityReservation{
+		leases:     1,
+		hardMemory: hardMemory,
+		targetIDs:  slices.Clone(input.targetIDs),
+		allocation: allocation,
+		source:     source,
+	}
+	r.containerReservations.Unlock()
+	r.publishRevision()
+	return r.newContainerCapacityLease(sessionID)
 }
 
 // One serialized decision for create, resume and Move. Create under a hard
 // RAM limit retains the guard until registration; existing sessions
 // install a lease before unlock.
 func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessionID string, allocation core.SessionResourceAllocation) error {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::validate_container_settings_size")
+	container, sized := allocation.(core.SessionResourceAllocationContainer)
+	if !sized {
+		return nil
+	}
+	record, found := r.SessionRecord(sessionID)
+	if !found {
+		return fmt.Errorf("unknown session %s", sessionID)
+	}
+	input, found, err := r.containerCapacityInput(ctx, record.TargetTemplateID)
+	if err != nil {
+		return err
+	}
+	if found && (container.Cpus > input.total.Cpus || container.MemoryBytes > input.total.MemoryBytes) {
+		return errors.New("container resource allocation exceeds this host's reported CPU or memory limit")
+	}
+	return nil
 }
 
 // RAM limit retains the guard until registration;
 // install a lease before unlock.
 func (r *RuntimeState) admitContainerLaunch(ctx context.Context, targetID string, allocation core.SessionResourceAllocation, sessionID *string, replaced map[string]struct{}, source *containerCapacityCommitment) (containerAdmission, error) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs RuntimeState::admit_container_launch")
+	type checkedTemplate struct {
+		container bool
+		reason    core.MemoryHardLimitReason
+		hardLimit bool
+	}
+	template, err := blocking(ctx, func() (checkedTemplate, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return checkedTemplate{}, err
+		}
+		template, found := loaded.Config.Targets[targetID]
+		if !found {
+			return checkedTemplate{}, fmt.Errorf("unknown target %s", core.RustDebugString(targetID))
+		}
+		reason, hardLimit := core.ContainerMemoryHardLimitReason(template)
+		return checkedTemplate{container: core.IsContainerTarget(template), reason: reason, hardLimit: hardLimit}, nil
+	})
+	if err != nil {
+		return containerAdmission{}, err
+	}
+	if !template.container {
+		return containerAdmission{}, nil
+	}
+	hardMemory := template.hardLimit
+	input, ready, err := r.containerCapacityInput(ctx, targetID)
+	if err != nil || !ready {
+		switch {
+		case hardMemory && err != nil:
+			return containerAdmission{}, core.RefusalPrecondition(
+				"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
+			).Wrap(err)
+		case hardMemory:
+			return containerAdmission{}, core.RefusalPrecondition(
+				"this target's host capacity is not ready yet; refresh the target and retry",
+			).WithCode("container-capacity-unavailable")
+		case err != nil:
+			slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
+		}
+		return containerAdmission{}, nil
+	}
+	if _, sized := allocation.(core.SessionResourceAllocationContainer); !sized {
+		return containerAdmission{}, core.RefusalUnusable(
+			"container sessions require an explicit CPU and RAM allocation; choose a size before continuing",
+		).WithCode("container-size-required")
+	}
+	if _, locked := lockUnlessDone(ctx, &r.containerAdmission); !locked {
+		return containerAdmission{}, ctx.Err()
+	}
+	guard := &admissionGuard{mutex: &r.containerAdmission}
+	// The lock is the create admission itself: it ends here unless the
+	// admission hands it to its caller.
+	retained := false
+	defer func() {
+		if !retained {
+			guard.release()
+		}
+	}()
+	if sessionID != nil {
+		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, &input, allocation, hardMemory)
+		if err != nil {
+			return containerAdmission{}, err
+		}
+		if joined {
+			return containerAdmission{lease: &lease}, nil
+		}
+	}
+	capacity, err := blocking(ctx, func() (core.HostContainerCapacity, error) {
+		var state core.StateState
+		var retired store.RetiredContainerAllocations
+		committed, err := store.WriterCommittedState()
+		if err != nil {
+			return core.HostContainerCapacity{}, err
+		}
+		if committed != nil {
+			state, retired = committed.State, committed.RetiredContainerAllocations
+		} else {
+			if state, err = store.LoadState(); err != nil {
+				return core.HostContainerCapacity{}, err
+			}
+			if retired, err = store.LoadRetiredContainerAllocations(); err != nil {
+				return core.HostContainerCapacity{}, err
+			}
+		}
+		return capacityWithReservationsAfter(&input, slices.Collect(state.Sessions.Values()), r.containerCapacityReservations(), replaced, retired), nil
+	})
+	if err != nil {
+		return containerAdmission{}, err
+	}
+	if template.hardLimit && capacity.Refuses(allocation, true) {
+		return containerAdmission{}, capacityRefusal(capacity, allocation, template.reason)
+	}
+	var warning *string
+	if text, overcommitted := capacity.OvercommitWarning(allocation); overcommitted {
+		warning = &text
+		attributes := []any{"target_id", targetID}
+		if sessionID != nil {
+			attributes = append(attributes, "session_id", *sessionID)
+		}
+		slog.Warn(text, attributes...)
+		if sessionID != nil {
+			r.pushNotice(*sessionID, text)
+		}
+	}
+	if sessionID != nil {
+		lease := r.reserveContainerCapacityWithSource(*sessionID, &input, allocation, source, hardMemory)
+		return containerAdmission{lease: &lease, warning: warning}, nil
+	}
+	// Only a hard limit needs the check and the durable record to be one
+	// decision; a warning may be computed concurrently, so batches of
+	// other launches do not wait on each other's registration.
+	admission := containerAdmission{warning: warning}
+	if hardMemory {
+		admission.held = guard
+		retained = true
+	}
+	return admission, nil
 }
 
 func capacityRefusal(capacity core.HostContainerCapacity, allocation core.SessionResourceAllocation, reason core.MemoryHardLimitReason) error {
-	panic("unported: mj-daemon/src/daemon/capacity.rs capacity_refusal")
+	code := "container-capacity-unknown"
+	if capacity.Complete {
+		code = "container-capacity-exceeded"
+	}
+	return core.RefusalUnusable(capacity.RefusalMessage(allocation, reason.Explanation())).WithCode(code)
 }
 
 // Capacity with reservations and sessions that are about to be replaced
 // removed from the durable counts.
 func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, additionallyReplaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
-	panic("unported: mj-daemon/src/daemon/capacity.rs capacity_with_reservations_after")
+	type matched struct {
+		sessionID   string
+		reservation containerCapacityReservation
+	}
+	var matching []matched
+	reservedIDs := maps.Clone(additionallyReplaced)
+	if reservedIDs == nil {
+		reservedIDs = map[string]struct{}{}
+	}
+	// Rust walks a `BTreeMap`: by session id.
+	for _, sessionID := range slices.Sorted(maps.Keys(reservations)) {
+		reservation := reservations[sessionID]
+		if reservationAffectsGroup(&reservation, input.targetIDs) {
+			matching = append(matching, matched{sessionID: sessionID, reservation: reservation})
+			reservedIDs[sessionID] = struct{}{}
+		}
+	}
+	unreserved := make([]*core.SessionRecord, 0, len(sessions))
+	for _, session := range sessions {
+		if _, reserved := reservedIDs[session.ID]; !reserved {
+			unreserved = append(unreserved, session)
+		}
+	}
+	var retainedOwners []core.RetainedContainerAllocation
+	for allocations := range retired.Values() {
+		retainedOwners = append(retainedOwners, (*allocations)...)
+	}
+	capacity := core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.targetIDs, unreserved, retainedOwners)
+	complete := capacity.Complete
+	for _, entry := range matching {
+		reservation := &entry.reservation
+		// Option<Option<HostContainerSize>>: present when the reservation
+		// charges this group at all, known when its size is.
+		var destination, source optionalCommitment
+		if sameTargetGroup(reservation.targetIDs, input.targetIDs) {
+			size, known := containerCommitment(reservation.allocation)
+			destination = optionalCommitment{present: true, known: known, size: size}
+		}
+		if held := reservation.source; held != nil &&
+			sameTargetGroup(held.targetIDs, input.targetIDs) && sourceCommitmentIsLive(entry.sessionID, held, sessions) {
+			var size core.HostContainerSize
+			known := false
+			if held.allocation != nil {
+				size, known = containerCommitment(held.allocation)
+			}
+			source = optionalCommitment{present: true, known: known, size: size}
+		}
+		switch {
+		case source.present && source.known && destination.present && destination.known:
+			// Until the source stop is durable both containers can own
+			// host resources. Hold the larger allocation. Once the
+			// durable record no longer owns that source allocation, only
+			// the destination remains charged.
+			addContainerCommitment(&capacity, max(source.size.Cpus, destination.size.Cpus), max(source.size.MemoryBytes, destination.size.MemoryBytes))
+		case source.present && source.known && !destination.present:
+			addContainerCommitment(&capacity, source.size.Cpus, source.size.MemoryBytes)
+		case source.present && !source.known:
+			complete = false
+		case !source.present && destination.present && destination.known:
+			addContainerCommitment(&capacity, destination.size.Cpus, destination.size.MemoryBytes)
+		case source.present && source.known && destination.present && !destination.known,
+			!source.present && destination.present && !destination.known:
+			complete = false
+		}
+	}
+	if !complete {
+		usable := core.HostContainerSize{
+			Cpus:        satSub(input.total.Cpus, capacity.Reserved.Cpus),
+			MemoryBytes: satSub(input.total.MemoryBytes, capacity.Reserved.MemoryBytes),
+		}
+		capacity.Complete = false
+		capacity.Committed = usable
+		capacity.Remaining = core.HostContainerSize{}
+	}
+	return capacity
+}
+
+// optionalCommitment is an `Option<Option<HostContainerSize>>`.
+type optionalCommitment struct {
+	present bool
+	known   bool
+	size    core.HostContainerSize
 }
 
 func sourceCommitmentIsLive(sessionID string, source *containerCapacityCommitment, sessions []*core.SessionRecord) bool {
-	panic("unported: mj-daemon/src/daemon/capacity.rs source_commitment_is_live")
+	for _, session := range sessions {
+		if session.ID != sessionID {
+			continue
+		}
+		return slices.Contains(source.targetIDs, session.TargetTemplateID) &&
+			core.SessionOwnsContainer(session) &&
+			reflect.DeepEqual(core.CountedContainerAllocation(session), source.allocation)
+	}
+	return false
 }
 
 func containerCommitment(allocation core.SessionResourceAllocation) (core.HostContainerSize, bool) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs container_commitment")
+	container, ok := allocation.(core.SessionResourceAllocationContainer)
+	if !ok {
+		return core.HostContainerSize{}, false
+	}
+	return core.HostContainerSize{Cpus: container.Cpus, MemoryBytes: container.MemoryBytes}, true
 }
 
 func addContainerCommitment(capacity *core.HostContainerCapacity, cpus uint64, memoryBytes uint64) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs add_container_commitment")
+	capacity.Committed.Cpus = core.SaturatingAddUint64(capacity.Committed.Cpus, cpus)
+	capacity.Committed.MemoryBytes = core.SaturatingAddUint64(capacity.Committed.MemoryBytes, memoryBytes)
+	capacity.Remaining.Cpus = satSub(capacity.Remaining.Cpus, cpus)
+	capacity.Remaining.MemoryBytes = satSub(capacity.Remaining.MemoryBytes, memoryBytes)
 }
 
 func reservationAffectsGroup(reservation *containerCapacityReservation, targetIDs []string) bool {
-	panic("unported: mj-daemon/src/daemon/capacity.rs reservation_affects_group")
+	return sameTargetGroup(reservation.targetIDs, targetIDs) ||
+		(reservation.source != nil && sameTargetGroup(reservation.source.targetIDs, targetIDs))
 }
 
 func sameTargetGroup(left []string, right []string) bool {
-	panic("unported: mj-daemon/src/daemon/capacity.rs same_target_group")
+	return len(left) == len(right) && !slices.ContainsFunc(left, func(targetID string) bool { return !slices.Contains(right, targetID) })
 }
 
 // Runtime history is the single publisher of capacity. Record differences
@@ -260,23 +846,313 @@ type containerCapacityProjection struct {
 }
 
 func (c *containerCapacityProjection) project(state *RuntimeState, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]client.RuntimeContainerCapacity] {
-	panic("unported: mj-daemon/src/daemon/capacity.rs ContainerCapacityProjection::project")
+	changed := false
+	for id, record := range c.records.Changes(*records, deepEqualValues[core.SessionRecord]) {
+		var owner *core.SessionRecord
+		if record != nil && core.SessionOwnsContainer(record) {
+			owner = record
+		}
+		before := c.owners.GetShared(id)
+		switch {
+		case before != nil && owner != nil &&
+			before.TargetTemplateID == owner.TargetTemplateID &&
+			reflect.DeepEqual(core.CountedContainerAllocation(before), core.CountedContainerAllocation(owner)):
+		case owner != nil:
+			c.owners.Insert(id, *owner)
+			changed = true
+		case before != nil:
+			c.owners.Remove(id)
+			changed = true
+		}
+	}
+	c.records = *records
+	var hosts []struct {
+		V0 string
+		V1 containerCapacityInput
+	}
+	if feed := state.capacityFeed(); feed != nil {
+		states := feed.states.Borrow()
+		for _, target := range feed.targets.Borrow().targets {
+			if target.Kind != core.DeploymentCapacityKindHost {
+				continue
+			}
+			reading, known := states[target.ID]
+			if !known || reading.latest.Usage == nil {
+				continue
+			}
+			usage := reading.latest.Usage
+			hosts = append(hosts, struct {
+				V0 string
+				V1 containerCapacityInput
+			}{
+				V0: target.ID,
+				V1: containerCapacityInput{
+					targetIDs:    slices.Clone(target.TargetIDs),
+					total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
+					memoryIsPool: usage.MemoryPool,
+				},
+			})
+		}
+	}
+	reservations := state.containerCapacityReservations()
+	if changed ||
+		!slices.EqualFunc(c.hosts, hosts, func(a, b struct {
+			V0 string
+			V1 containerCapacityInput
+		}) bool {
+			return a.V0 == b.V0 && a.V1.equal(&b.V1)
+		}) ||
+		!maps.EqualFunc(c.reservations, reservations, func(a, b containerCapacityReservation) bool { return a.equal(&b) }) ||
+		!snapshotMapEqualBy(c.retired, retired, retiredAllocationsEqual) {
+		owners := slices.Collect(c.owners.Values())
+		published := make(map[string]client.RuntimeContainerCapacity, len(hosts))
+		for _, host := range hosts {
+			published[host.V0] = client.RuntimeContainerCapacity{
+				TargetIDs: slices.Clone(host.V1.targetIDs),
+				Capacity:  capacityWithReservationsAfter(&host.V1, owners, reservations, nil, retired),
+			}
+		}
+		c.publication = core.NewSharedSnapshot(published)
+		c.hosts = hosts
+		c.retired = retired
+		c.reservations = reservations
+	}
+	return c.publication
 }
 
+// snapshotMapEqualBy is `a.changes(b).next().is_none()`.
+func snapshotMapEqualBy[V any](a, b core.SnapshotMap[string, V], equal func(x, y *V) bool) bool {
+	for range a.Changes(b, equal) {
+		return false
+	}
+	return true
+}
+
+func retiredAllocationsEqual(a, b *[]core.RetainedContainerAllocation) bool {
+	return slices.EqualFunc(*a, *b, func(x, y core.RetainedContainerAllocation) bool {
+		return x.TargetID == y.TargetID && reflect.DeepEqual(x.Allocation, y.Allocation)
+	})
+}
+
+// closedSignal is a channel that is already closed: a `select` case that is
+// ready now.
+var closedSignal = func() <-chan struct{} {
+	signal := make(chan struct{})
+	close(signal)
+	return signal
+}()
+
 func spawnCapacityService(state *RuntimeState, cancellation context.Context) *core.JoinHandle[struct{}] {
-	panic("unported: mj-daemon/src/daemon/capacity.rs spawn_capacity_service")
+	targetsTx, storageRefresh, readings := spawnDaemonCapacityPoller()
+	refresh, refreshRequests := sessionruntime.NewWatch(uint64(0))
+	targets.InstallNoSpaceObserver()
+	// The storage board wakes the service with a plain channel; its sends
+	// never block, because a full channel already holds a request, so the
+	// poller's trigger only needs the first one.
+	refreshWake := make(chan struct{}, 1)
+	targets.AttachRefresh(refreshWake)
+	goLogged("the capacity storage refresh forwarder", func() {
+		for {
+			select {
+			case <-cancellation.Done():
+				return
+			case <-refreshWake:
+				// A full trigger already holds a request, and a closed one
+				// means the poller stopped, which the service reports.
+				_ = storageRefresh.TrySend(struct{}{})
+			}
+		}
+	})
+	projection := state.activeControllerProjection()
+	targetsTx.SendReplace(capacityProbeSet{targets: projection.DeploymentCapacityTargets(), refreshGeneration: 0})
+	statesTx, statesRx := sessionruntime.NewWatch(capacityReadings{})
+	feed := capacityFeed{
+		targets: targetsTx.Subscribe(),
+		states:  statesRx,
+		refresh: refresh,
+	}
+	if !state.capacity.Set(feed) {
+		slog.Error("the daemon capacity service was started twice")
+	}
+	return core.Spawn(func() struct{} {
+		revisions := state.revisions.subscribe()
+		storage := targets.Subscribe()
+		_, storageSeen, _ := storage.Read()
+		fullHosts := map[string]struct{}{}
+		var storageWarning *string
+		var refreshTimer *time.Timer
+		var refreshAt <-chan time.Time
+		defer func() {
+			if refreshTimer != nil {
+				refreshTimer.Stop()
+			}
+		}()
+		for {
+			var currentWarning *string
+			for _, target := range targetsTx.Borrow().targets {
+				if target.Local {
+					currentWarning = target.StorageWarning
+					break
+				}
+			}
+			if !optionalStringEqual(currentWarning, storageWarning) {
+				if currentWarning != nil {
+					state.pushNotice("", *currentWarning)
+				}
+				storageWarning = currentWarning
+			}
+			var revisionsReady <-chan struct{}
+			if refreshAt == nil {
+				revisionsReady = revisions.ChangedReady()
+			}
+			storageChanged, stopStorage := storage.Subscribe()
+			if _, version, closed := storage.Read(); version != storageSeen || closed {
+				storageChanged = closedSignal
+			}
+			select {
+			case <-cancellation.Done():
+				stopStorage()
+				return struct{}{}
+			case <-revisionsReady:
+				stopStorage()
+				if err := revisions.Changed(cancellation); err != nil {
+					return struct{}{}
+				}
+				refreshTimer = time.NewTimer(targetRefreshGap)
+				refreshAt = refreshTimer.C
+			case <-refreshAt:
+				stopStorage()
+				refreshTimer, refreshAt = nil, nil
+				revisions.BorrowAndUpdate()
+				refreshProbeTargets(state, targetsTx, statesTx, nil)
+			case <-refreshRequests.ChangedReady():
+				stopStorage()
+				if err := refreshRequests.Changed(cancellation); err != nil {
+					return struct{}{}
+				}
+				generation := refreshRequests.BorrowAndUpdate()
+				refreshProbeTargets(state, targetsTx, statesTx, &generation)
+			case <-storageChanged:
+				stopStorage()
+				_, version, closed := storage.Read()
+				if version == storageSeen && closed {
+					return struct{}{}
+				}
+				storageSeen = version
+				announceFullHosts(state, fullHosts)
+				state.publishRevision()
+			case <-readings.Ready():
+				stopStorage()
+				reading, received, closed := readings.TryRecv()
+				if !received {
+					if closed {
+						slog.Error("the daemon capacity poller stopped")
+						return struct{}{}
+					}
+					continue
+				}
+				// The service may have rebuilt the targets after the
+				// poller queued this result.
+				if !slices.ContainsFunc(targetsTx.Borrow().targets, func(current core.DeploymentCapacityTarget) bool {
+					return current.SameScheduleIdentity(&reading.target)
+				}) {
+					continue
+				}
+				statesTx.SendModify(func(states *capacityReadings) {
+					// Publish an edited copy: readers hold the old map.
+					next := maps.Clone(*states)
+					if next == nil {
+						next = capacityReadings{}
+					}
+					entry, known := next[reading.target.ID]
+					if known {
+						entry = entry.clone()
+					} else {
+						entry = defaultCapacityReading()
+					}
+					entry.apply(reading.target.Kind, reading.Result, reading.SampledAtEpochSeconds, reading.RefreshGeneration)
+					next[reading.target.ID] = entry
+					*states = next
+					if reading.Result.Err == nil && reading.Result.Value != nil {
+						targets.RecordSamples(reading.Result.Value.Storage, reading.SampledAtEpochSeconds)
+					}
+				})
+				state.publishRevision()
+			}
+		}
+	})
 }
 
 // Re-read probe inputs, including mbx's paths, before scheduling a refresh.
 func refreshProbeTargets(state *RuntimeState, targetsTx *sessionruntime.WatchSender[capacityProbeSet], statesTx *sessionruntime.WatchSender[capacityReadings], refreshGeneration *uint64) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs refresh_probe_targets")
+	projection := state.activeControllerProjection()
+	probeTargets := projection.DeploymentCapacityTargets()
+	statesTx.SendIfModified(func(states *capacityReadings) bool {
+		// Publish an edited copy: readers hold the old map.
+		kept := capacityReadings{}
+		for id, reading := range *states {
+			if slices.ContainsFunc(probeTargets, func(target core.DeploymentCapacityTarget) bool { return target.ID == id }) {
+				kept[id] = reading
+			}
+		}
+		if len(kept) == len(*states) {
+			return false
+		}
+		*states = kept
+		return true
+	})
+	publish := refreshGeneration != nil
+	targetsTx.SendIfModified(func(current *capacityProbeSet) bool {
+		if refreshGeneration == nil && slices.EqualFunc(current.targets, probeTargets, func(a, b core.DeploymentCapacityTarget) bool { return reflect.DeepEqual(a, b) }) {
+			return false
+		}
+		publish = publish || !targetsMatchScheduleIdentity(current.targets, probeTargets)
+		current.targets = probeTargets
+		if refreshGeneration != nil {
+			current.refreshGeneration = *refreshGeneration
+		}
+		return true
+	})
+	if publish {
+		state.publishRevision()
+	}
 }
 
 func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []core.DeploymentCapacityTarget) bool {
-	panic("unported: mj-daemon/src/daemon/capacity.rs targets_match_schedule_identity")
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if !left[index].SameScheduleIdentity(&right[index]) {
+			return false
+		}
+	}
+	return true
 }
 
 // Tell every surface once when a filesystem on a host becomes full.
 func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
-	panic("unported: mj-daemon/src/daemon/capacity.rs announce_full_hosts")
+	full := map[string]struct{}{}
+	for _, view := range targets.Views() {
+		for index := range view.Filesystems {
+			filesystem := &view.Filesystems[index]
+			if filesystem.Condition != core.StorageConditionFull {
+				continue
+			}
+			key := view.Host + "\n" + filesystem.Mount
+			if _, known := announced[key]; !known {
+				announced[key] = struct{}{}
+				state.pushNotice("", fmt.Sprintf(
+					"Disk full: %s. Sessions that write there wait instead of retrying; free space to continue.",
+					view.Explanation(filesystem),
+				))
+			}
+			full[key] = struct{}{}
+		}
+	}
+	for key := range announced {
+		if _, stillFull := full[key]; !stillFull {
+			delete(announced, key)
+		}
+	}
 }

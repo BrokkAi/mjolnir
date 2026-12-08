@@ -47,6 +47,10 @@ pub enum TargetConversionError {
     },
     /// An EC2 locator was stored before its instance reported an address.
     MissingAwsAddress,
+    /// Only a bare runtime reaches a Windows host.
+    WindowsHostNeedsBareRuntime {
+        locator: &'static str,
+    },
 }
 
 impl std::fmt::Display for TargetConversionError {
@@ -68,6 +72,10 @@ impl std::fmt::Display for TargetConversionError {
                 "session locator/template SSH host mismatch: locator is {locator:?}, template is {template:?}"
             ),
             Self::MissingAwsAddress => formatter.write_str("AWS locator has no address"),
+            Self::WindowsHostNeedsBareRuntime { locator } => write!(
+                formatter,
+                "os = \"windows\" is supported only for a bare runtime, not {locator}"
+            ),
         }
     }
 }
@@ -112,6 +120,7 @@ impl From<&SshConnection> for targets::SshTarget {
         Self {
             destination,
             ssh_args: ssh_args_with_identity(&ssh.extra_args, ssh.identity_file.as_deref()),
+            os: ssh.os,
         }
     }
 }
@@ -268,6 +277,14 @@ impl TryFrom<RecordedTarget<'_>> for targets::TargetLocator {
                     template: ssh.host.clone(),
                 });
             }
+            // The one place a recorded or configured SSH connection becomes
+            // an execution plan: a Windows host is reachable by a bare
+            // runtime only.
+            if ssh.os.is_windows() && !matches!(locator, TargetLocator::SshBare { .. }) {
+                return Err(TargetConversionError::WindowsHostNeedsBareRuntime {
+                    locator: locator_kind_name(locator),
+                });
+            }
             Ok(ssh.into())
         };
         Ok(match locator {
@@ -372,6 +389,7 @@ impl TryFrom<RecordedTarget<'_>> for targets::TargetLocator {
                     ssh: targets::SshTarget {
                         destination: format!("{ssh_user}@{address}"),
                         ssh_args: ssh_args_with_identity(ssh_args, identity_file.as_deref()),
+                        os: targets::SshHostOs::Posix,
                     },
                     workspace: targets::aws_workspace(session_id),
                 }
@@ -423,6 +441,7 @@ mod tests {
             user: Some("builder".into()),
             identity_file: Some("/keys/my key".into()),
             extra_args: vec!["-p".into(), "2222".into()],
+            os: Default::default(),
         };
         let locators = [
             TargetLocator::SshHostBare {
@@ -506,6 +525,87 @@ mod tests {
                 Err(TargetConversionError::RecordedKindMismatch { .. })
             ));
         }
+    }
+
+    /// `os = "windows"` reaches an execution plan for a bare runtime only. An
+    /// EC2 locator has no SSH connection of its own to carry it (its access
+    /// comes from the AWS settings), so the rest are every SSH locator.
+    #[test]
+    fn a_windows_host_converts_for_a_bare_runtime_only_and_survives_the_stored_runtime() {
+        let connection = SshConnection {
+            host: "win.test".into(),
+            user: None,
+            identity_file: None,
+            extra_args: Vec::new(),
+            os: crate::config::SshHostOs::Windows,
+        };
+        let locators = [
+            TargetLocator::SshHostBare {
+                host: connection.host.clone(),
+                data_root: "/old".into(),
+            },
+            TargetLocator::SshBare {
+                host: connection.host.clone(),
+                workspace: "workspace".into(),
+                worker_id: None,
+            },
+            TargetLocator::SshPodman {
+                host: connection.host.clone(),
+                container_id: "podman-id".into(),
+                workspace_storage: Default::default(),
+                borrowed_from: None,
+            },
+            TargetLocator::SshDocker {
+                host: connection.host.clone(),
+                container_id: "docker-id".into(),
+                borrowed_from: None,
+            },
+            TargetLocator::SshAppleContainer {
+                host: connection.host.clone(),
+                container_id: "apple-id".into(),
+                borrowed_from: None,
+            },
+            TargetLocator::SshNitro {
+                host: connection.host.clone(),
+                container_id: "nitro-id".into(),
+                borrowed_from: None,
+            },
+        ];
+        for locator in locators {
+            let mut runtime = TargetRuntimeSettings::from(&TargetTemplate::LocalBare);
+            runtime.kind = locator_kind_name(&locator).into();
+            runtime.connection = TargetConnection::Ssh {
+                ssh: connection.clone(),
+            };
+            // The stored form carries the host's system, and a POSIX one omits it.
+            let stored = serde_json::to_string(&runtime).unwrap();
+            assert!(stored.contains(r#""os":"windows""#), "{stored}");
+            let runtime: TargetRuntimeSettings = serde_json::from_str(&stored).unwrap();
+            let converted = targets::TargetLocator::try_from(RecordedTarget {
+                locator: &locator,
+                runtime: Some(&runtime),
+                session_id: "session",
+            });
+            match &locator {
+                TargetLocator::SshBare { .. } => {
+                    let targets::TargetLocator::SshBare { ssh, .. } = converted.unwrap() else {
+                        unreachable!()
+                    };
+                    assert_eq!(ssh.os, crate::config::SshHostOs::Windows);
+                }
+                other => assert_eq!(
+                    converted.unwrap_err(),
+                    TargetConversionError::WindowsHostNeedsBareRuntime {
+                        locator: locator_kind_name(other)
+                    }
+                ),
+            }
+        }
+        let posix = SshConnection {
+            os: Default::default(),
+            ..connection
+        };
+        assert!(!serde_json::to_string(&posix).unwrap().contains("\"os\""));
     }
 
     // Hard-won: #1018: removing a target template left running sessions without the access data needed to reconnect.

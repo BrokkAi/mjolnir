@@ -517,8 +517,10 @@ mod tests {
         // Raw bridge stderr is for the log, never the returned error.
         assert!(!text.contains("ACP bridge stderr"), "{text}");
         assert!(!text.contains("sk-secret-diagnostic"), "{text}");
+        // The runtime may observe the exit itself or see the stream end first;
+        // both reports carry the exit status and must name the bridge.
         assert!(
-            text.contains("ACP bridge exited with exit status: 3"),
+            text.contains("ACP bridge exited") && text.contains("exit status: 3"),
             "{text}"
         );
     }

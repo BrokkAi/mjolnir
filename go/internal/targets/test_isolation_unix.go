@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -23,7 +25,35 @@ func (t *IsolatedTest) IncludeIgnored() *IsolatedTest {
 
 // Output runs the child and returns its output without judging it.
 func (t *IsolatedTest) Output() core.ProcessOutput {
+	if t.storeRoot != "" {
+		// A test's temporary directory cannot be removed while the child's
+		// project memory is read-only, and Go fails a test whose TempDir
+		// cannot be removed (Rust's tempfile ignores that error). Run as
+		// root the permissions never bite, so a local run hides the problem.
+		defer MakeTreeWritable(t.storeRoot)
+	}
 	return t.outputUnix()
+}
+
+// MakeTreeWritable gives the owner write permission on every directory and
+// regular file under root, so a test's temporary directory can be removed
+// after code under test rendered a read-only tree. It changes nothing else
+// and ignores a failed chmod: removing the directory afterwards reports a
+// tree that is still stuck.
+func MakeTreeWritable(root string) {
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if entry == nil {
+			return nil
+		}
+		switch {
+		case entry.IsDir():
+			// Before WalkDir reads the directory, which needs r and x.
+			_ = os.Chmod(path, 0o700)
+		case entry.Type().IsRegular():
+			_ = os.Chmod(path, 0o600)
+		}
+		return nil
+	})
 }
 
 func (t *IsolatedTest) outputUnix() core.ProcessOutput {

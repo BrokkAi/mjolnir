@@ -269,7 +269,7 @@ type RuntimeState struct {
 	// Rebuilt by the delegation service when the API server starts; weak so
 	// the backend's ExportRuntime reference does not form an Arc cycle.
 	reportBackend         controller.Mutex[*ApiBackend]
-	rejectedLogins        *controller.Mutex[core.RejectedLogins]
+	rejectedLogins        *sessionruntime.DeliveryRegistry
 	credentialTargets     *core.Watch[[]core.CredentialSyncTarget]
 	feed                  controller.Mutex[runtimeHistory]
 	browser               controller.Mutex[browserState]

@@ -36,6 +36,22 @@ pub use sessions::{
 
 pub(crate) const MAX_PROOF_RESPONSE_BYTES: usize = 8 * 1024;
 
+/// The ssh-agent socket this client's login session is using, sent with every
+/// API request so a running daemon can reach an agent that started after it
+/// did. The daemon ignores a path that is not a live socket on its own host.
+pub const SSH_AUTH_SOCK_HEADER: &str = "x-mj-ssh-auth-sock";
+
+/// The header value for this process's agent socket, when it has one that can
+/// legally travel in a header. The daemon checks whether the path is live.
+fn ssh_auth_sock_header() -> Option<HeaderValue> {
+    let value = std::env::var_os("SSH_AUTH_SOCK")?;
+    let value = value.to_str()?;
+    if value.is_empty() || !std::path::Path::new(value).is_absolute() {
+        return None;
+    }
+    HeaderValue::from_str(value).ok()
+}
+
 #[derive(Deserialize)]
 pub(crate) struct HttpProof {
     pub(crate) mac: String,
@@ -332,6 +348,9 @@ impl HttpDaemonClient {
         let mut endpoint = self.endpoint.read().await.clone();
         let mut request = configure(self.http.request(method, endpoint.url(path))).build()?;
         endpoint.authorize(&mut request)?;
+        if let Some(value) = ssh_auth_sock_header() {
+            request.headers_mut().insert(SSH_AUTH_SOCK_HEADER, value);
+        }
         if !reconnect || !self.allow_reconnect {
             return Ok((
                 Self::send_once(&self.http, request).await?,

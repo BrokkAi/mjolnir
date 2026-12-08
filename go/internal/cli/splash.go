@@ -11,9 +11,14 @@
 package cli
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -59,11 +64,19 @@ type splashLoad[T any] struct {
 // does not load (normal startup reports that), it is the terminal's own
 // guess.
 func splashWanted() bool {
-	panic("unported: mj-cli/src/splash.rs wanted")
+	if chat.NoColorRequested() || symbolsForSplash(core.ConfigPath()) != core.SymbolSetUnicode {
+		return false
+	}
+	width, err := terminalColumns()
+	return err == nil && tui.Fits(width)
 }
 
 func symbolsForSplash(configPath string) core.SymbolSet {
-	panic("unported: mj-cli/src/splash.rs symbols_for_splash")
+	var configured *core.SymbolSet
+	if config, err := core.ConfigLoadFrom(configPath); err == nil {
+		configured = config.Advanced.Symbols
+	}
+	return chat.SymbolsFor(configured)
 }
 
 // splashPlayback is one showing of the splash: its clock, and what it waits
@@ -106,10 +119,88 @@ func isInterrupt(event tea.Msg) bool {
 	return ok && !key.IsRepeat && key.Mod.Contains(tea.ModCtrl) && key.Code == 'c'
 }
 
+// terminalColumns is the terminal's width in columns, as
+// crossterm::terminal::size reports it on Unix: from the controlling
+// terminal, or from standard output where there is none. (crossterm's last
+// resort, running tput, is not reproduced: it only runs when the size
+// ioctl fails.)
+func terminalColumns() (int, error) {
+	if tty, err := os.Open("/dev/tty"); err == nil {
+		defer tty.Close()
+		width, _, err := term.GetSize(tty.Fd())
+		return width, err
+	}
+	width, _, err := term.GetSize(os.Stdout.Fd())
+	return width, err
+}
+
 // playUntilLoaded animates until loading finishes, then hands back its
 // value and the playback, still running, for the dashboard to finish.
 // background names the color the splash dissolves into, from the loaded
 // value.
+//
+// A JoinHandle cannot be aborted, so when the outcome is cancelled or
+// failed, or on an error, the caller cancels the context it started loading
+// under, which is Rust's loading.abort().
 func playUntilLoaded[T any](screen *dashboardScreen, loading *core.JoinHandle[splashLoad[T]], background func(*T) chat.Color) (splashOutcome[T], error) {
-	panic("unported: mj-cli/src/splash.rs play_until_loaded")
+	route, notices := openStartupNoticeRoute()
+	defer route.Close()
+	playback := startSplashPlayback()
+	draw := func() error {
+		if err := screen.terminal.draw(playback.render); err != nil {
+			return fmt.Errorf("draw the startup splash: %w", err)
+		}
+		return nil
+	}
+	// A Tokio interval's first tick is immediate, and a missed tick is
+	// skipped rather than replayed, as a time.Ticker does.
+	if err := draw(); err != nil {
+		return splashOutcome[T]{}, err
+	}
+	frames := time.NewTicker(splashFrame)
+	defer frames.Stop()
+	noticesOpen := true
+	for {
+		// A closed notice channel disables its branch, as the pattern in
+		// Rust's `Some(notice) = notices.recv()` does.
+		var noticeReady <-chan struct{}
+		if noticesOpen {
+			noticeReady = notices.Ready()
+		}
+		select {
+		case <-frames.C:
+			if err := draw(); err != nil {
+				return splashOutcome[T]{}, err
+			}
+		case <-loading.Done():
+			loaded, err := loading.Join(context.Background())
+			if err != nil {
+				return splashOutcome[T]{kind: splashFailed, err: fmt.Errorf("dashboard startup task failed: %w", err)}, nil
+			}
+			if loaded.err != nil {
+				return splashOutcome[T]{kind: splashFailed, err: loaded.err}, nil
+			}
+			playback.markReady(background(&loaded.value))
+			return splashOutcome[T]{kind: splashReady, value: loaded.value, playback: playback}, nil
+		case <-noticeReady:
+			notice, received, closed := notices.TryRecv()
+			if received {
+				playback.status = &notice
+			} else if closed {
+				noticesOpen = false
+			}
+		case <-screen.termination.Done():
+			return splashOutcome[T]{kind: splashCancelled}, nil
+		case event, ok := <-screen.events:
+			switch {
+			case !ok:
+				return splashOutcome[T]{}, errors.New("terminal input closed during the startup splash")
+			case event.err != nil:
+				return splashOutcome[T]{}, fmt.Errorf("read terminal input during the startup splash: %w", event.err)
+			case isInterrupt(event.msg):
+				return splashOutcome[T]{kind: splashCancelled}, nil
+			}
+			// There is no dashboard yet to take other input.
+		}
+	}
 }

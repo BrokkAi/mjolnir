@@ -56,6 +56,10 @@ type IsolatedTest struct {
 	// env holds the variables set (value) or removed (nil) for the child,
 	// applied over the inherited environment as Rust's Command does.
 	env map[string]*string
+	// storeRoot is the directory IsolatedStore gave the child, which the
+	// child may leave read-only (a rendered project memory is 0400 in 0500
+	// directories).
+	storeRoot string
 }
 
 // isolatedChildStackBytes: a child runs one whole flow on one test thread.
@@ -112,6 +116,7 @@ func (t *IsolatedTest) EnvRemove(key string) *IsolatedTest {
 // IsolatedStore gives the child its own configuration and data directories
 // under root.
 func (t *IsolatedTest) IsolatedStore(root string) *IsolatedTest {
+	t.storeRoot = root
 	return t.Env("MJ_DATA_DIR", filepath.Join(root, "data")).
 		Env("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 }

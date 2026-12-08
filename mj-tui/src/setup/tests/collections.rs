@@ -153,6 +153,7 @@ fn removing_a_machine_removes_the_runtimes_that_named_it() {
         user: Some("dev".into()),
         identity_file: None,
         extra_args: vec![],
+        os: Default::default(),
     };
     config.machines.insert(
         mj_core::config::MachineId::new("builder").unwrap(),

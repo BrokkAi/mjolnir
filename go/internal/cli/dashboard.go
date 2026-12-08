@@ -23,12 +23,20 @@
 package cli
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -39,6 +47,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/daemon"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -120,7 +129,45 @@ func (s *startupSession) ready(now time.Time) bool {
 // equal on the first key and creation time decides, which is the intended
 // fallback rather than an accident.
 func startupSessionChoice(workspaceID *string, sessions []*core.SessionRecord, activityAtMs func(string) (uint64, bool)) *string {
-	panic("unported: mj-cli/src/dashboard.rs startup_session_choice")
+	// Rust's `.unwrap_or(0)`: a session with no recorded activity ranks 0.
+	activity := func(id string) uint64 {
+		if at, ok := activityAtMs(id); ok {
+			return at
+		}
+		return 0
+	}
+	var best *core.SessionRecord
+	for _, session := range sessions {
+		if workspaceID == nil || session.WorkspaceID != *workspaceID ||
+			!session.State.IsActive() ||
+			// A failed target has no worker: opening it is a decision for
+			// the person, not a place to start.
+			session.State == core.SessionStateError {
+			continue
+		}
+		if best == nil {
+			best = session
+			continue
+		}
+		order := cmp.Compare(activity(session.ID), activity(best.ID))
+		if order == 0 {
+			// compare_by_creation orders oldest first, so the newer of the
+			// two is the greater under max_by.
+			order = session.CompareByCreation(best)
+		}
+		if order == 0 {
+			order = cmp.Compare(session.ID, best.ID)
+		}
+		// Rust's max_by keeps the later of equal elements.
+		if order >= 0 {
+			best = session
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	id := best.ID
+	return &id
 }
 
 // animationTick is the fastest activity animation; individual styles
@@ -218,7 +265,45 @@ var lastQuitTimings struct {
 // runtimeShutdownStarted is when `main` began shutting the runtime down,
 // which ends the teardown step.
 func logQuitTimings(runtimeShutdownStarted time.Time) {
-	panic("unported: mj-cli/src/dashboard.rs log_quit_timings")
+	lastQuitTimings.mu.Lock()
+	timings := lastQuitTimings.timings
+	lastQuitTimings.timings = nil
+	lastQuitTimings.mu.Unlock()
+	if timings == nil {
+		return
+	}
+	// saturating_duration_since: a step that ended before it began is zero.
+	ms := func(from, to time.Time) int64 { return max(to.Sub(from), 0).Milliseconds() }
+	exitedAt := time.Now()
+	startedAt := timings.loopEndedAt
+	if timings.requestedAt != nil {
+		startedAt = *timings.requestedAt
+	}
+	cleanupStarted := timings.savesStartedAt
+	if timings.sessionManagerStartedAt.Before(cleanupStarted) {
+		cleanupStarted = timings.sessionManagerStartedAt
+	}
+	cleanupFinished := timings.savesFinishedAt
+	if timings.sessionManagerFinishedAt.After(cleanupFinished) {
+		cleanupFinished = timings.sessionManagerFinishedAt
+	}
+	slog.Info("the dashboard exited",
+		"total_ms", ms(startedAt, exitedAt),
+		"pending_writes_ms", ms(startedAt, timings.loopEndedAt),
+		"detach_count_ms", ms(timings.loopEndedAt, timings.autoAfkStartedAt),
+		"auto_afk_ms", ms(timings.autoAfkStartedAt, timings.autoAfkFinishedAt),
+		"terminal_restore_ms", ms(timings.autoAfkFinishedAt, timings.savesStartedAt),
+		"final_saves_ms", ms(timings.savesStartedAt, timings.savesFinishedAt),
+		"session_manager_ms", ms(timings.sessionManagerStartedAt, timings.sessionManagerFinishedAt),
+		"cleanup_ms", ms(cleanupStarted, cleanupFinished),
+		"dashboard_drop_ms", ms(timings.dashboardDropStartedAt, timings.dashboardDropFinishedAt),
+		"attachment_shutdown_ms", timings.attachmentShutdown.Milliseconds(),
+		"detach_connect_ms", timings.detachConnect.Milliseconds(),
+		"detach_request_ms", timings.detachRequest.Milliseconds(),
+		"teardown_ms", ms(timings.returnedAt, runtimeShutdownStarted),
+		"runtime_shutdown_ms", ms(runtimeShutdownStarted, exitedAt),
+		"quit_requested", timings.requestedAt != nil,
+	)
 }
 
 // recordAttachmentTeardown records main's sequential attachment teardown in
@@ -237,8 +322,34 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 // finishShutdownSave bounds acknowledgements, not the daemon's accepted
 // mutation. A timeout must report uncertain durability and must not replay
 // the mutation.
+//
+// Rust's timeout_at drops the save future when the deadline passes. Here the
+// save's context is cancelled only once the timeout has been decided, so a
+// save that returns the context's error cannot pass for an acknowledgement
+// failure; the save is told to stop, and its result is ignored.
 func finishShutdownSave(label string, deadline time.Time, save func(ctx context.Context) error) error {
-	panic("unported: mj-cli/src/dashboard.rs finish_shutdown_save")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- save(ctx) }()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	var result error
+	select {
+	case result = <-done:
+	case <-timer.C:
+		// timeout_at polls the save first, so a save that finished with the
+		// deadline wins.
+		select {
+		case result = <-done:
+		default:
+			return fmt.Errorf("The daemon did not acknowledge %s before exit; the save may still complete", label)
+		}
+	}
+	if result != nil {
+		return fmt.Errorf("Could not save %s before exit: %w", label, result)
+	}
+	return nil
 }
 
 // activeDashboardImport is the import task the dashboard is running.
@@ -308,9 +419,9 @@ type dashboardContext struct {
 	workspaceID            string
 	clientID               string
 	dashboard              *tui.DashboardState
-	paneSizePersistence    workspaceSettingPersistence[core.PaneSizes]
-	sidebarSizePersistence workspaceSettingPersistence[core.PaneSize]
-	layoutPersistence      workspaceSettingPersistence[core.ConversationLayout]
+	paneSizePersistence    *workspaceSettingPersistence[core.PaneSizes]
+	sidebarSizePersistence *workspaceSettingPersistence[core.PaneSize]
+	layoutPersistence      *workspaceSettingPersistence[core.ConversationLayout]
 	knownWorkspaceLayouts  map[string]struct{}
 	// workspaceLayouts is the conversation pane arrangement loaded for each
 	// workspace. M4 hands these to the terminal UI; until then they are
@@ -401,7 +512,7 @@ type dashboardContext struct {
 	// starts a daemon, so a daemon that goes away stays away until the user
 	// asks for it back.
 	daemonPresence *core.Watch[DaemonPresence]
-	autoAfk        autoAfkReporter
+	autoAfk        *autoAfkReporter
 
 	// quota is what the daemon says about quota. The daemon is the only
 	// prober; this process never asks a provider.
@@ -498,7 +609,7 @@ type dashboardContext struct {
 	dashboardIo          *daemon.Feed[dashboardIoUpdate]
 	webRequestGeneration uint64
 	webRequestCancel     context.CancelFunc
-	summaryReads         summaryReads
+	summaryReads         *summaryReads
 	// materializedProjectionPermits is Rust's Semaphore of two permits for
 	// background projections.
 	materializedProjectionPermits   chan struct{}
@@ -528,7 +639,12 @@ func materializedProjectionFromSession(materialized core.MaterializedSession) ma
 // materializedProjectionFromSnapshot is Rust's
 // `From<ManagedSessionSnapshot>`.
 func materializedProjectionFromSnapshot(snapshot core.ManagedSessionSnapshot) materializedProjection {
-	panic("unported: mj-cli/src/dashboard.rs From<ManagedSessionSnapshot> for MaterializedProjection")
+	// The assessment is shared (Rust clones the Arc), not copied.
+	var assessment *core.TurnAssessment
+	if operational := snapshot.Operational.Get(); operational != nil {
+		assessment = operational.Assessment
+	}
+	return materializedProjection{materialized: snapshot.Materialized, assessment: assessment}
 }
 
 // queuedMaterializedProjection is a projection waiting behind the one in
@@ -543,14 +659,45 @@ type queuedMaterializedProjection struct {
 // in flight and hands it back; otherwise it replaces the queued one unless
 // that one is newer, and answers nil.
 func enqueueMaterializedProjection(inFlight map[string]struct{}, pending map[string]queuedMaterializedProjection, projection materializedProjection, viewedThroughEventOrdinal uint64) *queuedMaterializedProjection {
-	panic("unported: mj-cli/src/dashboard.rs enqueue_materialized_projection")
+	sessionID := projection.materialized.SessionID
+	if _, running := inFlight[sessionID]; running {
+		queued, exists := pending[sessionID]
+		if !exists || projection.materialized.AppliedEventOrdinal >= queued.projection.materialized.AppliedEventOrdinal {
+			pending[sessionID] = queuedMaterializedProjection{projection: projection, viewedThroughEventOrdinal: viewedThroughEventOrdinal}
+		}
+		return nil
+	}
+	inFlight[sessionID] = struct{}{}
+	return &queuedMaterializedProjection{projection: projection, viewedThroughEventOrdinal: viewedThroughEventOrdinal}
 }
 
 // launchRepositoryTopLevel is the top level of the Git worktree `mj` was
 // started in, or nil outside one. The new-session wizard offers it as the
 // local project. Blocking: run it off the loop.
 func launchRepositoryTopLevel() *string {
-	panic("unported: mj-cli/src/dashboard.rs launch_repository_top_level")
+	placement, err := core.DaemonConfigLoadPlacement(core.ConfigPath())
+	if err != nil || placement.Runtime == core.DaemonRuntimeSsh {
+		return nil
+	}
+	directory, err := os.Getwd()
+	if err != nil {
+		return nil
+	}
+	// Standard input is empty and standard error is not the terminal's.
+	command := exec.Command("git", "rev-parse", "--show-toplevel")
+	command.Dir = directory
+	output, err := core.RunWithInput(command, nil)
+	if err != nil || !output.Status.Success() {
+		return nil
+	}
+	if !utf8.Valid(output.Stdout) {
+		return nil
+	}
+	topLevel := strings.TrimSpace(string(output.Stdout))
+	if topLevel == "" {
+		return nil
+	}
+	return &topLevel
 }
 
 // dashboardGo is the fast-start mode a dashboard opens in, and whether it
@@ -558,12 +705,6 @@ func launchRepositoryTopLevel() *string {
 type dashboardGo struct {
 	mode  tui.GoMode
 	setup bool
-}
-
-// runDashboardForWorkspace runs the dashboard over loaded until the person
-// quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice) (dashboardExit, error) {
-	panic("unported: mj-cli/src/dashboard.rs run_dashboard_for_workspace")
 }
 
 func (c *dashboardContext) cancelSessionPreflight() {
@@ -579,7 +720,11 @@ func (c *dashboardContext) cancelSessionPreflight() {
 // visibleChat, which also answers for the standby composers that stand in
 // front of a session.
 func (c *dashboardContext) focusedChat() *chat.ActiveChat {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::focused_chat")
+	sessionID, ok := c.dashboard.CurrentSessionID()
+	if !ok {
+		return nil
+	}
+	return c.chats[sessionID]
 }
 
 // focusedPaneIsOpening reports whether the focused pane is still waiting
@@ -592,17 +737,33 @@ func (c *dashboardContext) focusedPaneIsOpening() bool {
 // syncOpeningSession keeps the dashboard's single in-flight-attach report on
 // the focused pane, which is the pane whose empty conversation is drawn.
 func (c *dashboardContext) syncOpeningSession() {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::sync_opening_session")
+	var opening *string
+	if session, ok := c.openingChatSessions[c.dashboard.FocusedPane()]; ok {
+		opening = &session
+	}
+	c.dashboard.SetOpeningSession(opening)
 }
 
 // cancelChatOpenFor stops the session's shared attachment, whichever
 // surfaces requested it.
 func (c *dashboardContext) cancelChatOpenFor(sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::cancel_chat_open_for")
+	if attachment := c.attachments[sessionID]; attachment != nil {
+		attachment.deferAttach()
+	}
+	for pane, session := range c.openingChatSessions {
+		if session == sessionID {
+			delete(c.openingChatSessions, pane)
+		}
+	}
+	c.syncOpeningSession()
 }
 
 func (c *dashboardContext) deferAllChatOpens() {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::defer_all_chat_opens")
+	for _, id := range sortedKeys(c.attachments) {
+		c.attachments[id].deferAttach()
+	}
+	clear(c.openingChatSessions)
+	c.dashboard.SetOpeningSession(nil)
 }
 
 // readyForAHint reports whether the surface has settled enough to give the
@@ -621,23 +782,60 @@ func (c *dashboardContext) readyForAHint() bool {
 // recordChatDetach persists how far a warm chat has been read and the draft
 // it holds.
 func (c *dashboardContext) recordChatDetach(sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::record_chat_detach")
+	active := c.chats[sessionID]
+	if active == nil {
+		return
+	}
+	c.transcriptPositions[sessionID] = active.TranscriptPosition()
+	c.recordDetach(sessionID, active.LatestEventOrdinal())
 }
 
 // parkChatComposer keeps pending input jobs alive when navigation drops a
 // worker-facing view.
 func (c *dashboardContext) parkChatComposer(sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::park_chat_composer")
+	if c.dashboard.HasStandbyComposer(sessionID) {
+		return
+	}
+	if active := c.chats[sessionID]; active != nil {
+		if composer := active.TakeLiveComposer(); composer != nil {
+			c.dashboard.AdoptStandbyComposer(sessionID, composer)
+		}
+	}
 }
 
 // retireChatsOutsideTheLayout saves and retires chats when neither the
 // layout nor a form card holds them.
 func (c *dashboardContext) retireChatsOutsideTheLayout() {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::retire_chats_outside_the_layout")
+	shown := c.wantedChatSessions()
+	for _, sessionID := range sortedKeys(c.chats) {
+		if _, kept := shown[sessionID]; kept {
+			continue
+		}
+		c.parkChatComposer(sessionID)
+		c.saveQuestionDraft(sessionID)
+		c.recordChatDetach(sessionID)
+		delete(c.chats, sessionID)
+	}
 }
 
 func (c *dashboardContext) openSessionInSplit(sessionID string, direction chat.Direction) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::open_session_in_split")
+	if _, pinned := c.dashboard.PinID(sessionID); pinned {
+		c.openChatSession(sessionID)
+		return
+	}
+	if !c.controller.State.Sessions.ContainsKey(sessionID) && !c.dashboard.IsNativeAgent(sessionID) {
+		return
+	}
+	browse := c.dashboard.BrowsePane()
+	newPane, ok := c.dashboard.SplitConversationPane(browse, direction)
+	if !ok {
+		return
+	}
+	c.pinSessionIn(sessionID, browse)
+	c.dashboard.FocusPane(newPane)
+	c.dashboard.FocusSessions()
+	c.syncOpeningSession()
+	c.saveActiveWorkspaceLayout()
 }
 
 func (c *dashboardContext) splitEmptyPane(direction chat.Direction) {
@@ -645,40 +843,100 @@ func (c *dashboardContext) splitEmptyPane(direction chat.Direction) {
 }
 
 func (c *dashboardContext) splitConversationPane(target tui.PaneId, direction chat.Direction) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::split_conversation_pane")
+	if _, ok := c.dashboard.SplitConversationPane(target, direction); !ok {
+		return
+	}
+	c.selection.Clear()
+	c.syncOpeningSession()
+	c.saveActiveWorkspaceLayout()
 }
 
 func (c *dashboardContext) pinSessionIn(sessionID string, pane tui.PaneId) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::pin_session_in")
+	if pane == c.dashboard.BrowsePane() || !c.dashboard.HasConversationPane(pane) {
+		return
+	}
+	if !c.controller.State.Sessions.ContainsKey(sessionID) && !c.dashboard.IsNativeAgent(sessionID) {
+		return
+	}
+	if source, ok := c.dashboard.PaneForSession(sessionID); ok {
+		if source == pane {
+			return
+		}
+		c.cancelChatOpenIn(source)
+	}
+	c.openChatSessionInto(pane, sessionID)
+	c.syncOpeningSession()
+	c.saveActiveWorkspaceLayout()
 }
 
 func (c *dashboardContext) unpinSession(sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::unpin_session")
+	pane, ok := c.dashboard.PaneForSession(sessionID)
+	if !ok || pane == c.dashboard.BrowsePane() {
+		return
+	}
+	c.captureComposerDraft(sessionID)
+	c.saveQuestionDraft(sessionID)
+	c.cancelChatOpenIn(pane)
+	c.dashboard.SetPaneSession(pane, nil)
+	c.retireChatsOutsideTheLayout()
+	c.saveActiveWorkspaceLayout()
 }
 
 // focusConversationPane moves the keyboard into one conversation pane and
 // its composer. The arrangement is saved, because which pane has the focus
 // is part of it.
 func (c *dashboardContext) focusConversationPane(pane tui.PaneId) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::focus_conversation_pane")
+	if c.dashboard.FocusedPane() != pane {
+		c.dashboard.FocusPane(pane)
+		c.selection.Clear()
+		c.syncOpeningSession()
+		c.saveActiveWorkspaceLayout()
+	}
+	c.dashboard.FocusPrompt()
 }
 
 // closePane removes a pinned or empty pane while preserving its
 // conversation state.
 func (c *dashboardContext) closePane(pane tui.PaneId) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::close_pane")
+	if pane == c.dashboard.BrowsePane() {
+		c.dashboard.SetNotice("Browse must remain; move it with Swap pane.")
+		return
+	}
+	if sessionID, ok := c.dashboard.PaneSession(pane); ok {
+		c.captureComposerDraft(sessionID)
+		c.saveQuestionDraft(sessionID)
+	}
+	delete(c.openingChatSessions, pane)
+	c.cancelChatOpenIn(pane)
+	if _, closed := c.dashboard.ClosePane(pane); closed {
+		c.retireChatsOutsideTheLayout()
+		c.selection.Clear()
+	}
+	c.syncOpeningSession()
+	c.saveActiveWorkspaceLayout()
 }
 
 // saveActiveWorkspaceLayout queues the active workspace's arrangement for
 // saving once this client has changed it.
 func (c *dashboardContext) saveActiveWorkspaceLayout() {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::save_active_workspace_layout")
+	workspaceID, ok := c.dashboard.ActiveWorkspaceID()
+	if !ok {
+		return
+	}
+	if _, known := c.knownWorkspaceLayouts[workspaceID]; !known || !c.dashboard.WorkspaceLayoutModified(workspaceID) {
+		return
+	}
+	c.setWorkspaceLayout(workspaceID, c.dashboard.ConversationLayoutFor(workspaceID))
 }
 
 // setWorkspaceLayout records a workspace's conversation pane arrangement
 // and queues its save.
 func (c *dashboardContext) setWorkspaceLayout(workspaceID string, layout core.ConversationLayout) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::set_workspace_layout")
+	if current, ok := c.workspaceLayouts[workspaceID]; ok && conversationLayoutsEqual(current, layout) {
+		return
+	}
+	c.workspaceLayouts[workspaceID] = cloneConversationLayout(layout)
+	c.layoutPersistence.update(workspaceID, layout)
 }
 
 func (c *dashboardContext) requestShutdown() { c.beginShutdown(true) }
@@ -689,46 +947,180 @@ func (c *dashboardContext) requestShutdown() { c.beginShutdown(true) }
 // only report an unknown session. The dashboard has already put the view
 // back on the parent, whose conversation opens in their place.
 func (c *dashboardContext) finishSessionsStoppedBySuspend() {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::finish_sessions_stopped_by_suspend")
+	stopped := c.dashboard.TakeStoppedBySuspend()
+	for _, sessionID := range stopped.Sessions {
+		c.cancelChatOpenFor(sessionID)
+		c.discardComposer(sessionID)
+		delete(c.transcriptPositions, sessionID)
+		delete(c.questionDrafts, sessionID)
+	}
+	if stopped.Reopen != nil {
+		c.openChatSession(*stopped.Reopen)
+	}
 }
 
 // discardWorkspaceComposers: a removed workspace's composers must not be
 // saved back on tab switch.
 func (c *dashboardContext) discardWorkspaceComposers(workspaceID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::discard_workspace_composers")
+	var sessions []string
+	for id, session := range c.controller.State.Sessions.All() {
+		if session.WorkspaceID == workspaceID {
+			sessions = append(sessions, id)
+		}
+	}
+	for _, sessionID := range sessions {
+		c.cancelChatOpenFor(sessionID)
+		c.discardComposer(sessionID)
+		delete(c.questionDrafts, sessionID)
+	}
 }
 
 func (c *dashboardContext) selectWorkspace(workspaceID *string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::select_workspace")
+	active, hasActive := c.dashboard.ActiveWorkspaceID()
+	if hasActive == (workspaceID != nil) && (!hasActive || active == *workspaceID) {
+		return
+	}
+	if hasActive {
+		if _, known := c.knownWorkspaceLayouts[active]; known {
+			if c.dashboard.WorkspacePaneSizesModified(active) {
+				c.paneSizePersistence.update(active, c.dashboard.PaneSizes())
+			}
+			if c.dashboard.WorkspaceLayoutModified(active) {
+				c.setWorkspaceLayout(active, c.dashboard.ConversationLayoutFor(active))
+			}
+		}
+	}
+	c.acknowledgeVisibleChats()
+	for _, sessionID := range sortedKeys(c.chats) {
+		c.captureComposerDraft(sessionID)
+		c.saveQuestionDraft(sessionID)
+	}
+	c.cancelStartupSession()
+	c.deferAllChatOpens()
+	c.workspaceID = ""
+	if workspaceID != nil {
+		c.workspaceID = *workspaceID
+	}
+	c.selection.Clear()
+	c.dashboard.SetActiveWorkspace(workspaceID)
+	c.goSelectionRequested = nil
+	// The tab switch swapped in the other workspace's arrangement, so the
+	// conversations the previous one held are no longer in any pane.
+	c.retireChatsOutsideTheLayout()
+	for _, entry := range c.dashboard.PaneSessions() {
+		c.openChatSessionInto(entry.Pane, entry.SessionID)
+	}
+	if session, ok := c.dashboard.TakeSessionToOpen(); ok {
+		c.openChatSession(session)
+		c.dashboard.FocusPrompt()
+	}
+	c.reconcileConversationAttachments()
 }
 
 // chatSessionRecord is the record a chat's bookkeeping reads: the live one,
 // or the last one of a session that has just left the feed. The pointer is
 // into the context's own state.
 func (c *dashboardContext) chatSessionRecord(sessionID string) *core.SessionRecord {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::chat_session_record")
+	if session := c.controller.State.Sessions.GetShared(sessionID); session != nil {
+		return session
+	}
+	if departed, ok := c.departedRecords[sessionID]; ok {
+		return &departed
+	}
+	return nil
 }
 
 func (c *dashboardContext) sessionInActiveWorkspace(sessionID string) bool {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::session_in_active_workspace")
+	session := c.dashboard.SessionRecord(sessionID)
+	if session == nil {
+		return false
+	}
+	active, ok := c.dashboard.ActiveWorkspaceID()
+	return ok && session.WorkspaceID == active
 }
 
 func (c *dashboardContext) beginShutdown(detached bool) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::begin_shutdown")
+	if c.shutdownRequestedAt != nil {
+		return
+	}
+	// Closing this disposable stream never waits for the login process.
+	if login := c.login; login != nil {
+		c.login = nil
+		if login.job != nil {
+			login.job()
+		}
+	}
+	// Timed from here so saving the drafts below counts toward the quit.
+	requestedAt := time.Now()
+	c.collectPreparedStartupPrompts()
+	c.startupPrompts.cancelUnadmitted(c.dashboard, c.chats)
+	c.startupPrompts.retainUnconfirmed(c.dashboard, c.chats)
+	for _, sessionID := range c.dashboard.StandbySessionIDs() {
+		if _, warm := c.chats[sessionID]; warm {
+			continue
+		}
+		var viewed uint64
+		if session, ok := c.controller.State.Sessions.Get(sessionID); ok {
+			viewed = session.ViewedThroughEventOrdinal
+		}
+		c.recordDetach(sessionID, viewed)
+	}
+	// A warm chat may be hidden while another session opens. Every shutdown
+	// path must save every one of them, including global quit and workspace
+	// switching, before the process-local composer cache goes away.
+	for _, sessionID := range sortedKeys(c.chats) {
+		c.recordChatDetach(sessionID)
+	}
+	for _, sessionID := range c.composerDrafts.sessionIDs() {
+		c.flushComposerDraft(sessionID, true)
+	}
+	c.shutdownRequestedAt = &requestedAt
+	// Shutdown progress belongs on screen, not behind the splash.
+	c.splash = nil
+	for _, retry := range c.readReceipts.retryFailed() {
+		c.spawnReadReceipt(retry.sessionID, retry.through)
+	}
+	if c.webRequestCancel != nil {
+		c.webRequestCancel()
+		c.webRequestCancel = nil
+	}
+	c.webRequestGeneration++
+	c.quitDetached = detached
+	c.cancelBackgroundWork()
+	c.refreshShutdownNotice()
 }
 
 // refreshShutdownNotice returns true once every user-authored mutation has
 // reached a durable boundary. Pure reads and projections are deliberately
 // not blockers.
 func (c *dashboardContext) refreshShutdownNotice() bool {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::refresh_shutdown_notice")
+	if c.composerDrafts.isSaving() {
+		c.dashboard.SetNotice("Saving drafts…")
+		return false
+	}
+	if c.readReceipts.isSaving() {
+		c.dashboard.SetNotice("Saving read status…")
+		return false
+	}
+	if notice := shutdownWaitNotice(c.criticalOperations.Blockers()); notice != nil {
+		c.dashboard.SetNotice(*notice)
+		return false
+	}
+	return true
 }
 
 // acknowledgeVisibleChats advances the read receipt of every conversation
 // that was on screen. The frame records which those were; before the first
 // frame it is the one the focused pane would draw.
 func (c *dashboardContext) acknowledgeVisibleChats() {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::acknowledge_visible_chats")
+	// Freeze the final receipt set so ongoing worker output cannot keep
+	// extending shutdown while its existing saves drain.
+	if c.shutdownRequestedAt != nil || c.login != nil {
+		return
+	}
+	for _, sessionID := range c.conversationsOnScreen() {
+		c.acknowledgeChat(sessionID)
+	}
 }
 
 // conversationsOnScreen is the conversations the user is reading: those the
@@ -747,27 +1139,69 @@ func (c *dashboardContext) conversationsOnScreen() []string {
 }
 
 func (c *dashboardContext) acknowledgeChat(sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::acknowledge_chat")
+	active := c.chats[sessionID]
+	if active == nil {
+		return
+	}
+	through := active.LatestEventOrdinal()
+	session := c.controller.State.Sessions.GetMut(sessionID)
+	if session == nil || through <= session.ViewedThroughEventOrdinal {
+		return
+	}
+	session.ViewedThroughEventOrdinal = through
+	c.dashboard.SetState(c.controller.State)
+	c.reconcileQuestionDrafts()
+	if through, ok := c.readReceipts.acknowledge(sessionID, through); ok {
+		c.spawnReadReceipt(sessionID, through)
+	}
 }
 
 func (c *dashboardContext) acknowledgeDashboardSessions(receipts []sessionThrough) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::acknowledge_dashboard_sessions")
+	for _, receipt := range receipts {
+		session := c.controller.State.Sessions.GetMut(receipt.sessionID)
+		if session == nil {
+			continue
+		}
+		session.ViewedThroughEventOrdinal = max(session.ViewedThroughEventOrdinal, receipt.through)
+		if through, ok := c.readReceipts.acknowledge(receipt.sessionID, receipt.through); ok {
+			c.spawnReadReceipt(receipt.sessionID, through)
+		}
+	}
+	c.dashboard.SetState(c.controller.State)
+	c.reconcileQuestionDrafts()
 }
 
 func (c *dashboardContext) spawnReadReceipt(sessionID string, through uint64) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::spawn_read_receipt")
+	var retryDelay time.Duration
+	if _, failed := c.readReceipts.failures[sessionID]; failed {
+		retryDelay = 250 * time.Millisecond
+	}
+	sessionName := c.sessionNoticeName(sessionID)
+	workspaceID := c.workspaceID
+	if record := c.chatSessionRecord(sessionID); record != nil {
+		workspaceID = record.WorkspaceID
+	}
+	spawnReadReceiptPersist(
+		c.clientID,
+		workspaceID,
+		namedSession{id: sessionID, name: sessionName},
+		through,
+		retryDelay,
+		c.dashboardIoTx,
+		c.criticalOperations,
+	)
 }
 
 // finishReadReceipt records a read receipt's save: through on success, the
 // failure otherwise (Rust's Result<u64, String>).
 func (c *dashboardContext) finishReadReceipt(sessionID string, through uint64, failure error) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::finish_read_receipt")
-}
-
-// openDashboardContext takes the terminal and starts every background feed
-// over the state loaded before it (DashboardContext::open).
-func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence]) (*dashboardContext, error) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::open")
+	next, retry := c.readReceipts.complete(sessionID, through, failure)
+	if failed, ok := c.readReceipts.failures[sessionID]; ok {
+		c.dashboard.SetNotice(fmt.Sprintf("Could not save read status for %s: %s", c.sessionNoticeName(sessionID), failed))
+	}
+	if retry {
+		c.spawnReadReceipt(sessionID, next)
+	}
 }
 
 // loadedDashboard is everything the dashboard reads from the store before
@@ -790,13 +1224,43 @@ type loadedDashboard struct {
 // loadedDashboardFromDaemon builds the dashboard's starting state from what
 // the daemon read from the store and its atomic runtime publication.
 func loadedDashboardFromDaemon(workspaceID, clientID string, workspaces []core.WorkspaceRecord, startup client.DashboardStartup) loadedDashboard {
-	panic("unported: mj-cli/src/dashboard.rs LoadedDashboard::from_daemon")
+	bootstrap := startup.Runtime.IntoReplica()
+	metadata := &bootstrap.Projection.Metadata
+	config := metadata.InstalledConfig()
+	// Records and the maps beside them are copy-on-write snapshots, so
+	// taking them is Rust's clone.
+	state := core.NewStateState()
+	state.Sessions = bootstrap.Projection.Records
+	state.Subagents = bootstrap.Projection.Subagents
+	state.EnvironmentOwners = bootstrap.Projection.EnvironmentOwners
+	state.OperatorPresence = metadata.OperatorPresence
+	state.MountHistory = startup.Metadata.MountHistory
+	state.ContainerSizes = startup.Metadata.ContainerSizes
+	state.ApplyLaunchPreferences(core.LaunchPreferences{
+		LastSubagentPolicies: maps.Clone(metadata.LastSubagentPolicies),
+		LastOracleChoices:    maps.Clone(metadata.LastOracleChoices),
+	})
+	launchRecency := slices.Clone(*metadata.LaunchRecency.Get())
+	return loadedDashboard{
+		workspaceID:         workspaceID,
+		clientID:            clientID,
+		controller:          controller.Controller{Config: config, State: state},
+		bootstrap:           bootstrap,
+		workspaces:          workspaces,
+		layouts:             startup.PaneSizes,
+		conversationLayouts: startup.ConversationLayouts,
+		queuedPrompts:       startup.QueuedPrompts,
+		launchRecency:       launchRecency,
+	}
 }
 
 // background is the color the dashboard's first frame paints behind
 // everything.
 func (l *loadedDashboard) background() chat.Color {
-	panic("unported: mj-cli/src/dashboard.rs LoadedDashboard::background")
+	theme := chat.EffectiveTheme(l.controller.Config.Theme)
+	var background chat.Color
+	chat.WithTheme(theme, func() { background = chat.ThemePalette().Background })
+	return background
 }
 
 // terminalEvent is one terminal input as crossterm's EventStream yields it:
@@ -824,9 +1288,23 @@ type dashboardScreen struct {
 	splash *splashPlayback
 }
 
-// enterDashboardScreen takes the terminal (DashboardScreen::enter).
+// enterDashboardScreen takes the terminal and starts reading its input
+// (DashboardScreen::enter).
 func enterDashboardScreen() (*dashboardScreen, error) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardScreen::enter")
+	terminal, err := terminalGuardEnter()
+	if err != nil {
+		return nil, err
+	}
+	events, err := terminal.startInput()
+	if err != nil {
+		terminal.close()
+		return nil, err
+	}
+	return &dashboardScreen{
+		terminal:    terminal,
+		events:      events,
+		termination: targets.CoordinatorInstall().Token(),
+	}, nil
 }
 
 // detachReadFrontier: background events in a warm, hidden chat have not
@@ -848,17 +1326,43 @@ func questionDraftProjectionIsCurrent(capturedEventOrdinal, projectionOrdinal ui
 // cover the answer area without making every dashboard dialog focus the
 // composer.
 func questionClickFocuses(dashboardModalOpen bool, surfaces *chat.FrameSurfaces, mouse tea.Mouse) bool {
-	panic("unported: mj-cli/src/dashboard.rs question_click_focuses")
+	if dashboardModalOpen || surfaces.Surface(chat.SurfaceIdElicitationMessage{}) == nil {
+		return false
+	}
+	surface := surfaces.SurfaceAt(mouse.X, mouse.Y)
+	if surface == nil {
+		return false
+	}
+	switch surface.ID.(type) {
+	case chat.SurfaceIdElicitationMessage, chat.SurfaceIdModalBody:
+		return true
+	}
+	return false
 }
 
 // pointerPressFocusesPrompt: prompt focus follows the press, while
 // selection still owns the gesture.
 func pointerPressFocusesPrompt(dashboardModalOpen bool, surfaces *chat.FrameSurfaces, mouse tea.Mouse) bool {
-	panic("unported: mj-cli/src/dashboard.rs pointer_press_focuses_prompt")
+	if questionClickFocuses(dashboardModalOpen, surfaces, mouse) {
+		return true
+	}
+	if dashboardModalOpen {
+		return false
+	}
+	surface := surfaces.SurfaceAt(mouse.X, mouse.Y)
+	if surface == nil {
+		return false
+	}
+	_, prompt := surface.ID.(chat.SurfaceIdPromptInput)
+	return prompt
 }
 
 func routePromptSelection(selection *chat.SelectionState, dashboard *tui.DashboardState, event tea.Msg) selectionRouting {
-	panic("unported: mj-cli/src/dashboard.rs route_prompt_selection")
+	if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft &&
+		pointerPressFocusesPrompt(dashboard.ModalOpen(), dashboard.FrameSurfaces(), click.Mouse()) {
+		dashboard.FocusPrompt()
+	}
+	return routeSelectionEvent(selection, dashboard.FrameSurfaces(), event)
 }
 
 // markActiveChatRetiringForRemoteLifecycle: a lifecycle started by another
@@ -895,13 +1399,21 @@ func nextTerminalEvent(ctx context.Context, events terminalEvents) (terminalEven
 // before retiring its cached value, or the next capture would adopt the
 // abandoned standby text again.
 func discardSessionComposer(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, drafts *composerDraftCache, sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs discard_session_composer")
+	delete(chats, sessionID)
+	dashboard.TakeStandbyComposer(sessionID)
+	drafts.discard(sessionID)
 }
 
 // discardComposer discards the session's composer and fails the draft
 // recoveries still waiting for its save.
 func (c *dashboardContext) discardComposer(sessionID string) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardContext::discard_composer")
+	discardSessionComposer(c.dashboard, c.chats, &c.composerDrafts, sessionID)
+	if recoveries, ok := c.pendingDraftRecoveries[sessionID]; ok {
+		delete(c.pendingDraftRecoveries, sessionID)
+		for _, recovery := range recoveries {
+			recovery.finish(c.dashboard, errors.New("the session was removed"))
+		}
+	}
 }
 
 // openingCancelEvent reports whether event is the Escape that cancels the
@@ -918,7 +1430,31 @@ func openingCancelEvent(event tea.Msg, opening, modal, formOwnsKeyboard bool) bo
 // without losing what they were waiting for. With no warm chat there is
 // nothing to wait for, and the arm never fires before ctx ends.
 func pumpChats(ctx context.Context, chats map[string]*chat.ActiveChat) {
-	panic("unported: mj-cli/src/dashboard.rs pump_chats")
+	if len(chats) == 0 {
+		<-ctx.Done()
+		return
+	}
+	// The first pump to finish wins; the others are cancelled and waited
+	// for, so no two goroutines touch a chat once this returns.
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	finished := make(chan struct{}, len(chats))
+	var pumps sync.WaitGroup
+	for _, id := range sortedKeys(chats) {
+		active := chats[id]
+		pumps.Add(1)
+		go func() {
+			defer pumps.Done()
+			chat.ActiveChatPump(raceCtx, active)
+			finished <- struct{}{}
+		}()
+	}
+	select {
+	case <-finished:
+	case <-ctx.Done():
+	}
+	cancel()
+	pumps.Wait()
 }
 
 // chatIsVisible reports whether the warm chat belongs on screen, given the
@@ -943,7 +1479,105 @@ func chatIsVisible(opening *string, chatSessionID string) bool {
 // gates the host: it lives inside its pane and takes keys only while that
 // pane's composer has focus.
 func dispatchEvent(context *dashboardContext, event tea.Msg, action *tui.DashboardAction, chatOutcome *chat.ChatEventOutcome) (consumed bool, batch bool) {
-	panic("unported: mj-cli/src/dashboard.rs dispatch_event")
+	// A handler that produced no action asks the loop for no work.
+	chatResult := func(result chat.EventResult[chat.ChatEventOutcome]) (bool, bool) {
+		*chatOutcome = result.Action
+		if *chatOutcome == nil {
+			*chatOutcome = chat.ChatEventOutcomeNone{}
+		}
+		_, none := (*chatOutcome).(chat.ChatEventOutcomeNone)
+		return result.Consumed, none
+	}
+	dashboardResult := func() (bool, bool) {
+		preflightGeneration := context.dashboard.SessionPreflightGeneration()
+		result := context.dashboard.HandleEventResult(event)
+		*action = result.Action
+		if *action == nil {
+			*action = tui.DashboardActionNone{}
+		}
+		if context.dashboard.SessionPreflightGeneration() != preflightGeneration {
+			context.cancelSessionPreflight()
+		}
+		_, none := (*action).(tui.DashboardActionNone)
+		context.controllerChanged = context.controllerChanged || !none
+		return result.Consumed, none
+	}
+	context.dashboard.PrepareComponentEvent(event, context.chats)
+	mouse, isMouse := event.(tea.MouseMsg)
+	if isMouse && !context.dashboard.ModalOpen() && !context.dashboard.ComponentPointerCaptured() {
+		if session, ok := context.dashboard.ConversationPointerSession(context.chats); ok {
+			if pane, ok := context.dashboard.PaneForSession(session); ok {
+				if paneChat := context.paneChatMut(pane); paneChat != nil {
+					return chatResult(paneChat.HandleEventResult(event))
+				}
+			}
+		}
+	}
+	if result, ok := context.dashboard.HandleNotificationFormEvent(context.chats, event); ok {
+		return chatResult(result)
+	}
+	dashboardPointer := isMouse && context.dashboard.ComponentHandlesMouse(mouse)
+	// The wheel belongs to the pane under the pointer. Only an unfocused
+	// pane needs saying so: over the focused pane the conversation below is
+	// the one visibleChat already returns.
+	var wheelPane *tui.PaneId
+	if wheel, ok := event.(tea.MouseWheelMsg); ok && !dashboardPointer && !context.dashboard.ModalOpen() &&
+		(wheel.Button == tea.MouseWheelUp || wheel.Button == tea.MouseWheelDown) {
+		if pane, ok := context.dashboard.ChatRegionContains(wheel.X, wheel.Y); ok && pane != context.dashboard.FocusedPane() {
+			wheelPane = &pane
+		}
+	}
+	_, isKey := event.(tea.KeyMsg)
+	transcriptKey := isKey && !dashboardPointer && !context.dashboard.ModalOpen() && context.dashboard.TranscriptHasFocus()
+	toChat := false
+	if !dashboardPointer {
+		if isMouse && !context.dashboard.ModalOpen() {
+			pointer := mouse.Mouse()
+			pane, overPane := context.dashboard.ChatRegionContains(pointer.X, pointer.Y)
+			if click, ok := event.(tea.MouseClickMsg); ok && overPane && click.Button == tea.MouseLeft {
+				// A click in a pane takes the keyboard there before the event
+				// reaches a conversation, so it reaches the conversation the
+				// user just pointed at.
+				context.focusConversationPane(pane)
+			}
+			visible := context.visibleChat()
+			toChat = overPane || (visible != nil && visible.ComponentHandlesMouse(mouse))
+			if !toChat && visible != nil && visible.TranscriptScrollbarDragging() {
+				switch held := event.(type) {
+				case tea.MouseMotionMsg:
+					toChat = held.Button == tea.MouseLeft
+				case tea.MouseReleaseMsg:
+					toChat = held.Button == tea.MouseLeft
+				}
+			}
+		} else if !isMouse {
+			toChat = !context.dashboard.ModalOpen() && context.dashboard.PromptHasFocus()
+		}
+	}
+	toChat = toChat || transcriptKey
+	var target *chat.ActiveChat
+	if toChat {
+		if wheelPane != nil {
+			target = context.paneChatMut(*wheelPane)
+		} else {
+			target = context.visibleChat()
+		}
+	}
+	if target == nil {
+		return dashboardResult()
+	}
+	var result chat.EventResult[chat.ChatEventOutcome]
+	if transcriptKey {
+		result = target.HandleTranscriptEventResult(event)
+	} else {
+		result = target.HandleEventResult(event)
+	}
+	if transcriptKey && !result.Consumed {
+		// The transcript handles scrolling and focus only. Anything else is
+		// still the dashboard's: help, the notice bar, and the pane keys.
+		return dashboardResult()
+	}
+	return chatResult(result)
 }
 
 // drawSelection highlights the live selection on the frame the view just
@@ -954,7 +1588,27 @@ func dispatchEvent(context *dashboardContext, event tea.Msg, action *tui.Dashboa
 // their row cache instead: only the visible band of such a selection is on
 // this frame, and the highlight is all that band is good for.
 func drawSelection(frame *chat.Frame, selection *chat.SelectionState, surfaces *chat.FrameSurfaces) *string {
-	panic("unported: mj-cli/src/dashboard.rs draw_selection")
+	selection.ReconcileSurfaces(surfaces)
+	id := selection.ActiveSurface()
+	if id == nil {
+		return nil
+	}
+	selected, ok := selection.Range()
+	if !ok {
+		return nil
+	}
+	surface := surfaces.Surface(id)
+	if surface == nil {
+		return nil
+	}
+	frameSurface := *surface
+	chat.Highlight(frame.Buffer(), &frameSurface, &selected)
+	switch id.(type) {
+	case chat.SurfaceIdTranscript, chat.SurfaceIdElicitationMessage, chat.SurfaceIdNotificationText:
+		return nil
+	}
+	text := chat.ExtractRows(frame.Buffer(), &frameSurface, &selected)
+	return &text
 }
 
 // selectionRouting is what the selection engine decided about one terminal
@@ -989,7 +1643,47 @@ func (selectionRoutingCopy) isSelectionRouting()     {}
 // view's. Esc drops a finished selection instead of reaching the view, so
 // the key that clears the highlight cannot also quit or cancel.
 func routeSelectionEvent(selection *chat.SelectionState, surfaces *chat.FrameSurfaces, event tea.Msg) selectionRouting {
-	panic("unported: mj-cli/src/dashboard.rs route_selection_event")
+	selection.ReconcileSurfaces(surfaces)
+	switch mouse := event.(type) {
+	case tea.MouseClickMsg:
+		if mouse.Button != tea.MouseLeft {
+			return selectionRoutingForward{event: event}
+		}
+		selection.OnMouseDown(mouse.X, mouse.Y, surfaces)
+		if selection.ActiveSurface() != nil {
+			return selectionRoutingConsumed{}
+		}
+		return selectionRoutingForward{event: event}
+	case tea.MouseMotionMsg:
+		if mouse.Button == tea.MouseLeft && selection.ActiveSurface() != nil {
+			selection.OnMouseDrag(mouse.X, mouse.Y, surfaces)
+			return selectionRoutingConsumed{}
+		}
+		return selectionRoutingForward{event: event}
+	case tea.MouseReleaseMsg:
+		if mouse.Button != tea.MouseLeft || selection.ActiveSurface() == nil {
+			return selectionRoutingForward{event: event}
+		}
+		switch released := selection.OnMouseUp(mouse.X, mouse.Y, surfaces).(type) {
+		case chat.SelectionActionClick:
+			// The views key their click and double-click handling on
+			// presses, so a click that the engine held back is replayed as
+			// one when the button comes up.
+			return selectionRoutingForward{event: tea.MouseClickMsg{X: released.Column, Y: released.Row, Button: tea.MouseLeft}}
+		case chat.SelectionActionCopyRequested:
+			return selectionRoutingCopy{surface: released.Surface, selectionRange: released.Range}
+		default:
+			return selectionRoutingConsumed{}
+		}
+	case tea.KeyPressMsg:
+		if mouse.Code == tea.KeyEscape && mouse.Mod == 0 {
+			if _, ok := selection.Range(); ok {
+				selection.Clear()
+				return selectionRoutingConsumed{}
+			}
+		}
+	}
+	return selectionRoutingForward{event: event}
 }
 
 const daemonUnavailableNotice = "Mjolnir daemon is unavailable; waiting to reconnect."
@@ -1013,7 +1707,22 @@ func showDaemonReattached(dashboard *tui.DashboardState) {
 // running" failure with the reconnect notice. Answers whether one was
 // showing.
 func replaceStaleDaemonFailure(dashboard *tui.DashboardState) bool {
-	panic("unported: mj-cli/src/dashboard.rs replace_stale_daemon_failure")
+	current, ok := dashboard.Notice()
+	if !ok {
+		return false
+	}
+	stale := false
+	for _, failure := range []string{
+		daemonUnavailableNotice,
+		// A request that hit the stopped daemon reports this error text.
+		client.DaemonNotRunningMessage,
+	} {
+		if strings.HasSuffix(current, failure) {
+			stale = true
+			break
+		}
+	}
+	return stale && dashboard.ReplaceNoticeIf(current, daemonRunningAgainNotice)
 }
 
 // reconcileDaemonFailure keeps the bar true to the keep-alive's current
@@ -1022,7 +1731,11 @@ func replaceStaleDaemonFailure(dashboard *tui.DashboardState) bool {
 // or the failure was posted after it, so the connection state also clears
 // it here on the clock tick. Answers whether the bar changed.
 func reconcileDaemonFailure(dashboard *tui.DashboardState, presence DaemonPresence, runningAgainSince **time.Time, now time.Time) bool {
-	panic("unported: mj-cli/src/dashboard.rs reconcile_daemon_failure")
+	if _, attached := presence.(DaemonPresenceAttached); attached && replaceStaleDaemonFailure(dashboard) {
+		*runningAgainSince = &now
+		return true
+	}
+	return false
 }
 
 const daemonRunningAgainDisplay = 8 * time.Second
@@ -1033,7 +1746,19 @@ const daemonRunningAgainDisplay = 8 * time.Second
 // the bar changed, so the caller can draw the frame that shows the key
 // hints.
 func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.Time) bool {
-	panic("unported: mj-cli/src/dashboard.rs expire_daemon_running_again")
+	shownAt := *since
+	if shownAt == nil {
+		return false
+	}
+	if current, ok := notices.Current(); !ok || current != daemonRunningAgainNotice {
+		*since = nil
+		return false
+	}
+	if now.Sub(*shownAt) < daemonRunningAgainDisplay {
+		return false
+	}
+	*since = nil
+	return notices.Dismiss(now)
 }
 
 func resumeProgressNotice(sessionName, profileID, targetID string) string {

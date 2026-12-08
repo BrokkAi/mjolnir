@@ -2,10 +2,6 @@
 //
 // Test helpers carry an `importTest` prefix: the package's other test files
 // have helpers of their own.
-//
-// Tests that read a conversation go through brokk-sessionwiki's adapters,
-// which the Go build does not have yet (see import_adapter_transcript.go).
-// They run up to the first such read and skip there.
 
 package mjimport
 
@@ -27,15 +23,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// importNeedsSessionwiki skips a test at the point it reads a conversation
-// through the SessionWiki adapters, while they are not ported.
-func importNeedsSessionwiki(t *testing.T) {
-	t.Helper()
-	if _, pending := importAdapter(core.HarnessKindClaude, nil).(sessionwikiPendingAdapter); pending {
-		t.Skip("needs brokk-sessionwiki (not yet ported)")
-	}
-}
 
 func importTestContainerTemplate() core.ContainerTemplate {
 	return core.ContainerTemplate{Image: "session-base:latest"}
@@ -254,7 +241,6 @@ func TestCodexExtractsOnlyCompletedFileChanges(t *testing.T) {
 	if !ok || nativeID != id {
 		t.Fatalf("%q %v", nativeID, ok)
 	}
-	importNeedsSessionwiki(t)
 	transcript, err := ReadNativeTranscript(core.HarnessKindCodex, located.SourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +278,6 @@ func TestClaudePrefersFileHistoryAndAcceptsSuccessfulEditFallback(t *testing.T) 
 			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"ok","name":"Write","input":{"file_path":"relative.txt"}},{"type":"tool_use","id":"bad","name":"Edit","input":{"file_path":"bad.txt"}}]}}`+"\n"+
 			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ok","content":"done"},{"type":"tool_result","tool_use_id":"bad","is_error":true,"content":"failed"}]}}`+"\n",
 	))
-	importNeedsSessionwiki(t)
 	transcript, err := ReadClaudeTranscript(path)
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +301,6 @@ func TestKimiExtractsSuccessfulEditsFromAllAgents(t *testing.T) {
 	}
 	importTestWrite(t, main, `{"type":"turn.prompt","origin":{"kind":"user"},"input":[{"type":"text","text":"edit"}]}`)
 	importTestWrite(t, filepath.Join(directory, "state.json"), NativeFixture(`{"workDir":"/work/app"}`))
-	importNeedsSessionwiki(t)
 	transcript, err := ReadKimiTranscript(directory)
 	if err != nil {
 		t.Fatal(err)
@@ -595,7 +579,6 @@ func TestProjectsJsonlProjectsUserAndAssistantTextInSourceOrder(t *testing.T) {
 			`{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"second "},{"type":"text","text":"reply"}]}}`+"\n",
 	))
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadClaudeTranscript(path)
 	if err != nil {
 		t.Fatal(err)
@@ -742,7 +725,6 @@ func TestCodexJsonlLeavesOutHiddenContextSentAsAResource(t *testing.T) {
 		`{"type":"session_meta","payload":{"session_id":"019feb6c-5ffc-7c12-ad99-bdeaeb6be79d","cwd":"/work/app","history_mode":"paginated"}}`,
 		importTestJSON(t, record))))
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadCodexTranscript(path)
 	if err != nil {
 		t.Fatal(err)
@@ -804,7 +786,6 @@ func TestNonemptyCodexImportMaterializesAndValidatesCanonicalArchive(t *testing.
 	lines = append(lines, `{"type":`)
 	importTestWrite(t, rollout, strings.Join(lines, "\n"))
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadCodexTranscript(rollout)
 	if err != nil {
 		t.Fatal(err)
@@ -1002,7 +983,6 @@ func TestStopSequenceClaudeImportProducesIdleRawProjectSession(t *testing.T) {
 			{Key: "stop_reason", Value: "stop_sequence"},
 		}},
 	}))
-	importNeedsSessionwiki(t)
 	transcript, err := ReadClaudeTranscript(transcriptPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1060,7 +1040,6 @@ func TestCodexPaginatedImportIgnoresCompactionArtifacts(t *testing.T) {
 			`{"type":"response_item","payload":{"type":"compaction","encrypted_content":"opaque"}}`+"\n"+
 			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"user-1","content":[{"type":"text","text":"prompt after compaction"}]}}}`+"\n",
 	))
-	importNeedsSessionwiki(t)
 	transcript, err := ReadCodexTranscript(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1099,7 +1078,6 @@ func TestClaudeImportShowsNoticeForCompactionWithoutRawHistory(t *testing.T) {
 		`{"type":"system","subtype":"compact_boundary","cwd":"/work/app"}`+"\n"+
 			`{"type":"user","isCompactSummary":true,"message":{"content":"summary"}}`+"\n",
 	))
-	importNeedsSessionwiki(t)
 	transcript, err := ReadClaudeTranscript(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1549,7 +1527,6 @@ func TestKimiWireProjectsUserPromptAndTextWithoutThought(t *testing.T) {
 	}
 	expectedFallback := info.ModTime().UnixMilli()
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadKimiTranscript(directory)
 	if err != nil {
 		t.Fatal(err)
@@ -1584,7 +1561,6 @@ func TestGrokChatHistoryProjectsPromptsThoughtsAndReplies(t *testing.T) {
 	}
 	expectedFallback := info.ModTime().UnixMilli()
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadGrokTranscript(session)
 	if err != nil {
 		t.Fatal(err)
@@ -1612,7 +1588,6 @@ func TestGrokReasoningAndMessageChunksKeepTheirOwnUpdateKinds(t *testing.T) {
 		`{"type":"assistant","content":"done"}` + "\n"
 	session := GrokSession(directory, NativeCwd("/work/app"), history)
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadGrokTranscript(session)
 	if err != nil {
 		t.Fatal(err)
@@ -1627,7 +1602,6 @@ func TestGrokCompactionBeforeRecoverableHistoryShowsNotice(t *testing.T) {
 		`{"type":"user","content":[{"type":"text","text":"carry on"}]}` + "\n"
 	session := GrokSession(directory, NativeCwd("/work/app"), history)
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadGrokTranscript(session)
 	if err != nil {
 		t.Fatal(err)
@@ -1643,7 +1617,6 @@ func TestGrokEditedPathsNeedACompletedSearchReplaceCall(t *testing.T) {
 		`{"type":"tool_result","tool_call_id":"call-3","content":"ok"}` + "\n"
 	session := GrokSession(directory, NativeCwd("/work/app"), NativeFixture(history))
 
-	importNeedsSessionwiki(t)
 	transcript, err := ReadGrokTranscript(session)
 	if err != nil {
 		t.Fatal(err)

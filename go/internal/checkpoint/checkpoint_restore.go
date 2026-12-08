@@ -65,6 +65,10 @@ func (p QueueRestorePolicy) keepsQueue() bool {
 	return p == QueueRestorePolicyRestore || p == QueueRestorePolicyDefer
 }
 
+// KeepsQueue reports whether the restore keeps the queued prompts (Rust:
+// `QueueRestorePolicy::keeps_queue`, called from mj-controller).
+func (p QueueRestorePolicy) KeepsQueue() bool { return p.keepsQueue() }
+
 // UnmarshalJSON accepts only the snake_case variant names, as serde does.
 func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
 	var text string

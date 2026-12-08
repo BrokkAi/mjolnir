@@ -42,13 +42,19 @@ pub fn expand_home(path: &Path, home: Option<&Path>) -> Result<PathBuf> {
     }
     let home = home.context("Cannot expand ~: the home directory is unavailable.")?;
     ensure!(
-        crate::target_path::is_absolute_on_host_or_target(home),
+        crate::target_path::is_project_absolute(home),
         "Cannot expand ~: the home directory must be absolute."
     );
-    Ok(crate::target_path::join(
-        home,
-        &path.components().skip(1).collect::<PathBuf>(),
-    ))
+    let rest = path.components().skip(1).collect::<PathBuf>();
+    // A Windows target's home joins with `\`, whatever this controller is.
+    if crate::target_path::is_windows_absolute(home) {
+        return Ok(crate::target_path::join_for_ssh(
+            crate::targets::SshHostOs::Windows,
+            home,
+            &rest,
+        ));
+    }
+    Ok(crate::target_path::join(home, &rest))
 }
 
 pub fn expand_local(path: &Path) -> Result<PathBuf> {
@@ -57,8 +63,12 @@ pub fn expand_local(path: &Path) -> Result<PathBuf> {
 
 /// Keep target-specific validation after resolution, but reject unsafe drafts early.
 pub fn validate_absolute_input(path: &Path) -> Result<()> {
+    // A drive path names a Windows target's directory; the target checks it
+    // again once it is known (`validate_bare_project_path`).
     ensure!(
-        crate::target_path::is_absolute_on_host_or_target(path) || needs_home(path)?,
+        crate::target_path::is_absolute_on_host_or_target(path)
+            || crate::target_path::is_windows_absolute(path)
+            || needs_home(path)?,
         "Enter an absolute path or a path starting with ~/."
     );
     ensure!(
@@ -109,5 +119,31 @@ mod tests {
         assert!(expand_home(Path::new("~/file"), None).is_err());
         assert!(expand_home(Path::new("~someone/file"), Some(home)).is_err());
         assert!(expand_home(Path::new("~/file"), Some(Path::new("relative"))).is_err());
+    }
+
+    // A Windows target's home is a drive path, which joins with `\` and keeps
+    // non-ASCII names; a POSIX host's literal backslash stays a name character.
+    #[test]
+    fn expands_a_windows_home_with_its_own_separators() {
+        let home = Path::new(r"C:\Users\Jörg");
+        for (input, expected) in [
+            ("~", r"C:\Users\Jörg"),
+            ("~/repo", r"C:\Users\Jörg\repo"),
+            ("~/dir/日本語/repo", r"C:\Users\Jörg\dir\日本語\repo"),
+            ("~/a\\b", r"C:\Users\Jörg\a\b"),
+            ("relative/~", "relative/~"),
+        ] {
+            assert_eq!(
+                expand_home(Path::new(input), Some(home)).unwrap(),
+                Path::new(expected),
+                "{input}"
+            );
+        }
+        assert!(expand_home(Path::new("~alice/x"), Some(home)).is_err());
+        let posix = Path::new("/home/dev");
+        assert_eq!(
+            expand_home(Path::new("~/foo\\bar"), Some(posix)).unwrap(),
+            Path::new("/home/dev/foo\\bar")
+        );
     }
 }

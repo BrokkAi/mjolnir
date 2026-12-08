@@ -28,7 +28,7 @@ func TestTurnMemoryDeliveryNotifiesOnlyForChangedReplica(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	temp := t.TempDir()
+	temp := writableTempDir(t)
 	for _, mode := range []string{"in_sync", "equal", "stale", "changed"} {
 		base := pmSnapshot("/note.md", "old")
 		canonical := pmSnapshot("/note.md", "old")

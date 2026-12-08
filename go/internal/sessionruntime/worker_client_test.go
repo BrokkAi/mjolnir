@@ -4855,7 +4855,7 @@ func memoryTransferResponse(request core.RelayRequestEnvelope, result core.Proje
 
 // Hard-won: 0d930fcd3: a pull-only delivery had no canonical handout acknowledgment for fencing.
 func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
-	temp := t.TempDir()
+	temp := writableTempDir(t)
 	root := filepath.Join(temp, "canonical/memory")
 	base := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "old"}}
 	canonical := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "foreign"}}

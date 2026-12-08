@@ -169,6 +169,7 @@ mod tests {
                 user: None,
                 identity_file: None,
                 extra_args: vec![],
+                os: Default::default(),
             },
             source_machine_id: MachineId::new("source").unwrap(),
             source_templates: BTreeMap::from([(

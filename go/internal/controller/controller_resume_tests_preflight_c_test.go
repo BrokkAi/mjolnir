@@ -1,0 +1,428 @@
+// Port of the lost-host conversion tests of
+// mj-controller/src/controller/resume/tests.rs.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+)
+
+// preflightProbe is an executor that answers every command with one status.
+func preflightProbe(status int) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: []byte{}}, nil
+	}}
+}
+
+// preflightStopAfterAdmission runs Git through the fixture until the resume
+// was accepted, and refuses every command after it.
+func preflightStopAfterAdmission(accepted *atomic.Bool, remote string) *ctlTestExecutor {
+	git := &FixtureRemoteExecutor{remote: remote}
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if accepted.Load() {
+			return core.CommandOutput{}, fmt.Errorf("stop after resume admission")
+		}
+		return git.Execute(command)
+	}}
+}
+
+func preflightLostHostSession(t *testing.T, checkout string) core.SessionRecord {
+	t.Helper()
+	session := RawSessionOn("lost-host", checkout)
+	session.State = core.SessionStateError
+	lostHost, err := core.NewMachineID("lost-host")
+	requireNoError(t, err)
+	session.MachineID = &lostHost
+	session.Target = core.TargetLocatorSshBare{
+		Host:      "gone.example.test",
+		Workspace: fmt.Sprintf("/lost/%s", session.ID),
+		WorkerID:  nil,
+	}
+	return session
+}
+
+func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		ctx := context.Background()
+		checkout, _, remote := CheckoutWithNetworkRemote(t)
+		executor := &FixtureRemoteExecutor{remote: remote}
+		store.TestGit(checkout, []string{"checkout", "-b", "captured"})
+		requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("committed change\n"), 0o666))
+		store.TestGit(checkout, []string{"add", "nested/file.txt"})
+		store.TestGit(checkout, []string{"commit", "-m", "captured"})
+		expected := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
+		requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("tracked edit\n"), 0o666))
+		session := preflightLostHostSession(t, checkout)
+		mirroredAt := int64(1)
+		session.PublishedMirrorAtMs = &mirroredAt
+		bundle := store.LocalBundle(checkout)
+		bundle.PrimaryRepo = "accepted"
+		bundle.Repositories[0].ID = "accepted"
+		bundle.Repositories[0].Destination = "destination"
+		project, err := mjimport.Snapshot(&bundle, executor, false)
+		requireNoError(t, err)
+		session.Project = &project
+		snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(checkout, "snapshot.pack"), nil, nil)
+		requireNoError(t, err)
+		id := session.ID
+		root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+		host := HostCheckoutRepository
+		files := MirrorGitParts(id, []string{host})
+		fileIndex := slices.IndexFunc(files, func(file checkpoint.ManifestFile) bool {
+			return strings.HasSuffix(file.Path, "metadata.json")
+		})
+		if fileIndex < 0 {
+			t.Fatal("no metadata.json part")
+		}
+		file := &files[fileIndex]
+		metadataBytes, err := core.SerdeJSON(snapshot.Metadata)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(root, file.Storage), metadataBytes, 0o666))
+		*file = wholeFileManifestEntry(file.Path, file.Storage, metadataBytes)
+		if snapshot.Pack != nil {
+			data, err := os.ReadFile(*snapshot.Pack)
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(root, "captured-pack"), data, 0o666))
+			files = append(files, wholeFileManifestEntry(fmt.Sprintf("git/%s/pack", host), "captured-pack", data))
+		}
+		ordinal := uint64(0)
+		manifest := checkpoint.Manifest{
+			Files:               files,
+			RepositoriesCovered: []string{host},
+			PrimaryRepository:   ctlStr(host),
+			WorkerFieldsOrdinal: 0,
+			Trigger:             "test",
+			Git:                 core.GitCaptureCaptured{},
+			GitOrdinal:          &ordinal,
+			GitOrdinals:         map[string]uint64{},
+			RetainedCheckouts:   map[string]string{},
+			GitCaptureTimes:     nil,
+			HistoryOnly:         false,
+			GitNotices:          []string{},
+		}
+		config := ResumeCompatibilityConfig()
+		config.Bundles[session.BundleID] = bundle
+		controller := preflightController(config, session)
+		requireNoError(t, store.SaveState(&controller.State))
+		input := CheckpointArchiveInput(id, 0, nil, nil)
+		projection, err := transcript.MaterializedSessionFromCanonical(id, &input.CanonicalSession)
+		requireNoError(t, err)
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		preflightPublishManifest(t, id, 1, "one", &manifest)
+		configPath := filepath.Join(t.TempDir(), "config.toml")
+		requireNoError(t, os.WriteFile(configPath, []byte("version = 1\n[machines.lost-host]\nkind = \"ssh\"\nhost = \"gone.example.test\"\n[targets.lost-host]\nkind = \"bare\"\nmachine = \"lost-host\"\n"), 0o666))
+		hostConfig, err := core.ConfigLoadFrom(configPath)
+		requireNoError(t, err)
+		controller.Config.Machines = hostConfig.Machines
+		for name, target := range hostConfig.Targets {
+			controller.Config.Targets[name] = target
+		}
+		for _, status := range []int{0, 255} {
+			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(status))
+			if err == nil || !strings.Contains(alternateErrorText(err), "on an SSH host") {
+				t.Fatalf("status %d: %v", status, err)
+			}
+		}
+		controller.Config.Targets["lost-host"] = core.TargetTemplateLocalBare{}
+		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
+		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
+			t.Fatalf("%v", err)
+		}
+		source := *controller.State.Sessions.GetShared(id)
+		_, _, err = controller.validateMoveDestinationPaths(&source, "podman", preflightProbe(0))
+		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
+			t.Fatalf("%v", err)
+		}
+		controller.State.Sessions.GetMut(id).State = core.SessionStateStopped
+		profileDirectory := t.TempDir()
+		controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
+		_, err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+			materialized, err := controller.ResumeSessionWithConfirmedLoss(
+				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, nil,
+				preflightProbe(0), func() {},
+			)
+			return preflightResumeOutcome{materialized: materialized, err: err}
+		}).unpack()
+		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
+			t.Fatalf("%v", err)
+		}
+		controller.State.Sessions.GetMut(id).State = core.SessionStateError
+		controller.Config.Machines = map[core.MachineID]core.Machine{}
+		delete(controller.Config.Targets, "lost-host")
+		requireNoError(t, os.RemoveAll(checkout))
+		result, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, executor)
+		requireNoError(t, err)
+		converting, ok := result.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
+		if !ok {
+			t.Fatal("missing conversion preview")
+		}
+		preview := converting.Preview
+		if preview.HostCheckoutRetained {
+			t.Fatal("the removed host checkout is retained")
+		}
+		sessionToken := "session-token"
+		withoutNetwork, err := controller.PreflightResumeRepositorySourcesWithToken(
+			id, "podman", &sessionToken, &RefusingExecutor{Value: "unexpected network probe"})
+		requireNoError(t, err)
+		offline, ok := withoutNetwork.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
+		if !ok {
+			t.Fatal("expected captured preview without network access")
+		}
+		if offline.Preview.DefaultBranch != "unknown" {
+			t.Fatalf("default branch = %q", offline.Preview.DefaultBranch)
+		}
+		current := controller.State.Sessions.GetShared(id)
+		selection, err := selectRestoreSource(current, &controller.Config, restoreScopeFullRestore, nil)
+		requireNoError(t, err)
+		prepared, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightPrepared {
+			owner, err := store.Require(ctx, id)
+			requireNoError(t, err)
+			gate, _ := owner.Admission().GateAndSession()
+			slot := gate.ProjectMemorySyncSlot(id)
+			guard, err := slot.Checkpoint(ctx)
+			requireNoError(t, err)
+			defer guard.Release()
+			archive, err := controller.prepareMirrorArchive(current, &selection, true, nil, guard)
+			return preflightPrepared{archive: archive, err: err}
+		}).unpack()
+		requireNoError(t, err)
+		defer prepared.Archive.Close()
+		conversion, err := planRawToWorkspaceFromOriginDelta(current, &prepared.Archive.Manifest, &controller.Config, executor)
+		requireNoError(t, err)
+		if conversion.repositoryID != "accepted" {
+			t.Fatalf("repository id = %q", conversion.repositoryID)
+		}
+		spec, err := bundleFromManifestForSession(&prepared.Archive.Manifest, current, &controller.Config)
+		requireNoError(t, err)
+		if spec.Primary != "destination" {
+			t.Fatalf("primary = %q", spec.Primary)
+		}
+		destination := t.TempDir()
+		target := filepath.Join(destination, "destination")
+		preflightClone(t, remote, target)
+		requireNoError(t, checkpoint.RestoreCheckpoint(&checkpoint.CheckpointRestoreSpec{
+			ArchivePath:           prepared.Archive.Path,
+			WorkspaceRoot:         destination,
+			ReportRoot:            nil,
+			RelayRoot:             filepath.Join(destination, "relay"),
+			HarnessHome:           filepath.Join(destination, "home"),
+			RestoreRepositories:   true,
+			RestoreNative:         true,
+			QueuePolicy:           checkpoint.QueueRestorePolicyRestore,
+			PrimaryRepositoryRoot: &target,
+		}, checkpoint.SystemGit{}))
+		if actual := store.TestGit(target, []string{"rev-parse", "HEAD"}); actual != expected {
+			t.Fatalf("HEAD = %s, want %s", actual, expected)
+		}
+		restored, err := os.ReadFile(filepath.Join(target, "nested", "file.txt"))
+		requireNoError(t, err)
+		if string(restored) != "tracked edit\n" {
+			t.Fatalf("nested/file.txt = %q", restored)
+		}
+		// Suspend cleared the worker locator, but the reclaimed environment keeps
+		// the attached checkout's host identity for normal Resume admission.
+		environment, err := store.SessionEnvironment(id)
+		requireNoError(t, err)
+		if environment == nil {
+			t.Fatal("the session has no environment")
+		}
+		_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+		requireNoError(t, err)
+		requireNoError(t, store.FinishEnvironmentRetirement(environment.ID))
+		stopped := *controller.State.Sessions.GetShared(id)
+		stopped.State = core.SessionStateStopped
+		stopped.Target = nil
+		// Older session records may lack a machine ID even though the retained
+		// environment has the original machine and SSH placement.
+		stopped.MachineID = nil
+		requireNoError(t, store.SaveSession(&stopped))
+		controller.State.Sessions.Insert(id, stopped)
+		loss := preflightClassifyLoss(t, controller, id, executor)
+		profileDirectory = t.TempDir()
+		controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
+		var accepted atomic.Bool
+		resumeExecutor := preflightStopAfterAdmission(&accepted, remote)
+		_, resumeErr := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+			materialized, err := controller.ResumeSessionWithConfirmedLoss(
+				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
+				resumeExecutor, func() { accepted.Store(true) },
+			)
+			return preflightResumeOutcome{materialized: materialized, err: err}
+		}).unpack()
+		if !accepted.Load() {
+			t.Fatalf("Resume did not admit conversion: %v", resumeErr)
+		}
+		if preview.FetchURL != FixtureFetchURL {
+			t.Fatalf("fetch url = %q", preview.FetchURL)
+		}
+		if preview.CaptureDescription == nil || !strings.Contains(*preview.CaptureDescription, "untracked files") {
+			t.Fatalf("capture description = %v", preview.CaptureDescription)
+		}
+	})
+}
+
+func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		ctx := context.Background()
+		checkout, _, remote := CheckoutWithNetworkRemote(t)
+		executor := &FixtureRemoteExecutor{remote: remote}
+		originHead := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
+		requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("lost commit\n"), 0o666))
+		store.TestGit(checkout, []string{"add", "nested/file.txt"})
+		store.TestGit(checkout, []string{"commit", "-m", "lost"})
+		requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("lost edit\n"), 0o666))
+		session := preflightLostHostSession(t, checkout)
+		bundle := store.LocalBundle(checkout)
+		bundle.PrimaryRepo = "accepted"
+		bundle.Repositories[0].ID = "accepted"
+		bundle.Repositories[0].Destination = "destination"
+		// This predates accepted project snapshots; its configured source path
+		// disappears with the host before preflight.
+		if session.Project != nil {
+			t.Fatal("the session has an accepted project snapshot")
+		}
+		snapshot, err := checkpoint.CollectGitMetadataSnapshot(checkpoint.SystemGit{}, checkout, &checkpoint.GitCollectionSpec{
+			ID:                  HostCheckoutRepository,
+			RelativeDestination: "source",
+			History:             checkpoint.GitHistoryModeNoBundle{},
+			OriginOverride:      nil,
+		})
+		requireNoError(t, err)
+		if !snapshot.Metadata.ReviewRefsMetadataOnly {
+			t.Fatal("the snapshot keeps Git history")
+		}
+		temp := t.TempDir()
+		nativePath := filepath.Join("sessions", "2026", "08", "09", "rollout-native-session.jsonl")
+		input := CheckpointArchiveInput(session.ID, 0, []checkpoint.RepositorySnapshot{snapshot}, []core.NativeArtifact{{
+			RelativePath: nativePath,
+			Data:         core.NativeArtifactDataBytes("history\n"),
+			Mode:         0o600,
+		}})
+		checkpointMetadata := WriteCheckpointArchiveInput(temp, session.ID, input)
+		session.Checkpoint = &checkpointMetadata
+		id := session.ID
+		config := ResumeCompatibilityConfig()
+		config.Bundles[session.BundleID] = bundle
+		controller := preflightController(config, session)
+		requireNoError(t, store.SaveState(&controller.State))
+		requireNoError(t, os.RemoveAll(checkout))
+		result, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, executor)
+		requireNoError(t, err)
+		converting, ok := result.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
+		if !ok {
+			t.Fatal("missing history-only preview")
+		}
+		if converting.Preview.CaptureDescription == nil || !strings.Contains(*converting.Preview.CaptureDescription, "local changes cannot be recovered") {
+			t.Fatalf("capture description = %v", converting.Preview.CaptureDescription)
+		}
+		verified, err := verifyResumeCheckpoint(id, controller.State.Sessions.GetShared(id).Checkpoint)
+		requireNoError(t, err)
+		current := controller.State.Sessions.GetShared(id)
+		conversion, err := planRawToWorkspaceFromOriginDelta(current, &verified.Manifest, &controller.Config, executor)
+		requireNoError(t, err)
+		withoutBundle := cloneConfigForTest(controller.Config)
+		withoutBundle.Bundles = map[string]core.ProjectBundle{}
+		fallback, err := planRawToWorkspaceFromOriginDelta(current, &verified.Manifest, &withoutBundle, executor)
+		requireNoError(t, err)
+		if fallback.source.FetchURL != FixtureFetchURL {
+			t.Fatalf("fetch url = %q", fallback.source.FetchURL)
+		}
+		githubConversion := conversion
+		githubConversion.source.FetchURL = "https://github.com/archived/project.git"
+		githubProject := githubConversion.project
+		githubProject.Bundle.Repositories = slices.Clone(githubProject.Bundle.Repositories)
+		other := "other/project"
+		githubProject.Bundle.Repositories[0].Github = &other
+		githubProject.Bundle.Repositories[0].Local = nil
+		githubConversion.project = githubProject
+		credentialState, err := rawRecoveryCredentialState(current, &githubConversion)
+		requireNoError(t, err)
+		credentialProject := credentialState.Sessions.GetShared(id).Project
+		if credentialProject == nil {
+			t.Fatal("the credential state has no project snapshot")
+		}
+		repositories, err := sessionruntime.GithubRepositories(&credentialProject.Bundle, credentialProject.NetworkSources, &RefusingExecutor{Value: "unexpected source probe"})
+		requireNoError(t, err)
+		if want := []sessionruntime.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
+			t.Fatalf("repositories = %v, want %v", repositories, want)
+		}
+		converted := *current
+		requireNoError(t, applyRawToWorkspace(&converted, &conversion))
+		if converted.ProjectDirectory != nil {
+			t.Fatalf("project directory = %q", *converted.ProjectDirectory)
+		}
+		workspace := filepath.Join(temp, "workspace")
+		requireNoError(t, os.Mkdir(workspace, 0o777))
+		target := filepath.Join(workspace, "destination")
+		preflightClone(t, remote, target)
+		home := filepath.Join(temp, "home")
+		requireNoError(t, checkpoint.RestoreCheckpoint(&checkpoint.CheckpointRestoreSpec{
+			ArchivePath:           verified.ArchivePath,
+			WorkspaceRoot:         workspace,
+			ReportRoot:            nil,
+			RelayRoot:             filepath.Join(temp, "relay"),
+			HarnessHome:           home,
+			RestoreRepositories:   false,
+			RestoreNative:         true,
+			QueuePolicy:           checkpoint.QueueRestorePolicyRestore,
+			PrimaryRepositoryRoot: &target,
+		}, checkpoint.SystemGit{}))
+		if head := store.TestGit(target, []string{"rev-parse", "HEAD"}); head != originHead {
+			t.Fatalf("HEAD = %s, want %s", head, originHead)
+		}
+		restored, err := os.ReadFile(filepath.Join(target, "nested", "file.txt"))
+		requireNoError(t, err)
+		if string(restored) != "base\n" {
+			t.Fatalf("nested/file.txt = %q", restored)
+		}
+		history, err := os.ReadFile(filepath.Join(home, nativePath))
+		requireNoError(t, err)
+		if string(history) != "history\n" {
+			t.Fatalf("native history = %q", history)
+		}
+		loss := preflightClassifyLoss(t, controller, id, executor)
+		profileDirectory := t.TempDir()
+		controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
+		var accepted atomic.Bool
+		resumeExecutor := preflightStopAfterAdmission(&accepted, remote)
+		_, resumeErr := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+			materialized, err := controller.ResumeSessionWithConfirmedLoss(
+				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
+				resumeExecutor, func() { accepted.Store(true) },
+			)
+			return preflightResumeOutcome{materialized: materialized, err: err}
+		}).unpack()
+		if !accepted.Load() {
+			t.Fatalf("history-only Resume did not admit conversion: %v", resumeErr)
+		}
+	})
+}

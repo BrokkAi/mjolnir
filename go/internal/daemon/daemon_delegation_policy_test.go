@@ -1,0 +1,764 @@
+// Port of the inline tests of mj-daemon/src/daemon/delegation/policy.rs.
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// policyTestModule is `module_path!()` of the tests of policy.rs.
+const policyTestModule = "mj_daemon::daemon::delegation::policy::tests"
+
+func policyTestPtr[T any](value T) *T { return &value }
+
+// Hard-won: 53cccd856: a later auth warning replaced the failed turn's reconciliation
+func TestPreferredProfileExpiryIsLevelTriggeredByCleanCurrentWeeklyReports(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	skipWhenUnported(t, func() {
+		// No database writer: exercise the synchronous publication branch.
+		if store.DatabaseWriterInstalled() {
+			t.Fatal("a database writer is installed")
+		}
+		state := testRuntimeState(t)
+		stop, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		p := newPolicy(state, &state.sessionManager, stop, func(controller.Controller) []accounts.QuotaRefreshRequest {
+			return nil
+		})
+		insertReport := func(id, identity string) {
+			reports := p.reports.Lock()
+			(*reports)[id] = accounts.QuotaReportPublication{CacheIdentity: identity}
+			p.reports.Unlock()
+		}
+		insertReport("codex", "account")
+		now := core.EpochSeconds()
+		week := int64(now) + 604_800
+		report := client.ProfileQuota{
+			ProfileID: "codex",
+			Harness:   core.HarnessKindCodex,
+			Windows: []client.QuotaWindow{{
+				Label:                "Week",
+				RemainingPercent:     policyTestPtr(uint8(1)),
+				DurationSeconds:      policyTestPtr(int64(604_800)),
+				ResetsAtEpochSeconds: policyTestPtr(week),
+			}},
+			RefreshedAtEpochSeconds: now,
+		}
+		var replica client.RuntimeReplica
+		feedApply(t, &replica, feedMustChanges(t, state, nil, false))
+		preferred := func() map[string]struct{} {
+			quotas := replica.Projection.Metadata.Quotas.Get()
+			set := map[string]struct{}{}
+			for id := range quotas.PreferredProfiles {
+				set[id] = struct{}{}
+			}
+			return set
+		}
+		setPreferred := func(id string) {
+			if err := state.setPreferredProfileSync(id, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Re-pin at the floor: the next identical reading still expires it.
+		for _, remaining := range []uint8{1, 1, 0} {
+			setPreferred("codex")
+			report := cloneProfileQuota(report)
+			report.Windows[0].RemainingPercent = policyTestPtr(remaining)
+			p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+				CacheIdentity:      "account",
+				Report:             report,
+				CredentialsChanged: false,
+			}})
+			if state.quotaTelemetry.IsPreferred("codex") {
+				t.Fatalf("remaining %d: the floor reading did not expire the preference", remaining)
+			}
+			feedApply(t, &replica, feedMustChanges(t, state, feedCursor(&replica), false))
+			if len(preferred()) != 0 {
+				t.Fatalf("remaining %d: the expiry was not published: %v", remaining, preferred())
+			}
+		}
+		for _, current := range []struct {
+			err      *string
+			reset    int64
+			identity string
+		}{
+			{policyTestPtr("probe failed"), int64(now) + 604_800, "account"},
+			{nil, int64(now) - 1, "account"},
+			{nil, int64(now) + 604_800, "obsolete-account"},
+		} {
+			setPreferred("codex")
+			report := cloneProfileQuota(report)
+			report.Error = current.err
+			report.Windows[0].ResetsAtEpochSeconds = policyTestPtr(current.reset)
+			p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+				CacheIdentity:      current.identity,
+				Report:             report,
+				CredentialsChanged: false,
+			}})
+			if !state.quotaTelemetry.IsPreferred("codex") {
+				t.Fatalf("%+v: the preference expired", current)
+			}
+			feedApply(t, &replica, feedMustChanges(t, state, feedCursor(&replica), false))
+			if _, held := preferred()["codex"]; !held {
+				t.Fatalf("%+v: the preference left the projection", current)
+			}
+		}
+		// A delayed expiry running after a restored clean report must not clear
+		// the preference.
+		restored := cloneProfileQuota(report)
+		restored.Windows[0].RemainingPercent = policyTestPtr(uint8(80))
+		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			CacheIdentity:      "account",
+			Report:             restored,
+			CredentialsChanged: false,
+		}})
+		expired, err := state.expirePreferredProfileSync("codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			t.Fatal("a delayed expiry cleared the restored preference")
+		}
+		if !state.quotaTelemetry.IsPreferred("codex") {
+			t.Fatal("the restored preference is gone")
+		}
+
+		// Antigravity expiry checks only the profile's configured weekly pools.
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			config := owner.controller().Config
+			config.Profiles = maps.Clone(config.Profiles)
+			agy := core.NewHarnessProfile(core.HarnessKindAntigravity, "/tmp/agy-test")
+			agy.ThirdPartyModels = true
+			config.Profiles["agy-both"] = agy
+			agyGemini := core.NewHarnessProfile(core.HarnessKindAntigravity, "/tmp/agy-gemini-test")
+			agyGemini.ThirdPartyModels = false
+			config.Profiles["agy-gemini"] = agyGemini
+			owner.installConfig(config)
+			return struct{}{}
+		})
+		for _, entry := range [][2]string{
+			{"agy-both", "agy-both-acct"},
+			{"agy-gemini", "agy-gem-acct"},
+		} {
+			insertReport(entry[0], entry[1])
+			setPreferred(entry[0])
+		}
+		agyReport := func(profileID string, gemini, claude uint8) client.ProfileQuota {
+			return client.ProfileQuota{
+				ProfileID: profileID,
+				Harness:   core.HarnessKindAntigravity,
+				Windows: []client.QuotaWindow{
+					{
+						Label:                "Week",
+						RemainingPercent:     policyTestPtr(gemini),
+						DurationSeconds:      policyTestPtr(int64(604_800)),
+						ModelScope:           policyTestPtr("gemini,!argon"),
+						ResetsAtEpochSeconds: policyTestPtr(week),
+					},
+					{
+						Label:                "Week",
+						RemainingPercent:     policyTestPtr(claude),
+						DurationSeconds:      policyTestPtr(int64(604_800)),
+						ModelScope:           policyTestPtr("claude,gpt"),
+						ResetsAtEpochSeconds: policyTestPtr(week),
+					},
+				},
+				RefreshedAtEpochSeconds: now,
+			}
+		}
+		// With `third_party_models = false`, the unused Claude pool is filtered
+		// out of surfaced reports, so exhausting Gemini expires `agy-gemini`
+		// even while Claude still has 80%.
+		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			CacheIdentity: "agy-gem-acct",
+			Report:        agyReport("agy-gemini", 1, 80),
+		}})
+		if state.quotaTelemetry.IsPreferred("agy-gemini") {
+			t.Fatal("exhausting Gemini did not expire agy-gemini")
+		}
+		// With `third_party_models = true`, both pools are configured, so
+		// exhausting Gemini alone keeps `agy-both` preferred until Claude also
+		// reaches the floor.
+		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			CacheIdentity: "agy-both-acct",
+			Report:        agyReport("agy-both", 1, 80),
+		}})
+		if !state.quotaTelemetry.IsPreferred("agy-both") {
+			t.Fatal("exhausting Gemini alone expired agy-both")
+		}
+		p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			CacheIdentity: "agy-both-acct",
+			Report:        agyReport("agy-both", 1, 1),
+		}})
+		if state.quotaTelemetry.IsPreferred("agy-both") {
+			t.Fatal("exhausting both pools did not expire agy-both")
+		}
+		cancel()
+	})
+}
+
+func TestALaterAuthWarningDoesNotDisplaceTheFailedTurnsReconciliation(t *testing.T) {
+	code := "Authentication required"
+	turn := core.MaterializedTurnOutcome{
+		AnsweredThrough: nil,
+		Diagnostic: &core.TurnDiagnostic{
+			Code:              &code,
+			HTTPStatus:        nil,
+			Message:           "Authentication required",
+			ResetAt:           nil,
+			RetryAfterSeconds: nil,
+			LoginFingerprint:  policyTestPtr("failed-token"),
+		},
+		Usage:             nil,
+		CommandID:         "task",
+		AcceptedOrdinal:   policyTestPtr(uint64(7)),
+		TurnStartPosition: policyTestPtr(uint64(8)),
+		CompletedOrdinal:  10,
+		CompletedAtMs:     0,
+		Outcome:           core.TurnOutcomeKindCompleted{StopReason: "error"},
+		WorkFacts:         nil,
+	}
+	cause := core.CredentialSyncCauseForFailedTurn("child", &turn)
+	if cause == nil {
+		t.Fatal("called `Option::unwrap()` on a `None` value")
+	}
+	var current core.LoginFingerprint = core.LoginFingerprintAccessToken{Value: "failed-token"}
+	home := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	for _, warningSeenFirst := range []bool{false, true} {
+		credentials := core.CredentialSyncHandle{
+			Targets:  core.NewWatch([]core.CredentialSyncTarget{}),
+			Triggers: core.NewUnbounded[core.SyncTrigger](),
+		}
+		rejected := &sessionruntime.DeliveryRegistry{}
+		var tracker CredentialSyncSignalTracker
+		snapshot := sessionruntime.DelegationObservation{
+			CredentialSignal: &core.CredentialSyncSignal{
+				Ordinal:          11,
+				Reason:           core.CredentialSyncReasonAuthenticationFailure,
+				LoginFingerprint: nil,
+			},
+		}
+		if warningSeenFirst {
+			scheduleObservedCredentialSyncs(&tracker, &credentials, rejected, "child", "helper", &snapshot)
+		}
+		// The projection publishes only ordinal 11 as its latest signal,
+		// even when the same page also completes turn 10.
+		snapshot.Outcome = &turn
+		scheduleObservedCredentialSyncs(&tracker, &credentials, rejected, "child", "helper", &snapshot)
+		registry := rejected.Lock()
+		if verdict := registry.FailureVerdict("helper", cause, current, false); !reflect.DeepEqual(verdict, core.LoginFailureVerdict(core.LoginFailureVerdictDeciding{})) {
+			t.Fatalf("verdict = %#v, want Deciding", verdict)
+		}
+		first, ok, _ := credentials.Triggers.TryRecv()
+		if !ok {
+			t.Fatal("called `Result::unwrap()` on an `Err` value")
+		}
+		second, ok, _ := credentials.Triggers.TryRecv()
+		if !ok {
+			t.Fatal("called `Result::unwrap()` on an `Err` value")
+		}
+		warning, completed := second, first
+		if warningSeenFirst {
+			warning, completed = first, second
+		}
+		if warning.Cause == nil || warning.Cause.Ordinal != 11 {
+			t.Fatalf("warning cause = %+v, want ordinal 11", warning.Cause)
+		}
+		if !reflect.DeepEqual(completed.Cause, cause) {
+			t.Fatalf("completed cause = %+v, want %+v", completed.Cause, cause)
+		}
+		registry.Observe(&core.CredentialSyncResult{
+			ProfileID: completed.ProfileID,
+			Trigger:   completed.Cause,
+			Failure:   nil,
+			Partial:   false,
+			Outcomes: []core.CredentialSyncOutcome{{
+				SessionID:          cause.SessionID,
+				UnchangedLogin:     policyTestPtr(core.CredentialSnapshotOf(core.HarnessKindClaude, []byte("fixture"))),
+				CurrentAccessToken: cause.LoginFingerprint,
+				Actions:            []core.CredentialSyncAction{},
+				StepFailures:       nil,
+			}},
+		}, &profile)
+		if verdict := registry.FailureVerdict("helper", cause, current, false); !reflect.DeepEqual(verdict, core.LoginFailureVerdict(core.LoginFailureVerdictRefused{})) {
+			t.Fatalf("verdict = %#v, want Refused", verdict)
+		}
+		rejected.Unlock()
+
+		snapshot.CredentialSignal = &core.CredentialSyncSignal{
+			Ordinal:          cause.Ordinal,
+			Reason:           cause.Reason,
+			LoginFingerprint: cause.LoginFingerprint,
+		}
+		scheduleObservedCredentialSyncs(&tracker, &credentials, rejected, "child", "helper", &snapshot)
+		if extra, ok, _ := credentials.Triggers.TryRecv(); ok {
+			t.Fatalf("reobserving the turn must not reconcile it again: %+v", extra)
+		}
+	}
+}
+
+// Hard-won: #1487: an older native-source scan could publish over edited profile inputs.
+func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) {
+	old := core.DefaultConfig()
+	current := old
+	current.Profiles = maps.Clone(old.Profiles)
+	current.Profiles["edited"] = core.NewHarnessProfile(core.HarnessKindCodex, "quota-source-edited")
+
+	var scan quotaSourceScan
+	quotaSourceScanRequest(&scan, quotaRefreshIntentReconcileSources{})
+	if started := quotaSourceScanStart(&scan, old); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
+		t.Fatalf("start = %#v, want ReconcileSources", started)
+	}
+	const taskID = 1
+	quotaSourceScanTaskStarted(&scan, taskID)
+	quotaSourceScanRequest(&scan, quotaRefreshIntentForce{})
+
+	intent, obsolete, found := quotaSourceScanFinish(&scan, taskID, &current)
+	if !found {
+		t.Fatal("called `Option::unwrap()` on a `None` value")
+	}
+	if !obsolete {
+		t.Fatal("the old scan must not be applied to edited config")
+	}
+	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+		t.Fatalf("intent = %#v, want Force", intent)
+	}
+	if started := quotaSourceScanStart(&scan, current); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+		t.Fatalf("start = %#v, want Force", started)
+	}
+}
+
+func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
+	config := core.DefaultConfig()
+	var scan quotaSourceScan
+	quotaSourceScanRequest(&scan, quotaRefreshIntentForce{})
+	if started := quotaSourceScanStart(&scan, config); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+		t.Fatalf("start = %#v, want Force", started)
+	}
+	const taskID = 1
+	quotaSourceScanTaskStarted(&scan, taskID)
+	quotaSourceScanRequest(&scan, quotaRefreshIntentReconcileSources{})
+	intent, obsolete, found := quotaSourceScanFinish(&scan, taskID, &config)
+	if !found {
+		t.Fatal("called `Option::unwrap()` on a `None` value")
+	}
+	if !obsolete {
+		t.Fatal("a queued successor makes the scan obsolete")
+	}
+	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+		t.Fatalf("intent = %#v, want Force", intent)
+	}
+	if started := quotaSourceScanStart(&scan, config); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+		t.Fatalf("start = %#v, want Force", started)
+	}
+}
+
+// Hard-won: #1487: native source edits were missed when Mjolnir config was unchanged.
+func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.T) {
+	home := t.TempDir()
+	nativeConfig := filepath.Join(home, "config.toml")
+	writeProvider := func(envKey string) {
+		text := "model_provider = \"custom\"\n" +
+			"[model_providers.custom]\n" +
+			"base_url = \"https://api.invalid/v1\"\n" +
+			"env_key = \"" + envKey + "\"\n" +
+			"wire_api = \"responses\"\n"
+		if err := os.WriteFile(nativeConfig, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProvider("ZAI_API_KEY")
+	codex := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	codex.Environment = core.EnvironmentFromMap(map[string]string{
+		"ZAI_API_KEY":     "first-provider-key",
+		"ZAI_API_KEY_TWO": "second-provider-key",
+	})
+	otherHome := t.TempDir()
+	claude := core.NewHarnessProfile(core.HarnessKindClaude, otherHome)
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex": codex, "claude": claude}
+	controllerArg := controller.Controller{Config: config, State: core.NewStateState()}
+	before := QuotaRefreshProfiles(&controllerArg)
+	profilesTx, profilesRx := sessionruntime.NewWatch(QuotaRefreshBatch{})
+	batch := QuotaRefreshBatch{Profiles: before}
+
+	writeProvider("ZAI_API_KEY_TWO")
+	after := QuotaRefreshProfiles(&controllerArg)
+	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(after)) {
+		t.Fatal("a native provider edit did not republish the requests")
+	}
+
+	published := profilesRx.Borrow()
+	if published.Refresh {
+		t.Fatal("source reconciliation is not Force")
+	}
+	requestOf := func(requests []accounts.QuotaRefreshRequest, id string) accounts.QuotaRefreshRequest {
+		t.Helper()
+		for _, request := range requests {
+			if request.ProfileID == id {
+				return request
+			}
+		}
+		t.Fatalf("no request for %s", id)
+		return accounts.QuotaRefreshRequest{}
+	}
+	beforeCodex, afterCodex := requestOf(before, "codex"), requestOf(after, "codex")
+	if beforeCodex.CacheIdentity() == afterCodex.CacheIdentity() {
+		t.Fatal("the edited provider did not change the codex cache identity")
+	}
+	if !sameQuotaRequest(requestOf(before, "claude"), requestOf(after, "claude")) {
+		t.Fatal("the unedited claude request changed")
+	}
+
+	firstGeneration := published.Generation
+	if replaceSourceRequests(&batch, profilesTx, slices.Clone(after)) {
+		t.Fatal("unchanged requests were republished")
+	}
+	if got := profilesRx.Borrow().Generation; got != firstGeneration {
+		t.Fatalf("generation = %d, want %d", got, firstGeneration)
+	}
+
+	addedHome := t.TempDir()
+	controllerArg.Config.Profiles = maps.Clone(controllerArg.Config.Profiles)
+	controllerArg.Config.Profiles["added"] = core.NewHarnessProfile(core.HarnessKindClaude, addedHome)
+	grown := QuotaRefreshProfiles(&controllerArg)
+	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(grown)) {
+		t.Fatal("a new profile did not republish the requests")
+	}
+	ids := []string{}
+	for _, request := range profilesRx.Borrow().Profiles {
+		ids = append(ids, request.ProfileID)
+	}
+	if !reflect.DeepEqual(ids, []string{"added", "claude", "codex"}) {
+		t.Fatalf("published profiles = %v", ids)
+	}
+}
+
+// Hard-won: #1487: an old quota result repopulated an edited profile's slot.
+func TestQuotaResultFromOldProfileIdentityCannotRepopulateEditedSlot(t *testing.T) {
+	reports := accounts.QuotaReportMap{
+		"codex": {
+			LoginError:    nil,
+			CacheIdentity: "old-profile",
+			LastGood:      nil,
+			Report: &client.ProfileQuota{
+				ProfileID:               "codex",
+				Harness:                 core.HarnessKindCodex,
+				Windows:                 []client.QuotaWindow{},
+				RefreshedAtEpochSeconds: 0,
+			},
+		},
+	}
+	outcome := accounts.QuotaRefreshOutcome{
+		CacheIdentity: "old-profile",
+		Report: client.ProfileQuota{
+			ProfileID:               "codex",
+			Harness:                 core.HarnessKindCodex,
+			Windows:                 []client.QuotaWindow{},
+			Error:                   policyTestPtr("old request failed"),
+			RefreshedAtEpochSeconds: 1,
+		},
+		CredentialsChanged: false,
+	}
+	reconcileQuotaPublications(&reports, map[string]string{"codex": "edited-profile"})
+	if publishQuotaOutcome(&reports, &outcome) {
+		t.Fatal("an outcome of the old identity was published")
+	}
+	if reports["codex"].Report != nil {
+		t.Fatal("the edited slot holds a report")
+	}
+	if reports["codex"].LastGood != nil {
+		t.Fatal("the edited slot holds a last good report")
+	}
+}
+
+func TestFaultProbeDeduplicatesAndRespectsHoldsAndFreshReports(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles = maps.Clone(config.Profiles)
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, "/tmp/probe-test")
+	controllerArg := controller.Controller{Config: config, State: core.NewStateState()}
+	batch := QuotaRefreshBatch{Profiles: QuotaRefreshProfiles(&controllerArg)}
+	pending := map[string]struct{ V0, V1 uint64 }{}
+	var next uint64
+	reports := accounts.QuotaReportMap{}
+	for range 10 {
+		scheduleFaultProbes(&batch, pending, &next, reports,
+			map[string]uint64{"claude": 10, "unsupported": 10}, 20)
+	}
+	if next != 1 {
+		t.Fatalf("next = %d, want 1", next)
+	}
+	if len(batch.ForcedProbes) != 1 {
+		t.Fatalf("forced probes = %v, want one", batch.ForcedProbes)
+	}
+	clear(pending)
+	report := client.ProfileQuota{
+		AccountIdentityHash:          nil,
+		ProfileID:                    "claude",
+		Harness:                      core.HarnessKindClaude,
+		Windows:                      []client.QuotaWindow{},
+		Error:                        policyTestPtr("hold"),
+		RefreshedAtEpochSeconds:      1,
+		RateLimitedUntilEpochSeconds: policyTestPtr(uint64(30)),
+	}
+	reports["claude"] = accounts.QuotaReportPublication{
+		LoginError:    nil,
+		CacheIdentity: "",
+		LastGood:      nil,
+		Report:        &report,
+	}
+	probe := func() map[string]uint64 { return map[string]uint64{"claude": 10} }
+	if scheduleFaultProbes(&batch, pending, &next, reports, probe(), 20) {
+		t.Fatal("a hold did not suppress the probe")
+	}
+	held := reports["claude"].Report
+	held.RateLimitedUntilEpochSeconds = nil
+	held.Error = nil
+	// Strictly newer report (> failed_at) suppresses a redundant probe.
+	held.RefreshedAtEpochSeconds = 11
+	if scheduleFaultProbes(&batch, pending, &next, reports, probe(), 20) {
+		t.Fatal("a newer report did not suppress the probe")
+	}
+	// Same-second failure (refreshed_at == failed_at) still queues a follow-up probe.
+	if !scheduleFaultProbes(&batch, pending, &next, reports, map[string]uint64{"claude": 11}, 20) {
+		t.Fatal("a same-second failure did not queue a follow-up probe")
+	}
+	if next != 2 {
+		t.Fatalf("next = %d, want 2", next)
+	}
+}
+
+func TestFaultProbeCompletionReleasesOnlySettledProfiles(t *testing.T) {
+	type probe = struct{ V0, V1 uint64 }
+	pending := map[string]probe{
+		"a": {1, 10},
+		"b": {1, 10},
+		"c": {2, 10},
+	}
+	probing := map[string]struct{}{"b": {}}
+	outcome := func(refreshedAt uint64) QuotaUpdate {
+		return QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+			CacheIdentity: "",
+			Report: client.ProfileQuota{
+				ProfileID:               "b",
+				Harness:                 core.HarnessKindClaude,
+				Windows:                 []client.QuotaWindow{},
+				RefreshedAtEpochSeconds: refreshedAt,
+			},
+			CredentialsChanged: false,
+		}}
+	}
+	// Finished(generation 1) settles `a`, keeps active `b`, and keeps newer-generation `c`.
+	settleFaultProbes(pending, probing, QuotaUpdateFinished{Generation: 1})
+	if !reflect.DeepEqual(pending, map[string]probe{"b": {1, 10}, "c": {2, 10}}) {
+		t.Fatalf("pending = %v", pending)
+	}
+	// An in-flight pre-fault report (refreshed_at <= failed_at) must not clear `b`.
+	settleFaultProbes(pending, probing, outcome(10))
+	if _, held := pending["b"]; !held {
+		t.Fatal("a pre-fault report cleared b")
+	}
+	// Post-fault report (refreshed_at > failed_at) clears `b`.
+	settleFaultProbes(pending, probing, outcome(11))
+	if !reflect.DeepEqual(pending, map[string]probe{"c": {2, 10}}) {
+		t.Fatalf("pending = %v", pending)
+	}
+	settleFaultProbes(pending, probing, QuotaUpdateFinished{Generation: 2})
+	if len(pending) != 0 {
+		t.Fatalf("pending = %v, want empty", pending)
+	}
+}
+
+func TestFailedProbeKeepsTheLastGoodReading(t *testing.T) {
+	good := client.ProfileQuota{
+		AccountIdentityHash: nil,
+		ProfileID:           "claude",
+		Harness:             core.HarnessKindClaude,
+		Windows: []client.QuotaWindow{{
+			Label:                "5-hour",
+			RemainingPercent:     policyTestPtr(uint8(0)),
+			DurationSeconds:      policyTestPtr(int64(18_000)),
+			ResetsAtEpochSeconds: policyTestPtr(int64(9_000)),
+		}},
+		MonthlyPriceUsd:         policyTestPtr(uint32(200)),
+		RefreshedAtEpochSeconds: 10,
+	}
+	reports := accounts.QuotaReportMap{
+		"claude": {
+			LoginError:    nil,
+			CacheIdentity: "claude-account",
+			LastGood:      nil,
+			Report:        nil,
+		},
+	}
+	success := accounts.QuotaRefreshOutcome{
+		CacheIdentity:      "claude-account",
+		Report:             cloneProfileQuota(good),
+		CredentialsChanged: false,
+	}
+	if !publishQuotaOutcome(&reports, &success) {
+		t.Fatal("the success was not published")
+	}
+	if !reflect.DeepEqual(reports["claude"].LastGood, &good) {
+		t.Fatalf("last good = %+v, want %+v", reports["claude"].LastGood, good)
+	}
+	failed := cloneProfileQuota(good)
+	failed.Windows = []client.QuotaWindow{}
+	failed.Error = policyTestPtr("connection reset by peer")
+	failed.RefreshedAtEpochSeconds = 20
+	failure := accounts.QuotaRefreshOutcome{
+		CacheIdentity:      "claude-account",
+		Report:             failed,
+		CredentialsChanged: false,
+	}
+	if !publishQuotaOutcome(&reports, &failure) {
+		t.Fatal("the failure was not published")
+	}
+	published := reports["claude"].Report
+	if published == nil || published.Error == nil || *published.Error != "connection reset by peer" {
+		t.Fatalf("report = %+v", published)
+	}
+	if !reflect.DeepEqual(reports["claude"].LastGood, &good) {
+		t.Fatalf("last good = %+v, want %+v", reports["claude"].LastGood, good)
+	}
+	publication := reports["claude"]
+	effective := publication.EffectiveReport("claude")
+	if effective == nil || effective.Error == nil || *effective.Error != "connection reset by peer" {
+		t.Fatalf("effective report = %+v", effective)
+	}
+}
+
+func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T) {
+	report := client.ProfileQuota{
+		AccountIdentityHash: nil,
+		ProfileID:           "claude",
+		Harness:             core.HarnessKindClaude,
+		Windows: []client.QuotaWindow{
+			{
+				Label:                "Week",
+				RemainingPercent:     policyTestPtr(uint8(70)),
+				DurationSeconds:      policyTestPtr(int64(604_800)),
+				ResetsAtEpochSeconds: policyTestPtr(int64(2_000)),
+			},
+			{
+				Label:                "Week (Fable)",
+				RemainingPercent:     policyTestPtr(uint8(17)),
+				DurationSeconds:      policyTestPtr(int64(604_800)),
+				ModelScope:           policyTestPtr("fable"),
+				ResetsAtEpochSeconds: policyTestPtr(int64(1_500)),
+			},
+			{
+				Label:            "Week (Other)",
+				RemainingPercent: policyTestPtr(uint8(8)),
+				DurationSeconds:  policyTestPtr(int64(604_800)),
+				ModelScope:       policyTestPtr("other-model"),
+			},
+		},
+		RefreshedAtEpochSeconds: 1_000,
+	}
+	codex := report
+	codex.ProfileID = "codex"
+	codex.Harness = core.HarnessKindCodex
+	codex.Windows = []client.QuotaWindow{{
+		Label:            "Week (Scoped)",
+		RemainingPercent: policyTestPtr(uint8(9)),
+		DurationSeconds:  policyTestPtr(int64(604_800)),
+		ModelScope:       policyTestPtr("fable"),
+	}}
+	// An Antigravity profile with its third-party pool turned off: the
+	// stored report keeps every pool, people see only Gemini and Argon.
+	poolWindow := func(pool core.AntigravityQuotaPool) client.QuotaWindow {
+		return client.QuotaWindow{
+			Label:            "Week",
+			RemainingPercent: policyTestPtr(uint8(50)),
+			DurationSeconds:  policyTestPtr(int64(604_800)),
+			ModelScope:       policyTestPtr(pool.ModelScope()),
+		}
+	}
+	gemini := report
+	gemini.ProfileID = "gemini"
+	gemini.Harness = core.HarnessKindAntigravity
+	gemini.Windows = nil
+	for _, pool := range core.AntigravityQuotaPoolAll {
+		gemini.Windows = append(gemini.Windows, poolWindow(pool))
+	}
+	reports := map[string]client.ProfileQuota{
+		"claude": report,
+		"codex":  codex,
+		"gemini": gemini,
+	}
+	config := core.DefaultConfig()
+	config.Profiles = maps.Clone(config.Profiles)
+	geminiProfile := core.NewHarnessProfile(core.HarnessKindAntigravity, "/profiles/gemini")
+	geminiProfile.ThirdPartyModels = false
+	config.Profiles["gemini"] = geminiProfile
+	publications := accounts.QuotaReportMap{}
+	for id, held := range reports {
+		held := held
+		publications[id] = accounts.QuotaReportPublication{
+			LoginError:    nil,
+			CacheIdentity: "test-identity",
+			LastGood:      nil,
+			Report:        &held,
+		}
+	}
+	snapshot := client.QuotaSnapshot{Reports: surfaceQuotaReports(publications, &config)}
+	serialized, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatalf("serialize published snapshot: %v", err)
+	}
+	snapshot = client.QuotaSnapshot{}
+	if err := json.Unmarshal(serialized, &snapshot); err != nil {
+		t.Fatalf("read published snapshot: %v", err)
+	}
+
+	if got := len(reports["claude"].Windows); got != 3 {
+		t.Fatalf("claude windows = %d, want 3", got)
+	}
+	if got := len(reports["codex"].Windows); got != 1 {
+		t.Fatalf("codex windows = %d, want 1", got)
+	}
+	claude := snapshot.Reports["claude"]
+	if len(claude.Windows) != 2 {
+		t.Fatalf("published claude windows = %d, want 2", len(claude.Windows))
+	}
+	if claude.Windows[0].Label != "Week" {
+		t.Fatalf("first window = %q", claude.Windows[0].Label)
+	}
+	if claude.Windows[1].Label != "Week (Fable)" {
+		t.Fatalf("second window = %q", claude.Windows[1].Label)
+	}
+	if got := claude.Windows[1].RemainingPercent; got == nil || *got != 17 {
+		t.Fatalf("fable remaining = %v, want 17", got)
+	}
+	if got := len(snapshot.Reports["codex"].Windows); got != 0 {
+		t.Fatalf("published codex windows = %d, want 0", got)
+	}
+	if got := len(publications["gemini"].Report.Windows); got != 3 {
+		t.Fatalf("stored gemini windows = %d, want 3", got)
+	}
+	want := []client.QuotaWindow{
+		poolWindow(core.AntigravityQuotaPoolGemini),
+		poolWindow(core.AntigravityQuotaPoolArgon),
+	}
+	if got := snapshot.Reports["gemini"].Windows; !reflect.DeepEqual(got, want) {
+		t.Fatalf("published gemini windows = %+v, want %+v", got, want)
+	}
+}

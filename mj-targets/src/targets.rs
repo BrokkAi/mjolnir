@@ -43,6 +43,8 @@ mod recovery;
 pub use recovery::*;
 mod resources;
 pub use resources::*;
+mod windows_worker;
+pub use windows_worker::*;
 mod worker_daemon;
 pub use worker_daemon::*;
 mod cleanup;
