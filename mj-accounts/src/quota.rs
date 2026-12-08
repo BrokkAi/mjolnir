@@ -266,30 +266,14 @@ impl QuotaReportPublication {
         &mut self,
         profile_id: &str,
         check: ClaudeGrantCheck,
-        refusal: Option<claude_usage::RefusalKind>,
         rejected: bool,
     ) -> bool {
-        // A refused renewal needs no session to say so: the provider refused
-        // the refresh token, and the person has to sign in. Otherwise a failed
-        // renewal is shown once a session was refused on this login. The
-        // notice follows the slot's refusal record against the stored login,
-        // and nothing else: it ends with the record, whatever the check found.
-        let error = match refusal {
-            Some(claude_usage::RefusalKind::Http(status)) => Some(
-                mj_client::quota::renewal_refused_message(profile_id, Some(status)),
-            ),
-            Some(claude_usage::RefusalKind::SignInPolicy) => {
-                Some(mj_client::quota::renewal_refused_message(profile_id, None))
-            }
-            None => match check {
+        let error = (rejected
+            && matches!(
+                check,
                 ClaudeGrantCheck::Failed | ClaudeGrantCheck::Waiting { due_at_ms: None }
-                    if rejected =>
-                {
-                    Some(mj_client::quota::refused_login_message(profile_id))
-                }
-                _ => None,
-            },
-        };
+            ))
+        .then(|| mj_client::quota::refused_login_message(profile_id));
         if self.login_error == error {
             return false;
         }
@@ -607,18 +591,6 @@ pub enum ClaudeGrantCheck {
     Renewed { due_at_ms: Option<i64> },
     /// The refresh failed. The error is already logged with its safe category.
     Failed,
-    /// The provider refused this login's refresh token (HTTP 400, 401 or 403,
-    /// or the warning that it was consumed). It is not sent again until the
-    /// stored login changes; the person has to sign in again.
-    Refused { kind: claude_usage::RefusalKind },
-}
-
-/// A grant check and the refusal the login slot holds against the stored login
-/// after it, whatever the check found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaudeGrantResult {
-    pub check: ClaudeGrantCheck,
-    pub refusal: Option<claude_usage::RefusalKind>,
 }
 
 /// Renew a Claude profile's grant ahead of its expiry (#1490). The daemon is
@@ -631,13 +603,9 @@ pub async fn refresh_claude_grant(
     launcher: &claude_usage::ClaudeLauncher,
     gate: &std::sync::Arc<crate::upgrade::Gate>,
     rejected_logins: &BTreeSet<String>,
-) -> ClaudeGrantResult {
-    let none = |check| ClaudeGrantResult {
-        check,
-        refusal: None,
-    };
+) -> ClaudeGrantCheck {
     if request.harness != HarnessKind::Claude || !request.auth_scheme.uses_native_login_file() {
-        return none(ClaudeGrantCheck::NotApplicable);
+        return ClaudeGrantCheck::NotApplicable;
     }
     let environment = request
         .environment
@@ -660,7 +628,7 @@ pub async fn refresh_claude_grant(
                         error = %format!("{error:#}"),
                         "could not find where Claude Code locks the Keychain login"
                     );
-                    return none(ClaudeGrantCheck::Failed);
+                    return ClaudeGrantCheck::Failed;
                 }
             };
             claude_usage::LoginSource::Keychain {
@@ -680,7 +648,7 @@ pub async fn refresh_claude_grant(
     // No deadline and no cancellation: a started login exchange runs to its
     // own end (see `claude_usage::run_claude_refresh`).
     let executor = std::sync::Arc::new(crate::targets::ProcessExecutor);
-    let checked = claude_usage::check_grant(
+    match claude_usage::refresh_grant_if_due(
         source,
         environment,
         executor,
@@ -691,19 +659,23 @@ pub async fn refresh_claude_grant(
             rejected_logins,
         },
     )
-    .await;
-    let check = match checked.result {
+    .await
+    {
         Ok(claude_usage::GrantRefresh::NotRefreshable) => {
             ClaudeGrantCheck::Waiting { due_at_ms: None }
         }
         // Due, but a handoff is waiting: the next daemon decides again.
         Ok(claude_usage::GrantRefresh::Deferred) => ClaudeGrantCheck::Deferred,
+        // The provider refused this login's refresh token: it is not sent again
+        // until the stored login changes. Nothing is published from it; a
+        // session that is refused on the login is told, as it always was.
         Ok(claude_usage::GrantRefresh::Refused { kind }) => {
             tracing::warn!(
                 profile_id = %request.profile_id,
-                "the provider refused the Claude refresh token; renewal waits for the login to change"
+                refusal = kind.describe(),
+                "renewal waits for the Claude login to change"
             );
-            ClaudeGrantCheck::Refused { kind }
+            ClaudeGrantCheck::Failed
         }
         Ok(claude_usage::GrantRefresh::Current { due_at_ms }) => ClaudeGrantCheck::Waiting {
             due_at_ms: Some(due_at_ms),
@@ -731,10 +703,6 @@ pub async fn refresh_claude_grant(
             );
             ClaudeGrantCheck::Failed
         }
-    };
-    ClaudeGrantResult {
-        check,
-        refusal: checked.refusal,
     }
 }
 

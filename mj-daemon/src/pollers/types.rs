@@ -31,9 +31,6 @@ pub enum QuotaUpdate {
     ClaudeGrant {
         request: QuotaRefreshRequest,
         check: mj_controller::quota::ClaudeGrantCheck,
-        /// The refusal the login slot holds against the stored login after
-        /// this check, whatever it found; the notice follows it.
-        refusal: Option<mj_controller::claude_usage::RefusalKind>,
         login_changed: bool,
         rejected_logins: std::collections::BTreeSet<String>,
     },

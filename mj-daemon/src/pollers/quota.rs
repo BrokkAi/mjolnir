@@ -471,8 +471,6 @@ pub(super) async fn renew_claude_grant_when_due(
     updates: Option<tokio::sync::mpsc::Sender<QuotaUpdate>>,
 ) {
     let mut previous_due_at_ms = None;
-    // The refusal the slot held after the last check, to announce its changes.
-    let mut previous_refusal = None;
     loop {
         let (current, rejected_logins) = {
             let batch = batches.borrow_and_update();
@@ -495,21 +493,14 @@ pub(super) async fn renew_claude_grant_when_due(
             return;
         }
         let now_ms = mj_core::clock::epoch_millis();
-        let mj_controller::quota::ClaudeGrantResult { check, refusal } =
-            mj_controller::quota::refresh_claude_grant(
-                &request,
-                now_ms,
-                &renewal.launcher,
-                &renewal.gate,
-                &rejected_logins,
-            )
-            .await;
-        // The slot's renewal owner records a refusal and forgets it when the
-        // stored login changes. The notice follows that record and nothing
-        // else, so every check outcome, a failure too, carries it, and the
-        // person is told again whenever it changes.
-        let refusal_news = refusal != previous_refusal;
-        previous_refusal = refusal;
+        let check = mj_controller::quota::refresh_claude_grant(
+            &request,
+            now_ms,
+            &renewal.launcher,
+            &renewal.gate,
+            &rejected_logins,
+        )
+        .await;
         let due_at_ms = match check {
             mj_controller::quota::ClaudeGrantCheck::Waiting { due_at_ms }
             | mj_controller::quota::ClaudeGrantCheck::Renewed { due_at_ms } => due_at_ms,
@@ -522,20 +513,21 @@ pub(super) async fn renew_claude_grant_when_due(
             previous_due_at_ms = due_at_ms;
         }
         if let Some(updates) = &updates
-            && !matches!(check, mj_controller::quota::ClaudeGrantCheck::NotApplicable)
-            && (refusal_news
-                || (!matches!(check, mj_controller::quota::ClaudeGrantCheck::Deferred)
-                    && (!rejected_logins.is_empty()
-                        || login_changed
-                        || matches!(
-                            check,
-                            mj_controller::quota::ClaudeGrantCheck::Renewed { .. }
-                        ))))
+            && !matches!(
+                check,
+                mj_controller::quota::ClaudeGrantCheck::NotApplicable
+                    | mj_controller::quota::ClaudeGrantCheck::Deferred
+            )
+            && (!rejected_logins.is_empty()
+                || login_changed
+                || matches!(
+                    check,
+                    mj_controller::quota::ClaudeGrantCheck::Renewed { .. }
+                ))
             && updates
                 .send(QuotaUpdate::ClaudeGrant {
                     request: request.clone(),
                     check,
-                    refusal,
                     login_changed,
                     rejected_logins: rejected_logins.clone(),
                 })

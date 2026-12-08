@@ -91,17 +91,13 @@ enum Mutant {
     RetriesRefusedToken,
     /// The usage query renews on its own, without the slot's refusal record.
     UsagePathBypassesOwner,
-    /// A transient failure leaves the notice of a login that has since been
-    /// replaced standing: the check that failed does not republish it.
-    TransientKeepsStaleNotice,
     /// The unlocked first read does not go through the same decision as the
     /// reread: a valid replacement found there fails the usage query.
     FirstReadRejectsReplacement,
     /// A valid login without a refresh token, written by another process, is
     /// not reused: the usage query that waited for the lock fails.
     RejectsAccessOnlyReplacement,
-    /// A login that is confirmed missing leaves the record of its refusal, and
-    /// the notice for it.
+    /// A login that is confirmed missing leaves the record of its refusal.
     VanishedLoginKeepsRecord,
     /// A check that could not read the stored login ends the record, although
     /// the refused token may be stored still.
@@ -109,7 +105,8 @@ enum Mutant {
     /// A caller dropped while the exchange runs takes the record of its outcome
     /// with it: the exchange's own work does not record.
     CancellationDropsRecord,
-    /// A server error is recorded as a refusal, and the notice says to sign in.
+    /// A server error is recorded as a refusal, and the login is reported as
+    /// refused.
     ServerErrorStopsRenewal,
     /// A new login leaves the sign-in notice of the old one standing.
     NoticeSurvivesLogin,
@@ -488,9 +485,6 @@ struct World {
     reused_while_due: bool,
     /// A usage query failed although the login it reread could be used.
     usage_failed_on_valid_login: bool,
-    /// The notice daemon 0's quota publication shows: that the provider refused
-    /// the stored login's refresh token. It changes when a check ends.
-    notice: bool,
     /// A check on daemon 0 has ended since the stored login last changed.
     checked: bool,
     /// A usage query renewed the login.
@@ -580,7 +574,7 @@ enum Action {
     Logout,
     /// A check cannot read the stored login.
     CheckUnreadable,
-    /// A check finds nothing due and republishes the notice.
+    /// A check finds nothing due and reconciles the record with the login.
     Check,
     /// The provider answers this exchange with a server error.
     DecideTransient(usize),
@@ -738,17 +732,6 @@ impl Login {
             b.usage = 2;
             b.server_errors = 1;
             b.cancels = 1;
-        })
-    }
-
-    /// A refused login is replaced by one that is already due, and its exchange
-    /// meets a server error.
-    fn replaced(kind: HarnessKind, mutant: Mutant) -> Self {
-        Self::scenario(kind, mutant, |b| {
-            b.spends = 3;
-            b.ticks = 2;
-            b.logins = 1;
-            b.server_errors = 1;
         })
     }
 
@@ -1075,10 +1058,10 @@ impl Login {
         r == 0 || (r == 1 && self.second_daemon)
     }
 
-    /// The notice the publication should show: the provider refused the
-    /// refresh token the stored login holds (a ghost of the daemon's history,
-    /// not its record), and nothing else.
-    fn expected_notice(&self, w: &World) -> bool {
+    /// Whether the slot's record should hold a refusal: the provider refused
+    /// the refresh token the stored login holds (a ghost of the daemon's
+    /// history, not its record), and nothing else.
+    fn expected_record(&self, w: &World) -> bool {
         w.canon
             .is_some_and(|canon| w.refused_seen[0] & bit(canon.stamp) != 0)
     }
@@ -1099,19 +1082,11 @@ impl Login {
         }
     }
 
-    /// A check on daemon `r` ended: its outcome, a failure too, carries the
-    /// slot's refusal, and the publication follows it.
-    fn publish(&self, w: &mut World, r: usize) {
+    /// A check on daemon `r` ended: whatever it found, it reconciled the
+    /// record with the stored login first.
+    fn check_ended(&self, w: &mut World, r: usize) {
         if r == 0 {
             self.reconcile_record(w);
-            w.checked = true;
-            w.notice = w.owner_refused[0].is_some();
-        }
-    }
-
-    /// A check ended and did not republish (the mutant's failure path).
-    fn ended_without_publishing(&self, w: &mut World, r: usize) {
-        if r == 0 {
             w.checked = true;
         }
     }
@@ -1129,8 +1104,8 @@ impl Login {
                 return None;
             }
         } else {
-            // A refusal sets the notice; it does not stop the renewal task,
-            // which rechecks after its interval whatever the last check found.
+            // A refusal does not stop the renewal task, which rechecks after
+            // its interval whatever the last check found.
             if !self.daemon_exists(r) || !rs.armed {
                 return None;
             }
@@ -1322,11 +1297,7 @@ impl Login {
         w.refused_seen[d] = 0;
         w.owner_refused[d] = None;
         if d == 0 {
-            // The publication lives in the daemon's memory too.
-            w.notice = false;
             w.checked = false;
-        }
-        if d == 0 {
             // The coordinator's pass dies with the daemon, and so do the
             // replies it was waiting for.
             w.flights.retain(|flight| {
@@ -1398,7 +1369,6 @@ impl Model for Login {
                         reuse_skipped: false,
                         reused_while_due: false,
                         usage_failed_on_valid_login: false,
-                        notice: false,
                         checked: false,
                         usage_renewed: false,
                         refused_seen: [0; REFRESHERS],
@@ -1479,7 +1449,7 @@ impl Model for Login {
             }
             if r == 0
                 && rs.step == Step::Idle
-                && w.notice != self.expected_notice(w)
+                && w.owner_refused[0].is_some() != self.expected_record(w)
                 && w.canon.is_none_or(|canon| {
                     self.decision(
                         canon,
@@ -1611,7 +1581,7 @@ impl Model for Login {
                 };
             }
             Action::Check => {
-                self.publish(w, 0);
+                self.check_ended(w, 0);
             }
             Action::Logout => {
                 b.logouts -= 1;
@@ -1621,13 +1591,11 @@ impl Model for Login {
             }
             Action::CheckUnreadable => {
                 // The login was not read, so nothing is reconciled and the
-                // record stands, with the notice it carries. It is not a check
-                // of the stored login.
+                // record stands. It is not a check of the stored login.
                 b.unreadable -= 1;
                 if self.mutant == Mutant::UnreadableLoginClearsRecord {
                     w.owner_refused[0] = None;
                 }
-                w.notice = w.owner_refused[0].is_some();
             }
             Action::Cancel(r) => {
                 if !matches!(w.refreshers[r].step, Step::Exchanging { .. }) {
@@ -1739,7 +1707,7 @@ impl Model for Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
-                        self.publish(w, r);
+                        self.check_ended(w, r);
                     }
                 }
             }
@@ -1789,7 +1757,7 @@ impl Model for Login {
                 }
                 self.release(w, r);
                 w.refreshers[r].step = Step::Idle;
-                self.publish(w, r);
+                self.check_ended(w, r);
                 if r != CLI {
                     // The renewal task sleeps until the new login is due, and
                     // never more than one tick.
@@ -2087,11 +2055,7 @@ impl Login {
                     // the lock, and tries again at the next wake.
                     self.release(w, r);
                     w.refreshers[r].step = Step::Idle;
-                    if self.mutant == Mutant::TransientKeepsStaleNotice {
-                        self.ended_without_publishing(w, r);
-                    } else {
-                        self.publish(w, r);
-                    }
+                    self.check_ended(w, r);
                     return;
                 }
                 match flight.outcome {
@@ -2114,7 +2078,7 @@ impl Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
-                        self.publish(w, r);
+                        self.check_ended(w, r);
                     }
                     // A server error spent nothing: the next check tries the
                     // same token again.
@@ -2125,11 +2089,7 @@ impl Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
-                        if self.mutant == Mutant::TransientKeepsStaleNotice {
-                            self.ended_without_publishing(w, r);
-                        } else {
-                            self.publish(w, r);
-                        }
+                        self.check_ended(w, r);
                     }
                 }
             }
@@ -2270,12 +2230,12 @@ fn properties() -> Vec<Property<Login>> {
         Property::always("sign_in_notice_matches_the_login", |_, s: &State| {
             !s.world.visible || s.world.canon.is_none_or(|canon| !valid(&s.world, canon))
         }),
-        // The notice follows the slot's refusal record against the stored login,
-        // and nothing else: once a check has run since the stored login last
-        // changed, whatever it found, the notice is shown exactly while the
-        // stored login's refresh token is the one the provider refused.
-        Property::always("notice_follows_the_refusal_record", |m, s: &State| {
-            !s.world.checked || s.world.notice == m.expected_notice(&s.world)
+        // The slot's refusal record follows the stored login, and nothing else:
+        // once a check has run since the stored login last changed, whatever it
+        // found, the record holds exactly while the stored login's refresh
+        // token is the one the provider refused.
+        Property::always("refusal_record_follows_the_stored_login", |m, s: &State| {
+            !s.world.checked || s.world.owner_refused[0].is_some() == m.expected_record(&s.world)
         }),
         // A usage query that waited for the lock uses a valid replacement login,
         // whether or not it carries a refresh token.
@@ -2580,24 +2540,6 @@ fn login_refresh_machine_refusal_scenario() {
 }
 
 #[test]
-fn login_refresh_machine_replaced_scenario() {
-    // A login made during a renewal is the known defect of the harnesses whose
-    // renewal writes without comparing it.
-    for kind in KINDS {
-        let known: &[&str] = if kind == HarnessKind::Codex {
-            &[]
-        } else {
-            &[
-                "canonical_never_regresses",
-                "canonical_stays_on_the_signed_in_account",
-                "live_grant_reaches_canonical",
-            ]
-        };
-        check_scenario("replaced", Login::replaced(kind, Mutant::None), known);
-    }
-}
-
-#[test]
 fn login_refresh_machine_access_only_scenario() {
     check_scenario(
         "access_only",
@@ -2872,23 +2814,18 @@ fn mutants() -> Vec<MutantCase> {
         ),
         (
             Mutant::VanishedLoginKeepsRecord,
-            "notice_follows_the_refusal_record",
+            "refusal_record_follows_the_stored_login",
             |m| Login::signout(HarnessKind::Claude, m),
         ),
         (
             Mutant::UnreadableLoginClearsRecord,
-            "notice_follows_the_refusal_record",
+            "refusal_record_follows_the_stored_login",
             |m| Login::signout(HarnessKind::Claude, m),
         ),
         (
             Mutant::FirstReadRejectsReplacement,
             "usage_uses_a_valid_replacement",
             |m| Login::access_only(HarnessKind::Claude, m),
-        ),
-        (
-            Mutant::TransientKeepsStaleNotice,
-            "notice_follows_the_refusal_record",
-            |m| Login::replaced(HarnessKind::Claude, m),
         ),
         (
             Mutant::CancellationDropsRecord,
@@ -3024,8 +2961,7 @@ fn login_refresh_machine_known_defect_a_login_during_a_renewal_is_overwritten() 
     }
 }
 
-/// A refusal of a refresh token (HTTP 400, 401 or 403) sets the sign-in notice
-/// and stops every exchange of that token, by the scheduled check and by the
+/// A refusal of a refresh token (HTTP 400, 401 or 403) stops every exchange of that token, by the scheduled check and by the
 /// usage query alike, until the stored login changes (#1832). A server error
 /// stops nothing.
 #[test]
@@ -3249,7 +3185,6 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::UnreadableLoginClearsRecord,
         Mutant::RejectsAccessOnlyReplacement,
         Mutant::FirstReadRejectsReplacement,
-        Mutant::TransientKeepsStaleNotice,
         Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,
         Mutant::CommitLockBeforeQueue,

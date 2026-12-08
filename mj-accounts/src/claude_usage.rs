@@ -484,8 +484,7 @@ async fn refresh_and_retry(
         &launcher,
         crate::upgrade::gate(),
     )
-    .await
-    .0?;
+    .await?;
     let credentials = match found {
         Found::Renewed { credentials, .. } => credentials,
         // Not due after all: another process replaced the login first.
@@ -558,14 +557,6 @@ pub enum GrantRefresh {
     },
 }
 
-/// What a scheduled check found, and the refusal the slot still holds against
-/// the stored login after it: whatever the outcome, a failed or deferred check
-/// included. The notice follows the second, and nothing else.
-pub struct GrantCheck {
-    pub result: Result<GrantRefresh, ClaudeUsageError>,
-    pub refusal: Option<RefusalKind>,
-}
-
 pub struct GrantRefreshTrigger<'a> {
     pub now_ms: i64,
     /// Identity of the access token used by the authentication-failed turn.
@@ -586,21 +577,7 @@ pub async fn refresh_grant_if_due(
     gate: &Arc<crate::upgrade::Gate>,
     trigger: GrantRefreshTrigger<'_>,
 ) -> Result<GrantRefresh, ClaudeUsageError> {
-    check_grant(source, environment, executor, launcher, gate, trigger)
-        .await
-        .result
-}
-
-/// [`refresh_grant_if_due`], with the refusal the slot holds afterwards.
-pub async fn check_grant(
-    source: LoginSource,
-    environment: HashMap<String, String>,
-    executor: Arc<dyn CommandExecutor + Send + Sync>,
-    launcher: &ClaudeLauncher,
-    gate: &Arc<crate::upgrade::Gate>,
-    trigger: GrantRefreshTrigger<'_>,
-) -> GrantCheck {
-    let (found, refusal) = renew_login(
+    let found = renew_login(
         &source,
         Reason::Scheduled {
             rejected_logins: trigger.rejected_logins,
@@ -611,8 +588,8 @@ pub async fn check_grant(
         launcher,
         gate,
     )
-    .await;
-    let result = found.map(|found| match found {
+    .await?;
+    Ok(match found {
         Found::NotRefreshable => GrantRefresh::NotRefreshable,
         Found::Current { due_at_ms } => GrantRefresh::Current { due_at_ms },
         Found::Deferred => GrantRefresh::Deferred,
@@ -624,8 +601,7 @@ pub async fn check_grant(
             by_this_call,
             expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
         },
-    });
-    GrantCheck { result, refusal }
+    })
 }
 
 /// Why a renewal is asked for: it sets the rule and the evidence of refusal.
@@ -655,7 +631,7 @@ enum Found {
 }
 
 impl RefusalKind {
-    /// What the notice and the log say, without anything the provider sent.
+    /// What the usage error and the log say, without anything the provider sent.
     pub fn describe(self) -> &'static str {
         match self {
             Self::Http(400) => "the provider refused the refresh token (HTTP 400)",
@@ -729,10 +705,7 @@ async fn slot_record(source: &LoginSource) -> Result<Arc<Slot>, ClaudeUsageError
     Ok(slots.entry(key).or_default().clone())
 }
 
-/// The slot's only renewer: [`renew_slot`], and with its result the refusal the
-/// slot holds against the stored login when it is done. That refusal is what
-/// the person is told about, so every outcome carries it, a failure too: a
-/// login replaced since the refusal has none, whatever the next exchange does.
+/// The slot's only renewer: finds the slot, then [`renew_slot`] does the work.
 async fn renew_login(
     source: &LoginSource,
     reason: Reason<'_>,
@@ -741,15 +714,12 @@ async fn renew_login(
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     launcher: &ClaudeLauncher,
     gate: &Arc<crate::upgrade::Gate>,
-) -> (Result<Found, ClaudeUsageError>, Option<RefusalKind>) {
+) -> Result<Found, ClaudeUsageError> {
     // `now_ms` was sampled by the caller just before this call: the time since
     // is counted from here, so a wait for the slot is counted too.
     let started = std::time::Instant::now();
-    let slot = match slot_record(source).await {
-        Ok(slot) => slot,
-        Err(error) => return (Err(error), None),
-    };
-    let found = renew_slot(
+    let slot = slot_record(source).await?;
+    renew_slot(
         &slot,
         source,
         reason,
@@ -759,9 +729,7 @@ async fn renew_login(
         launcher,
         gate,
     )
-    .await;
-    let refusal = slot.refused().map(|(_, kind)| kind);
-    (found, refusal)
+    .await
 }
 
 /// The caller's reading of the clock, and how long ago it was taken.
@@ -2293,14 +2261,12 @@ Last 7d · 5966 requests · 78 sessions
         server.abort();
     }
 
-    /// A check of a slot after the provider refused its refresh token, with the
-    /// notice that check would publish.
-    async fn refused_slot_check(
+    /// A scheduled check of the slot at `home`.
+    async fn slot_check(
         home: &std::path::Path,
         executor: &FailingLogin,
-        publication: &mut crate::quota::QuotaReportPublication,
-    ) -> GrantCheck {
-        let check = check_grant(
+    ) -> Result<GrantRefresh, ClaudeUsageError> {
+        refresh_grant_if_due(
             LoginSource::File {
                 home: home.to_path_buf(),
             },
@@ -2313,31 +2279,14 @@ Last 7d · 5966 requests · 78 sessions
                 rejected_logins: &BTreeSet::new(),
             },
         )
-        .await;
-        let outcome = match &check.result {
-            Ok(GrantRefresh::Refused { kind }) => {
-                crate::quota::ClaudeGrantCheck::Refused { kind: *kind }
-            }
-            Ok(_) => crate::quota::ClaudeGrantCheck::Waiting { due_at_ms: None },
-            Err(_) => crate::quota::ClaudeGrantCheck::Failed,
-        };
-        publication.observe_claude_grant("claude1", outcome, check.refusal, false);
-        check
-    }
-
-    fn empty_publication() -> crate::quota::QuotaReportPublication {
-        crate::quota::QuotaReportPublication {
-            login_error: None,
-            cache_identity: String::new(),
-            report: None,
-            last_good: None,
-        }
+        .await
     }
 
     /// #1832: the refusal ends with a login that is confirmed missing. The
-    /// person signs out after the refusal: the next check finds no login, and
-    /// the notice for it goes. A read that merely fails keeps the refusal,
-    /// because the refused token may still be stored.
+    /// person signs out after the refusal; signing in again with the same
+    /// refresh token is tried, because the record ended with the sign-out. A
+    /// read that merely fails keeps the refusal, because the refused token may
+    /// still be stored: nothing is sent when the login is readable again.
     #[tokio::test]
     async fn a_sign_out_ends_the_refusal_and_a_failed_read_keeps_it() {
         let home = tempfile::tempdir().unwrap();
@@ -2351,40 +2300,33 @@ Last 7d · 5966 requests · 78 sessions
             stderr: "Couldn't log in: Request failed with status code 400\n",
             starts: Arc::default(),
         };
-        let mut publication = empty_publication();
-        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
-        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
-        assert!(publication.login_error.is_some());
+        let refused = GrantRefresh::Refused {
+            kind: RefusalKind::Http(400),
+        };
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
         // The file cannot be read (here a directory stands in its place): the
-        // stored login may be there still, so the refusal and its notice stay.
+        // stored login may be there still, so the refusal stays.
         let saved = std::fs::read(&marker).unwrap();
         std::fs::remove_file(&marker).unwrap();
         std::fs::create_dir(&marker).unwrap();
-        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
-        assert!(check.result.is_err());
-        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
-        assert!(publication.login_error.is_some());
+        assert!(slot_check(home.path(), &executor).await.is_err());
         // Not valid JSON is a failed read too.
         std::fs::remove_dir(&marker).unwrap();
         std::fs::write(&marker, b"{not json").unwrap();
-        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
-        assert!(check.result.is_err());
-        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
+        assert!(slot_check(home.path(), &executor).await.is_err());
         // The person's login is back, still refused, with nothing sent again.
         std::fs::write(&marker, &saved).unwrap();
-        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
-        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
         assert_eq!(executor.starts.lock().unwrap().len(), 1);
-        // The login is confirmed missing: the refusal and its notice end.
+        // The login is confirmed missing: the refusal ends.
         std::fs::remove_file(&marker).unwrap();
-        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
-        assert!(matches!(check.result, Ok(GrantRefresh::NotRefreshable)));
-        assert_eq!(check.refusal, None);
-        assert_eq!(publication.login_error, None);
-        // Signing in again with the same refresh token is not a refused login
-        // the owner remembers: the record ended with the sign-out.
+        assert!(matches!(
+            slot_check(home.path(), &executor).await,
+            Ok(GrantRefresh::NotRefreshable)
+        ));
+        // The same refresh token signed in again is tried.
         std::fs::write(&marker, &saved).unwrap();
-        refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
         assert_eq!(executor.starts.lock().unwrap().len(), 2);
     }
 
