@@ -164,6 +164,8 @@ type mpscState[T any] struct {
 	mu       sync.Mutex
 	capacity int
 	queue    []T
+	// reserved is the slots Reserve set aside and not yet used or dropped.
+	reserved int
 	// closed is set by the receiver's Close or Drop: no further sends.
 	closed bool
 	// readable is closed and replaced when a value arrives or the channel
@@ -194,7 +196,7 @@ func (s MpscSender[T]) Send(ctx context.Context, value T) error {
 			st.mu.Unlock()
 			return ErrChannelClosed
 		}
-		if len(st.queue) < st.capacity {
+		if len(st.queue)+st.reserved < st.capacity {
 			st.queue = append(st.queue, value)
 			close(st.readable)
 			st.readable = make(chan struct{})
@@ -220,13 +222,80 @@ func (s MpscSender[T]) TrySend(value T) error {
 	if st.closed {
 		return ErrChannelClosed
 	}
-	if len(st.queue) >= st.capacity {
+	if len(st.queue)+st.reserved >= st.capacity {
 		return ErrChannelFull
 	}
 	st.queue = append(st.queue, value)
 	close(st.readable)
 	st.readable = make(chan struct{})
 	return nil
+}
+
+// MpscPermit is one slot of a bounded channel set aside by Reserve (tokio's
+// mpsc::Permit): its Send neither waits nor fails, and Drop gives the slot
+// back unused.
+type MpscPermit[T any] struct {
+	state *mpscState[T]
+	used  bool
+}
+
+// Reserve waits for room and sets one slot aside (`Sender::reserve`). It
+// fails with ErrChannelClosed once the receiver is gone, and with ctx's
+// error when ctx ends first.
+func (s MpscSender[T]) Reserve(ctx context.Context) (*MpscPermit[T], error) {
+	st := s.state
+	for {
+		st.mu.Lock()
+		if st.closed {
+			st.mu.Unlock()
+			return nil, ErrChannelClosed
+		}
+		if len(st.queue)+st.reserved < st.capacity {
+			st.reserved++
+			st.mu.Unlock()
+			return &MpscPermit[T]{state: st}, nil
+		}
+		writable := st.writable
+		st.mu.Unlock()
+		select {
+		case <-writable:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// Send queues value in the reserved slot. A receiver that went away since
+// the reservation drops the value, as tokio does.
+func (p *MpscPermit[T]) Send(value T) {
+	st := p.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if p.used {
+		return
+	}
+	p.used = true
+	st.reserved--
+	if st.closed {
+		return
+	}
+	st.queue = append(st.queue, value)
+	close(st.readable)
+	st.readable = make(chan struct{})
+}
+
+// Drop gives the slot back unused. It is a no-op after Send.
+func (p *MpscPermit[T]) Drop() {
+	st := p.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if p.used {
+		return
+	}
+	p.used = true
+	st.reserved--
+	close(st.writable)
+	st.writable = make(chan struct{})
 }
 
 // IsClosed reports whether the receiver is gone.

@@ -69,12 +69,69 @@ type nativeAgentLoader struct {
 	pendingField map[string]struct{}
 	// tasks is nil until the first read starts. A panicking reader replaces
 	// it, as Rust replaces its JoinSet.
-	tasks *sessionruntime.JoinSet[nativeAgentRead]
+	tasks *nativeAgentTasks
 }
 
-func (n *nativeAgentLoader) taskSet() *sessionruntime.JoinSet[nativeAgentRead] {
+// nativeAgentCompletion is one reader finishing: what it read, or the panic
+// that ended it.
+type nativeAgentCompletion struct {
+	read     nativeAgentRead
+	panicked error
+}
+
+// nativeAgentTasks is the reads in flight (Rust's JoinSet). Its results queue
+// has a readiness channel, so the poller waits for a finished read in the
+// same select as its other sources. Dropping the set aborts what is left:
+// the reads see their context end, and what they report later is never read.
+type nativeAgentTasks struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running int
+	results *core.Unbounded[nativeAgentCompletion]
+}
+
+func newNativeAgentTasks() *nativeAgentTasks {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &nativeAgentTasks{ctx: ctx, cancel: cancel, results: core.NewUnbounded[nativeAgentCompletion]()}
+}
+
+// spawn starts one read on its own goroutine; a panic in it is reported as the
+// read's completion instead of ending the process.
+func (t *nativeAgentTasks) spawn(work func(ctx context.Context) nativeAgentRead) {
+	t.running++
+	go func() {
+		var completion nativeAgentCompletion
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				completion = nativeAgentCompletion{panicked: fmt.Errorf("task panicked: %v", recovered)}
+			}
+			_ = t.results.Send(completion)
+		}()
+		completion.read = work(t.ctx)
+	}()
+}
+
+// join waits for the next read to finish; false when ctx ended first.
+func (t *nativeAgentTasks) join(ctx context.Context) (nativeAgentCompletion, bool) {
+	completion, ok := t.results.Recv(ctx)
+	if ok {
+		t.running--
+	}
+	return completion, ok
+}
+
+// tryJoin is join without waiting.
+func (t *nativeAgentTasks) tryJoin() (nativeAgentCompletion, bool) {
+	completion, ok, _ := t.results.TryRecv()
+	if ok {
+		t.running--
+	}
+	return completion, ok
+}
+
+func (n *nativeAgentLoader) taskSet() *nativeAgentTasks {
 	if n.tasks == nil {
-		n.tasks = sessionruntime.NewJoinSet[nativeAgentRead]()
+		n.tasks = newNativeAgentTasks()
 	}
 	return n.tasks
 }
@@ -82,7 +139,7 @@ func (n *nativeAgentLoader) taskSet() *sessionruntime.JoinSet[nativeAgentRead] {
 // Close aborts the reads still running, as dropping the loader does in Rust.
 func (n *nativeAgentLoader) Close() {
 	if n.tasks != nil {
-		n.tasks.AbortAll()
+		n.tasks.cancel()
 		n.tasks = nil
 	}
 }
@@ -175,7 +232,7 @@ func (n *nativeAgentLoader) pending() (string, core.NativeAgentSummary, bool) {
 }
 
 func (n *nativeAgentLoader) HasWork() bool {
-	if n.tasks != nil && !n.tasks.IsEmpty() {
+	if n.tasks != nil && n.tasks.running > 0 {
 		return true
 	}
 	_, _, ok := n.pending()
@@ -190,44 +247,69 @@ func (n *nativeAgentLoader) Next(ctx context.Context) {
 // first one to finish. It is cancel-safe: when ctx ends first, the reads it
 // started keep running and are settled by a later call.
 func (n *nativeAgentLoader) nextWith(ctx context.Context, load func(context.Context, core.NativeAgentSummary) (core.NativeAgentView, error)) {
+	n.startReads(load)
+	if completion, ok := n.tasks.join(ctx); ok {
+		n.settle(completion)
+	}
+}
+
+// Ready is closed once a read has finished and waits to be settled. A
+// control loop that selects over several sources waits on it, then calls
+// Settle.
+func (n *nativeAgentLoader) Ready() <-chan struct{} {
+	return n.taskSet().results.Ready()
+}
+
+// StartReads starts the reads of pending agents, up to the limit.
+func (n *nativeAgentLoader) StartReads() {
+	n.startReads(loadNativeProjection)
+}
+
+// Settle takes the finished read Ready announced, if one still waits.
+func (n *nativeAgentLoader) Settle() {
+	if completion, ok := n.taskSet().tryJoin(); ok {
+		n.settle(completion)
+	}
+}
+
+func (n *nativeAgentLoader) startReads(load func(context.Context, core.NativeAgentSummary) (core.NativeAgentView, error)) {
 	n.ensure()
 	tasks := n.taskSet()
-	for tasks.Len() < nativeAgentReaders {
+	for tasks.running < nativeAgentReaders {
 		id, summary, ok := n.pending()
 		if !ok {
 			break
 		}
 		n.active[id] = struct{}{}
 		delete(n.retry, id)
-		// The read does not belong to this call's ctx: the loader owns it
+		// The read does not belong to the caller's ctx: the loader owns it
 		// until it is settled or the loader is closed.
-		tasks.Spawn(context.Background(), func(taskCtx context.Context) nativeAgentRead {
+		tasks.spawn(func(taskCtx context.Context) nativeAgentRead {
 			view, err := load(taskCtx, summary)
 			return nativeAgentRead{id: id, requested: summary, result: sessionruntime.Result[core.NativeAgentView]{Value: view, Err: err}}
 		})
 	}
-	completed, ok := tasks.JoinNext(ctx)
-	if !ok {
-		return
-	}
-	if completed.Err != nil {
+}
+
+// settle folds one finished read into the loader.
+func (n *nativeAgentLoader) settle(completed nativeAgentCompletion) {
+	if completed.panicked != nil {
 		// A panic is reported for every affected read and retried on the next poll.
-		slog.Warn("native projection task failed", "error", completed.Err)
-		tasks.AbortAll()
-		n.tasks = nil
+		slog.Warn("native projection task failed", "error", completed.panicked)
+		n.Close()
 		active := n.active
 		n.active = map[string]struct{}{}
 		for id := range active {
 			if summary := n.desired.GetShared(id); summary != nil {
 				n.failures[id] = nativeAgentFailure{
 					summary: *summary,
-					message: fmt.Sprintf("Native agent reader failed: %s", completed.Err),
+					message: fmt.Sprintf("Native agent reader failed: %s", completed.panicked),
 				}
 			}
 		}
 		return
 	}
-	read := completed.Value
+	read := completed.read
 	delete(n.active, read.id)
 	desired := n.desired.GetShared(read.id)
 	if desired == nil {
