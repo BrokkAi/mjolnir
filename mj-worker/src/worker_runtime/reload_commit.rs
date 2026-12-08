@@ -914,37 +914,43 @@ fn reconcile_retired_login(
     record: &RetiredLoginRecord,
     manifest: &ReloadCandidateManifest,
 ) -> Result<()> {
-    use mj_core::credentials::custody_machine::{Destination, Restore, RestoreFacts, restore_plan};
+    use mj_core::credentials::custody_machine::{
+        Destination, Restore, RestoreFacts, restore_gate, restore_plan,
+    };
     use mj_core::worker_launch::WorkerOwnership;
-    let (same_profile_and_harness, login) = match &record.login {
-        Some(login) if manifest.shared_login.is_none() => {
+    let shares_profile_login = manifest.shared_login.is_some();
+    // A shared login is kept whatever the identity, so the candidate's
+    // identity files are not read for it.
+    let same_profile_and_harness = match &record.login {
+        Some(login) if !shares_profile_login => {
             let ownership: WorkerOwnership =
                 serde_json::from_slice(&std::fs::read(candidate.join("ownership.json"))?)?;
             let launch =
                 mj_core::worker_launch::WorkerLaunchConfig::read(&candidate.join("launch.json"))?;
-            (
-                ownership.profile_id == login.profile_id && launch.harness == login.harness,
-                Some(login),
-            )
+            ownership.profile_id == login.profile_id && launch.harness == login.harness
         }
-        _ => (false, record.login.as_ref()),
+        _ => false,
     };
-    let Some(login) = login else {
+    // Nothing at the destination is read until the identity says the receipt
+    // may be restored there: an unreadable destination of another profile or
+    // harness must not fail the reload.
+    if restore_gate(
+        shares_profile_login,
+        record.login.is_some(),
+        same_profile_and_harness,
+    )
+    .is_some()
+    {
         return Ok(());
-    };
+    }
+    let login = record
+        .login
+        .as_ref()
+        .expect("the gate passes only with a receipt");
     let mut inspected = home.to_owned();
     let mut link = false;
     let mut absent = false;
-    // A destination that shares the profile's login is kept whatever it
-    // holds, so it is not inspected.
-    let components = if manifest.shared_login.is_some() {
-        Vec::new()
-    } else {
-        std::iter::once(None)
-            .chain(login.login_relative_path.components().map(Some))
-            .collect()
-    };
-    for component in components {
+    for component in std::iter::once(None).chain(login.login_relative_path.components().map(Some)) {
         if let Some(component) = component {
             inspected.push(component);
         }
@@ -961,7 +967,7 @@ fn reconcile_retired_login(
             Err(error) => return Err(error.into()),
         }
     }
-    let current = if link || absent || manifest.shared_login.is_some() {
+    let current = if link || absent {
         None
     } else {
         mj_core::credentials::read_copied_login(login.harness, home)?
@@ -973,7 +979,7 @@ fn reconcile_retired_login(
         (None, _, _) => Destination::NotARegularFile,
     };
     let plan = restore_plan(&RestoreFacts {
-        shares_profile_login: manifest.shared_login.is_some(),
+        shares_profile_login,
         receipt: Some(&login.bytes),
         same_profile_and_harness,
         destination,
@@ -2172,6 +2178,59 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.path().join("shared-auth")).unwrap(),
             b"shared login"
+        );
+    }
+
+    /// A retired login of another profile or harness is kept whatever the
+    /// destination holds: the identity settles it before anything at the
+    /// destination is read, so a destination that cannot be read (a regular
+    /// file where the login's directory should be) does not fail the reload.
+    #[test]
+    fn reload_commit_a_retired_login_of_another_identity_never_reads_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let candidate = root.join("candidate");
+        let home = root.join("home");
+        std::fs::create_dir_all(&candidate).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("credentials"), "not a directory").unwrap();
+        let ownership = serde_json::json!({"version":3,"session_id":"session","profile_id":"destination",
+            "bundle_id":"bundle","target_template_id":"target"});
+        std::fs::write(
+            candidate.join("ownership.json"),
+            serde_json::to_vec(&ownership).unwrap(),
+        )
+        .unwrap();
+        crate::worker_runtime::relay_tests::launch_config(home.to_str().unwrap())
+            .write(&candidate.join("launch.json"))
+            .unwrap();
+        let record = RetiredLoginRecord {
+            operation_id: "move".into(),
+            store_id: "store".into(),
+            login: Some(mj_core::credentials::RetiredLoginSnapshot {
+                id: "move".into(),
+                profile_id: "source".into(),
+                harness: mj_core::config::HarnessKind::Kimi,
+                store_id: "store".into(),
+                login_relative_path: "credentials/kimi-code.json".into(),
+                bytes: br#"{"expires_at":1}"#.to_vec(),
+            }),
+        };
+        let manifest = ReloadCandidateManifest {
+            operation_id: "move".into(),
+            expected_store_id: "store".into(),
+            candidate_id: "candidate".into(),
+            harness: mj_core::config::HarnessKind::Codex,
+            target_profile_home: home.to_string_lossy().into_owned(),
+            clear_paths: Vec::new(),
+            protected_paths: Vec::new(),
+            shared_login: None,
+            clear_github_token: false,
+        };
+        reconcile_retired_login(&candidate, &home, &record, &manifest).unwrap();
+        assert_eq!(
+            std::fs::read(home.join("credentials")).unwrap(),
+            b"not a directory"
         );
     }
 }

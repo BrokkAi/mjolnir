@@ -456,19 +456,37 @@ pub struct RestoreFacts<'a> {
     pub kind: HarnessKind,
 }
 
+/// The reasons to keep that need no look at the destination. A caller asks
+/// this before it reads anything there: a destination that cannot be read must
+/// not fail a reload the identity already settles.
+pub fn restore_gate(
+    shares_profile_login: bool,
+    has_receipt: bool,
+    same_profile_and_harness: bool,
+) -> Option<KeepReason> {
+    if shares_profile_login {
+        Some(KeepReason::DestinationSharesTheProfileLogin)
+    } else if !has_receipt {
+        Some(KeepReason::NoReceipt)
+    } else if !same_profile_and_harness {
+        Some(KeepReason::OtherProfileOrHarness)
+    } else {
+        None
+    }
+}
+
 /// Restoration never replaces a newer destination, never writes through a
 /// link, and keeps an unequal login of equal freshness out of the way no
 /// longer than needed: equal freshness with different bytes is replaced.
 pub fn restore_plan(facts: &RestoreFacts<'_>) -> Restore {
-    if facts.shares_profile_login {
-        return Restore::Keep(KeepReason::DestinationSharesTheProfileLogin);
+    if let Some(keep) = restore_gate(
+        facts.shares_profile_login,
+        facts.receipt.is_some(),
+        facts.same_profile_and_harness,
+    ) {
+        return Restore::Keep(keep);
     }
-    let Some(receipt) = facts.receipt else {
-        return Restore::Keep(KeepReason::NoReceipt);
-    };
-    if !facts.same_profile_and_harness {
-        return Restore::Keep(KeepReason::OtherProfileOrHarness);
-    }
+    let receipt = facts.receipt.expect("the gate passes only with a receipt");
     match facts.destination {
         Destination::Link => Restore::Keep(KeepReason::DestinationIsALink),
         Destination::NotARegularFile => Restore::Keep(KeepReason::DestinationNotARegularFile),
