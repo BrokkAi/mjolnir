@@ -6,11 +6,18 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -215,19 +222,84 @@ func (c *Controller) validateMuseResumeDestination(source *core.SessionRecord, d
 // boundary its checkpoint bundle expects, before provisioning anything,
 // and describe a local checkout's conversion so a person can confirm it.
 func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessionID string, targetID string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::preflight_resume_repository_sources")
+	receipt, ready, err := c.repairPreflightReceipt(sessionID, targetID, executor)
+	if err != nil {
+		return nil, err
+	}
+	if ready {
+		return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+	}
+	// Raw-checkout preflight reads its selected recovery copy and does not
+	// check bundle bases. Looking up an App token here could inspect a lost
+	// local repository before we have selected that copy.
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var githubToken *string
+	if _, raw := checkout.ProjectDirectory(); !raw {
+		token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			githubToken = &token
+		}
+	}
+	return c.preflightRepositorySources(sessionID, targetID, true, githubToken, executor)
 }
 
 // Preflight when the caller already resolved the session's token and must
 // keep the remaining repository checks synchronous.
 func (c *Controller) PreflightResumeRepositorySourcesWithToken(sessionID string, targetID string, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::preflight_resume_repository_sources_with_token")
+	return c.preflightRepositorySources(sessionID, targetID, true, githubToken, executor)
 }
 
 // Retained placements can repair without repository credentials or an
 // archive, but a raw conversion still needs its preview and confirmation.
 func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, executor core.CommandExecutor) (core.ResumeRepositorySourceReceipt, bool, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::repair_preflight_receipt")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.ResumeRepositorySourceReceipt{}, false, errors.New("session missing")
+	}
+	if session.State != core.SessionStateError || session.Target == nil {
+		return core.ResumeRepositorySourceReceipt{}, false, nil
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		selection, selectErr := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+		if selectErr != nil {
+			return core.ResumeRepositorySourceReceipt{}, false, selectErr
+		}
+		source, sourceErr := selection.intoSource()
+		if sourceErr != nil {
+			return core.ResumeRepositorySourceReceipt{}, false, sourceErr
+		}
+		if ownedErr := c.ensureMirrorSessionOwned(source, sessionID); ownedErr != nil {
+			return core.ResumeRepositorySourceReceipt{}, false, ownedErr
+		}
+		return core.ResumeRepositorySourceReceipt{}, false, err
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+	if err != nil {
+		return core.ResumeRepositorySourceReceipt{}, false, err
+	}
+	if plan == client.ResumePlanRawToWorkspace || plan == client.ResumePlanNeedsDaemonDecision {
+		return core.ResumeRepositorySourceReceipt{}, false, nil
+	}
+	// Advisory only: the lifecycle owner reclassifies under its permit.
+	// Unknown evidence is not permission to demand archive credentials.
+	// The Rust preflight is synchronous; its cancellation arrives through the
+	// executor, so this probe has no context of its own.
+	if available, err := resumeCheckoutAvailable(context.Background(), c, sessionID, executor); err == nil && !available {
+		return core.ResumeRepositorySourceReceipt{}, false, nil
+	}
+	return core.ResumeRepositorySourceReceipt{
+		SessionID:        sessionID,
+		BundleID:         session.BundleID,
+		CheckpointSha256: "",
+		Repositories:     []core.ProjectRepository{},
+	}, true, nil
 }
 
 // `describe_conversion` buys the conversion preview with a read of the
@@ -235,24 +307,572 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, e
 // know whether a configured source moved, and the person has already
 // confirmed by then, so it asks for the cheap answer.
 func (c *Controller) preflightRepositorySources(sessionID string, targetID string, describeConversion bool, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::preflight_repository_sources")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, errors.New("session missing")
+	}
+	checkoutMissing := false
+	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil {
+		needsDaemonDecision := false
+		if checkout, err := c.State.Checkout(sessionID); err == nil {
+			if plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID); err == nil {
+				needsDaemonDecision = plan == client.ResumePlanNeedsDaemonDecision
+			}
+		}
+		if !needsDaemonDecision {
+			// The Rust preflight is synchronous; cancellation arrives through
+			// the executor, so this classification has no context of its own.
+			_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
+		}
+	}
+	scope := restoreScopeFullRestore
+	if checkoutMissing {
+		scope = restoreScopeGitOnly
+	}
+	selection, err := selectRestoreSource(session, &c.Config, scope, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
 }
 
 func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken *string, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::preflight_repository_sources_with_source")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, fmt.Errorf("unknown session %s", sessionID)
+	}
+	if describeConversion {
+		receipt, ready, err := c.repairPreflightReceipt(sessionID, targetID, executor)
+		if err != nil {
+			return nil, err
+		}
+		if ready {
+			return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+		}
+	}
+	selection := selected
+	if selection == nil {
+		owned, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+		if err != nil {
+			return nil, err
+		}
+		selection = &owned
+	}
+	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) != 0 {
+		return nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+	}
+	source := selection.Source
+	if err := c.ensureMirrorSessionOwned(source, sessionID); err != nil {
+		return nil, err
+	}
+	if _, none := source.(restoreSourceNone); none {
+		return nil, errors.New("session has no checkpoint")
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+	if err != nil {
+		return nil, err
+	}
+	// A target that does not name a managed-worktree host is no destination
+	// to check (Rust: `managed_worktree_target(..).ok()`).
+	managedTarget := func(templateID string) core.ManagedWorktreeTarget {
+		template, found := c.Config.Targets[templateID]
+		if !found {
+			return nil
+		}
+		target, err := client.ManagedWorktreeTarget(template)
+		if err != nil {
+			return nil
+		}
+		return target
+	}
+	conversionWorkspace := func() (string, error) {
+		if session.ContainerWorkspace != nil {
+			return *session.ContainerWorkspace, nil
+		}
+		return core.NewContainerWorkspace(session.ID)
+	}
+	if describeConversion && plan == client.ResumePlanNeedsDaemonDecision {
+		var reason *string
+		classification, err := ClassifyTargetLoss(c, sessionID, executor)
+		switch {
+		case err != nil:
+			text := "the host is not confirmed lost; restore access and resume it there"
+			reason = &text
+		default:
+			switch classification.(type) {
+			case TargetLossClassificationLost:
+			case TargetLossClassificationReachable:
+				text := "the recorded host is reachable; resume it there"
+				reason = &text
+			default:
+				text := "the host is not confirmed lost; restore access and resume it there"
+				reason = &text
+			}
+		}
+		if reason != nil {
+			return nil, errors.New(remoteRawRecoveryRefusal(session, checkout, *reason))
+		}
+	}
+	if mirrorSource, isMirror := source.(restoreSourceMirror); isMirror {
+		generation := mirrorSource.value
+		if selection.Mirror == nil {
+			return nil, errors.New("selected mirror was not verified")
+		}
+		manifest := *selection.Mirror.Manifest()
+		manifest.Files = slices.Clone(manifest.Files)
+		manifest.RepositoriesCovered = slices.Clone(manifest.RepositoriesCovered)
+		var primary string
+		if manifest.PrimaryRepository != nil {
+			primary = *manifest.PrimaryRepository
+		} else if _, raw := checkout.ProjectDirectory(); raw {
+			primary = HostCheckoutRepository
+		} else if bundle := session.ProjectBundle(&c.Config); bundle != nil {
+			primary = bundle.PrimaryRepo
+		} else {
+			primary = HostCheckoutRepository
+		}
+		manifest.PrimaryRepository = &primary
+		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+			id, _, isGitPart := checkpoint.GitPart(file.Path, primary)
+			return isGitPart && slices.Contains(selection.MissingRepositories, id)
+		})
+		manifest.RepositoriesCovered = slices.DeleteFunc(manifest.RepositoriesCovered, func(id string) bool {
+			return slices.Contains(selection.MissingRepositories, id)
+		})
+		if len(manifest.RepositoriesCovered) == 0 && !slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+			return strings.HasPrefix(file.Path, "git/")
+		}) {
+			manifest.GitOrdinal = nil
+		}
+		sessionDir := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+		destination := managedTarget(targetID)
+		ownerTarget := managedTarget(session.TargetTemplateID)
+		var retainedOwner *struct {
+			V0 core.ManagedWorktreeTarget
+			V1 string
+		}
+		if ownerCheckout, raw := checkout.ProjectDirectory(); raw && ownerTarget != nil {
+			retainedOwner = &struct {
+				V0 core.ManagedWorktreeTarget
+				V1 string
+			}{ownerTarget, ownerCheckout}
+		}
+		if err := validateMirrorGitPreflight(
+			sessionDir,
+			&manifest,
+			checkout.ManagedWorktree(),
+			destination,
+			retainedOwner,
+			session.TargetTemplateID,
+			executor,
+		); err != nil {
+			return nil, err
+		}
+		receipt := core.ResumeRepositorySourceReceipt{
+			SessionID:        sessionID,
+			BundleID:         session.BundleID,
+			CheckpointSha256: restoreSourceIdReceiptKey(resumeRestoreSourceId(source)),
+			Repositories:     []core.ProjectRepository{},
+		}
+		if describeConversion && (plan == client.ResumePlanRawToWorkspace || plan == client.ResumePlanNeedsDaemonDecision) {
+			primary := ""
+			if manifest.PrimaryRepository != nil {
+				primary = *manifest.PrimaryRepository
+			}
+			gitPart := func(file *checkpoint.ManifestFile, name string) bool {
+				id, partName, isGitPart := checkpoint.GitPart(file.Path, primary)
+				return isGitPart && id == HostCheckoutRepository && partName == name
+			}
+			if manifest.HistoryOnly {
+				var conversion rawToWorkspaceConversion
+				var err error
+				if plan == client.ResumePlanNeedsDaemonDecision {
+					conversion, err = planRawHistoryOnlyMirror(session, &c.Config, executor)
+				} else {
+					conversion, err = planRawToWorkspaceForSession(session, checkout, &c.Config, executor)
+				}
+				if err != nil {
+					return nil, err
+				}
+				workspace, err := conversionWorkspace()
+				if err != nil {
+					return nil, err
+				}
+				branch := "origin default branch"
+				var cause string
+				if plan == client.ResumePlanNeedsDaemonDecision {
+					cause = "The original checkout was lost with its host; its local changes cannot be recovered."
+				} else {
+					cause = "The checkout's Git changes were not captured in this recovery copy."
+				}
+				description := fmt.Sprintf("History-only mirror from %s. %s The session will start from the origin's default branch.", generation.PublishedAt, cause)
+				return core.ResumeRepositorySourcePreflightConvertingRawCheckout{
+					Receipt: receipt,
+					Preview: &core.RawConversionPreview{
+						Checkout:             conversion.checkout,
+						Destination:          core.Join(workspace, conversion.destination),
+						Branch:               &branch,
+						FetchURL:             conversion.source.FetchURL,
+						PushURLs:             conversion.source.PushURLs,
+						DefaultBranch:        "unknown",
+						UnpushedCommits:      0,
+						StagedFiles:          0,
+						UnstagedFiles:        0,
+						UntrackedFiles:       0,
+						UntrackedBytes:       0,
+						HostCheckoutRetained: false,
+						CaptureDescription:   &description,
+					},
+				}, nil
+			}
+			if plan == client.ResumePlanRawToWorkspace && !slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+				return gitPart(&file, "metadata.json")
+			}) {
+				preview, err := RawConversionPreviewFor(session, checkout, &c.Config, executor)
+				if err != nil {
+					return nil, err
+				}
+				return core.ResumeRepositorySourcePreflightConvertingRawCheckout{Receipt: receipt, Preview: &preview}, nil
+			}
+			fileIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+				return gitPart(&file, "metadata.json")
+			})
+			if fileIndex < 0 {
+				return nil, errors.New("selected mirror has no raw checkout Git metadata")
+			}
+			var snapshot core.WorkspaceSnapshotMetadata
+			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[fileIndex], &snapshot); err != nil {
+				return nil, err
+			}
+			_, templates, err := c.mirrorRepositoryTemplates(session, &manifest, selection.MissingRepositories)
+			if err != nil {
+				return nil, err
+			}
+			if len(templates) == 0 {
+				return nil, errors.New("selected mirror has no raw checkout repository")
+			}
+			metadata := templates[len(templates)-1]
+			metadata.Origin = ""
+			if snapshot.OriginURL != nil {
+				metadata.Origin = *snapshot.OriginURL
+			}
+			metadata.Branch = nil
+			if snapshot.Head.Kind == core.SnapshotHeadBranch {
+				name := snapshot.Head.Name
+				metadata.Branch = &name
+			}
+			checkoutIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
+				return gitPart(&file, "checkout.json")
+			})
+			if checkoutIndex < 0 {
+				return nil, errors.New("selected mirror has no raw checkout location")
+			}
+			var captured preflightRepositorySourcesWithSourceCapturedCheckout
+			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[checkoutIndex], &captured); err != nil {
+				return nil, err
+			}
+			metadata.CheckoutSubdirectory = captured.CheckoutSubdirectory
+			originDelta := snapshot
+			metadata.OriginDelta = &originDelta
+			conversion, err := planRawToWorkspaceFromMetadata(session, &metadata, &c.Config, executor)
+			if err != nil {
+				return nil, err
+			}
+			// The capture does not include the origin's current default branch.
+			// Provisioning authenticates when it clones the selected origin.
+			workspace, err := conversionWorkspace()
+			if err != nil {
+				return nil, err
+			}
+			tracked := "Captured tracked edits will be restored."
+			if snapshot.WorkingStateSkipped {
+				tracked = "Tracked edits were not captured."
+			}
+			description := fmt.Sprintf("Mirror captured at %s. %s Live dirty counts and untracked sizes are unknown; untracked files and submodule changes are not captured. The original checkout is not consulted.", generation.PublishedAt, tracked)
+			return core.ResumeRepositorySourcePreflightConvertingRawCheckout{
+				Receipt: receipt,
+				Preview: &core.RawConversionPreview{
+					Checkout:        conversion.checkout,
+					Destination:     core.Join(workspace, conversion.destination),
+					Branch:          metadata.Branch,
+					FetchURL:        conversion.source.FetchURL,
+					PushURLs:        conversion.source.PushURLs,
+					DefaultBranch:   "unknown",
+					UnpushedCommits: 0,
+					StagedFiles:     0,
+					UnstagedFiles:   0,
+					UntrackedFiles:  0,
+					UntrackedBytes:  0,
+					// NeedsDaemonDecision reaches here only with confirmed host loss.
+					HostCheckoutRetained: conversion.retire == nil && plan != client.ResumePlanNeedsDaemonDecision,
+					CaptureDescription:   &description,
+				},
+			}, nil
+		}
+		return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+	}
+	legacy, isLegacy := source.(restoreSourceLegacyArchive)
+	if !isLegacy {
+		return nil, errors.New("session has no checkpoint")
+	}
+	checkpointMetadata := legacy.value
+
+	legacyKey := restoreSourceIdReceiptKey(restoreSourceIdLegacyArchive{
+		sha256:    checkpointMetadata.Sha256,
+		createdAt: checkpointMetadata.CreatedAt,
+	})
+	if _, raw := checkout.ProjectDirectory(); raw {
+		// A raw session resumes from its live checkout. Its accepted
+		// snapshot can outlive its configuration entry, so raw preflight
+		// does not require the bundle to remain configured.
+		receipt := core.ResumeRepositorySourceReceipt{
+			SessionID:        sessionID,
+			BundleID:         session.BundleID,
+			CheckpointSha256: legacyKey,
+			Repositories:     []core.ProjectRepository{},
+		}
+		if describeConversion && plan == client.ResumePlanNeedsDaemonDecision {
+			if selection.Archive == nil {
+				return nil, errors.New("selected archive was not verified")
+			}
+			manifest := &selection.Archive.Manifest
+			if len(manifest.Repositories) != 1 {
+				return nil, errors.New("a raw checkout can only transition with a single-repository archive")
+			}
+			repository := &manifest.Repositories[0]
+			if !repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.OriginDelta != nil {
+				return nil, errors.New("this older raw checkpoint cannot restore a lost checkout")
+			}
+			conversion, err := planRawToWorkspaceFromMetadata(session, &repository.Metadata, &c.Config, executor)
+			if err != nil {
+				return nil, err
+			}
+			// The archive has no current view of the remote's default branch.
+			defaultBranch := "unknown"
+			workspace, err := conversionWorkspace()
+			if err != nil {
+				return nil, err
+			}
+			branch := "origin default branch"
+			description := fmt.Sprintf("History-only checkpoint from %s. If the host is confirmed lost, the original checkout and its local changes cannot be recovered; the session will start from the origin's default branch.", checkpointMetadata.CreatedAt)
+			return core.ResumeRepositorySourcePreflightConvertingRawCheckout{
+				Receipt: receipt,
+				Preview: &core.RawConversionPreview{
+					Checkout:             conversion.checkout,
+					Destination:          core.Join(workspace, conversion.destination),
+					Branch:               &branch,
+					FetchURL:             conversion.source.FetchURL,
+					PushURLs:             conversion.source.PushURLs,
+					DefaultBranch:        defaultBranch,
+					UnpushedCommits:      0,
+					StagedFiles:          0,
+					UnstagedFiles:        0,
+					UntrackedFiles:       0,
+					UntrackedBytes:       0,
+					HostCheckoutRetained: false,
+					CaptureDescription:   &description,
+				},
+			}, nil
+		}
+		// A conversion reads the checkout and its remote so the person
+		// sees what will travel. Planning failures (no network remote, an
+		// unreachable remote, a dirty submodule) are this preflight's
+		// error, which every surface already reports.
+		if describeConversion && plan == client.ResumePlanRawToWorkspace {
+			preview, err := RawConversionPreviewFor(session, checkout, &c.Config, executor)
+			if err != nil {
+				return nil, err
+			}
+			return core.ResumeRepositorySourcePreflightConvertingRawCheckout{Receipt: receipt, Preview: &preview}, nil
+		}
+		return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+	}
+	manifest, repositories, err := checkpoint.ReadCheckpointManifestAndRepositoryBundles(checkpointMetadata.ArchivePath)
+	if err != nil {
+		return nil, err
+	}
+	// The destination checks the delta's prerequisites after cloning the
+	// archived origin, which may only be reachable from that target.
+	for index := range manifest.Repositories {
+		delta := manifest.Repositories[index].Metadata.OriginDelta
+		if delta == nil || delta.OriginURL == nil {
+			continue
+		}
+		if err := validateSnapshotOrigin(
+			snapshotOriginConfigured{value: *delta.OriginURL},
+			delta.Prerequisites,
+			checkout.ManagedWorktree(),
+			managedTarget(targetID),
+			executor,
+		); err != nil {
+			return nil, err
+		}
+	}
+	return c.preflightVerifiedRepositorySources(
+		sessionID,
+		resumeRepositoryBundles{checkpointSHA256: legacyKey, repositories: repositories},
+		nil,
+		plan != client.ResumePlanWorkspaceToRaw,
+		githubToken,
+		executor,
+	)
 }
 
 // Nested in `preflight_repository_sources_with_source` in Rust.
 type preflightRepositorySourcesWithSourceCapturedCheckout struct {
-	checkoutSubdirectory *string
+	CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 }
 
 func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verified resumeRepositoryBundles, skipRepositoryID *string, useArchivedNetworkSources bool, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::preflight_verified_repository_sources")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, fmt.Errorf("unknown session %s", sessionID)
+	}
+	for index := range verified.repositories {
+		origin := verified.repositories[index].Metadata.Origin
+		if strings.HasPrefix(origin, "mj-local:") || strings.HasPrefix(origin, "ext::") {
+			return nil, errors.New("resuming legacy host-bridge sessions is not supported; start a new network-backed session")
+		}
+	}
+	ready := func(repositories []core.ProjectRepository) core.ResumeRepositorySourcePreflight {
+		return core.ResumeRepositorySourcePreflightReady{Value: core.ResumeRepositorySourceReceipt{
+			SessionID:        sessionID,
+			BundleID:         session.BundleID,
+			CheckpointSha256: verified.checkpointSHA256,
+			Repositories:     repositories,
+		}}
+	}
+	// The immutable archive supplies network provenance. Local source
+	// paths and later host configuration changes are irrelevant.
+	if useArchivedNetworkSources && !slices.ContainsFunc(verified.repositories, func(repository checkpoint.CheckpointRepositoryBundle) bool {
+		return !repository.Metadata.RemoteWorkspace
+	}) {
+		return ready([]core.ProjectRepository{}), nil
+	}
+	if len(verified.repositories) == 0 {
+		return ready([]core.ProjectRepository{}), nil
+	}
+	bundle := session.ProjectBundle(&c.Config)
+	if bundle == nil {
+		return nil, fmt.Errorf("session bundle %s is missing", core.RustDebugString(session.BundleID))
+	}
+	configured := make([]core.ProjectRepository, 0, len(verified.repositories))
+	for index := range verified.repositories {
+		archived := &verified.repositories[index]
+		position := slices.IndexFunc(bundle.Repositories, func(repository core.ProjectRepository) bool {
+			return repository.ID == archived.Metadata.ID
+		})
+		if position < 0 {
+			return nil, fmt.Errorf("session bundle %s no longer contains repository %s",
+				core.RustDebugString(session.BundleID), core.RustDebugString(archived.Metadata.ID))
+		}
+		configured = append(configured, bundle.Repositories[position])
+	}
+	// Independent sources are checked at the same time, as rayon's
+	// `par_iter` does; a panic in one is raised again here once every check
+	// has stopped.
+	type outcome struct {
+		mismatch *core.ResumeRepositorySourceMismatch
+		err      error
+	}
+	outcomes := make([]outcome, len(verified.repositories))
+	var group sync.WaitGroup
+	var panicOnce sync.Once
+	var panicked any
+	for index := range verified.repositories {
+		group.Go(func() {
+			defer func() {
+				if value := recover(); value != nil {
+					panicOnce.Do(func() { panicked = value })
+				}
+			}()
+			archived := &verified.repositories[index]
+			repository := &configured[index]
+			if skipRepositoryID != nil && *skipRepositoryID == repository.ID {
+				return
+			}
+			var acceptedSource *core.NetworkGitSource
+			if session.Project != nil {
+				if source, found := session.Project.NetworkSources[repository.ID]; found {
+					acceptedSource = &source
+				}
+			}
+			missingCommit, missing, err := checkpointSourceMissingCommit(repository, acceptedSource, archived, executor, githubToken)
+			if err != nil {
+				outcomes[index] = outcome{err: err}
+				return
+			}
+			if missing {
+				outcomes[index] = outcome{mismatch: &core.ResumeRepositorySourceMismatch{
+					SessionID:        sessionID,
+					BundleID:         session.BundleID,
+					RepositoryID:     repository.ID,
+					MissingCommit:    missingCommit,
+					ArchivedOrigin:   archived.Metadata.Origin,
+					ConfiguredOrigin: repository.SourceLabel(),
+				}}
+			}
+		})
+	}
+	group.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
+	for _, result := range outcomes {
+		if result.err != nil {
+			return nil, result.err
+		}
+		if result.mismatch != nil {
+			return core.ResumeRepositorySourcePreflightRepositoryMoved{Value: *result.mismatch}, nil
+		}
+	}
+	return ready(configured), nil
 }
 
 func (c *Controller) repositorySourceReceiptIsCurrent(sessionID string, receipt *core.ResumeRepositorySourceReceipt, selected restoreSource) bool {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::repository_source_receipt_is_current")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return false
+	}
+	if receipt.SessionID != sessionID || receipt.BundleID != session.BundleID {
+		return false
+	}
+	if selected == nil {
+		selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+		if err == nil {
+			if source, err := selection.intoSource(); err == nil {
+				selected = source
+			}
+		}
+	}
+	// A missing source, or one with no identity, never matches a receipt.
+	if selected == nil {
+		return false
+	}
+	id := resumeRestoreSourceId(selected)
+	if id == nil || restoreSourceIdReceiptKey(id) != receipt.CheckpointSha256 {
+		return false
+	}
+	if len(receipt.Repositories) == 0 {
+		return true
+	}
+	bundle := session.ProjectBundle(&c.Config)
+	if bundle == nil {
+		return false
+	}
+	for index := range receipt.Repositories {
+		expected := &receipt.Repositories[index]
+		if !slices.ContainsFunc(bundle.Repositories, func(configured core.ProjectRepository) bool {
+			return reflect.DeepEqual(configured, *expected)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate a replacement first, then atomically save it and check the
