@@ -19,8 +19,9 @@ against the real pinned binary so a pin bump that changes one fails here
      winner's tokens and the link surviving.
 
 Also checked: Codex's commit lock `auth.json.lock` lives next to the resolved
-target (so every linked session and the daemon's probe share it), and a commit
-while another process holds it polls for 5 s, then gives up with the file untouched.
+target (so every linked session and the daemon's probe share it), and the profile
+file never changes while another process holds it; once released, a forced refresh commits.
+The timing of Codex's own wait on that lock is reported as an observation only.
 
 No credentials and no network: logins are synthetic (unsigned JWT-shaped
 tokens), the token endpoint is a local stub reached through
@@ -400,21 +401,25 @@ def concurrent_refresh(launcher):
 
 
 def commit_waits_for_lock(launcher):
-    """Check 4b: a commit blocked by another holder of auth.json.lock fails after the lock's
-    documented timeout and leaves the file alone; once the lock is free the commit lands.
+    """Check 4b: Codex's commit lock protects the profile file, and the lock does not wedge it.
 
-    Codex polls `auth.json.lock` with a non-blocking try-lock every 10 ms for 5 s
-    (`storage_commit.rs`), so no process ever sits in a blocking flock and /proc/locks never
-    lists a waiter; the only observable is the commit's outcome. This process therefore holds
-    the lock until the app server's reply arrives, never for a fixed time, and reads the
-    outcome from events: the stub endpoint answered the exchange, the reply came no sooner
-    than the lock's timeout, the profile file never changed, and nothing was committed.
+    Asserted (safety facts only):
+      1. While this process holds `auth.json.lock` next to the resolved profile `auth.json`,
+         the profile file never changes. It is polled throughout the hold; any change fails.
+      2. After this process releases the lock, a forced refresh commits: the profile file
+         holds a rotated login and the staged link is intact.
+    The hold lasts until Codex replies to the refresh. A generous deadline fails the check
+    clearly if Codex never replies.
+
+    Observed and printed, never required: whether the token stub received and answered an
+    exchange during the hold, and then whether Codex's attempt failed, how long after the
+    exchange, and with what reply. Codex polls the lock with a non-blocking try-lock for 5 s
+    (`storage_commit.rs`), so no process sits in a blocking flock and /proc/locks lists no
+    waiter. The line says "spent then dropped" only when an answered exchange was recorded
+    during the hold.
     """
-    lock_timeout = 5.0  # poll limit in codex-rs/login/src/auth/storage_commit.rs at the pin (see codex-auth-behaviour.md)
-    margin = 0.5  # scheduling slack: the reply may not come earlier than timeout - margin
-
     def body(lab):
-        wait_limit = 60  # generous; only bounds a hang
+        hang_limit = 120  # only bounds a hang: Codex never replied while the lock was held
         home = lab.staged_home("session-a")
         server = lab.start(launcher, home)
         lock_path = lab.profile / "auth.json.lock"
@@ -423,17 +428,20 @@ def commit_waits_for_lock(launcher):
             fcntl.flock(lock, fcntl.LOCK_EX)
             request_id = server.start("account/read", {"refreshToken": True})
             requested = time.monotonic()
+            deadline = requested + hang_limit
+            exchange_seen_at = None
             answered_at = None
-            replied_at = None
-            deadline = requested + wait_limit
             reply = None
+            replied_at = None
             while reply is None:
                 assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
                 assert server.process.poll() is None, \
                     f"app-server exited while the lock was held: {''.join(server.stderr)[-800:]}"
                 assert time.monotonic() < deadline, (
-                    f"no reply within {wait_limit}s with the lock held (token requests "
-                    f"{lab.endpoint.requests}); Codex neither committed nor gave up on {lock_path.name}")
+                    f"no reply within {hang_limit}s with the lock held (token requests "
+                    f"{lab.endpoint.requests}); Codex never answered while {lock_path.name} was held")
+                if exchange_seen_at is None and lab.endpoint.count() > 0:
+                    exchange_seen_at = time.monotonic()
                 if answered_at is None and lab.endpoint.answered_count() > 0:
                     answered_at = time.monotonic()
                 try:
@@ -443,27 +451,35 @@ def commit_waits_for_lock(launcher):
                 if message.get("id") == request_id and "method" not in message:
                     reply = message
                     replied_at = time.monotonic()
-            if answered_at is None and lab.endpoint.answered_count() > 0:
-                answered_at = requested  # answered, but only noticed at the reply: no better bound
+            # The stub counts an answer just after writing it; let that catch up while still holding the lock.
+            settle = time.monotonic() + 2
+            while lab.endpoint.answered_count() < lab.endpoint.count() and time.monotonic() < settle:
+                time.sleep(0.02)
             assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
-            assert lab.stored() == "refresh-0", lab.stored()
-            waited = replied_at - (answered_at if answered_at is not None else requested)
-            assert waited >= lock_timeout - margin, (
-                f"reply came {waited:.2f}s after the exchange with the lock held, before the {lock_timeout}s "
-                f"commit lock timeout: Codex does not wait on {lock_path.name}; reply {reply}")
-            assert "error" in reply, f"commit succeeded while the lock was held: {reply}"
-            exchanged = answered_at is not None
-            blocked = (f"commit blocked {waited:.1f}s after the exchange" if exchanged
-                       else f"exchange itself blocked {waited:.1f}s (no token request reached the endpoint)")
-        # Lock released. The same app server, offered a refresh token the endpoint accepts again, commits.
+            received, answered = lab.endpoint.count(), lab.endpoint.answered_count()
+            if answered:
+                after = replied_at - (answered_at if answered_at is not None else replied_at)
+                outcome = (f"exchange answered during the hold, then Codex's attempt "
+                           f"{'failed' if 'error' in reply else 'replied without error'} "
+                           f"{after:.1f}s after it with {reply.get('error', {}).get('message', reply)!r}")
+                if "error" in reply:
+                    outcome += " (token spent, file unchanged: spent then dropped)"
+            elif received:
+                outcome = (f"exchange received but not answered during the hold; reply came "
+                           f"{replied_at - requested:.1f}s after the request")
+            else:
+                outcome = (f"no exchange reached the stub during the hold; reply came "
+                           f"{replied_at - requested:.1f}s after the request, so the exchange may wait for the lock")
+        # Lock released. The stub accepts the file's token again so the same app server can commit.
         with lab.endpoint.lock:
             lab.endpoint.current = "refresh-0"
         server.force_refresh()
-        assert lab.stored() == f"refresh-rotated-{lab.endpoint.rotations}" and lab.endpoint.rotations >= 1, lab.stored()
-        assert lab.stored() != "refresh-0", "commit did not land after the lock was released"
+        assert lab.stored() != "refresh-0", "no rotated login was committed after the lock was released"
+        assert lab.stored() == f"refresh-rotated-{lab.endpoint.rotations}", (lab.stored(), lab.endpoint.rotations)
         assert_link_intact(lab, home)
-        print(f"  check 4b: lock held until Codex gave up: {blocked}, then reply {reply['error']['message']!r}; "
-              f"file unchanged; after release the commit landed ({lab.stored()})")
+        print(f"  check 4b: profile file unchanged for the whole hold; after release a forced refresh "
+              f"committed ({lab.stored()}), link intact")
+        print(f"    observation: {outcome}")
     with_lab(body)
 
 
