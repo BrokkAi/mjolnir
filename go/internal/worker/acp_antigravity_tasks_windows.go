@@ -1,7 +1,7 @@
 // Port of mj-worker/src/acp/antigravity_tasks.rs: platforms without a file
 // identity.
 
-//go:build !unix
+//go:build windows
 
 package worker
 

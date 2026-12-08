@@ -1,7 +1,7 @@
 // Port of the non-Linux, non-macOS branches of
 // rename_directory_without_replacement in mj-worker/src/checkpoint.rs.
 
-//go:build !linux && !darwin
+//go:build windows
 
 package worker
 

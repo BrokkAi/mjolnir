@@ -6,8 +6,6 @@
 // `harness_launch::find_command`; Go callers use harnessinstall.FindCommand
 // directly.
 
-//go:build unix
-
 package worker
 
 import (

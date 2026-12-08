@@ -1,5 +1,3 @@
-//go:build unix
-
 // Part of the port of mj-worker/src/acp/launch.rs: the items Rust builds
 // only on Unix.
 

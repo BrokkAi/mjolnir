@@ -2,8 +2,6 @@
 
 // Parent-worker queue behind the Mjolnir sub-agent MCP server.
 
-//go:build unix
-
 package worker
 
 import (
@@ -4051,7 +4049,7 @@ func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.Sub
 func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoint) (*subagentSocketGuard, error) {
 	path := filepath.Join(root, SubagentSocket)
 	_ = os.Remove(path)
-	listener, socket, err := core.BindOwnedUnixListener(path)
+	listener, socket, err := core.BindOwnedLocalListener(path)
 	if err != nil {
 		return nil, fmt.Errorf("bind sub-agent socket %s: %w", path, err)
 	}
@@ -4070,7 +4068,7 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 			case <-ctx.Done():
 				return struct{}{}
 			}
-			stream, err := listener.Accept()
+			pending, err := listener.AcceptPending()
 			if err != nil {
 				<-slots
 				if ctx.Err() != nil {
@@ -4091,6 +4089,11 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 						slog.Error("sub-agent socket task panicked", "error", fmt.Sprint(recovered))
 					}
 				}()
+				stream, err := pending.Finish()
+				if err != nil {
+					slog.Warn("sub-agent socket authentication failed", "error", err.Error())
+					return
+				}
 				if err := subagentsServeOne(ctx, stream, service); err != nil {
 					slog.Warn("sub-agent MCP dispatch failed", "error", err.Error())
 				}

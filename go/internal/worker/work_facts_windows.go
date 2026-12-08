@@ -1,7 +1,7 @@
 // Port of mj-worker/src/work_facts.rs: the scan_processes branch for
 // platforms other than Linux and macOS.
 
-//go:build !linux && !darwin
+//go:build windows
 
 package worker
 

@@ -14,8 +14,6 @@
 // because their senders must see a receiver that is gone, and dispatch must
 // reserve command capacity before it claims durable work.
 
-//go:build unix
-
 package worker
 
 import (
@@ -33,6 +31,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1592,10 +1591,10 @@ func removeControlSocket(path, phase string) error {
 // records the `bind-socket` and `serving` startup steps. The caller must
 // accept on the listener promptly: the daemon reads the socket's existence
 // as "this worker answers".
-func publishControlSocket(root, socket string) (*net.UnixListener, *core.SocketGuard, error) {
+func publishControlSocket(root, socket string) (*core.LocalListener, *core.SocketGuard, error) {
 	RecordStartupStep(root, "bind-socket")
 	core.LogSocketOperation(socket, "before bind", nil)
-	listener, guard, err := core.BindOwnedUnixListener(socket)
+	listener, guard, err := core.BindOwnedLocalListener(socket)
 	core.LogSocketOperation(socket, "bind", err)
 	if err != nil {
 		return nil, nil, fmt.Errorf("bind worker socket %s: %w", socket, err)
@@ -1830,11 +1829,15 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	exists := statErr == nil
 	if exists {
 		core.LogSocketOperation(socket, "startup: exists", nil)
-		connection, connectErr := core.ConnectUnixStream(socket)
-		core.LogSocketOperation(socket, "startup: connect", connectErr)
-		if connectErr == nil {
-			_ = connection.Close()
-			return fmt.Errorf("a worker is already running at %s", socket)
+		// Rust probes the socket only on Unix; the lock on the root already
+		// excludes a second worker.
+		if runtime.GOOS != "windows" {
+			connection, connectErr := core.ConnectUnixStream(socket)
+			core.LogSocketOperation(socket, "startup: connect", connectErr)
+			if connectErr == nil {
+				_ = connection.Close()
+				return fmt.Errorf("a worker is already running at %s", socket)
+			}
 		}
 	} else {
 		core.LogSocketOperation(socket, "startup: absent", nil)
@@ -2501,25 +2504,42 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 
 // acceptControlConnections accepts on listener until it fails, closing it when ctx
 // ends (Rust: dropping the accept future drops the listener).
-func acceptControlConnections(ctx context.Context, listener *net.UnixListener, accepted func(*net.UnixConn)) error {
+func acceptControlConnections(ctx context.Context, listener *core.LocalListener, accepted func(net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stop()
 	defer listener.Close()
+	// A peer is authenticated off the accept loop, so one that stalls its
+	// handshake cannot hold up the others (Rust finishes each in its own task).
+	var finishing sync.WaitGroup
+	defer finishing.Wait()
 	for {
-		stream, err := listener.AcceptUnix()
+		pending, err := listener.AcceptPending()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return err
 		}
-		accepted(stream)
+		finishing.Go(func() {
+			stopPending := context.AfterFunc(ctx, func() { _ = pending.Close() })
+			stream, err := pending.Finish()
+			if !stopPending() || err != nil {
+				if err != nil && ctx.Err() == nil {
+					slog.Warn("relay socket authentication failed", "error", err)
+				}
+				if err == nil {
+					_ = stream.Close()
+				}
+				return
+			}
+			accepted(stream)
+		})
 	}
 }
 
 // acceptWorkerClients serves every relay connection on listener until
 // accepting fails.
-func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socketGuard *core.SocketGuard, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
+func acceptWorkerClients(ctx context.Context, listener *core.LocalListener, socketGuard *core.SocketGuard, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
 	defer socketGuard.Drop()
 	// The accept loop owns its connections, as Rust's JoinSet belongs to the
 	// accept future: however the loop ends (aborted, or accept failed), every
@@ -2532,7 +2552,7 @@ func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socket
 	var clients sync.WaitGroup
 	defer clients.Wait()
 	defer abortConnections()
-	err := acceptControlConnections(ctx, listener, func(stream *net.UnixConn) {
+	err := acceptControlConnections(ctx, listener, func(stream net.Conn) {
 		clients.Go(func() {
 			defer func() {
 				if payload := recover(); payload != nil {
@@ -2859,99 +2879,6 @@ func panicPayloadMessage(payload any) string {
 	default:
 		return "non-string panic payload"
 	}
-}
-
-// prepareProjectTools is the fast part of project tools. Whatever mise
-// reports missing is installed by the returned projectToolsInstall in the background;
-// the agent has already been told, so the harness starts at once. Returns
-// whether the project tools environment was applied.
-func prepareProjectTools(ctx context.Context, root string, roots []string, config *core.WorkerLaunchConfig, baseEnvironment map[string]string, status *core.Watch[preparationSnapshot], relay *RelayCell) (bool, *projectToolsInstall, error) {
-	environment := maps.Clone(baseEnvironment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	maps.Copy(environment, config.Environment)
-	applied := false
-	install, err := func() (*projectToolsInstall, error) {
-		recipes, err := projectToolsRecipeRoots(ctx, roots)
-		if err != nil {
-			return nil, err
-		}
-		if len(recipes) == 0 {
-			// Without a recipe the image's own environment (its Rust homes,
-			// PATH and tools) is left exactly as it was.
-			return nil, nil
-		}
-		if err := projectToolsApplyEnvironment(environment, roots, nil); err != nil {
-			return nil, err
-		}
-		config.Environment = maps.Clone(environment)
-		applied = true
-		if status == nil {
-			if gate, ok := ctx.Value(activePreparationKey{}).(*preparationGate); ok {
-				gate.setStep("project tools", time.Now())
-			}
-			// The running worker already owns any install in progress.
-			// Resolve the same mise runtime and PATH without starting
-			// another install.
-			mise, err := harnessinstall.EnsureMiseRuntime(ctx, environment)
-			if err != nil {
-				return nil, err
-			}
-			if err := projectToolsApplyEnvironment(environment, roots, &mise); err != nil {
-				return nil, err
-			}
-			config.Environment = environment
-			return nil, nil
-		}
-		snapshot := status.Borrow()
-		snapshot.state = core.HarnessPreparationPreparing{Step: "Install project tools", SinceMs: time.Now().UnixMilli()}
-		// Planning has no bound of its own; its threads get a local step's.
-		snapshot.stepDeadline = time.Now().Add(localPreparationStepTimeout)
-		status.SendReplace(snapshot)
-		if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
-			RecordStartupStep(root, "Install project tools")
-			return struct{}{}
-		}).Join(ctx); err != nil {
-			return nil, fmt.Errorf("record project tools startup step: %w", err)
-		}
-		// Installing mise itself (when the image has none) and asking what is
-		// missing are short; the installation proper runs after the harness
-		// starts. The preparation owner cancels this on close.
-		install, err := projectToolsPlan(ctx, root, recipes, environment)
-		if err != nil {
-			return nil, err
-		}
-		config.Environment = maps.Clone(environment)
-		if install != nil {
-			if err := install.tellAgentStarted(relay); err != nil {
-				return nil, err
-			}
-		}
-		return install, nil
-	}()
-	if err != nil {
-		logPath := filepath.Join(root, projectToolsLogFile)
-		message := fmt.Sprintf("Project tools preparation failed: %s. See %s. The session will continue.", err, logPath)
-		log, openErr := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
-		if openErr != nil {
-			slog.Warn("open project tools failure log", "error", openErr)
-		} else {
-			if _, err := log.WriteString(message + "\n"); err != nil {
-				slog.Warn("write project tools failure log", "error", err)
-			}
-			_ = log.Close()
-		}
-		var err error
-		relay.Write(func(guard *DurableRelay) {
-			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: message})
-		})
-		if err != nil {
-			return false, nil, err
-		}
-		install = nil
-	}
-	return applied, install, nil
 }
 
 // retainChangedEnvironment keeps the explicit entries and those that differ
@@ -3937,7 +3864,7 @@ func PrepareManagedHarness(ctx context.Context, config core.WorkerLaunchConfig) 
 
 // serveTerminalRelay serves a sealed or checkpoint-only relay, which has no
 // harness, until a durable failure is reported.
-func serveTerminalRelay(ctx context.Context, listener *net.UnixListener, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error, fatalReports <-chan error) error {
+func serveTerminalRelay(ctx context.Context, listener *core.LocalListener, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error, fatalReports <-chan error) error {
 	acceptContext, stopAccepting := context.WithCancel(ctx)
 	// The server owns its connections, as acceptWorkerClients does: however
 	// it returns, every connection is aborted and has exited before it does,
@@ -3954,7 +3881,7 @@ func serveTerminalRelay(ctx context.Context, listener *net.UnixListener, relay *
 	}()
 	go func() {
 		defer close(acceptDone)
-		accepted <- acceptControlConnections(acceptContext, listener, func(stream *net.UnixConn) {
+		accepted <- acceptControlConnections(acceptContext, listener, func(stream net.Conn) {
 			clients.Go(func() {
 				// A sealed session has no ACP runtime left, so compaction
 				// cannot be served here.
@@ -4010,7 +3937,7 @@ func defaultConnectionRuntime() connectionRuntime {
 
 // serveClient serves one connection with only an ACP command channel (Rust:
 // cfg(test)).
-func serveClient(ctx context.Context, stream *net.UnixConn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, commands *commandChannel, fatal chan<- error) error {
+func serveClient(ctx context.Context, stream net.Conn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, commands *commandChannel, fatal chan<- error) error {
 	runtime := defaultConnectionRuntime()
 	runtime.commands = commands
 	return serveClientWithMemory(ctx, stream, relay, dispatchWake, credentials, runtime, fatal)
@@ -4035,7 +3962,7 @@ func (f connectionFrame) disconnected() (bool, error) {
 }
 
 // serveClientWithMemory serves one relay connection until it closes.
-func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error) error {
+func serveClientWithMemory(ctx context.Context, stream net.Conn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error) error {
 	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(credentials), runtime, fatal)
 }
 
@@ -4146,7 +4073,7 @@ func daemonQueueResumed(presence *DaemonPresence, connectionID uint64, queue boo
 // stream closes, which ends any read or write in progress, no further
 // request starts, and the disconnect cleanup (releasing this connection's
 // checkpoint barriers) does not run. It returns ctx.Err() then.
-func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
+func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
 	defer stream.Close()
 	stopClosing := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stopClosing()
@@ -5250,7 +5177,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 // harness is running. ended is true when the connection went away first.
 // The reply is written without waiting for the peer, while the reply guard
 // keeps the worker's shutdown back until the answer is on the wire.
-func serveQuiesce(ctx context.Context, stream *net.UnixConn, relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc, sessionID string, mutationGuard **requestMutationGuard) (ended bool, err error) {
+func serveQuiesce(ctx context.Context, stream net.Conn, relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc, sessionID string, mutationGuard **requestMutationGuard) (ended bool, err error) {
 	// The relay protocol is strictly request-then-response per connection:
 	// whatever arrives before the answer is the peer going away or breaking it.
 	interrupted := func(frame connectionFrame) (bool, error) {

@@ -10,8 +10,6 @@
 // is appended follows the neighbouring entries rather than jsonc_parser's
 // own formatter.
 
-//go:build unix
-
 package worker
 
 import (
