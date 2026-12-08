@@ -9,6 +9,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::config::SshHostOs;
+
 /// Whether `path` starts at the POSIX root of its target. On Unix this is
 /// `Path::is_absolute`.
 pub fn is_absolute(path: &Path) -> bool {
@@ -39,8 +41,53 @@ pub fn validate_host_bare(data_root: &Path, session_id: &str) -> anyhow::Result<
 /// Whether `path` is absolute on this controller or on a session target. For
 /// records and drafts that may name either side, such as a mount source on a
 /// local or an SSH container host; the side that uses the path checks it again.
+/// A drive path is not one: a POSIX container mount source or cache directory
+/// must stay a POSIX path on every controller (see [`is_project_absolute`]).
 pub fn is_absolute_on_host_or_target(path: &Path) -> bool {
     path.is_absolute() || is_absolute(path)
+}
+
+/// The final name of a project path. A drive path splits on both `/` and `\`
+/// on every controller, where `Path::file_name` would not on a POSIX one;
+/// a drive root has none.
+pub fn project_file_name(path: &Path) -> Option<String> {
+    if !is_windows_absolute(path) {
+        return path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+    }
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    let name = &trimmed[trimmed.rfind(['/', '\\'])? + 1..];
+    (trimmed.len() > 2).then(|| name.to_owned())
+}
+
+/// The parent of a project path. A drive path is cut at its last `/` or `\`
+/// on every controller and keeps its root: the parent of `D:/.git` is `D:/`,
+/// and a drive root has no parent.
+pub fn project_parent(path: &Path) -> Option<PathBuf> {
+    if !is_windows_absolute(path) {
+        return path.parent().map(Path::to_path_buf);
+    }
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.len() <= 2 {
+        return None;
+    }
+    let cut = trimmed.rfind(['/', '\\'])?;
+    let prefix = &trimmed[..cut];
+    Some(PathBuf::from(if prefix.len() == 2 {
+        // `D:` alone is not a root: keep the separator.
+        &trimmed[..=cut]
+    } else {
+        prefix
+    }))
+}
+
+/// [`is_absolute_on_host_or_target`], or a Windows drive path: for the paths of
+/// a project, which may live on a Windows SSH target whatever this controller is.
+pub fn is_project_absolute(path: &Path) -> bool {
+    is_absolute_on_host_or_target(path) || is_windows_absolute(path)
 }
 
 /// `path` with `.` removed and `..` resolved lexically, without touching the
@@ -117,6 +164,123 @@ pub fn text(path: &Path) -> String {
     }
 }
 
+/// Whether `path` starts at a drive root of a Windows target (`C:\` or `C:/`),
+/// whatever this controller's operating system is.
+pub fn is_windows_absolute(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Whether `path` has a `..` component when read as target text. A Windows
+/// target takes both `/` and `\` as separators, so both split here on every
+/// controller; a POSIX path keeps `\` as an ordinary file name character.
+pub fn has_parent_dir_for_ssh(os: SshHostOs, path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    // Split the text rather than call `Path::components`, which would also
+    // split on `\` when this controller is Windows.
+    match os {
+        SshHostOs::Posix => text.split('/').any(|part| part == ".."),
+        SshHostOs::Windows => text.split(['/', '\\']).any(|part| part == ".."),
+    }
+}
+
+/// [`is_absolute`] for a target of the given operating system.
+pub fn is_absolute_for_ssh(os: SshHostOs, path: &Path) -> bool {
+    match os {
+        SshHostOs::Posix => is_absolute(path),
+        SshHostOs::Windows => is_windows_absolute(path),
+    }
+}
+
+/// [`text`] for a target of the given operating system: a Windows target
+/// spells every path with `\`.
+pub fn text_for_ssh(os: SshHostOs, path: &Path) -> String {
+    match os {
+        SshHostOs::Posix => text(path),
+        SshHostOs::Windows => path.to_string_lossy().replace('/', "\\"),
+    }
+}
+
+/// [`join`] for a target of the given operating system. A Windows target
+/// joins with `\`, and an absolute `relative` replaces the base.
+pub fn join_for_ssh(os: SshHostOs, base: &Path, relative: &Path) -> PathBuf {
+    match os {
+        SshHostOs::Posix => join(base, relative),
+        SshHostOs::Windows => {
+            let relative = text_for_ssh(os, relative);
+            if is_windows_absolute(Path::new(&relative)) {
+                return PathBuf::from(relative);
+            }
+            let mut joined = text_for_ssh(os, base);
+            for part in relative
+                .split('\\')
+                .filter(|part| !part.is_empty() && *part != ".")
+            {
+                if !joined.is_empty() && !joined.ends_with('\\') {
+                    joined.push('\\');
+                }
+                joined.push_str(part);
+            }
+            PathBuf::from(joined)
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssh_os_tests {
+    use super::*;
+
+    #[test]
+    fn windows_target_paths_are_read_the_same_on_every_controller() {
+        assert!(is_windows_absolute(Path::new(r"C:\Users\dev")));
+        assert!(is_windows_absolute(Path::new("d:/work")));
+        assert!(!is_windows_absolute(Path::new("/work")));
+        assert!(!is_windows_absolute(Path::new(r"C:work")));
+        assert!(!is_windows_absolute(Path::new(r"\\server\share")));
+        for escaping in [r"C:\a\..\b", "C:/a/../b", r"C:\a/..\b", r"..\x"] {
+            assert!(
+                has_parent_dir_for_ssh(SshHostOs::Windows, Path::new(escaping)),
+                "{escaping}"
+            );
+        }
+        assert!(!has_parent_dir_for_ssh(
+            SshHostOs::Windows,
+            Path::new(r"C:\a\..b\c")
+        ));
+        // A backslash is an ordinary name character on a POSIX target.
+        assert!(!has_parent_dir_for_ssh(
+            SshHostOs::Posix,
+            Path::new(r"/a\..\b")
+        ));
+        assert!(has_parent_dir_for_ssh(
+            SshHostOs::Posix,
+            Path::new("/a/../b")
+        ));
+        assert_eq!(
+            join_for_ssh(
+                SshHostOs::Windows,
+                Path::new(".local/share/hel"),
+                Path::new("workers/s1")
+            ),
+            Path::new(r".local\share\hel\workers\s1")
+        );
+        assert_eq!(
+            join_for_ssh(
+                SshHostOs::Windows,
+                Path::new(r"C:\repo"),
+                Path::new(r"D:\other")
+            ),
+            Path::new(r"D:\other")
+        );
+        assert_eq!(text_for_ssh(SshHostOs::Windows, Path::new("a/b")), r"a\b");
+        assert_eq!(text_for_ssh(SshHostOs::Posix, Path::new("a/b")), "a/b");
+    }
+}
+
 // The POSIX behavior only differs from the standard library on Windows.
 #[cfg(all(test, windows))]
 mod tests {
@@ -175,6 +339,71 @@ mod normalize_tests {
         assert!(!is_within(
             Path::new("/cache2/targets"),
             Path::new("/cache")
+        ));
+    }
+}
+
+// A POSIX container mount source or cache directory stays a POSIX path on a
+// Linux controller; only a project path may be a Windows drive path.
+#[cfg(all(test, unix))]
+mod posix_controller_tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_path_is_absolute_only_for_a_project() {
+        for path in ["C:/work", r"C:\work", r"C:\"] {
+            let path = Path::new(path);
+            assert!(!is_absolute_on_host_or_target(path), "{path:?}");
+            assert!(is_project_absolute(path), "{path:?}");
+        }
+        assert!(is_absolute_on_host_or_target(Path::new("/work")));
+        assert!(!is_project_absolute(Path::new("work")));
+        let mount = |source: &str| crate::targets::AdditionalMount {
+            source: source.into(),
+            destination: "/mnt/data".into(),
+            access: crate::targets::MountAccess::Ro,
+        };
+        assert!(crate::targets::validate_additional_mounts(&[mount("/work")]).is_ok());
+        for source in ["C:/work", r"C:\work"] {
+            assert!(
+                crate::targets::validate_additional_mounts(&[mount(source)]).is_err(),
+                "{source}"
+            );
+        }
+    }
+}
+
+// A Windows host's Git prints drive paths with `/`, and a repository can sit at a
+// drive root; the helpers read them the same on every controller.
+#[cfg(test)]
+mod project_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_path_keeps_its_root_and_reads_both_separators() {
+        for (path, parent, name) in [
+            ("D:/repo/.git", Some("D:/repo"), Some(".git")),
+            (r"D:\repo\.git", Some(r"D:\repo"), Some(".git")),
+            ("D:/.git", Some("D:/"), Some(".git")),
+            (r"D:\.git", Some(r"D:\"), Some(".git")),
+            ("D:/repo/sub/", Some("D:/repo"), Some("sub")),
+            ("D:/repo", Some("D:/"), Some("repo")),
+            ("D:/", None, None),
+            (r"D:\", None, None),
+            ("D://", None, None),
+            ("/srv/repo/.git", Some("/srv/repo"), Some(".git")),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(
+                project_parent(path).as_deref(),
+                parent.map(Path::new),
+                "{path:?}"
+            );
+            assert_eq!(project_file_name(path).as_deref(), name, "{path:?}");
+        }
+        // A parent that is a drive root is still a project path.
+        assert!(is_project_absolute(
+            &project_parent(Path::new("D:/.git")).unwrap()
         ));
     }
 }

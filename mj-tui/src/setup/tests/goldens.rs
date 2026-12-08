@@ -732,6 +732,7 @@ fn golden_machines_without_runtimes() {
         user: Some("dev".to_owned()),
         identity_file: None,
         extra_args: vec![],
+        os: Default::default(),
     };
     let machine = |host: &str| Machine::Ssh {
         ssh: ssh(host),

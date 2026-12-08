@@ -1739,6 +1739,7 @@ fn recovery_backend_locator(
                     address.as_deref().unwrap_or("unavailable.invalid")
                 ),
                 ssh_args: targets::ssh_args_with_identity(ssh_args, identity_file.as_deref()),
+                os: targets::SshHostOs::Posix,
             },
             workspace: format!(".local/share/hel/workspaces/{session_id}"),
         },
@@ -2307,6 +2308,7 @@ mod tests {
             ssh_target: Some(mj_core::targets::SshTarget {
                 destination: "builder@test-remote".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             }),
         });
         let (mut controller, mut executor) = podman_scan_controller(session.clone());

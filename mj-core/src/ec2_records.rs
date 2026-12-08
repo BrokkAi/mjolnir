@@ -133,6 +133,7 @@ mod tests {
         SshTarget {
             destination: "ubuntu@203.0.113.9".into(),
             ssh_args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            os: Default::default(),
         }
     }
 

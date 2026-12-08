@@ -1293,6 +1293,18 @@ pub fn install_worker_profile_files(
             )?;
             return Ok(());
         }
+        targets::TargetLocator::SshBare { ssh, .. } if ssh.os.is_windows() => {
+            super::windows::install_worker_over_windows_ssh(
+                executor,
+                ssh,
+                worker_root,
+                profile_home,
+                launch_config,
+                ownership,
+                profile_stage,
+            )?;
+            return Ok(());
+        }
         targets::TargetLocator::AwsEc2 { ssh, .. }
         | targets::TargetLocator::SshBare { ssh, .. } => {
             install_worker_over_ssh(
@@ -2793,6 +2805,7 @@ mod profile_archive_tests {
             &SshTarget {
                 destination: "unused".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             source,
             destination.to_str().unwrap(),
@@ -2861,6 +2874,7 @@ mod profile_archive_tests {
         let ssh = SshTarget {
             destination: "unused".into(),
             ssh_args: vec![],
+            os: Default::default(),
         };
         let (reached_tx, reached_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -3034,6 +3048,7 @@ mod profile_archive_tests {
         let ssh = SshTarget {
             destination: "unused".into(),
             ssh_args: vec![],
+            os: Default::default(),
         };
         let stage = |token: &str, bytes: &[u8]| {
             let work = format!("{PROFILE_CONTENT_STORE}/.stage-{token}");
@@ -3394,6 +3409,7 @@ mod profile_archive_tests {
                     &SshTarget {
                         destination: "unused".into(),
                         ssh_args: vec![],
+                        os: Default::default(),
                     },
                     [
                         "sh",
@@ -3412,6 +3428,7 @@ mod profile_archive_tests {
             &SshTarget {
                 destination: "unused".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             [
                 "sh",
