@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
 	"time"
 
@@ -134,17 +133,6 @@ func startLayoutsPersistence(initial map[string]core.ConversationLayout, notices
 			return api.SaveWorkspaceLayout(ctx, workspaceID, layout)
 		},
 	)
-}
-
-// conversationLayoutsEqual is ConversationLayout's derived PartialEq: an
-// absent map and an empty one are the same layout.
-func conversationLayoutsEqual(a, b core.ConversationLayout) bool {
-	return a.Focus == b.Focus &&
-		reflect.DeepEqual(a.Root, b.Root) &&
-		maps.Equal(a.Sessions, b.Sessions) &&
-		maps.Equal(a.Pins, b.Pins) &&
-		(a.Browse == nil) == (b.Browse == nil) &&
-		(a.Browse == nil || *a.Browse == *b.Browse)
 }
 
 // cloneSettingMap is a BTreeMap clone: a map sharing no value with source.
