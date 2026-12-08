@@ -568,6 +568,8 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	transaction, err := connection.Begin()
 	schemaTestMust(t, err)
 	defer transaction.Rollback()
+	// The current session writer references the later close-kind column.
+	schemaTestExec(t, transaction, "ALTER TABLE sessions ADD COLUMN close_kind TEXT;")
 	for _, c := range []struct {
 		id      string
 		policy  *string
@@ -587,6 +589,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 			schemaTestExec(t, transaction, `INSERT INTO subagent_preference(profile_id, policy) VALUES (?1, ?2)`, c.id, *c.policy)
 		}
 	}
+	schemaTestExec(t, transaction, "ALTER TABLE sessions DROP COLUMN close_kind;")
 	schemaTestExec(t, transaction, `CREATE TRIGGER interrupt_152 BEFORE INSERT ON schema_migrations WHEN NEW.version=152
              BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END;
              CREATE TRIGGER stop_at_152 BEFORE INSERT ON schema_migrations WHEN NEW.version > 152
