@@ -834,6 +834,9 @@ pub(super) fn settle_recipient_mailbox_with(
     };
     let mut removed = 0;
     for (key, row) in rows {
+        if reconcile_projected_receipt_with(connection, session_id, &key)? {
+            continue;
+        }
         let decision = settle_recipient_row(
             &row,
             disposition,
@@ -891,17 +894,19 @@ pub fn settle_mailbox_event_if_closed(
             tx.commit()?;
             return Ok(false);
         }
-        let row = tx.query_row("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", params![event_key, session_id], |row| outbox_row(row, 0)).optional()?;
-        if let Some(row) = row {
-            let decision = settle_recipient_row(
-                &row,
-                disposition,
-                state,
-                error.as_deref(),
-                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
-                &reason,
-            );
-            write_row_decision(&tx, &event_key, decision)?;
+        if !reconcile_projected_receipt_with(&tx, &session_id, &event_key)? {
+            let row = tx.query_row("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", params![event_key, session_id], |row| outbox_row(row, 0)).optional()?;
+            if let Some(row) = row {
+                let decision = settle_recipient_row(
+                    &row,
+                    disposition,
+                    state,
+                    error.as_deref(),
+                    mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
+                    &reason,
+                );
+                write_row_decision(&tx, &event_key, decision)?;
+            }
         }
         tx.commit()?;
         Ok(true)
@@ -1136,7 +1141,15 @@ pub(super) fn reconcile_projected_receipt_with(
     ).optional()?;
     let Some(row) = outbox else { return Ok(false) };
     if discarded.is_some() {
-        if !row.accepted || row.uncertain_reason.is_some() {
+        if !row.accepted
+            || row.uncertain_reason.is_some()
+            || (row
+                .failure
+                .as_deref()
+                .is_some_and(|reason| reason != MAILBOX_CLEARED_REASON)
+                && row.accepted_ordinal.is_none()
+                && row.accepted_command_id.is_none())
+        {
             write_row_decision(connection, event_key, RowDecision::Discarded)?;
         }
         return Ok(true);
@@ -1521,6 +1534,85 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_closure_reconciles_legacy_projected_receipts() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::mailbox::delivery_machine::UnattemptedDisposition;
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_LEGACY_PROJECTED_CLOSURE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mailbox_closure_reconciles_legacy_projected_receipts",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for method in ["close", "fail", "prune", "single"] {
+            for attempted in [false, true] {
+                let id = format!("{method}-{attempted}");
+                let mut session = super::super::tests::session(&id, "project");
+                session.state = SessionState::Running;
+                save_session(&session).unwrap();
+                let event = mj_core::mailbox::MailboxEvent {
+                    key: format!("subagent-message-{id}"),
+                    source: "parent".into(),
+                    wake: true,
+                    created_at_ms: 1,
+                    body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                        text: "hello".into(),
+                    },
+                };
+                let json = serde_json::to_string(&event).unwrap();
+                enqueue_mailbox_event(&event.key, &id, &json, true, true).unwrap();
+                if attempted {
+                    assert!(begin_mailbox_attempt(&event.key, "command", "attempt").unwrap());
+                }
+                let connection = open(&database_path()).unwrap();
+                connection.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,17,1)", params![id,event.key]).unwrap();
+                if method == "close" {
+                    session.state = SessionState::Stopped;
+                    save_closed_session_with_close_kind(&session, CloseKind::Close).unwrap();
+                    if !attempted {
+                        assert!(settle_mailbox_event_if_closed(&id, &event.key, "closed").unwrap());
+                    }
+                } else {
+                    connection.execute("UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id=?1", [&id]).unwrap();
+                    match method {
+                        "single" => assert!(
+                            settle_mailbox_event_if_closed(&id, &event.key, "closed").unwrap()
+                        ),
+                        _ => {
+                            settle_recipient_mailbox_with(
+                                &connection,
+                                &id,
+                                "closed",
+                                if method == "fail" {
+                                    UnattemptedDisposition::Fail
+                                } else {
+                                    UnattemptedDisposition::Prune
+                                },
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+                assert_eq!(
+                    mailbox_delivery_state_and_uncertainty(&id, &event.key).unwrap(),
+                    (MailboxDeliveryState::Accepted(17), None),
+                    "{id}"
+                );
+                let row = read_outbox_row(&connection, &event.key).unwrap().unwrap();
+                assert_eq!(row.accepted_ordinal, Some(17));
+                assert!(row.attempt_id.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn mailbox_peer_catchup_repairs_legacy_failed_receipts() {
         use crate::test_isolation::{IsolatedTest, test_name};
         const CHILD: &str = "MJ_TEST_LEGACY_PEER_FAILURE";
@@ -1539,7 +1631,7 @@ mod tests {
         let mut parent = super::super::tests::session("parent", "project");
         parent.state = SessionState::Running;
         save_session(&parent).unwrap();
-        for mode in ["archived", "running", "cleared"] {
+        for mode in ["archived", "running", "cleared", "projected-discard"] {
             let mut session = super::super::tests::session(mode, "project");
             session.state = SessionState::Running;
             let relation = super::super::tests::test_subagent("parent", mode);
@@ -1570,13 +1662,19 @@ mod tests {
                     params![event.key, reason],
                 ).unwrap();
             }
+            if mode == "projected-discard" {
+                open(&database_path()).unwrap().execute(
+                    "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES (?1,?2,?3,1)",
+                    params![mode, event.key, MAILBOX_CLEARED_REASON],
+                ).unwrap();
+            }
             assert_eq!(
                 enqueue_peer_mailbox_event(&event.key, mode, &json, true, true, mode).unwrap(),
                 Enqueued::AlreadyQueued
             );
             let connection = open(&database_path()).unwrap();
             let row = read_outbox_row(&connection, &event.key).unwrap().unwrap();
-            if mode == "cleared" {
+            if mode == "cleared" || mode == "projected-discard" {
                 assert_eq!(row.failure.as_deref(), Some(MAILBOX_CLEARED_REASON));
                 assert!(row.attempt_id.is_none());
                 assert_eq!(
