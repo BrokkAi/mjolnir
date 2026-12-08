@@ -485,6 +485,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer:
 			ssh := locator.SSH.Clone()
 			host = buildcache.CacheHost{SSH: &ssh}
+		default:
 		}
 		if cache.Host != host.Key() {
 			return errors.New("recorded native cache host changed; refusing legacy recovery")
@@ -548,6 +549,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		}
 	case resumeEnvironmentUnknown:
 		return fmt.Errorf("replacement storage was kept; retry Resume when its components are reachable: %w", environment.value)
+	default:
 	}
 	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor)
 	return err
@@ -625,8 +627,9 @@ func ownsStorageEditableContainer(locator core.TargetLocator) bool {
 		return locator.BorrowedFrom == nil
 	case core.TargetLocatorSshDocker:
 		return locator.BorrowedFrom == nil
+	default:
+		return false
 	}
-	return false
 }
 
 // Rust compares two connections with `!=`: the same kind and, for SSH, the
@@ -642,8 +645,10 @@ func targetConnectionsEqual(left core.TargetConnection, right core.TargetConnect
 			reflect.DeepEqual(left.SSH.User, other.SSH.User) &&
 			reflect.DeepEqual(left.SSH.IdentityFile, other.SSH.IdentityFile) &&
 			slices.Equal(left.SSH.ExtraArgs, other.SSH.ExtraArgs)
+	case core.TargetConnectionAws:
+		return reflect.DeepEqual(left, right)
 	}
-	return reflect.DeepEqual(left, right)
+	panic(fmt.Sprintf("unclassified target connection %T", left))
 }
 
 // The container settings a target template names, when its target can be
@@ -660,8 +665,9 @@ func replaceableContainerTemplate(template core.TargetTemplate) (core.ContainerT
 		return template.ContainerTemplate, true
 	case core.TargetTemplateSshNitro:
 		return template.ContainerTemplate, true
+	default:
+		return core.ContainerTemplate{}, false
 	}
-	return core.ContainerTemplate{}, false
 }
 
 func (c *Controller) planContainerReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor) (targets.RetainedContainer, error) {

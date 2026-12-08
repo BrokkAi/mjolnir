@@ -1011,8 +1011,9 @@ func (r *receiver) prepareLockedStage() error {
 	switch status.(type) {
 	case DestinationStatusEmpty, DestinationStatusResumablePublication:
 		return nil
+	default:
+		return errors.New("the destination changed while it was being staged; it now holds a store or a container daemon")
 	}
-	return errors.New("the destination changed while it was being staged; it now holds a store or a container daemon")
 }
 
 func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
@@ -1266,6 +1267,7 @@ func validateScopePath(scope TransferScope, relPath string, writing bool) error 
 		if !(relPath == wikiDb || relPath == wikiWal || (!writing && core.HostPathEqual(relPath, wikiShm))) {
 			return fmt.Errorf("only the session history index and its WAL are transferred: %s", relPath)
 		}
+	case TransferScopeConfig, TransferScopeHome:
 	}
 	return nil
 }
