@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -1821,8 +1822,8 @@ func (c *Controller) stopTargetAndSettle(ctx context.Context, sessionID string, 
 // Permanently destroy an inactive session and every artifact Hel owns for it.
 // External cleanup happens before the durable record is dropped so failures
 // remain visible and retryable.
-func (c *Controller) DestroySessionControlled(sessionID string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_session_controlled")
+func (c *Controller) DestroySessionControlled(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+	return c.DestroySessionControlledWith(ctx, sessionID, executor, BranchDispositionKeep)
 }
 
 // The same, with a say in what happens to the managed worktree's branch.
@@ -1832,8 +1833,9 @@ func (c *Controller) DestroySessionControlled(sessionID string, executor core.Co
 // [`super::worktree::cleanup_managed_worktree`] to take. With [`BranchDisposition::Keep`]
 // the record, the checkpoint, and the attachments go and the branch
 // stays, which is what a destroy does unless the user asks otherwise.
-func (c *Controller) DestroySessionControlledWith(sessionID string, executor core.CommandExecutor, branch BranchDisposition) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_session_controlled_with")
+func (c *Controller) DestroySessionControlledWith(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition) error {
+	_, _, err := c.DestroySessionControlledWithCheckout(ctx, sessionID, executor, branch, CheckoutDispositionRemove)
+	return err
 }
 
 // The same, with a say in whether a checkout holding uncommitted changes
@@ -1841,16 +1843,84 @@ func (c *Controller) DestroySessionControlledWith(sessionID string, executor cor
 //
 // Answers with the checkout path that was kept, so the caller can name it
 // where the person will see it.
-func (c *Controller) DestroySessionControlledWithCheckout(sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_session_controlled_with_checkout")
+func (c *Controller) DestroySessionControlledWithCheckout(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition) (string, bool, error) {
+	return c.DestroySessionControlledWithCheckoutAndLoss(ctx, sessionID, executor, branch, checkout, nil)
 }
 
-func (c *Controller) DestroySessionControlledWithCheckoutAndLoss(sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_session_controlled_with_checkout_and_loss")
+// The kept checkout's path, when a checkout was kept.
+type keptCheckout struct {
+	path string
+	kept bool
 }
 
-func (c *Controller) destroyStoppedSessionSteps(sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_stopped_session_steps")
+func (c *Controller) DestroySessionControlledWithCheckoutAndLoss(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
+	retained, err := store.RunBlocking(ctx, sessionID, "destroy stopped session", executor, func(ctx context.Context) (keptCheckout, error) {
+		path, kept, err := c.destroyStoppedSessionSteps(ctx, sessionID, executor, branch, checkout, loss)
+		return keptCheckout{path: path, kept: kept}, err
+	})
+	return retained.path, retained.kept, err
+}
+
+func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return "", false, fmt.Errorf("unknown session %s", sessionID)
+	}
+	session := *current
+	if session.State.IsActive() {
+		return "", false, fmt.Errorf("refusing to destroy active session %s", sessionID)
+	}
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	if operation != nil {
+		if err := c.CleanupPreparedMoveDestination(ctx, operation, executor); err != nil {
+			return "", false, err
+		}
+		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
+	}
+	owns, known := c.State.OwnsEnvironment(sessionID)
+	if !known {
+		return "", false, errors.New("session has no environment binding")
+	}
+	var retainedCheckout string
+	var retained bool
+	if !owns {
+		if err := stopBorrower(ctx, sessionID, &c.Config, executor); err != nil {
+			return "", false, err
+		}
+	} else {
+		retainedCheckout, retained, err = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, checkout, loss)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if err := c.removeRawLaunchRecord(&session, executor); err != nil {
+		slog.Warn("Failed to remove raw launch record during stopped session destroy; continuing",
+			"session_id", session.ID, "target_id", session.TargetTemplateID, "error", alternateErrorText(err))
+	}
+	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
+		return "", false, err
+	}
+	if err := removeSessionMirrorData(sessionID); err != nil {
+		return "", false, err
+	}
+	attachments, err := core.AttachmentStoreController(sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	if err := attachments.RemoveSessionData(); err != nil {
+		return "", false, fmt.Errorf("remove session image attachments: %w", err)
+	}
+	if err := store.DeleteSession(sessionID); err != nil {
+		return "", false, fmt.Errorf("destroy stopped session in database: %w", err)
+	}
+	c.State.Subagents.Remove(sessionID)
+	if _, err := c.State.DestroyStoppedSession(sessionID); err != nil {
+		return "", false, err
+	}
+	return retainedCheckout, retained, nil
 }
 
 // Permanently destroy a session from any state, without checkpointing
@@ -1864,37 +1934,280 @@ func (c *Controller) destroyStoppedSessionSteps(sessionID string, executor core.
 // destruction irreversible. The managed
 // checkout is removed only after target teardown succeeds; its branch
 // goes only when `branch` says so.
-func (c *Controller) ForceDestroySession(sessionID string, executor core.CommandExecutor, branch BranchDisposition) (DestroyOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::force_destroy_session")
+func (c *Controller) ForceDestroySession(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition) (DestroyOutcome, error) {
+	if !c.State.Sessions.ContainsKey(sessionID) {
+		retired, err := store.LoadRetiredHarnessSession(sessionID)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		if retired != nil {
+			if err := c.destroyRetiredHarnessSession(ctx, sessionID, executor, branch); err != nil {
+				return DestroyOutcome{}, err
+			}
+			return DestroyOutcome{}, nil
+		}
+	}
+	return c.forceDestroySessionWith(ctx, sessionID, executor, branch, store.DeleteSession)
 }
 
-func (c *Controller) ForceDestroySessionWithLoss(sessionID string, executor core.CommandExecutor, branch BranchDisposition, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::force_destroy_session_with_loss")
+func (c *Controller) ForceDestroySessionWithLoss(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
+	if loss == nil {
+		return c.ForceDestroySession(ctx, sessionID, executor, branch)
+	}
+	return c.destroySessionWithCleanup(ctx, sessionID, executor, branch, store.DeleteSession, destroyCleanupBestEffort, loss)
 }
 
-func (c *Controller) destroyRetiredHarnessSession(sessionID string, executor core.CommandExecutor, branch BranchDisposition) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_retired_harness_session")
+func (c *Controller) destroyRetiredHarnessSession(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition) error {
+	_, err := store.RunBlocking(ctx, sessionID, "destroy retired-harness session", executor, func(ctx context.Context) (struct{}, error) {
+		order, err := store.RetiredHarnessDestroyOrder(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		owner, err := store.Require(ctx, sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		admission := owner.Admission()
+		gate, _ := admission.GateAndSession()
+		for _, id := range order {
+			if err := c.destroyRetiredHarnessMember(ctx, gate, owner, id, sessionID, executor, branch); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
-func (c *Controller) stopRetiredBorrower(retired *store.RetiredHarnessSession, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::stop_retired_borrower")
+// One session of a retired-harness destroy, under its own worker permit.
+// Nested in `destroy_retired_harness_session` in Rust (the `for` body).
+func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core.RecoveryGate, owner *store.WorkerPermit, id string, sessionID string, executor core.CommandExecutor, branch BranchDisposition) error {
+	var permit *store.WorkerPermit
+	if id == sessionID {
+		permit = owner.Clone()
+	} else {
+		admission, err := gate.EnterForeground(
+			ctx,
+			id,
+			"destroy retired-harness descendant",
+			core.LifecycleOriginPerson,
+			&atomic.Bool{},
+			executor,
+		)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
+		permit, err = store.WorkerPermitAcquire(ctx, id, admission)
+		if err != nil {
+			return err
+		}
+	}
+	defer permit.Release()
+	syncExclusion, err := holdLiveSyncOnBlockingThread(ctx, permit)
+	if err != nil {
+		return err
+	}
+	defer syncExclusion.Release()
+	scoped := permit.ScopeBlocking(ctx)
+	destroyed := func() error {
+		retired, err := store.LoadRetiredHarnessSession(id)
+		if err != nil {
+			return err
+		}
+		if retired == nil {
+			return nil
+		}
+		environments, err := store.WorkerEnvironments(id)
+		if err != nil {
+			return err
+		}
+		operation, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return err
+		}
+		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+			return err
+		}
+		for _, environment := range environments {
+			if environment.OwnerSessionID == id && environment.Phase != store.EnvironmentPhaseReclaimed {
+				environmentBranch := BranchDispositionKeep
+				if id == sessionID {
+					environmentBranch = branch
+				}
+				if _, _, err := retireOwnedEnvironment(scoped, environment, &c.Config, executor, environmentBranch, CheckoutDispositionRemove); err != nil {
+					return err
+				}
+			}
+		}
+		if err := stopBorrower(scoped, id, &c.Config, executor); err != nil {
+			return err
+		}
+		if operation != nil {
+			operation.GrantedKeys = nil
+			if err := c.CleanupPreparedMoveDestination(scoped, operation, executor); err != nil {
+				return err
+			}
+		}
+		return finishRetiredSessionDestroy(id)
+	}()
+	if destroyed != nil {
+		return core.RefusalPrecondition(fmt.Sprintf(
+			"Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.", id, sessionID,
+		)).Wrap(destroyed)
+	}
+	return nil
+}
+
+func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.RetiredHarnessSession, executor core.CommandExecutor) error {
+	id := retired.SessionID
+	_, err := store.RunBlocking(ctx, id, "stop retired sub-agent", executor, func(ctx context.Context) (struct{}, error) {
+		owner, err := store.Require(ctx, id)
+		if err != nil {
+			return struct{}{}, err
+		}
+		syncExclusion, err := holdLiveSyncOnBlockingThread(ctx, owner)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer syncExclusion.Release()
+		environments, err := store.WorkerEnvironments(id)
+		if err != nil {
+			return struct{}{}, err
+		}
+		var borrowed []*store.EnvironmentRecord
+		for index := range environments {
+			if environments[index].OwnerSessionID != id {
+				borrowed = append(borrowed, &environments[index])
+			}
+		}
+		if err := stopWorkersInEnvironments(ctx, id, &c.Config, executor, borrowed); err != nil {
+			return struct{}{}, err
+		}
+		retained, err := store.RetainStoppedRetiredBorrower(id)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if retained {
+			return struct{}{}, nil
+		}
+		operation, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, finishRetiredSessionDestroy(id)
+	})
+	return err
 }
 
 func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessSession, environments []store.EnvironmentRecord, operation *core.MoveOperation, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::revoke_retired_move_credentials")
+	id := retired.SessionID
+	granted, err := store.LoadMoveGrantedKeys(id)
+	if err != nil {
+		return err
+	}
+	if granted == nil || len(granted.Keys) == 0 {
+		return nil
+	}
+	operationID, grantedKeys := granted.OperationID, granted.Keys
+
+	resolve := func(target core.TargetLocator, template string, machine *core.MachineID, runtime *core.TargetRuntimeSettings) *core.TargetsTargetLocator {
+		backend, err := targets.RecordedBackendLocator(target, id, template, runtime, machine, &c.Config)
+		if err != nil {
+			slog.Debug("could not resolve a candidate Move credential host", "session_id", id, "error", err.Error())
+			return nil
+		}
+		return &backend
+	}
+	var candidates []*core.TargetsTargetLocator
+	for index := range environments {
+		placement := &environments[index].Placement
+		if placement.Target == nil {
+			continue
+		}
+		if backend := resolve(placement.Target, placement.TargetTemplateID, placement.MachineID, placement.Runtime); backend != nil {
+			candidates = append(candidates, backend)
+		}
+	}
+	if operation != nil {
+		if operation.SourceTarget != nil {
+			var machine *core.MachineID
+			var runtime *core.TargetRuntimeSettings
+			if operation.RecoverySession != nil {
+				machine = operation.RecoverySession.MachineID
+				runtime = operation.RecoverySession.TargetRuntime
+			}
+			if backend := resolve(operation.SourceTarget, operation.SourceTargetTemplateID, machine, runtime); backend != nil {
+				candidates = append(candidates, backend)
+			}
+		}
+		prepared := operation.PreparedDestination
+		destination := operation.DestinationTarget
+		if destination == nil && prepared != nil {
+			destination = prepared.Target()
+		}
+		if destination != nil {
+			template := retired.TargetTemplateID
+			if operation.Selection.TargetTemplateID != nil {
+				template = *operation.Selection.TargetTemplateID
+			}
+			var runtime *core.TargetRuntimeSettings
+			if prepared != nil {
+				runtime = &prepared.Runtime
+			}
+			if backend := resolve(destination, template, nil, runtime); backend != nil {
+				candidates = append(candidates, backend)
+			}
+		}
+	}
+	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor)
+	var revoked []core.GrantedMoveKey
+	for _, key := range grantedKeys {
+		if !slices.ContainsFunc(remaining, func(left core.GrantedMoveKey) bool { return reflect.DeepEqual(left, key) }) {
+			revoked = append(revoked, key)
+		}
+	}
+	// Commit successful revocations before retiring hosts. A later teardown
+	// retry may no longer be able to reach them.
+	if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, now()); err != nil {
+		return err
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("could not revoke all temporary Move SSH credentials for session %s", id)
+	}
+	return nil
 }
 
-func (c *Controller) forceDestroySessionWith(sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error) (DestroyOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::force_destroy_session_with")
+func (c *Controller) forceDestroySessionWith(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error) (DestroyOutcome, error) {
+	return c.destroySessionWithCleanup(ctx, sessionID, executor, branch, deleteArg, destroyCleanupBestEffort, nil)
 }
 
 // Automatic child stopping must prove teardown before forgetting its worker.
-func (c *Controller) StopSubagent(sessionID string, executor core.CommandExecutor) (DestroyOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::stop_subagent")
+func (c *Controller) StopSubagent(ctx context.Context, sessionID string, executor core.CommandExecutor) (DestroyOutcome, error) {
+	if !c.State.Sessions.ContainsKey(sessionID) {
+		retired, err := store.LoadRetiredHarnessSession(sessionID)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		if retired != nil {
+			if err := c.stopRetiredBorrower(ctx, retired, executor); err != nil {
+				return DestroyOutcome{}, err
+			}
+			return DestroyOutcome{}, nil
+		}
+	}
+	return c.destroySessionWithCleanup(ctx, sessionID, executor, BranchDispositionKeep, store.DeleteSession, destroyCleanupRequired, nil)
 }
 
-func (c *Controller) destroySessionWithCleanup(sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error, cleanup destroyCleanup, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::destroy_session_with_cleanup")
+func (c *Controller) destroySessionWithCleanup(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error, cleanup destroyCleanup, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
+	outcome, err := c.forceDestroySessionSteps(ctx, sessionID, executor, branch, deleteArg, cleanup, loss)
+	if err != nil {
+		c.settleFailedDestroy(sessionID)
+	}
+	return outcome, err
 }
 
 // A destroy that stopped partway leaves a record whose worker it may have
@@ -1903,15 +2216,222 @@ func (c *Controller) destroySessionWithCleanup(sessionID string, executor core.C
 // reconnecting a relay proxy to the worker it stopped (I2-9). The target
 // stays recorded, and the next destroy finishes the removal.
 func (c *Controller) settleFailedDestroy(sessionID string) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::settle_failed_destroy")
+	record := c.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return
+	}
+	if !record.State.IsActive() || record.State == core.SessionStateError {
+		return
+	}
+	previous := *record
+	mutable := c.State.Sessions.GetMut(sessionID)
+	mutable.State = core.SessionStateError
+	mutable.UpdatedAt = now()
+	if err := persistSessionRecordTransitionOrRestore(
+		&c.State,
+		sessionID,
+		&previous,
+		"persist the failed destroy",
+		store.SaveLifecycleSession,
+	); err != nil {
+		slog.Warn("could not record a failed destroy", "session_id", sessionID, "error", alternateErrorText(err))
+	}
 }
 
-func (c *Controller) forceDestroySessionSteps(sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error, cleanup destroyCleanup, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::force_destroy_session_steps")
+func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, deleteArg func(string) error, cleanup destroyCleanup, loss *ConfirmedTargetLoss) (DestroyOutcome, error) {
+	return store.RunBlocking(ctx, sessionID, "force destroy session steps", executor, func(ctx context.Context) (DestroyOutcome, error) {
+		owner, err := store.Require(ctx, sessionID)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		syncExclusion, err := holdLiveSyncOnBlockingThread(ctx, owner)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		defer syncExclusion.Release()
+		if err := owner.VerifyCachedTarget(&c.State); err != nil {
+			return DestroyOutcome{}, err
+		}
+		current := c.State.Sessions.GetShared(sessionID)
+		if current == nil {
+			return DestroyOutcome{}, fmt.Errorf("unknown session %s", sessionID)
+		}
+		session := *current
+		// Reachable workers may still hold the last refreshed source grant.
+		placementGone := loss != nil && loss.StillMatches(&session, &c.Config)
+		retired := func() error {
+			if placementGone {
+				return nil
+			}
+			pending, err := store.PendingRetiredLogins(sessionID)
+			if err != nil {
+				return err
+			}
+			if len(pending) == 0 {
+				return nil
+			}
+			spec, err := c.ReconnectCommand(sessionID)
+			if err != nil {
+				return err
+			}
+			client, err := sessionruntime.ConnectRelayClient(ctx, &spec, sessionID)
+			if err != nil {
+				return err
+			}
+			_, drained := sessionruntime.DrainRetiredLogins(
+				ctx,
+				client,
+				pending,
+				func(id string) (*core.HarnessProfile, bool) {
+					profile, ok := c.Config.Profiles[id]
+					if !ok {
+						return nil, false
+					}
+					return &profile, true
+				},
+				func(operationID string) error { return store.ClearPendingRetiredLogin(sessionID, operationID) },
+				func(operationID string) (bool, error) {
+					active, err := store.RetiredLoginMoveActive(sessionID, operationID)
+					return !active, err
+				},
+			)
+			detached := client.Detach(ctx)
+			if drained != nil {
+				return drained
+			}
+			return detached
+		}()
+		if retired != nil {
+			slog.Warn("could not adopt retired logins before destroy", "session_id", sessionID, "error", retired.Error())
+		}
+		var outcome DestroyOutcome
+		operation, err := store.LoadMoveOperation(sessionID)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		if operation != nil {
+			if _, err := outcome.cleanup(
+				c.CleanupPreparedMoveDestination(ctx, operation, executor),
+				&session,
+				"prepared Move destination",
+				cleanup,
+				executor,
+			); err != nil {
+				return DestroyOutcome{}, err
+			}
+			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
+		}
+		owns, known := c.State.OwnsEnvironment(sessionID)
+		if !known {
+			return DestroyOutcome{}, errors.New("session has no environment binding")
+		}
+		var environmentCleanup error
+		switch {
+		case !owns:
+			environmentCleanup = stopBorrower(ctx, sessionID, &c.Config, executor)
+		case loss != nil:
+			_, _, environmentCleanup = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, CheckoutDispositionRemove, loss)
+		default:
+			environmentCleanup = destroySessionEnvironments(ctx, &session, &c.Config, executor, branch)
+		}
+		if _, err := outcome.cleanup(environmentCleanup, &session, "session environment", cleanup, executor); err != nil {
+			return DestroyOutcome{}, err
+		}
+		if _, err := outcome.cleanup(c.removeRawLaunchRecord(&session, executor), &session, "raw launch record", cleanup, executor); err != nil {
+			return DestroyOutcome{}, err
+		}
+		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
+			return DestroyOutcome{}, err
+		}
+		if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, session.Checkpoint); err != nil {
+			return DestroyOutcome{}, err
+		}
+		if warnings, err := CleanupSessionHostSnapshotCache(sessionID, executor); err != nil {
+			slog.Warn("could not list host snapshot cache entries during Destroy",
+				"session_id", sessionID, "error", alternateErrorText(err))
+		} else {
+			outcome.Warnings = append(outcome.Warnings, warnings...)
+		}
+		if err := removeSessionMirrorData(sessionID); err != nil {
+			return DestroyOutcome{}, err
+		}
+		attachments, err := core.AttachmentStoreController(sessionID)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		if err := attachments.RemoveSessionData(); err != nil {
+			return DestroyOutcome{}, fmt.Errorf("remove session image attachments: %w", err)
+		}
+		if err := deleteArg(sessionID); err != nil {
+			return DestroyOutcome{}, fmt.Errorf("force destroy session in database: %w", err)
+		}
+		c.State.Subagents.Remove(sessionID)
+		if _, err := c.State.DestroySessionForce(sessionID); err != nil {
+			return DestroyOutcome{}, err
+		}
+		return outcome, nil
+	})
 }
 
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::remove_raw_launch_record")
+	if c.State.Subagents.ContainsKey(session.ID) ||
+		session.ManagedWorktree != nil ||
+		(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+		return nil
+	}
+	if session.ProjectDirectory == nil {
+		return nil
+	}
+	projectDirectory := *session.ProjectDirectory
+	template, ok := c.Config.Targets[session.TargetTemplateID]
+	if !ok {
+		return nil
+	}
+	switch template := template.(type) {
+	case core.TargetTemplateLocalBare:
+		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
+			return nil
+		}
+		if resolved, err := core.ResolveLocalDirectory(projectDirectory, executor); err == nil && resolved.PlainDirectory {
+			return nil
+		}
+		git := executorGitLocal(executor)
+		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
+	case core.TargetTemplateSshBare:
+		// GAP: Rust returns early for a Windows host (`ssh.os.is_windows()`);
+		// the Go `core.SshConnection` has no host OS yet. A Windows session
+		// runs in the attached checkout and never wrote a launch record.
+		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
+			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
+		})
+		if !valid {
+			return fmt.Errorf("invalid session id %s for remote raw launch record removal", core.RustDebugString(session.ID))
+		}
+		script := "dir=$1; id=$2; " +
+			"[ -d \"$dir\" ] || exit 0; " +
+			"common=$(git -C \"$dir\" rev-parse --git-common-dir 2>/dev/null) || exit 0; " +
+			"case \"$common\" in /*) ;; *) common=\"$dir/$common\" ;; esac; " +
+			"rm -f \"$common/mj/sessions/$id/launch\"; " +
+			"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		spec := core.SSHCommandOwned(core.SshTrafficClassControl, &ssh, []string{
+			"sh",
+			"-c",
+			script,
+			"mj-remove-launch",
+			projectDirectory,
+			session.ID,
+		})
+		output, err := executor.Execute(&spec)
+		if err != nil {
+			return fmt.Errorf("remove remote raw launch record: %w", err)
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		}
+		return nil
+	}
+	return nil
 }
 
 func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, executor core.CommandExecutor) error {

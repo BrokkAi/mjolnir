@@ -2431,7 +2431,7 @@ func installPendingSessionwiki(config *ReceiverConfig, pending string, replaceEx
 // another process has it open. Switching a WAL database to rollback-journal
 // mode needs the lock that every other WAL connection prevents, so success
 // means no other connection exists.
-func lockExistingSessionwiki(path string) (connection *store.Connection, failure error) {
+func lockExistingSessionwiki(path string) (*store.Connection, error) {
 	inUse := func(cause error) error {
 		return fmt.Errorf("destination session history index is currently in use by another process; stop standalone sessionwiki or retry (%v)", cause)
 	}
@@ -2439,34 +2439,34 @@ func lockExistingSessionwiki(path string) (connection *store.Connection, failure
 	if err != nil {
 		return nil, inUse(err)
 	}
-	defer func() {
-		if failure != nil {
-			_ = connection.Close()
-		}
-	}()
+	// The connection goes with a failure, as dropping it does.
+	fail := func(err error) (*store.Connection, error) {
+		_ = connection.Close()
+		return nil, err
+	}
 	if _, err := connection.Exec("PRAGMA busy_timeout = 200"); err != nil {
-		return nil, inUse(err)
+		return fail(inUse(err))
 	}
 	if _, err := connection.Exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;"); err != nil {
-		return nil, inUse(err)
+		return fail(inUse(err))
 	}
 	var mode string
 	if err := connection.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
-		return nil, inUse(err)
+		return fail(inUse(err))
 	}
 	if strings.EqualFold(mode, "wal") {
 		if _, err := connection.Exec("ROLLBACK;"); err != nil {
-			return nil, inUse(err)
+			return fail(inUse(err))
 		}
 		var next string
 		if err := connection.QueryRow("PRAGMA journal_mode = DELETE").Scan(&next); err != nil {
-			return nil, inUse(err)
+			return fail(inUse(err))
 		}
 		if strings.EqualFold(next, "wal") {
-			return nil, errors.New("destination session history index is currently in use by another process; stop standalone sessionwiki or retry")
+			return fail(errors.New("destination session history index is currently in use by another process; stop standalone sessionwiki or retry"))
 		}
 		if _, err := connection.Exec("BEGIN EXCLUSIVE;"); err != nil {
-			return nil, inUse(err)
+			return fail(inUse(err))
 		}
 	}
 	return connection, nil

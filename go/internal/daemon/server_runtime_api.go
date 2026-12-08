@@ -50,6 +50,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -2670,16 +2671,61 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 
 // Whether a session in this state may have a worker running its turn.
 func recordMayBeRunning(state core.SessionState) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs record_may_be_running")
+	switch state {
+	case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
+		return true
+	}
+	return false
 }
 
 func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (map[string]any, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs pending_spawn_entries")
+	type spawnRequest struct {
+		id       string
+		taskName string
+	}
+	var requests []spawnRequest
+	if snapshot != nil {
+		for _, request := range *snapshot.SubagentRequests.Get() {
+			switch action := request.Action.(type) {
+			case core.SubagentToolActionSpawn:
+				requests = append(requests, spawnRequest{request.RequestID, action.TaskName})
+			case core.SubagentToolActionSpawnOrchestrator:
+				requests = append(requests, spawnRequest{request.RequestID, action.TaskName})
+			}
+		}
+	}
+	if len(requests) == 0 {
+		return map[string]any{}, nil
+	}
+	return apiBlocking(ctx, "read pending spawns", func() (map[string]any, error) {
+		pending := map[string]any{}
+		for _, request := range requests {
+			entry := jsonvalue.Object{
+				{Key: "request_id", Value: request.id},
+				{Key: "task_name", Value: request.taskName},
+				{Key: "status", Value: "pending_registration"},
+			}
+			if _, stored, err := store.LoadDelegation(parent, request.id); err != nil {
+				return nil, err
+			} else if stored != nil {
+				if !stored.Result.IsError {
+					continue
+				}
+				entry.Set("status", "failed")
+				entry.Set("error", stored.Result.Message)
+			}
+			pending[request.id] = entry
+		}
+		return pending, nil
+	})
 }
 
 // The liveness a connected worker view publishes; without one it is unknown.
 func livenessOf(view *client.ManagedSessionView) core.Liveness {
-	panic("unported: mj-daemon/src/server_runtime/api.rs liveness_of")
+	if view != nil && view.Connected && view.Snapshot != nil {
+		return core.Liveness{Known: true, Liveness: view.Snapshot.Operational.Get().WorkLiveness}
+	}
+	return core.Liveness{Known: false}
 }
 
 // Lists profiles that could not be checked, each with its reason.
@@ -2687,7 +2733,11 @@ func formatUnavailableReasons(unavailable []struct {
 	V0 string
 	V1 string
 }) string {
-	panic("unported: mj-daemon/src/server_runtime/api.rs format_unavailable_reasons")
+	parts := make([]string, 0, len(unavailable))
+	for _, entry := range unavailable {
+		parts = append(parts, fmt.Sprintf("%s (%s)", entry.V0, entry.V1))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // Whether the parent turn that received a child's report has ended: the
@@ -2696,7 +2746,16 @@ func formatUnavailableReasons(unavailable []struct {
 // that is idle with the event delivered ended the turn it was delivered in;
 // one with the event still waiting is about to run it.
 func reportTurnEnded(key string, acceptedOrdinal *uint64, parent *core.ManagedSessionSnapshot) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs report_turn_ended")
+	if acceptedOrdinal == nil || parent == nil {
+		return false
+	}
+	operational := parent.Operational.Get()
+	_, idle := parent.Materialized.Execution.(core.MaterializedExecutionStateIdle)
+	return operational.LatestOrdinal >= *acceptedOrdinal &&
+		!slices.Contains(operational.UndeliveredMailboxEventKeys, key) &&
+		idle &&
+		parent.Materialized.ActiveTurn == nil &&
+		len(parent.Materialized.QueuedPrompts) == 0
 }
 
 // What a child owes before its report can go to the parent, after the prompt
@@ -2737,7 +2796,46 @@ func (ReportNudgeHolding) isReportNudge()      {}
 // Every worker's oracle path heads a report "answered" only for the state
 // `completed`, so the notice carries the question's outcome as its state.
 func failedDeliveryNotice(inputs *inputProgress, child *notificationChildSnapshot, failed *failedDelivery) (store.FailedDeliveryNotice, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs failed_delivery_notice")
+	id := child.relation.ChildSessionID
+	if child.relation.Kind == core.SubagentKindOracle {
+		entry := jsonvalue.Object{
+			{Key: "oracle", Value: true},
+			{Key: "child_session_id", Value: id},
+			{Key: "task_name", Value: child.relation.TaskName},
+			{Key: "state", Value: "not-delivered"},
+			{Key: "finished", Value: false},
+			{Key: "failure", Value: jsonvalue.Object{
+				{Key: "kind", Value: "question_not_delivered"},
+				{Key: "summary", Value: fmt.Sprintf("Your question was not delivered: %s. Ask again with ask_oracle.", strings.TrimRight(failed.Error, "."))},
+			}},
+			{Key: "message_deliveries", Value: []any{failed.Delivery}},
+			{Key: "output", Value: nil},
+			{Key: "report_dir", Value: nil},
+		}
+		report, err := finishedReportOf(&entry)
+		if err != nil {
+			return store.FailedDeliveryNotice{}, err
+		}
+		return store.FailedDeliveryNotice{RequestID: failed.RequestID, Report: report}, nil
+	}
+	entry := &jsonvalue.Object{
+		{Key: "child_session_id", Value: id},
+		{Key: "child_name", Value: liveChildName(child.record, child.relation.TaskName)},
+		{Key: "task_name", Value: child.relation.TaskName},
+		{Key: "state", Value: child.state},
+		{Key: "finished", Value: false},
+		{Key: "message_deliveries", Value: []any{failed.Delivery}},
+		{Key: "output", Value: nil},
+		{Key: "report_dir", Value: nil},
+	}
+	inputs.AnnotatePending(id, entry)
+	markParked(entry, child.record)
+	markPromptable(entry, child.state, &child.progress, child.record)
+	report, err := finishedReportOf(entry)
+	if err != nil {
+		return store.FailedDeliveryNotice{}, err
+	}
+	return store.FailedDeliveryNotice{RequestID: failed.RequestID, Report: report}, nil
 }
 
 // What makes a child's finish new for its parent. A failed message delivery
@@ -2745,7 +2843,20 @@ func failedDeliveryNotice(inputs *inputProgress, child *notificationChildSnapsho
 // notice of its own (#1459), so a failure never hides, moves or repeats a
 // finish.
 func finishIdentity(state string, output *string, progress *childProgress) core.SubagentFinishIdentity {
-	panic("unported: mj-daemon/src/server_runtime/api.rs finish_identity")
+	if progress.wakeError == nil && progress.FinishedSpan != nil {
+		return core.SubagentFinishIdentity{
+			Kind:             core.SubagentFinishIdentityTurn,
+			StartPosition:    progress.FinishedSpan.V0,
+			CompletedOrdinal: progress.FinishedSpan.V1,
+			State:            state,
+		}
+	}
+	return core.SubagentFinishIdentity{
+		Kind:                 core.SubagentFinishIdentityTerminal,
+		State:                state,
+		Detail:               output,
+		LastCompletedOrdinal: progress.LastCompletedOrdinal,
+	}
 }
 
 // Classify a child session and choose the output its parent reads.
@@ -2767,14 +2878,165 @@ func finishIdentity(state string, output *string, progress *childProgress) core.
 // trees inside one container (#1087). This is the projection the daemon's own
 // viewer applies, down to leaving a record that already says `Stopped` alone.
 func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, finishedTurnMessage *string, closing bool, progress *childProgress) (string, *string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs subagent_status")
+	// A close the daemon admitted owns this child until it finishes, the same
+	// rule `resolve_wait` applies to a session-level wait: a close ends
+	// nothing. It is read before anything else for the same reason it is there,
+	// so a child that had finished — or had failed to start — is not reported
+	// as something the parent is done with while its teardown is still running.
+	// A record that already settled to `Stopped` is left alone, exactly as the
+	// daemon's viewer projection leaves it.
+	if record != nil && record.State == core.SessionStateStartupCleanup {
+		return "stopping", record.LastError, false
+	}
+	if closing && record != nil && record.State != core.SessionStateStopped {
+		return "stopping", nil, false
+	}
+	// A closed child is stopped, whatever its first prompt did. The close
+	// cleared the launch failure from the record, so a failed first prompt's
+	// message would otherwise replace it, keep the child `error`, and reach
+	// the parent as a second failure (#1321). A stopped record that holds an
+	// error is a failed resume, which still reports below.
+	if record != nil && record.IsCleanlyStopped() {
+		return "stopped", nil, true
+	}
+	// A record that failed to start holds the cause; the follow-up's own
+	// message only says that the session would not take a prompt, which is
+	// the symptom. Prefer the cause when there is one, and keep the follow-up
+	// message for a session whose record is fine and whose first prompt or
+	// selector was the thing that failed.
+	var recordedCause *string
+	if record != nil && record.State == core.SessionStateError {
+		recordedCause = record.LastError
+	}
+	if failed, ok := start.(sessionruntime.StartStatusFailed); ok {
+		cause := failed.Message
+		if recordedCause != nil {
+			cause = *recordedCause
+		}
+		return "error", &cause, true
+	}
+	// A failed wake owns the output even when an earlier turn delivered a report.
+	if record != nil && record.State == core.SessionStateParked && progress.wakeError != nil {
+		if state, reason, found := childStateFailureOutput(progress.state); found {
+			return state, &reason, true
+		}
+	}
+	_, startPending := start.(sessionruntime.StartStatusPending)
+	var lifecycle *core.SessionState
+	if record != nil {
+		lifecycle = &record.State
+	}
+	// A parked child's worker was stopped only once it was idle, and nothing
+	// can move its stored projection until it is started again, so it is
+	// idle whatever that projection last said.
+	idle := func(summary *core.MaterializedSessionSummary) bool {
+		_, executionIdle := summary.Execution.(core.MaterializedExecutionStateIdle)
+		return (lifecycle != nil && *lifecycle == core.SessionStateParked) || executionIdle
+	}
+	if lifecycle != nil {
+		switch *lifecycle {
+		case core.SessionStateError:
+			return "error", recordedCause, true
+		case core.SessionStateLost:
+			return "lost", nil, true
+		case core.SessionStateStopped, core.SessionStateDestroyedWithDataLoss:
+			return "stopped", nil, true
+		case core.SessionStateClosing, core.SessionStateDestroying:
+			return "stopping", nil, false
+		case core.SessionStateProvisioning:
+			if summary == nil || startPending {
+				return "preparing", nil, false
+			}
+		}
+	} else {
+		return "stopped", nil, true
+	}
+	if startPending {
+		return "running", nil, false
+	}
+	if summary == nil {
+		return "preparing", nil, false
+	}
+	if !idle(summary) {
+		return "running", summary.LastAgentMessage, false
+	}
+	// An idle child is not done while the parent's newest prompt is
+	// unanswered, which is how it looks until the store catches up
+	// with a prompt just given, or while it still owes its report and
+	// Mjolnir is reminding it.
+	var submitted *uint64
+	if status, ok := start.(sessionruntime.StartStatusSubmitted); ok {
+		turnID := status.TurnID
+		submitted = &turnID
+	}
+	owesReport := false
+	switch progress.Report.(type) {
+	case core.ReportStatePending, core.ReportStateHeld:
+		owesReport = true
+	}
+	switch progress.state.(type) {
+	case childStateWaitingForWorker, childStateDeciding, childStateRetryOwed:
+		return "running", summary.LastAgentMessage, false
+	}
+	if progress.awaitingPrompt(submitted) || owesReport {
+		return "running", summary.LastAgentMessage, false
+	}
+	if selected, ok := progress.reportView.(childReportSelectionSelected); ok && selected.value != nil {
+		if state, reason, found := childStateFailureOutput(progress.state); found {
+			return state, &reason, true
+		}
+	}
+	if delivered, ok := progress.Report.(core.ReportStateDelivered); ok {
+		message := delivered.Message
+		return "completed", &message, true
+	}
+	if state, reason, found := childStateFailureOutput(progress.state); found {
+		return state, &reason, true
+	}
+	var message *string
+	switch selection := progress.reportView.(type) {
+	case childReportSelectionSelected:
+		if selection.value != nil {
+			message = selection.value.FinalMessage
+		}
+	case childReportSelectionUnloaded:
+		message = finishedTurnMessage
+		if message == nil {
+			message = summary.LastAgentMessage
+		}
+	}
+	return "completed", message, true
 }
 
 // A child's turns as the readers see them (the committed snapshot, or the
 // store in a process without the writer): the completion ordinal of its last
 // finished turn, and whether a turn is running now.
 func loadChildTurns(childID string) (*uint64, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs load_child_turns")
+	var state *store.MaterializedTurnState
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return nil, false, err
+	}
+	if committed != nil {
+		if turn := committed.Turns.GetShared(childID); turn != nil {
+			held := turn.State
+			state = &held
+		}
+	} else {
+		state, err = store.LoadMaterializedTurnOutcome(childID)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if state == nil {
+		return nil, false, nil
+	}
+	var last *uint64
+	if state.LastTurnOutcome != nil {
+		ordinal := state.LastTurnOutcome.CompletedOrdinal
+		last = &ordinal
+	}
+	return last, state.ActiveTurn != nil, nil
 }
 
 // What a reconcile found for each of a parent's children.
@@ -2900,12 +3162,37 @@ func (childStateFailed) isChildState()           {}
 
 // Rust: `ChildState::from_login_verdict`.
 func childStateFromLoginVerdict(profileID string, verdict core.LoginFailureVerdict, detail string) childState {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildState::from_login_verdict")
+	var reason string
+	switch verdict := verdict.(type) {
+	case core.LoginFailureVerdictDeciding:
+		return childStateDeciding{}
+	case core.LoginFailureVerdictRefused:
+		return childStateRefused{profileID: profileID}
+	case core.LoginFailureVerdictRetryOwed:
+		return childStateRetryOwed{}
+	case core.LoginFailureVerdictRenewed:
+		reason = "the login was renewed after this authentication failure"
+	case core.LoginFailureVerdictUnrefused:
+		reason = fmt.Sprintf("a refusal of the current login was not established (%s)", verdict.Reason)
+	default:
+		panic(fmt.Sprintf("unhandled login failure verdict %T", verdict))
+	}
+	return childStateRetryableFailure{
+		reason: fmt.Sprintf("For profile %s, %s. Use `send_message` to continue the child with its current credentials. The original error was %s", profileID, reason, detail),
+	}
 }
 
 // Rust: `ChildState::failure_output`.
 func childStateFailureOutput(self childState) (string, string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildState::failure_output")
+	switch state := self.(type) {
+	case childStateRefused:
+		return "failed", fmt.Sprintf("profile %s: %s", state.profileID, core.LoginInvalidReason(state.profileID)), true
+	case childStateRetryableFailure:
+		return "failed", state.reason, true
+	case childStateFailed:
+		return state.state, state.reason, true
+	}
+	return "", "", false
 }
 
 // Whether the child still owes its initial answer or the parent's newest
@@ -2913,19 +3200,71 @@ func childStateFailureOutput(self childState) (string, string, bool) {
 // acceptance exists; only a recorded finished turn can end that wait.
 // `submitted` is the first prompt's ordinal while startup remembers it.
 func (c *childProgress) awaitingPrompt(submitted *uint64) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildProgress::awaiting_prompt")
+	if c.LastCompletedOrdinal == nil {
+		return true
+	}
+	ordinals := make([]uint64, 0, 2)
+	if c.AwaitedOrdinal != nil {
+		ordinals = append(ordinals, *c.AwaitedOrdinal)
+	}
+	if submitted != nil {
+		ordinals = append(ordinals, *submitted)
+	}
+	return slices.ContainsFunc(ordinals, func(ordinal uint64) bool {
+		return c.Answer == nil || !c.Answer.Answers(ordinal)
+	})
 }
 
 func (c *childProgress) reportSpan() (uint64, uint64, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildProgress::report_span")
+	switch selection := c.reportView.(type) {
+	case childReportSelectionSelected:
+		if selection.value == nil {
+			return 0, 0, false
+		}
+		return selection.value.TurnStartPosition, selection.value.CompletedOrdinal, true
+	case childReportSelectionUnloaded:
+		if c.FinishedSpan == nil {
+			return 0, 0, false
+		}
+		return c.FinishedSpan.V0, c.FinishedSpan.V1, true
+	}
+	return 0, 0, false
 }
 
 func applyProjectedChildReport(progress *childProgress, view *store.ChildReportView, deliveries []store.ProjectedMailboxDelivery) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs apply_projected_child_report")
+	progress.unansweredEventKeys = nil
+	for _, delivery := range deliveries {
+		if delivery.Status == core.ProjectedMailboxStatusUnanswered && delivery.FromParent {
+			progress.unansweredEventKeys = append(progress.unansweredEventKeys, delivery.EventKey)
+		}
+	}
+	if view != nil {
+		isCurrent := progress.Answer != nil && progress.Answer.CommandID == view.CommandID
+		if view.Handback != nil {
+			progress.Report = core.ReportStateDelivered{Message: view.Handback.Message}
+		} else if !isCurrent {
+			progress.Report = core.ReportStateFallback{}
+		}
+		held := *view
+		progress.reportView = childReportSelectionSelected{value: &held}
+		return
+	}
+	progress.reportView = childReportSelectionSelected{value: nil}
 }
 
 func synthesizedChildSummary(id string, execution core.MaterializedExecutionState) core.MaterializedSessionSummary {
-	panic("unported: mj-daemon/src/server_runtime/api.rs synthesized_child_summary")
+	return core.MaterializedSessionSummary{
+		SessionID:                         id,
+		AppliedEventOrdinal:               0,
+		LastActivityAtMs:                  nil,
+		Execution:                         execution,
+		SessionTitle:                      nil,
+		LastAgentMessage:                  nil,
+		LastUserMessage:                   nil,
+		LastAgentMessageFollowsLastUser:   false,
+		AgentMessageLatestContentOrdinals: []uint64{},
+		InterruptionEventOrdinals:         []uint64{},
+	}
 }
 
 // The facts a child's progress reads, whichever snapshot they came from.
@@ -2941,31 +3280,148 @@ type childProgressFacts struct {
 // The one assembly rule for a child's progress. Committed records and store
 // snapshots both supply the same facts, so the two paths cannot disagree.
 func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) childProgress {
-	panic("unported: mj-daemon/src/server_runtime/api.rs assemble_child_progress")
+	var inFlight []string
+	if facts.active != nil {
+		inFlight = append(inFlight, facts.active.CommandID)
+	}
+	var finishedSpan *struct {
+		V0 uint64
+		V1 uint64
+	}
+	var lastCompleted *uint64
+	if facts.last != nil {
+		if facts.last.TurnStartPosition != nil {
+			finishedSpan = &struct {
+				V0 uint64
+				V1 uint64
+			}{*facts.last.TurnStartPosition, facts.last.CompletedOrdinal}
+		}
+		ordinal := facts.last.CompletedOrdinal
+		lastCompleted = &ordinal
+	}
+	var answer *core.MaterializedTurnOutcome
+	if facts.last != nil {
+		held := *facts.last
+		answer = &held
+	}
+	return childProgress{
+		reportView:           childReportSelectionUnloaded{},
+		unansweredEventKeys:  nil,
+		FinishedSpan:         finishedSpan,
+		LastCompletedOrdinal: lastCompleted,
+		Report:               core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, core.EpochMillis()),
+		AwaitedOrdinal:       facts.report.AwaitedOrdinal,
+		Answer:               answer,
+		state:                childStateNoFailure{},
+		wakeError:            facts.wakeError,
+		failureMessage:       facts.failureMessage,
+		ReportDir:            facts.report.ReportDir,
+	}
 }
 
 // Derive one child's progress from a store snapshot.
 func childProgressFromSnapshot(snapshot *store.ChildProgressSnapshot, liveness *core.Liveness) childProgress {
-	panic("unported: mj-daemon/src/server_runtime/api.rs child_progress_from_snapshot")
+	var active *core.MaterializedTurn
+	var last *core.MaterializedTurnOutcome
+	if snapshot.TurnState != nil {
+		active, last = snapshot.TurnState.ActiveTurn, snapshot.TurnState.LastTurnOutcome
+	}
+	var wakeError *string
+	if message, found := childWakeError(snapshot.Session); found {
+		wakeError = &message
+	}
+	return assembleChildProgress(childProgressFacts{
+		handbackTool: snapshot.Subagent != nil && snapshot.Subagent.HandbackTool,
+		report:       &snapshot.Report,
+		active:       active,
+		last:         last,
+		wakeError:    wakeError,
+		// `child_snapshots` immediately applies
+		// `ChildReportSelection::Selected`, so `resolve_child_states` reads
+		// `view.final_message` from `ChildReportView` directly; duplicating
+		// the failed turn's body here would retain a second copy on every
+		// listing and reconciliation.
+		failureMessage: nil,
+	}, liveness)
 }
 
 // A failed wake owns the failure even if an earlier turn delivered a report.
 func childWakeError(record *core.SessionRecord) (string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs child_wake_error")
+	if record == nil || record.State != core.SessionStateParked || record.LastError == nil {
+		return "", false
+	}
+	return *record.LastError, true
 }
 
 // One child's entry in a parent notification. A handback is already within the
 // cap; a last message that stands in for one is not, so every output is
 // bounded here and marked when it was cut.
 func waitAgentEntry(id string, state string, output *string, finished bool, progress *childProgress, oracle bool) any {
-	panic("unported: mj-daemon/src/server_runtime/api.rs wait_agent_entry")
+	var bounded *string
+	truncated := false
+	if output != nil {
+		var text string
+		if oracle {
+			text, truncated = core.BoundedOracleReport(*output)
+		} else {
+			text, truncated = core.BoundedReport(*output)
+		}
+		bounded = &text
+	}
+	var source any
+	if found, ok := reportSource(state, progress.Report); ok {
+		source = found
+	}
+	agent := &jsonvalue.Object{
+		{Key: "child_session_id", Value: id},
+		{Key: "report_source", Value: source},
+		{Key: "state", Value: state},
+		{Key: "finished", Value: finished},
+		{Key: "output", Value: optionalValue(bounded)},
+		{Key: "report_dir", Value: optionalValue(progress.ReportDir)},
+	}
+	if truncated {
+		agent.Set("truncated", true)
+	}
+	if oracle {
+		agent.Set("oracle", true)
+	}
+	if state == "failed" {
+		switch failure := progress.state.(type) {
+		case childStateRefused:
+			agent.Set("failure", jsonvalue.Object{
+				{Key: "kind", Value: "login_invalid"},
+				{Key: "profile_id", Value: failure.profileID},
+			})
+		case childStateFailed:
+			if failure.providerFailure {
+				agent.Set("failure", jsonvalue.Object{
+					{Key: "kind", Value: "provider_failure"},
+					{Key: "summary", Value: failure.reason},
+				})
+			}
+		}
+	}
+	if len(progress.unansweredEventKeys) != 0 {
+		agent.Set("unanswered_event_keys", stringsValue(progress.unansweredEventKeys))
+	}
+	return agent
 }
 
 // The `facts` object of a `list_agents` entry: the lines of what the child's
 // worker observed when its last turn ended, rendered by the same code as the
 // mailbox report.
 func workFactsEntry(facts *core.WorkFacts, nowMs uint64) any {
-	panic("unported: mj-daemon/src/server_runtime/api.rs work_facts_entry")
+	var observedAgo uint64
+	if nowMs > facts.ObservedAtMs {
+		observedAgo = (nowMs - facts.ObservedAtMs) / 1000
+	}
+	return jsonvalue.Object{
+		{Key: "finish", Value: jsonvalue.Object{
+			{Key: "observed_secs_ago", Value: observedAgo},
+			{Key: "lines", Value: stringsValue(facts.RenderLines())},
+		}},
+	}
 }
 
 // The facts a finished child's report carries: what its worker recorded in the
@@ -2973,7 +3429,17 @@ func workFactsEntry(facts *core.WorkFacts, nowMs uint64) any {
 // without them is from a worker that predates the capture; an ending that was
 // not a completed prompt took no observation.
 func finishFacts(progress *childProgress) core.WorkFacts {
-	panic("unported: mj-daemon/src/server_runtime/api.rs finish_facts")
+	if progress.Answer == nil {
+		return core.WorkFactsUnavailable("the child ended without a completed turn, so its worker did not observe it")
+	}
+	turn := progress.Answer
+	if turn.WorkFacts != nil {
+		return *turn.WorkFacts
+	}
+	if _, completed := turn.Outcome.(core.TurnOutcomeKindCompleted); completed {
+		return core.WorkFactsUnavailable("the child's worker predates this version")
+	}
+	return core.WorkFactsUnavailable("the turn ended without completing, so its worker took no observation")
 }
 
 // What the session list calls a child now, bounded to one line, or the task
@@ -3899,13 +4365,29 @@ func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure 
 }
 
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
-func (a *ApiBackend) LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (string, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::live_checkpoint_published_at")
+// Rust: `SubagentBackend::live_checkpoint_published_at`.
+func (a *ApiBackend) LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error) {
+	record, err := joinBlocking(ctx, func() (*store.SessionMirrorRecord, error) {
+		return store.LoadPublishedGeneration(sessionID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if record == nil {
+		return nil, nil
+	}
+	publishedAt := record.PublishedAt
+	return &publishedAt, nil
 }
 
 // Rust: `SubagentBackend::dashboard_backend`.
-func (a *ApiBackend) DashboardBackend() (server.DashboardBackend, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::dashboard_backend")
+// Rust: `SubagentBackend::dashboard_backend`.
+func (a *ApiBackend) DashboardBackend() server.DashboardBackend {
+	backend, found := a.exports.DashboardBackend()
+	if !found {
+		return nil
+	}
+	return backend
 }
 
 // The store's report plus the weekly quota each enabled quota-bearing
@@ -3913,197 +4395,694 @@ func (a *ApiBackend) DashboardBackend() (server.DashboardBackend, bool) {
 // the identities its history is stored under; nothing is cached here.
 // Rust: `SubagentBackend::guardian_stats`.
 func (a *ApiBackend) GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::guardian_stats")
+	return joinBlocking(ctx, func() (core.GuardianStatsResponse, error) {
+		stats, err := store.LoadGuardianStats()
+		if err != nil {
+			return core.GuardianStatsResponse{}, err
+		}
+		return core.GuardianStatsResponse{Stats: stats, AvailableGpus: githubrelevance.DiscoverGpuDevices()}, nil
+	})
 }
 
 // Rust: `SubagentBackend::usage_report`.
 func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::usage_report")
+	config, err := a.profileCatalog().Live()
+	if err != nil {
+		return core.SessionUsageReport{}, err
+	}
+	var profiles []accounts.QuotaUsageProfile
+	{
+		reports := a.quotaReports.Lock()
+		for id := range config.EnabledProfiles() {
+			var publication *accounts.QuotaReportPublication
+			if found, ok := (*reports)[id]; ok {
+				publication = &found
+			}
+			if profile, ok := accounts.QuotaUsageProfileFor(id, publication); ok {
+				profiles = append(profiles, profile)
+			}
+		}
+		a.quotaReports.Unlock()
+	}
+	models := profilecatalog.AdvertisedModels()
+	projections := a.exports.PublishedQuotaProjections()
+	return joinBlocking(ctx, func() (core.SessionUsageReport, error) {
+		profileProviders := map[string]string{}
+		for id, profile := range config.Profiles {
+			profileProviders[id] = profile.QuotaProvider().DisplayName()
+		}
+		report, err := store.LoadSessionUsageReport(&query, models, profileProviders)
+		if err != nil {
+			return core.SessionUsageReport{}, err
+		}
+		includesProfile := func(id string) bool { return query.IncludesProfile(&id, report.ProfileProviders) }
+		report.QuotaProjections = nil
+		for _, projection := range projections {
+			if includesProfile(projection.ProfileID) {
+				report.QuotaProjections = append(report.QuotaProjections, projection)
+			}
+		}
+		// The store clipped the last selected interval to its snapshot time.
+		var included []accounts.QuotaUsageProfile
+		for _, profile := range profiles {
+			if includesProfile(profile.ProfileID) {
+				included = append(included, profile)
+			}
+		}
+		report.QuotaUsage = accounts.WeeklyQuotaUsage(included, query.SelectedIntervals(report.UntilMs))
+		return report, nil
+	})
 }
 
 // Rust: `SubagentBackend::create_bundle`.
-func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered bool, includeProject bool, admission *core.UpgradeWork) (server.CreateBundleResponse, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::create_bundle")
+// Rust: `SubagentBackend::create_bundle`.
+func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered bool, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
+	exports := a.exports
+	slots := a.bundleSlots
+	// Once accepted, publication finishes even if the HTTP client disconnects.
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() server.InnerResult[server.CreateBundleResponse, server.BundleFailure] {
+		defer admission.Release()
+		slot, err := slots.Acquire(detached)
+		if err != nil {
+			panic(fmt.Sprintf("bundle semaphore stays open: %v", err))
+		}
+		defer slot.Release()
+		created, err := exports.CreateViewerBundle(detached, source, exactSources, discovered)
+		if err != nil {
+			var failure controller.QuickBundleFailure
+			if !errors.As(err, &failure) {
+				failure = controller.QuickBundleFailurePersistence{Value: err}
+			}
+			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(failure))
+		}
+		var project *core.SavedProject
+		if includeProject {
+			saved, err := savedProject(detached, &created)
+			if err != nil {
+				slog.Warn("created bundle snapshot failed", "error", err)
+				return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](server.BundleFailureController{})
+			}
+			project = &saved
+		}
+		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project})
+	}).Join(ctx)
+	return joinViewerTask(sessionruntime.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
 }
 
 // Rust: `SubagentBackend::preflight_new`.
-func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (client.PreflightNew, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::preflight_new")
+// Rust: `SubagentBackend::preflight_new`.
+func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (server.InnerResult[client.PreflightNew, server.PreflightFailure], error) {
+	type preflightResult = server.InnerResult[client.PreflightNew, server.PreflightFailure]
+	slots := a.preflightSlots
+	projection, err := a.viewerProjection()
+	if err != nil {
+		admission.Release()
+		return preflightResult{}, err
+	}
+	config := projection.Metadata.InstalledConfig()
+	projectValidation := request.ProjectDirectory != nil
+	work := func(cancelled *atomic.Bool) preflightResult {
+		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
+		preflight, err := preflightNewRequest(config, request, executor)
+		if err == nil {
+			return server.InnerOk[client.PreflightNew, server.PreflightFailure](preflight)
+		}
+		var invalidMount *invalidNewMount
+		switch {
+		case direct:
+			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureTerminal{Message: errorChainText(err)})
+		case errors.As(err, &invalidMount):
+			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureInvalidMount{})
+		case projectValidation:
+			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureValidation{})
+		}
+		return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureInvalidRepository{Detail: errorChainText(err)})
+	}
+	admitted := admission != nil
+	operation := func(ctx context.Context) (preflightResult, error) {
+		// Daemon shutdown (`shutdown`) ends the wait for a slot and the
+		// blocking work alike, and cancels its process.
+		bounded, stop := context.WithCancel(ctx)
+		defer stop()
+		watch := context.AfterFunc(shutdown, stop)
+		defer watch()
+		slot, err := slots.Acquire(bounded)
+		if err != nil {
+			if shutdown.Err() != nil {
+				return preflightResult{}, viewerUnavailable()
+			}
+			return preflightResult{}, err
+		}
+		answer, err := cancellableBlocking(bounded, slot, func(cancelled *atomic.Bool) preflightResult {
+			defer admission.Release()
+			return work(cancelled)
+		})
+		if err != nil {
+			if shutdown.Err() != nil {
+				return preflightResult{}, viewerUnavailable()
+			}
+			slog.Warn("phone preflight task failed", "error", err)
+			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("preflight task failed: %v", err)}), nil
+		}
+		return answer, nil
+	}
+	// An admitted remote repair survives HTTP disconnect. Daemon
+	// shutdown still cancels its process and the blocking closure
+	// retains the upgrade permit until it exits.
+	if admitted {
+		detached := context.WithoutCancel(ctx)
+		type finished struct {
+			answer preflightResult
+			err    error
+		}
+		joined, joinErr := core.Spawn(func() finished {
+			answer, err := operation(detached)
+			return finished{answer, err}
+		}).Join(ctx)
+		outcome, err := joinViewerTask(sessionruntime.Result[finished]{Value: joined, Err: joinErr})
+		if err != nil {
+			return preflightResult{}, err
+		}
+		return outcome.answer, outcome.err
+	}
+	return operation(ctx)
 }
 
 // Rust: `SubagentBackend::preflight_resume`.
-func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targetID string) (server.PreflightResume, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::preflight_resume")
+// Rust: `SubagentBackend::preflight_resume`.
+func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
+	slot, err := a.preflightSlot(ctx)
+	if err != nil {
+		return server.InnerResult[server.PreflightResume, server.PreflightFailure]{}, err
+	}
+	publication, err := a.viewerProjection()
+	if err != nil {
+		slot.Release()
+		return server.InnerResult[server.PreflightResume, server.PreflightFailure]{}, err
+	}
+	config := publication.Metadata.InstalledConfig()
+	state := core.StateState{
+		Sessions:          publication.Records,
+		EnvironmentOwners: publication.EnvironmentOwners,
+	}
+	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) server.PreflightResume {
+		return runResumePreflight(config, state, sessionID, targetID, cancelled)
+	})
+	if err != nil {
+		slog.Warn("phone resume preflight task failed", "error", err)
+		return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("resume preflight task failed: %v", err)}), nil
+	}
+	return server.InnerOk[server.PreflightResume, server.PreflightFailure](resume), nil
 }
 
 // Rust: `SubagentBackend::complete_path`.
-func (a *ApiBackend) CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (core.PathCompletion, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::complete_path")
+// Rust: `SubagentBackend::complete_path`.
+func (a *ApiBackend) CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (server.InnerResult[core.PathCompletion, string], error) {
+	slot, err := a.preflightSlot(ctx)
+	if err != nil {
+		return server.InnerResult[core.PathCompletion, string]{}, err
+	}
+	projection, err := a.viewerProjection()
+	if err != nil {
+		slot.Release()
+		return server.InnerResult[core.PathCompletion, string]{}, err
+	}
+	config := projection.Metadata.InstalledConfig()
+	answer, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) server.InnerResult[core.PathCompletion, string] {
+		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(5 * time.Second)
+		configOnly := controller.ConfigOnlyController(config)
+		completion, err := configOnly.CompletePath(host, prefix, kind, executor)
+		if err != nil {
+			return server.InnerErr[core.PathCompletion, string](alternateText(err))
+		}
+		return server.InnerOk[core.PathCompletion, string](completion)
+	})
+	if err != nil {
+		slog.Warn("phone path completion task failed", "error", err)
+		return server.InnerErr[core.PathCompletion, string](fmt.Sprintf("path completion task failed: %v", err)), nil
+	}
+	return answer, nil
 }
 
 // Rust: `SubagentBackend::discover_projects`.
-func (a *ApiBackend) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (core.ProjectDiscovery, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::discover_projects")
+// Rust: `SubagentBackend::discover_projects`.
+func (a *ApiBackend) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (server.InnerResult[core.ProjectDiscovery, string], error) {
+	slot, err := a.preflightSlot(ctx)
+	if err != nil {
+		return server.InnerResult[core.ProjectDiscovery, string]{}, err
+	}
+	discovery, err := discover(ctx, slot, request)
+	var failure discoveryFailure
+	switch {
+	case err == nil:
+		return server.InnerOk[core.ProjectDiscovery, string](discovery), nil
+	case errors.As(err, &failure):
+		return server.InnerErr[core.ProjectDiscovery, string](string(failure)), nil
+	}
+	return server.InnerResult[core.ProjectDiscovery, string]{}, err
 }
 
 // Rust: `SubagentBackend::project_catalog`.
-func (a *ApiBackend) ProjectCatalog(ctx context.Context, refresh bool, retry bool) (core.ProjectCatalogView, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::project_catalog")
+// Rust: `SubagentBackend::project_catalog`.
+func (a *ApiBackend) ProjectCatalog(ctx context.Context, refresh bool, retry bool) (server.InnerResult[core.ProjectCatalogView, string], error) {
+	return alternateInner(a.exports.ProjectCatalog(ctx, refresh, retry)), nil
 }
 
 // Rust: `SubagentBackend::prepare_move`.
-func (a *ApiBackend) PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (core.MovePreparation, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::prepare_move")
+// Rust: `SubagentBackend::prepare_move`.
+func (a *ApiBackend) PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (server.InnerResult[core.MovePreparation, *core.Refusal], error) {
+	exports := a.exports
+	admission, err := viewerActivity("move preparation")
+	if err != nil {
+		return server.InnerResult[core.MovePreparation, *core.Refusal]{}, err
+	}
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() server.InnerResult[core.MovePreparation, *core.Refusal] {
+		defer admission.Release()
+		preparation, err := exports.PrepareMove(detached, selection)
+		if err == nil {
+			return server.InnerOk[core.MovePreparation, *core.Refusal](preparation)
+		}
+		slog.Debug("move preparation rejected", "error", err)
+		if refusal, ok := core.RefusalOf(err); ok {
+			return server.InnerErr[core.MovePreparation, *core.Refusal](&refusal)
+		}
+		if direct {
+			refusal := core.RefusalPrecondition(alternateText(err))
+			return server.InnerErr[core.MovePreparation, *core.Refusal](&refusal)
+		}
+		return server.InnerErr[core.MovePreparation, *core.Refusal](nil)
+	}).Join(ctx)
+	return joinViewerTask(sessionruntime.Result[server.InnerResult[core.MovePreparation, *core.Refusal]]{Value: joined, Err: joinErr})
 }
 
 // Rust: `SubagentBackend::mark_conversation_read`.
-func (a *ApiBackend) MarkConversationRead(ctx context.Context, clientID string, sessionID string, through uint64) (error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::mark_conversation_read")
+// Rust: `SubagentBackend::mark_conversation_read`.
+func (a *ApiBackend) MarkConversationRead(ctx context.Context, clientID string, sessionID string, through uint64) (server.InnerResult[struct{}, string], error) {
+	record, found := a.exports.SessionRecord(sessionID)
+	if !found {
+		return server.InnerErr[struct{}, string]("unknown session"), nil
+	}
+	admission, err := viewerActivity("read receipt")
+	if err != nil {
+		return server.InnerResult[struct{}, string]{}, err
+	}
+	joined, joinErr := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[uint64] {
+		defer admission.Release()
+		persisted, err := store.PersistReadReceipt(clientID, record.WorkspaceID, sessionID, through)
+		return sessionruntime.Result[uint64]{Value: persisted, Err: err}
+	}).Join(ctx)
+	var message string
+	switch {
+	case joinErr != nil:
+		message = fmt.Sprintf("phone read receipt task failed: %v", joinErr)
+	case joined.Err != nil:
+		message = alternateText(joined.Err)
+	}
+	if message != "" {
+		slog.Warn("could not persist a phone read receipt", "error", message)
+		return server.InnerErr[struct{}, string](message), nil
+	}
+	return server.InnerOk[struct{}, string](struct{}{}), nil
 }
 
 // Rust: `SubagentBackend::client_state`.
-func (a *ApiBackend) ClientState(ctx context.Context, clientID string, sessionID string) (server.ViewerClientState, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::client_state")
+// Rust: `SubagentBackend::client_state`.
+func (a *ApiBackend) ClientState(ctx context.Context, clientID string, sessionID string) (server.InnerResult[server.ViewerClientState, string], error) {
+	record, found := a.exports.SessionRecord(sessionID)
+	return storedViewerWork(ctx, "viewer state read", func() (server.ViewerClientState, error) {
+		if !found {
+			return server.ViewerClientState{}, errors.New("unknown session")
+		}
+		state, err := store.ClientSessionState(clientID, record.WorkspaceID, sessionID)
+		if err != nil {
+			return server.ViewerClientState{}, err
+		}
+		return server.ViewerClientState{Draft: state.Draft, ThroughEventOrdinal: state.ThroughEventOrdinal}, nil
+	})
 }
 
 // Rust: `SubagentBackend::save_draft`.
-func (a *ApiBackend) SaveDraft(ctx context.Context, clientID string, sessionID string, draft string) (error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::save_draft")
+// Rust: `SubagentBackend::save_draft`.
+func (a *ApiBackend) SaveDraft(ctx context.Context, clientID string, sessionID string, draft string) (server.InnerResult[struct{}, string], error) {
+	record, found := a.exports.SessionRecord(sessionID)
+	return storedViewerWork(ctx, "draft save", func() (struct{}, error) {
+		if !found {
+			return struct{}{}, errors.New("unknown session")
+		}
+		return struct{}{}, store.PersistClientDraft(clientID, record.WorkspaceID, sessionID, draft)
+	})
 }
 
 // Rust: `SubagentBackend::mark_workspace_read`.
-func (a *ApiBackend) MarkWorkspaceRead(ctx context.Context, clientID string, workspaceID string) (error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::mark_workspace_read")
+// Rust: `SubagentBackend::mark_workspace_read`.
+func (a *ApiBackend) MarkWorkspaceRead(ctx context.Context, clientID string, workspaceID string) (server.InnerResult[struct{}, string], error) {
+	projection, err := a.viewerProjection()
+	if err != nil {
+		return server.InnerResult[struct{}, string]{}, err
+	}
+	records := projection.Records
+	return storedViewerWork(ctx, "workspace read marker", func() (struct{}, error) {
+		for session := range records.Values() {
+			if session.WorkspaceID != workspaceID {
+				continue
+			}
+			// A receipt can be behind the frontier this viewer already read.
+			_, _ = store.PersistReadReceipt(clientID, workspaceID, session.ID, session.ViewedThroughEventOrdinal)
+		}
+		return struct{}{}, nil
+	})
 }
 
 // Rust: `SubagentBackend::prompt_history`.
-func (a *ApiBackend) PromptHistory(ctx context.Context, sessionID string, query string, scope string) (server.ViewerPromptHistory, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::prompt_history")
+// Rust: `SubagentBackend::prompt_history`.
+func (a *ApiBackend) PromptHistory(ctx context.Context, sessionID string, query string, scope string) (server.InnerResult[server.ViewerPromptHistory, string], error) {
+	record, found := a.exports.SessionRecord(sessionID)
+	return storedViewerWork(ctx, "history search", func() (server.ViewerPromptHistory, error) {
+		if !found {
+			return server.ViewerPromptHistory{}, errors.New("unknown session")
+		}
+		var historyScope core.HistoryScope
+		switch scope {
+		case "session":
+			historyScope = core.HistoryScopeSession
+		case "all":
+			historyScope = core.HistoryScopeAll
+		default:
+			historyScope = core.HistoryScopeProject
+		}
+		page, err := store.SearchPromptPage(sessionID, record.BundleID, historyScope, query, nil, server.MaxHistoryMatches)
+		if err != nil {
+			return server.ViewerPromptHistory{}, err
+		}
+		entries := make([]string, 0, len(page.Entries))
+		for _, entry := range page.Entries {
+			entries = append(entries, entry.Text)
+		}
+		return server.ViewerPromptHistory{Entries: entries, Truncated: page.Next != nil}, nil
+	})
 }
 
 // Rust: `SubagentBackend::set_container_settings`.
-func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation core.SessionResourceAllocation, mounts []core.AdditionalMount) (core.ContainerUpgradePreview, bool, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::set_container_settings")
+// Rust: `SubagentBackend::set_container_settings`.
+func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation *core.SessionResourceAllocation, mounts []core.AdditionalMount) (server.InnerResult[*core.ContainerUpgradePreview, server.ActionOutcome], error) {
+	exports := a.exports
+	reference, err := core.NewCommandID("container-settings")
+	if err != nil {
+		return server.InnerResult[*core.ContainerUpgradePreview, server.ActionOutcome]{}, viewerUnavailable()
+	}
+	var allocation core.SessionResourceAllocation
+	if resourceAllocation != nil {
+		allocation = *resourceAllocation
+	}
+	settings := core.ContainerSettingsChange{
+		ResourceAllocation: allocation,
+		Mounts:             mounts,
+		MountHistory:       nil,
+	}
+	preview, previewed, err := exports.SetContainerSettings(ctx, sessionID, settings)
+	if err == nil {
+		if !previewed {
+			return server.InnerOk[*core.ContainerUpgradePreview, server.ActionOutcome](nil), nil
+		}
+		return server.InnerOk[*core.ContainerUpgradePreview, server.ActionOutcome](&preview), nil
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		if code, hasCode := refusal.Code(); hasCode && code == core.HandoffRefusalCode {
+			return server.InnerResult[*core.ContainerUpgradePreview, server.ActionOutcome]{}, server.ApiFailureHandoff()
+		}
+		return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeRefused{Refusal: refusal}), nil
+	}
+	slog.Warn("container settings request failed", "reference", reference, "error", err)
+	return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeFailed{Reference: reference}), nil
 }
 
 // Rust: `SubagentBackend::container_upgrade_preview`.
-func (a *ApiBackend) ContainerUpgradePreview(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::container_upgrade_preview")
+// Rust: `SubagentBackend::container_upgrade_preview`.
+func (a *ApiBackend) ContainerUpgradePreview(ctx context.Context, sessionID string) (server.InnerResult[core.ContainerUpgradePreview, string], error) {
+	return alternateInner(a.exports.PreviewContainerUpgrade(ctx, sessionID)), nil
 }
 
 // Rust: `SubagentBackend::resolve_suspend_blockers`.
-func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::resolve_suspend_blockers")
+// Rust: `SubagentBackend::resolve_suspend_blockers`.
+func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string) (server.InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
+	return alternateInner(a.exports.ResolveSuspendBlockers(ctx, sessionID)), nil
 }
 
 // Rust: `SubagentBackend::suspend_preflight`.
-func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::suspend_preflight")
+// Rust: `SubagentBackend::suspend_preflight`.
+func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (server.InnerResult[core.SuspendPreflight, string], error) {
+	return alternateInner(a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)), nil
 }
 
 // Rust: `SubagentBackend::purge_untracked`.
-func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUntrackedRequest) (server.PurgeUntrackedResponse, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::purge_untracked")
+// Rust: `SubagentBackend::purge_untracked`.
+func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUntrackedRequest) (server.InnerResult[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure], error) {
+	exports := a.exports
+	cancelled := new(atomic.Bool)
+	cancellation := processCancellationGuard{value: cancelled}
+	// The rewrite must finish observing cancellation before releasing session admission.
+	type finished struct {
+		response server.PurgeUntrackedResponse
+		err      error
+	}
+	joined, joinErr := core.Spawn(func() finished {
+		response, err := exports.PurgeUntracked(context.WithoutCancel(ctx), request, cancelled)
+		return finished{response, err}
+	}).Join(context.WithoutCancel(ctx))
+	cancellation.Drop()
+	if joinErr != nil {
+		return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](server.PurgeUntrackedFailureInternal{Message: "purge untracked panicked: " + joinErr.Error()}), nil
+	}
+	if joined.err == nil {
+		return server.InnerOk[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](joined.response), nil
+	}
+	var failure *PurgeUntrackedError
+	if errors.As(joined.err, &failure) {
+		return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](failure.Failure), nil
+	}
+	return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](server.PurgeUntrackedFailureInternal{Message: alternateText(joined.err)}), nil
 }
 
 // Rust: `SubagentBackend::stop_background_task`.
-func (a *ApiBackend) StopBackgroundTask(ctx context.Context, sessionID string, backgroundTaskID string) (error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::stop_background_task")
+// Rust: `SubagentBackend::stop_background_task`.
+func (a *ApiBackend) StopBackgroundTask(ctx context.Context, sessionID string, backgroundTaskID string) (server.InnerResult[struct{}, server.BackgroundTaskStopFailure], error) {
+	exports := a.exports
+	admission, err := viewerActivity("background task stop")
+	if err != nil {
+		return server.InnerResult[struct{}, server.BackgroundTaskStopFailure]{}, err
+	}
+	// Keep the upgrade activity through the worker's acknowledgement.
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() server.InnerResult[struct{}, server.BackgroundTaskStopFailure] {
+		defer admission.Release()
+		err := exports.StopViewerBackgroundTask(detached, sessionID, backgroundTaskID)
+		if err == nil {
+			return server.InnerOk[struct{}, server.BackgroundTaskStopFailure](struct{}{})
+		}
+		var stopFailure *BackgroundTaskStopError
+		if errors.As(err, &stopFailure) {
+			return server.InnerErr[struct{}, server.BackgroundTaskStopFailure](stopFailure.Failure)
+		}
+		return server.InnerErr[struct{}, server.BackgroundTaskStopFailure](server.BackgroundTaskStopFailureInternal)
+	}).Join(ctx)
+	return joinViewerTask(sessionruntime.Result[server.InnerResult[struct{}, server.BackgroundTaskStopFailure]]{Value: joined, Err: joinErr})
 }
 
 // Rust: `SubagentBackend::push_notice`.
 func (a *ApiBackend) PushNotice(sessionID string, message string) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::push_notice")
+	a.exports.PushNotice(sessionID, message)
 }
 
 // Rust: `SubagentBackend::subagent_work_liveness`.
 func (a *ApiBackend) SubagentWorkLiveness(ctx context.Context, childSessionID string) core.Liveness {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_work_liveness")
+	// A lookup that fails says nothing about the child's processes.
+	liveness, err := a.liveWork(ctx, childSessionID)
+	if err != nil {
+		return core.Liveness{}
+	}
+	return liveness
 }
 
 // Rust: `SubagentBackend::profile_login_errors`.
 func (a *ApiBackend) ProfileLoginErrors() (map[string]string, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::profile_login_errors")
+	reports := a.quotaReports.Lock()
+	defer a.quotaReports.Unlock()
+	errorsByProfile := map[string]string{}
+	for id, publication := range *reports {
+		if publication.LoginError != nil {
+			errorsByProfile[id] = *publication.LoginError
+		}
+	}
+	return errorsByProfile, nil
 }
 
 // Rust: `SubagentBackend::subagent_config`.
 func (a *ApiBackend) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_config")
+	return a.exports.SubagentConfig(), nil
 }
 
 // Rust: `SubagentBackend::quota_telemetry`.
 func (a *ApiBackend) QuotaTelemetry(ctx context.Context) (accounts.QuotaTelemetrySnapshot, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::quota_telemetry")
+	return a.exports.QuotaTelemetry(), nil
 }
 
 // Rust: `SubagentBackend::quota_telemetry_store`.
-func (a *ApiBackend) QuotaTelemetryStore() accounts.QuotaTelemetryStore {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::quota_telemetry_store")
+// Rust: `SubagentBackend::quota_telemetry_store`.
+func (a *ApiBackend) QuotaTelemetryStore() *accounts.QuotaTelemetryStore {
+	return a.exports.QuotaTelemetryStore()
 }
 
 // Rust: `SubagentBackend::power_ranking`.
 func (a *ApiBackend) PowerRanking(ctx context.Context) (accounts.PowerRankingSnapshot, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::power_ranking")
+	return a.exports.PowerRanking(), nil
 }
 
 // Rust: `SubagentBackend::record_placement`.
 func (a *ApiBackend) RecordPlacement(profileID string, category string) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::record_placement")
+	a.exports.RecordPlacement(profileID, category)
 }
 
 // Rust: `SubagentBackend::wait_revision`.
-func (a *ApiBackend) WaitRevision(sessionID string) (uint64, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wait_revision")
+// Rust: `SubagentBackend::wait_revision`.
+func (a *ApiBackend) WaitRevision(sessionID string) (*uint64, error) {
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return nil, err
+	}
+	if committed == nil {
+		return nil, nil
+	}
+	revision := uint64(0)
+	if found, ok := committed.WaitRevisions.Get(sessionID); ok {
+		revision = found
+	}
+	return &revision, nil
 }
 
 // Rust: `SubagentBackend::validate_github_bundle`.
 func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::validate_github_bundle")
+	loaded, err := joinBlocking(ctx, func() (core.Config, error) {
+		return core.ConfigLoad()
+	})
+	if err != nil {
+		return &sessionruntime.GithubBundleSelectionError{Kind: sessionruntime.GithubBundleSelectionErrorKindProvider, Err: fmt.Errorf("configuration load task failed: %w", err)}
+	}
+	configOnly := controller.ConfigOnlyController(loaded)
+	return configOnly.ValidateGithubBundleInstallations(ctx, bundleID)
 }
 
 // Rust: `SubagentBackend::github_token`.
-func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositories []struct {
-	V0 string
-	V1 string
-}) (string, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::github_token")
+// Rust: `SubagentBackend::github_token`.
+func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositories [][2]string) (string, error) {
+	config, err := joinBlocking(ctx, func() (core.Config, error) {
+		return core.ConfigLoad()
+	})
+	if err != nil {
+		return "", fmt.Errorf("GitHub token configuration task failed: %w", err)
+	}
+	if config.Github.App == nil {
+		return "", errors.New("GitHub App credentials are not configured; set [github.app] in config.toml")
+	}
+	provider, err := sessionruntime.SharedGithubAppTokenProvider(config.Github.App)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case owner != nil && len(repositories) == 0:
+		return provider.TokenForOwner(ctx, *owner)
+	case owner != nil:
+		return "", errors.New("choose an owner or repositories, not both")
+	}
+	pairs := make([]sessionruntime.GithubRepository, len(repositories))
+	for i, pair := range repositories {
+		pairs[i] = sessionruntime.GithubRepository{Owner: pair[0], Repository: pair[1]}
+	}
+	return provider.TokenForRepositories(ctx, pairs)
 }
 
 // Rust: `SubagentBackend::subagent_report`.
-func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (bool, core.SubagentReport, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_report")
+// Rust: `SubagentBackend::subagent_report`.
+func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*server.SubagentReportRecord, error) {
+	// As for startup status: the daemon answers from its published
+	// records, and only a process without the writer reads the store.
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return nil, err
+	}
+	if committed != nil {
+		record := committed.State.Subagents.GetShared(sessionID)
+		if record == nil {
+			return nil, nil
+		}
+		var report core.SubagentReport
+		if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
+			report = *recorded
+		}
+		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
+	}
+	return apiBlocking(ctx, "load sub-agent report", func() (*server.SubagentReportRecord, error) {
+		record, err := store.LoadSubagent(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if record == nil {
+			return nil, nil
+		}
+		report, err := store.LoadSubagentReport(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
+	})
 }
 
 // Create the workspace, then republish the list so the terminal tabs and
 // the viewer see it without waiting for the next daemon action.
 // Rust: `SubagentBackend::create_workspace`.
 func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::create_workspace")
+	workspace, err := joinBlocking(ctx, func() (core.WorkspaceRecord, error) {
+		return store.CreateOrGetWorkspace(name)
+	})
+	if err != nil {
+		return core.WorkspaceRecord{}, err
+	}
+	if err := a.exports.RefreshWorkspaces(ctx); err != nil {
+		return core.WorkspaceRecord{}, err
+	}
+	return workspace, nil
 }
 
 // Rust: `SubagentBackend::refresh_workspaces`.
 func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::refresh_workspaces")
+	return a.exports.RefreshWorkspaces(ctx)
 }
 
 // Rust: `SubagentBackend::close_workspace`.
 func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::close_workspace")
+	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
+		return server.ApiFailureConflict(alternateText(err))
+	}
+	return nil
 }
 
 // Rust: `SubagentBackend::cancel_workspace_close`.
 func (a *ApiBackend) CancelWorkspaceClose(id string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::cancel_workspace_close")
+	if err := a.exports.CancelWorkspaceClose(id); err != nil {
+		return server.ApiFailureConflict(alternateText(err))
+	}
+	return nil
 }
 
 // Rust: `SubagentBackend::list_workspace_drafts`.
 func (a *ApiBackend) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::list_workspace_drafts")
+	return a.exports.ListWorkspaceDrafts(ctx)
 }
 
 // Rust: `SubagentBackend::remove_project`.
 func (a *ApiBackend) RemoveProject(ctx context.Context, id string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::remove_project")
+	return a.exports.RemoveProject(ctx, id)
 }
 
 // Rust: `SubagentBackend::profile_config`.
