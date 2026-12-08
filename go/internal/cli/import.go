@@ -1,10 +1,13 @@
-// Port of mj-cli/src/import.rs: the arguments of `mj import`. Adopting a
-// native session is not ported yet.
+// Port of mj-cli/src/import.rs: the arguments of `mj import`, and the
+// dashboard's background import (spawnDashboardImport; its helpers are in
+// import_dashboard.go). Adopting a native session from the command line is
+// not ported yet.
 
 package cli
 
 import (
 	"context"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -251,6 +254,11 @@ func spawnDashboardImport(source *controller.Controller, request dashboardImport
 				result, err = nil, persistErr
 			case !persisted:
 				result = dashboardImportTaskResultCancelled{}
+			}
+			if persistErr != nil || !persisted {
+				// Rust drops the success with its TempDir when the result
+				// is replaced; nothing else owns the staged archive now.
+				_ = os.RemoveAll(success.archiveDirectory)
 			}
 		} else if cancelled.Load() {
 			result, err = dashboardImportTaskResultCancelled{}, nil
