@@ -7,19 +7,31 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -763,4 +775,1669 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	if lastError := loadSessions().State.Sessions.GetShared(id).LastError; lastError != nil {
 		t.Fatalf("last error = %q after the branch returned", *lastError)
 	}
+}
+
+// resumeInIsolatedLiveParentTest is `in_isolated_live_parent_test`: it runs
+// the calling test alone in a child with its own store and SessionWiki index,
+// and with the stand-in relay advancing its own Close, so a sealed parent
+// needs no harness behind it. It reports whether the caller is that child
+// (the caller returns when it is not).
+func resumeInIsolatedLiveParentTest(t *testing.T) bool {
+	t.Helper()
+	const child = "MJ_TEST_LIVE_PARENT_CHILD"
+	if _, isChild := os.LookupEnv(child); isChild {
+		return true
+	}
+	directory := t.TempDir()
+	home := filepath.Join(directory, "home")
+	resumeMust(t, os.MkdirAll(home, 0o755))
+	isolated := targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+		Env(child, "1").
+		IsolatedStore(directory).
+		Env(core.SessionIndexEnv, filepath.Join(directory, "sessionwiki")).
+		Env("HOME", home).
+		Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
+		Env("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if t.Name() != "TestCloseRefusesWorkerPromptWithoutHoldingBarrier" {
+		isolated = isolated.Env(core.LatchCheckpointOnly, "1")
+	}
+	switch t.Name() {
+	case "TestLegacyArchiveRestorePreservesAClonesUnpushedWork",
+		"TestLegacyArchiveRestorePreservesAPublishedClonesDurableReviewRefs",
+		"TestAFailedFinalSyncReportsTheStoppedBorrowedSubAgent",
+		"TestAFailedSuspendTellsALiveParentAtOnceWhichSubAgentsWereStopped",
+		"TestAcceptedStopObservationFailureStaysClosingUntilRecovery",
+		"TestAcceptedSuspendFailureIsPublishedWithoutAnObserver",
+		"TestDiscardingChangesSinceACheckpointStopsTheSubAgents",
+		"TestRepeatedErrorClosePreservesErrorAndResumeRepairs",
+		"TestCloseRefusesWorkerPromptWithoutHoldingBarrier":
+		isolated = isolated.Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
+	}
+	runIsolatedChild(t, isolated)
+	return false
+}
+
+// resumeNoticeTexts is `notice_texts(state)`: the text of every notice the
+// daemon has recorded, in order.
+func resumeNoticeTexts(state *RuntimeState) []string {
+	var texts []string
+	state.notices.With(func(notices *[]surfaceNotice) {
+		for _, entry := range *notices {
+			texts = append(texts, entry.notice.Text)
+		}
+	})
+	return texts
+}
+
+// resumePublicNotices is `RuntimeState::public_notices` (a `cfg(all(test,
+// unix))` item of views.rs): the notices that carry public text, with that
+// text.
+func resumePublicNotices(state *RuntimeState) []client.RuntimeNotice {
+	var public []client.RuntimeNotice
+	state.notices.With(func(notices *[]surfaceNotice) {
+		for _, entry := range *notices {
+			if entry.publicText == nil {
+				continue
+			}
+			visible := entry.notice
+			visible.Text = *entry.publicText
+			public = append(public, visible)
+		}
+	})
+	return public
+}
+
+// A session whose managed target is gone has no checkpoint to resume and no
+// action but Destroy, so the daemon removes its record rather than leaving a
+// tombstone for the person to find in the resume dialog. Nothing on that
+// automatic path may discard work: a checkout with uncommitted changes stays,
+// with its branch, and the notice says where it is.
+func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_DISCARD_LOST_CHILD"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	repository := controller.CommittedRepository(t)
+	cleanID := "0123456789abcdef0123456789abcdef"
+	dirtyID := "fedcba9876543210fedcba9876543210"
+	var lost []core.SessionRecord
+	for _, sessionID := range []string{cleanID, dirtyID} {
+		session := controller.ManagedWorktreeSession(repository, sessionID)
+		session.State = core.SessionStateLost
+		session.Checkpoint = nil
+		lastError := "working directory is gone"
+		session.LastError = &lastError
+		resumeSaveSession(t, &session)
+		lost = append(lost, session)
+	}
+	dirtyCheckout := filepath.Join(repository, ".mj/worktrees", dirtyID)
+	resumeMust(t, os.WriteFile(filepath.Join(dirtyCheckout, "unsaved.txt"), []byte("work in progress\n"), 0o666))
+
+	state, _ := resumeStoreRuntimeWithManager(t, cleanID, dirtyID)
+	for _, session := range lost {
+		state.discardLostSession(t.Context(), session.ID)
+	}
+
+	stored, err := store.LoadState()
+	resumeMust(t, err)
+	if stored.Sessions.ContainsKey(cleanID) || stored.Sessions.ContainsKey(dirtyID) {
+		t.Fatalf("a lost session must not leave a record behind: %v", slices.Collect(stored.Sessions.Keys()))
+	}
+	if _, err := os.Stat(filepath.Join(repository, ".mj/worktrees", cleanID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a clean checkout holds nothing, so it goes with the session: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirtyCheckout, "unsaved.txt")); err != nil {
+		t.Fatalf("uncommitted work must survive a discard nobody confirmed: %v", err)
+	}
+	for _, sessionID := range []string{cleanID, dirtyID} {
+		listed := strings.TrimLeft(store.TestGit(repository, []string{"branch", "--list", "mj/" + sessionID}), "*+ ")
+		if listed != "mj/"+sessionID {
+			t.Fatalf("a discard keeps every session branch: %q", listed)
+		}
+	}
+	notices := resumeNoticeTexts(state)
+	for _, sessionID := range []string{cleanID, dirtyID} {
+		expected := "Session " + core.ShortID(sessionID) + " was lost because its managed target no longer exists; its record was removed."
+		count := 0
+		for _, notice := range notices {
+			if strings.HasPrefix(notice, expected) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("each discard reports itself exactly once (%d): %v", count, notices)
+		}
+	}
+	if !slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, dirtyCheckout) }) {
+		t.Fatalf("the retained checkout must be named where the person will see it: %v", notices)
+	}
+}
+
+func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Top-level archive")
+	resumeMust(t, err)
+	repository := controller.CommittedRepository(t)
+	parentID := "0123456789abcdef0123456789abcdef"
+	childID := "33333333333333333333333333333333"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	parent.ProjectDirectory = &repository
+	parent.UpdatedAt = "2000-01-01T00:00:00Z"
+	archives := core.CurrentDataLayout().SessionsDir()
+	resumeMust(t, os.MkdirAll(archives, 0o777))
+	input := controller.CheckpointArchiveInput(parentID, 1, nil, nil)
+	input.CanonicalSession.Transcript = append(input.CanonicalSession.Transcript, core.CanonicalTranscriptItem{
+		StableID:        "prompt",
+		Position:        1,
+		CreatedAtMs:     1_700_000_000_000,
+		LastChangedAtMs: 1_700_000_000_000,
+		Body: core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{
+			json.RawMessage(`{"type":"text","text":"parent quokka conversation"}`),
+		}},
+	})
+	checkpointMetadata := controller.WriteCheckpointArchiveInput(archives, parentID, input)
+	parent.Checkpoint = &checkpointMetadata
+	resumeSaveSession(t, &parent)
+	child := parent
+	child.State = core.SessionStateStopped
+	child.ID = childID
+	child.Checkpoint = nil
+	relation := runtimeTestSubagent(childID, parentID)
+	resumeMust(t, store.SaveSubagentSession(&child, &relation))
+	parent.State = core.SessionStateStopped
+	resumeSaveSession(t, &parent)
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	archived, err := state.archiveAgedSessions(ctx, 1)
+	resumeMust(t, err)
+	if archived != 2 {
+		t.Fatalf("archived = %d, want 2: the child must not be held back for having no index row", archived)
+	}
+	stored, err := store.LoadState()
+	resumeMust(t, err)
+	if stored.Sessions.ContainsKey(parentID) || stored.Sessions.ContainsKey(childID) {
+		t.Fatalf("an archived session kept its record: %v", slices.Collect(stored.Sessions.Keys()))
+	}
+	rows, err := sessionwiki.QueryRows("quokka", 10, map[string]struct{}{}, true)
+	resumeMust(t, err)
+	var ids []string
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	if !slices.Equal(ids, []string{parentID}) {
+		t.Fatalf("history rows = %v, want [%s]", ids, parentID)
+	}
+	if _, err := os.Stat(filepath.Join(repository, ".git")); err != nil {
+		t.Fatalf("archiving removed the parent's repository: %v", err)
+	}
+}
+
+// R2-11: a session that was created and destroyed between two SessionWiki
+// passes was never findable, because destroy deleted its record and stored
+// conversation and no pass had indexed them. `mj sessions --session <id>`
+// then said the id "names neither a Mjolnir session nor an indexed one".
+// Destroy now indexes the session first.
+//
+// Hard-won: ab7d7f49: SessionWiki missed a prompted session created and destroyed between syncs.
+func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_DESTROY_INDEX_CHILD"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		// The sync walks every harness store under the home directory, so the
+		// child gets an empty one of its own, and an index of its own.
+		home := filepath.Join(directory, "home")
+		resumeMust(t, os.MkdirAll(home, 0o755))
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(directory).
+			Env(core.SessionIndexEnv, filepath.Join(directory, "sessionwiki")).
+			Env("HOME", home).
+			Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
+			Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	// Create: a running session.
+	session := runtimeTestSession(sessionID, core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.Title = "destroyed before any sync"
+	resumeSaveSession(t, &session)
+	// Prompt: its stored conversation holds a prompt and a reply.
+	conversation := core.MaterializedSessionEmpty(sessionID)
+	conversation.AppliedEventOrdinal = 2
+	conversation.AppliedEventDigest = fmt.Sprintf("%064x", 2)
+	lastActivity := int64(1_700_000_000_002)
+	conversation.LastActivityAtMs = &lastActivity
+	for position, body := range []core.TranscriptBody{
+		core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"find me after destroy"}`)}},
+		core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"noted"}}`)}, Streaming: false},
+	} {
+		ordinal := uint64(position) + 1
+		_, streamed := body.(core.TranscriptBodyAgent)
+		var latest *uint64
+		if streamed {
+			latest = &ordinal
+		}
+		conversation.Transcript = append(conversation.Transcript, &core.TranscriptItem{
+			StableID:                  fmt.Sprintf("item-%d", ordinal),
+			Position:                  ordinal,
+			LatestContentEventOrdinal: latest,
+			CreatedAtMs:               1_700_000_000_000 + int64(ordinal),
+			LastChangedAtMs:           1_700_000_000_000 + int64(ordinal),
+			Body:                      body,
+		})
+	}
+	resumeMust(t, store.SaveMaterializedSession(&conversation))
+	// The index exists but has not seen this session: the state between two
+	// sync passes.
+	index, err := brokksessionwiki.Open()
+	resumeMust(t, err)
+	resumeMust(t, index.Close())
+
+	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, state.ForceDestroySession(ctx, sessionID, controller.BranchDispositionKeep))
+
+	loaded, err := store.LoadState()
+	resumeMust(t, err)
+	if loaded.Sessions.ContainsKey(sessionID) {
+		t.Fatal("destroy removes the record")
+	}
+	found, ok, err := state.WikiSession(ctx, sessionID)
+	resumeMust(t, err)
+	if !ok {
+		t.Fatal("the destroyed session is found by its id")
+	}
+	if found.Status != client.WikiSessionStatusArchived {
+		t.Fatalf("status = %v, want archived", found.Status)
+	}
+	if found.MjolnirSessionID == nil || *found.MjolnirSessionID != sessionID {
+		t.Fatalf("mjolnir session id = %v, want %s", found.MjolnirSessionID, sessionID)
+	}
+	if found.NothingToRestore {
+		t.Fatal("the indexed conversation keeps the prompt a restore starts from")
+	}
+
+	// A second session has no surviving machine configuration. Destruction
+	// must still remove its record and publish a safe warning independently.
+	session.ID = "abcdef0123456789abcdef0123456789"
+	session.TargetTemplateID = "removed-machine"
+	session.Target = core.TargetLocatorSshPodman{
+		Host:             "removed.invalid",
+		ContainerID:      "gone-container",
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	resumeSaveSession(t, &session)
+	state.pushNotice(session.ID, "private diagnostic /secret/path")
+	// Hard-won: 27c51a34c: unavailable target configuration blocked Destroy too.
+	started, err := state.startDestroyStoppedSession(ctx, session.ID, controller.BranchDispositionKeep)
+	resumeMust(t, err)
+	if _, err := waitStartedLifecycle(ctx, started); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = store.LoadState()
+	resumeMust(t, err)
+	if loaded.Sessions.ContainsKey(session.ID) {
+		t.Fatal("destroying a session on a removed machine kept its record")
+	}
+	notices := resumePublicNotices(state)
+	if len(notices) != 1 {
+		t.Fatalf("public notices = %v", notices)
+	}
+	if notices[0].SessionID != session.ID {
+		t.Fatalf("notice session = %s, want %s", notices[0].SessionID, session.ID)
+	}
+	if !strings.Contains(notices[0].Text, "Resources may remain") {
+		t.Fatalf("notice = %q", notices[0].Text)
+	}
+	wire, err := core.SerdeJSON(server.ViewerSnapshot{Notices: notices})
+	resumeMust(t, err)
+	if !strings.Contains(string(wire), "Resources may remain") {
+		t.Fatalf("the public notice is missing from the wire: %s", wire)
+	}
+	if strings.Contains(string(wire), "private diagnostic") {
+		t.Fatalf("a private diagnostic crossed the wire: %s", wire)
+	}
+	if strings.Contains(string(wire), "removed.invalid") {
+		t.Fatalf("the removed host crossed the wire: %s", wire)
+	}
+
+	repository := controller.CommittedRepository(t)
+	parentID := "22222222222222222222222222222222"
+	childID := "33333333333333333333333333333333"
+	parent := controller.ManagedCloneSession(repository, parentID)
+	checkout := parent.ManagedWorktree.WorktreeRoot
+	workerRoot := filepath.Join(repository, parentID)
+	resumeMust(t, os.MkdirAll(workerRoot, 0o777))
+	resumeMust(t, os.WriteFile(filepath.Join(workerRoot, "keep"), []byte("parent worker evidence"), 0o666))
+	parent.State = core.SessionStateRunning
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	resumeSaveSession(t, &parent)
+	session.ID = childID
+	relation := runtimeTestSubagent(childID, parentID)
+	resumeMust(t, store.SaveSubagentSession(&session, &relation))
+	environment, err := store.SessionEnvironment(parentID)
+	resumeMust(t, err)
+	if environment == nil {
+		t.Fatal("the parent has no environment")
+	}
+	hasWorker := func(sessionID string) bool {
+		t.Helper()
+		workers, err := store.EnvironmentWorkers(environment.ID)
+		resumeMust(t, err)
+		return slices.ContainsFunc(workers, func(worker store.EnvironmentWorker) bool { return worker.SessionID == sessionID })
+	}
+	// Hard-won: ae628e069: a direct child Destroy lost its writer before a later parent Destroy.
+	resumeMust(t, state.ForceDestroySession(ctx, childID, controller.BranchDispositionKeep))
+	loaded, err = store.LoadState()
+	resumeMust(t, err)
+	if loaded.Sessions.ContainsKey(childID) {
+		t.Fatal("destroying the child kept its record")
+	}
+	if !hasWorker(childID) {
+		t.Fatal("the child's worker lease was forgotten with its record")
+	}
+	// Rebuild daemon-owned state from durable records, with no cascade memory.
+	state = testRuntimeStateLoadingTheStore(t)
+	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	resumeMust(t, err)
+	defer raw.Close()
+	_, err = raw.Exec("CREATE TRIGGER reject_test_destroy BEFORE DELETE ON sessions WHEN OLD.session_id = '22222222222222222222222222222222' BEGIN SELECT RAISE(ABORT, 'test root deletion unavailable'); END;")
+	resumeMust(t, err)
+	// Hard-won: 5b9868d0d: forgetting an unconfirmed child lost the evidence needed to protect its parent's shared checkout.
+	if err := state.ForceDestroySession(ctx, parentID, controller.BranchDispositionKeep); err == nil {
+		t.Fatal("destroying the parent succeeded although its record cannot be deleted")
+	}
+	retained, err := store.LoadState()
+	resumeMust(t, err)
+	if !retained.Sessions.ContainsKey(parentID) {
+		t.Fatal("the parent's record was removed")
+	}
+	if retained.Sessions.ContainsKey(childID) {
+		t.Fatal("the child's record came back")
+	}
+	if !hasWorker(childID) {
+		t.Fatal("the child's worker lease was forgotten")
+	}
+	if _, err := os.Stat(checkout); err != nil {
+		t.Fatalf("the shared checkout went with a failed destroy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workerRoot, "keep")); err != nil {
+		t.Fatalf("the parent's worker evidence went with a failed destroy: %v", err)
+	}
+	_, err = raw.Exec("DROP TRIGGER reject_test_destroy;")
+	resumeMust(t, err)
+	resumeMust(t, state.ForceDestroySession(ctx, parentID, controller.BranchDispositionKeep))
+	removed, err := store.LoadState()
+	resumeMust(t, err)
+	if removed.Sessions.ContainsKey(parentID) || removed.Sessions.ContainsKey(childID) {
+		t.Fatalf("a destroyed tree kept records: %v", slices.Collect(removed.Sessions.Keys()))
+	}
+	if _, err := os.Stat(checkout); err != nil {
+		t.Fatalf("a surviving child may still write the shared checkout: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workerRoot, "keep")); err != nil {
+		t.Fatalf("parent cleanup cannot remove resources still used by its child: %v", err)
+	}
+	var rootNotices []client.RuntimeNotice
+	for _, notice := range resumePublicNotices(state) {
+		if notice.SessionID == parentID {
+			rootNotices = append(rootNotices, notice)
+		}
+	}
+	if !slices.ContainsFunc(rootNotices, func(notice client.RuntimeNotice) bool { return strings.Contains(notice.Text, "Resources may remain") }) {
+		t.Fatalf("the advertised parent notice path reports retained physical resources: %v", rootNotices)
+	}
+	// Hard-won: 770a4e74c: descendant warnings were invisible under the requested parent ID.
+	requested := "77777777777777777777777777777777"
+	descendant := "88888888888888888888888888888888"
+	root := runtimeTestSession(requested, core.DefaultWorkspaceID, core.SessionStateRunning)
+	root.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(repository, requested)}
+	resumeSaveSession(t, &root)
+	session.ID = descendant
+	relation = runtimeTestSubagent(descendant, requested)
+	resumeMust(t, store.SaveSubagentSession(&session, &relation))
+	resumeMust(t, state.ForceDestroySession(ctx, requested, controller.BranchDispositionKeep))
+	if !slices.ContainsFunc(resumePublicNotices(state), func(notice client.RuntimeNotice) bool {
+		return notice.SessionID == requested && strings.Contains(notice.Text, descendant)
+	}) {
+		t.Fatalf("the advertised root notice query must include descendant cleanup failures: %v", resumePublicNotices(state))
+	}
+}
+
+func TestLiveSyncDestroyCancelsWriterBeforeRemovingMirrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_LIVE_SYNC_DESTROY"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "live-sync-destroy").
+			IsolatedStore(directory).
+			Env("HOME", directory).
+			Env(core.SessionIndexEnv, filepath.Join(directory, "sessionwiki")))
+		return
+	}
+	installIsolatedWriter(t)
+	for _, scenario := range []struct {
+		id      string
+		state   core.SessionState
+		stopped bool
+	}{
+		{"0123456789abcdef0123456789abcdef", core.SessionStateRunning, false},
+		{"abcdef0123456789abcdef0123456789", core.SessionStateStopped, true},
+	} {
+		session := runtimeTestSession(scenario.id, core.DefaultWorkspaceID, scenario.state)
+		resumeSaveSession(t, &session)
+		state := testRuntimeStateLoadingTheStore(t)
+		directory := core.CurrentDataLayout().SessionMirrorBuildDir(scenario.id, "build-test")
+		resumeMust(t, os.MkdirAll(directory, 0o777))
+		resumeMust(t, os.WriteFile(filepath.Join(directory, "incomplete"), []byte("partial"), 0o666))
+		slot := state.sessionManager.SessionGate.ProjectMemorySyncSlot(scenario.id)
+		guard, turn, started := slot.StartTurn()
+		if !started {
+			t.Fatal("the project memory sync slot is busy")
+		}
+		writer := make(chan struct{})
+		go func() {
+			<-turn.Done()
+			guard.Release()
+			close(writer)
+		}()
+		if scenario.stopped {
+			resumeMust(t, state.archiveStoppedSession(t.Context(), scenario.id))
+		} else {
+			resumeMust(t, state.ForceDestroySession(t.Context(), scenario.id, controller.BranchDispositionKeep))
+		}
+		select {
+		case <-writer:
+		case <-time.After(resumeTestTimeout):
+			t.Fatal("the live sync writer was not cancelled")
+		}
+		if _, err := os.Stat(filepath.Dir(directory)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the mirror build directory survived the destroy: %v", err)
+		}
+	}
+}
+
+func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
+	const child = "MJ_TEST_RETIRED_HARNESS_DESTROY"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "retired-harness-destroy").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	session := store.CheckpointTestSession("retired-destroy")
+	session.State = core.SessionStateDestroying
+	resumeSaveSession(t, &session)
+	resumeMust(t, store.RetireTestHarness(session.ID))
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	resumeMust(t, err)
+	state.committed = committed
+
+	// The browser projection reaches `installCapturedRecords` (server_runtime
+	// run.rs), a stub until its unit lands.
+	var snapshots *sessionruntime.WatchReceiver[server.ViewerSnapshot]
+	skipWhenUnported(t, func() {
+		subscribed, err := state.subscribeBrowserViews()
+		resumeMust(t, err)
+		snapshots = subscribed
+	})
+	snapshot := snapshots.Borrow()
+	if _, listed := snapshot.Sessions.Get(session.ID); listed {
+		t.Fatal("a retired session is listed with the supported ones")
+	}
+	if _, retired := (*snapshot.RetiredSessionIDs.Get())[session.ID]; !retired {
+		t.Fatal("a retired session is not in the retired set")
+	}
+
+	resumeMust(t, state.recoverDestruction(ctx, session.ID))
+	retained, err := store.LoadRetiredHarnessSession(session.ID)
+	resumeMust(t, err)
+	if retained == nil || retained.OwnedEnvironment == nil {
+		t.Fatalf("destruction recovery forgot the retired session or its environment: %+v", retained)
+	}
+	if retained.OwnedEnvironment.Phase != store.EnvironmentPhaseActive {
+		t.Fatalf("environment phase = %v, want active", retained.OwnedEnvironment.Phase)
+	}
+
+	started, err := state.admitSessionLifecycle(ctx, client.SessionLifecycleRequestDestroyStopped{SessionID: session.ID})
+	resumeMust(t, err)
+	if _, err := waitStartedLifecycle(ctx, started); err != nil {
+		t.Fatal(err)
+	}
+	retained, err = store.LoadRetiredHarnessSession(session.ID)
+	resumeMust(t, err)
+	if retained != nil {
+		t.Fatal("an explicit destroy left the retired session")
+	}
+	_, err = state.browserViews(nil)
+	resumeMust(t, err)
+	if _, retired := (*snapshots.Borrow().RetiredSessionIDs.Get())[session.ID]; retired {
+		t.Fatal("a destroyed retired session is still in the retired set")
+	}
+}
+
+func TestRetiredHarnessChildIsDestroyedDuringParentDestructionRecovery(t *testing.T) {
+	const child = "MJ_TEST_RETIRED_HARNESS_CHILD_DESTROY"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "retired-harness-child-destroy").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	parent := store.CheckpointTestSession("supported-parent")
+	retiredChild := store.CheckpointTestSession("retired-child")
+	resumeSaveSession(t, &parent)
+	relation := runtimeTestSubagent(retiredChild.ID, parent.ID)
+	resumeMust(t, store.SaveSubagentSession(&retiredChild, &relation))
+	resumeMust(t, store.RetireTestHarness(retiredChild.ID))
+	destroying, err := store.BeginSessionDestroy(parent.ID)
+	resumeMust(t, err)
+	if !slices.Equal(destroying, []string{retiredChild.ID}) {
+		t.Fatalf("destroy began with children %v, want [%s]", destroying, retiredChild.ID)
+	}
+
+	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, state.recoverDestruction(t.Context(), parent.ID))
+
+	if resumeDurableRecord(t, parent.ID) != nil {
+		t.Fatal("recovery left the parent")
+	}
+	retained, err := store.LoadRetiredHarnessSession(retiredChild.ID)
+	resumeMust(t, err)
+	if retained != nil {
+		t.Fatal("recovery left the retired child")
+	}
+}
+
+func TestRetiredHarnessChildIsStoppedBeforeItsParentSuspends(t *testing.T) {
+	const child = "MJ_TEST_RETIRED_HARNESS_CHILD_SUSPEND"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "retired-harness-child-suspend").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	parent := store.CheckpointTestSession("supported-parent")
+	retiredChild := store.CheckpointTestSession("retired-child")
+	resumeSaveSession(t, &parent)
+	relation := runtimeTestSubagent(retiredChild.ID, parent.ID)
+	resumeMust(t, store.SaveSubagentSession(&retiredChild, &relation))
+	resumeMust(t, store.RetireTestHarness(retiredChild.ID))
+
+	state := testRuntimeStateLoadingTheStore(t)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		if owner.controller().State.Subagents.GetShared(retiredChild.ID) != nil {
+			t.Error("a retired child has a typed relation")
+		}
+		return struct{}{}
+	})
+	resumeMust(t, state.stopSubagentsBeforeClose(parent.ID, nil, false)(t.Context()))
+
+	retained, err := store.LoadRetiredHarnessSession(retiredChild.ID)
+	resumeMust(t, err)
+	if retained != nil {
+		t.Fatal("suspending the parent left the retired child")
+	}
+	environment, err := store.SessionEnvironment(parent.ID)
+	resumeMust(t, err)
+	if environment == nil || environment.Phase != store.EnvironmentPhaseActive {
+		t.Fatalf("the parent's environment = %+v, want active", environment)
+	}
+}
+
+func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_RETIRED_HARNESS_INDEPENDENT_DESCENDANTS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "retired-harness-independent-descendants").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	ctx := t.Context()
+
+	for _, variant := range []string{"supported", "retired"} {
+		session := func(role string) core.SessionRecord {
+			id := variant + "-" + role
+			record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+			record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, id)}
+			return record
+		}
+		parent := session("parent")
+		borrowerSession := session("borrower")
+		sibling := session("sibling")
+		bound := session("bound-grandchild")
+		independent := session("independent-grandchild")
+		workerRoot := func(id string) string { return filepath.Join(root, id) }
+		stoppedMarker := func(id string) string { return filepath.Join(root, id+".stopped") }
+		for _, id := range []string{borrowerSession.ID, independent.ID} {
+			directory := workerRoot(id)
+			resumeMust(t, os.MkdirAll(directory, 0o777))
+			core.InstallScriptOnlyFake(directory, "hel", "#!/bin/sh\n[ \"$3\" != --help ] || exit 0\ntouch \"$4.stopped\"\n")
+		}
+		data := filepath.Join(workerRoot(independent.ID), "work")
+		resumeMust(t, os.WriteFile(data, []byte("independent work"), 0o666))
+
+		resumeSaveSession(t, &parent)
+		borrower := runtimeTestSubagent(borrowerSession.ID, parent.ID)
+		borrower.Orchestrator = true
+		resumeMust(t, store.SaveSubagentSession(&borrowerSession, &borrower))
+		siblingRelation := runtimeTestSubagent(sibling.ID, parent.ID)
+		resumeMust(t, store.SaveSubagentSession(&sibling, &siblingRelation))
+		boundRelation := runtimeTestSubagent(bound.ID, borrowerSession.ID)
+		resumeMust(t, store.SaveSubagentSession(&bound, &boundRelation))
+		resumeRegisterSubagent(t, &independent, runtimeTestSubagent(independent.ID, borrowerSession.ID), true)
+		shared, err := store.SessionEnvironment(parent.ID)
+		resumeMust(t, err)
+		before, err := store.SessionEnvironment(independent.ID)
+		resumeMust(t, err)
+		if shared == nil || before == nil {
+			t.Fatalf("%s: missing environments: shared %v, independent %v", variant, shared, before)
+		}
+		if before.ID == shared.ID {
+			t.Fatalf("%s: the independent grandchild shares its ancestors' environment", variant)
+		}
+		resumeMust(t, store.RetireTestHarness(borrowerSession.ID))
+		if variant == "retired" {
+			resumeMust(t, store.RetireTestHarness(bound.ID))
+			resumeMust(t, store.RetireTestHarness(independent.ID))
+		}
+
+		state := testRuntimeStateLoadingTheStore(t)
+		resumeMust(t, state.stopSubagentsBeforeClose(sibling.ID, nil, false)(ctx))
+		if _, err := os.Stat(stoppedMarker(borrowerSession.ID)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: a sibling's close stopped the retired borrower: %v", variant, err)
+		}
+		if _, err := os.Stat(workerRoot(borrowerSession.ID)); err != nil {
+			t.Fatalf("%s: a sibling's close removed the retired borrower's worker: %v", variant, err)
+		}
+		borrowerEnvironment, err := store.SessionEnvironment(borrowerSession.ID)
+		resumeMust(t, err)
+		if borrowerEnvironment == nil || borrowerEnvironment.ID != shared.ID {
+			t.Fatalf("%s: borrower environment = %+v, want %s", variant, borrowerEnvironment, shared.ID)
+		}
+		retiredBorrower, err := store.LoadRetiredHarnessSession(borrowerSession.ID)
+		resumeMust(t, err)
+		if retiredBorrower == nil || retiredBorrower.State != core.SessionStateRunning {
+			t.Fatalf("%s: retired borrower = %+v, want running", variant, retiredBorrower)
+		}
+
+		resumeMust(t, state.stopSubagentsBeforeClose(parent.ID, nil, false)(ctx))
+
+		if _, err := os.Stat(stoppedMarker(borrowerSession.ID)); err != nil {
+			t.Fatalf("%s: the parent's close did not stop the retired borrower: %v", variant, err)
+		}
+		if _, err := os.Stat(workerRoot(borrowerSession.ID)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: the stopped borrower's worker remains: %v", variant, err)
+		}
+		if environment, err := store.SessionEnvironment(borrowerSession.ID); err != nil || environment != nil {
+			t.Fatalf("%s: the stopped borrower still has an environment: %+v, %v", variant, environment, err)
+		}
+		if retired, err := store.LoadRetiredHarnessSession(borrowerSession.ID); err != nil || retired == nil {
+			t.Fatalf("%s: the stopped borrower's retired record = %+v, %v", variant, retired, err)
+		}
+		workers, err := store.EnvironmentWorkers(shared.ID)
+		resumeMust(t, err)
+		if !slices.ContainsFunc(workers, func(lease store.EnvironmentWorker) bool { return lease.SessionID == borrowerSession.ID }) {
+			t.Fatalf("%s: the shared environment forgot the stopped borrower's lease", variant)
+		}
+		if retired, err := store.LoadRetiredHarnessSession(bound.ID); err != nil || retired != nil {
+			t.Fatalf("%s: the bound grandchild's retired record = %+v, %v", variant, retired, err)
+		}
+		if record := resumeDurableRecord(t, bound.ID); record != nil {
+			t.Fatalf("%s: the bound grandchild's record remains", variant)
+		}
+
+		after, err := store.SessionEnvironment(independent.ID)
+		resumeMust(t, err)
+		if after == nil || after.ID != before.ID {
+			t.Fatalf("%s: independent environment = %+v, want %s", variant, after, before.ID)
+		}
+		if after.Phase != store.EnvironmentPhaseActive {
+			t.Fatalf("%s: independent environment phase = %v, want active", variant, after.Phase)
+		}
+		relation, err := store.LoadSubagent(independent.ID)
+		resumeMust(t, err)
+		if relation == nil || relation.ParentSessionID != borrowerSession.ID {
+			t.Fatalf("%s: independent grandchild relation = %+v", variant, relation)
+		}
+		var independentState core.SessionState
+		if variant == "retired" {
+			retired, err := store.LoadRetiredHarnessSession(independent.ID)
+			resumeMust(t, err)
+			if retired == nil {
+				t.Fatalf("%s: the independent grandchild's retired record is gone", variant)
+			}
+			independentState = retired.State
+		} else {
+			record := resumeDurableRecord(t, independent.ID)
+			if record == nil {
+				t.Fatalf("%s: the independent grandchild's record is gone", variant)
+			}
+			independentState = record.State
+		}
+		if independentState != core.SessionStateRunning {
+			t.Fatalf("%s: independent grandchild state = %v, want running", variant, independentState)
+		}
+		if _, err := os.Stat(stoppedMarker(independent.ID)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: the independent grandchild was stopped: %v", variant, err)
+		}
+		if work, err := os.ReadFile(data); err != nil || string(work) != "independent work" {
+			t.Fatalf("%s: the independent grandchild's work = %q, %v", variant, work, err)
+		}
+	}
+}
+
+// resumeTestMetadata is `test_metadata(address)`.
+func resumeTestMetadata(address netip.AddrPort) client.DaemonMetadata {
+	return client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             1,
+		Address:         address,
+		Token:           "right-token",
+		StartedAt:       "now",
+		BuildVersion:    "test",
+		InstanceID:      "",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+}
+
+func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_REMOVED_HOST_OBSERVATION"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	workspace, err := store.CreateWorkspace("Removed host")
+	resumeMust(t, err)
+	session := runtimeTestSession("removed-host", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "removed"
+	machine, err := core.NewMachineID("removed")
+	resumeMust(t, err)
+	session.MachineID = &machine
+	session.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/" + session.ID}
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/isolated/recovery.zip",
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-09-03T00:00:00Z",
+		EventFrontier: 1,
+	}
+	resumeSaveSession(t, &session)
+	withoutPayload := session
+	withoutPayload.ID = "removed-without-payload"
+	withoutPayload.Checkpoint = nil
+	withoutPayload.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/" + withoutPayload.ID}
+	resumeSaveSession(t, &withoutPayload)
+	marked, changed, err := store.MarkSessionTargetMissingIfCurrent(
+		withoutPayload.ID,
+		"Session target was removed from configuration",
+		"2026-12-03T00:00:00Z",
+		withoutPayload.UpdatedAt,
+	)
+	resumeMust(t, err)
+	if !changed || marked != core.SessionStateLost {
+		t.Fatalf("marking a session without a payload missing = %v (changed %v), want Lost", marked, changed)
+	}
+	state, _ := resumeStoreRuntimeWithManager(t, session.ID)
+	// `enqueue_removed_hosts` (process.rs) is a stub until its unit lands.
+	skipWhenUnported(t, func() {
+		tasks := sessionruntime.NewJoinSet[string]()
+		inflight := map[string]struct{}{}
+		configPath := core.ConfigPath()
+		resumeMust(t, os.MkdirAll(filepath.Dir(configPath), 0o777))
+		resumeMust(t, os.WriteFile(configPath, []byte("invalid = ["), 0o666))
+		durableState := func() core.SessionState {
+			t.Helper()
+			record := resumeDurableRecord(t, session.ID)
+			if record == nil {
+				t.Fatalf("session %s has no durable record", session.ID)
+			}
+			return record.State
+		}
+		joinNext := func() bool {
+			t.Helper()
+			result, more := tasks.JoinNext(ctx)
+			if more {
+				resumeMust(t, result.Err)
+			}
+			return more
+		}
+		enqueueRemovedHosts(state, tasks, inflight)
+		if tasks.Len() != 1 {
+			t.Fatalf("tasks = %d, want 1", tasks.Len())
+		}
+		if !joinNext() {
+			t.Fatal("the removed-host task ended without a result")
+		}
+		if got := durableState(); got != core.SessionStateRunning {
+			t.Fatalf("state = %v, want Running", got)
+		}
+		clear(inflight)
+		resumeMust(t, os.WriteFile(configPath, []byte("version = 1\n[machines.removed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n[targets.removed]\nkind = \"bare\"\nmachine = \"removed\"\n"), 0o666))
+		enqueueRemovedHosts(state, tasks, inflight)
+		if !joinNext() {
+			t.Fatal("the removed-host task ended without a result")
+		}
+		if got := durableState(); got != core.SessionStateRunning {
+			t.Fatalf("state = %v, want Running", got)
+		}
+		clear(inflight)
+		resumeMust(t, os.WriteFile(configPath, []byte("version = 1\n[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n"), 0o666))
+		resumeMust(t, state.ReloadController(ctx))
+		enqueueRemovedHosts(state, tasks, inflight)
+		if !tasks.IsEmpty() {
+			t.Fatalf("a renamed machine queued %d removals", tasks.Len())
+		}
+		resumeMust(t, os.WriteFile(configPath, nil, 0o666))
+		resumeMust(t, state.ReloadController(ctx))
+		admission, refusal := state.sessionGate().TryEnterForeground(session.ID, "concurrent resume", core.LifecycleOriginPerson)
+		if refusal != nil {
+			t.Fatalf("the session is busy: %v", refusal.Holders)
+		}
+		enqueueRemovedHosts(state, tasks, inflight)
+		if tasks.Len() != 1 {
+			t.Fatalf("tasks = %d, want 1", tasks.Len())
+		}
+		if !joinNext() {
+			t.Fatal("the removed-host task ended without a result")
+		}
+		if got := durableState(); got != core.SessionStateRunning {
+			t.Fatalf("state = %v, want Running", got)
+		}
+		admission.Release()
+		clear(inflight)
+		enqueueRemovedHosts(state, tasks, inflight)
+		if !joinNext() {
+			t.Fatal("the removed-host task ended without a result")
+		}
+		got := withOwner(state, func(owner *runtimeStateOwner) core.SessionState {
+			return owner.controller().State.Sessions.Index(session.ID).State
+		})
+		if got != core.SessionStateError {
+			t.Fatalf("state = %v, want Error", got)
+		}
+		disposable := session
+		disposable.ID = "removed-disposable"
+		disposable.Checkpoint = nil
+		disposable.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/" + disposable.ID}
+		resumeSaveSession(t, &disposable)
+		resumeMust(t, state.ReloadController(ctx))
+		clear(inflight)
+		enqueueRemovedHosts(state, tasks, inflight)
+		for joinNext() {
+		}
+		record := resumeDurableRecord(t, disposable.ID)
+		if record == nil || record.State != core.SessionStateLost {
+			t.Fatalf("disposable record = %+v, want Lost", record)
+		}
+		state.discardLostSession(ctx, disposable.ID)
+		if resumeDurableRecord(t, disposable.ID) == nil {
+			t.Fatal("a lost session on a removed host was discarded")
+		}
+		resumeMust(t, state.ForceDestroySession(ctx, disposable.ID, controller.BranchDispositionKeep))
+		if resumeDurableRecord(t, disposable.ID) != nil {
+			t.Fatal("a force destroy kept the record")
+		}
+	})
+}
+
+// A plain Suspend and a Resume of a Windows session say what they are before
+// any admission or host probe, whose answers would read as transient.
+func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T) {
+	t.Skip("needs core.SshConnection.os (SshHostOs::Windows): the Go config cannot express a Windows host, so Controller.ensureSupportedOnWindowsTarget never refuses (documented GAP in controller_lifecycle.go, not yet ported)")
+}
+
+// Hard-won: 352a87453: queued Resume reused the Running state from before Suspend.
+// Hard-won: f9e68d823: queued Resume skipped the deferred Podman cleanup produced by Suspend.
+func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_QUEUED_RESUME_CLEANUP"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		bin := filepath.Join(directory, "bin")
+		resumeMust(t, os.MkdirAll(bin, 0o777))
+		container, err := core.ResourceName("queued-resume")
+		resumeMust(t, err)
+		core.InstallFakeCommand(bin, "podman", strings.ReplaceAll(`
+printf '%s\n' "$*" >> "$MJ_TEST_QUEUED_RESUME_PODMAN_LOG"
+case "$*" in
+    *".State.Running"*) printf 'false\n' ;;
+    "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME\n' ;;
+    "volume ls "*) ;;
+    "container inspect --format "*|"volume inspect --format "*) printf 'true|queued-resume\n' ;;
+    "container inspect "*|"container exists "*) [ ! -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] ;;
+    "rm "*) : > "$MJ_TEST_QUEUED_RESUME_REMOVED" ;;
+    "stop "*|"volume rm "*|"info"|"exec "*) exit 0 ;;
+    *) printf 'unexpected podman arguments: %s\n' "$*" >&2; exit 92 ;;
+esac
+`, "CONTAINER_NAME", container))
+		path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			IsolatedStore(directory).
+			Env(child, "1").
+			Env("PATH", path).
+			Env("MJ_TEST_QUEUED_RESUME_PODMAN_LOG", filepath.Join(directory, "podman-calls")).
+			Env("MJ_TEST_QUEUED_RESUME_REMOVED", filepath.Join(directory, "removed")))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+	config := core.DefaultConfig()
+	var template core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte(`{"image":"unused-test-image"}`), &template))
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: template}
+	config.Bundles["project"] = store.LocalBundle("/project")
+	resumeMust(t, config.Save())
+	session := runtimeTestSession("queued-resume", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.TargetTemplateID = "podman"
+	container, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorLocalPodman{
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	archiveDirectory := t.TempDir()
+	checkpointMetadata := controller.WriteNetworkCheckpointArchive(archiveDirectory, session.ID, 7)
+	session.Checkpoint = &checkpointMetadata
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	release := make(chan struct{})
+	closing, err := state.startOrJoinLifecycle(ctx, session.ID, lifecycleKindSuspend,
+		func(ctx context.Context, _ *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if _, err := blocking(ctx, func() (struct{}, error) {
+				stopping, err := store.ReadDurableSessionRecord(id)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if stopping == nil {
+					return struct{}{}, errors.New("the suspended session has no record")
+				}
+				stopping.State = core.SessionStateStopped
+				return struct{}{}, store.SaveLifecycleSession(stopping)
+			}); err != nil {
+				return nil, err
+			}
+			return daemonLifecycleResultDeferredCleanup{}, nil
+		})
+	resumeMust(t, err)
+	revisions := state.revisions.subscribe()
+	defer revisions.Close()
+	type resumeStart struct {
+		started startedLifecycle
+		err     error
+	}
+	pending := make(chan resumeStart, 1)
+	go func() {
+		started, err := state.startResumeSession(ctx, client.ResumeSessionRequest{
+			SessionID:        session.ID,
+			WorkspaceID:      core.DefaultWorkspaceID,
+			ProfileID:        "unconfigured-profile",
+			TargetTemplateID: "unconfigured-target",
+		}, NewLifecycleControl())
+		pending <- resumeStart{started: started, err: err}
+	}()
+	queuedCtx, stopWaiting := context.WithTimeout(ctx, 5*time.Second)
+	defer stopWaiting()
+	for {
+		queued := withOwner(state, func(owner *runtimeStateOwner) bool {
+			_, queued := owner.lifecycleIntents[session.ID]
+			return queued
+		})
+		if queued {
+			break
+		}
+		if err := revisions.Changed(queuedCtx); err != nil {
+			t.Fatalf("Resume queues before Suspend changes the running record: %v", err)
+		}
+	}
+	if running := resumeDurableRecord(t, session.ID); running == nil || running.State != core.SessionStateRunning {
+		t.Fatalf("the record changed before the Suspend was released: %+v", running)
+	}
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, closing); err != nil {
+		t.Fatal(err)
+	}
+	closing.Close()
+	var resumed resumeStart
+	select {
+	case resumed = <-pending:
+	case <-ctx.Done():
+		t.Fatal("the queued Resume was not admitted")
+	}
+	resumeMust(t, resumed.err)
+	_, err = waitStartedLifecycle(ctx, resumed.started)
+	if err == nil || !strings.Contains(errorChainText(err), "unknown target") {
+		t.Fatalf("queued Resume must attempt fresh capacity admission rather than report an already-running success: %v", err)
+	}
+	stored := resumeDurableRecord(t, session.ID)
+	if stored == nil || stored.State != core.SessionStateStopped {
+		t.Fatalf("stored session = %+v, want Stopped", stored)
+	}
+	if stored.Target != nil {
+		t.Fatalf("Resume must finish Suspend's deferred cleanup before its capacity/provisioning decision: %+v", stored.Target)
+	}
+	calls, err := os.ReadFile(os.Getenv("MJ_TEST_QUEUED_RESUME_PODMAN_LOG"))
+	resumeMust(t, err)
+	if !slices.Contains(strings.Split(string(calls), "\n"), "rm --force --ignore "+container) {
+		t.Fatalf("podman calls:\n%s", calls)
+	}
+}
+
+// #1191: `mj destroy` is answered "accepted" before the destroy finishes,
+// and a parent's destroy (its sub-agents first, then its own worker) can
+// still be running when `mj daemon restart` or `mj daemon stop` asks the
+// daemon to stop. Nothing about the destroy is durable, so the graceful stop
+// waits for it: the daemon stops only once the destroy has finished, and the
+// upgrade handoff names it as work it waits for.
+//
+// Hard-won: bcbba06e: daemon restart during a non-durable destroy resurrected its parent session.
+func TestAGracefulStopWaitsForADestroyInFlight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_STOP_DRAINS_DESTROY_CHILD"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		home := filepath.Join(directory, "home")
+		resumeMust(t, os.MkdirAll(home, 0o755))
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(directory).
+			Env(core.SessionIndexEnv, filepath.Join(directory, "sessionwiki")).
+			Env("HOME", home).
+			Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
+			Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	workspace, err := store.CreateWorkspace("Destroy drain")
+	resumeMust(t, err)
+	root := t.TempDir()
+	parentID := "0123456789abcdef0123456789abcdef"
+	childID := "11111111111111111111111111111111"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	project := filepath.Join(root, "project")
+	parent.ProjectDirectory = &project
+	reports := filepath.Join(root, "project/.mj/agents")
+	resumeMust(t, os.MkdirAll(filepath.Join(reports, childID), 0o777))
+	resumeMust(t, os.WriteFile(filepath.Join(reports, childID, "report.log"), []byte("destroy evidence"), 0o666))
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, parentID)}
+	resumeSaveSession(t, &parent)
+	childSession := runtimeTestSession(childID, workspace.ID, core.SessionStateRunning)
+	relation := runtimeTestSubagent(childID, parentID)
+	resumeMust(t, store.SaveSubagentSession(&childSession, &relation))
+
+	resumeMust(t, store.RecordSubagentReportDir(childID, filepath.Join(reports, childID)))
+	state := testRuntimeStateLoadingTheStore(t)
+	metadata := resumeTestMetadata(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 1))
+	shutdown := newCancellationToken(context.Background())
+	// An operation on the parent that does not stop when cancelled holds the
+	// destroy after its sub-agent is gone and before the parent's worker is
+	// stopped, the stretch a Codex parent's destroy was in when the restart
+	// came.
+	release := make(chan struct{})
+	holding, err := state.startOrJoinLifecycle(ctx, parentID, lifecycleKindResume,
+		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			<-release
+			return daemonLifecycleResultDone{}, nil
+		})
+	resumeMust(t, err)
+	defer holding.Close()
+	destroy := make(chan error, 1)
+	go func() { destroy <- state.ForceDestroySession(ctx, parentID, controller.BranchDispositionKeep) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if slices.ContainsFunc(core.UpgradeGate().ActiveLabels(), func(label string) bool { return strings.HasPrefix(label, "session destroy") }) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Destroy must hold handoff admission while preempting earlier work")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	loaded, err := store.LoadState()
+	resumeMust(t, err)
+	if !loaded.Sessions.ContainsKey(childID) {
+		t.Fatal("preemption completes before the atomic child snapshot")
+	}
+
+	reply, err := handleAction(ctx, client.DaemonActionUpgradeBlockers{}, &metadata, state, shutdown)
+	resumeMust(t, err)
+	blockers, ok := reply.(client.DaemonReplyUpgradeBlockers)
+	if !ok {
+		t.Fatalf("expected named blockers, got %#v", reply)
+	}
+	if !slices.ContainsFunc(blockers.Blockers, func(label string) bool { return strings.HasPrefix(label, "session destroy") }) {
+		t.Fatalf("the upgrade handoff waits for the destroy: %v", blockers.Blockers)
+	}
+	reply, err = handleAction(ctx, client.DaemonActionStop{}, &metadata, state, shutdown)
+	resumeMust(t, err)
+	if _, done := reply.(client.DaemonReplyDone); !done {
+		t.Fatalf("stop reply = %#v, want Done", reply)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if shutdown.Err() != nil {
+		t.Fatal("the daemon does not stop under a destroy it accepted")
+	}
+	select {
+	case err := <-destroy:
+		t.Fatalf("the destroy finished while an earlier operation held the parent: %v", err)
+	default:
+	}
+
+	close(release)
+	select {
+	case <-shutdown.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon stops once the destroy is done")
+	}
+	select {
+	case err := <-destroy:
+		resumeMust(t, err)
+	default:
+		t.Fatal("the destroy finished before the stop")
+	}
+	loaded, err = store.LoadState()
+	resumeMust(t, err)
+	if loaded.Sessions.ContainsKey(parentID) {
+		t.Fatal("the destroyed parent kept its record")
+	}
+	if _, err := os.Stat(reports); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("parent destroy removes its children's reports and empty root: %v", err)
+	}
+}
+
+func TestParentSuspendRecordsOnlyChildrenItStopsAndResumeKeepsFailedChildrenEligible(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*resumeTestTimeout)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("Owned children")
+	resumeMust(t, err)
+	parentID := "11111111111111111111111111111111"
+	liveID := "22222222222222222222222222222222"
+	manualID := "33333333333333333333333333333333"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateProvisioning)
+	resumeSaveSession(t, &parent)
+	for _, entry := range []struct {
+		id     string
+		status core.SessionState
+	}{
+		{liveID, core.SessionStateProvisioning},
+		{manualID, core.SessionStateStopped},
+	} {
+		session := runtimeTestSession(entry.id, workspace.ID, entry.status)
+		resumeRegisterSubagent(t, &session, runtimeTestSubagent(entry.id, parentID), true)
+	}
+	failedID := "44444444444444444444444444444444"
+	failed := runtimeTestSession(failedID, workspace.ID, core.SessionStateParked)
+	unbootableRoot := filepath.Join(core.CurrentDataLayout().Root(), failedID)
+	resumeMust(t, os.Mkdir(unbootableRoot, 0o777))
+	failed.Target = core.TargetLocatorLocalBare{WorkerRoot: unbootableRoot}
+	resumeRegisterSubagent(t, &failed, runtimeTestSubagent(failedID, parentID), true)
+	state, manager := resumeStoreRuntimeWithManager(t, parentID)
+	resumeMust(t, state.SuspendSession(ctx, parentID))
+	loadFlag := func(id string) bool {
+		t.Helper()
+		relation, err := store.LoadSubagent(id)
+		resumeMust(t, err)
+		if relation == nil {
+			t.Fatalf("session %s has no sub-agent relation", id)
+		}
+		return relation.ResumeWithParent
+	}
+	if !loadFlag(liveID) {
+		t.Fatal("the stopped live child is not eligible to resume with its parent")
+	}
+	if loadFlag(manualID) {
+		t.Fatal("a manually stopped child is eligible to resume with its parent")
+	}
+	if loadFlag(failedID) {
+		t.Fatal("a child the parent's suspend could not stop is eligible to resume with its parent")
+	}
+	if got, found := resumeDurableState(t, failedID); !found || got == core.SessionStateStopped {
+		t.Fatalf("failed child state = %v (found %v), want not Stopped", got, found)
+	}
+	if got, found := resumeDurableState(t, parentID); !found || got != core.SessionStateStopped {
+		t.Fatalf("parent state = %v (found %v), want Stopped", got, found)
+	}
+	if got, found := resumeDurableState(t, liveID); !found || got != core.SessionStateStopped {
+		t.Fatalf("live child state = %v (found %v), want Stopped", got, found)
+	}
+
+	// An already-running parent must retry a child's Resume. With no recovery
+	// archive, the failure leaves its eligibility available on the next retry.
+	resumeMust(t, manager.publisher.Publish(ctx, parentID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, manager, parentID)
+	parent.State = core.SessionStateRunning
+	resumeSaveLifecycleSession(t, &parent)
+	request := resumeRequest(parentID, workspace.ID, "codex", "local")
+	for range 2 {
+		resumeMust(t, state.ResumeSession(ctx, request))
+		if !loadFlag(liveID) {
+			t.Fatal("a failed child Resume cleared the child's eligibility")
+		}
+		if loadFlag(manualID) {
+			t.Fatal("a parent Resume made a manually stopped child eligible")
+		}
+	}
+	resumeMust(t, state.SuspendSession(ctx, liveID))
+	if loadFlag(liveID) {
+		t.Fatal("explicit suspend cleared eligibility on a stopped child")
+	}
+}
+
+// resumeDeferredCleanupSession is `DEFERRED_CLEANUP_TEST_SESSION`.
+const resumeDeferredCleanupSession = "0123456789abcdef0123456789abcdef"
+
+// resumeDeferredCleanupScript is the fake `podman` of `deferred_cleanup_test`.
+// Absence comes from successful listings: no container, and the volumes whose
+// state files exist.
+const resumeDeferredCleanupScript = `#!/bin/sh
+set -eu
+case "$1 ${2-}" in
+    'container inspect'|'container exists') exit 1 ;;
+    'rm --force'|'info ') exit 0 ;;
+    # Absence comes from successful listings: no container, and the volumes
+    # whose state files exist.
+    'container ls') exit 0 ;;
+    'volume ls')
+        [ ! -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/volume" ] || echo '{container}-workspace'
+        [ ! -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/replacement-volume" ] || echo '{container}-replacement'
+        ;;
+    'volume inspect')
+        case "$5" in
+            '{container}-workspace') file=volume ;;
+            '{container}-replacement') file=replacement-volume ;;
+            *) exit 1 ;;
+        esac
+        [ -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/$file" ] || exit 1
+        printf '%s\n' 'true|{session}'
+        ;;
+    'volume rm')
+        echo "$4" >> "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removals"
+        case "$4" in
+            '{container}-workspace') ;;
+            '{container}-replacement') rm "$MJ_DEFERRED_CLEANUP_TEST_ROOT/replacement-volume"; exit ;;
+            *) exit 125 ;;
+        esac
+        if test "$MJ_DEFERRED_CLEANUP_TEST_PHASE" != recovery; then
+            head -c 131072 /dev/zero >&2
+            printf '%s %s\n' "$PPID" "$$" > "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started.pending"
+            mv "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started.pending" "$MJ_DEFERRED_CLEANUP_TEST_ROOT/removal-started"
+            exec /bin/sleep 60
+        fi
+        rm "$MJ_DEFERRED_CLEANUP_TEST_ROOT/volume"
+        ;;
+    *) exit 125 ;;
+esac
+`
+
+// resumeDeferredCleanupTest is `deferred_cleanup_test`: it runs the calling
+// test alone in a child for each of the phases, with a fake `podman`, and
+// reports the root and phase of the child it is in (false in the parent,
+// which returns once every phase has passed).
+func resumeDeferredCleanupTest(t *testing.T, phases ...string) (root string, phase string, isChild bool) {
+	t.Helper()
+	const rootKey = "MJ_DEFERRED_CLEANUP_TEST_ROOT"
+	const phaseKey = "MJ_DEFERRED_CLEANUP_TEST_PHASE"
+	if root, isChild := os.LookupEnv(rootKey); isChild {
+		return root, os.Getenv(phaseKey), true
+	}
+	root = t.TempDir()
+	bin := filepath.Join(root, "bin")
+	resumeMust(t, os.Mkdir(bin, 0o777))
+	container, err := core.ResourceName(resumeDeferredCleanupSession)
+	resumeMust(t, err)
+	core.InstallFakeCommand(bin, "podman", strings.NewReplacer("{container}", container, "{session}", resumeDeferredCleanupSession).Replace(resumeDeferredCleanupScript))
+	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	home := filepath.Join(root, "home")
+	resumeMust(t, os.Mkdir(home, 0o777))
+	for _, phase := range phases {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(rootKey, root).
+			Env(phaseKey, phase).
+			Env("PATH", path).
+			Env("HOME", home).
+			Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
+			Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")).
+			Env(core.SessionIndexEnv, filepath.Join(root, "sessionwiki")).
+			IsolatedStore(root))
+	}
+	return "", "", false
+}
+
+// resumeStartDeferredCleanupTest is `start_deferred_cleanup_test`: a daemon
+// runtime over a stopped Podman session whose retained storage a fake
+// `podman` removes.
+func resumeStartDeferredCleanupTest(t *testing.T, root string) (*RuntimeState, *WorkerUpgradeCoordinator) {
+	t.Helper()
+	loaded := controller.StoppedPodmanCleanupController(resumeDeferredCleanupSession)
+	checkpointMetadata := controller.WriteNetworkCheckpointArchive(root, resumeDeferredCleanupSession, 7)
+	loaded.State.Sessions.GetMut(resumeDeferredCleanupSession).Checkpoint = &checkpointMetadata
+	resumeMust(t, loaded.Config.Save())
+	controller.PersistControllerFixture(&loaded)
+	resumeMust(t, os.WriteFile(filepath.Join(root, "volume"), nil, 0o666))
+	resumeMust(t, os.WriteFile(filepath.Join(root, "replacement-volume"), nil, 0o666))
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	resumeMust(t, err)
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	current, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	return runtimeStateNewWithControllerLoader(remote.Control, current, recovery, upgrades.Observer(), nil, controller.ControllerLoad), upgrades
+}
+
+// resumeWaitForCleanupRemoval is `wait_for_cleanup_removal`: the process ids
+// of the held removal command, once it started and before the cleanup settled.
+func resumeWaitForCleanupRemoval(t *testing.T, root string, result lifecycleWatch) []uint32 {
+	t.Helper()
+	defer result.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if pids, err := os.ReadFile(filepath.Join(root, "removal-started")); err == nil {
+			var parsed []uint32
+			for _, field := range strings.Fields(string(pids)) {
+				pid, err := strconv.ParseUint(field, 10, 32)
+				resumeMust(t, err)
+				parsed = append(parsed, uint32(pid))
+			}
+			return parsed
+		}
+		if outcome := result.BorrowAndUpdate(); outcome != nil {
+			t.Fatalf("deferred cleanup settled before its held removal command: %+v", outcome)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("deferred cleanup reached its exact removal command")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// resumeArchivableStoppedSession gives the stopped deferred-cleanup session a
+// conversation and a checkpoint archive, an old update time and a project
+// directory, so the archive job selects it.
+func resumeArchivableStoppedSession(t *testing.T) {
+	t.Helper()
+	id := resumeDeferredCleanupSession
+	stopped := resumeDurableRecord(t, id)
+	if stopped == nil {
+		t.Fatalf("session %s has no durable record", id)
+	}
+	input := controller.CheckpointArchiveInput(id, 1, []checkpoint.RepositorySnapshot{controller.NetworkCheckpointRepository(id)}, nil)
+	input.CanonicalSession.Transcript = append(input.CanonicalSession.Transcript, core.CanonicalTranscriptItem{
+		StableID:        "prompt",
+		Position:        1,
+		CreatedAtMs:     1_700_000_000_000,
+		LastChangedAtMs: 1_700_000_000_000,
+		Body: core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{
+			json.RawMessage(`{"type":"text","text":"archive this session"}`),
+		}},
+	})
+	archives := core.CurrentDataLayout().SessionsDir()
+	resumeMust(t, os.MkdirAll(archives, 0o777))
+	archived := controller.WriteCheckpointArchiveInput(archives, id, input)
+	stopped.Checkpoint = &archived
+	repository := controller.CommittedRepository(t)
+	stopped.ProjectDirectory = &repository
+	stopped.UpdatedAt = "2000-01-01T00:00:00Z"
+	resumeSaveSession(t, stopped)
+}
+
+// Hard-won: #1628: pre-admission teardown could make handoff wait on automatic cleanup.
+func TestDeferredCleanupSerializesQueuedDestroyAndArchiveWithoutHoldingHandoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	root, _, isChild := resumeDeferredCleanupTest(t, "queue")
+	if !isChild {
+		return
+	}
+	installIsolatedWriter(t)
+	id := resumeDeferredCleanupSession
+	ctx, cancel := context.WithTimeout(t.Context(), 2*resumeTestTimeout)
+	defer cancel()
+	state, upgrades := resumeStartDeferredCleanupTest(t, root)
+	resumeArchivableStoppedSession(t)
+	foreground, refusal := state.sessionGate().TryEnterForeground(id, "replacement", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatalf("the session is busy: %v", refusal.Holders)
+	}
+	cleanup, err := state.startDeferredCleanup(ctx, id)
+	resumeMust(t, err)
+	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+		t.Fatalf("a cleanup waiting for its session holds the handoff: %v", labels)
+	}
+	if _, err := os.Stat(filepath.Join(root, "removal-started")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the removal started while the session was busy: %v", err)
+	}
+	foreground.Release()
+	resumeWaitForCleanupRemoval(t, root, cleanup.Clone())
+	if replacement, refusal := state.sessionGate().TryEnterForeground(id, "replacement", core.LifecycleOriginPerson); refusal == nil {
+		replacement.Release()
+		t.Fatal("the cleanup does not hold its session")
+	}
+
+	metadata := resumeTestMetadata(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0))
+	shutdown := newCancellationToken(context.Background())
+	destroyed := make(chan error, 1)
+	go func() { destroyed <- state.TerminalDestroyStoppedSession(ctx, id) }()
+	archived := make(chan struct {
+		count int
+		err   error
+	}, 1)
+	go func() {
+		count, err := state.archiveAgedSessions(ctx, 1)
+		archived <- struct {
+			count int
+			err   error
+		}{count, err}
+	}()
+	queuedBy := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-destroyed:
+			t.Fatalf("the destroy ended before it queued: %v", err)
+		case outcome := <-archived:
+			t.Fatalf("the archive ended before it queued: %+v", outcome)
+		default:
+		}
+		queued := withOwner(state, func(owner *runtimeStateOwner) bool { return len(owner.lifecycleIntents[id]) == 2 })
+		if queued {
+			break
+		}
+		if time.Now().After(queuedBy) {
+			t.Fatal("both teardown requests enter the same lifecycle queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	owned := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[id].result.SameChannel(cleanup) })
+	if !owned {
+		t.Fatal("the deferred cleanup no longer owns the session")
+	}
+	reply, err := handleAction(ctx, client.DaemonActionPrepareUpgrade{}, &metadata, state, shutdown)
+	resumeMust(t, err)
+	if _, done := reply.(client.DaemonReplyDone); !done {
+		t.Fatalf("prepare upgrade reply = %#v, want Done", reply)
+	}
+	if err := <-destroyed; err == nil || !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("the queued destroy = %v, want the handoff refusal", err)
+	}
+	outcome := <-archived
+	resumeMust(t, outcome.err)
+	if outcome.count != 0 {
+		t.Fatalf("archived = %d, want 0", outcome.count)
+	}
+	resumeMust(t, upgrades.Shutdown(ctx))
+	resumeMust(t, state.cancelAndWaitLifecycles(ctx))
+	removals, err := os.ReadFile(filepath.Join(root, "removals"))
+	resumeMust(t, err)
+	if lines := strings.Count(string(removals), "\n"); lines != 1 {
+		t.Fatalf("removals = %q, want one line", removals)
+	}
+	if _, err := os.Stat(filepath.Join(root, "replacement-volume")); err != nil {
+		t.Fatalf("the replacement volume is gone: %v", err)
+	}
+}
+
+// Hard-won: #1628: archive running retained storage cleanup before automatic cleanup held handoff admission.
+func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	root, _, isChild := resumeDeferredCleanupTest(t, "archive")
+	if !isChild {
+		return
+	}
+	log := core.NewCapturedLog()
+	slog.SetDefault(slog.New(log))
+	installIsolatedWriter(t)
+	id := resumeDeferredCleanupSession
+	ctx, cancel := context.WithTimeout(t.Context(), 2*resumeTestTimeout)
+	defer cancel()
+	state, upgrades := resumeStartDeferredCleanupTest(t, root)
+	resumeArchivableStoppedSession(t)
+
+	archived := make(chan struct {
+		count int
+		err   error
+	}, 1)
+	go func() {
+		count, err := state.archiveAgedSessions(ctx, 1)
+		archived <- struct {
+			count int
+			err   error
+		}{count, err}
+	}()
+	var pids []uint32
+	startedBy := time.Now().Add(5 * time.Second)
+	for pids == nil {
+		select {
+		case outcome := <-archived:
+			t.Fatalf("the archive ended before it reached the removal command: %+v", outcome)
+		default:
+		}
+		if text, err := os.ReadFile(filepath.Join(root, "removal-started")); err == nil {
+			pids = []uint32{}
+			for _, field := range strings.Fields(string(text)) {
+				pid, err := strconv.ParseUint(field, 10, 32)
+				resumeMust(t, err)
+				pids = append(pids, uint32(pid))
+			}
+			break
+		}
+		if time.Now().After(startedBy) {
+			t.Fatal("archive reached the stopped session's retained removal command")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	metadata := resumeTestMetadata(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0))
+	shutdown := newCancellationToken(context.Background())
+	reply, err := handleAction(ctx, client.DaemonActionPrepareUpgrade{}, &metadata, state, shutdown)
+	resumeMust(t, err)
+	if _, done := reply.(client.DaemonReplyDone); !done {
+		t.Fatalf("prepare upgrade reply = %#v, want Done", reply)
+	}
+	if shutdown.Err() == nil {
+		t.Fatal("the handoff did not stop the daemon")
+	}
+	resumeMust(t, upgrades.Shutdown(ctx))
+	cancelled, stopCancelling := context.WithTimeout(ctx, 3*time.Second)
+	defer stopCancelling()
+	if err := state.cancelAndWaitLifecycles(cancelled); err != nil {
+		t.Fatalf("shutdown must interrupt archive's retained storage cleanup: %v", err)
+	}
+	outcome := <-archived
+	resumeMust(t, outcome.err)
+	if outcome.count != 0 {
+		t.Fatalf("archived = %d, want 0", outcome.count)
+	}
+	for _, line := range log.AtOrAbove(slog.LevelWarn) {
+		if strings.Contains(line, "could not archive a stopped session") || strings.Contains(line, "could not record failed session action") {
+			t.Fatalf("unexpected warning: %v", log.AtOrAbove(slog.LevelWarn))
+		}
+	}
+	if notices := resumeNoticeTexts(state); len(notices) != 0 {
+		t.Fatalf("notices = %v, want none", notices)
+	}
+	for _, pid := range pids {
+		if client.ProcessIsAlive(pid) {
+			t.Fatalf("process %d of the removal command survived the shutdown", pid)
+		}
+	}
+	retained := resumeDurableRecord(t, id)
+	if retained == nil || retained.State != core.SessionStateStopped {
+		t.Fatalf("retained session = %+v, want Stopped", retained)
+	}
+	if retained.Target == nil {
+		t.Fatal("the stopped session lost its retained target")
+	}
+	for _, name := range []string{"volume", "replacement-volume"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("%s is gone: %v", name, err)
+		}
+	}
+}
+
+// Hard-won: #1709: repeated close of an Error session cycled through Closing.
+func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
+	t.Skip("needs daemon/tests.rs quiesced_clone_with_an_unpushed_commit and serve_live_session (the stand-in relay and worker-export fixture the close tests share; not yet ported)")
 }
