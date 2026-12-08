@@ -368,11 +368,10 @@ impl TurnAssessment {
     pub fn current(&self) -> bool {
         !matches!(self.status, Status::Consumed | Status::Superseded)
     }
-    /// A failure reason no retry can fix: no classifier exists, or it refused
-    /// this evidence for good. Such an assessment is finished, and its stored
-    /// `reason` is how a later worker recognizes that.
+    /// A final refusal finishes the assessment; its stored reason prevents
+    /// another request after a worker restart.
     pub fn final_failure(reason: &str) -> bool {
-        matches!(reason, "classifier_unavailable" | "classifier_rejected")
+        reason == "classifier_rejected"
     }
     pub fn inferred_question(&self) -> Option<InferredQuestion> {
         (self.current() && self.action == Some(Action::AwaitInput)).then(|| InferredQuestion {
@@ -550,7 +549,7 @@ impl ContextHistory {
             .sum()
     }
 
-    pub fn user_count(&self) -> usize {
+    fn user_count(&self) -> usize {
         self.messages.iter().filter(|m| m.role == "user").count()
     }
 
@@ -681,33 +680,20 @@ impl ContextHistory {
         // The byte budget is for user text alone. When it is full, the oldest
         // exchanges give way so the current request is always present. Only
         // a message that cannot be carried whole makes the history incomplete.
-        while (self.user_bytes() + text.len() > USER_BYTES || self.user_count() >= MAX_MESSAGES)
+        // At most MAX_MESSAGES - 1 user entries stay, so the turn's reply
+        // always fits under the proxy's entry cap (#1845).
+        while (self.user_bytes() + text.len() > USER_BYTES || self.user_count() >= MAX_MESSAGES - 1)
             && self.evict_oldest_exchange()
         {}
-        self.make_room(MAX_MESSAGES - 1);
+        // Assistant entries make room; the wire cap counts both roles. Fewer
+        // than MAX_MESSAGES - 1 user entries remain, so this always succeeds.
+        while self.messages.len() >= MAX_MESSAGES && self.evict_oldest_assistant() {}
         self.messages.push(EvidenceMessage {
             id: format!("user:{id}"),
             role: "user".into(),
             text,
         });
         debug_assert!(self.messages.len() <= MAX_MESSAGES);
-    }
-
-    /// The one enforcement of the proxy's entry cap (it refuses more than
-    /// `MAX_MESSAGES`): shrink to `limit` entries, oldest assistant entries
-    /// first (never the one being written), then the oldest exchange. This
-    /// also repairs a history an earlier build stored over the cap.
-    fn make_room(&mut self, limit: usize) {
-        while self.messages.len() > limit
-            && (self.evict_oldest_assistant() || self.evict_oldest_exchange())
-        {}
-    }
-
-    /// Bring a stored history within the proxy's entry cap before it is sent.
-    /// Writing already keeps new entries under it; this repairs a history an
-    /// earlier build stored over it, by the same rule.
-    pub fn fit_wire_cap(&mut self) {
-        self.make_room(MAX_MESSAGES);
     }
 
     /// The person set aside every stored entry. A dismissal belongs to a
@@ -792,11 +778,13 @@ impl ContextHistory {
             });
         }
         self.open_assistant_id = Some(id);
-        // Oldest assistant entries give way to the byte budget; the entry
-        // being written is never evicted.
-        while self.assistant_bytes() > ASSISTANT_BYTES && self.evict_oldest_assistant() {}
-        self.make_room(MAX_MESSAGES);
-        debug_assert!(self.messages.len() <= MAX_MESSAGES);
+        // Oldest assistant entries give way to the byte budget and the wire
+        // cap; the entry being written is never evicted, and user entries are
+        // never evicted here. A history an earlier build stored over the cap
+        // stays over it until its next user message (#1845).
+        while (self.assistant_bytes() > ASSISTANT_BYTES || self.messages.len() > MAX_MESSAGES)
+            && self.evict_oldest_assistant()
+        {}
     }
     /// Evict the oldest assistant entries, never the final reply, until
     /// `fits` accepts the history. Returns false when nothing more can go.
@@ -1188,7 +1176,8 @@ mod tests {
             context.messages.last().map(|m| m.role.as_str()),
             Some("assistant")
         );
-        // The 257th distinct user message displaces the oldest one.
+        // Each user message past MAX_MESSAGES - 1 displaces the oldest one,
+        // leaving a slot for the reply.
         for i in 200..MAX_MESSAGES {
             context.user(
                 &format!("u{i}"),
@@ -1201,7 +1190,7 @@ mod tests {
             &[ContentBlock::Text(TextContent::new("step 256"))],
         );
         assert!(context.authorization_complete);
-        assert_eq!(context.user_count(), MAX_MESSAGES);
+        assert_eq!(context.user_count(), MAX_MESSAGES - 1);
         assert!(!context.messages.iter().any(|m| m.id == "user:u0"));
         assert_eq!(
             context.messages.last().map(|m| m.id.as_str()),
@@ -1222,39 +1211,6 @@ mod tests {
         assert_eq!(full.messages.last().map(|m| m.id.as_str()), Some("reply"));
         assert!(!full.messages.iter().any(|m| m.id == "user:u0"));
         assert!(full.messages.iter().any(|m| m.id == "user:u1"));
-
-        // A history an earlier build stored at 257 entries comes back under
-        // the cap on the next assistant-only turn.
-        let mut stored = full.clone();
-        stored.messages.insert(
-            0,
-            EvidenceMessage {
-                id: "user:old".into(),
-                role: "user".into(),
-                text: "old".into(),
-            },
-        );
-        assert_eq!(stored.messages.len(), MAX_MESSAGES + 1);
-        stored.assistant(Some("autonomous"), 1, "woke");
-        assert!(stored.messages.len() <= MAX_MESSAGES);
-        assert_eq!(
-            stored.messages.last().map(|m| m.id.as_str()),
-            Some("autonomous")
-        );
-
-        // A stored history that no later write repairs is fitted when sent.
-        let mut unsent = full.clone();
-        unsent.messages.insert(
-            0,
-            EvidenceMessage {
-                id: "user:old".into(),
-                role: "user".into(),
-                text: "old".into(),
-            },
-        );
-        unsent.fit_wire_cap();
-        assert_eq!(unsent.messages.len(), MAX_MESSAGES);
-        assert_eq!(unsent.messages.last().map(|m| m.id.as_str()), Some("reply"));
     }
 
     // Hard-won: a893e12: oversized assessment history was dropped instead of evicting old assistant entries to preserve the reply.

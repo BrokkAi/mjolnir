@@ -327,9 +327,7 @@ impl DurableRelay {
                 && a.status == mj_core::assessment::Status::Assessed
                 // A finished failure keeps its action and has no glide. Asking
                 // again would clear that action, so the new processes stay
-                // unjudged until the next turn. Known limitation: an assessment
-                // that ended `classifier_unavailable` is not asked again after a
-                // restart, even if a classifier was configured in between.
+                // unjudged until the next turn.
                 && !mj_core::assessment::TurnAssessment::final_failure(&a.reason)
                 && (a.glide.is_some()
                     || (a.action != Some(mj_core::assessment::Action::RecoverQuota)
@@ -626,27 +624,21 @@ impl DurableRelay {
         else {
             return Ok(());
         };
-        // Retrying changes nothing when no classifier exists or when it refused
-        // this evidence for good.
-        let finished = mj_core::assessment::TurnAssessment::final_failure(reason);
         a.failures = a.failures.saturating_add(1);
-        if finished {
+        a.reason = reason.into();
+        if mj_core::assessment::TurnAssessment::final_failure(reason) {
             a.status = mj_core::assessment::Status::Assessed;
             a.retry_at_ms = None;
-            // A refused background refresh keeps its action and reason, but the
-            // new inventory was never judged, so the old judgment must not
-            // describe it.
             a.glide = None;
         } else {
-            a.status = mj_core::assessment::Status::Failed;
+            a.status = if reason == "classifier_unavailable" {
+                mj_core::assessment::Status::Assessed
+            } else {
+                mj_core::assessment::Status::Failed
+            };
             a.retry_at_ms = Some(epoch_millis().saturating_add(
                 (60_000_i64 * (1_i64 << a.failures.saturating_sub(1).min(3))).min(300_000),
             ));
-        }
-        // A final failure always records its reason, even over a kept action:
-        // the stored reason is how a restart knows not to ask again.
-        if finished || a.action.is_none() {
-            a.reason = reason.into();
         }
         self.replied_verdict.last_generation = None;
         self.store_assessment(a)
