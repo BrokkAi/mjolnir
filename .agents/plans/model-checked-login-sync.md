@@ -22,7 +22,7 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
 - [ ] L1 follow-up: #1832 rebuilt on one Claude refresher per login slot with the stop-until-change rule (in progress in `.mj/worktrees/login-retry`).
 - [ ] Milestone L2: delivery, refusal and retry (each worker holds the current login; a refusal needs evidence; who retries an auth-failed turn).
 - [x] (2026-12-08) Milestone L3 subset landed at `a9b965595`: custody extraction, custody model (28 tests), four regression fixes; model limits #1834; EC2 limit #1829.
-- [ ] L3 follow-up: harvest rebuilt with a read permit and a durable pending-harvest receipt adopted by the coordinator (#1833, in progress in `.mj/worktrees/login-harvest`).
+- [ ] L3 follow-up: harvest rebuilt with a read permit and a durable pending-harvest receipt adopted by the coordinator (#1833, in progress in `.mj/worktrees/login-harvest`), narrowed after review round 6 to local and SSH bare homes (container harvest #1856, re-pointed homes #1857).
 - [x] (2026-12-08) Milestone L4: Codex 0.170.0 source read (`.agents/docs/login-model/codex-auth-behaviour.md`) and end-to-end check `tests/e2e/codex_linked_login.py` landed at `438099514` after seven review rounds; remaining test-fidelity findings recorded in #1827 under the user's approval. Linked sharing is still safe: Codex saves by temp file and rename after resolving the symlink, rereads before a forced refresh, and takes a cross-process `auth.json.lock` (a 5 s polled try-lock) for the commit only, never the exchange.
 - [ ] Parent integration: review, land each milestone, check CI.
 
@@ -89,6 +89,14 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
 - Decision: landing policy, approved by the user on 2026-12-08 for #1805 and carried over: once a review round finds no production defects, a milestone may land with remaining model-only findings recorded as known limits in an issue; production findings are always fixed. Before every push, merge upstream and compile and test the merged tree; never chain the push onto the merge.
   Rationale: model rounds tend to find ever finer detail; production correctness is what must not slip; the parent broke master once in #1805 by pushing an unchecked merge.
   Date/Author: 2026-12-08, parent.
+- Decision (2026-12-08, user-chosen after L2's round-6 check-in): the L2 subset lands under the landing policy. Round 6 found two model-only gaps and no production defect; they are recorded in #1855. The #1837 rebuild follows as its own review on top of the landed subset.
+  Date/Author: 2026-12-08, parent, chosen by the user.
+- Decision (2026-12-08, user-chosen after #1832's round-3 check-in; supersedes the eager notice in the earlier #1832 entry): drop the eager "sign in again" notice. #1832 lands with the stop-until-change rule, one refresher per slot, cancellation safety and the classifier fix. The person is told when a session hits the refused login, as on master.
+  Rationale: every remaining round-3 finding concerned the notice, which read the refusal record from outside its owner.
+  Date/Author: 2026-12-08, parent, chosen by the user.
+- Decision (2026-12-08, user-chosen after the harvest rebuild's round-6 check-in; narrows the L3 harvest entries above): land a smaller harvest. Retirement and repair keep master's stop, kill and container-entry paths for every engine, and harvest only local and SSH bare homes; parked children keep master's harvest. The receipts, the single staging view, the drain wake and the drain writing to the home it checked (`ResolvedLogin`) stay. The staged-slot binding (`login-slot.json`) is removed: a receipt is labelled with the profile's current home, and a home re-pointed mid-run is a stated limit (#1857). Container harvest by copying out after the engine stop is deferred to #1856.
+  Rationale: rounds 4 to 6 each found new defects in two categories. Entering containers before the engine stop had a different baseline on each engine (Nitro, Apple, stopped containers). Binding a grant to a home failed because live sync changes the session's login after staging without updating any record. Neither category can be closed by another patch; #1856 and #1857 give each a design that removes it.
+  Date/Author: 2026-12-08, parent, chosen by the user.
 
 
 ## Outcomes & Retrospective
