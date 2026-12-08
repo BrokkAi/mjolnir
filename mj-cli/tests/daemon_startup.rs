@@ -3083,12 +3083,9 @@ if owner == 'login':
         .stdout(std::process::Stdio::null())
         .stderr(fs::File::create(storage.path().join("login-daemon.log")).unwrap());
     let mut daemon = command.spawn().unwrap();
-    let daemon_pid = daemon.id();
     // Where the scenario is, for the report if it times out.
     let progress = std::sync::Mutex::new(String::new());
     let note = |text: String| *progress.lock().unwrap() = text;
-    // Processes the scenario waits on, whoever their parent is by then.
-    let recorded = std::sync::Mutex::new(Vec::<u32>::new());
     let deadline = Instant::now() + Duration::from_secs(30);
     let data = storage.path().join("data");
     let (metadata, endpoint) = loop {
@@ -3143,7 +3140,6 @@ if owner == 'login':
                     eprintln!("login ending={ending}: helper {pid} belongs to the daemon");
                     other_probes.push(stream);
                 };
-                recorded.lock().unwrap().push(pid.try_into().unwrap());
                 note("the preparation helper is connected; ending the login".into());
                 eprintln!("login ending={ending}: helper connected");
                 assert_eq!(
@@ -3223,7 +3219,6 @@ if owner == 'login':
                         .unwrap()
                         .parse()
                         .unwrap();
-                    recorded.lock().unwrap().push(child.try_into().unwrap());
                     if mode == 1 {
                         // Fill the PTY input while the harness is not reading;
                         // disconnect must still reach the process-group owner.
@@ -3314,11 +3309,12 @@ if owner == 'login':
         .unwrap_or_else(|_| {
             // Say which helpers ran and what is still alive: a helper that
             // outlives its login is the failure this test exists to catch.
-            // Everything under the daemon, with what each process waits on:
-            // the stalled one is the login's harness or a helper, and a
-            // process listing by name would miss the harness.
+            // List all of the user's processes: one can change parent or group
+            // before this report runs, so any selection rule can miss the
+            // one that stalled.
+            let uid = unsafe { libc::geteuid() }.to_string();
             let ps = Command::new("ps")
-                .args(["-axo", "pid=,ppid=,pgid=,stat=,wchan=,command="])
+                .args(["-u", &uid, "-o", "pid=,ppid=,pgid=,stat=,wchan=,command="])
                 .output();
             let (listing, ps_problem) = match &ps {
                 Ok(output) => (
@@ -3329,43 +3325,8 @@ if owner == 'login':
                 ),
                 Err(error) => (String::new(), format!("could not run ps: {error}")),
             };
-            let rows: Vec<(u32, u32, u32, &str)> = listing
-                .lines()
-                .filter_map(|line| {
-                    let mut fields = line.split_whitespace();
-                    let pid = fields.next()?.parse().ok()?;
-                    let parent = fields.next()?.parse().ok()?;
-                    let group = fields.next()?.parse().ok()?;
-                    Some((pid, parent, group, line))
-                })
-                .collect();
-            let mut family = vec![daemon_pid];
-            let mut processes = Vec::new();
-            let mut next = 0;
-            while next < family.len() {
-                let owner = family[next];
-                next += 1;
-                for (pid, parent, _, line) in &rows {
-                    if *parent == owner {
-                        family.push(*pid);
-                        processes.push(*line);
-                    }
-                }
-            }
-            // A process whose parent already exited belongs to no family, so
-            // look up the ones the scenario recorded, and their groups, directly.
-            let recorded = recorded.lock().unwrap();
-            processes.extend(
-                rows.iter()
-                    .filter(|(pid, _, group, _)| {
-                        !family.contains(pid)
-                            && (recorded.contains(pid) || recorded.contains(group))
-                    })
-                    .map(|(_, _, _, line)| *line),
-            );
-            let processes = processes.join("\n");
             panic!(
-                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses under the daemon (pid ppid pgid stat wchan command):\n{processes}\nps stderr: {ps_problem}",
+                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses owned by the test user (pid ppid pgid stat wchan command):\n{listing}\nps stderr: {ps_problem}",
                 progress.lock().unwrap(),
                 fs::read_to_string(&helper_trace).unwrap_or_default()
             )
