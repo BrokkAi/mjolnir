@@ -569,6 +569,7 @@ func TestAnUnreviewableProjectIsRefusedBeforeTheWorkerIsAskedToCapture(t *testin
 			t.Fatalf("the worker must not be asked to capture an unreviewable project, got %T", request.Action)
 		case sessionruntime.RemoteSessionRequestSubmit:
 			request.Reply.Drop()
+		default:
 		}
 	}
 	gaShutdown(t, host)

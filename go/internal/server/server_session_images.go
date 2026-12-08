@@ -425,8 +425,9 @@ func imageBuilder(ctx context.Context, config *core.Config, target, platform str
 		switch config.Targets[id].(type) {
 		case core.TargetTemplateSshPodman, core.TargetTemplateSshDocker, core.TargetTemplateSshAppleContainer:
 			return true
+		default:
+			return false
 		}
-		return false
 	}
 	slices.SortStableFunc(candidates, func(a, b string) int {
 		switch {
@@ -487,8 +488,11 @@ func probeBuilder(ctx context.Context, host core.ImageHost) error {
 		return nil
 	case targets.AppleContainerStatusStopped:
 		return fmt.Errorf("Apple container service is stopped: %s", status.Detail)
+	case targets.AppleContainerStatusBroken:
+		return fmt.Errorf("Apple container status failed with status %d: %s", status.Status, status.Detail)
+	default:
+		panic(fmt.Sprintf("unclassified Apple container status %d", status.Kind))
 	}
-	return fmt.Errorf("Apple container status failed with status %d: %s", status.Status, status.Detail)
 }
 
 const imageRepositoryHint = "set [images] repository in config.toml, for example:\n[images]\nrepository = \"ghcr.io/your-account/projects\""

@@ -438,6 +438,7 @@ func ViewerSnapshotFromConfigRecords(
 			stateName = "suspending"
 		case core.SessionStateStopped:
 			stateName = "suspended"
+		default:
 		}
 		var launchError *string
 		if failedLaunchRetry || session.State == core.SessionStateError || session.State == core.SessionStateStopped {
@@ -575,6 +576,7 @@ func ViewerSnapshotFromConfigRecords(
 		switch target.(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 			viewerTarget.RequiresProjectDirectory = true
+		default:
 		}
 		var remembered *core.HostContainerSize
 		if host, ok := core.ContainerSizeHost(target); ok {

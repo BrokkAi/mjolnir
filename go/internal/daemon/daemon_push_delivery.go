@@ -189,6 +189,7 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 				return nil
 			}
 			continue
+		default:
 		}
 		backoff = alertRetryFirst
 		if observed, ok := changed.(notificationObservationObserved); ok {
