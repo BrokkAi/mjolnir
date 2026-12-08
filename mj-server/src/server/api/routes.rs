@@ -303,6 +303,7 @@ pub(super) async fn require_api_auth(
         || bearer_token(request.headers())
             .is_some_and(|token| constant_time_eq(state.api_token.as_bytes(), token.as_bytes()))
     {
+        record_client_ssh_agent(request.headers());
         return Ok(next.run(request).await);
     }
     let cookie =
@@ -316,6 +317,7 @@ pub(super) async fn require_api_auth(
                 ApiFailure::from(error)
             }
         })?;
+    record_client_ssh_agent(request.headers());
     let mut response = next.run(request).await;
     super::super::renew_viewer_response(&state, &cookie, &mut response)?;
     Ok(response)
@@ -330,6 +332,19 @@ fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
+/// Remember the agent socket the client's login session is using. An
+/// authenticated request is the client telling this daemon where its current
+/// agent lives; the daemon validates it before using it (see
+/// [`mj_core::targets::ssh_agent`]).
+pub(super) fn record_client_ssh_agent(headers: &axum::http::HeaderMap) {
+    let Some(value) = headers
+        .get(mj_client::http::SSH_AUTH_SOCK_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return;
+    };
+    mj_core::targets::ssh_agent::record_client_socket(std::path::Path::new(value));
+}
 pub(in crate::server) fn loopback_authenticated(
     state: &ServerState,
     headers: &axum::http::HeaderMap,

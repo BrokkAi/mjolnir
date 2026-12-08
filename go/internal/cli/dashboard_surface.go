@@ -3,13 +3,21 @@
 package cli
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"log/slog"
+	"math"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"unicode/utf16"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -18,7 +26,29 @@ import (
 // cannot reach the terminal that the dashboard is drawing on. Blocking: run
 // it off the loop.
 func postSystemNotification(notification tui.Notification) error {
-	panic("unported: mj-cli/src/dashboard/surface.rs post_system_notification")
+	title := fmt.Sprintf("mj: %s", notification.SessionTitle)
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		command = exec.Command("osascript", "-e", fmt.Sprintf(
+			"display notification %s with title %s",
+			applescriptString(notification.Body),
+			applescriptString(title),
+		))
+	case "windows":
+		command = windowsToastCommand(title, notification.Body)
+	default:
+		command = exec.Command("notify-send", "--app-name=mj", title, notification.Body)
+	}
+	output, err := core.RunWithInput(command, []byte{})
+	if err != nil {
+		return err
+	}
+	if !output.Status.Success() {
+		// The program as it was named, as Command::get_program reports it.
+		return fmt.Errorf("%s exited with %s: %s", command.Args[0], output.Status, strings.TrimSpace(string(output.Stderr)))
+	}
+	return nil
 }
 
 // windowsToastScript shows a toast through the WinRT notification API. `mj`
@@ -41,7 +71,16 @@ $null = $lines.Item(1).AppendChild($toast.CreateTextNode($env:MJ_TOAST_BODY))
 // console of its own (CREATE_NO_WINDOW on Windows), PowerShell cannot change
 // the mode or title of the console the dashboard is drawing on.
 func windowsToastCommand(title, body string) *exec.Cmd {
-	panic("unported: mj-cli/src/dashboard/surface.rs windows_toast_command")
+	units := utf16.Encode([]rune(windowsToastScript))
+	script := make([]byte, 0, 2*len(units))
+	for _, unit := range units {
+		script = binary.LittleEndian.AppendUint16(script, unit)
+	}
+	command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+		base64.StdEncoding.EncodeToString(script))
+	command.Env = append(os.Environ(), "MJ_TOAST_TITLE="+title, "MJ_TOAST_BODY="+body)
+	withoutConsoleWindow(command)
+	return command
 }
 
 // applescriptString is an AppleScript string literal: double quotes and
@@ -103,7 +142,89 @@ func (c *dashboardContext) draw() error {
 // drawFrame draws one frame; it reports whether it changed the notification
 // cards.
 func (c *dashboardContext) drawFrame() (bool, error) {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::draw_frame")
+	if splash := c.splash; splash != nil {
+		if !splash.finished() {
+			// Nothing behind the splash has been seen, so nothing is
+			// acknowledged as drawn.
+			if err := c.terminal.draw(splash.render); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		c.splash = nil
+	}
+	c.drawnNoticeGeneration = c.notices.Generation()
+	_, transcriptSelected := c.selection.ActiveSurface().(chat.SurfaceIdTranscript)
+	loginOpen := c.login != nil
+	// The renderer decides which pane draws which conversation and reports
+	// back what it drew; that list is what the read receipts follow.
+	var drawn []string
+	// The highlight and the extraction both run inside the draw closure,
+	// once the surface has drawn: the hitboxes are registered by that render
+	// and the cells the selection covers only exist in this frame.
+	paneAccess := map[tui.PaneId]bool{}
+	for _, entry := range c.dashboard.PaneSessions() {
+		allowed := true
+		if attachment := c.attachments[entry.SessionID]; attachment != nil {
+			allowed = attachment.paneCanShow(c.dashboard, entry.Pane)
+		}
+		paneAccess[entry.Pane] = allowed
+	}
+	err := c.terminal.draw(func(frame *chat.Frame) {
+		drawn = tui.RenderCombinedWithChatAccess(
+			frame,
+			c.dashboard,
+			c.chats,
+			c.openingChatSessions,
+			transcriptSelected,
+			func(pane tui.PaneId, _ string) bool {
+				if allowed, ok := paneAccess[pane]; ok {
+					return allowed
+				}
+				return true
+			},
+		)
+		if loginOpen {
+			c.selectionText = nil
+		} else {
+			c.selectionText = drawSelection(frame, &c.selection, c.dashboard.FrameSurfaces())
+		}
+		if c.login != nil {
+			c.login.render(frame, frame.Area())
+		}
+	})
+	if err != nil {
+		return false, err
+	}
+	// The modal obscures its center while leaving the dashboard visible
+	// around it. Do not advance read receipts for a covered conversation.
+	if loginOpen {
+		c.drawnChatSessions = []string{}
+	} else {
+		c.drawnChatSessions = drawn
+	}
+	onScreen := c.conversationsOnScreen()
+	cardsChanged := c.dashboard.SetConversationsOnScreen(onScreen)
+	c.dashboard.AcknowledgeRender()
+	if !loginOpen {
+		for _, action := range c.dashboard.TakeDrawnFailureDismissals() {
+			spawnNotificationDismissal(c, action)
+		}
+	}
+	if visible := c.visibleChat(); visible != nil {
+		visible.AcknowledgeRender()
+	}
+	// The transcript reports a row space it can no longer measure the
+	// selection in — a width change, a rebuilt cache, a jump across the
+	// deep past. Dropping the selection is the honest answer; walking
+	// history to rescue it is the full-transcript probe this design exists
+	// to avoid.
+	visible := c.visibleChat()
+	invalidated := visible != nil && visible.TranscriptSelectionInvalidated()
+	if _, transcript := c.selection.ActiveSurface().(chat.SurfaceIdTranscript); invalidated && transcript {
+		c.selection.Clear()
+	}
+	return cardsChanged, nil
 }
 
 // emitNotifications reports sessions that started needing a person since
@@ -111,7 +232,32 @@ func (c *dashboardContext) drawFrame() (bool, error) {
 // by the `[notify]` configuration. The dashboard decides what is due; this
 // only writes it out. A desktop notification runs its helper off the loop.
 func (c *dashboardContext) emitNotifications() error {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::emit_notifications")
+	if title, ok := c.dashboard.TerminalTitle(); ok {
+		if err := c.terminal.setTitle(title); err != nil {
+			return err
+		}
+	}
+	due := c.dashboard.NotificationEvents()
+	if len(due) == 0 {
+		return nil
+	}
+	notify := *c.dashboard.NotifyConfig()
+	for _, notification := range due {
+		if notify.Bell {
+			if err := c.terminal.ringBell(); err != nil {
+				return err
+			}
+		}
+		if notify.Mode == core.NotifyModeSystem {
+			core.SpawnBlocking(func() struct{} {
+				if err := postSystemNotification(notification); err != nil {
+					slog.Warn("desktop notification failed", "error", err, "session", notification.SessionID)
+				}
+				return struct{}{}
+			})
+		}
+	}
+	return nil
 }
 
 // frameSurfaces is the hitboxes the surface registered on its last frame.
@@ -135,13 +281,74 @@ func (c *dashboardContext) autoscrollRequest() (chat.SurfaceId, int8, bool) {
 // moved under it only join the selection once the registry is rebuilt,
 // which needs the redraw in between.
 func (c *dashboardContext) applyAutoscroll() error {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::apply_autoscroll")
+	surface, direction, ok := c.autoscrollRequest()
+	if !ok {
+		return nil
+	}
+	if _, notification := surface.(chat.SurfaceIdNotificationText); notification {
+		if active := c.notificationFormChat(); active != nil {
+			active.AutoscrollElicitationIn(chat.ElicitationSurfaceNotification, int(direction))
+		} else {
+			c.dashboard.AutoscrollNotificationSelection(direction)
+		}
+	} else if focused := c.focusedChat(); focused != nil {
+		focused.AutoscrollSelection(surface, int(direction))
+	} else {
+		return nil
+	}
+	if err := c.draw(); err != nil {
+		return err
+	}
+	c.selection.Retrack(c.dashboard.FrameSurfaces())
+	return nil
+}
+
+// notificationFormChat is the chat that owns the notification form when the
+// form's session has a warm chat with an elicitation, and nil otherwise.
+func (c *dashboardContext) notificationFormChat() *chat.ActiveChat {
+	session, ok := c.dashboard.NotificationFormSession()
+	if !ok {
+		return nil
+	}
+	if active := c.chats[session]; active != nil && active.HasElicitation() {
+		return active
+	}
+	return nil
 }
 
 // routeSelection routes one terminal event through the selection engine,
 // hit-testing against the surfaces the view on screen registered.
 func (c *dashboardContext) routeSelection(event tea.Msg) selectionRouting {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::route_selection")
+	mouse, isMouse := event.(tea.MouseMsg)
+	chatOwnsPointer := false
+	if isMouse && !c.dashboard.ModalOpen() {
+		if owns, ok := c.dashboard.NotificationFormMouseOwnership(c.chats, mouse); ok {
+			chatOwnsPointer = owns
+		} else if visible := c.visibleChat(); visible != nil {
+			chatOwnsPointer = visible.ComponentHandlesMouse(mouse)
+		}
+	}
+	if forwarded := c.dashboard.RouteQuestionPress(&c.selection, chatOwnsPointer, event); forwarded != nil {
+		return selectionRoutingForward{event: forwarded}
+	}
+	if isMouse {
+		// A held left-button drag or its release stays with the selection
+		// that owns the pointer.
+		heldDrag := false
+		if c.selection.OwnsPointer() {
+			switch mouse.(type) {
+			case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+				heldDrag = mouse.Mouse().Button == tea.MouseLeft
+			}
+		}
+		if !heldDrag && (c.dashboard.ComponentHandlesMouse(mouse) || chatOwnsPointer) {
+			c.selection.Clear()
+			return selectionRoutingForward{event: event}
+		}
+	}
+	routing := routePromptSelection(&c.selection, c.dashboard, event)
+	c.dashboard.SettleQuestionPress(&c.selection, c.chats)
+	return routing
 }
 
 // copySelection copies the finished selection, using only the terminal
@@ -152,17 +359,117 @@ func (c *dashboardContext) routeSelection(event tea.Msg) selectionRouting {
 // a selection covers, because most of it is not on the frame the stash is
 // read from; everything else comes out of that stash.
 func (c *dashboardContext) copySelection(surface chat.SurfaceId, selectionRange chat.SelectionRange) error {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::copy_selection")
+	if err := c.draw(); err != nil {
+		return err
+	}
+	var extracted *string
+	switch surface := surface.(type) {
+	case chat.SurfaceIdNotificationText:
+		generation := uint64(surface)
+		if !c.dashboard.NotificationSelectionIsCurrent(generation) {
+			return nil
+		}
+		var text string
+		var ok bool
+		if active := c.notificationFormChat(); active != nil {
+			text, ok = active.ElicitationSelectionTextIn(chat.ElicitationSurfaceNotification, &selectionRange)
+		} else {
+			text, ok = c.dashboard.NotificationSelectionText(generation, &selectionRange)
+		}
+		if ok {
+			extracted = &text
+		}
+	case chat.SurfaceIdTranscript:
+		if focused := c.focusedChat(); focused != nil {
+			if text, ok := focused.TranscriptSelectionText(&selectionRange); ok {
+				extracted = &text
+			}
+		}
+	case chat.SurfaceIdElicitationMessage:
+		if focused := c.focusedChat(); focused != nil {
+			if text, ok := focused.ElicitationSelectionText(&selectionRange); ok {
+				extracted = &text
+			}
+		}
+	default:
+		// Option::take: the stash is read once.
+		extracted = c.selectionText
+		c.selectionText = nil
+	}
+	if extracted == nil || strings.TrimSpace(*extracted) == "" {
+		slog.Debug("selection covered no text", "surface", fmt.Sprintf("%#v", surface), "range", fmt.Sprintf("%+v", selectionRange))
+		return nil
+	}
+	text := *extracted
+	// str::lines: a final newline does not start another line.
+	lines := strings.Count(text, "\n")
+	if !strings.HasSuffix(text, "\n") {
+		lines++
+	}
+	lines = max(lines, 1)
+	plural := "s"
+	if lines == 1 {
+		plural = ""
+	}
+	return c.copyText(text, fmt.Sprintf("Copied %d line%s", lines, plural))
 }
 
 func (c *dashboardContext) copyText(text, notice string) error {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::copy_text")
+	updates := c.dashboardIoTx
+	copyAndReport(
+		c.dashboard,
+		text,
+		notice,
+		runningOverSSH(os.LookupEnv),
+		func(text string) {
+			// Opening the desktop clipboard can block, so keep it off the
+			// render loop.
+			spawnClipboardWrite(text, updates)
+		},
+		c.terminal.copyToTerminalClipboard,
+	)
+	return nil
 }
 
 // refreshControllerDerivedState recomputes what depends on controller state
 // after it may have changed.
 func (c *dashboardContext) refreshControllerDerivedState() {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::refresh_controller_derived_state")
+	if !c.controllerChanged {
+		return
+	}
+	c.controllerChanged = false
+	changedTargets := map[string]string{}
+	removedSizes := map[string]*uint64{}
+	// Only the resume dialog shows checkpoint sizes, for its Mjolnir rows.
+	archives := c.dashboard.ResumeCheckpointArchives()
+	for id, target := range c.checkpointArchiveRecords.Changes(archives, func(a, b *string) bool { return *a == *b }) {
+		seen, wasSeen := c.checkpointArchiveTargetsSeen[id]
+		if target != nil && wasSeen && seen == *target {
+			continue
+		}
+		if target == nil && !wasSeen {
+			continue
+		}
+		if target != nil {
+			changedTargets[id] = *target
+		} else {
+			delete(c.checkpointArchiveTargetsSeen, id)
+			delete(c.checkpointArchivePending, id)
+			removedSizes[id] = nil
+		}
+	}
+	c.checkpointArchiveRecords = archives
+	c.dashboard.PatchCheckpointArchiveSizes(removedSizes)
+	if len(changedTargets) > 0 {
+		if c.checkpointArchiveGeneration == math.MaxUint64 {
+			panic("archive request sequence exhausted")
+		}
+		c.checkpointArchiveGeneration++
+		for id := range changedTargets {
+			c.checkpointArchivePending[id] = c.checkpointArchiveGeneration
+		}
+		spawnCheckpointArchiveSizeRefresh(c.checkpointArchiveGeneration, changedTargets, c.dashboardIoTx)
+	}
 }
 
 // requestQuotaRefresh asks the daemon to probe quota now. The daemon is the
@@ -183,5 +490,25 @@ func (c *dashboardContext) requestQuotaRefresh() {
 // often on a different profile. Keeping the old view would redraw a
 // Closing/Closed snapshot and refuse prompts.
 func (c *dashboardContext) dropWarmChatFor(retirement *chatRetirement) {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::drop_warm_chat_for")
+	if !retirement.isCurrent(c.chats, c.attachments) {
+		return
+	}
+	sessionID := retirement.sessionID()
+	retirement.retireAttachments(c.attachments)
+	for pane, session := range c.openingChatSessions {
+		if session == sessionID {
+			delete(c.openingChatSessions, pane)
+		}
+	}
+	c.syncOpeningSession()
+	if _, ok := c.chats[sessionID]; ok {
+		// A completed lifecycle retires the warm actor without passing
+		// through the normal session-switch path. Preserve its latest
+		// composer before dropping that actor as well.
+		c.recordChatDetach(sessionID)
+		delete(c.chats, sessionID)
+		if current, ok := c.dashboard.CurrentSessionID(); ok && current == sessionID {
+			c.selection.Clear()
+		}
+	}
 }

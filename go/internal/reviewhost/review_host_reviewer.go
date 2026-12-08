@@ -265,6 +265,17 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	if err != nil {
 		return Prepared{}, StartRefusal(err.Error())
 	}
+	// Each reviewer holds a placement reserved for its child. Whatever
+	// returns without the reviewers in a Prepared gives the placements back,
+	// as Rust's drop of the vector does; a panic counts as such a return.
+	reviewersHandedOn := false
+	defer func() {
+		if !reviewersHandedOn {
+			for index := range reviewers {
+				reviewers[index].Reservation.Release()
+			}
+		}
+	}()
 	stage = stages.enter(sessionID, "checking reviewer profiles")
 	defer stage.release()
 	for index := range reviewers {
@@ -293,6 +304,9 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 				}
 			}
 			if err != nil {
+				// A writer that will not run gives its placement back (a
+				// writer that failed to resolve holds none).
+				writer.Reservation.Release()
 				reason := err.Error()
 				briefSkipped = &reason
 			} else {
@@ -300,6 +314,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 			}
 		}
 	}
+	reviewersHandedOn = true
 	return Prepared{
 		Seed:         SeedFromSession(&snapshot.Materialized),
 		Protocol:     protocol,

@@ -4,19 +4,19 @@
 // package's clap layer, so they stay beside the commands in Go.
 //
 // Host migration commands and the source cutover owner. The commands' bodies
-// drive mj-controller's migrate modules (preflight, protocol, transfer, pin),
-// which the Go build does not have yet, so they fail visibly with
-// errNotPorted; the arguments, the hidden commands' early dispatch and the
-// receiver's environment are ported.
+// drive mj-controller's migrate modules (preflight, protocol, transfer, pin);
+// the daemon operations the cutover needs are the ones in daemon.go.
 
 package cli
 
 import (
+	"bufio"
+	"context"
 	"errors"
-	"fmt"
 	"os"
 	"runtime"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/spf13/cobra"
 )
@@ -126,7 +126,7 @@ func runMigratePin(args migratePinArgs) error {
 	if runtime.GOOS == "windows" {
 		return errMigrateNotUnix
 	}
-	return fmt.Errorf("mj migrate-pin: the pin helper is mj-controller's migrate::pin: %w", errNotPorted)
+	return controller.RunPinHelper(args.db, bufio.NewReader(os.Stdin), os.Stdout)
 }
 
 // applyMigrateReceiveEnv points this process at the receiver's data and
@@ -147,20 +147,88 @@ func applyMigrateReceiveEnv(args migrateReceiveArgs, instance *string) error {
 }
 
 // runMigrateReceive runs the receiving side of a migration on standard input
-// and output (mj-controller's migrate::transfer::run_receiver), starting the
-// daemon through connectOrStartWithHeldStartLock once the store is
+// and output (mj-controller's migrate::orchestrator::run_receive), starting
+// the daemon through connectOrStartWithHeldStartLock once the store is
 // published.
 func runMigrateReceive(args migrateReceiveArgs) error {
 	if runtime.GOOS == "windows" {
 		return errMigrateNotUnix
 	}
-	return fmt.Errorf("mj migrate-receive: the receiver is mj-controller's migrate::transfer: %w", errNotPorted)
+	return controller.RunReceive(func() error {
+		daemon, err := connectOrStartWithHeldStartLock(context.Background())
+		if err != nil {
+			return err
+		}
+		// Rust maps the client to `()`, which drops it.
+		daemon.Close()
+		return nil
+	})
 }
 
 // runMigrate moves this Mjolnir store to another Unix host over SSH.
-func runMigrate(args migrateArgs) error {
+func runMigrate(ctx context.Context, args migrateArgs) error {
 	if runtime.GOOS == "windows" {
 		return errMigrateNotUnix
 	}
-	return fmt.Errorf("mj migrate: the preflight, transfer and cutover are mj-controller's migrate modules: %w", errNotPorted)
+	return controller.Run(ctx, args.options(), cliDaemon{})
+}
+
+// options is `args.into()`: the controller's view of the command line.
+func (args *migrateArgs) options() controller.MigrateOptions {
+	return controller.MigrateOptions{
+		Destination:          args.destination,
+		SourceHost:           args.sourceHost,
+		SourceMachineID:      args.sourceMachineID,
+		SourceSSHArg:         args.sourceSSHArg,
+		SSHArg:               args.sshArg,
+		DestInstance:         args.destInstance,
+		DestDataDir:          args.destDataDir,
+		DestConfigDir:        args.destConfigDir,
+		RemoteCommand:        args.remoteCommand,
+		DryRun:               args.dryRun,
+		IncludeLogs:          args.includeLogs,
+		IncludeSessionwiki:   args.includeHistory,
+		SkipSessionwiki:      args.skipHistory,
+		OverwriteSessionwiki: args.overwriteHistory,
+		DisconnectLocal:      args.disconnectLocal,
+		NoAwsModify:          args.noAWSModify,
+		NoStart:              args.noStart,
+	}
+}
+
+// cliDaemon is the daemon control the cutover uses (Rust's CliDaemon): the
+// daemon operations of daemon.go, taken with a start guard the controller
+// drops where Rust drops it.
+type cliDaemon struct{}
+
+// migrationStartGuard is the exclusive daemon start lock held through a
+// migration's cutover. The controller calls Drop where Rust drops the guard.
+type migrationStartGuard struct{ guard *daemonStartGuard }
+
+// Drop releases the start lock; releasing it twice has no further effect.
+func (g *migrationStartGuard) Drop() { g.guard.release() }
+
+func (cliDaemon) DaemonConfiguredForContainer(ctx context.Context) bool {
+	return daemonConfiguredForContainer(ctx)
+}
+
+func (cliDaemon) AcquireStartGuard(ctx context.Context, path string) (any, error) {
+	guard, err := acquireStartGuard(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return &migrationStartGuard{guard: guard}, nil
+}
+
+func (cliDaemon) StopInstanceHolding(ctx context.Context, guard any, force bool) (bool, error) {
+	return stopInstanceHolding(ctx, guard.(*migrationStartGuard).guard, force)
+}
+
+func (cliDaemon) ConnectOrStartHolding(ctx context.Context, guard any) error {
+	daemon, err := connectOrStartHolding(ctx, guard.(*migrationStartGuard).guard)
+	if err != nil {
+		return err
+	}
+	daemon.Close()
+	return nil
 }

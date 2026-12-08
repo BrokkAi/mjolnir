@@ -265,38 +265,13 @@ func (r *RuntimeState) CheckpointForExport(ctx context.Context, record core.Sess
 	return result.record, result.archive, nil
 }
 
-// githubWatchHost is the runtime as the GitHub watch service's host.
-// The two token methods of the runtime (daemon_process.go) answer
-// `(string, bool, error)` where `githubwatch.GithubWatchHost` wants
-// `(*string, error)`; this adapter converts them and takes every other method
-// from the runtime. It goes when the runtime's own methods match.
-type githubWatchHost struct {
-	*RuntimeState
-}
-
-func (h githubWatchHost) GithubTokenForSession(ctx context.Context, sessionID string) (*string, error) {
-	token, found, err := h.RuntimeState.GithubTokenForSession(ctx, sessionID)
-	if err != nil || !found {
-		return nil, err
-	}
-	return &token, nil
-}
-
-func (h githubWatchHost) GithubTokenForRepository(ctx context.Context, owner, repo, sessionID string) (*string, error) {
-	token, found, err := h.RuntimeState.GithubTokenForRepository(ctx, owner, repo, sessionID)
-	if err != nil || !found {
-		return nil, err
-	}
-	return &token, nil
-}
-
 // Rust: `ExportRuntime::subscribe_github`.
 func (r *RuntimeState) SubscribeGithub(ctx context.Context, session string, target string, requestedAtMs int64) (any, error) {
 	var requestedAt *int64
 	if requestedAtMs > 0 {
 		requestedAt = &requestedAtMs
 	}
-	subscribed, err := githubwatch.SubscribeSessionAt(ctx, githubWatchHost{r}, session, target, requestedAt)
+	subscribed, err := githubwatch.SubscribeSessionAt(ctx, r, session, target, requestedAt)
 	if err != nil {
 		return nil, err
 	}
