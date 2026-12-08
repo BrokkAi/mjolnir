@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -69,6 +70,11 @@ func optionalValue(value *string) any {
 		return nil
 	}
 	return *value
+}
+
+// finishIdentityEqual is `==` on two `Option<SubagentFinishIdentity>`.
+func finishIdentityEqual(left, right *core.SubagentFinishIdentity) bool {
+	return reflect.DeepEqual(left, right)
 }
 
 // loadedTurnProfile is what `load_session_turn_profile_model` answers: the
