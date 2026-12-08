@@ -286,7 +286,19 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		return fail(fmt.Errorf("%s ACP does not support multiple workspace roots; use a single-repository bundle",
 			profile.Kind.DisplayName()))
 	}
-	bridgeCommand, bridgeArgs := BridgeLaunch(profile.Kind, executionPolicy)
+	// A Windows host has no `sh` for the generated launcher: it runs the
+	// harness's own executable from `PATH` (`Ambient`).
+	var bridgeCommand string
+	var bridgeArgs []string
+	if backend.HostOS().IsWindows() {
+		var err error
+		bridgeCommand, bridgeArgs, err = core.WindowsAmbientLaunch(profile.Kind, executionPolicy)
+		if err != nil {
+			return fail(err)
+		}
+	} else {
+		bridgeCommand, bridgeArgs = BridgeLaunch(profile.Kind, executionPolicy)
+	}
 	if targetEnvironment == nil {
 		targetEnvironment = map[string]string{}
 	}
@@ -431,7 +443,9 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		}
 	}
 	var memory *core.ProjectMemoryLaunchConfig
-	if !session.NoProjectMemory {
+	// A Windows worker binds no helper sockets, so it has no project memory
+	// replica or history server to point at.
+	if !session.NoProjectMemory && !backend.HostOS().IsWindows() {
 		memory = &projectMemory
 	}
 	ApplyClaudeSetupToken(environment, profile.Kind, core.ClaudeOauthTokenPath(session.LastProfile))
@@ -464,6 +478,23 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	if name, ok := pathStripPrefix(profile.AuthenticationMarker(), profile.Home); ok {
 		authenticationMarker = &name
 	}
+	// A Windows host spells every path with `\`. Only these fields name
+	// target directories in the launch file.
+	hostOS := backend.HostOS()
+	spell := func(path string) string {
+		if hostOS.IsWindows() {
+			return core.TextForSSH(hostOS, path)
+		}
+		return path
+	}
+	cwd = spell(cwd)
+	for index := range additionalDirectories {
+		additionalDirectories[index] = spell(additionalDirectories[index])
+	}
+	for index := range writableDirectories {
+		writableDirectories[index] = spell(writableDirectories[index])
+	}
+	harnessHome := spell(targetProfileHome)
 	var launchMemory *core.ProjectMemoryLaunchConfig
 	if memory != nil {
 		copied := *memory
@@ -490,7 +521,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// credential sync must write. Kimi's is nested
 		// (`credentials/kimi-code.json`); its file name alone named a file
 		// at the top of the staged home that Kimi never reads.
-		HarnessHome:           targetProfileHome,
+		HarnessHome:           harnessHome,
 		AuthenticationMarker:  authenticationMarker,
 		BridgeCommand:         bridgeCommand,
 		BridgeArgs:            bridgeArgs,
@@ -569,6 +600,11 @@ func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntim
 	case core.TargetsTargetLocatorLocalBare:
 		return core.LocalHarnessRuntime()
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
+		// A Windows host has no managed Node.js install; the harness runs as
+		// the host provides it.
+		if WindowsHost(backend) != nil {
+			return core.HarnessRuntimePolicyAmbient
+		}
 		return core.HarnessRuntimePolicyManaged
 	default:
 		return core.HarnessRuntimePolicyAmbient

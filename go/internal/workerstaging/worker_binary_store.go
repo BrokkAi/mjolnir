@@ -55,6 +55,21 @@ func StoreRoot(locator *core.TargetsTargetLocator, sessionID string) (string, er
 	if err != nil {
 		return "", err
 	}
+	if locator.HostOS().IsWindows() {
+		// A Windows root is `\`-separated text, which this host's path
+		// functions would read as one component. Its store sits beside the
+		// `workers` directory: `.local\share\hel\worker-binaries`.
+		// Rust: `root.rsplitn(3, '\\')`, whose third part is the home.
+		rest := root
+		for range 2 {
+			cut := strings.LastIndex(rest, `\`)
+			if cut < 0 {
+				return "", errors.New("worker root has no parent")
+			}
+			rest = rest[:cut]
+		}
+		return rest + `\worker-binaries`, nil
+	}
 	store, ok := storeDirectory(root)
 	if !ok {
 		return "", errors.New("worker root has no parent")
@@ -342,7 +357,12 @@ func InstallWorkerBinary(executor core.CommandExecutor, locator *core.TargetsTar
 	if err != nil {
 		return err
 	}
-	destination := core.Text(core.Join(root, name))
+	// A Windows host runs its worker as `hel.exe`.
+	os := locator.HostOS()
+	if os.IsWindows() && name == "hel" {
+		name = "hel.exe"
+	}
+	destination := core.TextForSSH(os, core.JoinForSSH(os, root, name))
 	return InstallWorkerBinaryAt(executor, locator, sessionID, worker, destination, &root)
 }
 
@@ -389,6 +409,11 @@ func InstallSessionExecutable(executor core.CommandExecutor, locator *core.Targe
 // destination. sessionRoot is the session's worker root, nil for an install
 // outside one.
 func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, source *string, destination string, sessionRoot *string) error {
+	if ssh := WindowsHost(locator); ssh != nil && source != nil {
+		// A Windows host has its own store and link scripts, and no
+		// registry of pins to sweep.
+		return installWindowsWorkerBinary(executor, ssh, locator, sessionID, *source, destination)
+	}
 	root, err := StoreRoot(locator, sessionID)
 	if err != nil {
 		return err

@@ -80,9 +80,7 @@ func workerRequirementForTemplate(template core.TargetTemplate) WorkerBinaryRequ
 // sshPlatformProbe asks an existing SSH host what it runs.
 func sshPlatformProbe(executor core.CommandExecutor, template core.TargetTemplateSshBare) (targets.TargetPlatform, error) {
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
-	command := core.SSHCommand(core.SshTrafficClassControl, &ssh, []string{"uname", "-sm"}).
-		WithPurpose("detect target platform")
-	return probePlatform(executor, command)
+	return targets.ProbeSSHPlatform(executor, &ssh)
 }
 
 // ReleaseImageSuppliesWorker is whether a container on this template gets
