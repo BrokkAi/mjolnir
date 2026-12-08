@@ -428,7 +428,7 @@ func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID st
 		if hasReadyMove {
 			ready = &readyMove
 		}
-		if err := store.SaveSuspensionIntentWithOrigins(record, ready, consentCopy, acceptedOrigins, requireIdleQueues, resumeWithParent); err != nil {
+		if err := store.SaveSuspensionIntentWithOrigins(record, ready, consentCopy, acceptedOrigins, requireIdleQueues, resumeWithParent, core.CloseKindSuspend); err != nil {
 			return core.SessionRecord{}, err
 		}
 		return previous, nil

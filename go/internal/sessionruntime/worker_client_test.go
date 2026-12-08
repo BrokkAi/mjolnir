@@ -56,7 +56,7 @@ func directAccess() *SessionAccess {
 // reconcileProfileGuarded is the profile's pass without a coordinator
 // (Rust's `reconcile_profile_guarded`).
 func reconcileProfileGuarded(ctx context.Context, access *SessionAccess, targets []core.CredentialSyncTarget, triggeredBy *string, slopcopLogin SlopcopLoginSource) []core.CredentialSyncOutcome {
-	return reconcileProfileObserved(ctx, access, targets, triggeredBy, slopcopLogin, syncLog{},
+	return reconcileProfileObserved(ctx, access, passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, triggeredBy, slopcopLogin, syncLog{},
 		NewProfileLogin(nil, &DeliveryRegistry{}), nil)
 }
 
@@ -3063,10 +3063,6 @@ func slowCountingAwsCli(t *testing.T, dir string, millis uint32) string {
 func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
 	home := t.TempDir()
 	scratch := t.TempDir()
-	// The session records on disk decide: an empty instance of its own, so the
-	// developer's is never read.
-	t.Setenv("MJ_CONFIG_DIR", filepath.Join(scratch, "config"))
-	t.Setenv("MJ_DATA_DIR", filepath.Join(scratch, "data"))
 	token := filepath.Join(scratch, "token-source")
 	mustWrite(t, token, "pat")
 	cli := slowCountingAwsCli(t, scratch, 0)
@@ -3076,8 +3072,35 @@ func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
 	}
 	target := AwsSyncSessionNamed(home, root, token, cli, "gone-session", nil)
 	// No daemon says it is current, and nothing on disk lists it.
-	sessionsAreNotCurrent.Store(true)
-	defer sessionsAreNotCurrent.Store(false)
+	sessionsAreCurrent.Store(sessionsAreCurrentNo)
+	defer sessionsAreCurrent.Store(sessionsAreCurrentDefault)
+
+	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
+
+	if exists(filepath.Join(scratch, "mints")) {
+		t.Fatalf("AssumeRole was called: %v, %v", result.Value != nil, result.Err)
+	}
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials were installed")
+	}
+}
+
+func TestASyncWithNoOwnerAndNoFixtureAdmitsNothing(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := slowCountingAwsCli(t, scratch, 0)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "ownerless-session", nil)
+	// The production shape: no daemon owner, and no fixture says the session
+	// is current. Nothing is minted or reconciled for a target nothing can
+	// vouch for.
+	sessionsAreCurrent.Store(sessionsAreCurrentNone)
+	defer sessionsAreCurrent.Store(sessionsAreCurrentDefault)
 
 	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
 
@@ -3102,7 +3125,7 @@ func requireGithubApp(t *testing.T) {
 // a session's AWS renewal after retry instead of after the sync interval
 // (Rust's `spawn_with_renewal_retry`).
 func spawnCredentialSyncCoordinatorWithRenewalRetry(ctx context.Context, retry time.Duration) *CredentialSyncCoordinator {
-	return spawnCredentialSyncCoordinatorInner(ctx, SessionRelaysDirect{}, nil, unknownSlopcopLogin, retry)
+	return SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysDirect{}, unknownSlopcopLogin, retry, &DeliveryRegistry{})
 }
 
 // tracked is how many sessions the lock map has an entry for.
@@ -4384,12 +4407,15 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	defer client.Close()
-	claimed, peerAccepted, err := client.ClaimSubagentRequests(ctx, []string{"claimed", "withdrawn"})
+	claim, err := client.ClaimSubagentRequests(ctx, []string{"claimed", "withdrawn"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireEqual(t, []string{"claimed"}, claimed, "claimed")
-	requireEqual(t, []string{"claimed"}, peerAccepted, "peer accepted")
+	requireEqual(t, []string{"claimed"}, claim.Claimed, "claimed")
+	requireEqual(t, []string{"claimed"}, claim.PeerAcceptedRequestIDs, "peer accepted")
+	if claim.PeerMayHaveDeliveredRequestIDs != nil || len(claim.PeerEventKeys) != 0 {
+		t.Fatalf("unexpected peer delivery detail: %v, %v", claim.PeerMayHaveDeliveredRequestIDs, claim.PeerEventKeys)
+	}
 }
 
 func TestProjectMemoryWireFormatTracksWorkerProtocolAndDecodesBothForms(t *testing.T) {
@@ -4848,7 +4874,7 @@ func requireRequests(t *testing.T, want []core.SubagentToolRequest, got []core.S
 func memoryTransferResponse(request core.RelayRequestEnvelope, result core.ProjectMemoryTransferResult) core.RelayResponseEnvelope {
 	return core.RelayResponseEnvelope{
 		RequestID:       request.RequestID,
-		ProtocolVersion: core.RelayProtocolVersion,
+		ProtocolVersion: request.ProtocolVersion,
 		Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
 	}
 }
@@ -4885,6 +4911,8 @@ func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
 	}
 	controller, workerEnd := net.Pipe()
 	client := duplexRelayClient(controller, SessionID)
+	// A worker older than the delta protocol still takes the whole-tree path.
+	client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
 	peer := make(chan error, 1)
 	go func() {
 		defer workerEnd.Close()
@@ -4963,36 +4991,52 @@ func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
 
 // Hard-won: 0d930fcd3: a Busy reply does not retire the handout and cannot fence a delivery.
 func TestProjectMemoryFenceRefusesBusySnapshot(t *testing.T) {
-	controller, workerEnd := net.Pipe()
-	client := duplexRelayClient(controller, SessionID)
-	peer := make(chan error, 1)
-	go func() {
-		defer workerEnd.Close()
-		peer <- func() error {
-			request, err := readRequestFrame(bufio.NewReader(workerEnd))
-			if err != nil {
-				return err
-			}
-			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
-			if !ok {
-				return errors.New("unexpected request")
-			}
-			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
-				return fmt.Errorf("unexpected action: %#v", transfer.Action)
-			}
-			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+	for _, delta := range []bool{false, true} {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		if !delta {
+			client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
+		}
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				request, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+				if !ok {
+					return errors.New("unexpected request")
+				}
+				// A delta worker fences with a manifest, which skips serializing
+				// both whole trees only to discard them.
+				switch action := transfer.Action.(type) {
+				case core.ProjectMemoryTransferActionBeginTurnManifest:
+					if !delta {
+						return fmt.Errorf("unexpected action: %#v", action)
+					}
+				case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+					if delta {
+						return fmt.Errorf("unexpected action: %#v", action)
+					}
+				default:
+					return fmt.Errorf("unexpected action: %#v", action)
+				}
+				return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+			}()
 		}()
-	}()
-	absorbed := "absorbed"
-	empty := core.ProjectMemorySnapshot{}
-	err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
-	if err == nil || !strings.Contains(err.Error(), "busy") {
-		t.Fatalf("%v", err)
+		absorbed := "absorbed"
+		empty := core.ProjectMemorySnapshot{}
+		err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("%v", err)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
 	}
-	if err := <-peer; err != nil {
-		t.Fatal(err)
-	}
-	client.Close()
 }
 
 // Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
@@ -5370,7 +5414,7 @@ func TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := &DeliveryRegistry{}
-	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+	sync := SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control},
 		unknownSlopcopLogin, core.SyncInterval, registry)
 	syncHandle := sync.Handle
 	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
@@ -5488,7 +5532,7 @@ func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T)
 	}
 	// The gate the session's own actor uses, so a holder is a real one.
 	gate := channels.Control.SessionGate
-	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+	sync := SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control},
 		unknownSlopcopLogin, core.SyncInterval, &DeliveryRegistry{})
 	syncHandle := sync.Handle
 	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
@@ -5740,7 +5784,7 @@ func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
 	target.Spec.Args = append(target.Spec.Args, "", "", "", mismatch)
 	target.Spec.Env = map[string]string{"MJ_TEST_CREDENTIAL_INSTALLS": attempts}
 	registry := &DeliveryRegistry{}
-	coordinator := SpawnCredentialSyncCoordinatorWithRegistry(context.Background(), SessionRelaysDirect{}, nil,
+	coordinator := SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(context.Background(), SessionRelaysDirect{},
 		unknownSlopcopLogin, core.SyncInterval, registry)
 	defer coordinator.Close()
 	handle := coordinator.Handle

@@ -144,6 +144,28 @@ func TestMissingProcessCrashIsRejected(t *testing.T) {
 	})
 }
 
+// hbFinishWhen is `model.checker().finish_when(HasDiscoveries::AllOf(names))`:
+// the search stops once every named property has a discovery. The same
+// breadth-first search stops exactly then when the model offers only the named
+// properties, as the checker stops when every property it knows has one.
+type hbFinishWhen[S, A any] struct {
+	Model[S, A]
+	names []string
+}
+
+func (m hbFinishWhen[S, A]) Properties() []ModelProperty[S] {
+	return modelKeepNamed(m.Model.Properties(), m.names...)
+}
+
+func (m hbFinishWhen[S, A]) ValueKey(state S) any { return modelIdentity(m.Model, state) }
+
+func (m hbFinishWhen[S, A]) WithinBoundary(state S) bool { return withinBoundary(m.Model, state) }
+
+// hbCheckUntil runs the search of hbFinishWhen with no depth limit.
+func hbCheckUntil[S, A any](model Model[S, A], names []string) *ModelChecker[S, A] {
+	return ModelCheckBFS[S, A](hbFinishWhen[S, A]{Model: model, names: names})
+}
+
 // hbAssertFaultWitnesses asserts that the checker discovered every `sometimes`
 // property generated from each scenario's action list, even in mutant tests.
 // Other `sometimes` properties are coverage observations (Rust:
