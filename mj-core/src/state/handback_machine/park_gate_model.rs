@@ -52,6 +52,8 @@ struct State {
     observed: Option<(bool, bool, bool, bool, bool, bool, bool)>,
     parked: bool,
     unsafe_park: bool,
+    held_undelivered: bool,
+    refreshed: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
@@ -69,6 +71,7 @@ enum Action {
     Query,
     Reply,
     LoseReply,
+    Refresh,
     Park,
 }
 impl Action {
@@ -89,6 +92,7 @@ impl Action {
             Query,
             Reply,
             LoseReply,
+            Refresh,
             Park,
         ]
     }
@@ -128,6 +132,8 @@ impl Model for Gate {
                 observed: None,
                 parked: false,
                 unsafe_park: false,
+                held_undelivered: false,
+                refreshed: false,
             })
             .to_vec()
     }
@@ -175,6 +181,9 @@ impl Model for Gate {
                 out.push(LoseReply)
             }
         }
+        if s.daemon && s.observed.is_some() && !s.refreshed && !s.parked {
+            out.push(Refresh);
+        }
         if s.daemon && s.observed.is_some() && !s.parked {
             out.push(Park)
         }
@@ -214,12 +223,25 @@ impl Model for Gate {
                 ))
             }
             Reply => {
+                let (accepted, latest, undelivered, idle, active, queued, live) = s.reply?;
+                n.held_undelivered |= accepted
+                    && latest
+                    && undelivered
+                    && idle
+                    && !active
+                    && !queued
+                    && live
+                    && !parent_ended(accepted, latest, undelivered, idle, active, queued);
                 n.observed = s.reply;
                 n.reply = None
             }
             LoseReply => {
                 n.reply = None;
                 n.faults.fire(Fault::Query)
+            }
+            Refresh => {
+                n.observed = None;
+                n.refreshed = true;
             }
             Park => {
                 let (accepted, latest, undelivered, idle, active, queued, live) = s.observed?;
@@ -253,18 +275,24 @@ impl Model for Gate {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
-            Property::always("safe_park", |_, s: &State| !s.unsafe_park),
-            Property::sometimes("daemon_crash", |_, s: &State| {
-                s.faults.fired(Fault::DaemonCrash)
-            }),
-            Property::sometimes("worker_crash", |_, s: &State| {
-                s.faults.fired(Fault::WorkerCrash)
-            }),
-            Property::sometimes("query_reply_loss", |_, s: &State| {
-                s.faults.fired(Fault::Query)
-            }),
-        ]
+        let mut properties = vec![Property::always("safe_park", |_, s: &State| !s.unsafe_park)];
+        for action in Action::all() {
+            for fault in action.faults() {
+                properties.push(match fault {
+                    Fault::DaemonCrash => Property::sometimes("daemon_crash", |_, s: &State| {
+                        s.faults.fired(Fault::DaemonCrash)
+                    }),
+                    Fault::WorkerCrash => Property::sometimes("worker_crash", |_, s: &State| {
+                        s.faults.fired(Fault::WorkerCrash)
+                    }),
+                    Fault::Query => Property::sometimes("query_reply_loss", |_, s: &State| {
+                        s.faults.fired(Fault::Query)
+                    }),
+                    _ => unreachable!("add a witness for each action fault"),
+                });
+            }
+        }
+        properties
     }
 }
 #[test]
