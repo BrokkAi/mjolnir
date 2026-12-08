@@ -231,16 +231,32 @@ struct Inner {
 }
 
 impl Inner {
+    fn report_probe_result(&mut self, key: &CacheKey, result: &Result<ProbeOutcome, AttemptError>) {
+        match result {
+            Ok(outcome) if outcome.failure.is_some() => {
+                self.report_probe(key, outcome.failure.as_ref())
+            }
+            Ok(outcome) if outcome.probed => self.report_probe(key, None),
+            Err(error) => self.report_probe(key, Some(error)),
+            _ => {}
+        }
+    }
+
     fn report_probe(&mut self, key: &CacheKey, error: Option<&AttemptError>) {
         let definition = &self.definitions[&key.0];
         let profile = &definition.id;
         let harness = definition.config.profiles[profile].kind;
         match error {
             Some(error) => {
-                let previous = self
-                    .reported_failures
-                    .insert(key.clone(), error.message.clone());
-                if previous.as_deref() == Some(error.message.as_ref()) {
+                // Authentication errors can contain per-attempt bridge details.
+                // The expired Claude login remains the same cause until it changes.
+                let cause: Arc<str> = if error.message.contains("Your Claude session has expired") {
+                    "Claude session has expired".into()
+                } else {
+                    error.message.clone()
+                };
+                let previous = self.reported_failures.insert(key.clone(), cause.clone());
+                if previous.as_deref() == Some(cause.as_ref()) {
                     tracing::debug!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery still failing");
                 } else if error.retryable {
                     tracing::warn!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery failed");
@@ -1344,14 +1360,7 @@ impl ProfileCatalog {
             }
             inner.refreshing.remove(&key);
             if let Some(result) = &result {
-                match result {
-                    Ok(outcome) if outcome.failure.is_some() => {
-                        inner.report_probe(&key, outcome.failure.as_ref())
-                    }
-                    Ok(outcome) if outcome.probed => inner.report_probe(&key, None),
-                    Err(error) => inner.report_probe(&key, Some(error)),
-                    _ => {}
-                }
+                inner.report_probe_result(&key, result);
             }
             let outcome = match result {
                 Some(Ok(outcome)) => outcome,
@@ -1551,14 +1560,7 @@ impl ProfileCatalog {
                     {
                         return;
                     }
-                    match &result {
-                        Ok(outcome) if outcome.failure.is_some() => {
-                            inner.report_probe(&key, outcome.failure.as_ref())
-                        }
-                        Ok(outcome) if outcome.probed => inner.report_probe(&key, None),
-                        Err(error) => inner.report_probe(&key, Some(error)),
-                        _ => {}
-                    }
+                    inner.report_probe_result(&key, &result);
                     match &result {
                         Ok(outcome) => {
                             if let Some(digest) = outcome.home_digest {
@@ -4123,7 +4125,20 @@ mod tests {
     async fn a_disabled_profile_retries_a_failure_only_when_requested_again() {
         let calls = calls();
         let failing = Arc::new(AtomicBool::new(true));
-        let catalog = ProfileCatalog::with_probe(flag_probe(failing.clone(), calls.clone()));
+        let probe_calls = calls.clone();
+        let probe_failing = failing.clone();
+        let catalog = ProfileCatalog::with_probe(Arc::new(move |profile| {
+            let attempt = probe_calls.fetch_add(1, Ordering::SeqCst);
+            let failing = probe_failing.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if failing {
+                    anyhow::bail!(
+                        "create ACP session (ACP auth_required): Your Claude session has expired; sessionId=attempt-{attempt}"
+                    );
+                }
+                Ok(test_choices(&profile))
+            })
+        }));
         let mut config = test_config(&[("parent", HarnessKind::Codex)]);
         config.profiles.get_mut("parent").unwrap().enabled = false;
         catalog.sync_now(&config).await;
@@ -4141,6 +4156,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no background retry");
         let key = (config.profiles["parent"].capabilities_key("parent"), None);
         let first = catalog.lock().reported_failures[&key].clone();
+        assert_eq!(&*first, "Claude session has expired");
         assert!(
             catalog
                 .fetch_settled(&config, "parent", None)

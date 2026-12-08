@@ -763,6 +763,14 @@ mod tests {
             discovery_failure_summary(raw.as_bytes(), b""),
             "harness exited unexpectedly; check daemon logs"
         );
+        // Current workers print the cause on stdout; their stderr contains
+        // per-launch session IDs and timestamps, not the client-facing cause.
+        let expired = "create ACP session (ACP auth_required): Authentication required: Your Claude session has expired. Sign in again to continue (claude auth login).: {\"startupFailureReason\":\"org_config_refused\"}";
+        let stderr = "2026-12-06T20:27:40.129742Z WARN discovery cleanup failed\nACP bridge stderr:\n[session/create] sessionId=attempt-1";
+        assert_eq!(
+            discovery_failure_summary(expired.as_bytes(), stderr.as_bytes()),
+            expired
+        );
     }
 
     use super::*;
