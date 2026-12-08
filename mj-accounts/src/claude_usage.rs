@@ -288,10 +288,16 @@ async fn query_with_runtime(
         crate::upgrade::gate(),
     )
     .await?;
-    let credentials = match found {
-        Found::Renewed { credentials, .. }
-        | Found::Current { credentials, .. }
-        | Found::NotRefreshable { credentials } => credentials,
+    // Whether this probe has already spent the refresh token: the owner's own
+    // answer, so the retry below can exchange only when it has not.
+    let (credentials, exchanged) = match found {
+        Found::Renewed {
+            by_this_call,
+            credentials,
+        } => (credentials, by_this_call),
+        Found::Current { credentials, .. } | Found::NotRefreshable { credentials } => {
+            (credentials, false)
+        }
         Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
         Found::Deferred => {
             return Err(ClaudeUsageError::Refresh(
@@ -305,23 +311,26 @@ async fn query_with_runtime(
             ));
         }
     };
-    match oauth_access_token(&credentials, mj_core::clock::epoch_millis()) {
-        Ok(token) => match query_api(&client, usage_url, token, &credentials).await {
-            Err(ClaudeUsageError::LoginExpired) if oauth_has_refresh_token(&credentials) => {
-                refresh_and_retry(
-                    &client,
-                    usage_url,
-                    home,
-                    environment,
-                    executor,
-                    Some(token.to_owned()),
-                    launcher,
-                )
-                .await
-            }
-            result => result,
-        },
-        Err(error) => Err(error),
+    // The login the owner returned is used as it is: if its token has expired
+    // meanwhile, the endpoint's 401 or 403 says so, and the retry renews at
+    // most once per probe.
+    let token = stored_access_token(&credentials)?;
+    match query_api(&client, usage_url, token, &credentials).await {
+        Err(ClaudeUsageError::LoginExpired)
+            if !exchanged && oauth_has_refresh_token(&credentials) =>
+        {
+            refresh_and_retry(
+                &client,
+                usage_url,
+                home,
+                environment,
+                executor,
+                Some(token.to_owned()),
+                launcher,
+            )
+            .await
+        }
+        result => result,
     }
 }
 
@@ -523,7 +532,7 @@ async fn refresh_and_retry(
             ));
         }
     };
-    let token = oauth_access_token(&credentials, mj_core::clock::epoch_millis())
+    let token = stored_access_token(&credentials)
         .map_err(|error| ClaudeUsageError::Refresh(error.to_string()))?;
     query_api(client, usage_url, token, &credentials).await
 }
@@ -1414,15 +1423,19 @@ fn claude_refresh_failure_category(bytes: &[u8]) -> Option<FailureCategory> {
     None
 }
 
-fn oauth_access_token(credentials: &Value, now_ms: i64) -> Result<&str, ClaudeUsageError> {
-    let oauth = credentials
-        .get("claudeAiOauth")
-        .ok_or(ClaudeUsageError::NotSignedIn)?;
-    let token = oauth
-        .get("accessToken")
+/// The login's access token, whatever its expiry: the decision about expiry
+/// belongs to the renewal owner and the endpoint.
+fn stored_access_token(credentials: &Value) -> Result<&str, ClaudeUsageError> {
+    credentials
+        .pointer("/claudeAiOauth/accessToken")
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
-        .ok_or(ClaudeUsageError::NotSignedIn)?;
+        .ok_or(ClaudeUsageError::NotSignedIn)
+}
+
+fn oauth_access_token(credentials: &Value, now_ms: i64) -> Result<&str, ClaudeUsageError> {
+    let token = stored_access_token(credentials)?;
+    let oauth = &credentials["claudeAiOauth"];
     if oauth_expires_at(oauth).is_some_and(|expires_at| expires_at <= now_ms) {
         return Err(ClaudeUsageError::LoginExpired);
     }
@@ -2824,6 +2837,42 @@ Last 7d · 5966 requests · 78 sessions
             assert_eq!(error.to_string(), "rate limited");
             server.abort();
         }
+    }
+
+    /// A probe exchanges at most once: when the owner renewed an expired login
+    /// for it and the endpoint still answers 403, the usage error is returned
+    /// and the replacement refresh token is left alone.
+    #[tokio::test]
+    async fn a_probe_that_renewed_the_login_does_not_exchange_again_on_a_403() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&credentials("old", Some("refresh"), 1)).unwrap(),
+        )
+        .unwrap();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let executor = RefreshExecutor {
+            home: home.path().to_path_buf(),
+            replacement: Some(credentials(
+                "fresh",
+                Some("rotated"),
+                mj_core::clock::epoch_millis() + 3_600_000,
+            )),
+            status: 0,
+            commands: commands.clone(),
+        };
+        let (url, server) = usage_status_only(StatusCode::FORBIDDEN, None).await;
+        let error = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            &url,
+            Arc::new(executor),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, ClaudeUsageError::LoginExpired);
+        assert_eq!(commands.lock().unwrap().len(), 1);
+        server.abort();
     }
 
     // Hard-won: 958aba5ce: successful /usage stopped renewing expired OAuth tokens.
