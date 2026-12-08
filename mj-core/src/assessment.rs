@@ -697,6 +697,13 @@ impl ContextHistory {
         {}
     }
 
+    /// Bring a stored history within the proxy's entry cap before it is sent.
+    /// Writing already keeps new entries under it; this repairs a history an
+    /// earlier build stored over it, by the same rule.
+    pub fn fit_wire_cap(&mut self) {
+        self.make_room(MAX_MESSAGES);
+    }
+
     /// The person set aside every stored entry. A dismissal belongs to a
     /// completed turn, so an open assistant message at the end
     /// (`through_open` false) is a later turn's text and stays visible. An
@@ -1228,6 +1235,20 @@ mod tests {
             stored.messages.last().map(|m| m.id.as_str()),
             Some("autonomous")
         );
+
+        // A stored history that no later write repairs is fitted when sent.
+        let mut unsent = full.clone();
+        unsent.messages.insert(
+            0,
+            EvidenceMessage {
+                id: "user:old".into(),
+                role: "user".into(),
+                text: "old".into(),
+            },
+        );
+        unsent.fit_wire_cap();
+        assert_eq!(unsent.messages.len(), MAX_MESSAGES);
+        assert_eq!(unsent.messages.last().map(|m| m.id.as_str()), Some("reply"));
     }
 
     // Hard-won: a893e12: oversized assessment history was dropped instead of evicting old assistant entries to preserve the reply.

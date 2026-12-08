@@ -620,15 +620,17 @@ impl DurableRelay {
         else {
             return Ok(());
         };
-        // Retrying changes nothing when no classifier exists, when it refused
-        // this evidence for good, or when an earlier answer still stands (a
-        // failed background refresh keeps it, and its reason).
-        let finished = a.action.is_some()
-            || matches!(reason, "classifier_unavailable" | "classifier_rejected");
+        // Retrying changes nothing when no classifier exists or when it refused
+        // this evidence for good.
+        let finished = matches!(reason, "classifier_unavailable" | "classifier_rejected");
         a.failures = a.failures.saturating_add(1);
         if finished {
             a.status = mj_core::assessment::Status::Assessed;
             a.retry_at_ms = None;
+            // A refused background refresh keeps its action and reason, but the
+            // new inventory was never judged, so the old judgment must not
+            // describe it.
+            a.glide = None;
         } else {
             a.status = mj_core::assessment::Status::Failed;
             a.retry_at_ms = Some(epoch_millis().saturating_add(

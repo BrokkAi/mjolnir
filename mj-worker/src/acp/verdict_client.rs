@@ -61,12 +61,15 @@ impl GlideRefusal {
         }
     }
 
-    /// The same request cannot succeed later: any 4xx except a timeout or rate
-    /// limit. A size refusal reaches here only once nothing smaller exists.
+    /// The proxy says this request itself is bad, so resending it cannot
+    /// succeed: `invalid_evidence` or `invalid_json`, or a size refusal that
+    /// reaches here once nothing smaller exists. Every other failure may clear
+    /// later (a key fixed at the proxy, a provider error, a rate limit, a 5xx),
+    /// so it retries with backoff.
     fn is_final(&self) -> bool {
-        self.status.is_client_error()
-            && self.status != reqwest::StatusCode::REQUEST_TIMEOUT
-            && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS
+        (self.status == reqwest::StatusCode::BAD_REQUEST
+            && matches!(self.code.as_str(), "invalid_evidence" | "invalid_json"))
+            || is_glide_size_refusal(self.status, self.body.as_bytes())
     }
 }
 
@@ -729,6 +732,9 @@ impl VerdictClient {
         timeout: Duration,
         project: impl Fn(&mj_core::assessment::ContextHistory) -> Result<serde_json::Value>,
     ) -> Result<reqwest::Response> {
+        // Stored evidence can predate the proxy's entry cap; every request
+        // starts within it, by the history's own rule.
+        history.fit_wire_cap();
         let mut body = serde_json::to_vec(&project(&history)?)?;
         loop {
             let response = self
@@ -981,6 +987,53 @@ mod tests {
                 assert_eq!(sizes.len(), if refusal { 4 } else { 1 });
                 assert!(sizes.windows(2).all(|pair| pair[1] < pair[0]));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_history_over_the_entry_cap_is_fitted_before_it_is_sent() {
+        use mj_core::assessment::MAX_MESSAGES;
+        for handback in [false, true] {
+            let answer = if handback {
+                serde_json::json!({"probabilities":{"unfinished":0.0,"needs_parent_input":0.0,"blocked":0.0,"permitted_stop":0.0,"finished":1.0,"unclear":0.0}})
+            } else {
+                crate::acp::verdict_client::glide_turn::test_samples()[0].clone()
+            };
+            let (client, server) = hosted_server(answer.to_string()).await;
+            let mut completed = evidence();
+            completed.phase = TurnPhase::Replied;
+            let messages: Vec<_> = (0..=MAX_MESSAGES)
+                .map(|i| EvidenceMessage {
+                    id: format!("user:u{i}"),
+                    role: "user".into(),
+                    text: "step".into(),
+                })
+                .collect();
+            completed.authorization = Some(ContextHistory {
+                messages,
+                ..Default::default()
+            });
+            if handback {
+                client
+                    .ask_handback_logged("isolated", 1, &completed)
+                    .await
+                    .1
+                    .unwrap();
+            } else {
+                client
+                    .ask_glide_turn(
+                        &completed,
+                        completed.authorization.clone().unwrap(),
+                        &Default::default(),
+                        0,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let (_, request) = server.await.unwrap();
+            let sent = request["authorization"]["messages"].as_array().unwrap();
+            assert_eq!(sent.len(), MAX_MESSAGES);
+            assert_eq!(sent.last().unwrap()["id"], format!("user:u{MAX_MESSAGES}"));
         }
     }
 

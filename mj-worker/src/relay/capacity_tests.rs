@@ -602,44 +602,64 @@ fn classification_transport_backoff_and_diagnostics_survive_restart() {
     assert!(relay.pending_replied_verdict().is_some());
 }
 
-// Hard-won: #1846: a failed background refresh turned a classified assessment into a retry loop
+/// A background refresh asks about processes the stored judgment never saw,
+/// so a failed refresh must not leave that judgment describing them.
 #[test]
-fn a_failed_background_refresh_keeps_the_classified_answer_and_stops_retrying() {
+fn a_failed_background_refresh_never_applies_the_old_judgment_to_the_new_processes() {
     use mj_core::assessment::{Action, Status};
-    let root = tempfile::tempdir().unwrap();
-    let mut relay = open(root.path());
-    start(&mut relay, "original-prompt");
-    finish(&mut relay, "original-prompt", "All done.", "EndTurn");
-    relay.prepare_pending_assessment().unwrap();
-    let (generation, _, _) = relay.pending_replied_verdict().unwrap();
-    relay
-        .apply_glide_assessment(generation, glide_answer("finished", None))
-        .unwrap();
-    let answered = relay.snapshot.assessment.as_deref().cloned().unwrap();
-    assert_eq!(answered.action, Some(Action::Finished));
-    // A leftover process the answer did not see asks for a refresh.
-    relay
-        .set_air_tasks(vec![AirTaskFixture {
-            task_id: "leftover".into(),
-            description: "Waiting for a build".into(),
-        }])
-        .unwrap();
-    relay.prepare_pending_assessment().unwrap();
-    let (refresh, _, _) = relay.pending_replied_verdict().unwrap();
-    assert_eq!(
-        relay.snapshot.assessment.as_ref().unwrap().status,
-        Status::Pending
-    );
-    relay
-        .fail_turn_assessment(refresh, "request_failed")
-        .unwrap();
-    let kept = relay.snapshot.assessment.as_deref().cloned().unwrap();
-    assert_eq!(kept.status, Status::Assessed);
-    assert_eq!(kept.action, answered.action);
-    assert_eq!(kept.reason, answered.reason);
-    assert_eq!(kept.retry_at_ms, None);
-    relay.prepare_pending_assessment().unwrap();
-    assert!(relay.pending_replied_verdict().is_none());
+    let task = |id: &str| AirTaskFixture {
+        task_id: id.into(),
+        description: format!("Waiting for {id}"),
+    };
+    for reason in ["request_failed", "classifier_rejected"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = open(root.path());
+        relay.set_air_tasks(vec![task("first")]).unwrap();
+        start(&mut relay, "original-prompt");
+        finish(&mut relay, "original-prompt", "All done.", "EndTurn");
+        relay.prepare_pending_assessment().unwrap();
+        let (generation, _, _) = relay.pending_replied_verdict().unwrap();
+        // The classifier judged the one listed process unneeded.
+        relay
+            .apply_glide_assessment(generation, glide_answer("finished", Some([0.0, 1.0, 0.0])))
+            .unwrap();
+        let answered = relay.snapshot.assessment.as_deref().cloned().unwrap();
+        assert_eq!(answered.action, Some(Action::Finished));
+        assert_eq!(relay.activity_facts().background_needed, Some(false));
+        // A second process the judgment did not see asks for a refresh.
+        relay
+            .set_air_tasks(vec![task("first"), task("second")])
+            .unwrap();
+        relay.prepare_pending_assessment().unwrap();
+        let (refresh, _, _) = relay.pending_replied_verdict().unwrap();
+        assert_eq!(
+            relay.snapshot.assessment.as_ref().unwrap().status,
+            Status::Pending
+        );
+        relay.fail_turn_assessment(refresh, reason).unwrap();
+        let failed = relay.snapshot.assessment.as_deref().cloned().unwrap();
+        if reason == "request_failed" {
+            // A retryable failure backs off like any other.
+            assert_eq!(failed.status, Status::Failed);
+            assert!(failed.retry_at_ms.is_some());
+        } else {
+            // A refusal for good keeps the action and its reason, and leaves
+            // the new inventory unjudged.
+            assert_eq!(failed.status, Status::Assessed);
+            assert_eq!(failed.action, answered.action);
+            assert_eq!(failed.reason, answered.reason);
+            assert_eq!(failed.retry_at_ms, None);
+            assert!(failed.glide.is_none());
+        }
+        // Either way the old judgment does not describe the new processes,
+        // and a following pass neither reapplies it nor asks again.
+        for _ in 0..3 {
+            relay.prepare_pending_assessment().unwrap();
+            assert!(relay.pending_replied_verdict().is_none());
+            assert_eq!(relay.activity_facts().background_needed, None);
+            assert!(!relay.operational_state().quiet().is_yes());
+        }
+    }
 }
 
 #[test]
