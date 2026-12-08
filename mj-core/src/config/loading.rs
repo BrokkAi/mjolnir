@@ -625,6 +625,38 @@ pub fn create_owner_only_directory(directory: &Path) -> Result<()> {
         .with_context(|| format!("create {}", directory.display()))
 }
 
+/// Create `directory` and every missing parent, and make each directory that
+/// was created durable: the directory itself and its entry in its parent, so a
+/// crash cannot leave a credential written below them with no way to reach it.
+/// `owner_only` creates them as [`create_owner_only_directory`] does. Used for
+/// the directories a credential write goes into.
+pub fn create_directories_durably(directory: &Path, owner_only: bool) -> Result<()> {
+    let mut missing = Vec::new();
+    let mut at = directory;
+    while !at.as_os_str().is_empty() && !at.exists() {
+        missing.push(at);
+        match at.parent() {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    if owner_only {
+        create_owner_only_directory(directory)?;
+    } else {
+        fs::create_dir_all(directory).with_context(|| format!("create {}", directory.display()))?;
+    }
+    for created in missing.into_iter().rev() {
+        sync_directory(created)?;
+        if let Some(parent) = created
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            sync_directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
 fn atomic_write_with_parent(
     path: &Path,
     body: &[u8],

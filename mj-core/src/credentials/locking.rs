@@ -43,7 +43,7 @@ impl CredentialWriteGuard {
         let marker = marker.to_owned();
         let spec = crate::runtime::spawn_blocking(move || -> Result<_> {
             let parent = marker.parent().context("credential marker has no parent")?;
-            std::fs::create_dir_all(parent)?;
+            crate::config::create_directories_durably(parent, false)?;
             let parent = std::fs::canonicalize(parent).context("resolve credential home")?;
             lock_slot(kind, &parent)
         })

@@ -51,6 +51,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::{AuthScheme, HarnessKind, HarnessProfile, harness_authentication_marker};
 use crate::diagnostic::TurnDiagnostic;
+use crate::regular_file::RegularFile;
 use crate::relay::{RelayCommandOutcome, RelayEvent, RelayObservation};
 use crate::targets::CommandSpec;
 
@@ -196,15 +197,17 @@ pub fn validate_github_token(bytes: &[u8]) -> Result<&str> {
 
 pub fn read_github_token(path: &Path) -> Result<(GithubTokenSnapshot, Option<String>)> {
     refuse_symlinked_token("GitHub token", path)?;
-    match std::fs::read(path) {
-        Ok(bytes) => {
+    match crate::regular_file::read_regular_file(path)
+        .with_context(|| format!("read GitHub token {}", path.display()))?
+    {
+        RegularFile::Bytes(bytes) => {
             let token = validate_github_token(&bytes)?.to_owned();
             Ok((GithubTokenSnapshot::of(&token), Some(token)))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok((GithubTokenSnapshot::absent(), None))
+        RegularFile::Absent => Ok((GithubTokenSnapshot::absent(), None)),
+        RegularFile::NotRegular => {
+            bail!("GitHub token {} is not a regular file", path.display())
         }
-        Err(error) => Err(error).with_context(|| format!("read GitHub token {}", path.display())),
     }
 }
 
@@ -252,11 +255,16 @@ pub fn validate_claude_oauth_token(bytes: &[u8]) -> Result<&str> {
 /// The stored setup token, or `None` when the profile has none.
 pub fn read_claude_oauth_token(path: &Path) -> Result<Option<String>> {
     refuse_symlinked_token("Claude setup token", path)?;
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(validate_claude_oauth_token(&bytes)?.to_owned())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => {
-            Err(error).with_context(|| format!("read Claude setup token {}", path.display()))
+    match crate::regular_file::read_regular_file(path)
+        .with_context(|| format!("read Claude setup token {}", path.display()))?
+    {
+        RegularFile::Bytes(bytes) => Ok(Some(validate_claude_oauth_token(&bytes)?.to_owned())),
+        RegularFile::Absent => Ok(None),
+        RegularFile::NotRegular => {
+            bail!(
+                "Claude setup token {} is not a regular file",
+                path.display()
+            )
         }
     }
 }
@@ -268,7 +276,7 @@ pub fn write_claude_oauth_token(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .context("Claude setup token path has no directory")?;
-    crate::config::create_owner_only_directory(directory)?;
+    crate::config::create_directories_durably(directory, true)?;
     let mut body = token.as_bytes().to_vec();
     body.push(b'\n');
     crate::config::atomic_write_existing(path, &body)
@@ -581,17 +589,19 @@ pub fn reconcile(canonical: &CredentialSnapshot, session: &CredentialSnapshot) -
 }
 
 /// Read a credential file, treating "not there" as a snapshot rather than an
-/// error. A directory or unreadable file is an error worth surfacing.
+/// error. A directory, FIFO or unreadable file is an error worth surfacing.
 pub fn read_credential_file(
     kind: HarnessKind,
     path: &Path,
 ) -> Result<(CredentialSnapshot, Vec<u8>)> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok((CredentialSnapshot::of(kind, &bytes), bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok((CredentialSnapshot::absent(), Vec::new()))
+    match crate::regular_file::read_regular_file(path)
+        .with_context(|| format!("read credentials {}", path.display()))?
+    {
+        RegularFile::Bytes(bytes) => Ok((CredentialSnapshot::of(kind, &bytes), bytes)),
+        RegularFile::Absent => Ok((CredentialSnapshot::absent(), Vec::new())),
+        RegularFile::NotRegular => {
+            bail!("credentials {} are not a regular file", path.display())
         }
-        Err(error) => Err(error).with_context(|| format!("read credentials {}", path.display())),
     }
 }
 
@@ -605,7 +615,7 @@ pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Re
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        crate::config::create_directories_durably(parent, false)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2056,17 +2066,11 @@ pub fn read_copied_login(kind: HarnessKind, home: &Path) -> Result<Option<Vec<u8
             Err(error) => return Err(error.into()),
         }
     }
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error.into()),
+    // The walk above already skipped anything that was not a regular file; a
+    // path swapped since then is skipped the same way.
+    match crate::regular_file::read_regular_file(&path)? {
+        RegularFile::Bytes(bytes) => Ok(Some(bytes)),
+        RegularFile::Absent | RegularFile::NotRegular => Ok(None),
     }
 }
 
