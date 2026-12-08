@@ -365,6 +365,9 @@ func observeWorkerThatExitsDuringHarnessStartup(t *testing.T, reason string, ref
 	if owner == nil {
 		t.Fatal("the test gate refused a worker permit")
 	}
+	// Rust drops the owner when the helper returns, so the next observation
+	// in the same test can take the worker again.
+	defer owner.Release()
 	connection, err := controller.observeStartedWorker(owner.Scope(ctx), core.LatchRelaySession, core.ProcessExecutor{}, installedWorkerRestart{
 		Backend:              &backend,
 		WorkerRoot:           root,
