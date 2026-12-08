@@ -604,6 +604,69 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	}
 }
 
+// dsh-acp aborts on a malformed SDK profile patch and only its stderr says
+// why; the profile is refused up front with the file and line (go-yaml names
+// no column, so the message has none).
+// Hard-won: #1801: an unquoted `model: @preset/...` crashed DSH discovery with no actionable error
+func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
+	home := t.TempDir()
+	patch := filepath.Join(home, DshSdkProfilePatchPath)
+	if err := os.MkdirAll(filepath.Dir(patch), 0o755); err != nil {
+		t.Fatalf("create the SDK profile directory: %v", err)
+	}
+	text := fmt.Sprintf("version = %d\n\n[profiles.dsh]\nkind = \"dsh\"\nhome = %s\n\n"+
+		"[profiles.dsh.environment]\nDEEPSEEK_API_KEY = \"sk-test\"\n", ConfigVersion, debugString(home))
+	config := configTestRead(t, text, map[string]string{}, map[string]string{})
+	profile := config.Profiles["dsh"]
+	if err := profile.EnsureReady("dsh"); err != nil {
+		t.Fatalf("no patch is fine: %v", err)
+	}
+
+	configTestWrite(t, patch, "plugins: []\nmodel: @preset/example\n")
+	err := profile.EnsureReady("dsh")
+	if err == nil {
+		t.Fatal("invalid YAML was accepted")
+	}
+	if refusal, ok := RefusalOf(err); !ok || refusal.Kind() != RefusalKindPrecondition {
+		t.Fatalf("%v", err)
+	}
+	configTestContains(t, err.Error(), patch)
+	configTestContains(t, err.Error(), "not valid YAML at line 2")
+	configTestContains(t, err.Error(), "fix the profile configuration")
+
+	// A directory, or a FIFO a read would wait on, is refused without a read.
+	if err := os.Remove(patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(patch, 0o755); err != nil {
+		t.Fatalf("a directory in the patch's place: %v", err)
+	}
+	err = profile.EnsureReady("dsh")
+	if err == nil {
+		t.Fatal("a directory was accepted")
+	}
+	configTestContains(t, err.Error(), "not a regular file")
+	if err := os.Remove(patch); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		configTestMkfifo(t, patch)
+		err = profile.EnsureReady("dsh")
+		if err == nil {
+			t.Fatal("a FIFO was accepted")
+		}
+		configTestContains(t, err.Error(), "not a regular file")
+		if err := os.Remove(patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	configTestWrite(t, patch, "plugins: []\nmodel: \"@preset/example\"\n")
+	if err := profile.EnsureReady("dsh"); err != nil {
+		t.Fatalf("quoted model is valid: %v", err)
+	}
+}
+
 // OpenCode signs in to a provider from a key in its environment, with no
 // stored login. An OpenCode profile inherits exactly the variables OpenCode
 // reads: its catalog's provider keys, the `env` lists of providers in its
@@ -2027,6 +2090,37 @@ func TestVersionSevenProfilesUpgradeEnabledAndDisabledRoundTripsExplicitly(t *te
 	if configTestLoad(t, path).Profiles["work"].Enabled {
 		t.Fatal("the profile is disabled")
 	}
+}
+
+// A Windows SSH machine runs a bare harness: every container runtime on it is
+// refused when the file loads, and a template built another way fails
+// validation.
+func TestAWindowsSshMachineAcceptsOnlyABareRuntime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	file := func(runtime string) string {
+		return fmt.Sprintf("version = %d\n[machines.win]\nkind = \"ssh\"\nhost = \"win.test\"\nos = \"windows\"\n"+
+			"[targets.t]\nmachine = \"win\"\n%s\n", ConfigVersion, runtime)
+	}
+	configTestWrite(t, path, file(`kind = "bare"`))
+	config := configTestLoad(t, path)
+	if !config.Targets["t"].SSHHostOS().IsWindows() {
+		t.Fatal("the target is not a Windows host")
+	}
+	for _, kind := range []string{"podman", "docker", "apple-container", "nitro"} {
+		configTestWrite(t, path, file(fmt.Sprintf("kind = %q\nimage = \"a:1\"", kind)))
+		configTestContains(t, configTestLoadError(t, path), "a Windows SSH machine runs a bare harness only")
+	}
+	// A template that never went through a machine is checked too.
+	config = DefaultConfig()
+	var container ContainerTemplate
+	if err := json.Unmarshal([]byte("{}"), &container); err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["direct"] = TargetTemplateSshPodman{
+		SSH:               SshConnection{Host: "win.test", Os: SshHostOsWindows},
+		ContainerTemplate: container,
+	}
+	configTestContains(t, configTestValidateError(t, config), "a Windows SSH machine runs a bare harness only")
 }
 
 // A runtime switched off stays configured and off through every save, so

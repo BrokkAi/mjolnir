@@ -28,6 +28,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var cwdSwitch sync.Mutex
@@ -126,3 +127,69 @@ func (g *workingDirectoryGuard) restore() {
 			"directory", g.previous, "error", err)
 	}
 }
+
+// SocketGuard owns the filesystem entry for a bound listener. Call Drop when
+// the listener shuts down.
+type SocketGuard struct {
+	path string
+}
+
+// Path is the socket's filesystem path.
+func (g *SocketGuard) Path() string { return g.path }
+
+// Drop is Rust's Drop: unlink the socket, logging both sides of the unlink.
+func (g *SocketGuard) Drop() {
+	LogSocketOperation(g.path, "shutdown: before unlink", nil)
+	err := os.Remove(g.path)
+	LogSocketOperation(g.path, "shutdown: unlink", err)
+	if err != nil {
+		slog.Warn("unlink unix socket failed", "socket", g.path, "error", err)
+	}
+}
+
+// Windows descriptors rely on the inherited %USERPROFILE% ACL, as does the
+// daemon loopback token (#1788). Mutual authentication protects stale
+// descriptors.
+
+// LocalListener accepts connections on a local socket: a Unix domain socket,
+// or on Windows a loopback TCP port whose descriptor file holds the secret
+// every connection proves.
+type LocalListener struct {
+	inner net.Listener
+	// secret is the handshake key of a Windows listener.
+	secret [32]byte
+}
+
+// LocalPendingConn is an accepted connection that has not been authenticated.
+type LocalPendingConn struct {
+	conn   net.Conn
+	secret [32]byte
+}
+
+// AcceptPending accepts one connection, without authenticating it.
+func (l *LocalListener) AcceptPending() (*LocalPendingConn, error) {
+	conn, err := l.inner.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &LocalPendingConn{conn: conn, secret: l.secret}, nil
+}
+
+// Close stops listening. It does not remove the socket file; the guard does.
+func (l *LocalListener) Close() error { return l.inner.Close() }
+
+// Addr is the address the listener accepts on.
+func (l *LocalListener) Addr() net.Addr { return l.inner.Addr() }
+
+// Close drops the connection.
+func (p *LocalPendingConn) Close() error { return p.conn.Close() }
+
+// Finish authenticates the connection, bounded by the handshake timeout, and
+// returns the stream. Bytes the client sent after its handshake are kept.
+func (p *LocalPendingConn) Finish() (net.Conn, error) {
+	return p.finishWithin(authHandshakeTimeout)
+}
+
+// authHandshakeTimeout bounds only unauthenticated peers: loopback clients
+// send the fixed preface immediately.
+const authHandshakeTimeout = 5 * time.Second

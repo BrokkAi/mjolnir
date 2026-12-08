@@ -548,3 +548,14 @@ func TestParsesGitVersions(t *testing.T) {
 		t.Fatal("2.39.5 is below the minimum")
 	}
 }
+
+// A Windows host's Git prints drive paths with `/`; they are kept as printed.
+func TestAWindowsGitPathIsKeptAsGitPrintedIt(t *testing.T) {
+	resolved, err := ResolveGitPath(`C:\work\repo`, "C:/work/repo/.git")
+	if err != nil || comparePaths(resolved, "C:/work/repo/.git") != 0 {
+		t.Fatalf("resolved = %q, %v", resolved, err)
+	}
+	if _, err := ResolveGitPath("relative", "C:/work/repo/.git"); err == nil {
+		t.Fatal("accepted a relative directory")
+	}
+}

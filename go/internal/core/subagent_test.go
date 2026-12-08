@@ -42,6 +42,38 @@ func subagentTestDecodeAction(t *testing.T, text string) SubagentToolAction {
 	return action
 }
 
+// Persisted queues and older workers write the item form; the query form adds
+// fields only when it uses them.
+func TestSubscribeGithubKeepsTheItemEncodingAndAddsTheQueryForm(t *testing.T) {
+	old := `{"action":"subscribe_github","params":{"target":"#42"}}`
+	item := subagentTestDecodeAction(t, old)
+	target := "#42"
+	if !reflect.DeepEqual(item, SubagentToolAction(SubagentToolActionSubscribeGithub{Target: &target})) {
+		t.Fatalf("got %#v", item)
+	}
+	if got := string(subagentTestEncode(t, item)); got != old {
+		t.Fatalf("got %s", got)
+	}
+	queryText := "is:issue"
+	query := SubagentToolActionSubscribeGithub{Query: &queryText, Follow: true}
+	encoded := string(subagentTestEncode(t, query))
+	if want := `{"action":"subscribe_github","params":{"query":"is:issue","follow":true}}`; encoded != want {
+		t.Fatalf("got %s", encoded)
+	}
+	if got := subagentTestDecodeAction(t, encoded); !reflect.DeepEqual(got, SubagentToolAction(query)) {
+		t.Fatalf("got %#v", got)
+	}
+	for _, action := range []SubagentToolAction{
+		SubagentToolActionUnsubscribeGithub{SubscriptionID: "ghq-1"},
+		SubagentToolActionListGithubSubscriptions{},
+	} {
+		json := string(subagentTestEncode(t, action))
+		if got := subagentTestDecodeAction(t, json); !reflect.DeepEqual(got, action) {
+			t.Fatalf("got %#v, want %#v", got, action)
+		}
+	}
+}
+
 func TestRequestReviewPathPreservesLegacyEncoding(t *testing.T) {
 	old := `{"action":"request_review","params":{}}`
 	action := subagentTestDecodeAction(t, old)

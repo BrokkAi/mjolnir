@@ -8405,10 +8405,27 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
     ] {
         conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child-1',?1,1,'wake','mailbox-wake-12345678',1)",[key]).unwrap();
     }
+    for index in 0..4 {
+        conn.execute(
+            "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,explicitly_acknowledged,updated_at_ms) VALUES ('child-1',?1,1,'tool_hook',1,1)",
+            [format!("subagent-message-projected-ack-{index}")],
+        ).unwrap();
+    }
+    let projected =
+        mj_controller::database::load_projected_mailbox_deliveries(&conn, "child-1").unwrap();
+    assert!(projected.iter().any(|delivery| delivery.event_key
+        == "subagent-message-projected-ack-3"
+        && delivery.status == mj_core::storage::ProjectedMailboxStatus::Acknowledged));
     drop(conn);
     for failed in [false, true] {
         let mut parent = ready_view("model");
         let snapshot = parent.snapshot.as_mut().unwrap();
+        for status in ["delivered", "sent", "accepted", "unknown", "failed"] {
+            snapshot.subagent_completions.push(mj_core::subagent::SubagentCompletion::from(&mj_core::subagent::SubagentToolResult {
+                request_id: format!("fixture-{status}"), completed_at_ms: 3, is_error: status == "failed",
+                message: serde_json::json!({"child_session_id":"child-1", "created_at_ms":3, "status":status, "via":"turn"}).to_string(),
+            }));
+        }
         if failed {
             snapshot.subagent_completions.push(mj_core::subagent::SubagentCompletion::from(&mj_core::subagent::SubagentToolResult {
                 request_id: "follow-up".into(), completed_at_ms: 2, is_error: true,
@@ -8489,6 +8506,29 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
                 );
             }
             let deliveries = child["message_deliveries"].as_array().unwrap();
+            assert_eq!(child["omitted_delivered_count"], 2);
+            for index in 0..4 {
+                assert_eq!(
+                    deliveries
+                        .iter()
+                        .any(|v| v["request_id"] == format!("projected-ack-{index}")),
+                    index >= 2
+                );
+            }
+            assert!(
+                deliveries
+                    .iter()
+                    .any(|v| v["request_id"] == "fixture-delivered")
+            );
+            for status in ["sent", "accepted", "unknown", "failed"] {
+                assert!(
+                    deliveries
+                        .iter()
+                        .any(|v| v["request_id"] == format!("fixture-{status}")
+                            && v["status"] == status),
+                    "{value}"
+                );
+            }
             let historic = deliveries
                 .iter()
                 .find(|v| v["request_id"] == "delivered-message")
@@ -11685,6 +11725,8 @@ async fn list_agents_uses_current_session_details_and_counts_only_live_direct_ch
     let agents = value["agents"].as_array().unwrap();
     assert_eq!(agents.len(), 3);
     let current = &agents[0];
+    assert!(current.get("message_deliveries").is_none());
+    assert!(current.get("input_deliveries").is_none());
     assert_eq!(current["child_session_id"], "child-1");
     assert_eq!(current["task_name"], "audit deps");
     assert_eq!(current["role"], "straightforward");

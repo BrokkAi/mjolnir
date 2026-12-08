@@ -1292,11 +1292,28 @@ func (s *RelayOperationalState) IsComputing(waitingForInput bool) bool {
 
 // HasRunningTurnOrRetry reports whether a turn is open or a retry is armed.
 func (s *RelayOperationalState) HasRunningTurnOrRetry() bool {
-	return s.ActivePrompt != nil ||
-		s.HarnessTurn != nil ||
-		s.Goal.Running() ||
-		(s.CapacityRetry != nil && !s.CapacityRetry.Submitted) ||
-		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted)
+	_, running := s.RunningTurnOrRetry()
+	return running
+}
+
+// RunningTurnOrRetry is the first fact that makes a turn or a retry of one
+// count as running.
+func (s *RelayOperationalState) RunningTurnOrRetry() (string, bool) {
+	for _, check := range []struct {
+		fired bool
+		name  string
+	}{
+		{s.ActivePrompt != nil, "a prompt is active"},
+		{s.HarnessTurn != nil, "the harness is in a turn"},
+		{s.Goal.Running(), "a goal is running"},
+		{s.CapacityRetry != nil && !s.CapacityRetry.Submitted, "a capacity retry is armed"},
+		{s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted, "a quota recovery is armed"},
+	} {
+		if check.fired {
+			return check.name, true
+		}
+	}
+	return "", false
 }
 
 // IsQuiet reports whether nothing the worker owns would be destroyed by
@@ -1325,19 +1342,21 @@ func (s *RelayOperationalState) SafeToReplace(harness HarnessKind) bool {
 	return s.SafeToReplaceFor(harness, WorkerReplacementOther)
 }
 
+// SafeToReplaceFor is IdleFor at the current time, for a caller with no
+// instant of its own.
 func (s *RelayOperationalState) SafeToReplaceFor(harness HarnessKind, replacement WorkerReplacement) bool {
-	if s.HarnessPreparationFailed() {
-		// This process can never start its harness. Accepted commands stay
-		// in the journal; independently running processes must still settle.
-		return s.CheckpointBarrier == nil &&
-			len(s.ActiveUserShells) == 0 &&
-			len(s.ActiveAgentTerminals) == 0 &&
-			len(s.BackgroundCommands) == 0 &&
-			s.NativeAgentCount == 0 &&
-			len(s.ToolsInFlight) == 0
-	}
+	context := NewIdleContext(harness, replacement)
+	return s.IdleFor(&context, EpochMillis()).IsIdle()
+}
+
+// IdleFor is the idle verdict for this snapshot at the caller's instant. This
+// is the only place the snapshot's terminal-preparation-failure state enters
+// the verdict, so context.PreparationFailed is set here, not by callers.
+func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleVerdict {
+	adjusted := *context
+	adjusted.PreparationFailed = s.HarnessPreparationFailed()
 	facts := s.Facts()
-	return SafeToReplaceFor(&facts, harness, replacement)
+	return IdleFor(&facts, &adjusted, nowMs)
 }
 
 // SafeToMove is Move's purpose-specific interruption decision.

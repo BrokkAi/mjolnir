@@ -4,6 +4,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -827,4 +828,220 @@ func memoryRenderTempDir(t *testing.T) string {
 		})
 	})
 	return directory
+}
+
+func projectMemoryTestSnapshot(files ...[2]string) ProjectMemorySnapshot {
+	snapshot := ProjectMemorySnapshot{Files: map[string]string{}}
+	for _, file := range files {
+		snapshot.Files[file[0]] = file[1]
+	}
+	return snapshot
+}
+
+// projectMemoryTestMergeByManifests is the merge a daemon runs for a worker
+// known only by manifest: it asks for the contents MissingTurnMergeDigests
+// names and nothing else.
+func projectMemoryTestMergeByManifests(t *testing.T, base, canonical, replica ProjectMemorySnapshot) (TreeMerge, []string) {
+	t.Helper()
+	baseManifest, canonicalManifest, replicaManifest := base.Manifest(), canonical.Manifest(), replica.Manifest()
+	available := map[string]struct{}{}
+	for _, digest := range canonicalManifest {
+		available[digest] = struct{}{}
+	}
+	missing := MissingTurnMergeDigests(baseManifest, canonicalManifest, replicaManifest, available)
+	heldByWorker := base.ContentBlobs()
+	for digest, content := range replica.ContentBlobs() {
+		heldByWorker[digest] = content
+	}
+	blobs := map[string]string{}
+	var texts []string
+	for _, digest := range missing {
+		blobs[digest] = heldByWorker[digest]
+		texts = append(texts, heldByWorker[digest])
+	}
+	merged, err := MergeTreesWithManifests(baseManifest, &canonical, canonicalManifest, replicaManifest, blobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(texts)
+	return merged, texts
+}
+
+func TestManifestMergeEqualsTheTreeMergeAndReadsOnlyNeededWorkerContents(t *testing.T) {
+	type file = [2]string
+	// (base, canonical, replica, the only worker contents the merge may read)
+	cases := []struct {
+		base, canonical, replica ProjectMemorySnapshot
+		reads                    []string
+	}{
+		// Pure pull: the worker edited nothing, so it sends nothing.
+		{
+			projectMemoryTestSnapshot(file{"/a.md", "a"}, file{"/b.md", "b"}, file{"/c.md", "c"}),
+			projectMemoryTestSnapshot(file{"/a.md", "a2"}, file{"/c.md", "c"}, file{"/d.md", "d"}),
+			projectMemoryTestSnapshot(file{"/a.md", "a"}, file{"/b.md", "b"}, file{"/c.md", "c"}),
+			nil,
+		},
+		// One local edit among many unrelated canonical edits and a canonical
+		// deletion: only the edited file crosses.
+		{
+			projectMemoryTestSnapshot(file{"/a.md", "a"}, file{"/b.md", "b"}, file{"/c.md", "c"}, file{"/d.md", "d"}),
+			projectMemoryTestSnapshot(file{"/a.md", "a2"}, file{"/b.md", "b2"}, file{"/d.md", "d"}),
+			projectMemoryTestSnapshot(file{"/a.md", "a"}, file{"/b.md", "b"}, file{"/c.md", "c"}, file{"/d.md", "d local"}),
+			[]string{"d local"},
+		},
+		// Both sides edited different lines: base and replica are read.
+		{
+			projectMemoryTestSnapshot(file{"/n.md", "one\ntwo\nthree\n"}),
+			projectMemoryTestSnapshot(file{"/n.md", "ONE\ntwo\nthree\n"}),
+			projectMemoryTestSnapshot(file{"/n.md", "one\ntwo\nTHREE\n"}),
+			[]string{"one\ntwo\nthree\n", "one\ntwo\nTHREE\n"},
+		},
+		// Both sides edited the same line: a conflict, replica wins.
+		{
+			projectMemoryTestSnapshot(file{"/n.md", "one\ntwo\n"}),
+			projectMemoryTestSnapshot(file{"/n.md", "one\ncanonical\n"}),
+			projectMemoryTestSnapshot(file{"/n.md", "one\nreplica\n"}),
+			[]string{"one\ntwo\n", "one\nreplica\n"},
+		},
+		// Both sides added the same path differently.
+		{
+			projectMemoryTestSnapshot(),
+			projectMemoryTestSnapshot(file{"/n.md", "canonical"}),
+			projectMemoryTestSnapshot(file{"/n.md", "replica"}),
+			[]string{"replica"},
+		},
+		// Edit over delete: the replica's text survives a canonical deletion;
+		// a canonical edit survives a replica deletion without the worker
+		// sending anything.
+		{
+			projectMemoryTestSnapshot(file{"/x.md", "x"}, file{"/y.md", "y"}),
+			projectMemoryTestSnapshot(file{"/y.md", "y2"}),
+			projectMemoryTestSnapshot(file{"/x.md", "x local"}, file{"/y.md", "y"}),
+			[]string{"x local"},
+		},
+		{
+			projectMemoryTestSnapshot(file{"/x.md", "x"}),
+			projectMemoryTestSnapshot(file{"/x.md", "x2"}),
+			projectMemoryTestSnapshot(),
+			nil,
+		},
+		// Blank documents are dropped, as in the whole-tree merge.
+		{
+			projectMemoryTestSnapshot(file{"/x.md", "x"}),
+			projectMemoryTestSnapshot(file{"/x.md", "x"}, file{"/blank.md", "  \n"}),
+			projectMemoryTestSnapshot(file{"/x.md", "  "}, file{"/y.md", ""}),
+			[]string{"", "  "},
+		},
+		// A file and a descendant cannot both be installed.
+		{
+			projectMemoryTestSnapshot(),
+			projectMemoryTestSnapshot(file{"/a", "canonical parent"}),
+			projectMemoryTestSnapshot(file{"/a/b.md", "replica child"}),
+			[]string{"replica child"},
+		},
+		{
+			projectMemoryTestSnapshot(file{"/a", "base parent"}, file{"/a/b.md", "base child"}),
+			projectMemoryTestSnapshot(file{"/a", "canonical parent"}),
+			projectMemoryTestSnapshot(file{"/a/b.md", "replica child"}),
+			[]string{"replica child"},
+		},
+	}
+	for index, c := range cases {
+		merged, read := projectMemoryTestMergeByManifests(t, c.base, c.canonical, c.replica)
+		want := MergeTrees(&c.base, &c.canonical, &c.replica)
+		if !reflect.DeepEqual(merged, want) {
+			t.Fatalf("case %d: manifest merge %+v, tree merge %+v", index, merged, want)
+		}
+		wantReads := slices.Clone(c.reads)
+		slices.Sort(wantReads)
+		if !slices.Equal(read, wantReads) {
+			t.Fatalf("case %d read other worker contents than it needs: %q, want %q", index, read, wantReads)
+		}
+	}
+
+	// Hundreds of files change on canonical while the worker edits one.
+	base := ProjectMemorySnapshot{Files: map[string]string{}}
+	for index := 0; index < 300; index++ {
+		base.Files[fmt.Sprintf("/note-%03d.md", index)] = strings.Repeat(fmt.Sprintf("note %d\n", index), 40)
+	}
+	canonical := ProjectMemorySnapshot{Files: maps.Clone(base.Files)}
+	for index := 0; index < 250; index++ {
+		canonical.Files[fmt.Sprintf("/note-%03d.md", index)] = fmt.Sprintf("canonical %d\n", index)
+	}
+	replica := ProjectMemorySnapshot{Files: maps.Clone(base.Files)}
+	replica.Files["/note-299.md"] = "local edit\n"
+	merged, read := projectMemoryTestMergeByManifests(t, base, canonical, replica)
+	if want := MergeTrees(&base, &canonical, &replica); !reflect.DeepEqual(merged, want) {
+		t.Fatal("manifest merge differs from the tree merge")
+	}
+	if !slices.Equal(read, []string{"local edit\n"}) {
+		t.Fatalf("read = %q", read)
+	}
+}
+
+func TestManifestsAndBlobBatchesFailClosed(t *testing.T) {
+	digest := FileContentDigest("x")
+	if len(digest) != 64 {
+		t.Fatalf("digest = %q", digest)
+	}
+	for _, path := range []string{"/ok.md", "/dir/ok.md", "/with space.md"} {
+		if err := ValidateManifest(ProjectMemoryManifest{path: digest}); err != nil {
+			t.Fatalf("%q: %v", path, err)
+		}
+	}
+	for _, path := range []string{
+		"relative.md",
+		"/../escape.md",
+		"/dir/../escape.md",
+		"/.hidden/x.md",
+		"/skills/x.md",
+		"/dir/",
+		"/",
+		"/back\\slash.md",
+		"/control\u0007.md",
+	} {
+		if ValidateManifest(ProjectMemoryManifest{path: digest}) == nil {
+			t.Fatalf("%q must be refused", path)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"abc",
+		strings.ToUpper(digest),
+		digest[1:] + "g",
+		digest + "0",
+	} {
+		if ValidateManifest(ProjectMemoryManifest{"/ok.md": bad}) == nil {
+			t.Fatalf("%q must be refused", bad)
+		}
+	}
+
+	blobs := map[string]string{digest: "x"}
+	if err := VerifyBlobBatch(blobs); err != nil {
+		t.Fatal(err)
+	}
+	blobs[digest] = "tampered"
+	if VerifyBlobBatch(blobs) == nil {
+		t.Fatal("content must match its digest")
+	}
+
+	manifest := ProjectMemoryManifest{"/ok.md": digest}
+	tree, err := ReconstructSnapshot(manifest, func(wanted string) (string, bool) { return "x", wanted == digest })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := projectMemoryTestSnapshot([2]string{"/ok.md", "x"}); !reflect.DeepEqual(tree, want) {
+		t.Fatalf("tree = %+v", tree)
+	}
+	if _, err := ReconstructSnapshot(manifest, func(string) (string, bool) { return "", false }); err == nil {
+		t.Fatal("missing content must fail")
+	}
+
+	// A merge that needs a content nobody supplied fails instead of guessing.
+	base := projectMemoryTestSnapshot([2]string{"/n.md", "one\ntwo\n"})
+	canonical := projectMemoryTestSnapshot([2]string{"/n.md", "ONE\ntwo\n"})
+	replica := projectMemoryTestSnapshot([2]string{"/n.md", "one\nTWO\n"})
+	if _, err := MergeTreesWithManifests(base.Manifest(), &canonical, canonical.Manifest(), replica.Manifest(), map[string]string{}); err == nil {
+		t.Fatal("a three-way merge without worker contents must fail")
+	}
 }

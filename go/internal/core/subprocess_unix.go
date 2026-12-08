@@ -38,6 +38,9 @@ func killProcessGroup(pid int) {
 	TerminateProcessGroup(pid, syscall.SIGKILL)
 }
 
+// ProcessBirthIdentity is the birth identity of process pid.
+func ProcessBirthIdentity(pid uint32) (string, error) { return processBirthIdentityShell(pid) }
+
 // childJob is a Windows job object; Unix owns children by process group.
 type childJob struct{}
 

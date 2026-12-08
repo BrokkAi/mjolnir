@@ -107,22 +107,23 @@ pub(crate) fn schedule_live_sync<F, Fut>(
         let session_id = target.session_id.clone();
         let work = mj_core::runtime::spawn(async move {
             let result = run(target.clone(), guard, trigger, cancel.clone()).await;
-            if !cancel.is_cancelled() {
-                let mut previous = last_error
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                match result {
-                    Ok(()) => *previous = None,
-                    Err(error) => {
-                        let detail = format!("{error:#}");
-                        if previous.as_ref() != Some(&detail) {
-                            tracing::warn!(session_id = %target.session_id, error = %detail, "live sync failed");
-                            *previous = Some(detail);
-                        }
+            let mut previous = last_error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match result {
+                Ok(()) => *previous = None,
+                // Preemption is expected; only a typed cancellation is quiet,
+                // so a real failure that races with it still reports.
+                Err(error) if error.is::<crate::live_sync::SyncCancelled>() => {
+                    tracing::debug!(session_id = %target.session_id, "live sync preempted");
+                }
+                Err(error) => {
+                    let detail = format!("{error:#}");
+                    if previous.as_ref() != Some(&detail) {
+                        tracing::warn!(session_id = %target.session_id, error = %detail, "live sync failed");
+                        *previous = Some(detail);
                     }
                 }
-            } else if let Err(error) = result {
-                tracing::warn!(session_id = %target.session_id, error = %format!("{error:#}"), "cancelled live sync ended with an error");
             }
         });
         if let Err(error) = work.await {
@@ -667,10 +668,15 @@ async fn run_session_actor_inner(
                     }
                 }
                 .await;
-                let logged = result
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(|e| anyhow::anyhow!(format!("{e:#}")));
+                // The reply keeps the error; the logger gets a copy that keeps
+                // only whether it was the typed cancellation.
+                let logged = result.as_ref().map(|_| ()).map_err(|e| {
+                    if e.is::<crate::live_sync::SyncCancelled>() {
+                        anyhow::Error::new(crate::live_sync::SyncCancelled)
+                    } else {
+                        anyhow::anyhow!(format!("{e:#}"))
+                    }
+                });
                 let _ = result_tx.send(result);
                 logged
             },

@@ -58,8 +58,9 @@ func (r SshSessionRequest) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Destination string          `json:"destination"`
 		SSHArgs     []string        `json:"ssh_args"`
+		Os          SshHostOs       `json:"os,omitempty"`
 		Class       SshTrafficClass `json:"class"`
-	}{r.Target.Destination, args, r.Class})
+	}{r.Target.Destination, args, r.Target.Os, r.Class})
 }
 
 // UnmarshalJSON reads the flattened form.
@@ -67,12 +68,13 @@ func (r *SshSessionRequest) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		Destination string          `json:"destination"`
 		SSHArgs     []string        `json:"ssh_args"`
+		Os          SshHostOs       `json:"os"`
 		Class       SshTrafficClass `json:"class"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*r = SshSessionRequest{Target: SshTarget{Destination: wire.Destination, SSHArgs: wire.SSHArgs}, Class: wire.Class}
+	*r = SshSessionRequest{Target: SshTarget{Destination: wire.Destination, SSHArgs: wire.SSHArgs, Os: wire.Os}, Class: wire.Class}
 	return nil
 }
 
@@ -92,7 +94,17 @@ func (r *SshSessionRequest) UnmarshalJSON(data []byte) error {
 // would leave an `ssh` process behind for the whole `ControlPersist` window
 // even though the user asked only for a diagnosis.
 func SSHConnectivityProbe(ssh *SshTarget) CommandSpec {
-	return SSHProbeCommand(ssh, []string{"true"}, "verify SSH connectivity")
+	switch ssh.Os {
+	case SshHostOsPosix:
+		return SSHProbeCommand(ssh, []string{"true"}, "verify SSH connectivity")
+	case SshHostOsWindows:
+		// `true` does not exist there. `hostname.exe` ships with Windows;
+		// `cmd.exe /c` would not do, because the default shell would hand the
+		// quoted `"/c"` and `"exit 0"` to a second `cmd.exe` that misreads
+		// them.
+		return SSHWindowsDirectProbeCommand(ssh, []string{"hostname"}, "verify SSH connectivity")
+	}
+	panic("unclassified SSH host os " + string(ssh.Os))
 }
 
 // SSHProbeCommand is a read-only remoteArgs command that runs as a probe
@@ -101,9 +113,15 @@ func SSHConnectivityProbe(ssh *SshTarget) CommandSpec {
 // key. A caller that has other read-only questions for the host can ask them
 // in the same round trip as the reachability check.
 func SSHProbeCommand(ssh *SshTarget, remoteArgs []string, purpose string) CommandSpec {
+	return sshProbeLineCommand(ssh, JoinRemoteCommand(remoteArgs), purpose)
+}
+
+// sshProbeLineCommand is SSHProbeCommand for an already built remote command
+// line.
+func sshProbeLineCommand(ssh *SshTarget, remoteLine string, purpose string) CommandSpec {
 	args := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"}
 	args = append(args, ssh.SSHArgs...)
-	args = append(args, ssh.Destination, JoinRemoteCommand(remoteArgs))
+	args = append(args, ssh.Destination, remoteLine)
 	// The socket is named after the target as configured, not after these
 	// probe-only overrides, so the probe finds the daemon's master.
 	return NewCommandSpec("ssh", args).SSHProbeSession(ssh).WithPurpose(purpose)
@@ -713,14 +731,21 @@ exec git -C "$1" rev-parse --verify HEAD
 // ValidateBareProjectDirectory verifies that a bare-SSH project path exists
 // and has a committed Git HEAD.
 func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandExecutor) error {
-	if err := ValidateBareProjectPath(path); err != nil {
+	if err := ValidateBareProjectPath(ssh.Os, path); err != nil {
 		return err
 	}
 	// One round trip. The script reports a missing directory with its own
 	// status and a sentinel, so neither Git's failures nor ssh's (255) can be
 	// mistaken for it. The path is a positional argument, never script text.
-	command := SSHValidationCommand(ssh, []string{"sh", "-c", bareProjectValidationScript, "mj-validate-bare-project", path},
-		"validate bare SSH Git project")
+	var command CommandSpec
+	switch ssh.Os {
+	case SshHostOsPosix:
+		command = SSHValidationCommand(ssh, []string{"sh", "-c", bareProjectValidationScript, "mj-validate-bare-project", path},
+			"validate bare SSH Git project")
+	case SshHostOsWindows:
+		script, scriptErr := windowsProjectValidationScript(path)
+		command = SSHWindowsValidationCommand(ssh, script, scriptErr, "validate bare SSH Git project")
+	}
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
@@ -741,9 +766,28 @@ func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandE
 	return nil
 }
 
-// ValidateBareProjectPath requires an absolute path without `..`.
-func ValidateBareProjectPath(path string) error {
-	if !IsAbsolute(path) || slices.Contains(sshPathComponents(path), "..") {
+// windowsProjectValidationScript is the same check as
+// bareProjectValidationScript for a Windows host. A path PowerShell would
+// mangle on its way to Git is an error the command reports when it would run.
+func windowsProjectValidationScript(path string) (string, error) {
+	path = TextForSSH(SshHostOsWindows, path)
+	literal, err := PowershellLiteral(path)
+	if err != nil {
+		return "", err
+	}
+	call, err := PowershellNativeCall("git", []string{"-C", path, "rev-parse", "--verify", "HEAD"})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("if (-not (Test-Path -LiteralPath %s -PathType Container)) { "+
+		"[Console]::Error.WriteLine('%s'); exit %d }; %s",
+		literal, missingDirectorySentinel, missingDirectoryStatus, call), nil
+}
+
+// ValidateBareProjectPath requires an absolute path without `..`, as the
+// host of the given operating system reads it.
+func ValidateBareProjectPath(os SshHostOs, path string) error {
+	if !IsAbsoluteForSSH(os, path) || HasParentDirForSSH(os, path) {
 		return errors.New("bare project directory must be an absolute safe path")
 	}
 	return nil
@@ -751,13 +795,19 @@ func ValidateBareProjectPath(path string) error {
 
 // SSHValidationCommand is a fail-fast `ssh` probe running remoteArgs.
 func SSHValidationCommand(ssh *SshTarget, remoteArgs []string, purpose string) CommandSpec {
+	return sshValidationLineCommand(ssh, RemoteCommandLine(remoteArgs), purpose)
+}
+
+// sshValidationLineCommand is SSHValidationCommand for an already built
+// remote command line.
+func sshValidationLineCommand(ssh *SshTarget, remoteLine string, purpose string) CommandSpec {
 	args := append([]string{}, ssh.SSHArgs...)
 	args = append(args,
 		"-o", "BatchMode=yes",
 		"-o", fmt.Sprintf("ConnectTimeout=%d", uint64(sshProbeConnectTimeout/time.Second)),
 		"-o", "ServerAliveInterval=2",
 		"-o", "ServerAliveCountMax=1",
-		ssh.Destination, RemoteCommandLine(remoteArgs),
+		ssh.Destination, remoteLine,
 	)
 	return NewCommandSpec("ssh", args).SSHProbeSession(ssh).WithPurpose(purpose)
 }
@@ -832,9 +882,9 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 			if *workerID != sessionID {
 				return errors.New("refusing cleanup: SSH worker identity does not match session ID")
 			}
-			return ValidateWorkspacePrefix(locator.Workspace)
+			return ValidateWorkspacePrefixFor(locator.SSH.hostOS(), locator.Workspace)
 		}
-		return VerifySessionWorkspace(locator.Workspace, sessionID)
+		return VerifySessionWorkspaceFor(locator.SSH.hostOS(), locator.Workspace, sessionID)
 	default:
 		return fmt.Errorf("unknown target locator kind %q", locator.Kind)
 	}
@@ -858,11 +908,22 @@ func IsBorrowed(locator *TargetsTargetLocator) bool {
 // VerifySessionWorkspace requires a safe workspace ending in the exact
 // session ID.
 func VerifySessionWorkspace(workspace, sessionID string) error {
-	if err := ValidateWorkspacePrefix(workspace); err != nil {
+	return VerifySessionWorkspaceFor(SshHostOsPosix, workspace, sessionID)
+}
+
+// VerifySessionWorkspaceFor is VerifySessionWorkspace for a host of the given
+// operating system, whose paths end in the session id after that system's
+// separator.
+func VerifySessionWorkspaceFor(os SshHostOs, workspace, sessionID string) error {
+	if err := ValidateWorkspacePrefixFor(os, workspace); err != nil {
 		return err
 	}
-	trimmed := strings.TrimRight(workspace, "/")
-	if trimmed[strings.LastIndexByte(trimmed, '/')+1:] != sessionID {
+	separators := "/"
+	if os.IsWindows() {
+		separators = `/\`
+	}
+	trimmed := strings.TrimRight(workspace, separators)
+	if trimmed[strings.LastIndexAny(trimmed, separators)+1:] != sessionID {
 		return errors.New("refusing cleanup: workspace does not end in the exact session ID")
 	}
 	return nil
@@ -906,8 +967,18 @@ func ValidateRelativePath(value string) error {
 
 // ValidateWorkspacePrefix refuses an unsafe workspace path.
 func ValidateWorkspacePrefix(value string) error {
+	return ValidateWorkspacePrefixFor(SshHostOsPosix, value)
+}
+
+// ValidateWorkspacePrefixFor is ValidateWorkspacePrefix for a host of the
+// given operating system. A Windows host also refuses an absolute drive root,
+// which would name a whole volume rather than a directory under the login
+// home.
+func ValidateWorkspacePrefixFor(os SshHostOs, value string) error {
 	if value == "" || value == "/" || value == "~" || value == "~/" ||
-		strings.ContainsRune(value, 0) || slices.Contains(strings.Split(value, "/"), "..") {
+		strings.ContainsRune(value, 0) || HasParentDirForSSH(os, value) ||
+		(os.IsWindows() && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, `\`) ||
+			(IsWindowsAbsolute(value) && strings.Trim(value[3:], `/\`) == ""))) {
 		return errors.New("unsafe workspace path")
 	}
 	return nil
@@ -1312,15 +1383,28 @@ func (s *StartScan) Push(chunk []byte, out *[]byte) bool {
 		*out = append(*out, chunk...)
 	case ScanStateMatching:
 		s.held = append(s.held, chunk...)
-		marker := []byte(SSHStartMarker)
-		compared := min(len(s.held), len(marker))
-		if !bytes.Equal(s.held[:compared], marker[:compared]) {
+		// The marker line ends in `\n`, or in `\r\n` where the shell is
+		// `cmd.exe`. Decide as soon as the bytes so far do.
+		name := []byte(strings.TrimRightFunc(SSHStartMarker, unicode.IsSpace))
+		compared := min(len(s.held), len(name))
+		consumed := -1
+		if !bytes.Equal(s.held[:compared], name[:compared]) {
+			consumed = 0
+		} else if len(s.held) >= len(name) {
+			rest := s.held[len(name):]
+			switch {
+			case len(rest) >= 1 && rest[0] == '\n':
+				consumed = len(name) + 1
+			case len(rest) >= 2 && rest[0] == '\r' && rest[1] == '\n':
+				consumed = len(name) + 2
+			case len(rest) == 0 || (len(rest) == 1 && rest[0] == '\r'):
+			default:
+				consumed = 0
+			}
+		}
+		if consumed >= 0 {
 			s.state = ScanStatePassing
-			*out = append(*out, s.held...)
-			s.held = nil
-		} else if len(s.held) >= len(marker) {
-			s.state = ScanStatePassing
-			*out = append(*out, s.held[len(marker):]...)
+			*out = append(*out, s.held[consumed:]...)
 			s.held = nil
 		}
 	}

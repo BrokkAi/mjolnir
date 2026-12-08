@@ -330,6 +330,7 @@ func TestAuthorizationSurvivesAssistantEvictionWithoutClippingUserConsent(t *tes
 }
 
 // Hard-won: a893e12: recorded Codex goal fixtures failed after the previous total-entry cap rejected long sessions.
+// Hard-won: #1845: 256 user prompts plus the reply made 257 evidence entries, which the proxy rejects
 func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 	context := DefaultContextHistory()
 	// Two hundred exchanges with ten assistant messages each: far past the
@@ -356,7 +357,8 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 	if context.Messages[len(context.Messages)-1].Role != "assistant" {
 		t.Fatal("last entry is not the reply")
 	}
-	// The 257th distinct user message displaces the oldest one.
+	// Each user message past MaxMessages - 1 displaces the oldest one,
+	// leaving a slot for the reply.
 	for i := 200; i < MaxMessages; i++ {
 		context.User(fmt.Sprintf("u%d", i), assessmentText(fmt.Sprintf("step %d", i)))
 	}
@@ -364,7 +366,7 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 		t.Fatal("history is incomplete")
 	}
 	context.User("u-one-too-many", assessmentText("step 256"))
-	if !context.AuthorizationComplete || context.userCount() != MaxMessages {
+	if !context.AuthorizationComplete || context.userCount() != MaxMessages-1 {
 		t.Fatalf("complete %v user count %d", context.AuthorizationComplete, context.userCount())
 	}
 	if slices.Contains(assessmentIDs(context.Messages), "user:u0") {
@@ -372,6 +374,22 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 	}
 	if last := context.Messages[len(context.Messages)-1].ID; last != "user:u-one-too-many" {
 		t.Fatalf("last = %q", last)
+	}
+
+	// 256 user prompts and then the reply: the reply fits by displacing the
+	// oldest exchange, not by exceeding the cap.
+	full := DefaultContextHistory()
+	for i := 0; i < MaxMessages; i++ {
+		full.User(fmt.Sprintf("u%d", i), assessmentText(fmt.Sprintf("step %d", i)))
+	}
+	reply := "reply"
+	full.Assistant(&reply, 0, "done")
+	if len(full.Messages) != MaxMessages {
+		t.Fatalf("messages = %d", len(full.Messages))
+	}
+	ids := assessmentIDs(full.Messages)
+	if full.Messages[len(full.Messages)-1].ID != "reply" || slices.Contains(ids, "user:u0") || !slices.Contains(ids, "user:u1") {
+		t.Fatalf("ids = %v", ids)
 	}
 }
 

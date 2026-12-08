@@ -152,27 +152,11 @@ while IFS= read -r request; do :; done
         .purpose("refused relay fixture")
 }
 
-/// Run the named test alone in a child process with a global subscriber, so
-/// the log also has what other threads say, such as the thread that reaps a
-/// dropped relay proxy. Returns the log in the child, and `None` in the
-/// parent once the child has passed.
 #[cfg(unix)]
 fn global_log_in_isolated_child(test: &str) -> Option<CapturedLog> {
-    const CHILD: &str = "MJ_WORKER_CLIENT_GLOBAL_LOG_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let root = tempfile::tempdir().expect("temp dir");
-        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
-            module_path!(),
-            test,
-        ))
-        .env(CHILD, "1")
-        .isolated_store(root.path())
-        .run();
-        return None;
-    }
     let log = CapturedLog::default();
-    tracing::subscriber::set_global_default(log.clone()).expect("the only global subscriber");
-    Some(log)
+    mj_targets::test_isolation::global_log_in_isolated_child(module_path!(), test, log.clone())
+        .then_some(log)
 }
 
 /// Connect on a runtime of this test's own, for a test that runs with a
@@ -230,14 +214,16 @@ fn a_relay_proxy_refused_by_max_sessions_retries_without_a_warning() {
     );
 }
 
-/// A connection dropped before authentication can mean a master died, so its
-/// retry stays a warning, and it still names what ssh said.
+/// A connection dropped before authentication (`MaxStartups`, a restarting
+/// master) is answered by a later attempt, so its retry is debug-level like a
+/// `MaxSessions` refusal, and it still names what ssh said. A drop that lasts
+/// is reported once, as a warning, when the retries give up.
 #[cfg(unix)]
 #[test]
-fn a_relay_proxy_dropped_before_authentication_still_warns() {
-    let Some(log) =
-        global_log_in_isolated_child("a_relay_proxy_dropped_before_authentication_still_warns")
-    else {
+fn a_relay_proxy_dropped_before_authentication_retries_without_a_warning() {
+    let Some(log) = global_log_in_isolated_child(
+        "a_relay_proxy_dropped_before_authentication_retries_without_a_warning",
+    ) else {
         return;
     };
     mj_core::targets::set_ssh_retry_backoff_for_test(Some(Duration::from_millis(5)));
@@ -249,12 +235,17 @@ fn a_relay_proxy_dropped_before_authentication_still_warns() {
     connect_and_let_reapers_report(&spec).expect("the dropped connection is retried");
 
     let warnings = log.at_or_above(tracing::Level::WARN);
-    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    assert!(warnings.is_empty(), "no warning expected: {warnings:#?}");
+    let retries = log
+        .at(tracing::Level::DEBUG)
+        .into_iter()
+        .filter(|text| text.contains("before authentication; retrying"))
+        .collect::<Vec<_>>();
+    assert_eq!(retries.len(), 1, "{:#?}", log.events());
     assert!(
-        warnings[0].contains("before authentication; retrying")
-            && warnings[0].contains("kex_exchange_identification"),
-        "{}",
-        warnings[0]
+        retries[0].contains("kex_exchange_identification"),
+        "the retry keeps what ssh said: {}",
+        retries[0]
     );
 }
 

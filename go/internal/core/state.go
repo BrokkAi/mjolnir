@@ -1338,7 +1338,10 @@ type TargetLocator interface {
 	// SameResource: physical identity ignores borrowing, SSH discovery and
 	// storage metadata.
 	SameResource(other TargetLocator) bool
-	validate(sessionID string) error
+	// validate checks the locator against the session id. hostOS is the
+	// operating system of the SSH host the session's runtime reached: it says
+	// whether `\` separates a bare SSH workspace.
+	validate(sessionID string, hostOS SshHostOs) error
 }
 
 type TargetLocatorLocalBare struct {
@@ -1623,7 +1626,7 @@ func targetLocatorSkillsScope(l TargetLocator) SkillsScope {
 	return SkillsScopeIsolated
 }
 
-func targetLocatorValidate(l TargetLocator, sessionID string) error {
+func targetLocatorValidate(l TargetLocator, sessionID string, hostOS SshHostOs) error {
 	emptyContainer := errors.New("target locator has an empty container id")
 	blank := func(text string) bool { return strings.TrimSpace(text) == "" }
 	switch v := l.(type) {
@@ -1658,7 +1661,9 @@ func targetLocatorValidate(l TargetLocator, sessionID string) error {
 		if blank(v.Host) {
 			return errors.New("bare SSH target locator has an empty host")
 		}
-		unsafePath := v.Workspace == "" || statePathHasParentDir(v.Workspace)
+		// A Windows host spells its workspace with `\`; on a POSIX host `\` is
+		// an ordinary file name character.
+		unsafePath := v.Workspace == "" || HasParentDirForSSH(hostOS, v.Workspace)
 		if v.WorkerID != nil {
 			// A sub-agent child works in its parent's workspace under its
 			// own worker identity, as cleanup also requires.
@@ -1668,7 +1673,7 @@ func targetLocatorValidate(l TargetLocator, sessionID string) error {
 			if unsafePath {
 				return errors.New("bare SSH target locator must have a safe workspace path")
 			}
-		} else if unsafePath || !statePathEndsWith(v.Workspace, sessionID) {
+		} else if last, ok := lastNonEmptyPart(v.Workspace, hostOS); unsafePath || !ok || last != sessionID {
 			return errors.New("bare SSH target locator must be a safe path ending in the session id")
 		}
 	case TargetLocatorSshPodman:
@@ -1701,6 +1706,16 @@ func targetLocatorValidate(l TargetLocator, sessionID string) error {
 		}
 	}
 	return nil
+}
+
+// lastNonEmptyPart is the last non-empty name of a bare SSH workspace, split
+// on `/`, and on `\` too for a Windows host.
+func lastNonEmptyPart(workspace string, hostOS SshHostOs) (string, bool) {
+	parts := strings.FieldsFunc(workspace, func(r rune) bool { return r == '/' || (hostOS.IsWindows() && r == '\\') })
+	if len(parts) == 0 {
+		return "", false
+	}
+	return parts[len(parts)-1], true
 }
 
 // statePathComponents is a path's components as Rust's Path::components
@@ -1957,19 +1972,39 @@ func (v TargetLocatorSshNitro) SameResource(o TargetLocator) bool {
 	return targetLocatorSameResource(v, o)
 }
 
-func (v TargetLocatorLocalBare) validate(id string) error      { return targetLocatorValidate(v, id) }
-func (v TargetLocatorLocalPodman) validate(id string) error    { return targetLocatorValidate(v, id) }
-func (v TargetLocatorLocalDocker) validate(id string) error    { return targetLocatorValidate(v, id) }
-func (v TargetLocatorAppleContainer) validate(id string) error { return targetLocatorValidate(v, id) }
-func (v TargetLocatorAwsEc2) validate(id string) error         { return targetLocatorValidate(v, id) }
-func (v TargetLocatorSshHostBare) validate(id string) error    { return targetLocatorValidate(v, id) }
-func (v TargetLocatorSshBare) validate(id string) error        { return targetLocatorValidate(v, id) }
-func (v TargetLocatorSshPodman) validate(id string) error      { return targetLocatorValidate(v, id) }
-func (v TargetLocatorSshDocker) validate(id string) error      { return targetLocatorValidate(v, id) }
-func (v TargetLocatorSshAppleContainer) validate(id string) error {
-	return targetLocatorValidate(v, id)
+func (v TargetLocatorLocalBare) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
 }
-func (v TargetLocatorSshNitro) validate(id string) error { return targetLocatorValidate(v, id) }
+func (v TargetLocatorLocalPodman) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorLocalDocker) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorAppleContainer) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorAwsEc2) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorSshHostBare) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorSshBare) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorSshPodman) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorSshDocker) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorSshAppleContainer) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
+func (v TargetLocatorSshNitro) validate(id string, hostOS SshHostOs) error {
+	return targetLocatorValidate(v, id, hostOS)
+}
 
 // ManagedWorktreeTarget is where a managed worktree lives. Tag "kind", kebab-case.
 //
@@ -3683,8 +3718,11 @@ func (r *SessionRecord) validate(mapID string) error {
 	if err := ValidateID("bundle", r.BundleID); err != nil {
 		return err
 	}
-	if r.ProjectDirectory != nil &&
-		(!IsAbsoluteOnHostOrTarget(*r.ProjectDirectory) || statePathHasParentDir(*r.ProjectDirectory)) {
+	hostOS := SshHostOsPosix
+	if r.TargetRuntime != nil {
+		hostOS = r.TargetRuntime.HostOS()
+	}
+	if r.ProjectDirectory != nil && !projectDirectoryIsSafe(*r.ProjectDirectory, hostOS) {
 		return fmt.Errorf("session %s has an unsafe project directory", debugString(r.ID))
 	}
 	if r.ManagedWorktree != nil {
@@ -3714,7 +3752,7 @@ func (r *SessionRecord) validate(mapID string) error {
 		return fmt.Errorf("session %s has an empty timestamp", debugString(r.ID))
 	}
 	if r.Target != nil {
-		if err := r.Target.validate(r.ID); err != nil {
+		if err := r.Target.validate(r.ID, hostOS); err != nil {
 			return err
 		}
 	}
@@ -3724,6 +3762,18 @@ func (r *SessionRecord) validate(mapID string) error {
 		}
 	}
 	return nil
+}
+
+// projectDirectoryIsSafe: a project path is absolute the way its host spells
+// it, and holds no `..`.
+func projectDirectoryIsSafe(directory string, hostOS SshHostOs) bool {
+	var absolute bool
+	if hostOS.IsWindows() {
+		absolute = IsWindowsAbsolute(directory)
+	} else {
+		absolute = IsAbsoluteOnHostOrTarget(directory)
+	}
+	return absolute && !HasParentDirForSSH(hostOS, directory) && !statePathHasParentDir(directory)
 }
 
 func repositorySourceIdentity(repository *ProjectRepository) *ProjectSourceIdentity {
@@ -3916,6 +3966,7 @@ type StateState struct {
 	LastOracleChoices map[string]bool                    `json:"last_oracle_choices,omitempty"`
 	Version           uint32                             `json:"version"`
 	Sessions          SnapshotMap[string, SessionRecord] `json:"sessions"`
+	CloseKinds        SnapshotMap[string, CloseKind]     `json:"close_kinds"`
 	// EnvironmentOwners is the physical workspace owners, projected from
 	// the environment ledger.
 	EnvironmentOwners SnapshotMap[string, string] `json:"environment_owners"`
@@ -3939,6 +3990,7 @@ func (s StateState) MarshalJSON() ([]byte, error) {
 		LastOracleChoices    map[string]bool                         `json:"last_oracle_choices,omitempty"`
 		Version              uint32                                  `json:"version"`
 		Sessions             *SnapshotMap[string, SessionRecord]     `json:"sessions,omitempty"`
+		CloseKinds           *SnapshotMap[string, CloseKind]         `json:"close_kinds,omitempty"`
 		EnvironmentOwners    *SnapshotMap[string, string]            `json:"environment_owners,omitempty"`
 		Subagents            *SnapshotMap[string, SubagentMetadata]  `json:"subagents,omitempty"`
 		MountHistory         *SnapshotMap[string, []string]          `json:"mount_history,omitempty"`
@@ -3955,6 +4007,9 @@ func (s StateState) MarshalJSON() ([]byte, error) {
 	}
 	if !s.Sessions.IsEmpty() {
 		out.Sessions = &s.Sessions
+	}
+	if !s.CloseKinds.IsEmpty() {
+		out.CloseKinds = &s.CloseKinds
 	}
 	if !s.EnvironmentOwners.IsEmpty() {
 		out.EnvironmentOwners = &s.EnvironmentOwners
@@ -4003,6 +4058,7 @@ func NewStateState() StateState {
 		LastSubagentPolicies: map[string]SubagentPolicy{},
 		LastOracleChoices:    map[string]bool{},
 		Sessions:             NewSnapshotMap[string, SessionRecord](),
+		CloseKinds:           NewSnapshotMap[string, CloseKind](),
 		EnvironmentOwners:    NewSnapshotMap[string, string](),
 		Subagents:            NewSnapshotMap[string, SubagentMetadata](),
 		MountHistory:         NewSnapshotMap[string, []string](),

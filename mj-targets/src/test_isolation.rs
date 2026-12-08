@@ -5,6 +5,25 @@
 use std::path::Path;
 use std::process::Command;
 
+/// Install a global subscriber in a child running only the named test.
+/// Returns true in the child and false after the child passes.
+pub fn global_log_in_isolated_child<S>(module: &str, test: &str, subscriber: S) -> bool
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+{
+    const CHILD: &str = "MJ_GLOBAL_LOG_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().expect("temp dir");
+        IsolatedTest::new(test_name(module, test))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+        return false;
+    }
+    tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+    true
+}
+
 /// The `--exact` name of a test in this binary, given its `module_path!()`.
 ///
 /// `module_path!()` carries the crate name, which libtest's filter does not.

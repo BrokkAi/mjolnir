@@ -215,7 +215,7 @@ func TestSubscribeEndpointSharesQueueCompletionAndAcknowledgement(t *testing.T) 
 	pending := make(chan outcome, 1)
 	caller := endpoint.clone()
 	go func() {
-		result, err := caller.execute(context.Background(), core.SubagentToolActionSubscribeGithub{Target: "#42"})
+		result, err := caller.execute(context.Background(), core.SubagentToolActionSubscribeGithub{Target: subscribeTarget("#42")})
 		pending <- outcome{result, err}
 	}()
 	select {
@@ -227,7 +227,7 @@ func TestSubscribeEndpointSharesQueueCompletionAndAcknowledgement(t *testing.T) 
 	if len(requests) != 1 {
 		t.Fatalf("requests = %v", requests)
 	}
-	if action, ok := requests[0].Action.(core.SubagentToolActionSubscribeGithub); !ok || action.Target != "#42" {
+	if action, ok := requests[0].Action.(core.SubagentToolActionSubscribeGithub); !ok || action.Target == nil || *action.Target != "#42" {
 		t.Fatalf("action = %#v", requests[0].Action)
 	}
 	requestID := requests[0].RequestID
@@ -2872,3 +2872,6 @@ func TestConfigureAntigravityMailboxHookWritesAndProtectsPrivatePlugin(t *testin
 		t.Fatalf("configure through a symlinked directory = %v, %v", configured, err)
 	}
 }
+
+// subscribeTarget is the item a gh_subscribe test action follows.
+func subscribeTarget(target string) *string { return &target }

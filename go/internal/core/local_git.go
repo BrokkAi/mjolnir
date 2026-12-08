@@ -381,7 +381,7 @@ func MainWorktreeRoot(root string) (string, error) {
 // ResolveGitPath validates and normalizes a Git path or a relative Git
 // configuration path against its working directory.
 func ResolveGitPath(directory string, output string) (string, error) {
-	if !IsAbsoluteOnHostOrTarget(directory) {
+	if !IsProjectAbsolute(directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
 	lines := rustLines(output)
@@ -391,6 +391,12 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	value := lines[0]
 	if value == "" || strings.HasPrefix(value, "--") || len(lines) > 1 {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
+	}
+	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
+	// controller's path rules would read it as a relative name, so keep Git's
+	// text.
+	if IsWindowsAbsolute(value) {
+		return value, nil
 	}
 	// Git separates its output with `/`. Parsed on its own rather than joined
 	// as text: inside a verbatim `\\?\` directory `/` is a file name
@@ -425,7 +431,7 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	for _, component := range common {
 		path = rustPathPush(path, component.text)
 	}
-	if !IsAbsoluteOnHostOrTarget(path) {
+	if !IsProjectAbsolute(path) {
 		return "", errors.New("Git path must be absolute")
 	}
 	// Pushing separates components with `\` on Windows; a path on a session

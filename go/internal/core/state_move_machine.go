@@ -11,6 +11,211 @@ import (
 	"slices"
 )
 
+// CloseKind is what a close intends for a session (serde snake_case).
+type CloseKind string
+
+const (
+	CloseKindSuspend CloseKind = "suspend"
+	CloseKindClose   CloseKind = "close"
+	CloseKindRestart CloseKind = "restart"
+)
+
+// UnmarshalText rejects what serde rejects.
+func (k *CloseKind) UnmarshalText(text []byte) error {
+	value, ok := CloseKindFromStored(string(text))
+	if !ok {
+		return serdeUnknownVariant(string(text), "suspend", "close", "restart")
+	}
+	*k = value
+	return nil
+}
+
+// AsStr is the stored spelling.
+func (k CloseKind) AsStr() string {
+	switch k {
+	case CloseKindSuspend:
+		return "suspend"
+	case CloseKindClose:
+		return "close"
+	case CloseKindRestart:
+		return "restart"
+	}
+	panic("unclassified close kind " + string(k))
+}
+
+// CloseKindFromStored is CloseKind::from_stored.
+func CloseKindFromStored(value string) (CloseKind, bool) {
+	switch value {
+	case "suspend":
+		return CloseKindSuspend, true
+	case "close":
+		return CloseKindClose, true
+	case "restart":
+		return CloseKindRestart, true
+	default:
+		return "", false
+	}
+}
+
+// RecipientDisposition is whether a message recipient can still receive.
+type RecipientDisposition int
+
+const (
+	RecipientDispositionLive RecipientDisposition = iota
+	RecipientDispositionResumable
+	RecipientDispositionClosedForGood
+)
+
+// RequestCloseKind is move_machine::request_close_kind: a permanent close
+// stays one.
+func RequestCloseKind(existing *CloseKind, requested CloseKind) CloseKind {
+	if existing != nil && *existing == CloseKindClose {
+		return CloseKindClose
+	}
+	return requested
+}
+
+// ActiveCloseKind is move_machine::active_close_kind; false for no kinds.
+func ActiveCloseKind(kinds ...CloseKind) (CloseKind, bool) {
+	var active *CloseKind
+	for _, kind := range kinds {
+		var next CloseKind
+		switch {
+		case (active != nil && *active == CloseKindClose) || kind == CloseKindClose:
+			next = CloseKindClose
+		case (active != nil && *active == CloseKindSuspend) || kind == CloseKindSuspend:
+			next = CloseKindSuspend
+		default:
+			next = CloseKindRestart
+		}
+		active = &next
+	}
+	if active == nil {
+		return "", false
+	}
+	return *active, true
+}
+
+// InProgressCloseKind is the active close intent, excluding settled durable
+// close records. state is nil when the session has none.
+func InProgressCloseKind(state *SessionState, durableCloseKind, inFlightCloseKind *CloseKind) (CloseKind, bool) {
+	var durable *CloseKind
+	if state != nil {
+		switch *state {
+		case SessionStateClosing:
+			kind := CloseKindSuspend
+			if durableCloseKind != nil {
+				kind = *durableCloseKind
+			}
+			durable = &kind
+		case SessionStateDestroying:
+			kind := CloseKindClose
+			if durableCloseKind != nil {
+				kind = *durableCloseKind
+			}
+			durable = &kind
+		case SessionStateStopped, SessionStateDestroyedWithDataLoss, SessionStateLost,
+			SessionStateProvisioning, SessionStateStartupCleanup, SessionStateRunning,
+			SessionStateDisconnected, SessionStateCheckpointing, SessionStateParked, SessionStateError:
+		}
+	}
+	var kinds []CloseKind
+	if durable != nil {
+		kinds = append(kinds, *durable)
+	}
+	if inFlightCloseKind != nil {
+		kinds = append(kinds, *inFlightCloseKind)
+	}
+	return ActiveCloseKind(kinds...)
+}
+
+// RecipientDispositionOf is move_machine::recipient_disposition. state is nil
+// when the session has none.
+func RecipientDispositionOf(
+	state *SessionState,
+	durableCloseKind, inFlightCloseKind *CloseKind,
+	archived, isSubagent, resumeWithParent bool,
+) RecipientDisposition {
+	if state == nil {
+		return RecipientDispositionClosedForGood
+	}
+	state0 := *state
+	is := func(kind *CloseKind, want CloseKind) bool { return kind != nil && *kind == want }
+	if is(inFlightCloseKind, CloseKindClose) || is(durableCloseKind, CloseKindClose) ||
+		state0 == SessionStateDestroyedWithDataLoss || state0 == SessionStateLost ||
+		(archived && (state0 == SessionStateError || state0 == SessionStateStartupCleanup)) {
+		return RecipientDispositionClosedForGood
+	}
+	switch {
+	case state0 == SessionStateStopped && durableCloseKind == nil && isSubagent && !resumeWithParent:
+		return RecipientDispositionClosedForGood
+	case state0 == SessionStateStopped || state0 == SessionStateClosing:
+		return RecipientDispositionResumable
+	case state0 == SessionStateDestroying:
+		if is(durableCloseKind, CloseKindSuspend) || is(inFlightCloseKind, CloseKindSuspend) {
+			return RecipientDispositionResumable
+		}
+		return RecipientDispositionClosedForGood
+	case inFlightCloseKind != nil:
+		return RecipientDispositionResumable
+	}
+	switch state0 {
+	case SessionStateError, SessionStateStartupCleanup:
+		return RecipientDispositionResumable
+	case SessionStateProvisioning, SessionStateRunning, SessionStateDisconnected,
+		SessionStateCheckpointing, SessionStateParked:
+		return RecipientDispositionLive
+	case SessionStateDestroyedWithDataLoss, SessionStateLost:
+		return RecipientDispositionClosedForGood
+	case SessionStateStopped, SessionStateClosing, SessionStateDestroying:
+	}
+	panic("unclassified session state " + string(state0))
+}
+
+// SubmissionFenceReason is why a submission is refused.
+type SubmissionFenceReason int
+
+const (
+	SubmissionFenceReasonClosingForGood SubmissionFenceReason = iota
+	SubmissionFenceReasonSuspending
+	SubmissionFenceReasonRestarting
+	SubmissionFenceReasonNotLive
+)
+
+// SubmissionFenceDecision is Allow, or Refuse with Reason.
+type SubmissionFenceDecision struct {
+	Refuse bool
+	Reason SubmissionFenceReason
+}
+
+// SubmissionFence is move_machine::submission_fence; the command does not
+// change the decision.
+func SubmissionFence(disposition RecipientDisposition, inFlightClose *CloseKind, _ RelayCommand) SubmissionFenceDecision {
+	refuse := func(reason SubmissionFenceReason) SubmissionFenceDecision {
+		return SubmissionFenceDecision{Refuse: true, Reason: reason}
+	}
+	if inFlightClose != nil {
+		switch *inFlightClose {
+		case CloseKindClose:
+			return refuse(SubmissionFenceReasonClosingForGood)
+		case CloseKindSuspend:
+			return refuse(SubmissionFenceReasonSuspending)
+		case CloseKindRestart:
+			return refuse(SubmissionFenceReasonRestarting)
+		}
+		panic("unclassified close kind " + string(*inFlightClose))
+	}
+	switch disposition {
+	case RecipientDispositionClosedForGood:
+		return refuse(SubmissionFenceReasonClosingForGood)
+	case RecipientDispositionLive:
+		return SubmissionFenceDecision{}
+	case RecipientDispositionResumable:
+		return refuse(SubmissionFenceReasonNotLive)
+	}
+	panic("unclassified recipient disposition")
+}
+
 // MoveRecoveryOwner is the durable owner of an interrupted Move, shared by
 // startup and intent GC.
 type MoveRecoveryOwner int
@@ -152,11 +357,13 @@ const (
 	JoinDecisionDifferentWorkspace
 )
 
-func AdmitJoin(childClose, sameRequest, sameOperation, sameWorkspace bool) JoinDecision {
+func AdmitJoin(childClose, sameRequest, sameOperation, sameWorkspace, permanentCloseCompatible bool) JoinDecision {
 	if !childClose && !sameRequest {
 		return JoinDecisionDifferentRequest
 	} else if !sameOperation {
 		return JoinDecisionDifferentOperation
+	} else if !permanentCloseCompatible {
+		return JoinDecisionDifferentRequest
 	} else if !sameWorkspace {
 		return JoinDecisionDifferentWorkspace
 	}
@@ -481,6 +688,44 @@ func LifecyclePreempts(person bool, request LifecycleRequest) bool {
 
 func LifecycleAllowedWithPendingMoveQueue(request LifecycleRequest) bool {
 	return request == LifecycleRequestMove || request == LifecycleRequestForceDestroy || request == LifecycleRequestStopSubagent
+}
+
+// CommitKind is the lifecycle kinds that decide whether an operation starts
+// committed.
+type CommitKind int
+
+const (
+	// CommitKindPark: a sub-agent's worker is being stopped and its record
+	// written.
+	CommitKindPark CommitKind = iota
+	CommitKindCleanup
+	CommitKindStartupCleanup
+	CommitKindSuspend
+	CommitKindRestart
+	CommitKindUpgradeContainer
+	CommitKindOther
+)
+
+// LifecycleStartsCommitted is move_machine::lifecycle_starts_committed:
+// whether an operation admitted on a record starts committed, so that nothing
+// can cancel it and `admit` waits for it instead of cancelling it.
+//
+// A park is short and never cancellable: it ends with the worker stopped and
+// the record written, so a close that wants the child waits for it. A failed
+// startup's teardown must finish. A close or a Restart admitted on a record
+// that already says `Destroying` was past its point of no return before this
+// daemon started: its checkpoint is sealed, or a child's final conversation is
+// durable, and stopping cleanup now only strands the target.
+func LifecycleStartsCommitted(kind CommitKind, recordIsDestroying bool) bool {
+	switch kind {
+	case CommitKindCleanup, CommitKindStartupCleanup, CommitKindPark:
+		return true
+	case CommitKindSuspend, CommitKindRestart, CommitKindUpgradeContainer:
+		return recordIsDestroying
+	case CommitKindOther:
+		return false
+	}
+	panic("unclassified commit kind")
 }
 
 func MoveMachineAdmit(input AdmissionInput) ContendedAdmission {

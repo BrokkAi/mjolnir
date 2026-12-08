@@ -2718,3 +2718,213 @@ func (m successorModel) Key(s successorState) string { return modelKey(s) }
 // ValueKey identifies a state by its value: no field is a slice, map or
 // function.
 func (m successorModel) ValueKey(s successorState) any { return s }
+
+type fenceMutant uint8
+
+const (
+	fenceMutantNone fenceMutant = iota
+	fenceMutantClearByKind
+	fenceMutantIgnoreUncertain
+	fenceMutantDestroyingOverwritesSuspend
+	fenceMutantReviveClosedRecipient
+)
+
+// fenceState holds an absent CloseKind as "".
+type fenceState struct {
+	recipientCase              uint8
+	firstKind                  CloseKind
+	first                      CloseKind
+	second                     CloseKind
+	events                     uint8
+	uncertain                  bool
+	sent                       bool
+	violation                  bool
+	suspendMisclassifiedClosed bool
+}
+
+type fenceAction uint8
+
+const (
+	fenceActionFirst fenceAction = iota
+	fenceActionSecond
+	fenceActionReleaseFirst
+	fenceActionAttempt
+	fenceActionReleaseSecond
+)
+
+type fenceModel struct{ mutant fenceMutant }
+
+func (fenceModel) Key(s fenceState) string { return modelKey(s) }
+
+// ValueKey identifies a state by its value: no field is a slice, map or
+// function.
+func (fenceModel) ValueKey(s fenceState) any { return s }
+
+func (fenceModel) InitStates() []fenceState {
+	var states []fenceState
+	for recipientCase := uint8(0); recipientCase < 8; recipientCase++ {
+		for _, firstKind := range []CloseKind{CloseKindClose, CloseKindSuspend, CloseKindRestart} {
+			for _, uncertain := range []bool{false, true} {
+				states = append(states, fenceState{recipientCase: recipientCase, firstKind: firstKind, uncertain: uncertain})
+			}
+		}
+	}
+	return states
+}
+
+func (fenceModel) Actions(s fenceState) []fenceAction {
+	var out []fenceAction
+	if s.events&1 == 0 {
+		out = append(out, fenceActionFirst)
+	}
+	if s.events&2 == 0 {
+		out = append(out, fenceActionSecond)
+	}
+	if s.events&1 != 0 && s.events&4 == 0 {
+		out = append(out, fenceActionReleaseFirst)
+	}
+	if s.events&8 == 0 {
+		out = append(out, fenceActionAttempt)
+	}
+	if s.events&2 != 0 && s.events&16 == 0 {
+		out = append(out, fenceActionReleaseSecond)
+	}
+	return out
+}
+
+func (m fenceModel) NextState(s fenceState, action fenceAction) (fenceState, bool) {
+	n := s
+	switch action {
+	case fenceActionFirst:
+		n.events |= 1
+		n.first = n.firstKind
+	case fenceActionSecond:
+		n.events |= 2
+		n.second = CloseKindClose
+	case fenceActionReleaseFirst:
+		n.events |= 4
+		n.first = ""
+		if m.mutant == fenceMutantClearByKind && s.first == s.second {
+			n.second = ""
+		}
+	case fenceActionAttempt:
+		n.events |= 8
+		var kinds []CloseKind
+		for _, kind := range []CloseKind{n.first, n.second} {
+			if kind != "" {
+				kinds = append(kinds, kind)
+			}
+		}
+		closeKind, hasClose := ActiveCloseKind(kinds...)
+		var close *CloseKind
+		if hasClose {
+			close = &closeKind
+		}
+		var state *SessionState
+		var durable *CloseKind
+		var archived, child, resume bool
+		pick := func(value SessionState) { state = &value }
+		kind := func(value CloseKind) { durable = &value }
+		switch n.recipientCase {
+		case 0:
+			pick(SessionStateRunning)
+		case 1:
+			pick(SessionStateStopped)
+			kind(CloseKindSuspend)
+		case 2:
+			pick(SessionStateStopped)
+			kind(CloseKindClose)
+			child = true
+		case 3:
+			pick(SessionStateStopped)
+			child = true
+		case 4:
+			pick(SessionStateError)
+			archived = true
+		case 5:
+			pick(SessionStateDestroying)
+			kind(CloseKindSuspend)
+			child, resume = true, true
+		case 6:
+			pick(SessionStateDestroying)
+			kind(CloseKindClose)
+			child = true
+		}
+		if m.mutant == fenceMutantDestroyingOverwritesSuspend && state != nil && *state == SessionStateDestroying {
+			kind(CloseKindClose)
+		}
+		disposition := RecipientDispositionOf(state, durable, close, archived, child, resume)
+		if n.recipientCase == 5 && !(close != nil && *close == CloseKindClose) && disposition != RecipientDispositionResumable {
+			n.suspendMisclassifiedClosed = true
+		}
+		if m.mutant == fenceMutantReviveClosedRecipient && n.recipientCase != 0 {
+			disposition = RecipientDispositionLive
+		}
+		decision := SubmissionFence(disposition, close, RelayCommandClearContext{})
+		if !decision.Refuse && (!n.uncertain || m.mutant == fenceMutantIgnoreUncertain) {
+			n.sent = true
+			n.violation = n.uncertain ||
+				n.recipientCase != 0 ||
+				(s.events&2 != 0 && s.events&16 == 0) ||
+				s.first != "" ||
+				s.second != ""
+		}
+	case fenceActionReleaseSecond:
+		n.events |= 16
+		n.second = ""
+	}
+	return n, true
+}
+
+func (fenceModel) Properties() []ModelProperty[fenceState] {
+	return []ModelProperty[fenceState]{
+		ModelAlwaysProperty("submission_fenced", func(s fenceState) bool { return !s.violation }),
+		ModelAlwaysProperty("destroying_suspend_stays_resumable", func(s fenceState) bool { return !s.suspendMisclassifiedClosed }),
+	}
+}
+
+func TestDurableCloseDominatesSuspendAndLiveState(t *testing.T) {
+	for _, state := range []SessionState{SessionStateDestroying, SessionStateRunning} {
+		durable, inFlight := CloseKindClose, CloseKindSuspend
+		if got := RecipientDispositionOf(&state, &durable, &inFlight, false, true, false); got != RecipientDispositionClosedForGood {
+			t.Errorf("%v: disposition = %v", state, got)
+		}
+	}
+}
+
+func TestPermanentCloseJoinRequiresCompatibleOwner(t *testing.T) {
+	if got := AdmitJoin(true, true, true, true, false); got != JoinDecisionDifferentRequest {
+		t.Errorf("got %v", got)
+	}
+	if got := AdmitJoin(true, true, false, true, false); got != JoinDecisionDifferentOperation {
+		t.Errorf("got %v", got)
+	}
+	if got := AdmitJoin(true, true, true, true, true); got != JoinDecisionJoin {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestCloseHoldsAndSubmissionFenceModel(t *testing.T) {
+	model := fenceModel{mutant: fenceMutantNone}
+	assertAcyclic[fenceState, fenceAction](t, model)
+	checker := ModelCheckBFS[fenceState, fenceAction](model)
+	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
+	checker.AssertProperties(t)
+}
+
+func TestSameKindCloseClearMutant(t *testing.T) {
+	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantClearByKind}).AssertAnyDiscovery(t, "submission_fenced")
+}
+
+func TestUncertainMailboxResendMutant(t *testing.T) {
+	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantIgnoreUncertain}).AssertAnyDiscovery(t, "submission_fenced")
+}
+
+func TestDestroyingSuspendOverwrittenMutant(t *testing.T) {
+	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantDestroyingOverwritesSuspend}).
+		AssertAnyDiscovery(t, "destroying_suspend_stays_resumable")
+}
+
+func TestClosedRecipientRevivedMutant(t *testing.T) {
+	ModelCheckBFS[fenceState, fenceAction](fenceModel{mutant: fenceMutantReviveClosedRecipient}).AssertAnyDiscovery(t, "submission_fenced")
+}

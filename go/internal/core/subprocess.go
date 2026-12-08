@@ -404,8 +404,9 @@ const ProcessBirthScript = `mj_process_birth() {
 }
 `
 
-// ProcessBirthIdentity is the birth identity of process pid.
-func ProcessBirthIdentity(pid uint32) (string, error) {
+// processBirthIdentityShell is the birth identity of process pid, read with
+// the POSIX shell script. Windows reads the process's creation time instead.
+func processBirthIdentityShell(pid uint32) (string, error) {
 	output, err := RunWithInput(exec.Command("sh", "-c",
 		ProcessBirthScript+"\nmj_process_birth \"$1\"", "mj-process-birth", strconv.FormatUint(uint64(pid), 10)), nil)
 	if err != nil {

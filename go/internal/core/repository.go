@@ -478,7 +478,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 			return directoryRoots{}, RepositoryUnavailableDirectory{Path: path}
 		}
 	} else {
-		if !IsAbsolute(path) {
+		if !IsAbsolute(path) && !IsWindowsAbsolute(path) {
 			return directoryRoots{}, errors.New("remote project directory must be absolute")
 		}
 		directory = path
@@ -516,7 +516,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		return directoryRoots{}, errors.New("Git omitted the checkout root")
 	}
 	checkoutRoot := roots[0]
-	if !IsAbsoluteOnHostOrTarget(checkoutRoot) {
+	if !IsProjectAbsolute(checkoutRoot) {
 		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", checkoutRoot)
 	}
 	if host == nil {
@@ -536,8 +536,8 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		return directoryRoots{}, fmt.Errorf("Git returned unexpected project roots: %s", debugString(text))
 	}
 	root := checkoutRoot
-	if name, ok := pathFileName(common); ok && name == ".git" {
-		parent, ok := pathParent(common)
+	if name, ok := ProjectFileName(common); ok && name == ".git" {
+		parent, ok := ProjectParent(common)
 		if !ok {
 			return directoryRoots{}, errors.New("Git common directory has no parent")
 		}

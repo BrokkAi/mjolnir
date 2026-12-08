@@ -790,14 +790,168 @@ const (
 	WorkerReplacementOther
 )
 
-// SafeToReplaceFor reports whether a controller may replace this worker for
-// replacement without losing work.
-func SafeToReplaceFor(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) bool {
-	if !IsQuiet(facts) {
-		return false
+// IdleContext is what an idle verdict is asked for: which harness, which
+// replacement, and what the caller already knows or tolerates. Every question
+// of the form "may this worker be replaced, or held for a barrier?" is one
+// IdleFor call with one of these.
+type IdleContext struct {
+	Harness     HarnessKind
+	Replacement WorkerReplacement
+	// QueuedPromptsTolerated: commands queued behind the caller's barrier
+	// cannot start until it releases, so a caller that already holds the
+	// barrier may tolerate them.
+	QueuedPromptsTolerated bool
+	// BarrierIsOurs: the checkpoint barrier in the facts is the caller's own.
+	BarrierIsOurs bool
+	// PreparationFailed is a terminal startup failure: this process never runs
+	// a harness, so only independently running processes count. Set by the
+	// relay state, which owns the fact.
+	PreparationFailed bool
+	// ActiveMonitors is the live monitors the worker owns. A monitor will
+	// wake the session.
+	ActiveMonitors int
+	// ReviewerAdmissions is the private reviewer work the worker has
+	// admitted.
+	ReviewerAdmissions int
+}
+
+// NewIdleContext is the strictest question: queued commands and any barrier
+// count.
+func NewIdleContext(harness HarnessKind, replacement WorkerReplacement) IdleContext {
+	return IdleContext{Harness: harness, Replacement: replacement}
+}
+
+// HoldingBarrier is the context for a caller that holds the barrier the facts
+// report.
+func (c IdleContext) HoldingBarrier() IdleContext {
+	c.BarrierIsOurs = true
+	return c
+}
+
+// ToleratingQueuedPrompts is the context where commands queued behind the
+// caller's barrier do not make the worker busy.
+func (c IdleContext) ToleratingQueuedPrompts() IdleContext {
+	c.QueuedPromptsTolerated = true
+	return c
+}
+
+// WithWorkerAdmissions is the context with what the worker itself knows beyond
+// the facts: live monitors and admitted reviewer work.
+func (c IdleContext) WithWorkerAdmissions(monitors, reviewers int) IdleContext {
+	c.ActiveMonitors = monitors
+	c.ReviewerAdmissions = reviewers
+	return c
+}
+
+// WorkerAdmissionsBlock reports whether monitors or reviewer work alone rule
+// the worker out, for a caller that confirms a barrier it already holds
+// without asking again whether the session is idle.
+func (c IdleContext) WorkerAdmissionsBlock() bool {
+	return c.ActiveMonitors > 0 || c.ReviewerAdmissions > 0
+}
+
+// IdleVerdict is whether a worker may be replaced or held for a barrier, and
+// if not, every reason (one cause named for a log line or a refusal). There
+// is no second list: idle is exactly "no reason".
+type IdleVerdict struct {
+	Reasons []string
+}
+
+// IsIdle reports whether nothing keeps the worker from being idle.
+func (v IdleVerdict) IsIdle() bool { return len(v.Reasons) == 0 }
+
+// IdleFor is the one idle verdict. nowMs is the caller's instant; nothing here
+// reads a clock, so every decision made at one instant agrees.
+func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdict {
+	adjusted := *facts
+	if context.QueuedPromptsTolerated && adjusted.QueuedCommands != 0 {
+		adjusted.QueuedCommands = 0
 	}
-	_, blocked := replacementProviderBlocker(facts, harness, replacement)
-	return !blocked
+	if context.BarrierIsOurs && adjusted.CheckpointBarrier {
+		adjusted.CheckpointBarrier = false
+	}
+	facts = &adjusted
+	var reasons []string
+	if context.ActiveMonitors > 0 {
+		reasons = append(reasons, "a monitor is live")
+	}
+	if context.ReviewerAdmissions > 0 {
+		reasons = append(reasons, "reviewer work is admitted")
+	}
+	if context.PreparationFailed {
+		// This process can never start its harness. Accepted commands stay in
+		// the journal; independently running processes must still settle.
+		for _, check := range []struct {
+			blocked bool
+			name    string
+		}{
+			{facts.CheckpointBarrier, "a checkpoint barrier is held"},
+			{facts.ActiveUserShells > 0, "a user shell is open"},
+			{facts.ActiveAgentTerminals > 0, "an agent terminal is open"},
+			{facts.BackgroundCommands > 0, "background commands are running"},
+			{len(facts.ToolsInFlight) != 0, "a tool call is in flight"},
+		} {
+			if check.blocked {
+				reasons = append(reasons, check.name)
+			}
+		}
+		return IdleVerdict{Reasons: reasons}
+	}
+	quiet := QuietAt(facts, nowMs)
+	switch quiet.Kind {
+	case QuietYes:
+	case QuietBarrier:
+		reasons = append(reasons, "a checkpoint barrier is held")
+	case QuietNo:
+		if facts.CheckpointBarrier {
+			reasons = append(reasons, "a checkpoint barrier is held")
+		}
+		before := len(reasons)
+		reasons = append(reasons, SubmitBlockers(facts)...)
+		if facts.BackgroundCommands > 0 {
+			reasons = append(reasons, "background commands are running")
+		}
+		if facts.ActiveAgentTerminals > 0 {
+			reasons = append(reasons, "an agent terminal is open")
+		}
+		if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
+			reasons = append(reasons, "background work is not known to be settled")
+		}
+		if len(reasons) == before {
+			reasons = append(reasons, "work is in flight")
+		}
+	}
+	if blocker, ok := replacementProviderBlocker(facts, context.Harness, context.Replacement); ok {
+		reasons = append(reasons, blocker)
+	}
+	return IdleVerdict{Reasons: reasons}
+}
+
+// ReservationBarrier is the barrier an idle reservation submits under its
+// command ID.
+//
+// A controller that bootstrapped with `BeginCheckpoint` (its legacy-goal
+// path) repeats that exact command ID to confirm the reservation. The
+// confirmation must keep the shape the worker already accepted: the same ID
+// with a different body is a different command. A fresh reservation takes the
+// shape this protocol allows: only a controller that can carry an uncertain
+// steer may checkpoint over one.
+func ReservationBarrier(accepted RelayCommand, protocolVersion uint32) RelayCommand {
+	if command, ok := accepted.(RelayCommandBeginCheckpoint); ok {
+		return command
+	}
+	reason := "idle worker replacement"
+	return RelayCommandBeginCheckpoint{
+		Reason:                     &reason,
+		PreservesUncertainSteering: protocolVersion >= RelayCheckpointUncertainSteeringProtocol,
+	}
+}
+
+// SafeToReplaceFor is IdleFor at the current time, for a caller that has no
+// instant of its own. Prefer passing the instant of the surrounding decision.
+func SafeToReplaceFor(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) bool {
+	context := NewIdleContext(harness, replacement)
+	return IdleFor(facts, &context, EpochMillis()).IsIdle()
 }
 
 // LegacyAntigravityWorker reports a worker that predates Antigravity task
@@ -838,32 +992,10 @@ func SafeToMove(facts *ActivityFacts, harness HarnessKind, _ MovePurpose) bool {
 
 // ReplacementBlockers says what keeps SafeToReplace false, one name per
 // cause, so a caller that declines to replace a worker can say why. Empty
-// exactly when SafeToReplace is true.
+// exactly when SafeToReplaceFor is true, because both are IdleFor.
 func ReplacementBlockers(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) []string {
-	blockers := []string{}
-	if facts.CheckpointBarrier {
-		blockers = append(blockers, "a checkpoint barrier is held")
-	}
-	if HasWorkInFlight(facts) {
-		before := len(blockers)
-		blockers = append(blockers, SubmitBlockers(facts)...)
-		if facts.BackgroundCommands > 0 {
-			blockers = append(blockers, "background commands are running")
-		}
-		if facts.ActiveAgentTerminals > 0 {
-			blockers = append(blockers, "an agent terminal is open")
-		}
-		if facts.BackgroundWorkKnown != nil && !*facts.BackgroundWorkKnown {
-			blockers = append(blockers, "background work is not known to be settled")
-		}
-		if len(blockers) == before {
-			blockers = append(blockers, "work is in flight")
-		}
-	}
-	if blocker, ok := replacementProviderBlocker(facts, harness, replacement); ok {
-		blockers = append(blockers, blocker)
-	}
-	return blockers
+	context := NewIdleContext(harness, replacement)
+	return append([]string{}, IdleFor(facts, &context, EpochMillis()).Reasons...)
 }
 
 // CheckpointBlocker says why provider-owned work rules out a routine

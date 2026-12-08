@@ -205,7 +205,7 @@ func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcReques
 		if endpoint == nil {
 			return nil, errors.New("GitHub subscription endpoint unavailable")
 		}
-		result, err := endpoint.execute(ctx, core.SubagentToolActionSubscribeGithub{Target: target})
+		result, err := endpoint.execute(ctx, core.SubagentToolActionSubscribeGithub{Target: &target})
 		if err != nil {
 			return nil, err
 		}
