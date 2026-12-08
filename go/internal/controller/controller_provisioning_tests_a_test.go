@@ -1,0 +1,718 @@
+// Port of the tests of mj-controller/src/controller/provisioning/tests.rs, lines 168-1116.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// provAArgsContainPair is `args.windows(2).any(|pair| pair == [first, second])`.
+func provAArgsContainPair(args []string, first string, second string) bool {
+	for index := 0; index+1 < len(args); index++ {
+		if args[index] == first && args[index+1] == second {
+			return true
+		}
+	}
+	return false
+}
+
+// Hard-won: d64ca35d9: cross-target Move provisioned from the session's old checkpoint after capturing a new snapshot.
+func TestMoveProvisioningUsesTheCapturedManifestWithoutASessionCheckpoint(t *testing.T) {
+	const marker = "MJ_TEST_MOVE_PROVISION_MANIFEST"
+	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_INSTANCE", "move-provision-manifest").
+			Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).
+			IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	checkpointMetadata := WriteNetworkCheckpointArchive(t.TempDir(), provisionedSession, 0)
+	verified, err := checkpoint.VerifyArchiveStreaming(checkpointMetadata.ArchivePath)
+	requireNoError(t, err)
+	manifest := verified.Manifest
+	session := store.CheckpointTestSession(provisionedSession)
+	session.State = core.SessionStateProvisioning
+	session.TargetTemplateID = "docker"
+	session.LastProfile = "codex"
+	session.Target = nil
+	session.Checkpoint = nil
+	config := sshDockerRegistrationConfig()
+	requireNoError(t, config.Save())
+	requireNoError(t, store.SaveSession(&session))
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	state.Sessions.Insert(session.ID, session)
+	controller := &Controller{Config: config, State: state}
+
+	executor := provRecordingExecutorFailing("verify SSH connectivity")
+	err = store.WorkerTestScopeAsync(context.Background(), provisionedSession, func(ctx context.Context) error {
+		return controller.provisionSessionWithFailureDisposition(
+			ctx,
+			provisionedSession,
+			executor,
+			nil,
+			provisioningFailureDispositionPreserve,
+			repositorySeedRestore{value: &manifest},
+		)
+	})
+	if err == nil {
+		t.Fatal("provisioning against an unreachable SSH host succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "SSH connectivity test failed") {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+}
+
+// dockerDesktopExecutor answers the Docker platform query as Docker Desktop
+// and the host filesystem probe as ext4, which alone would keep the overlay.
+func dockerDesktopExecutor() *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		var stdout string
+		switch {
+		case command.Program == "docker":
+			stdout = "Docker Desktop 4.40.0 (187762)\n"
+		case command.Program == "ssh" && command.Purpose == "identify the SSH Docker host and daemon platform":
+			if !strings.Contains(command.Args[len(command.Args)-1], "uname -s") {
+				panic(fmt.Sprintf("assertion failed: %q does not contain \"uname -s\"", command.Args[len(command.Args)-1]))
+			}
+			stdout = "Darwin\n"
+		case command.Program == "ssh" && command.Purpose == "validate remote directory":
+			stdout = ""
+		default:
+			panic(fmt.Sprintf("unexpected command %s", command.Program))
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+	}}
+}
+
+// Hard-won: 3921dfb5: Docker Desktop did not preserve attachment access modes or report the read-only mount
+func TestDockerDesktopAttachmentsAreMountedReadOnlyAndReported(t *testing.T) {
+	docker := &core.TargetsTargetTemplate{
+		Kind: core.TargetsTargetTemplateLocalDocker,
+		Container: &core.TargetsContainerTemplate{
+			Gpus:             nil,
+			ShmSize:          nil,
+			BuildCache:       nil,
+			Image:            "ubuntu:24.04",
+			PullPolicy:       core.ImagePullPolicyAuto,
+			ExtraRunArgs:     []string{},
+			WorkspaceStorage: core.TargetsPodmanWorkspaceStorage{},
+		},
+	}
+	mounts := []core.AdditionalMount{
+		{Source: "/Users/dev/project", Destination: "/mnt/project", Access: core.MountAccessCow},
+		{Source: "/Users/dev/scratch", Destination: "/mnt/scratch", Access: core.MountAccessRw},
+	}
+
+	notices := enforceOverlayCapableMounts(docker, mounts, dockerDesktopExecutor())
+
+	if mounts[0].Access != core.MountAccessRo {
+		t.Fatalf("mounts[0].Access = %q", mounts[0].Access)
+	}
+	if mounts[1].Access != core.MountAccessRw {
+		t.Fatalf("mounts[1].Access = %q", mounts[1].Access)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("%q", notices)
+	}
+	if !strings.HasPrefix(notices[0], "Mounted /Users/dev/project read-only: Docker runs in a VM") {
+		t.Fatalf("%q", notices)
+	}
+}
+
+func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
+	source := t.TempDir()
+	config := sshDockerRegistrationConfig()
+	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	if !ok {
+		t.Fatalf("the docker target is %T", config.Targets["docker"])
+	}
+	config.Targets["local-apple"] = core.TargetTemplateAppleContainer{ContainerTemplate: docker.ContainerTemplate}
+	config.Targets["remote-apple"] = core.TargetTemplateSshAppleContainer{SSH: docker.SSH, ContainerTemplate: docker.ContainerTemplate}
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	executor := dockerDesktopExecutor()
+	for _, entry := range []struct{ id, expected string }{
+		{"docker", "Docker runs in a VM"},
+		{"local-apple", "Apple container does not support copy-on-write directory overlays"},
+		{"remote-apple", "Apple container does not support copy-on-write directory overlays"},
+	} {
+		id, expected := entry.id, entry.expected
+		reason, found, err := controller.ValidateMountSource(id, source, executor)
+		requireNoError(t, err)
+		if !found {
+			t.Fatalf("%s: the editor should explain why it disables copy-on-write", id)
+		}
+		if !strings.HasPrefix(reason, expected) {
+			t.Fatalf("%s: %s", id, reason)
+		}
+
+		mounts := []core.AdditionalMount{
+			{Source: source, Destination: "/mnt/project", Access: core.MountAccessCow},
+			{Source: source, Destination: "/mnt/scratch", Access: core.MountAccessRw},
+		}
+		target, err := backendTarget(controller.Config.Targets[id], nil, containerOverrides{})
+		requireNoError(t, err)
+		notices := enforceOverlayCapableMounts(&target, mounts, executor)
+		if len(notices) != 1 {
+			t.Fatalf("%s: %q", id, notices)
+		}
+		if !strings.Contains(notices[0], reason) {
+			t.Fatalf("%s: %q", id, notices)
+		}
+		if mounts[0].Access != core.MountAccessRo {
+			t.Fatalf("%s: mounts[0].Access = %q", id, mounts[0].Access)
+		}
+		if mounts[1].Access != core.MountAccessRw {
+			t.Fatalf("%s: mounts[1].Access = %q", id, mounts[1].Access)
+		}
+	}
+}
+
+func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
+	executor := probeExecutorAnswering("nfs")
+	mounts := []core.AdditionalMount{{Source: "/nfs/share", Destination: "/mnt/share", Access: core.MountAccessCow}}
+
+	notices := enforceOverlayCapableMounts(podmanTarget(), mounts, executor)
+
+	if mounts[0].Access != core.MountAccessRo {
+		t.Fatalf("mounts[0].Access = %q", mounts[0].Access)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("%q", notices)
+	}
+	if !strings.Contains(notices[0], "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
+		t.Fatalf("%q", notices)
+	}
+	bundle := probeBundle()
+	plan, err := targets.ProvisionPlan(podmanTarget(), "0123456789abcdef0123456789abcdef", "test-instance", &bundle, mounts, nil)
+	requireNoError(t, err)
+	if !provAArgsContainPair(plan.Commands[0].Args, "--volume", "/nfs/share:/mnt/share:ro") {
+		t.Fatalf("%v", plan.Commands[0].Args)
+	}
+}
+
+func TestAProbeThatCannotAnswerKeepsTheOverlayAndSaysSo(t *testing.T) {
+	executor := probeExecutorFailing("stat: cannot read file system information")
+	mounts := []core.AdditionalMount{{Source: "/host/cache", Destination: "/mnt/cache", Access: core.MountAccessCow}}
+
+	notices := enforceOverlayCapableMounts(podmanTarget(), mounts, executor)
+
+	if mounts[0].Access != core.MountAccessCow {
+		t.Fatalf("mounts[0].Access = %q", mounts[0].Access)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("%q", notices)
+	}
+	if !strings.Contains(notices[0], "keep the copy-on-write overlay") || !strings.Contains(notices[0], "cannot read file system information") {
+		t.Fatalf("%q", notices)
+	}
+	bundle := probeBundle()
+	plan, err := targets.ProvisionPlan(podmanTarget(), "0123456789abcdef0123456789abcdef", "test-instance", &bundle, mounts, nil)
+	requireNoError(t, err)
+	if !provAArgsContainPair(plan.Commands[0].Args, "--volume", "/host/cache:/mnt/cache:O") {
+		t.Fatalf("%v", plan.Commands[0].Args)
+	}
+}
+
+func TestPodmanSessionRunsAsRootWithoutImageUserProbingOrKeepId(t *testing.T) {
+	target := podmanTargetWithImage("ghcr.io/example/root-session:1")
+	bundle := probeBundle()
+	plan, err := targets.ProvisionPlan(target, "0123456789abcdef0123456789abcdef", "test-instance", &bundle, nil, nil)
+	requireNoError(t, err)
+	runArgs := plan.Commands[0].Args
+	if !provAArgsContainPair(runArgs, "--user", "0:0") {
+		t.Fatalf("%v", runArgs)
+	}
+	if !provAArgsContainPair(runArgs, "--env", "HOME=/home/hel") {
+		t.Fatalf("%v", runArgs)
+	}
+	for _, argument := range runArgs {
+		if strings.HasPrefix(argument, "--userns") {
+			t.Fatalf("%v", runArgs)
+		}
+	}
+}
+
+func TestCredentialFreeContainerCreationOmitsRuntimeTokenEnvironment(t *testing.T) {
+	environment := map[string]string{
+		"GH_TOKEN":            "runtime-secret",
+		"GITHUB_TOKEN":        "runtime-secret",
+		"GH_ENTERPRISE_TOKEN": "runtime-secret",
+		"NON_SECRET_SETTING":  "keep",
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"kind":        "local-podman",
+		"image":       "test-image",
+		"environment": environment,
+	})
+	requireNoError(t, err)
+	template, err := core.UnmarshalTargetTemplateJSON(encoded)
+	requireNoError(t, err)
+	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	session.NoGithubCredentials = true
+	target, err := backendTarget(template, nil, containerOverridesForSession(&session))
+	requireNoError(t, err)
+	name, err := core.ResourceName(session.ID)
+	requireNoError(t, err)
+	bundle := probeBundle()
+	plan, err := targets.ProvisionPlanNamed(
+		&target,
+		session.ID,
+		"test-instance",
+		&bundle,
+		nil,
+		nil,
+		name,
+		targets.ProvisionOptions{GithubToken: ctlStr("checkout-secret")},
+	)
+	requireNoError(t, err)
+	runArgs := plan.Commands[0].Args
+	for _, argument := range runArgs {
+		if strings.Contains(argument, "runtime-secret") {
+			t.Fatalf("%v", runArgs)
+		}
+	}
+	kept := false
+	for _, argument := range runArgs {
+		kept = kept || argument == "NON_SECRET_SETTING=keep"
+	}
+	if !kept {
+		t.Fatalf("%v", runArgs)
+	}
+	for index := range plan.Commands {
+		command := &plan.Commands[index]
+		input, present := command.SensitiveStdin()
+		if strings.HasPrefix(command.Purpose, "clone ") {
+			if !present || string(input) != "checkout-secret\n" {
+				t.Fatalf("%s: input = %q (present %v)", command.Purpose, input, present)
+			}
+		} else if present {
+			t.Fatalf("%s: input = %q", command.Purpose, input)
+		}
+	}
+	if strings.Contains(fmt.Sprintf("%+v", plan), "checkout-secret") || strings.Contains(fmt.Sprintf("%#v", plan), "checkout-secret") {
+		t.Fatalf("%+v", plan)
+	}
+}
+
+const sshDockerFailureChild = "MJ_TEST_SSH_DOCKER_FAILURE_CHILD"
+
+func TestStaleWorkerFailsBeforeAnyContainerIsCreated(t *testing.T) {
+	const marker = "MJ_STALE_WORKER_PROVISION_CHILD"
+	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		worker := filepath.Join(root, "stale-worker")
+		requireNoError(t, os.WriteFile(worker, []byte("legacy worker without a build stamp"), 0o666))
+		test.IsolatedStore(root).
+			Env("MJ_INSTANCE", "issue-1138-provision").
+			Env("MJ_WORKER_BINARY", worker)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig()
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	options := launchOptions([]core.AdditionalMount{})
+	options.NotificationsIgnored = true
+	session, err := controller.RegisterSessionWithResources("codex", "project", "docker", "stale worker", options)
+	requireNoError(t, err)
+	if !controller.State.Sessions.Index(session).NotificationsIgnored {
+		t.Fatal("the registered session does not ignore notifications")
+	}
+	executor := provRecordingExecutorFailing("no target command should run")
+	err = store.WorkerTestScopeAsync(context.Background(), session, func(ctx context.Context) error {
+		return controller.provisionSessionWithFailureDisposition(
+			ctx,
+			session,
+			executor,
+			nil,
+			provisioningFailureDispositionDiscard,
+			repositorySeedConfiguredBundle{},
+		)
+	})
+	if err == nil {
+		t.Fatal("provisioning with a stale worker succeeded")
+	}
+	detail := alternateErrorText(err)
+	if !strings.Contains(detail, "stale-worker") || !strings.Contains(detail, "missing worker build stamp") {
+		t.Fatalf("%s", detail)
+	}
+	if !strings.Contains(detail, core.WorkerBuildID()) {
+		t.Fatalf("%s", detail)
+	}
+	if recorded := executor.recorded(); len(recorded) != 0 {
+		t.Fatalf("%v", recorded)
+	}
+	if controller.State.Sessions.Index(session).Target != nil {
+		t.Fatal("the session has a target")
+	}
+}
+
+func TestFailedSshDockerPreflightRetainsDurableErrorRecord(t *testing.T) {
+	if !checkpointTestsInChild(t, sshDockerFailureChild, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).
+			Env("MJ_DATA_DIR", root).
+			Env("MJ_CONFIG_DIR", root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig()
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "failed image", launchOptions([]core.AdditionalMount{}))
+	requireNoError(t, err)
+	loaded, err := store.LoadState()
+	requireNoError(t, err)
+	if !loaded.Sessions.ContainsKey(sessionID) {
+		t.Fatal("the registered session is not stored")
+	}
+
+	executor := provRecordingExecutorFailing("verify SSH connectivity")
+	err = store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
+		return controller.provisionSessionWithFailureDisposition(
+			ctx,
+			sessionID,
+			executor,
+			nil,
+			provisioningFailureDispositionDiscard,
+			repositorySeedConfiguredBundle{},
+		)
+	})
+	if err == nil {
+		t.Fatal("provisioning against an unreachable SSH host succeeded")
+	}
+	reported := alternateErrorText(err)
+	if !strings.Contains(reported, "SSH connectivity test failed") {
+		t.Fatalf("%s", reported)
+	}
+	preflightRan := false
+	for _, argv := range executor.recorded() {
+		if len(argv) > 0 && argv[0] == "ssh" && argv[len(argv)-1] == "'true'" {
+			preflightRan = true
+		}
+	}
+	if !preflightRan {
+		t.Fatalf("the fake preflight did not run: %v", executor.recorded())
+	}
+	retained := controller.State.Sessions.Index(sessionID)
+	if retained.State != core.SessionStateError {
+		t.Fatalf("state = %q", retained.State)
+	}
+	if retained.Target != nil {
+		t.Fatalf("target = %v", retained.Target)
+	}
+
+	reloaded, err := ControllerLoad()
+	requireNoError(t, err)
+	retained = reloaded.State.Sessions.Index(sessionID)
+	if retained.State != core.SessionStateError {
+		t.Fatalf("reloaded state = %q", retained.State)
+	}
+	if retained.Target != nil {
+		t.Fatalf("reloaded target = %v", retained.Target)
+	}
+	if retained.LastError == nil {
+		t.Fatal("the reloaded record has no last error")
+	}
+}
+
+// A sub-agent create has no waiter, so a failure that happens before the
+// first command has to land in the child's own record.
+func TestSubagentPlacementFailureKeepsUnverifiableCleanupPending(t *testing.T) {
+	if !checkpointTestsInChild(t, sshDockerFailureChild, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_DATA_DIR", root).Env("MJ_CONFIG_DIR", root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	// The shape `register_subagent` produced before borrowing was
+	// recorded: the parent's container with no owner, which no child can
+	// verify.
+	containerID, err := core.ResourceName(provisionedSession)
+	requireNoError(t, err)
+	controller, childID := startupCleanupFixtureOn(t, false, func(string) core.TargetLocator {
+		return core.TargetLocatorSshDocker{Host: "builder", ContainerID: containerID, BorrowedFrom: nil}
+	})
+	record := controller.State.Sessions.GetMut(childID)
+	record.State = core.SessionStateProvisioning
+	record.TargetTemplateID = "docker"
+	requireNoError(t, store.SaveLifecycleSession(record))
+
+	executor := provRecordingExecutorSucceeding()
+	err = store.WorkerTestScopeAsync(context.Background(), childID, func(ctx context.Context) error {
+		return controller.RunCreate(ctx, childID, executor, false, false, func() error { return nil }, func() bool { return false })
+	})
+	if err == nil {
+		t.Fatal("the create succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "refusing cleanup: container locator") {
+		t.Fatalf("unexpected error: %s", alternateErrorText(err))
+	}
+	if recorded := executor.recorded(); len(recorded) != 0 {
+		t.Fatalf("placement failed, so nothing should have run: %v", recorded)
+	}
+
+	reloaded, err := ControllerLoad()
+	requireNoError(t, err)
+	for _, record := range []core.SessionRecord{
+		*controller.State.Sessions.Index(childID),
+		*reloaded.State.Sessions.Index(childID),
+	} {
+		if record.State != core.SessionStateStartupCleanup {
+			t.Fatalf("state = %q", record.State)
+		}
+		if record.LastError == nil || !strings.HasPrefix(*record.LastError, "sub-agent startup failed:") {
+			t.Fatalf("unexpected durable error: %v", record.LastError)
+		}
+	}
+}
+
+// A child that fails to stop owns its live slot across reopening the store.
+func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *testing.T) {
+	skipOnWindowsLocalBare(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_PENDING_STARTUP_CLEANUP", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, childID := startupCleanupFixture(t, false)
+	stop := provRecordingExecutorFailing("stop Mjolnir worker daemon")
+	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+		return controller.finishFailedStartupControlled(ctx, childID, stop, true)
+	})
+	if err == nil {
+		t.Fatal("a failed stop finished the startup")
+	}
+	if commands := stop.recorded(); len(commands) != 1 {
+		t.Fatalf("a failed stop must not reinstall or relaunch anything: %v", commands)
+	}
+	recovered, err := ControllerLoad()
+	requireNoError(t, err)
+	child := recovered.State.Sessions.Index(childID)
+	if child.State != core.SessionStateStartupCleanup {
+		t.Fatalf("state = %q", child.State)
+	}
+	if child.Archived {
+		t.Fatal("the child is archived")
+	}
+	if child.LastError == nil || !strings.Contains(*child.LastError, "fixture launch failed") {
+		t.Fatalf("last error = %v", child.LastError)
+	}
+	if sessionruntime.SessionTargetIsPollable(child) {
+		t.Fatal("a child awaiting startup cleanup is pollable")
+	}
+	if err := recovered.EnsureSubagentSlotAvailable(provisionedSession, nil); err == nil {
+		t.Fatal("the failed child does not hold its slot")
+	}
+	cleanup := &durableStateAtCleanup{sessionID: childID}
+	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+		return recovered.CleanupFailedStartupControlled(ctx, childID, cleanup)
+	}))
+	for _, seen := range cleanup.observed() {
+		if seen.state != core.SessionStateStartupCleanup {
+			t.Fatalf("the store said %q during cleanup", seen.state)
+		}
+	}
+	reloaded, err := ControllerLoad()
+	requireNoError(t, err)
+	child = reloaded.State.Sessions.Index(childID)
+	if child.State != core.SessionStateError {
+		t.Fatalf("state = %q", child.State)
+	}
+	if !child.Archived {
+		t.Fatal("the child is not archived")
+	}
+	requireNoError(t, reloaded.EnsureSubagentSlotAvailable(provisionedSession, nil))
+	usage, err := store.LoadUsageTree(provisionedSession)
+	requireNoError(t, err)
+	if usage == nil {
+		t.Fatal("the parent has no usage tree")
+	}
+	if len(usage.Sessions) != 2 {
+		t.Fatalf("usage tree sessions = %d", len(usage.Sessions))
+	}
+}
+
+// cancelledLaunch is an executor whose launch was cancelled: every command
+// fails and cancellation is requested.
+func cancelledLaunch() *ctlTestExecutor {
+	return &ctlTestExecutor{
+		execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{}, errors.New("operation cancelled")
+		},
+		cancelled: func() bool { return true },
+	}
+}
+
+func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) {
+	skipOnWindowsLocalBare(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_CANCELLED_CHILD_CLEANUP", func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, childID := startupCleanupFixture(t, false)
+	record := controller.State.Sessions.GetMut(childID)
+	record.State = core.SessionStateProvisioning
+	requireNoError(t, store.SaveLifecycleSession(record))
+	// A launch the daemon's shutdown stopped is not a failure: the record and
+	// the worker stay as they are for the next daemon (create intent).
+	err := store.WorkerTestScopeAsync(context.Background(), childID, func(ctx context.Context) error {
+		return controller.RunCreate(ctx, childID, cancelledLaunch(), false, false, func() error { return nil }, func() bool { return true })
+	})
+	if err == nil {
+		t.Fatal("a launch the daemon's shutdown stopped succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "the Mjolnir daemon stopped during this launch") {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+	loaded, err := ControllerLoad()
+	requireNoError(t, err)
+	if state := loaded.State.Sessions.Index(childID).State; state != core.SessionStateProvisioning {
+		t.Fatalf("state = %q", state)
+	}
+	// A launch cancelled by anything else fails, and its cleanup still runs.
+	err = store.WorkerTestScopeAsync(context.Background(), childID, func(ctx context.Context) error {
+		return controller.RunCreate(ctx, childID, cancelledLaunch(), false, false, func() error { return nil }, func() bool { return false })
+	})
+	if err == nil {
+		t.Fatal("a cancelled launch succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "operation cancelled") {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+	reloaded, err := ControllerLoad()
+	requireNoError(t, err)
+	failed := reloaded.State.Sessions.Index(childID)
+	if failed.State != core.SessionStateError {
+		t.Fatalf("cleanup used a fresh executor despite launch cancellation: %+v", *failed)
+	}
+	if !failed.Archived {
+		t.Fatalf("the child is not archived: %+v", *failed)
+	}
+	if failed.LastError == nil {
+		t.Fatal("the child has no last error")
+	}
+	if !strings.HasPrefix(*failed.LastError, "sub-agent startup failed: operation cancelled") {
+		t.Fatalf("%s", *failed.LastError)
+	}
+	requireNoError(t, reloaded.EnsureSubagentSlotAvailable(provisionedSession, nil))
+}
+
+func TestFailedOwnedChildStartupRetiresItsEnvironmentAndKeepsTheRelation(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_OWNED_CHILD_CLEANUP", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, childID := startupCleanupFixture(t, true)
+	stop := provRecordingExecutorSucceeding()
+	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+		return controller.CleanupFailedStartupControlled(ctx, childID, stop)
+	}))
+	durable, err := ControllerLoad()
+	requireNoError(t, err)
+	child := durable.State.Sessions.Index(childID)
+	if child.State != core.SessionStateError {
+		t.Fatalf("state = %q", child.State)
+	}
+	if !child.Archived || child.Target != nil {
+		t.Fatalf("archived = %v, target = %v", child.Archived, child.Target)
+	}
+	if child.LastError == nil || !strings.Contains(*child.LastError, "fixture launch failed") {
+		t.Fatalf("last error = %v", child.LastError)
+	}
+	if parent := durable.State.Subagents.Index(childID).ParentSessionID; parent != provisionedSession {
+		t.Fatalf("parent = %q", parent)
+	}
+	environment, err := store.SessionEnvironment(childID)
+	requireNoError(t, err)
+	if environment == nil {
+		t.Fatal("the child has no environment")
+	}
+	if environment.Phase != store.EnvironmentPhaseReclaimed {
+		t.Fatalf("phase = %q", environment.Phase)
+	}
+	if durable.State.Sessions.Index(provisionedSession).Target == nil {
+		t.Fatal("the parent lost its target")
+	}
+}
+
+func startupCleanupFixture(t *testing.T, ownsEnvironment bool) (*Controller, string) {
+	t.Helper()
+	return startupCleanupFixtureOn(t, ownsEnvironment, func(id string) core.TargetLocator {
+		return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.CurrentDataLayout().Root(), id)}
+	})
+}
+
+// A parent and its failed child, each placed by `target`. A local bare
+// worker root is a POSIX path a Windows controller cannot record, so a test
+// that must run there places the sessions in a container.
+func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id string) core.TargetLocator) (*Controller, string) {
+	t.Helper()
+	config := sshDockerRegistrationConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalBare{}
+	config.Subagents.MaxConcurrent = 1
+	requireNoError(t, config.Save())
+	root := core.CurrentDataLayout().Root()
+	parent := store.CheckpointTestSession(provisionedSession)
+	parent.ProjectDirectory = &root
+	parent.Target = target(provisionedSession)
+	requireNoError(t, store.SaveSession(&parent))
+	childID := "fedcba9876543210fedcba9876543210"
+	child := store.CheckpointTestSession(childID)
+	child.State = core.SessionStateStartupCleanup
+	child.LastError = ctlStr("fixture launch failed")
+	child.ProjectDirectory = &root
+	child.Target = target(childID)
+	requireNoError(t, store.RegisterSubagentWithStartup(
+		&child,
+		&core.SubagentRecord{
+			TaskType:         nil,
+			SpawnWorktree:    nil,
+			ResumeWithParent: false,
+			Kind:             core.SubagentKindWorker,
+			ReviewerLaunch:   nil,
+			ChildSessionID:   childID,
+			ParentSessionID:  provisionedSession,
+			TaskName:         "failed child",
+			ProfileID:        "codex",
+			Model:            nil,
+			Effort:           nil,
+			WorkingDirectory: "",
+			InitialPrompt:    "inspect",
+			RequestKey:       "cleanup-test",
+			CreatedAt:        now(),
+			NoticedTurn:      nil,
+			ReportedFinish:   nil,
+			HandbackTool:     true,
+			Orchestrator:     false,
+		},
+		[]store.StartupDelivery{},
+		nil,
+		nil,
+		ownsEnvironment,
+	))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	return &Controller{Config: config, State: state}, childID
+}
