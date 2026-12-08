@@ -11,10 +11,17 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 const workspaceSettingsFlushTimeout = 5 * time.Second
@@ -24,6 +31,8 @@ const (
 	workspaceSettingsLayout    = "workspace layout"
 )
 
+// settingSnapshot is one publication to the save task. Its maps are cloned
+// from the coordinator's when published and never edited afterwards.
 type settingSnapshot[T any] struct {
 	requested map[string]T
 	baseline  map[string]T
@@ -32,57 +41,211 @@ type settingSnapshot[T any] struct {
 // workspaceSettingPersistence saves the latest requested value of each
 // workspace in order, one save at a time.
 //
-// Rust takes T's Default and PartialEq from its bounds; Go cannot compare or
-// default every T (ConversationLayout holds maps), so the constructor is
-// given zero and equal.
+// Rust takes T's Clone, Default and PartialEq from its bounds; Go cannot
+// copy, compare or default every T (ConversationLayout holds maps and a
+// tree), so the constructor is given clone, zero and equal.
 type workspaceSettingPersistence[T any] struct {
 	settingName string
 	requested   map[string]T
 	baseline    map[string]T
 	// sender is the watch sender; nil once finish dropped it.
-	sender *core.Watch[settingSnapshot[T]]
-	// senderDropped is closed when finish drops the sender, which the save
-	// task reads as the watch closing (core.Watch has no close).
-	senderDropped chan struct{}
-	task          *core.JoinHandle[error]
+	sender *sessionruntime.WatchSender[settingSnapshot[T]]
+	task   *core.JoinHandle[error]
 	// abort ends the save task's context (JoinHandle::abort on Drop).
 	abort   context.CancelFunc
 	failure *string
 	notices chat.Notices
+	clone   func(T) T
 	zero    func() T
 	equal   func(a, b T) bool
 }
 
+// connectExistingHTTP is Rust's
+// `crate::daemon::connect_existing().await?.http().await?`: an HTTP client
+// of the running daemon, never starting one.
+func connectExistingHTTP(ctx context.Context) (*client.HttpDaemonClient, error) {
+	daemon, err := client.ConnectExisting(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer daemon.Close()
+	return daemon.HTTP(ctx)
+}
+
+// copyByValue is Clone for a Copy type.
+func copyByValue[T any](value T) T { return value }
+
 // startSidebarSizePersistence is Rust's
 // `WorkspaceSettingPersistence::<PaneSize>::start_sidebar_size`.
 func startSidebarSizePersistence(initial core.PaneSize, notices chat.Notices) *workspaceSettingPersistence[core.PaneSize] {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::start_sidebar_size")
+	return newWorkspaceSettingPersistence(
+		"sidebar size",
+		map[string]core.PaneSize{"global": initial},
+		notices,
+		copyByValue[core.PaneSize],
+		func() core.PaneSize { return core.PaneSizeStandard },
+		func(a, b core.PaneSize) bool { return a == b },
+		func(ctx context.Context, _ string, size core.PaneSize) error {
+			api, err := connectExistingHTTP(ctx)
+			if err != nil {
+				return err
+			}
+			return api.SaveSidebarSize(ctx, size)
+		},
+	)
 }
 
 // startPaneSizesPersistence is Rust's
 // `WorkspaceSettingPersistence::<PaneSizes>::start_pane_sizes`.
 func startPaneSizesPersistence(initial map[string]core.PaneSizes, notices chat.Notices) *workspaceSettingPersistence[core.PaneSizes] {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::start_pane_sizes")
+	return newWorkspaceSettingPersistence(
+		workspaceSettingsPaneSizes,
+		initial,
+		notices,
+		copyByValue[core.PaneSizes],
+		core.NewPaneSizes,
+		func(a, b core.PaneSizes) bool { return a == b },
+		func(ctx context.Context, workspaceID string, sizes core.PaneSizes) error {
+			api, err := connectExistingHTTP(ctx)
+			if err != nil {
+				return err
+			}
+			return api.SaveWorkspacePaneSizes(ctx, workspaceID, sizes)
+		},
+	)
 }
 
 // startLayoutsPersistence is Rust's
 // `WorkspaceSettingPersistence::<ConversationLayout>::start_layouts`.
 func startLayoutsPersistence(initial map[string]core.ConversationLayout, notices chat.Notices) *workspaceSettingPersistence[core.ConversationLayout] {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::start_layouts")
+	return newWorkspaceSettingPersistence(
+		workspaceSettingsLayout,
+		initial,
+		notices,
+		cloneConversationLayout,
+		core.NewConversationLayout,
+		conversationLayoutsEqual,
+		func(ctx context.Context, workspaceID string, layout core.ConversationLayout) error {
+			api, err := connectExistingHTTP(ctx)
+			if err != nil {
+				return err
+			}
+			return api.SaveWorkspaceLayout(ctx, workspaceID, layout)
+		},
+	)
+}
+
+// cloneSettingMap is a BTreeMap clone: a map sharing no value with source.
+func cloneSettingMap[T any](source map[string]T, clone func(T) T) map[string]T {
+	copied := make(map[string]T, len(source))
+	for id, value := range source {
+		copied[id] = clone(value)
+	}
+	return copied
 }
 
 // newWorkspaceSettingPersistence is Rust's `with_save`: it starts the one
 // save task, which calls save for each workspace whose latest requested
-// value differs from what was last saved, or whose last save failed.
+// value differs from what was last saved, or whose last save failed. save
+// runs under the task's context, which ends when the task is aborted, so a
+// stalled save is dropped as Rust drops its future.
 func newWorkspaceSettingPersistence[T any](
 	settingName string,
 	initial map[string]T,
 	notices chat.Notices,
+	clone func(T) T,
 	zero func() T,
 	equal func(a, b T) bool,
 	save func(ctx context.Context, workspaceID string, value T) error,
 ) *workspaceSettingPersistence[T] {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::with_save")
+	initialSnapshot := settingSnapshot[T]{
+		requested: cloneSettingMap(initial, clone),
+		baseline:  cloneSettingMap(initial, clone),
+	}
+	sender, receiver := sessionruntime.NewWatch(settingSnapshot[T]{
+		requested: cloneSettingMap(initial, clone),
+		baseline:  cloneSettingMap(initial, clone),
+	})
+	reports := notices
+	ctx, abort := context.WithCancel(context.Background())
+	task := core.Spawn(func() error {
+		defer abort()
+		// Dropping the receiver is what makes a later publish fail.
+		defer receiver.Close()
+		persisted := map[string]T{}
+		failures := map[string]string{}
+		// The initial snapshot is the database baseline. Newly remembered
+		// workspaces add their own baseline before their first update.
+		for receiver.Changed(ctx) == nil {
+			snapshot := receiver.BorrowAndUpdate()
+			// A deleted workspace must not keep an old failed save alive
+			// until shutdown. The latest snapshot is authoritative for both
+			// retry and final-error reporting.
+			maps.DeleteFunc(persisted, func(id string, _ T) bool {
+				_, kept := snapshot.requested[id]
+				return !kept
+			})
+			maps.DeleteFunc(failures, func(id string, _ string) bool {
+				_, kept := snapshot.requested[id]
+				return !kept
+			})
+			for _, workspaceID := range slices.Sorted(maps.Keys(snapshot.requested)) {
+				value := snapshot.requested[workspaceID]
+				previous, known := persisted[workspaceID]
+				if !known {
+					baseline, ok := snapshot.baseline[workspaceID]
+					if !ok {
+						baseline = zero()
+					}
+					previous = clone(baseline)
+					persisted[workspaceID] = previous
+				}
+				_, retrying := failures[workspaceID]
+				if equal(previous, value) && !retrying {
+					continue
+				}
+				err := save(ctx, workspaceID, clone(value))
+				if ctx.Err() != nil {
+					// Aborted: the save future is dropped before it reports
+					// anything.
+					return nil
+				}
+				if err == nil {
+					persisted[workspaceID] = clone(value)
+					delete(failures, workspaceID)
+					continue
+				}
+				// The workspace may have been deleted while the save was in
+				// flight. Do not report that expected failure or make
+				// shutdown fail in that case.
+				if _, present := receiver.Borrow().requested[workspaceID]; present {
+					message := fmt.Sprintf("Could not save %s for %s: %v", settingName, workspaceID, err)
+					slog.Warn(message)
+					reports.SetFailure(message)
+					failures[workspaceID] = message
+				} else {
+					delete(failures, workspaceID)
+				}
+			}
+		}
+		if len(failures) == 0 {
+			return nil
+		}
+		// Rust's into_values().next(): the failure of the first workspace.
+		return errors.New(failures[slices.Sorted(maps.Keys(failures))[0]])
+	})
+	return &workspaceSettingPersistence[T]{
+		settingName: settingName,
+		requested:   initialSnapshot.requested,
+		baseline:    initialSnapshot.baseline,
+		sender:      sender,
+		task:        task,
+		abort:       abort,
+		notices:     notices,
+		clone:       clone,
+		zero:        zero,
+		equal:       equal,
+	}
 }
 
 // remember adds a layout loaded for a workspace without treating it as a
@@ -92,7 +255,7 @@ func (w *workspaceSettingPersistence[T]) remember(workspaceID string, value T) {
 	if _, ok := w.requested[workspaceID]; ok {
 		return
 	}
-	w.requested[workspaceID] = value
+	w.requested[workspaceID] = w.clone(value)
 	w.baseline[workspaceID] = value
 	w.publish()
 }
@@ -117,14 +280,23 @@ func (w *workspaceSettingPersistence[T]) update(workspaceID string, value T) {
 	if _, ok := w.baseline[workspaceID]; !ok {
 		w.baseline[workspaceID] = w.zero()
 	}
-	w.requested[workspaceID] = value
+	w.requested[workspaceID] = w.clone(value)
 	w.publish()
 }
 
 // publish sends the current snapshot to the save task, or reports that the
 // task has stopped.
 func (w *workspaceSettingPersistence[T]) publish() {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::publish")
+	if w.sender == nil {
+		return
+	}
+	snapshot := settingSnapshot[T]{
+		requested: cloneSettingMap(w.requested, w.clone),
+		baseline:  cloneSettingMap(w.baseline, w.clone),
+	}
+	if w.sender.Send(snapshot) != nil {
+		w.notices.SetFailure(fmt.Sprintf("Could not save %s: background saver stopped", w.settingName))
+	}
 }
 
 func (w *workspaceSettingPersistence[T]) isRunning() bool {
@@ -133,16 +305,67 @@ func (w *workspaceSettingPersistence[T]) isRunning() bool {
 
 // wait supervises the save task: it returns once the task ended (after a
 // panic or a failed final save, reported to the notices) or ctx ended, and
-// blocks until ctx ends when no task runs.
+// blocks until ctx ends when no task runs. Ending early leaves the task for
+// a later wait, as dropping Rust's wait future does.
 func (w *workspaceSettingPersistence[T]) wait(ctx context.Context) {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::wait")
+	task := w.task
+	if task == nil {
+		<-ctx.Done()
+		return
+	}
+	// A finished task wins over an ended context.
+	select {
+	case <-task.Done():
+	default:
+		select {
+		case <-task.Done():
+		case <-ctx.Done():
+			return
+		}
+	}
+	result, joinErr := task.Join(context.Background())
+	if joinErr != nil {
+		result = fmt.Errorf("%s save task failed: %w", w.settingName, joinErr)
+	}
+	w.task = nil
+	w.failure = nil
+	if result != nil {
+		message := result.Error()
+		w.failure = &message
+		slog.Warn(message)
+		w.notices.SetFailure(message)
+	}
 }
 
 // finish is called after handing back the terminal. Retry unsuccessful
 // latest choices, drain every workspace's pending change, and bound the
 // flush by workspaceSettingsFlushTimeout.
 func (w *workspaceSettingPersistence[T]) finish() error {
-	panic("unported: mj-cli/src/dashboard/workspace_settings.rs WorkspaceSettingPersistence::finish")
+	// Rust's finish consumes self, so every exit drops it, which aborts a
+	// save task still running.
+	defer w.drop()
+	if sender := w.sender; sender != nil {
+		w.sender = nil
+		sender.SendReplace(settingSnapshot[T]{requested: w.requested, baseline: w.baseline})
+		w.requested, w.baseline = nil, nil
+		sender.Close()
+	}
+	if w.isRunning() {
+		ctx, cancel := context.WithTimeout(context.Background(), workspaceSettingsFlushTimeout)
+		defer cancel()
+		w.wait(ctx)
+		if w.isRunning() {
+			return fmt.Errorf(
+				"Timed out saving %s after %d seconds; the latest choice may not have been saved",
+				w.settingName, int(workspaceSettingsFlushTimeout/time.Second))
+		}
+	}
+	failure := w.failure
+	w.failure = nil
+	if failure == nil {
+		return nil
+	}
+	return errors.New(*failure)
 }
 
 // drop is Rust's Drop: abort a save task still running.

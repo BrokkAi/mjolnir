@@ -1,0 +1,207 @@
+// Port of the tests in mj-cli/src/dashboard/actions.rs, and of the one test
+// in mj-cli/src/dashboard/tests.rs that drives only its apply_chat_toggle.
+
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/tui"
+)
+
+func actionsOpenChat(sessionID string) *chat.ActiveChat {
+	return actionsOpenChatWithNotices(sessionID, chat.NewNotices())
+}
+
+// actionsOpenChatWithNotices is the same chat, but with a notice handle the
+// caller keeps, so a test can read what the conversation reported (Rust's
+// open_chat in actions.rs and open_test_chat_with_notices in tests.rs).
+func actionsOpenChatWithNotices(sessionID string, notices chat.Notices) *chat.ActiveChat {
+	fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
+	return chat.ActiveChatOpen(
+		fixture.Stopped,
+		"bundle-1",
+		nil,
+		fixture.Control,
+		chat.SessionHeaderIdentity{},
+		"",
+		notices,
+	)
+}
+
+// actionsPopulatedDashboard is a dashboard with profiles and a target, so
+// the adaptive layout draws its three panes with text in them (Rust's
+// populated_dashboard in tests.rs).
+func actionsPopulatedDashboard() *tui.DashboardState {
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	for _, entry := range []struct {
+		id   string
+		kind core.HarnessKind
+	}{
+		{"claude-1", core.HarnessKindClaude},
+		{"codex-1", core.HarnessKindCodex},
+	} {
+		profile := core.NewHarnessProfile(entry.kind, "/profiles/"+entry.id)
+		profile.Enabled = true
+		profile.LoadBalancingMayConsumeCredits = false
+		profile.MjolnirGuardian = true
+		config.Profiles[entry.id] = profile
+	}
+	config.Targets = map[string]core.TargetTemplate{
+		"podman": core.TargetTemplateLocalPodman{
+			ContainerTemplate: core.ContainerTemplate{
+				Image:            "ubuntu:24.04",
+				PullPolicy:       core.ImagePullPolicyAuto,
+				WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+			},
+		},
+	}
+	github := "owner/project"
+	config.Bundles = map[string]core.ProjectBundle{
+		"hel": {
+			PrimaryRepo: "project",
+			Repositories: []core.ProjectRepository{{
+				ID:          "project",
+				Github:      &github,
+				Destination: "project",
+			}},
+		},
+	}
+	state := core.NewStateState()
+	for _, entry := range [][2]string{{"session-1", "First"}, {"session-2", "Second"}} {
+		id, title := entry[0], entry[1]
+		state.Sessions.Insert(id, core.SessionRecord{
+			Oracle:           true,
+			WorkspaceID:      core.DefaultWorkspaceID,
+			ID:               id,
+			Title:            title,
+			HarnessKind:      core.HarnessKindCodex,
+			LastProfile:      "codex-1",
+			BundleID:         "hel",
+			TargetTemplateID: "podman",
+			AdditionalMounts: []core.AdditionalMount{},
+			State:            core.SessionStateRunning,
+			CreatedAt:        "2026-08-14T00:00:00Z",
+			UpdatedAt:        "2026-08-14T00:00:00Z",
+		})
+	}
+	return tui.NewDashboardState(config, state, map[string]client.ProfileQuota{})
+}
+
+// Stopping a session retires its relay actor, which closes the open chat's
+// feed. The chat is told before that happens so it reads the closure as the
+// expected end of a deliberate stop.
+// Hard-won: 66c73159: an intentional stop triggered a misleading feed-loss warning and reconnect loop.
+func TestStoppingTheOpenChatsSessionMarksThatChatRetiring(t *testing.T) {
+	activeChat := actionsOpenChat("session-open")
+	if activeChat.SessionRetiring() {
+		t.Fatal("a new chat is not retiring")
+	}
+
+	markActiveChatRetiring(activeChat, "session-open")
+
+	if !activeChat.SessionRetiring() {
+		t.Fatal("stopping the open chat's session marks it retiring")
+	}
+}
+
+func TestStoppingAnotherSessionLeavesTheOpenChatAlone(t *testing.T) {
+	activeChat := actionsOpenChat("session-open")
+
+	markActiveChatRetiring(activeChat, "session-other")
+
+	if activeChat.SessionRetiring() {
+		t.Fatal("stopping another session leaves the open chat alone")
+	}
+}
+
+// Hard-won: f2fc48f3: Restart removed the workspace and temporary volumes before restarting.
+func TestRestartDispatchSendsOneDaemonRestartAction(t *testing.T) {
+	var requests atomic.Int32
+	seen := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/sessions/session-1/lifecycle/restart" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var request client.RestartSessionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("restart request body: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !request.AcknowledgeContainerRecreation {
+			t.Error("the restart acknowledges the container recreation")
+		}
+		if requests.Add(1) != 1 {
+			t.Error("the restart is sent once")
+		}
+		seen <- struct{}{}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	daemonClient, err := client.NewHttpDaemonClient(server.URL, "restart-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := daemonClient.RestartSessionWithAck(
+		context.Background(),
+		"session-1",
+		client.RestartSessionRequest{AcknowledgeContainerRecreation: true},
+	); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-seen:
+	default:
+		t.Fatal("the server saw no restart request")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("the daemon saw %d restart requests, want 1", got)
+	}
+}
+
+// Launch finding R5-6: the dictation chord's reason went to the
+// conversation's own status line, one line cut at the pane's edge, and never
+// reached Recent messages. It now goes to the shared notices, like the other
+// chords that cannot run.
+// Hard-won: 3d0f6d2648: Launch finding R5-6 found the dictation failure clipped in chat status and absent from Recent messages; this checks the shared notice path.
+func TestTheDictationChordReportsWhyItCannotRunInTheSharedNotices(t *testing.T) {
+	dashboard := actionsPopulatedDashboard()
+	notices := chat.NewNotices()
+	dashboard.ShareNotices(notices)
+	activeChat := actionsOpenChatWithNotices("dictation-unavailable", notices)
+
+	applyChatToggle(dashboard, activeChat, chatToggleDictation)
+
+	notice, ok := dashboard.Notice()
+	if !ok {
+		t.Fatal("the chord explains itself")
+	}
+	if !strings.HasPrefix(notice, "Dictation is unavailable") {
+		t.Fatalf("%s", notice)
+	}
+	kept := false
+	for _, record := range notices.History() {
+		if record.Text == notice {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("the reason is kept for Recent messages")
+	}
+	if own, ok := activeChat.Notice(); ok && strings.HasPrefix(own, "Dictation") {
+		t.Fatal("not in the conversation's own line")
+	}
+}
