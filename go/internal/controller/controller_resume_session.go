@@ -11,12 +11,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -146,7 +154,1427 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 }
 
 func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func()) (core.MaterializedSession, error) {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::resume_session_with_origin")
+	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted)
+	})
+}
+
+// A Move source captured before the session record changes for the
+// destination: where the source worker lives and its keep directory.
+type directMoveSource struct {
+	backend    core.TargetsTargetLocator
+	workerRoot string
+	keepDir    *string
+}
+
+// Rust: the body of `resume_session_with_origin`, run under the session's
+// worker permit (`worker_lifecycle::run`).
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func()) (core.MaterializedSession, error) {
+	var none core.MaterializedSession
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return none, err
+	}
+	if err := owner.VerifyCachedTarget(&c.State); err != nil {
+		return none, err
+	}
+	gate, _ := owner.Admission().GateAndSession()
+	slot := gate.ProjectMemorySyncSlot(sessionID)
+	syncExclusion, err := slot.Checkpoint(ctx)
+	if err != nil {
+		return none, err
+	}
+	defer syncExclusion.Release()
+	transferringWorkspace := moveOperation != nil
+	if operation, err := store.LoadMoveOperation(sessionID); err != nil {
+		return none, err
+	} else if operation != nil {
+		if !transferringWorkspace && operation.InPlace && operation.HoldsSourceEnvironment() {
+			session := c.State.Sessions.GetShared(sessionID)
+			if session != nil && loss != nil && loss.StillMatches(session, &c.Config) &&
+				reflect.DeepEqual(operation.SourceTarget, session.Target) {
+				if err := c.retireDeadInPlaceMove(
+					sessionID,
+					"Resume confirmed the source target is gone, so its in-place Move was cancelled.",
+				); err != nil {
+					return none, err
+				}
+			}
+		}
+		operation, err := store.LoadMoveOperation(sessionID)
+		if err != nil {
+			return none, err
+		}
+		if operation == nil {
+			return none, errors.New("Move operation disappeared during Resume")
+		}
+		if !(transferringWorkspace || !operation.HoldsSourceEnvironment()) {
+			return none, errors.New("a profile switch retains this environment; retry Move instead of recreating it with Resume")
+		}
+	}
+	additionalMounts := options.AdditionalMounts
+	resourceAllocation := options.ResourceAllocation
+	discardQueue := options.DiscardQueue
+	previousShared := c.State.Sessions.GetShared(sessionID)
+	if previousShared == nil {
+		return none, fmt.Errorf("unknown session %s", sessionID)
+	}
+	previous := *previousShared
+	sourceRecord := previous
+	if moveOperation != nil && moveOperation.Checkpoint != nil {
+		checkpointCopy := *moveOperation.Checkpoint
+		sourceRecord.Checkpoint = &checkpointCopy
+	}
+	var condition resumeEnvironment
+	if !transferringWorkspace &&
+		(previous.State == core.SessionStateError || previous.State == core.SessionStateRunning) &&
+		previous.Target != nil {
+		if loss != nil {
+			condition = resumeEnvironmentAbsent{}
+		} else {
+			condition = classifyResumeEnvironment(ctx, c, sessionID, executor)
+		}
+	}
+	var pinnedGeneration *int64
+	if moveOperation != nil && moveOperation.SourceSnapshot == nil && moveOperation.Checkpoint == nil {
+		generation, err := store.LoadSuspendGeneration(sessionID)
+		if err != nil {
+			return none, err
+		}
+		if generation == nil {
+			return none, errors.New("Move generation intent is missing")
+		}
+		published := generation.Generation
+		pinnedGeneration = &published
+	}
+	scope := restoreScopeFullRestore
+	if _, checkoutMissing := condition.(resumeEnvironmentCheckoutMissing); checkoutMissing {
+		scope = restoreScopeGitOnly
+	}
+	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scope, pinnedGeneration)
+	if err != nil {
+		return none, err
+	}
+	if selection.Mirror != nil && len(selection.Mirror.Manifest().RetainedCheckouts) > 0 {
+		recoveryOwner := &sourceRecord
+		if moveOperation != nil && moveOperation.RecoverySession != nil {
+			recoveryOwner = moveOperation.RecoverySession
+		}
+		if err := validateMirrorRestoreLocation(recoveryOwner, &c.Config, targetID, selection.Mirror.Manifest(), executor); err != nil {
+			return none, err
+		}
+	}
+	selectedSource := selection.Source
+	if ownerID, found := c.State.EnvironmentOwnerID(sessionID); found && ownerID != sessionID && !c.State.Sessions.ContainsKey(ownerID) {
+		if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+			return none, err
+		}
+	}
+	previousCheckout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return none, err
+	}
+	var previousProjectDirectory *string
+	if directory, found := previousCheckout.ProjectDirectory(); found {
+		previousProjectDirectory = &directory
+	}
+	var previousManagedWorktree *core.ManagedWorktree
+	if managed, ok := previousCheckout.(core.CheckoutManagedWorktree); ok {
+		worktree := *managed.Worktree
+		previousManagedWorktree = &worktree
+	}
+	if !(previous.State == core.SessionStateStopped ||
+		previous.State == core.SessionStateLost ||
+		previous.State == core.SessionStateError ||
+		previous.State == core.SessionStateRunning ||
+		(transferringWorkspace && previous.State == core.SessionStateClosing)) {
+		return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
+	}
+	if previous.State == core.SessionStateRunning && (transferringWorkspace || previous.Target == nil) {
+		return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
+	}
+	if repositoryPreflight != nil && repositoryPreflight.CheckpointSha256 != "" {
+		id := resumeRestoreSourceId(selectedSource)
+		if id == nil || restoreSourceIdReceiptKey(id) != repositoryPreflight.CheckpointSha256 {
+			return none, errors.New("the session's checkpoint changed; run Resume again")
+		}
+	}
+	if !transferringWorkspace &&
+		(previous.State == core.SessionStateError || previous.State == core.SessionStateRunning) &&
+		previous.Target != nil {
+		if condition == nil {
+			return none, errors.New("environment was classified")
+		}
+		_, retainedContainerMissing := condition.(resumeEnvironmentRetainedContainerMissing)
+		if previous.State == core.SessionStateRunning && !retainedContainerMissing {
+			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
+		}
+		_, absent := condition.(resumeEnvironmentAbsent)
+		_, unknown := condition.(resumeEnvironmentUnknown)
+		if !(absent || unknown) {
+			if profileID != previous.LastProfile || targetID != previous.TargetTemplateID {
+				return none, errors.New("Resume repairs the existing environment; resume with its current profile and target, then use Move to change them")
+			}
+			if (additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
+				return reflect.DeepEqual(left, right)
+			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation)) {
+				executor.NotifyNotice("Resume keeps the existing container resources and attached directories. Use Move after repair to change them.")
+			}
+		}
+		switch environment := condition.(type) {
+		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing:
+			onAccepted()
+			var worker retainedWorker = retainedWorkerMissing{}
+			if _, live := environment.(resumeEnvironmentLiveWorker); live {
+				worker = retainedWorkerLive{}
+			}
+			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor)
+		case resumeEnvironmentParentDataMissing:
+			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+				return none, err
+			}
+			onAccepted()
+			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor)
+		case resumeEnvironmentRetainedContainerMissing:
+			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+				return none, err
+			}
+			onAccepted()
+			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor); err != nil {
+				return none, err
+			}
+			restored, err := store.LoadMaterializedSession(sessionID)
+			if err != nil {
+				return none, err
+			}
+			if restored == nil {
+				return none, errors.New("restored parent projection is missing")
+			}
+			return *restored, nil
+		case resumeEnvironmentCheckoutMissing:
+			if err := c.ensureMirrorSessionOwned(selection.Source, sessionID); err != nil {
+				return none, err
+			}
+			onAccepted()
+			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection)
+		case resumeEnvironmentUnknown:
+			return none, fmt.Errorf(
+				"Could not establish the existing environment for session %s: %s. Everything was kept. Retry Resume when the target is reachable.",
+				sessionID,
+				alternateErrorText(environment.value),
+			)
+		case resumeEnvironmentAbsent:
+			if _, noSource := selection.Source.(restoreSourceNone); noSource && len(selection.Failures) > 0 {
+				return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+			}
+			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
+				// A published mirror is a recovery copy even when no legacy
+				// archive exists; continue into the full restore.
+			} else {
+				record := c.State.Sessions.GetMut(sessionID)
+				if record == nil {
+					return none, errors.New("session disappeared")
+				}
+				// Presentation loses the absent target; the environment
+				// ledger retains all physical ownership for explicit Destroy.
+				record.Target = nil
+				record.State = core.SessionStateLost
+				record.UpdatedAt = now()
+				reason := fmt.Sprintf("The target is confirmed absent and this session has no checkpoint. Run `mj destroy --session %s` to clean its remaining resources, or restore another recovery archive.", sessionID)
+				record.LastError = &reason
+				saved, err := store.SaveLostIfNoCheckpoint(record)
+				if err != nil {
+					return none, err
+				}
+				if !saved {
+					*record = previous
+				} else {
+					if err := c.retireDeadInPlaceMove(
+						sessionID,
+						"The target is confirmed absent and this session has no checkpoint, so its in-place Move was cancelled.",
+					); err != nil {
+						return none, err
+					}
+					return none, errors.New(reason)
+				}
+			}
+		}
+	}
+	if _, noSource := selection.Source.(restoreSourceNone); (moveOperation == nil || moveOperation.SourceSnapshot == nil) && noSource && len(selection.Failures) > 0 {
+		return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+	}
+	if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+		return none, err
+	}
+	// For a direct cross-target Move whose archive remains on the source
+	// target, capture source placement & keep directory BEFORE the session
+	// record is updated for the destination.
+	var directSource *directMoveSource
+	if moveOperation != nil && (moveOperation.SourceSnapshot != nil || moveOperation.Checkpoint == nil) {
+		moveSourceRecord := &previous
+		if moveOperation.RecoverySession != nil {
+			moveSourceRecord = moveOperation.RecoverySession
+		}
+		sourceLocator := moveOperation.SourceTarget
+		if sourceLocator == nil {
+			sourceLocator = moveSourceRecord.Target
+		}
+		if sourceLocator == nil {
+			return none, errors.New("cross-target Move source target is missing")
+		}
+		sourceBackend, err := targets.BackendLocator(sourceLocator, moveSourceRecord, &c.Config)
+		if err != nil {
+			return none, err
+		}
+		sourceWorkerRoot, err := core.WorkerRoot(&sourceBackend, sessionID)
+		if err != nil {
+			return none, err
+		}
+		keepDir, err := c.moveSourceKeepDir(moveSourceRecord, &sourceBackend, executor)
+		if err != nil {
+			return none, err
+		}
+		directSource = &directMoveSource{backend: sourceBackend, workerRoot: sourceWorkerRoot, keepDir: &keepDir}
+	}
+	var historyConversion *rawToWorkspaceConversion
+	var transientArchive *checkpoint.TransientArchive
+	var mirrorMailbox *struct {
+		V0 core.CanonicalMailbox
+		V1 uint64
+	}
+	defer func() {
+		if transientArchive != nil {
+			if err := transientArchive.Close(); err != nil {
+				slog.Warn("could not remove the transient mirror archive", "session_id", sessionID, "error", alternateErrorText(err))
+			}
+		}
+	}()
+	var verifiedArchive verifiedResumeArchive
+	if moveOperation != nil && moveOperation.SourceSnapshot != nil {
+		snapshot := moveOperation.SourceSnapshot
+		if snapshot.Manifest == nil {
+			return none, errors.New("cross-target Move snapshot is missing its archive manifest")
+		}
+		materialized, err := store.LoadMaterializedSession(sessionID)
+		if err != nil {
+			return none, err
+		}
+		if materialized == nil {
+			return none, errors.New("cross-target Move session projection is missing")
+		}
+		canonical, err := transcript.CanonicalSessionFromMaterializedOwned(*materialized)
+		if err != nil {
+			return none, err
+		}
+		applyMoveSourceSnapshot(&canonical, snapshot)
+		verifiedArchive = verifiedResumeArchive{
+			ArchivePath:      snapshot.ArchivePath,
+			Manifest:         *snapshot.Manifest,
+			CanonicalSession: &canonical,
+		}
+	} else {
+		// A receipt for an isolated destination says nothing about a host
+		// checkout. Explicit moves to raw execution must check that source.
+		movingToRaw := false
+		if previousProjectDirectory == nil {
+			if template, ok := c.Config.Targets[targetID]; ok && core.IsBareProjectTarget(template) {
+				movingToRaw = true
+			}
+		}
+		if !transferringWorkspace &&
+			(movingToRaw || !(repositoryPreflight != nil && c.repositorySourceReceiptIsCurrent(sessionID, repositoryPreflight, selectedSource))) {
+			err := func() error {
+				phase := newResumePhaseTimer(sessionID, "preflight repository sources")
+				defer phase.Drop()
+				var preflightToken *string
+				if !(loss != nil && previousProjectDirectory != nil) {
+					token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
+					if err != nil {
+						return err
+					}
+					if found {
+						preflightToken = &token
+					}
+				}
+				preflight, err := c.preflightRepositorySourcesWithSource(sessionID, targetID, false, preflightToken, executor, &selection)
+				if err != nil {
+					return err
+				}
+				if moved, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved); ok {
+					mismatch := moved.Value
+					return fmt.Errorf(
+						"checkpoint base commit %s is missing from configured source %s for repository %s; the repository may have moved (archived origin: %s)",
+						mismatch.MissingCommit,
+						core.RustDebugString(mismatch.ConfiguredOrigin),
+						core.RustDebugString(mismatch.RepositoryID),
+						core.RustDebugString(mismatch.ArchivedOrigin),
+					)
+				}
+				return nil
+			}()
+			if err != nil {
+				return none, err
+			}
+		}
+		switch generation := selectedSource.(type) {
+		case restoreSourceLegacyArchive:
+			archive := selection.Archive
+			selection.Archive = nil
+			if archive == nil {
+				return none, errors.New("selected archive was not verified")
+			}
+			verifiedArchive = *archive
+		case restoreSourceMirror:
+			checkout, err := c.State.Checkout(sessionID)
+			if err != nil {
+				return none, err
+			}
+			_, attached := checkout.Effective().(core.CheckoutAttached)
+			convertingRaw := false
+			if template, ok := c.Config.Targets[targetID]; ok {
+				convertingRaw = attached && !core.IsBareProjectTarget(template)
+			}
+			if convertingRaw && selection.Mirror != nil && selection.Mirror.Manifest().HistoryOnly {
+				var conversion rawToWorkspaceConversion
+				if loss != nil {
+					conversion, err = planRawHistoryOnlyMirror(&previous, &c.Config, executor)
+				} else {
+					var conversionCheckout core.Checkout
+					conversionCheckout, err = c.State.Checkout(sessionID)
+					if err != nil {
+						return none, err
+					}
+					conversion, err = planRawToWorkspaceForSession(&previous, conversionCheckout, &c.Config, executor)
+				}
+				if err != nil {
+					return none, err
+				}
+				historyConversion = &conversion
+			}
+			var conversionSource *core.NetworkGitSource
+			if historyConversion != nil {
+				conversionSource = &historyConversion.source
+			}
+			prepared, err := c.prepareMirrorArchive(&previous, &selection, convertingRaw, conversionSource, syncExclusion)
+			if err != nil {
+				return none, err
+			}
+			archive := prepared.Archive
+			transientArchive = &archive
+			metadata := core.CheckpointMetadata{
+				ArchivePath:   archive.Path,
+				Sha256:        archive.Sha256,
+				CreatedAt:     generation.value.PublishedAt,
+				EventFrontier: prepared.Frontier,
+			}
+			verified, err := verifyResumeCheckpoint(sessionID, &metadata)
+			if err != nil {
+				return none, err
+			}
+			mirrorMailbox = &struct {
+				V0 core.CanonicalMailbox
+				V1 uint64
+			}{prepared.Mailbox, prepared.WorkerFieldsOrdinal}
+			verifiedArchive = verified
+		default:
+			return none, errors.New("session has no checkpoint")
+		}
+	}
+	archivePath := verifiedArchive.ArchivePath
+	archiveManifest := &verifiedArchive.Manifest
+	canonicalSession := verifiedArchive.CanonicalSession
+	profile, err := c.Config.NamedProfile(profileID)
+	if err != nil {
+		return none, err
+	}
+	targetTemplate, err := c.Config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		return none, err
+	}
+	// Decide the representation before the record changes, so an
+	// incompatible target fails here instead of during provisioning.
+	if err := c.validateMuseResumeDestination(&previous, profile.Kind, targetID); err != nil {
+		return none, err
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return none, err
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(&previous, checkout, &c.Config, targetID)
+	if err != nil {
+		return none, err
+	}
+	_, selectedIsMirror := selectedSource.(restoreSourceMirror)
+	_, selectedIsLegacy := selectedSource.(restoreSourceLegacyArchive)
+	markedHistoryOnly := selectedIsMirror && selection.Mirror != nil && selection.Mirror.Manifest().HistoryOnly
+	historyOnlyArchive := slices.ContainsFunc(archiveManifest.Repositories, func(repository core.RepositoryManifest) bool {
+		return repository.Metadata.ReviewRefsMetadataOnly
+	}) && !slices.ContainsFunc(archiveManifest.Repositories, func(repository core.RepositoryManifest) bool {
+		return !(repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.PlainDirectory)
+	})
+	if plan == client.ResumePlanNeedsDaemonDecision {
+		if loss != nil && (selectedIsMirror || (selectedIsLegacy && historyOnlyArchive)) {
+			plan = client.ResumePlanRawToWorkspace
+		} else {
+			return none, errors.New(remoteRawRecoveryRefusal(&previous, checkout, "the host is not confirmed lost; resume it there"))
+		}
+	}
+	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
+	isHistoryCutoffOriginDelta := false
+	if manifestHasHistoryCutoffOriginDelta(archiveManifest) {
+		_, hasCutoff, err := sessionHistoryCutoff(&previous)
+		if err != nil {
+			return none, err
+		}
+		isHistoryCutoffOriginDelta = hasCutoff
+	}
+	originDelta := checkpoint.ManifestUsesOriginDelta(archiveManifest)
+	rawHistoryOnly := isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
+		(markedHistoryOnly || (loss != nil && historyOnlyArchive && selectedIsLegacy))
+	lostRawHistoryOnly := loss != nil && rawHistoryOnly
+	if loss != nil && isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
+		!originDelta && !lostRawHistoryOnly {
+		return none, errors.New("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.")
+	}
+
+	if originDelta && plan != client.ResumePlanInPlace {
+		originless := slices.ContainsFunc(archiveManifest.Repositories, func(repository core.RepositoryManifest) bool {
+			delta := repository.Metadata.OriginDelta
+			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
+		})
+		if originless {
+			return none, core.RefusalPrecondition("This raw session has no Git origin remote and can only be resumed on its original target.")
+		}
+		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
+			return none, core.RefusalPrecondition("A history-cutoff session cannot be resumed into a bare checkout.")
+		}
+		if _, localBare := targetTemplate.(core.TargetTemplateLocalBare); plan == client.ResumePlanWorkspaceToRaw && !localBare {
+			return none, core.RefusalPrecondition("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.")
+		}
+	}
+	if !originDelta && !historyOnlyArchive && !transferringWorkspace &&
+		plan == client.ResumePlanRawToWorkspace && previousManagedWorktree != nil {
+		if loss == nil {
+			exists, err := managedWorktreeCheckoutExists(executor, previousManagedWorktree)
+			if err != nil {
+				return none, err
+			}
+			if exists {
+				return none, core.RefusalPrecondition("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.")
+			}
+		}
+		token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
+		if err != nil {
+			return none, err
+		}
+		var tokenPointer *string
+		if found {
+			tokenPointer = &token
+		}
+		if err := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&previous, previousManagedWorktree, archivePath, archiveManifest, executor, tokenPointer); err != nil {
+			return none, err
+		}
+	}
+	// A worktree that stays put is reached with the machine's current ssh
+	// options; only its location had to match (J-21).
+	if plan == client.ResumePlanInPlace && previousManagedWorktree != nil && previous.ManagedWorktree != nil {
+		if current, err := client.ManagedWorktreeTarget(targetTemplate); err == nil {
+			worktree := *previous.ManagedWorktree
+			worktree.Target = current
+			previous.ManagedWorktree = &worktree
+			refreshedCheckout, err := c.State.CheckoutForRecord(sessionID, &previous)
+			if err != nil {
+				return none, err
+			}
+			previousManagedWorktree = nil
+			if refreshed := refreshedCheckout.Effective().ManagedWorktree(); refreshed != nil {
+				copied := *refreshed
+				previousManagedWorktree = &copied
+			}
+		}
+	}
+	var upgradedLegacyWorktree *core.ManagedWorktree
+	if !originDelta && !transferringWorkspace && plan == client.ResumePlanInPlace &&
+		len(archiveManifest.Repositories) > 0 && previousManagedWorktree != nil &&
+		previousManagedWorktree.Kind.Equal(core.ManagedCheckoutKindWorktree) {
+		if _, local := previousManagedWorktree.Target.(core.ManagedWorktreeTargetLocal); local {
+			exists, err := managedWorktreeCheckoutExists(executor, previousManagedWorktree)
+			if err != nil {
+				return none, err
+			}
+			if !exists {
+				upgradedClone := upgradeLegacyWorktreeToClone(previousManagedWorktree, sessionID)
+				if err := ensureManagedWorktreeAvailable(executor, &upgradedClone); err != nil {
+					return none, err
+				}
+				upgradedLegacyWorktree = &upgradedClone
+			}
+		}
+	}
+	// A converting resume writes its own archive below, from the accepted
+	// repository's selected network source, and provisioning reads that
+	// one. Every other isolated resume clones what its stored archive names.
+	if !core.IsBareProjectTarget(targetTemplate) && plan != client.ResumePlanRawToWorkspace && !isHistoryCutoffOriginDelta {
+		if _, err := bundleFromManifestForSession(archiveManifest, &previous, &c.Config); err != nil {
+			return none, err
+		}
+	}
+	if plan == client.ResumePlanInPlace && isAttachedCheckout {
+		if projectDirectory, found := checkout.ProjectDirectory(); found {
+			if err := c.validateExistingProjectDirectory(&previous, targetID, projectDirectory, executor); err != nil {
+				return none, fmt.Errorf("raw project is unavailable for resume: %w", err)
+			}
+		}
+	}
+	var conversion resumeConversion
+	switch plan {
+	case client.ResumePlanInPlace:
+	case client.ResumePlanRawToWorkspace:
+		var planned rawToWorkspaceConversion
+		var planErr error
+		switch {
+		case markedHistoryOnly:
+			if historyConversion == nil {
+				planErr = errors.New("missing history-only conversion plan")
+			} else {
+				planned = *historyConversion
+			}
+		case originDelta || lostRawHistoryOnly:
+			planned, planErr = planRawToWorkspaceFromOriginDelta(&previous, archiveManifest, &c.Config, executor)
+		default:
+			planned, planErr = planRawToWorkspaceForSession(&previous, checkout, &c.Config, executor)
+		}
+		if planErr != nil {
+			return none, fmt.Errorf("prepare the raw checkout for its new target: %w", planErr)
+		}
+		conversion = resumeConversionRawToWorkspace{value: &planned}
+	case client.ResumePlanWorkspaceToRaw:
+		planned, err := c.planWorkspaceToRaw(&previous, targetID, originDelta, executor)
+		if err != nil {
+			return none, fmt.Errorf("prepare a checkout for this session: %w", err)
+		}
+		conversion = resumeConversionWorkspaceToRaw{value: planned}
+	default:
+		panic("daemon decision resolved above")
+	}
+	var requests store.SessionResumeOptions
+	if moveOperation == nil {
+		requests = store.SessionResumeOptions{AdditionalMounts: additionalMounts, ResourceAllocation: resourceAllocation, DiscardQueue: discardQueue}
+	} else {
+		requests = store.SessionResumeOptions{AdditionalMounts: nil, ResourceAllocation: nil, DiscardQueue: discardQueue}
+	}
+	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
+		targetTemplate, previous.ResourceAllocation, previous.AdditionalMounts, resourceAllocation, additionalMounts,
+	)
+	if profile.Kind == core.HarnessKindMuse && len(destinationMounts) != 0 {
+		return none, fmt.Errorf("%s ACP supports one workspace root; attached directories are unsupported", profile.Kind.DisplayName())
+	}
+	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(targetTemplate), destinationResourceAllocation); err != nil {
+		return none, err
+	}
+	selectedHost, selectedSize, selectedContainerSizeFound := selectedHostContainerSize(targetTemplate, destinationResourceAllocation)
+	historyHost, historyHostFound := core.MountHistoryHost(targetTemplate)
+	if len(destinationMounts) != 0 && !historyHostFound {
+		return none, errors.New("attached resources are unsupported for this target")
+	}
+	if err := core.ValidateAdditionalMounts(destinationMounts); err != nil {
+		return none, err
+	}
+	historyMounts := slices.Clone(destinationMounts)
+	// Move applies its resolved settings before restore; the retained
+	// source records the settings the shared destination decision dropped.
+	var resumeNotices []string
+	if destinationNotice != nil {
+		resumeNotices = append(resumeNotices, *destinationNotice)
+	} else if moveOperation != nil {
+		if notice, ok := moveDestinationNotice(targetTemplate, moveOperation); ok {
+			resumeNotices = append(resumeNotices, notice)
+		}
+	}
+	if generation, isMirror := selectedSource.(restoreSourceMirror); transientArchive != nil && isMirror {
+		if notice, ok := mirrorRestoreNotice(&generation.value); ok {
+			resumeNotices = append(resumeNotices, notice)
+		}
+		if notice, ok := mirrorMissingRepositoriesNotice(selection.MissingRepositories); ok {
+			resumeNotices = append(resumeNotices, notice)
+		}
+	} else if selectedIsLegacy && len(selection.MissingRepositories) > 0 {
+		resumeNotices = append(resumeNotices, fmt.Sprintf(
+			"The recovery copy did not restore these repositories: %s.",
+			strings.Join(selection.MissingRepositories, ", "),
+		))
+	}
+	if loss != nil && originDelta && plan == client.ResumePlanRawToWorkspace && isAttachedCheckout {
+		resumeNotices = append(resumeNotices, "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.")
+	}
+	if lostRawHistoryOnly {
+		resumeNotices = append(resumeNotices, "The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.")
+	}
+	if rawHistoryOnly && !lostRawHistoryOnly {
+		resumeNotices = append(resumeNotices, "Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.")
+	}
+	if historyOnlyArchive && !isAttachedCheckout {
+		resumeNotices = append(resumeNotices, "Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.")
+	}
+	// The raw-to-workspace notice is written where the conversion snapshot
+	// is taken, because it reports the branch the container arrives on.
+	if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
+		branch := "a detached head"
+		if len(archiveManifest.Repositories) > 0 && archiveManifest.Repositories[0].Metadata.Branch != nil {
+			branch = *archiveManifest.Repositories[0].Metadata.Branch
+		}
+		resumeNotices = append(resumeNotices, fmt.Sprintf(
+			"This session moved out of its %s target and into %s. Its branch %s is now %s.",
+			previous.TargetTemplateID,
+			workspaceToRaw.worktree.WorktreeRoot,
+			branch,
+			workspaceToRaw.worktree.Branch,
+		))
+	}
+	sourceEnvironment, err := store.SessionEnvironment(sessionID)
+	if err != nil {
+		return none, err
+	}
+	if previousManagedWorktree != nil {
+		physicalSource := previous
+		worktree := *previousManagedWorktree
+		physicalSource.ManagedWorktree = &worktree
+		reserved, err := store.ReserveOwnedCheckout(&physicalSource)
+		if err != nil {
+			return none, err
+		}
+		sourceEnvironment = &reserved
+	}
+	managedCheckoutPresent := true
+	if loss != nil && previousManagedWorktree != nil {
+		managedCheckoutPresent = false
+	} else if previousManagedWorktree != nil {
+		managedCheckoutPresent, err = managedWorktreeCheckoutExists(executor, previousManagedWorktree)
+		if err != nil {
+			return none, err
+		}
+	}
+	// A checkout Mjolnir did not retire remains the truth for a raw session.
+	// A retired checkout is recreated from the branch and archive below.
+	if managedCheckoutPresent &&
+		!(originDelta && plan == client.ResumePlanRawToWorkspace) &&
+		!rawHistoryOnly &&
+		previousProjectDirectory != nil {
+		liveCheckout, err := c.State.Checkout(sessionID)
+		if err != nil {
+			return none, err
+		}
+		var recorded *core.RepositoryMetadata
+		if len(archiveManifest.Repositories) > 0 {
+			recorded = &archiveManifest.Repositories[0].Metadata
+		}
+		live, err := rawCheckoutPositionWithCheckout(
+			&previous,
+			liveCheckout,
+			&c.Config,
+			*previousProjectDirectory,
+			// Origin-delta checkpoints store the full symbolic ref.
+			recorded != nil && recorded.OriginDelta != nil,
+			executor,
+		)
+		if err == nil {
+			if notice, ok := rawCheckoutDivergenceNotice(*previousProjectDirectory, recorded, &live); ok {
+				resumeNotices = append(resumeNotices, notice)
+			}
+		} else {
+			// Informational only: a resume must not fail because Mjolnir could
+			// not read where the checkout stands.
+			slog.Warn("could not read the raw checkout position for a resume notice",
+				"session_id", sessionID, "error", alternateErrorText(err))
+		}
+	}
+	// Resolve the worker before compaction costs minutes and paid model
+	// requests, including probing the platform of an existing SSH host. A resume
+	// that could never install a worker fails here rather than after all
+	// that work has been thrown away.
+	workerTarget, err := SessionTarget(&c.Config, previous.BundleID, targetID, executor)
+	if err != nil {
+		return none, err
+	}
+	if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+		return none, err
+	}
+	nativeContinuity, err := c.Config.NativeContinuity(archiveManifest.Session.HarnessKind, archiveManifest.Session.ProfileID, profileID)
+	if err != nil {
+		return none, err
+	}
+	nativeContinuity = nativeContinuity && (transientArchive == nil || checkpoint.ArchiveHoldsNativeConversation(archiveManifest))
+	contextBytes := mjimport.ProfileHandoffBytes(&profile)
+	// Cross-harness compaction is started alongside destination
+	// provisioning below. Clone only the configuration it reads so the
+	// controller can continue owning and mutating its session record.
+	var utilityConfig *core.Config
+	if !nativeContinuity {
+		configCopy := c.Config
+		utilityConfig = &configCopy
+	}
+	var nativePrior *mjimport.PriorCompaction
+	if utilityConfig != nil {
+		var prior mjimport.PriorCompaction
+		var found bool
+		if directSource != nil && moveOperation != nil && moveOperation.SourceSnapshot != nil {
+			nativeSessionID := archiveManifest.Session.NativeSessionID
+			prior, found, err = nativePriorFromTargetWhileCancellable(
+				ctx,
+				sessionID,
+				&directSource.backend,
+				archiveManifest.Session.HarnessKind,
+				&nativeSessionID,
+				canonicalSession,
+				executor,
+			)
+		} else {
+			prior, found, err = nativePriorWhileCancellable(ctx, sessionID, &verifiedArchive, executor)
+		}
+		if err != nil {
+			return none, err
+		}
+		if found {
+			nativePrior = &prior
+		}
+	}
+	discardQueuedPrompts := discardQueue || !nativeContinuity
+	// When this controller archived the session, its durable projection is
+	// already the archive's content. Reading one row decides that; a read
+	// failure or any mismatch rebuilds as before.
+	var storedFrontier *struct {
+		V0 uint64
+		V1 string
+	}
+	if ordinal, digest, found, err := store.MaterializedEventFrontier(sessionID); err != nil {
+		slog.Warn("could not read the stored projection frontier; rebuilding it from the archive",
+			"session_id", sessionID, "error", alternateErrorText(err))
+	} else if found {
+		storedFrontier = &struct {
+			V0 uint64
+			V1 string
+		}{ordinal, digest}
+	}
+	rebuildProjection := transientArchive != nil ||
+		projectionRebuildRequired(storedFrontier, canonicalSession.EventFrontier, canonicalSession.EventFrontierDigest)
+	// Rebuilding the projection is a pure function of the archive and costs
+	// seconds on a long session. Start it now so it runs while the target is
+	// being provisioned; its result is awaited where it was consumed
+	// before, and the writes it feeds have not moved.
+	//
+	// A resume that fails before the result is needed never reads the handle.
+	// The computation still finishes on the blocking pool and its result is
+	// discarded; it owns nothing but its own inputs, so nothing leaks beyond
+	// that CPU.
+	var projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+	if rebuildProjection {
+		projectionBuild = core.SpawnBlocking(func() sessionruntime.Result[core.MaterializedSession] {
+			materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
+			return sessionruntime.Result[core.MaterializedSession]{Value: materialized, Err: err}
+		})
+	}
+	var githubToken *string
+	if raw := worktreeResumeConversionRawToWorkspace(conversion); loss != nil && raw != nil {
+		credentialState, err := rawRecoveryCredentialState(&previous, raw)
+		if err != nil {
+			return none, err
+		}
+		githubToken, err = sessionruntime.TokenForSession(ctx, &c.Config, &credentialState, sessionID)
+		if err != nil {
+			return none, err
+		}
+	} else {
+		githubToken, err = c.githubTokenForSessionOption(ctx, sessionID)
+		if err != nil {
+			return none, err
+		}
+	}
+
+	// A session that leaves a non-container target for a container one is
+	// built a container it never had, so it starts using the per-session
+	// workspace path here if it predates them. A session that already ran
+	// in a container keeps its path: the harness's recorded working
+	// directory has to survive the resume.
+	movingIntoFirstContainer := false
+	if template, ok := c.Config.Targets[targetID]; ok && core.IsContainerTarget(template) {
+		previousTemplate, found := c.Config.Targets[previous.TargetTemplateID]
+		movingIntoFirstContainer = !(found && core.IsContainerTarget(previousTemplate))
+	}
+	var upgradedOriginDeltaClone *core.ManagedWorktree
+	if originDelta && plan == client.ResumePlanInPlace {
+		if worktree := previousManagedWorktree; worktree != nil && worktree.Kind.Equal(core.ManagedCheckoutKindWorktree) {
+			if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+				upgraded := upgradeLegacyWorktreeToClone(worktree, sessionID)
+				if err := ensureManagedWorktreeAvailable(executor, &upgraded); err != nil {
+					return none, err
+				}
+				upgradedOriginDeltaClone = &upgraded
+			}
+		}
+	}
+	// The sync slot remains held and no destination worker exists yet.
+	// Pending re-offers are safe if resume fails: workers dedupe keys.
+	if mirrorMailbox != nil {
+		if err := store.ReofferMirrorMailboxEvents(sessionID, &mirrorMailbox.V0, mirrorMailbox.V1); err != nil {
+			return none, err
+		}
+	}
+
+	record := c.State.Sessions.GetMut(sessionID)
+	if record == nil {
+		return none, fmt.Errorf("unknown session %s", sessionID)
+	}
+	if record.ContainerWorkspace == nil && movingIntoFirstContainer {
+		workspace, err := core.NewContainerWorkspace(sessionID)
+		if err != nil {
+			return none, err
+		}
+		record.ContainerWorkspace = &workspace
+	}
+	record.HarnessKind = profile.Kind
+	record.LastProfile = profileID
+	record.TargetTemplateID = targetID
+	resumeTemplate, found := c.Config.Targets[targetID]
+	if !found {
+		return none, errors.New("resume target disappeared")
+	}
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplateWithGuardian(resumeTemplate, c.Config.Guardian)
+	record.TargetRuntime = &runtimeSettings
+	if machineID, ok := c.Config.TemplateMachineID(targetID); ok {
+		record.MachineID = &machineID
+	} else {
+		record.MachineID = nil
+	}
+	record.ResourceAllocation = destinationResourceAllocation
+	record.AdditionalMounts = destinationMounts
+	record.Target = nil
+	record.NativeSessionID = nil
+	if native, ok := verifiedArchive.nativeSessionToLoad(nativeContinuity); ok {
+		record.NativeSessionID = &native
+	}
+	record.State = core.SessionStateProvisioning
+	record.UpdatedAt = now()
+	record.LastError = nil
+	switch converted := conversion.(type) {
+	case resumeConversionRawToWorkspace:
+		if err := applyRawToWorkspace(record, converted.value); err != nil {
+			return none, err
+		}
+	case resumeConversionWorkspaceToRaw:
+		applyWorkspaceToRaw(record, &converted.value)
+	default:
+		upgraded := upgradedOriginDeltaClone
+		if upgraded == nil {
+			upgraded = upgradedLegacyWorktree
+		}
+		if upgraded != nil {
+			// The clone's path derives from its descriptor.
+			worktree := *upgraded
+			record.ManagedWorktree = &worktree
+			record.ProjectDirectory = nil
+		} else if record.ManagedWorktree != nil && previousManagedWorktree != nil {
+			worktree := *record.ManagedWorktree
+			worktree.Target = previousManagedWorktree.Target
+			record.ManagedWorktree = &worktree
+		}
+	}
+	var resumedProjectDirectory *string
+	if directory, found := record.RecordCheckout().ProjectDirectory(); found {
+		resumedProjectDirectory = &directory
+	}
+	resumedContainerWorkspace := cloneOptionalString(record.ContainerWorkspace)
+	if historyHostFound {
+		c.State.RememberMountSources(historyHost, historyMounts)
+		if err := store.RememberMountSources(historyHost, historyMounts); err != nil {
+			return none, err
+		}
+	}
+	// Resume changes target resources, while titles and drafts remain
+	// owned by their independent writers throughout provisioning.
+	var selectedContainerSize *store.HostContainerSizeChoice
+	if selectedContainerSizeFound {
+		selectedContainerSize = &store.HostContainerSizeChoice{Host: selectedHost, Size: selectedSize}
+	}
+	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), selectedContainerSize, &requests); err != nil {
+		return none, err
+	}
+	onAccepted()
+	if selectedContainerSizeFound {
+		c.State.RememberContainerSize(selectedHost, selectedSize)
+	}
+
+	recreatedManagedWorktree := false
+	// Ephemeral temp directory holding an origin-delta archive for legacy
+	// raw-to-workspace conversion (deleted when this resume finishes; never
+	// replaces `record.checkpoint`).
+	ephemeralConversionDirectory := ""
+	ephemeralConversionArchive := ""
+	directAlreadyTransferred := false
+	remoteOriginDeltaCloneRestore := false
+	result, resultErr := func() (core.MaterializedSession, error) {
+		if originDelta {
+			if isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace {
+				// Provisioning clones from the origin/bundle; restore_into_target
+				// then applies the origin-delta snapshot into the workspace.
+			} else if plan == client.ResumePlanWorkspaceToRaw {
+				// Handled in the WorkspaceToRaw conversion block below.
+			} else if upgradedOriginDeltaClone != nil {
+				outcome, err := restoreManagedCloneOriginDelta(executor, upgradedOriginDeltaClone, archivePath, archiveManifest)
+				if err != nil {
+					return none, err
+				}
+				switch outcome := outcome.(type) {
+				case managedCloneRestoreOutcomeRestoredLocally:
+					resumeNotices = append(resumeNotices, outcome.value...)
+				case managedCloneRestoreOutcomeSeededForRemoteRestore:
+					remoteOriginDeltaCloneRestore = true
+				}
+			} else if previousManagedWorktree != nil {
+				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest)
+				if err != nil {
+					return none, err
+				}
+				switch outcome := outcome.(type) {
+				case managedCloneRestoreOutcomeRestoredLocally:
+					resumeNotices = append(resumeNotices, outcome.value...)
+				case managedCloneRestoreOutcomeSeededForRemoteRestore:
+					remoteOriginDeltaCloneRestore = true
+				}
+				recreatedManagedWorktree = true
+			} else if isAttachedCheckout {
+				// Raw checkout resuming in place: the existing checkout is authoritative.
+			} else {
+				// ManagedWorkspace resuming in place: provisioning clones from origin;
+				// restore_into_target applies the origin-delta snapshot.
+			}
+		} else if upgradedLegacyWorktree != nil {
+			if historyOnlyArchive {
+				freshHead, restored, err := restoreManagedCloneFreshHead(executor, upgradedLegacyWorktree)
+				if err != nil {
+					return none, err
+				}
+				if restored {
+					if err := c.recordFreshManagedCloneHead(sessionID, freshHead); err != nil {
+						return none, err
+					}
+					recreatedManagedWorktree = true
+				}
+			} else {
+				notices, err := restoreLegacyWorktreeAsManagedClone(executor, upgradedLegacyWorktree, archivePath, archiveManifest, nil)
+				if err != nil {
+					return none, err
+				}
+				resumeNotices = append(resumeNotices, notices...)
+			}
+		} else if worktree := previousManagedWorktree; worktree != nil {
+			if !transferringWorkspace && plan == client.ResumePlanRawToWorkspace && len(archiveManifest.Repositories) > 0 {
+				// Legacy managed checkout (Worktree or Clone) already
+				// retired: base commit was verified on origin before
+				// acceptance; provisioning clones origin and
+				// restore_into_target applies the original legacy archive
+				// directly (preserving archived untracked files & stashes).
+			} else {
+				if historyOnlyArchive && worktree.Kind == core.ManagedCheckoutKindClone {
+					freshHead, restored, err := restoreManagedCloneFreshHead(executor, worktree)
+					if err != nil {
+						return none, err
+					}
+					recreatedManagedWorktree = false
+					if restored {
+						if err := c.recordFreshManagedCloneHead(sessionID, freshHead); err != nil {
+							return none, err
+						}
+						recreatedManagedWorktree = true
+					}
+				} else {
+					recreatedManagedWorktree, err = restoreManagedWorktree(executor, worktree)
+					if err != nil {
+						return none, err
+					}
+				}
+				if !transferringWorkspace && recreatedManagedWorktree && plan == client.ResumePlanRawToWorkspace {
+					var notices []string
+					if worktree.Kind == core.ManagedCheckoutKindClone {
+						notices, err = checkpoint.RestoreSingleRepositoryIntoCheckout(archivePath, worktree.WorktreeRoot, checkpoint.SystemGit{})
+					} else {
+						notices, err = checkpoint.RestoreSingleRepositoryOntoBranch(archivePath, worktree.WorktreeRoot, worktree.Branch, checkpoint.SystemGit{})
+					}
+					if err != nil {
+						return none, err
+					}
+					resumeNotices = append(resumeNotices, notices...)
+				}
+			}
+		}
+		// The record already names the worktree, so a failure here rolls
+		// back through the same path that cleans up a new session's.
+		if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
+			if originDelta {
+				receivedLocalKeep := false
+				localRestoreArchive := archivePath
+				_, localTarget := workspaceToRaw.worktree.Target.(core.ManagedWorktreeTargetLocal)
+				if localTarget && moveOperation != nil && directSource != nil && moveOperation.SourceSnapshot != nil {
+					// Moving into LocalBare: stream the archive + `.mj/keep/`
+					// straight into the local destination worker root first so
+					// `restore_managed_clone_origin_delta` reads it locally.
+					localWorkerRoot := core.CurrentDataLayout().WorkerRoot(sessionID)
+					if err := c.reserveProvisioningTarget(sessionID, core.TargetLocatorLocalBare{WorkerRoot: localWorkerRoot}); err != nil {
+						return none, err
+					}
+					localDestLocator, localWorkerRootString, err := c.workerPlacement(ctx, sessionID)
+					if err != nil {
+						return none, err
+					}
+					// This bootstrap makes receive-move-stream available. The
+					// final staging pass owns the profile published at cutover.
+					if _, _, err := c.prepareWorkerFiles(
+						ctx,
+						sessionID,
+						&localDestLocator,
+						localWorkerRootString,
+						executor,
+						workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession},
+					); err != nil {
+						return none, err
+					}
+					localArchive := core.Join(localWorkerRoot, "restore.hel.zip")
+					// The clone path must stay absent until Git restore
+					// publishes it. Stage keep on the same filesystem.
+					stagedKeep := managedCloneMoveKeepStage(&workspaceToRaw.worktree)
+					core.MoveMachineStep(moveOperation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCapturePublished})
+					moveOperation.UpdatedAt = now()
+					if err := store.SaveMoveOperation(moveOperation); err != nil {
+						return none, err
+					}
+					receipt, err := transferMoveSnapshotToDestination(
+						moveOperation,
+						&directSource.backend,
+						directSource.workerRoot,
+						&localDestLocator,
+						localWorkerRootString,
+						localArchive,
+						directSource.keepDir,
+						&stagedKeep,
+						executor,
+					)
+					if err != nil {
+						return none, err
+					}
+					receivedLocalKeep = receipt.KeepBytes > 0
+					directAlreadyTransferred = true
+					localRestoreArchive = localArchive
+				}
+				outcome, err := restoreManagedCloneOriginDelta(executor, &workspaceToRaw.worktree, localRestoreArchive, archiveManifest)
+				if err != nil {
+					return none, err
+				}
+				switch outcome := outcome.(type) {
+				case managedCloneRestoreOutcomeRestoredLocally:
+					resumeNotices = append(resumeNotices, outcome.value...)
+				case managedCloneRestoreOutcomeSeededForRemoteRestore:
+					remoteOriginDeltaCloneRestore = true
+				}
+				if receivedLocalKeep {
+					if err := publishManagedCloneMoveKeep(&workspaceToRaw.worktree, sessionID); err != nil {
+						return none, err
+					}
+				}
+			} else {
+				if workspaceToRaw.reuseExistingBranch {
+					recoveryRef, err := preserveRetainedManagedWorktreeBranch(executor, &workspaceToRaw.worktree)
+					if err != nil {
+						return none, err
+					}
+					if _, err := restoreManagedWorktree(executor, &workspaceToRaw.worktree); err != nil {
+						return none, err
+					}
+					resumeNotices = append(resumeNotices, fmt.Sprintf(
+						"Before restoring this session's retained branch, Mjolnir preserved its tip at %s.",
+						recoveryRef,
+					))
+				} else {
+					if err := createManagedWorktree(executor, &workspaceToRaw.worktree, nil, primaryCheckoutRequirementAny); err != nil {
+						return none, err
+					}
+				}
+				if transferringWorkspace {
+					// Move installs its separately verified Git/file transfer below.
+				} else if workspaceToRaw.worktree.Kind == core.ManagedCheckoutKindClone {
+					notices, err := checkpoint.RestoreSingleRepositoryIntoCheckout(archivePath, workspaceToRaw.worktree.WorktreeRoot, checkpoint.SystemGit{})
+					if err != nil {
+						return none, err
+					}
+					resumeNotices = append(resumeNotices, notices...)
+				} else {
+					notices, err := checkpoint.RestoreSingleRepositoryOntoBranch(archivePath, workspaceToRaw.worktree.WorktreeRoot, workspaceToRaw.worktree.Branch, checkpoint.SystemGit{})
+					if err != nil {
+						return none, err
+					}
+					resumeNotices = append(resumeNotices, notices...)
+				}
+			}
+		}
+		// A legacy local raw checkout becomes an isolated workspace by
+		// capturing an origin-delta snapshot directly from the untouched
+		// raw checkout, without replacing `record.checkpoint`.
+		if rawToWorkspace := worktreeResumeConversionRawToWorkspace(conversion); rawToWorkspace != nil &&
+			!transferringWorkspace && !originDelta && !rawHistoryOnly && previousManagedWorktree == nil {
+			if rawToWorkspace.retire != nil {
+				return none, errors.New("cannot run raw-checkout conversion when retiring a managed checkout")
+			}
+			if err := func() error {
+				captured, err := captureLegacyRawCheckoutSnapshot(
+					rawToWorkspace.checkout,
+					rawToWorkspace.repositoryID,
+					&rawToWorkspace.source,
+					rawToWorkspace.destination,
+					checkpoint.SystemGit{},
+				)
+				if err != nil {
+					return fmt.Errorf("snapshot the host checkout for its new target: %w", err)
+				}
+				// The snapshot's pack lives in a temporary directory that the
+				// conversion archive reads below.
+				defer func() {
+					if err := captured.cleanup(); err != nil {
+						slog.Warn("could not remove the raw conversion snapshot", "session_id", sessionID, "error", alternateErrorText(err))
+					}
+				}()
+				conversionCheckout := rawToWorkspace.checkout
+				if previousProjectDirectory != nil {
+					conversionCheckout = *previousProjectDirectory
+				}
+				resumeNotices = append(resumeNotices, conversionNotice(
+					targetID,
+					conversionCheckout,
+					captured.repository.Metadata.Branch,
+					rawToWorkspace.retire,
+				))
+				if rawToWorkspace.retire == nil && len(captured.untrackedPaths) > 0 {
+					resumeNotices = append(resumeNotices, fmt.Sprintf(
+						"Untracked files were not copied and remain in %s: %s",
+						rawToWorkspace.checkout,
+						strings.Join(captured.untrackedPaths, ", "),
+					))
+				}
+				tempDirectory, err := os.MkdirTemp("", ".tmp*")
+				if err != nil {
+					return fmt.Errorf("create temporary directory for legacy raw conversion: %w", err)
+				}
+				ephemeralConversionDirectory = tempDirectory
+				ephemeralConversionArchive = filepath.Join(tempDirectory, "conversion.hel.zip")
+				ephemeralMetadata, err := conversionCheckpoint(archivePath, captured.repository, ephemeralConversionArchive)
+				if err != nil {
+					return err
+				}
+				c.State.Sessions.GetMut(sessionID).Checkpoint = &ephemeralMetadata
+				return nil
+			}(); err != nil {
+				return none, err
+			}
+		}
+		var utilityHandoff *string
+		if err := func() error {
+			provisioning := newResumePhaseTimer(sessionID, "provision destination")
+			defer provisioning.Drop()
+			var moveManifest *core.ArchiveManifest
+			if transferringWorkspace || (transientArchive != nil && ephemeralConversionDirectory == "") {
+				moveManifest = archiveManifest
+			}
+			if utilityConfig != nil {
+				handoff, err := provisionWithCrossHarnessHandoff(
+					ctx,
+					c,
+					sessionID,
+					executor,
+					githubToken,
+					utilityConfig,
+					canonicalSession,
+					nativePrior,
+					contextBytes,
+					moveManifest,
+				)
+				if err != nil {
+					return fmt.Errorf("prepare the cross-harness destination: %w", err)
+				}
+				utilityHandoff = &handoff
+				return nil
+			}
+			return c.provisionSessionWithFailureDisposition(
+				ctx,
+				sessionID,
+				executor,
+				githubToken,
+				provisioningFailureDispositionPreserve,
+				repositorySeedRestore{value: moveManifest},
+			)
+		}(); err != nil {
+			return none, err
+		}
+		if ephemeralConversionDirectory != "" {
+			// Provisioning has read the ephemeral conversion metadata;
+			// restore the durable checkpoint on the in-memory record
+			// before restore_into_target or any later persistence runs.
+			c.State.Sessions.GetMut(sessionID).Checkpoint = previous.Checkpoint
+		}
+		var restoreRepositories bool
+		switch {
+		case lostRawHistoryOnly:
+			restoreRepositories = false
+		case originDelta:
+			restoreRepositories = isHistoryCutoffOriginDelta ||
+				plan == client.ResumePlanRawToWorkspace ||
+				remoteOriginDeltaCloneRestore ||
+				(plan == client.ResumePlanInPlace &&
+					resumedProjectDirectory == nil &&
+					previousManagedWorktree == nil &&
+					!isAttachedCheckout)
+		default:
+			restoreRepositories = upgradedLegacyWorktree == nil &&
+				((resumedProjectDirectory == nil && conversion == nil) ||
+					plan == client.ResumePlanRawToWorkspace ||
+					(recreatedManagedWorktree && plan == client.ResumePlanInPlace))
+		}
+		// A legacy raw-to-workspace conversion restores the ephemeral
+		// origin-delta archive captured from the untouched raw checkout.
+		restoredArchive := archivePath
+		if ephemeralConversionDirectory != "" {
+			restoredArchive = ephemeralConversionArchive
+		}
+		var moveTransfer *moveDirectTransfer
+		if moveOperation != nil && directSource != nil {
+			var destKeepDir *string
+			if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
+				keepDir, err := checkpoint.SessionKeepDir(workspaceToRaw.worktree.WorktreeRoot, sessionID)
+				if err != nil {
+					return none, err
+				}
+				destKeepDir = &keepDir
+			}
+			moveTransfer = &moveDirectTransfer{
+				Operation:          moveOperation,
+				SourceBackend:      directSource.backend,
+				SourceWorkerRoot:   directSource.workerRoot,
+				SourceKeepDir:      directSource.keepDir,
+				DestKeepDir:        destKeepDir,
+				AlreadyTransferred: directAlreadyTransferred,
+			}
+		}
+		queuePolicyOverride := QueuePolicyImport
+		if transferringWorkspace {
+			queuePolicyOverride = QueuePolicySuppress
+		}
+		var retireAfterReady *store.EnvironmentRecord
+		if raw := worktreeResumeConversionRawToWorkspace(conversion); !transferringWorkspace && raw != nil && raw.retire != nil {
+			retireAfterReady = sourceEnvironment
+		}
+		return c.restoreIntoTarget(
+			ctx,
+			sessionID,
+			syncExclusion,
+			restoreIntoTarget{
+				Profile:                   &profile,
+				Archive:                   &verifiedArchive,
+				RestoredArchive:           restoredArchive,
+				ResumedProjectDirectory:   resumedProjectDirectory,
+				ResumedContainerWorkspace: resumedContainerWorkspace,
+				RestoreRepositories:       restoreRepositories,
+				NativeContinuity:          nativeContinuity,
+				DiscardQueuedPrompts:      discardQueuedPrompts,
+				ReplayQueue:               !discardQueue,
+				QueuePolicyOverride:       queuePolicyOverride,
+				MoveTransfer:              moveTransfer,
+				UtilityHandoff:            utilityHandoff,
+				ProjectionBuild:           projectionBuild,
+				ResumeNotices:             resumeNotices,
+				IncludeInPlaceSubagents:   false,
+				InstallAttachedResources:  true,
+				WorkerRootReset:           workerRootResetFreshTarget{},
+				RetireAfterReady:          retireAfterReady,
+			},
+			executor,
+		)
+	}()
+	if ephemeralConversionDirectory != "" {
+		if record := c.State.Sessions.GetMut(sessionID); record != nil {
+			// Restore the durable checkpoint on every exit path (including a
+			// provisioning error before the post-provision restore above) so
+			// failure handlers never persist the deleted temp archive path.
+			record.Checkpoint = previous.Checkpoint
+		}
+		if err := os.RemoveAll(ephemeralConversionDirectory); err != nil {
+			slog.Warn("could not remove the temporary conversion archive",
+				"session_id", sessionID, "path", ephemeralConversionDirectory, "error", alternateErrorText(err))
+		}
+	}
+	if resultErr == nil {
+		if loss != nil && sourceEnvironment != nil {
+			if _, _, err := retireOwnedEnvironmentWithLoss(
+				ctx,
+				*sourceEnvironment,
+				&c.Config,
+				executor,
+				BranchDispositionKeep,
+				CheckoutDispositionRemove,
+				cloneRetirementPrerequisiteNone,
+				loss,
+			); err != nil {
+				return none, err
+			}
+		}
+		// A full restore recreated the environment on a fresh target;
+		// any in-place Move that named the old worker is dead.
+		if err := c.retireDeadInPlaceMove(
+			sessionID,
+			"Resume restored the session from its recovery copy, so its in-place Move was cancelled.",
+		); err != nil {
+			return none, err
+		}
+		latest, err := store.LoadSessionRecord(sessionID)
+		if err != nil {
+			return none, err
+		}
+		if latest == nil {
+			return none, errors.New("resumed session disappeared")
+		}
+		record := c.State.Sessions.GetMut(sessionID)
+		record.Checkpoint = latest.Checkpoint
+		record.ResourceAllocation = latest.ResourceAllocation
+		record.AdditionalMounts = latest.AdditionalMounts
+		return result, nil
+	}
+	if moveOperation == nil {
+		hasBootOwner, err := c.resumeRuntimeHasBootOwner(sessionID)
+		if err != nil {
+			return none, err
+		}
+		if hasBootOwner {
+			failure, err := c.keepStartedResumeAfterFailure(sessionID, resultErr)
+			if err != nil {
+				return none, err
+			}
+			return none, failure
+		}
+	}
+	// Put back whatever this resume wrote to the durable
+	// projection, including the failed worker's own lines.
+	restoreProjectionAfterFailedResume(sessionID, canonicalSession, discardQueuedPrompts)
+	if moveOperation != nil {
+		CleanupLocalMoveKeyFiles(moveOperation.GrantedKeys)
+	}
+	failure, err := c.RollbackFailedResume(
+		ctx,
+		sessionID,
+		&previous,
+		sourceEnvironment,
+		recreatedManagedWorktree,
+		resultErr,
+		executor,
+	)
+	if err != nil {
+		return none, err
+	}
+	return none, failure
 }
 
 func (c *Controller) resumeRuntimeHasBootOwner(sessionID string) (bool, error) {
