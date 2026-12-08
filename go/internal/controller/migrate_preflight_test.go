@@ -1,0 +1,527 @@
+// Port of the `#[cfg(test)]` module of mj-controller/src/migrate/preflight.rs.
+
+package controller
+
+import (
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T) {
+	root := t.TempDir()
+	oldHome := filepath.Join(root, "old-home")
+	newHome := filepath.Join(root, "new-home")
+	oldData := filepath.Join(root, "old-data")
+	oldConfig := filepath.Join(oldHome, ".config/mjolnir")
+	newData := filepath.Join(root, "new-data")
+	newConfig := filepath.Join(newHome, ".config/mjolnir")
+	profileHome := filepath.Join(oldHome, ".codex-personal")
+	requireNoError(t, os.MkdirAll(filepath.Join(profileHome, "skills/.system"), 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(profileHome, "auth.json"), []byte(`{"refresh_token":"keep"}`), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(profileHome, "skills/.system/owned"), []byte("owned"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(profileHome, "history.jsonl"), []byte("history"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(profileHome, "custom-user-file"), []byte("custom"), 0o666))
+	opencodeHome := filepath.Join(oldHome, ".opencode-personal")
+	requireNoError(t, os.MkdirAll(filepath.Join(opencodeHome, ".data/opencode"), 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(opencodeHome, ".data/opencode/auth.json"), []byte("auth"), 0o666))
+	requireNoError(t, os.MkdirAll(filepath.Join(oldHome, ".secrets"), 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(oldHome, ".secrets/token"), []byte("private"), 0o666))
+	requireNoError(t, os.MkdirAll(filepath.Join(oldData, "sessions/one"), 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(oldData, "sessions/one/attachments.deleted"), nil, 0o666))
+	project := filepath.Join(root, "project")
+	requireNoError(t, os.MkdirAll(project, 0o777))
+	session := store.TestSession("one", "project")
+	session.ProjectDirectory = &project
+	session.Checkpoint = nil
+	dbPath := filepath.Join(oldData, "mj.sqlite3")
+	requireNoError(t, store.SaveSessionTo(dbPath, &session))
+	connection, err := store.OpenConnection(dbPath)
+	requireNoError(t, err)
+	defer connection.Close()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"personal": core.NewHarnessProfile(core.HarnessKindCodex, profileHome),
+		"shared":   core.NewHarnessProfile(core.HarnessKindCodex, profileHome),
+		"opencode": core.NewHarnessProfile(core.HarnessKindOpenCode, opencodeHome),
+		"missing":  core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(oldHome, "missing")),
+		"managed":  core.NewHarnessProfile(core.HarnessKindCodex, core.HarnessKindCodex.ManagedProfileHomeIn(oldConfig, "managed")),
+	}
+	token := filepath.Join(oldHome, ".secrets/token")
+	config.Github.SessionTokenPath = &token
+	inspect := func() (MigrationPreflight, error) {
+		return InspectPreflight(connection, &config, oldData, oldConfig, oldHome, newHome, newData, newConfig, "192.0.2.1",
+			func(path string) (bool, error) {
+				_, err := os.Lstat(path)
+				return err == nil, nil
+			})
+	}
+	preflight, err := inspect()
+	requireNoError(t, err)
+	if len(preflight.Preconditions.Blockers) != 0 {
+		t.Fatalf("blockers = %q", preflight.Preconditions.Blockers)
+	}
+	if !slices.ContainsFunc(preflight.DataEntries, func(entry ClassifiedEntry) bool {
+		return entry.Path == "sessions/one/attachments.deleted" &&
+			entry.Classification == core.Classification{Kind: core.ClassificationKnown, Action: core.MigrateActionCopy}
+	}) {
+		t.Fatalf("data entries = %+v", preflight.DataEntries)
+	}
+	count := 0
+	for _, entry := range preflight.HomeCopies {
+		if entry.Source == profileHome {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("copies of the profile home = %d, want 1", count)
+	}
+	if !slices.ContainsFunc(preflight.HomeCopies, func(entry HomeCopy) bool { return entry.Source == opencodeHome }) {
+		t.Fatal("the OpenCode home is not copied")
+	}
+	if slices.ContainsFunc(preflight.HomeCopies, func(entry HomeCopy) bool {
+		return core.PathStartsWith(entry.Source, opencodeHome) && entry.Source != opencodeHome
+	}) {
+		t.Fatal("a path inside the OpenCode home is copied separately")
+	}
+	for _, file := range []string{"history.jsonl", "custom-user-file", "skills/.system/owned"} {
+		if _, err := os.Stat(filepath.Join(profileHome, file)); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(preflight.HomeCopies, func(copy HomeCopy) bool {
+			return core.PathStartsWith(filepath.Join(profileHome, file), copy.Source)
+		}) {
+			t.Fatalf("%s is not under a copied home", file)
+		}
+	}
+	if !slices.ContainsFunc(preflight.Warnings, func(warning string) bool {
+		return strings.Contains(warning, "home does not exist on source")
+	}) {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	if !slices.ContainsFunc(preflight.HomeCopies, func(entry HomeCopy) bool {
+		return entry.Destination == filepath.Join(newHome, ".secrets/token") && entry.Private
+	}) {
+		t.Fatalf("home copies = %+v", preflight.HomeCopies)
+	}
+	if !slices.ContainsFunc(preflight.HomeCopies, func(entry HomeCopy) bool { return entry.Source == profileHome }) {
+		t.Fatal("the profile home is not copied")
+	}
+	if !slices.ContainsFunc(preflight.Warnings, func(warning string) bool { return strings.Contains(warning, "IP literal") }) {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	requireNoError(t, os.MkdirAll(filepath.Join(newHome, ".codex-personal"), 0o777))
+	_, err = inspect()
+	requireErrorContains(t, err, "destination path already exists")
+	requireNoError(t, os.Remove(filepath.Join(newHome, ".codex-personal")))
+	resource := filepath.Join(oldConfig, "ec2/operation/resources.json")
+	requireNoError(t, os.MkdirAll(filepath.Dir(resource), 0o777))
+	requireNoError(t, os.WriteFile(resource, []byte(`{"state":"preparing"}`), 0o666))
+	_, err = inspect()
+	requireErrorContains(t, err, "preparation is unfinished")
+	requireNoError(t, os.WriteFile(resource, []byte("{"), 0o666))
+	_, err = inspect()
+	requireErrorContains(t, err, "parse EC2 resource record")
+}
+
+func TestPreflightRequiresExternalCredentialsAndCopiesHomeSSHIdentities(t *testing.T) {
+	root := t.TempDir()
+	oldHome := filepath.Join(root, "home-a")
+	newHome := filepath.Join(root, "home-b")
+	data := filepath.Join(root, "data")
+	requireNoError(t, os.MkdirAll(filepath.Join(oldHome, ".ssh"), 0o777))
+	requireNoError(t, os.MkdirAll(data, 0o777))
+	for _, key := range []string{"id", "other", "tilde"} {
+		requireNoError(t, os.WriteFile(filepath.Join(oldHome, ".ssh", key), []byte("key"), 0o666))
+	}
+	db := filepath.Join(data, "mj.sqlite3")
+	recorded := store.TestSession("one", "project")
+	recorded.Target = core.TargetLocatorSshBare{Host: "historical", Workspace: "/work/one", WorkerID: nil}
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtimeSettings.Kind = "ssh-bare"
+	missingHistorical := filepath.Join(oldHome, ".ssh/missing-historical")
+	runtimeSettings.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{
+		Host:         "historical",
+		User:         nil,
+		IdentityFile: &missingHistorical,
+		ExtraArgs:    []string{"-i", filepath.Join(root, "outside/missing-historical")},
+	}}
+	recorded.TargetRuntime = &runtimeSettings
+	requireNoError(t, store.SaveSessionTo(db, &recorded))
+	connection, err := store.OpenConnection(db)
+	requireNoError(t, err)
+	defer connection.Close()
+	external := filepath.Join(root, "outside")
+	config := core.DefaultConfig()
+	inspect := func(config *core.Config, destinationPresent bool) (MigrationPreflight, error) {
+		return InspectPreflight(connection, config, data, filepath.Join(oldHome, "config"), oldHome, newHome,
+			filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source",
+			func(path string) (bool, error) {
+				return destinationPresent && core.PathStartsWith(path, external), nil
+			})
+	}
+	hasWarning := func(preflight MigrationPreflight, text string) bool {
+		return slices.ContainsFunc(preflight.Warnings, func(warning string) bool { return strings.Contains(warning, text) })
+	}
+	config.Profiles = map[string]core.HarnessProfile{
+		"external": core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(external, "profile")),
+	}
+	_, err = inspect(&config, false)
+	requireErrorContains(t, err, "profile external home is absent")
+	preflight, err := inspect(&config, true)
+	requireNoError(t, err)
+	if !hasWarning(preflight, "outside source HOME") {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	config.Profiles = map[string]core.HarnessProfile{}
+	externalToken := filepath.Join(external, "token")
+	config.Github.SessionTokenPath = &externalToken
+	_, err = inspect(&config, false)
+	requireErrorContains(t, err, "GitHub session token is absent")
+	preflight, err = inspect(&config, true)
+	requireNoError(t, err)
+	if !hasWarning(preflight, "GitHub session token is outside") {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	config.Github.SessionTokenPath = nil
+	config.Github.App = &core.GithubAppConfig{
+		AppID:              1,
+		PrivateKeyPath:     filepath.Join(external, "app"),
+		Installations:      nil,
+		SessionPermissions: nil,
+		TokenPermissions:   nil,
+	}
+	_, err = inspect(&config, false)
+	requireErrorContains(t, err, "GitHub App key is absent")
+	preflight, err = inspect(&config, true)
+	requireNoError(t, err)
+	if !hasWarning(preflight, "GitHub App key is outside") {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	config.Github.App = nil
+	machine, err := core.NewMachineID("ssh")
+	requireNoError(t, err)
+	externalKey := filepath.Join(external, "key")
+	config.Machines[machine] = core.MachineSsh{
+		SSH: core.SshConnection{
+			Host:         "host",
+			User:         nil,
+			IdentityFile: &externalKey,
+			ExtraArgs:    nil,
+		},
+		WorkspacePrefix: ".local/workspaces",
+	}
+	_, err = inspect(&config, false)
+	requireErrorContains(t, err, "configured SSH identity is absent")
+	preflight, err = inspect(&config, true)
+	requireNoError(t, err)
+	if !hasWarning(preflight, "SSH identity outside") {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	identity := filepath.Join(oldHome, ".ssh/id")
+	config.Machines[machine] = core.MachineSsh{
+		SSH: core.SshConnection{
+			Host:         "host",
+			User:         nil,
+			IdentityFile: &identity,
+			ExtraArgs:    []string{"-i", filepath.Join(oldHome, ".ssh/other"), "-i~/.ssh/tilde"},
+		},
+		WorkspacePrefix: ".local/workspaces",
+	}
+	preflight, err = inspect(&config, false)
+	requireNoError(t, err)
+	if !hasWarning(preflight, "historical SSH identity does not exist or is not a regular file on source") {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	if !hasWarning(preflight, "historical SSH identity is absent on destination") {
+		t.Fatalf("warnings = %q", preflight.Warnings)
+	}
+	for _, key := range []string{"id", "other", "tilde"} {
+		if !slices.ContainsFunc(preflight.HomeCopies, func(copy HomeCopy) bool {
+			return copy.Private && copy.Source == filepath.Join(oldHome, ".ssh", key) &&
+				copy.Destination == filepath.Join(newHome, ".ssh", key)
+		}) {
+			t.Fatalf("no private copy of %s in %+v", key, preflight.HomeCopies)
+		}
+	}
+	_, err = InspectPreflight(connection, &config, data, filepath.Join(oldHome, "config"), oldHome, newHome,
+		filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source",
+		func(path string) (bool, error) { return path == filepath.Join(newHome, ".ssh/id"), nil })
+	requireErrorContains(t, err, "destination path already exists")
+	missingToken := filepath.Join(oldHome, "missing-token")
+	config.Github.SessionTokenPath = &missingToken
+	_, err = inspect(&config, false)
+	requireErrorContains(t, err, "does not exist or is not a regular file on source")
+}
+
+func TestPreflightFollowsCredentialSymlinksAndDistinguishesNestedConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("credential symlinks are Unix only")
+	}
+	root := t.TempDir()
+	oldHome := filepath.Join(root, "old-home")
+	newHome := filepath.Join(root, "new-home")
+	oldConfig := filepath.Join(oldHome, ".config/mjolnir")
+	data := filepath.Join(root, "data")
+	requireNoError(t, os.MkdirAll(filepath.Join(oldHome, ".ssh"), 0o777))
+	requireNoError(t, os.MkdirAll(filepath.Join(oldHome, "secrets"), 0o777))
+	requireNoError(t, os.MkdirAll(data, 0o777))
+	target := filepath.Join(oldHome, "secrets/actual")
+	requireNoError(t, os.WriteFile(target, []byte("credential"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(oldHome, "secrets/app.pem"), []byte("pem"), 0o666))
+	token := filepath.Join(oldHome, "secrets/token")
+	identity := filepath.Join(oldHome, ".ssh/key")
+	requireNoError(t, os.Symlink(target, token))
+	requireNoError(t, os.Symlink(target, identity))
+	db := filepath.Join(data, "mj.sqlite3")
+	session := store.TestSession("one", "project")
+	requireNoError(t, store.SaveSessionTo(db, &session))
+	connection, err := store.OpenConnection(db)
+	requireNoError(t, err)
+	defer connection.Close()
+	config := core.DefaultConfig()
+	tokenPath := "~/secrets/token"
+	config.Github.SessionTokenPath = &tokenPath
+	config.Github.App = &core.GithubAppConfig{
+		AppID:              1,
+		PrivateKeyPath:     "~/secrets/app.pem",
+		Installations:      nil,
+		SessionPermissions: nil,
+		TokenPermissions:   nil,
+	}
+	machine, err := core.NewMachineID("ssh")
+	requireNoError(t, err)
+	setIdentity := func(path string) {
+		config.Machines[machine] = core.MachineSsh{
+			SSH: core.SshConnection{
+				Host:         "remote",
+				User:         nil,
+				IdentityFile: &path,
+				ExtraArgs:    nil,
+			},
+			WorkspacePrefix: ".local/workspaces",
+		}
+	}
+	setIdentity(identity)
+	inspect := func(config *core.Config) (MigrationPreflight, error) {
+		return InspectPreflight(connection, config, data, oldConfig, oldHome, newHome,
+			filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source",
+			func(string) (bool, error) { return false, nil })
+	}
+	preflight, err := inspect(&config)
+	requireNoError(t, err)
+	for _, expected := range []struct{ source, destination string }{
+		{token, filepath.Join(newHome, "secrets/token")},
+		{filepath.Join(oldHome, "secrets/app.pem"), filepath.Join(newHome, "secrets/app.pem")},
+		{identity, filepath.Join(newHome, ".ssh/key")},
+	} {
+		if !slices.ContainsFunc(preflight.HomeCopies, func(entry HomeCopy) bool {
+			return entry.Source == expected.source && entry.Destination == expected.destination && entry.Private
+		}) {
+			t.Fatalf("no private copy of %s to %s in %+v", expected.source, expected.destination, preflight.HomeCopies)
+		}
+	}
+	requireNoError(t, os.Remove(token))
+	requireNoError(t, os.Symlink(filepath.Join(oldHome, "missing"), token))
+	_, err = inspect(&config)
+	requireErrorContains(t, err, "GitHub session token")
+	config.Github.SessionTokenPath = nil
+	requireNoError(t, os.Remove(identity))
+	requireNoError(t, os.Symlink(filepath.Join(oldHome, "missing"), identity))
+	_, err = inspect(&config)
+	requireErrorContains(t, err, "configured SSH identity")
+	configKey := filepath.Join(oldConfig, "keys/id")
+	setIdentity(configKey)
+	_, err = inspect(&config)
+	requireErrorContains(t, err, "configured SSH identity")
+	requireNoError(t, os.MkdirAll(filepath.Dir(configKey), 0o777))
+	requireNoError(t, os.WriteFile(configKey, []byte("key"), 0o666))
+	preflight, err = inspect(&config)
+	requireNoError(t, err)
+	if slices.ContainsFunc(preflight.HomeCopies, func(copy HomeCopy) bool { return copy.Source == configKey }) {
+		t.Fatalf("a key inside the configuration directory is copied separately: %+v", preflight.HomeCopies)
+	}
+	nestedKey := filepath.Join(oldConfig, "instances/other/key")
+	requireNoError(t, os.MkdirAll(filepath.Dir(nestedKey), 0o777))
+	requireNoError(t, os.WriteFile(nestedKey, []byte("nested"), 0o666))
+	setIdentity(nestedKey)
+	preflight, err = inspect(&config)
+	requireNoError(t, err)
+	if !slices.ContainsFunc(preflight.HomeCopies, func(copy HomeCopy) bool { return copy.Source == nestedKey && copy.Private }) {
+		t.Fatalf("home copies = %+v", preflight.HomeCopies)
+	}
+	setIdentity(filepath.Join(oldHome, ".ssh"))
+	_, err = inspect(&config)
+	requireErrorContains(t, err, "not a regular file")
+	// A credential symlink inside the config root is sent dereferenced.
+	linkedKey := filepath.Join(oldConfig, "keys/linked")
+	requireNoError(t, os.Symlink(target, linkedKey))
+	setIdentity(linkedKey)
+	idPath := filepath.Join(oldConfig, "keys/id")
+	config.Github.SessionTokenPath = &idPath
+	preflight, err = inspect(&config)
+	requireNoError(t, err)
+	if !maps.Equal(preflight.DereferenceConfigPaths, map[string]struct{}{"keys/linked": {}}) {
+		t.Fatalf("dereference_config_paths = %v", preflight.DereferenceConfigPaths)
+	}
+	// `$HOME/../shared` starts with the home path but is outside it.
+	escaped := core.PathPush(oldHome, "../shared-credential")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "shared-credential"), []byte("shared"), 0o666))
+	setIdentity(escaped)
+	// Outside HOME means it must already exist on B, not be copied under B's HOME.
+	_, err = inspect(&config)
+	requireErrorContains(t, err, "configured SSH identity is absent on destination")
+}
+
+func TestExternalNestedProfileDataMustExistAtDestination(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "external/data")
+	checked := map[string]struct{}{}
+	var copies []HomeCopy
+	var warnings []string
+	err := planExtraHomeFile(data, filepath.Join(root, "home"), filepath.Join(root, "new-home"),
+		func(string) (bool, error) { return false, nil }, checked, &copies, &warnings)
+	requireErrorContains(t, err, "absent on destination")
+	err = planExtraHomeFile(data, filepath.Join(root, "home"), filepath.Join(root, "new-home"),
+		func(string) (bool, error) { return true, nil }, checked, &copies, &warnings)
+	requireNoError(t, err)
+	if !slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, "outside source HOME") }) {
+		t.Fatalf("warnings = %q", warnings)
+	}
+}
+
+func TestPreflightDetectsConfiguredRemoteTemplateWithLocalHistory(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	requireNoError(t, os.MkdirAll(data, 0o777))
+	path := filepath.Join(data, "mj.sqlite3")
+	session := store.TestSession("one", "project")
+	requireNoError(t, store.SaveSessionTo(path, &session))
+	connection, err := store.OpenConnection(path)
+	requireNoError(t, err)
+	defer connection.Close()
+	_, err = connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('deleted','local')")
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateSshBare{
+		SSH: core.SshConnection{
+			Host:         "remote",
+			User:         nil,
+			IdentityFile: nil,
+			ExtraArgs:    nil,
+		},
+		Permissions:     core.PermissionModeGuardian,
+		WorkspacePrefix: ".local/workspaces",
+	}
+	inspect := func() (MigrationPreflight, error) {
+		return InspectPreflight(connection, &config, data, filepath.Join(root, "old-config"), filepath.Join(root, "old-home"),
+			filepath.Join(root, "new-home"), filepath.Join(root, "new-data"), filepath.Join(root, "new-config"), "source",
+			func(string) (bool, error) { return false, nil })
+	}
+	blocked := func(result MigrationPreflight) bool {
+		return slices.ContainsFunc(result.Preconditions.Blockers, func(item string) bool {
+			return strings.Contains(item, "ambiguous historical template")
+		})
+	}
+	result, err := inspect()
+	requireNoError(t, err)
+	if _, ok := result.Inventory.RemoteTemplateIDs["local"]; !ok {
+		t.Fatalf("remote template IDs = %v", result.Inventory.RemoteTemplateIDs)
+	}
+	if !blocked(result) {
+		t.Fatalf("blockers = %q", result.Preconditions.Blockers)
+	}
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	result, err = inspect()
+	requireNoError(t, err)
+	if !blocked(result) {
+		t.Fatalf("blockers = %q", result.Preconditions.Blockers)
+	}
+}
+
+func TestPreflightDoesNotWalkLocalWorkerOrNestedStoreTrees(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes are Unix only")
+	}
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	worker := filepath.Join(data, "workers/live-session/work")
+	nested := filepath.Join(data, "instances/other")
+	requireNoError(t, os.MkdirAll(worker, 0o777))
+	requireNoError(t, os.MkdirAll(nested, 0o777))
+	requireNoError(t, os.Chmod(worker, 0o000))
+	requireNoError(t, os.Chmod(nested, 0o000))
+	db := filepath.Join(data, "mj.sqlite3")
+	session := store.TestSession("one", "project")
+	requireNoError(t, store.SaveSessionTo(db, &session))
+	connection, err := store.OpenConnection(db)
+	requireNoError(t, err)
+	defer connection.Close()
+	config := core.DefaultConfig()
+	result, inspectErr := InspectPreflight(connection, &config, data, filepath.Join(root, "config"), filepath.Join(root, "oldhome"),
+		filepath.Join(root, "newhome"), filepath.Join(root, "newdata"), filepath.Join(root, "newconfig"), "source",
+		func(string) (bool, error) { return false, nil })
+	requireNoError(t, os.Chmod(worker, 0o700))
+	requireNoError(t, os.Chmod(nested, 0o700))
+	requireNoError(t, inspectErr)
+	for _, path := range []string{"workers/live-session", "instances"} {
+		index := slices.IndexFunc(result.DataEntries, func(entry ClassifiedEntry) bool { return entry.Path == path })
+		if index < 0 {
+			t.Fatalf("no entry for %s in %+v", path, result.DataEntries)
+		}
+		if size := result.DataEntries[index].SizeBytes; size != 0 {
+			t.Fatalf("%s size = %d, want 0", path, size)
+		}
+	}
+}
+
+func TestEC2IngressChecksPortRangesAndAuthorizesOnlyWhenRequested(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake aws command is a shell script")
+	}
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		aws := filepath.Join(root, "aws")
+		core.InstallScriptOnlyFake(filepath.Dir(aws), filepath.Base(aws), `#!/bin/sh
+case "$*" in
+  *describe-instances*) printf '%s' '{"Reservations":[{"Instances":[{"SecurityGroups":[{"GroupId":"sg-one"}]}]}]}' ;;
+  *describe-security-groups*) printf '%s' '{"SecurityGroups":[{"IpPermissions":[{"IpProtocol":"tcp","FromPort":20,"ToPort":25,"IpRanges":[{"CidrIp":"203.0.113.0/24"}]}]}]}' ;;
+  *authorize-security-group-ingress*) printf '%s' "$*" > "${0%.script}.auth"; printf '{}' ;;
+  *) exit 1 ;;
+esac
+`)
+		client := DefaultAwsCliEc2Client()
+		client.Program = aws
+		profile := "profile"
+		resource := Ec2Resource{InstanceID: "i-test", Region: "region", AwsProfile: &profile}
+		admitted, err := CheckEC2Ingress(&client, &resource, net.ParseIP("203.0.113.7"), false)
+		requireNoError(t, err)
+		if !admitted.Admitted {
+			t.Fatal("203.0.113.7 is not admitted")
+		}
+		absent, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), false)
+		requireNoError(t, err)
+		if absent.Admitted {
+			t.Fatal("192.0.2.7 is admitted")
+		}
+		requirePathAbsent(t, filepath.Join(root, "aws.auth"))
+		granted, err := CheckEC2Ingress(&client, &resource, net.ParseIP("192.0.2.7"), true)
+		requireNoError(t, err)
+		if granted.AuthorizedGroup == nil || *granted.AuthorizedGroup != "sg-one" {
+			t.Fatalf("authorized group = %v, want sg-one", granted.AuthorizedGroup)
+		}
+		call, err := os.ReadFile(filepath.Join(root, "aws.auth"))
+		requireNoError(t, err)
+		if !strings.Contains(string(call), "192.0.2.7/32") || !strings.Contains(string(call), "--profile profile") {
+			t.Fatalf("authorize call = %q", call)
+		}
+	})
+}
