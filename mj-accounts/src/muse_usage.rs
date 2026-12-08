@@ -372,6 +372,9 @@ async fn fresh_access_token(
     )
     .await?;
     let active = read_login(home).await?;
+    // The wait for the lock took time: judge the reread login at the moment it
+    // was read.
+    let locked_ms = (mj_core::clock::epoch_seconds() as i64).saturating_mul(1000);
     // A refusal names the token the endpoint refused; another one is another
     // process's renewal. A login that lost its grant is judged below, after
     // renewal by someone else has had its say.
@@ -384,7 +387,7 @@ async fn fresh_access_token(
         refreshable: true,
         ..active.grant_facts(refusal)
     };
-    if refresh_decision(rule, &first, now_ms, Admission::Open, Some(&locked))
+    if refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked))
         != RefreshDecision::Exchange
     {
         return Ok(active.access_token);

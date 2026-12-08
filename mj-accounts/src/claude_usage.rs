@@ -582,12 +582,13 @@ pub async fn refresh_grant_if_due(
         rejected_logins,
     } = trigger;
     let rule = claude_refresh_rule();
+    let started = std::time::Instant::now();
     // Whether this process could spend the login, and when it is due. A
     // refresh token the login lacks, or an expiry it does not name, leaves
     // nothing to renew.
-    let facts = |credentials: &Value| -> GrantFacts {
+    let facts = |credentials: &Value, at_ms: i64| -> GrantFacts {
         let expires_at_ms = credentials.get("claudeAiOauth").and_then(oauth_expires_at);
-        let refused = oauth_access_token(credentials, now_ms)
+        let refused = oauth_access_token(credentials, at_ms)
             .ok()
             .is_some_and(|token| {
                 rejected_logins.contains(&mj_core::credentials::credential_fingerprint(
@@ -610,7 +611,7 @@ pub async fn refresh_grant_if_due(
         Err(ClaudeUsageError::NotSignedIn) => return Ok(GrantRefresh::NotRefreshable),
         Err(error) => return Err(error),
     };
-    let first = facts(&credentials);
+    let first = facts(&credentials, now_ms);
     match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
         RefreshDecision::Wait { due_at_ms: None } => return Ok(GrantRefresh::NotRefreshable),
         RefreshDecision::Wait {
@@ -642,7 +643,16 @@ pub async fn refresh_grant_if_due(
     };
     let locks = source.lock().await?;
     let active = source.read().await?;
-    match refresh_decision(rule, &first, now_ms, Admission::Open, Some(&facts(&active))) {
+    // The wait for the lock took time: the reread login is judged at the moment
+    // it was read, not at the moment the check began.
+    let locked_ms = now_ms.saturating_add(started.elapsed().as_millis() as i64);
+    match refresh_decision(
+        rule,
+        &first,
+        locked_ms,
+        Admission::Open,
+        Some(&facts(&active, locked_ms)),
+    ) {
         RefreshDecision::Wait { .. } => return Ok(GrantRefresh::NotRefreshable),
         RefreshDecision::Reuse => {
             // Another daemon or Claude Code renewed it while this one waited.

@@ -81,6 +81,9 @@ enum Mutant {
     DueRuleNeverFires,
     /// A deferral for a handoff is reported as a login to redo.
     DeferralReportedAsSignIn,
+    /// The decision under the lock is judged at the time the refresher
+    /// decided to wait for it, not at the time it read the login.
+    StaleClock,
     /// The proposed `auth.json.lock` hold spans the read from the worker.
     CommitLockAcrossIo,
 }
@@ -257,10 +260,13 @@ enum Step {
     /// before the wait.
     Wanting {
         seen: Grant,
+        /// The tick at which it decided.
+        at: u8,
     },
     /// Holds the lock (when the refresher takes one) and reads again.
     Locked {
         seen: Grant,
+        at: u8,
     },
     /// The provider took the request; the reply is in flight. `token` is the
     /// login whose refresh token was spent.
@@ -399,6 +405,8 @@ struct World {
     fired_worker_crash: bool,
     lost_replies: u16,
     reuse_skipped: bool,
+    /// A refresher reused a login that was already due when it was read.
+    reused_while_due: bool,
     renewed: bool,
     adopted: bool,
     installed: bool,
@@ -733,10 +741,10 @@ impl Login {
 
     fn decision(
         &self,
-        w: &World,
         first: Grant,
         admission: Admission,
         reread: Option<Grant>,
+        now: u8,
     ) -> RefreshDecision {
         let rule = self.env.rule.expect("a harness the daemon refreshes");
         let first = self.env.facts(first, self.mutant);
@@ -744,7 +752,7 @@ impl Login {
         refresh_decision(
             rule,
             &first,
-            self.env.now_ms(w.now),
+            self.env.now_ms(now),
             admission,
             reread.as_ref(),
         )
@@ -847,7 +855,7 @@ impl Login {
         } else {
             Admission::Open
         };
-        Some((first, self.decision(w, first, admission, None)))
+        Some((first, self.decision(first, admission, None, w.now)))
     }
 
     fn send(w: &mut World, flight: Flight) {
@@ -1039,6 +1047,7 @@ impl Model for Login {
                         fired_worker_crash: false,
                         lost_replies: 0,
                         reuse_skipped: false,
+                        reused_while_due: false,
                         renewed: false,
                         adopted: false,
                         installed: false,
@@ -1204,14 +1213,17 @@ impl Model for Login {
                 if r == CLI {
                     b.cli -= 1;
                 }
-                w.refreshers[r].step = Step::Wanting { seen: first };
+                w.refreshers[r].step = Step::Wanting {
+                    seen: first,
+                    at: w.now,
+                };
             }
             Action::WakeDeferred(r) => {
                 let _ = self.wants_refresh(last, r)?;
                 w.visible = true;
             }
             Action::Acquire(r) => {
-                let Step::Wanting { seen } = w.refreshers[r].step else {
+                let Step::Wanting { seen, at } = w.refreshers[r].step else {
                     return None;
                 };
                 if self.takes_lock(r) {
@@ -1221,10 +1233,10 @@ impl Model for Login {
                     }
                     w.locks[index] = Lock::Held(r as u8);
                 }
-                w.refreshers[r].step = Step::Locked { seen };
+                w.refreshers[r].step = Step::Locked { seen, at };
             }
             Action::Decide(r) => {
-                let Step::Locked { seen } = w.refreshers[r].step else {
+                let Step::Locked { seen, at } = w.refreshers[r].step else {
                     return None;
                 };
                 let reread = if self.mutant == Mutant::NoRereadUnderLock {
@@ -1232,8 +1244,14 @@ impl Model for Login {
                 } else {
                     w.canon
                 };
+                // The reread login is judged when it was read.
+                let now = if self.mutant == Mutant::StaleClock {
+                    at
+                } else {
+                    w.now
+                };
                 let decision = match reread {
-                    Some(reread) => self.decision(w, seen, Admission::Open, Some(reread)),
+                    Some(reread) => self.decision(seen, Admission::Open, Some(reread), now),
                     None => RefreshDecision::Wait { due_at_ms: None },
                 };
                 match decision {
@@ -1254,6 +1272,9 @@ impl Model for Login {
                     _ => {
                         if decision == RefreshDecision::Reuse {
                             w.reuse_skipped = true;
+                            if reread.is_some_and(|grant| self.harness_due(w, grant)) {
+                                w.reused_while_due = true;
+                            }
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
@@ -1688,6 +1709,11 @@ fn properties() -> Vec<Property<Login>> {
             }
             valid(&s.world, canon) && !m.harness_due(&s.world, canon)
         }),
+        // A login handed back as another process's renewal is not due when it
+        // is read: the decision is made at the time of the read.
+        Property::always("reuse_never_hands_back_a_due_login", |_, s: &State| {
+            !s.world.reused_while_due
+        }),
         // A sign-in is asked for only after the provider refused the login.
         Property::always("sign_in_only_after_the_provider_refused", |_, s: &State| {
             !s.world.visible || s.world.revoked.iter().any(|revoked| *revoked)
@@ -2118,6 +2144,11 @@ fn mutants() -> Vec<MutantCase> {
             |m| Login::refresh(HarnessKind::Claude, m),
         ),
         (
+            Mutant::StaleClock,
+            "reuse_never_hands_back_a_due_login",
+            |m| Login::refresh(HarnessKind::Claude, m),
+        ),
+        (
             Mutant::DeferralReportedAsSignIn,
             "sign_in_only_after_the_provider_refused",
             |m| Login::handoff(HarnessKind::Claude, m),
@@ -2353,11 +2384,12 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
             }
         }
     }
-    // The four mutants that guard the lock and install rules beyond the rows.
+    // The mutants that guard the lock and install rules beyond the rows.
     for mutant in [
         Mutant::LockKeyedByAlias,
         Mutant::AdoptsOlderCopy,
         Mutant::DeferralReportedAsSignIn,
+        Mutant::StaleClock,
         Mutant::CommitLockAcrossIo,
     ] {
         assert!(tested.contains(&mutant), "{mutant:?} has no mutant test");

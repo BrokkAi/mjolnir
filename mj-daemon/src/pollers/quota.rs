@@ -551,8 +551,14 @@ pub(super) async fn renew_claude_grant_when_due(
             } => mj_core::credentials::RenewalState::Due { at_ms },
             _ => mj_core::credentials::RenewalState::Unscheduled,
         };
-        let wait =
-            mj_core::credentials::renewal_wake(state, now_ms, recheck, CLAUDE_GRANT_MINIMUM_WAIT);
+        // The check may have waited for a lock and run an exchange: the wait
+        // is measured from now, not from when the check began.
+        let wait = mj_core::credentials::renewal_wake(
+            state,
+            mj_core::clock::epoch_millis(),
+            recheck,
+            CLAUDE_GRANT_MINIMUM_WAIT,
+        );
         let sleep = async {
             match wait {
                 Some(wait) => tokio::time::sleep(wait).await,
