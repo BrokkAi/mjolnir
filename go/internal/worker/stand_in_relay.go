@@ -1490,8 +1490,7 @@ func SeedSourceRelay(workerRoot string) string {
 		"record the staged worker root")
 	seed, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
 	standInMust(err, "open the source relay")
-	// Rust drops the seed on return, which closes the database and releases
-	// its exclusive lock; the relay the test starts next opens this root.
+	// Rust drops the seeding relay, which closes its database.
 	defer seed.Shutdown()
 	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
 	standInMust(err, "record the opened session")
@@ -1506,7 +1505,7 @@ func SeedSourceRelay(workerRoot string) string {
 func SeedInPlaceHold(sourceRelay, operationID string, reloadStarted bool) {
 	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
 	standInMust(err, "open the source relay")
-	// Rust drops the relay on return, which releases its exclusive lock.
+	// Rust drops the relay, which closes its database.
 	defer relay.Shutdown()
 	store := *relay.OperationalState().StoreID
 	held := relay.Handle(core.RelayRequestEnvelope{
@@ -1534,7 +1533,7 @@ func SeedFailedAfterCommitHold(sourceRelay, operationID string) {
 	SeedInPlaceHold(sourceRelay, operationID, false)
 	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
 	standInMust(err, "open the source relay")
-	// Rust drops the relay on return, which releases its exclusive lock.
+	// Rust drops the relay, which closes its database.
 	defer relay.Shutdown()
 	store := *relay.OperationalState().StoreID
 	standInMust(relay.markInPlaceHarnessFailedAfterCommit(operationID, store, "startup failed"), "mark the reload failed after commit")
