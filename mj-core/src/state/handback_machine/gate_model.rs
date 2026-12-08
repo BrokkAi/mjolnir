@@ -632,7 +632,8 @@ gate_mutant!(
 );
 gate_mutant!(judge_stalls_mutant, JudgeStalls, "gate_settled");
 
-// Conditional: the review host may open a review after the completion's query.
+// Conditional known defect (#1820): a person's StartReview can open a review
+// after the completion's and reconciliation's closed-review reads.
 #[test]
 fn stale_review_observation_after_person_opens_review() {
     let model = GateModel {
@@ -680,6 +681,8 @@ fn local_review_admission_properties() {
     checker.assert_properties();
 }
 
+// Conditional known defect (#1820): a legacy child opens a review in its
+// successor turn while the noticed snapshot and projection still lag.
 #[test]
 fn stale_review_observation_after_legacy_successor_starts() {
     let model = GateModel {
