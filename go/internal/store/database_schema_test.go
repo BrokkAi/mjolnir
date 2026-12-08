@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,7 +28,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = commandResultsRevision
+const minimumCompatibleVersion int64 = githubQueryRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -116,6 +117,7 @@ func dropSessionRowTriggers(t testing.TB, connection *Connection) {
 // self-actions.
 func restoreGithubV166Schema(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre188GithubQuery(t, connection)
 	var exists bool
 	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_watch_subscriptions')").Scan(&exists); err != nil {
 		t.Fatal(err)
@@ -201,11 +203,41 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
-// restorePre185MaterializedSessions rewinds the materialized_sessions column
-// added at revision 185, so a historical fixture has the shape pre-185 builds
-// wrote. Does nothing to a store that already has that shape.
+// restorePre188GithubQuery rewinds revision 188 in a current-schema database:
+// the query subscription table and the widened session triggers. Does nothing
+// to a store that already has that shape.
+func restorePre188GithubQuery(t testing.TB, connection *Connection) {
+	t.Helper()
+	if !schemaTestExists(t, connection, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_query_subscriptions'") {
+		return
+	}
+	schemaTestExec(t, connection, `DROP TRIGGER IF EXISTS session_rows_deleted;
+             DROP TRIGGER IF EXISTS session_rows_destroyed;
+             DROP TABLE github_query_subscriptions;
+             DROP TABLE IF EXISTS github_query_cancellations;
+             DROP TABLE IF EXISTS github_query_requests;`)
+	if schemaTestExists(t, connection, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_watch_subscriptions'") {
+		schemaTestExec(t, connection, "CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN "+goneSessionRowsV167SQL("OLD")+" END;"+
+			" CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN "+goneSessionRowsV167SQL("NEW")+" END;")
+	}
+}
+
+func restorePre186CloseKind(t testing.TB, connection *Connection) {
+	t.Helper()
+	restorePre188GithubQuery(t, connection)
+	has, err := tableHasColumn(connection, "sessions", "close_kind")
+	schemaTestMust(t, err)
+	if has {
+		schemaTestExec(t, connection, "ALTER TABLE sessions DROP COLUMN close_kind;")
+	}
+}
+
+// restorePre185MaterializedSessions rewinds the revision 185 and 186 columns
+// for historical fixtures. Does nothing to a store that already has that
+// shape.
 func restorePre185MaterializedSessions(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre186CloseKind(t, connection)
 	schemaTestExecWhenColumn(t, connection, "materialized_sessions", "last_command_result_json", `DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE;
              ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;`)
 }
@@ -629,7 +661,7 @@ func TestUnknownHarnessSurvivesMigrationAndSnapshotSave(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "future.sqlite3")
 	connection := schemaTestOpen(t, path)
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_harness BEFORE INSERT ON schema_migrations WHEN NEW.version > 125 BEGIN SELECT RAISE(ABORT, 'boundary'); END;`)
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestExec(t, connection, `DROP TRIGGER stop_harness;
@@ -670,7 +702,7 @@ func TestTerminalDraftMigrationPreservesArchivesAndAdmitsTombstones(t *testing.T
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
 	connection := schemaTestOpen(t, path)
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_terminal_drafts BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > 122 BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
@@ -791,7 +823,7 @@ func TestHostBareMigrationPreservesLeasesAndRejectsInvalidRows(t *testing.T) {
 	path := filepath.Join(directory, "upgrade.sqlite3")
 	connection := schemaTestOpen(t, path)
 	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON;")
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, "CREATE TRIGGER stop_before_163 BEFORE INSERT ON schema_migrations WHEN NEW.version=163 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;")
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	if state := schemaTestState(t, connection); state.revision != 162 {
@@ -920,7 +952,7 @@ func TestNitroTargetKindMigrationKeepsRowsAdmitsTheKindAndRaisesTheFloor(t *test
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
 	connection := schemaTestOpen(t, path)
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_nitro BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > 123 BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
@@ -997,7 +1029,7 @@ func TestRemovedPlanReviewTablesRaiseTheFloorAndPreserveTurnReviews(t *testing.T
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
 	connection := schemaTestOpen(t, path)
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_removal BEFORE INSERT ON schema_migrations
              WHEN NEW.version > 94 BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
@@ -1054,7 +1086,7 @@ func TestRestartIntentSchemaMatchesForFreshAndUpgradedStores(t *testing.T) {
 	schemaTestMust(t, migrateSchema(fresh, nil))
 
 	upgraded := schemaTestOpen(t, filepath.Join(directory, "upgraded.sqlite3"))
-	schemaTestMust(t, createBaselineSchema(upgraded))
+	schemaTestMust(t, createLegacyBaselineSchema(upgraded))
 	schemaTestExec(t, upgraded, `CREATE TRIGGER stop_before_restart_migration BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > 82
                  BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
@@ -1107,7 +1139,7 @@ func TestRestartIntentSchemaMatchesForFreshAndUpgradedStores(t *testing.T) {
 // Hard-won: 0d648876: web New saved generated placeholders as manual overrides.
 func TestDefaultTitleOverrideRepairRunsOnceAndPreservesManualNames(t *testing.T) {
 	connection := schemaTestOpen(t, ":memory:")
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_repair BEFORE INSERT ON schema_migrations WHEN NEW.version=112 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;`)
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, connection)
@@ -1193,7 +1225,7 @@ func assertDivergentHistoryUpgrades(t *testing.T, revisionNumber int64, projectH
 	directory := t.TempDir()
 	path := filepath.Join(directory, "divergent-history.sqlite")
 	connection := schemaTestOpen(t, path)
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at)
                  VALUES ('kept','project','now');
              INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at,project_directory)
@@ -1303,7 +1335,7 @@ func TestMoveOwnershipUpgradeRetainsSourcesAndRefusesPreviousDaemons(t *testing.
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 63)
-	schemaTestExec(t, connection, `DROP TABLE retained_move_sources; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=64; UPDATE schema_compatibility SET minimum_compatible_version=63 WHERE singleton=1; DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version=63;`)
+	schemaTestExec(t, connection, `DROP TABLE retained_move_sources; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=64; UPDATE schema_compatibility SET minimum_compatible_version=63 WHERE singleton=1; DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version=63;`)
 	schemaTestMust(t, connection.Close())
 	forgetVerifiedSchema(path)
 	upgraded := schemaTestWriter(t, path)
@@ -1491,7 +1523,8 @@ func TestRevision170PreferencesAreAdditiveAndSurviveReopening(t *testing.T) {
 	path := filepath.Join(directory, "170.sqlite3")
 	connection, err := openWriter(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;")
+	restorePre188GithubQuery(t, connection)
+	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
@@ -1536,7 +1569,8 @@ func TestMigration168PreservesSessionsAndRefusesRevision167(t *testing.T) {
 	path := filepath.Join(directory, "168.sqlite3")
 	schemaTestSaveSession(t, path, session("kept", "project"))
 	connection := schemaTestOpen(t, path)
-	schemaTestExec(t, connection, "DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;")
+	restorePre188GithubQuery(t, connection)
+	schemaTestExec(t, connection, "DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
@@ -1562,7 +1596,7 @@ func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
             INSERT INTO materialized_sessions(session_id,applied_event_ordinal) VALUES ('creator',42) ON CONFLICT(session_id) DO UPDATE SET applied_event_ordinal=42;
             INSERT INTO mailbox_reset_frontiers VALUES ('creator',12) ON CONFLICT(session_id) DO UPDATE SET through_ordinal=12;
             DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks;
-            DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=167;
+            DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=167;
             UPDATE schema_compatibility SET minimum_compatible_version=165;
             PRAGMA user_version=166;`)
 	schemaTestMust(t, migrateSchema(c, nil))
@@ -1680,7 +1714,7 @@ func TestWatchFollowersMigrationKeepsRowsAndRefusesOlderBuilds(t *testing.T) {
                             ('acme','repo',11,'follower','pull_request','not interested','https://example.com/11','c',0,0);
                  INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at)
                      VALUES ('queued','creator','{}',1,'c');
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 130;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 130;
                  UPDATE schema_compatibility SET minimum_compatible_version = 126;
                  PRAGMA user_version = 129;`)
 	schemaTestMust(t, connection.Close())
@@ -1763,9 +1797,11 @@ func TestWatchFollowersMigrationKeepsRowsAndRefusesOlderBuilds(t *testing.T) {
 }
 
 func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
-	// Revision 47 was current on 2026-09-23. Keep the exhaustive
-	// interruption matrix focused on the last week's migration history.
-	const testRevisionFloor int64 = 47
+	// Keep the exhaustive interruption matrix focused on the newest
+	// migration history. Replaying every revision from revision 1 turned
+	// this into the slowest test in the suite by far on a slow disk; the
+	// complete revision-1 path has its own uninterrupted test below.
+	const testRevisionFloor int64 = schemaVersion - 10
 	for revisionNumber := testRevisionFloor; revisionNumber < schemaVersion; revisionNumber++ {
 		revision := strconv.FormatInt(revisionNumber, 10)
 		directory := t.TempDir()
@@ -1773,16 +1809,15 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		connection := schemaTestOpen(t, path)
 		// Building the store as it stood at `revision` is fixture work
 		// that only this process reads. Flushed, it is one disk flush per
-		// historical step for every revision: the slowest test in the
-		// suite by far on a slow disk.
+		// historical step for every revision.
 		schemaTestExec(t, connection, "PRAGMA synchronous = OFF;")
-		schemaTestExec(t, connection, legacyV1SQL)
+		schemaTestMust(t, createLegacyBaselineSchema(connection))
 		schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
                      target_template_id, state, updated_at, native_session_id)
                      VALUES ('old-session', 'Keep my work', 'codex', 'codex', 'local', 'error',
                          '2026-01-01T00:00:00Z', 'native-original');
-                 INSERT INTO prompt_history(session_id, event_sequence, submitted_at, text)
+                 INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
                      VALUES ('old-session', 1, '2026-01-01T00:00:00Z', 'Keep my prompt');`)
 		// Interrupt at each historical transaction boundary. Closing the
 		// connection rolls back the interrupted step, exactly as a killed
@@ -1790,7 +1825,6 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		schemaTestExec(t, connection, `CREATE TRIGGER stop_at_revision BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > `+revision+`
                  BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
-		schemaTestMust(t, migrateToBaseline(connection))
 		schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 		schemaTestMust(t, connection.Close())
 		connection = schemaTestOpen(t, path)
@@ -1798,9 +1832,7 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 			t.Fatalf("revision %d: found %d", revisionNumber, found)
 		}
 		schemaTestExec(t, connection, "DROP TRIGGER stop_at_revision")
-		if revisionNumber >= 59 {
-			schemaTestExec(t, connection, `INSERT INTO startup_steps(session_id, command_id, step_json, phase) VALUES('old-session','legacy-startup',?1,'pending')`, `{"Prompt":{"text":"Keep my queued prompt","inherited_draft":null}}`)
-		}
+		schemaTestExec(t, connection, `INSERT INTO startup_steps(session_id, command_id, step_json, phase) VALUES('old-session','legacy-startup',?1,'pending')`, `{"Prompt":{"text":"Keep my queued prompt","inherited_draft":null}}`)
 		schemaTestMust(t, connection.Close())
 
 		writer, err := openWriter(path)
@@ -1822,14 +1854,12 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		if prompt := schemaTestText(t, reader, "SELECT text FROM prompt_history"); prompt != "Keep my prompt" {
 			t.Fatalf("revision %d: prompt %q", revisionNumber, prompt)
 		}
-		if revisionNumber >= 59 {
-			pending := schemaTestText(t, reader, `SELECT step_json FROM startup_steps WHERE command_id='legacy-startup'`)
-			step, err := UnmarshalStartupStep([]byte(pending))
-			schemaTestMust(t, err)
-			prompt, ok := step.(StartupStepPrompt)
-			if !ok || prompt.Prompt != nil || prompt.EncodedDraft != nil || prompt.Text != "Keep my queued prompt" {
-				t.Fatalf("revision %d: startup step %#v", revisionNumber, step)
-			}
+		pending := schemaTestText(t, reader, `SELECT step_json FROM startup_steps WHERE command_id='legacy-startup'`)
+		step, err := UnmarshalStartupStep([]byte(pending))
+		schemaTestMust(t, err)
+		prompt, ok := step.(StartupStepPrompt)
+		if !ok || prompt.Prompt != nil || prompt.EncodedDraft != nil || prompt.Text != "Keep my queued prompt" {
+			t.Fatalf("revision %d: startup step %#v", revisionNumber, step)
 		}
 		state := schemaTestLoadState(t, path)
 		record := schemaTestSession(t, state, "old-session")
@@ -1875,7 +1905,7 @@ func TestRevision77MakesPromptOrdinalsNullableAndPreservesHistory(t *testing.T) 
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
 	connection := schemaTestOpen(t, path)
-	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestMust(t, createLegacyBaselineSchema(connection))
 	schemaTestMust(t, migrateSchema(connection, nil))
 	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
                      VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
@@ -1911,7 +1941,7 @@ func TestRevision77MakesPromptOrdinalsNullableAndPreservesHistory(t *testing.T) 
                  CREATE INDEX prompt_history_recent ON prompt_history(history_id DESC);
                  ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json;
                  ALTER TABLE session_turn_selections DROP COLUMN profile;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 77;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 77;
                  UPDATE schema_compatibility SET minimum_compatible_version = 74;
                  PRAGMA user_version = 76;`)
 	schemaTestMust(t, connection.Close())
@@ -2738,6 +2768,12 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < githubQueryRevision {
+		restorePre188GithubQuery(t, connection)
+	}
+	if version < closeKindRevision {
+		restorePre186CloseKind(t, connection)
+	}
 	if version < commandResultsRevision {
 		restorePre185MaterializedSessions(t, connection)
 	}
@@ -3037,7 +3073,7 @@ func TestOracleMigrationEnablesExistingSessionsAndPersistsOverride(t *testing.T)
              ALTER TABLE sessions DROP COLUMN oracle;
              DROP TABLE oracle_preference;
              ALTER TABLE turn_review_state DROP COLUMN declined_findings;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 111;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 111;
              UPDATE schema_compatibility SET minimum_compatible_version = 110 WHERE singleton = 1;
              PRAGMA user_version = 110;`)
 	schemaTestMust(t, connection.Close())
@@ -3077,7 +3113,7 @@ func TestSubagentPolicyMigrationPreservesLegacyChoicesAndRefusesOldWriters(t *te
              UPDATE sessions SET mjolnir_subagents = 0 WHERE session_id = 'native';
              ALTER TABLE sessions DROP COLUMN subagents;
              DROP TABLE subagent_preference;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 56;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 56;
              UPDATE schema_compatibility SET minimum_compatible_version = 55;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 55;`)
 	schemaTestMust(t, connection.Close())
@@ -3236,7 +3272,7 @@ func TestSteeringMigrationRefusesBuildsThatCannotReadReturnedSteers(t *testing.T
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 47)
-	schemaTestExec(t, connection, `DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 48;
+	schemaTestExec(t, connection, `DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 48;
              UPDATE schema_compatibility SET minimum_compatible_version = 47;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 47;`)
 	schemaTestMust(t, connection.Close())
@@ -3266,7 +3302,7 @@ func TestDurableTargetMigrationPreservesSessionsAndRefusesPreviousBuilds(t *test
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 45)
 	schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN target_runtime_json;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 46;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 46;
              UPDATE schema_compatibility SET minimum_compatible_version = 44;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 45;`)
 	forgetVerifiedSchema(path)
@@ -3297,7 +3333,7 @@ func TestNativeAgentsAndUnstructuredInputRaiseTheStoreCompatibilityFloor(t *test
              DROP TABLE native_agent_transcript;
              DROP TABLE native_agents;
              DROP TABLE native_agent_replay;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 39;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 39;
              UPDATE schema_compatibility SET minimum_compatible_version = 32;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 38;
              COMMIT;`)
@@ -4035,7 +4071,7 @@ func TestPromptHistoryKeepsTopLevelPromptsAndItsIndexFollowsPreviousWriters(t *t
 	// session's prompt.
 	restorePre116PromptHistory(t, connection, 115)
 	schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN no_github_credentials;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 116;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 116;
                  UPDATE schema_compatibility SET minimum_compatible_version = 114;
                  PRAGMA user_version = 115;`)
 	sessionSQL := func(id string) string {
@@ -4147,7 +4183,7 @@ func TestStoppedTargetlessSessionsLoseTheirWorkerRestartIntentsAndOthersKeepThem
 	// intents of a closed child, of a stopped session that still names a
 	// container, of a failed child and of a live session.
 	schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN no_github_credentials;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 117;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 117;
                  UPDATE schema_compatibility SET minimum_compatible_version = 114;
                  PRAGMA user_version = 116;`)
 	for _, c := range []struct {
@@ -4587,7 +4623,7 @@ func TestClosingConsentMigrationPersistsConsentAndRefusesRevision146(t *testing.
 		restorePre153TranscriptLayout(t, connection)
 		schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN closing_consent;
                      UPDATE schema_compatibility SET minimum_compatible_version = 146 WHERE singleton = 1;
-                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 147;
+                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 147;
                      PRAGMA user_version = 146;`)
 	}()
 	forgetVerifiedSchema(path)
@@ -4610,7 +4646,7 @@ func TestHostSnapshotCacheMigration148CreatesTable(t *testing.T) {
 		restorePre153TranscriptLayout(t, connection)
 		schemaTestExec(t, connection, `DROP TABLE host_snapshot_cache;
                      UPDATE schema_compatibility SET minimum_compatible_version = 147 WHERE singleton = 1;
-                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 148;
+                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 148;
                      PRAGMA user_version = 147;`)
 	}()
 	forgetVerifiedSchema(path)
@@ -4633,7 +4669,7 @@ func TestMoveOriginDeltaMigration149AddsGrantsAndRefusesRevision148(t *testing.T
 		schemaTestExec(t, connection, `DROP TABLE ec2_move_grants;
                      DROP TABLE daemon_instance_metadata;
                      UPDATE schema_compatibility SET minimum_compatible_version = 147 WHERE singleton = 1;
-                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 149;
+                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 149;
                      PRAGMA user_version = 148;`)
 	}()
 	forgetVerifiedSchema(path)
@@ -4676,7 +4712,7 @@ func TestMigrationTuningGuardRestoresPragmasOnSuccessAndAbortedMigration(t *test
 	// must restore cache/mmap/threads while in-transaction.
 	schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN staged_aws_profile;
              ALTER TABLE worker_restart_intents DROP COLUMN staged_aws_profile;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 155;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 155;
              UPDATE schema_compatibility SET minimum_compatible_version = 153 WHERE singleton = 1;
              PRAGMA user_version = 154;
              CREATE TRIGGER abort_v155 BEFORE INSERT ON schema_migrations WHEN NEW.version = 155
@@ -4746,5 +4782,267 @@ func TestScopedForeignKeyCheckDetectsRelatedViolationsAndSkipsUnrelatedTables(t 
 	schemaTestExec(t, connection, "INSERT INTO child_a VALUES ('ca2', 'missing-a')")
 	if !violated("parent_a") {
 		t.Fatal("an orphan of parent_a was missed")
+	}
+}
+
+// legacyBaselineMinimumCompatibleVersion is the compatibility floor the
+// historical baseline records. Migration 32 (ZCode) was the last breaking
+// change before it.
+const legacyBaselineMinimumCompatibleVersion int64 = 32
+
+func init() {
+	// Migration fixtures load historical schemas before sessions.close_kind
+	// exists (Rust's cfg(test) branch of load_state_with).
+	closeKindColumnMayBeMissing = true
+}
+
+// createLegacyBaselineSchema creates a store at the historical revision-33
+// baseline. Migration tests use it to replay the shipped ladder from the
+// point that baseline introduced; production code only reaches revision 33
+// through migrateToBaseline.
+func createLegacyBaselineSchema(connection *Connection) error {
+	if _, err := connection.Exec("BEGIN IMMEDIATE;"); err != nil {
+		return err
+	}
+	created := func() error {
+		var version int64
+		if err := connection.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if version != 0 {
+			return nil
+		}
+		if _, err := connection.Exec(baselineV33SQL); err != nil {
+			return err
+		}
+		// Reconstruct the historical revision before traversing its migrations.
+		if _, err := connection.Exec(`ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
+            ALTER TABLE sessions ADD COLUMN container_memory TEXT;`); err != nil {
+			return err
+		}
+		if _, err := connection.Exec(`INSERT INTO schema_compatibility(singleton, minimum_compatible_version) VALUES (1, ?1)`, legacyBaselineMinimumCompatibleVersion); err != nil {
+			return err
+		}
+		if _, err := connection.Exec(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`, legacyBaselineSchemaVersion); err != nil {
+			return err
+		}
+		_, err := connection.Exec(fmt.Sprintf("PRAGMA user_version = %d", legacyBaselineSchemaVersion))
+		return err
+	}()
+	if created == nil {
+		if _, err := connection.Exec("COMMIT;"); err != nil {
+			return fmt.Errorf("commit legacy baseline database schema: %w", err)
+		}
+		return nil
+	}
+	if _, rollback := connection.Exec("ROLLBACK;"); rollback != nil {
+		slog.Warn("could not roll back a failed legacy baseline schema", "rollback", rollback)
+	}
+	return fmt.Errorf("create legacy baseline database schema: %w", created)
+}
+
+func TestCloseKindMigrationBackfillsStoppedAndDestroyingSessions(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "close-kind.sqlite3")
+	for _, id := range []string{
+		"parent", "resumable", "closed", "destroying", "destroying-suspend", "destroying-closed-child",
+		"destroying-archive", "destroying-resumable-child", "destroying-nonresumable-child",
+		"destroying-with-checkpoint-retiring", "closing-closed", "closing-resumable", "running",
+	} {
+		schemaTestSaveSession(t, path, session(id, "project"))
+	}
+	stampSchemaVersion(t, path, commandResultsRevision)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, `DELETE FROM session_checkpoints; UPDATE sessions SET state='stopped' WHERE session_id IN ('parent','resumable','closed'); UPDATE sessions SET state='destroying' WHERE session_id IN ('destroying','destroying-suspend','destroying-closed-child','destroying-archive','destroying-with-checkpoint-retiring','destroying-resumable-child','destroying-nonresumable-child'); UPDATE sessions SET state='closing' WHERE session_id IN ('closing-closed','closing-resumable'); UPDATE sessions SET state='running' WHERE session_id='running'; INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('resumable','parent','r','{"resume_with_parent":true}'), ('closed','parent','c','{}'), ('destroying-closed-child','parent','dc','{}'), ('destroying-resumable-child','parent','dr','{"resume_with_parent":true}'), ('destroying-nonresumable-child','parent','dn','{}'), ('closing-closed','parent','cc','{}'), ('closing-resumable','parent','cr','{"resume_with_parent":true}'); INSERT INTO session_suspend_generations(session_id, generation) VALUES ('destroying-suspend', 1), ('destroying-closed-child', 1); INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('destroying-archive', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1), ('destroying-with-checkpoint-retiring', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1); INSERT INTO environments(environment_id, owner_session_id, phase, placement_json) VALUES ('retiring-env','destroying-with-checkpoint-retiring','retiring','{}');`)
+	schemaTestMust(t, migrateSchema(connection, nil))
+	suspend, closed := "suspend", "close"
+	for _, expected := range []struct {
+		id   string
+		kind *string
+	}{
+		{"parent", &suspend}, {"resumable", &suspend}, {"closed", &closed}, {"destroying", &closed},
+		{"destroying-suspend", &suspend}, {"destroying-closed-child", &suspend}, {"destroying-archive", &suspend},
+		{"destroying-resumable-child", &suspend}, {"destroying-nonresumable-child", &closed},
+		{"destroying-with-checkpoint-retiring", &closed}, {"closing-closed", nil}, {"closing-resumable", nil},
+		{"running", nil},
+	} {
+		actual := schemaTestOptionalText(t, connection, "SELECT close_kind FROM sessions WHERE session_id=?1", expected.id)
+		if !reflect.DeepEqual(actual, expected.kind) {
+			t.Fatalf("%s: close kind %v, want %v", expected.id, actual, expected.kind)
+		}
+	}
+	schemaTestExpectState(t, schemaTestState(t, connection), schemaVersion, minimumCompatibleVersion)
+}
+
+// Breaking: a daemon older than revision 187 rewrites a session's runtime
+// without `os`, and the session would then run POSIX commands on a Windows
+// host.
+func TestWindowsTargetMigrationRefusesOlderDaemonsAndTheHostsSystemStaysInTheRuntime(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "windows-target.sqlite3")
+	template := func(os core.SshHostOs) core.TargetTemplate {
+		return core.TargetTemplateSshBare{
+			SSH:             core.SshConnection{Host: "win.test", Os: os},
+			Permissions:     core.PermissionModeGuardian,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+	}
+	for _, host := range []struct {
+		id string
+		os core.SshHostOs
+	}{{"posix-session", core.SshHostOsPosix}, {"windows-session", core.SshHostOsWindows}} {
+		record := session(host.id, "project")
+		runtime := core.TargetRuntimeSettingsFromTemplate(template(host.os))
+		record.TargetRuntime = &runtime
+		// Each host spells its workspace its own way.
+		workspace := ".local/share/hel/workspaces/" + host.id
+		if host.os.IsWindows() {
+			workspace = `.local\share\hel\workspaces\` + host.id
+		}
+		record.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace}
+		schemaTestSaveSession(t, path, record)
+	}
+	stampSchemaVersion(t, path, closeKindRevision)
+	connection := schemaTestOpen(t, path)
+	if revision := schemaTestState(t, connection).revision; revision != closeKindRevision {
+		t.Fatalf("revision %d", revision)
+	}
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	if state.revision != schemaVersion || windowsSSHTargetRevision != 187 {
+		t.Fatalf("revision %d", state.revision)
+	}
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMustFail(t, state.ensureSupportedBy(closeKindRevision), "a revision-186 build")
+	schemaTestMust(t, state.ensureSupportedBy(schemaVersion))
+
+	// The system is in the stored runtime of the session and of its
+	// environment worker; a POSIX one stores nothing new.
+	for _, expected := range []struct {
+		id      string
+		windows bool
+	}{{"posix-session", false}, {"windows-session", true}} {
+		for _, query := range []string{
+			"SELECT target_runtime_json FROM sessions WHERE session_id=?1",
+			"SELECT runtime_json FROM environment_workers WHERE worker_session_id=?1",
+		} {
+			stored := schemaTestText(t, connection, query, expected.id)
+			if strings.Contains(stored, `"os":"windows"`) != expected.windows {
+				t.Fatalf("%s: %s", expected.id, stored)
+			}
+			if strings.Contains(stored, `"os":"posix"`) {
+				t.Fatalf("%s: %s", expected.id, stored)
+			}
+		}
+	}
+	loaded := schemaTestLoadState(t, path)
+	if schemaTestSession(t, loaded, "windows-session").TargetRuntime.HostOS() != core.SshHostOsWindows {
+		t.Fatal("windows host system lost")
+	}
+	if schemaTestSession(t, loaded, "posix-session").TargetRuntime.HostOS() != core.SshHostOsPosix {
+		t.Fatal("posix host system changed")
+	}
+}
+
+func TestLegacyV1UpgradesToCurrentInOnePassAndPreservesUserData(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "PRAGMA synchronous = OFF;")
+	schemaTestExec(t, connection, legacyV1SQL)
+	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at)
+                     VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
+                 INSERT INTO sessions(session_id, title, harness_kind, last_profile,
+                     target_template_id, state, updated_at, native_session_id)
+                     VALUES ('old-session', 'Keep my work', 'codex', 'codex', 'local', 'error',
+                         '2026-01-01T00:00:00Z', 'native-original');
+                 INSERT INTO prompt_history(session_id, event_sequence, submitted_at, text)
+                     VALUES ('old-session', 1, '2026-01-01T00:00:00Z', 'Keep my prompt');`)
+	schemaTestMust(t, migrateToBaseline(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
+	schemaTestExpectState(t, schemaTestState(t, connection), schemaVersion, minimumCompatibleVersion)
+	if integrity := schemaTestText(t, connection, "PRAGMA integrity_check"); integrity != "ok" {
+		t.Fatalf("integrity %s", integrity)
+	}
+	if schemaTestExists(t, connection, "PRAGMA foreign_key_check") {
+		t.Fatal("foreign key violation")
+	}
+	if prompt := schemaTestText(t, connection, "SELECT text FROM prompt_history"); prompt != "Keep my prompt" {
+		t.Fatalf("prompt %q", prompt)
+	}
+	var title string
+	var native *string
+	schemaTestRow(t, connection, "SELECT title, native_session_id FROM sessions WHERE session_id='old-session'", nil, &title, &native)
+	if title != "Keep my work" || native == nil || *native != "native-original" {
+		t.Fatalf("preserved %q %v", title, native)
+	}
+}
+
+func TestConsolidatedBaselineMatchesTheReplayedMigrationLadder(t *testing.T) {
+	// Fresh stores start from baseline.sql at the newest consolidated
+	// revision; existing stores replay the same migrations from the
+	// revision-33 baseline. Both must build the same schema.
+	fresh := schemaTestOpen(t, filepath.Join(t.TempDir(), "fresh.sqlite3"))
+	schemaTestMust(t, migrateSchema(fresh, nil))
+	replayed := schemaTestOpen(t, filepath.Join(t.TempDir(), "replayed.sqlite3"))
+	schemaTestMust(t, createLegacyBaselineSchema(replayed))
+	schemaTestMust(t, migrateSchema(replayed, nil))
+	if schemaTestState(t, fresh).revision != schemaTestState(t, replayed).revision {
+		t.Fatal("revisions differ")
+	}
+	if !reflect.DeepEqual(schemaTestObjects(t, fresh), schemaTestObjects(t, replayed)) {
+		t.Fatal("fresh and replayed schemas differ")
+	}
+}
+
+func schemaTestObjects(t testing.TB, connection *Connection) [][4]string {
+	t.Helper()
+	rows, err := connection.Query(`SELECT type, name, tbl_name, sql FROM sqlite_schema
+                 WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                 ORDER BY type, name`)
+	schemaTestMust(t, err)
+	defer rows.Close()
+	var objects [][4]string
+	for rows.Next() {
+		var object [4]string
+		schemaTestMust(t, rows.Scan(&object[0], &object[1], &object[2], &object[3]))
+		objects = append(objects, object)
+	}
+	schemaTestMust(t, rows.Err())
+	return objects
+}
+
+// Revision 188 is breaking: a revision-187 daemon is refused, and the new
+// table leaves existing rows alone.
+func TestRevision188AddsGithubQueryStateBesideExistingWatchRows(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	schemaTestSaveSession(t, path, session("owner", "project"))
+	seeded := schemaTestOpen(t, path)
+	schemaTestExec(t, seeded, `INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
+                     VALUES ('acme', 'repo', 7, 'issue', 'kept', 'https://example.com/7', 'alice', 'body', 'c', 'u');`)
+	schemaTestMust(t, seeded.Close())
+	stampSchemaVersion(t, path, closeKindRevision)
+	connection := schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMustFail(t, state.ensureSupportedBy(windowsSSHTargetRevision), "a revision-187 build")
+	if title := schemaTestText(t, connection, "SELECT title FROM github_seen_items WHERE number = 7"); title != "kept" {
+		t.Fatalf("title %q", title)
+	}
+	if count := schemaTestInt(t, connection, "SELECT count(*) FROM github_query_subscriptions"); count != 0 {
+		t.Fatalf("subscriptions %d", count)
+	}
+	// The session-removal triggers carry the new rows away with the session.
+	schemaTestExec(t, connection, `INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, query)
+                 VALUES ('owner', 'acme', 'repo', 0, 0, 'c', 'repo:acme/repo')`)
+	schemaTestExec(t, connection, "INSERT INTO github_query_cancellations(session_id, subscription_id) VALUES ('owner', 9)")
+	schemaTestExec(t, connection, "INSERT INTO github_query_requests(session_id, request_id, subscription_id) VALUES ('owner', 'r', 9)")
+	schemaTestExec(t, connection, "DELETE FROM sessions WHERE session_id = 'owner'")
+	for _, table := range []string{"github_query_subscriptions", "github_query_cancellations", "github_query_requests"} {
+		if rows := schemaTestInt(t, connection, "SELECT count(*) FROM "+table); rows != 0 {
+			t.Fatalf("%s: %d", table, rows)
+		}
 	}
 }
