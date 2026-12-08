@@ -2655,6 +2655,7 @@ mod tests {
             ssh: mj_core::targets::SshTarget {
                 destination: "host".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             container_id: "nitro-name".into(),
             borrowed_from: None,

@@ -588,6 +588,7 @@ mod tests {
         SshTarget {
             destination: "unused".into(),
             ssh_args: vec![],
+            os: Default::default(),
         }
     }
 
@@ -1141,6 +1142,7 @@ BEGIN {
         let ssh = SshTarget {
             destination: "serialized-transfer-test-host".into(),
             ssh_args: vec!["-p".into(), "2222".into()],
+            os: Default::default(),
         };
         let roots = ["replica"].map(Path::new);
         let mut shared = vec![0; 96 * 1024 + 3];

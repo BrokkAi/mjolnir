@@ -1523,6 +1523,7 @@ mod tests {
                         ssh: SshTarget {
                             destination: "builder@mac.test".into(),
                             ssh_args: vec![],
+                            os: Default::default(),
                         },
                         container: container(Some(settings)),
                     }
@@ -1594,6 +1595,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder@linux.test".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container: container(None),
         };
@@ -1628,6 +1630,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder@recorded-cache.test".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "saved-container".into(),
             workspace_storage: Default::default(),
@@ -1799,6 +1802,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder@linux.test".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container: container(None),
         };
@@ -2455,6 +2459,7 @@ mod tests {
         CacheHost::Ssh(SshTarget {
             destination: "builder@discover.test".into(),
             ssh_args: vec![],
+            os: Default::default(),
         })
     }
 
@@ -2599,6 +2604,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder@discover.test".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "session-container".into(),
             workspace_storage: Default::default(),
@@ -2637,6 +2643,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder@discover.test".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             container_id: "session-container".into(),
             borrowed_from: None,

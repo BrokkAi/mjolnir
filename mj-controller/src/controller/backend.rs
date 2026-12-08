@@ -194,6 +194,11 @@ impl Controller {
                 | TargetTemplate::SshDocker { ssh, .. }
                 | TargetTemplate::SshAppleContainer { ssh, .. }
                 | TargetTemplate::SshNitro { ssh, .. } => {
+                    // The capacity probe is a POSIX script; a Windows host is
+                    // not sampled.
+                    if ssh.os.is_windows() {
+                        continue;
+                    }
                     let entry = ssh_hosts.entry(ssh.host.clone()).or_default();
                     entry.0.push(target_id.clone());
                     let connection = SshTarget::from(ssh);

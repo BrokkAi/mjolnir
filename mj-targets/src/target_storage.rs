@@ -469,6 +469,7 @@ pub mod tests {
             ssh: mj_core::targets::SshTarget {
                 destination: format!("jonathan@{host}"),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: "/home/jonathan/Projects/app/.mj/clones/abc".into(),
             worker_id: None,

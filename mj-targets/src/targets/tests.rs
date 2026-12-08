@@ -101,6 +101,7 @@ fn ssh() -> SshTarget {
     SshTarget {
         destination: "dev@example.test".to_owned(),
         ssh_args: vec!["-o".to_owned(), "BatchMode=yes".to_owned()],
+        os: Default::default(),
     }
 }
 
@@ -847,6 +848,7 @@ fn ssh_podman_preflight_rejects_an_unusable_destination_without_running_ssh() {
     let target = SshTarget {
         destination: "--oProxyCommand=touch /tmp/pwn".to_owned(),
         ssh_args: vec![],
+        os: Default::default(),
     };
 
     let error = verify_ssh_podman(&target, &executor)
@@ -2705,6 +2707,7 @@ fn host_capacity_probe_measures_storage_beside_cpu_and_memory() {
     let ssh = SshTarget {
         destination: "host".into(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let remote = ssh_host_capacity_command(
         &ssh,
@@ -4538,6 +4541,7 @@ fn podman_session_container_can_record_perf_samples() {
         .map(|destination| SshTarget {
             destination,
             ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
+            os: Default::default(),
         });
     let session = mj_core::state::new_session_id().unwrap();
     let name = resource_name(&session).unwrap();

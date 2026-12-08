@@ -6,11 +6,20 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Rust derives: Default
@@ -20,6 +29,8 @@ type availability struct {
 	failure *string
 }
 
+// checkRun is where the one availability runner stands. The zero value, a nil
+// interface, is Idle (Rust's `#[default]`).
 type checkRun interface{ isCheckRun() }
 
 type checkRunIdle struct{}
@@ -34,32 +45,161 @@ func (checkRunIdle) isCheckRun()     {}
 func (checkRunQueued) isCheckRun()   {}
 func (checkRunChecking) isCheckRun() {}
 
+// Returns whether to wake the sole runner.
 func (a *availability) request() bool {
-	panic("unported: mj-daemon/src/daemon/availability.rs Availability::request")
+	switch run := a.run.(type) {
+	case nil, checkRunIdle:
+		a.run = checkRunQueued{}
+		return true
+	case checkRunQueued:
+		return false
+	case checkRunChecking:
+		a.run = checkRunChecking{rerun: true}
+		return false
+	default:
+		panic(fmt.Sprintf("unknown availability run %T", run))
+	}
 }
 
 func (a *availability) start() bool {
-	panic("unported: mj-daemon/src/daemon/availability.rs Availability::start")
+	if _, queued := a.run.(checkRunQueued); !queued {
+		return false
+	}
+	a.run = checkRunChecking{rerun: false}
+	return true
 }
 
 func (a *availability) complete() {
-	panic("unported: mj-daemon/src/daemon/availability.rs Availability::complete")
+	checking, ok := a.run.(checkRunChecking)
+	if !ok {
+		panic("the runner completes its own check")
+	}
+	if checking.rerun {
+		a.run = checkRunQueued{}
+	} else {
+		a.run = checkRunIdle{}
+	}
 }
 
 func (r *RuntimeState) requestAvailabilityCheck() error {
-	panic("unported: mj-daemon/src/daemon/availability.rs RuntimeState::request_availability_check")
+	work, err := core.UpgradeActivityUnlessDraining("availability check request")
+	if err != nil {
+		return err
+	}
+	defer work.Release()
+	wake := false
+	r.availabilityField.With(func(held *availability) { wake = held.request() })
+	if wake {
+		r.availabilityRequested.NotifyOne()
+	}
+	return nil
 }
 
+// availability is the state of the availability check with its lock held; the
+// caller releases it with `r.availabilityField.Unlock()`. Prefer
+// `r.availabilityField.With`.
 func (r *RuntimeState) availability() *availability {
-	panic("unported: mj-daemon/src/daemon/availability.rs RuntimeState::availability")
+	return r.availabilityField.Lock()
 }
 
 func run(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
-	panic("unported: mj-daemon/src/daemon/availability.rs run")
+	for {
+		if cancellation.Err() != nil {
+			return nil
+		}
+		if err := state.availabilityRequested.Notified(cancellation); err != nil {
+			return nil
+		}
+		for cancellation.Err() == nil && state.startAvailabilityCheck() {
+			cancelled := new(atomic.Bool)
+			type checked struct {
+				report setup.AvailabilityReport
+				err    error
+			}
+			check := core.SpawnBlockingIn(ctx, func() checked {
+				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(60 * time.Second)
+				report, err := setup.CheckAvailability(core.ConfigPath(), &executor, cancelled.Load)
+				return checked{report: report, err: err}
+			})
+			select {
+			case <-cancellation.Done():
+			case <-check.Done():
+			}
+			// Cancellation wins over a finished check, as in Rust's biased select.
+			if cancellation.Err() != nil {
+				cancelled.Store(true)
+				if _, err := check.Join(context.WithoutCancel(ctx)); err != nil {
+					slog.Warn("availability check task failed during shutdown", "error", err)
+				}
+				return nil
+			}
+			var outcome checked
+			if joined, err := check.Join(ctx); err != nil {
+				outcome.err = fmt.Errorf("availability check task failed: %w", err)
+			} else {
+				outcome = joined
+			}
+			if outcome.err == nil && (len(outcome.report.AddedProfiles) != 0 || len(outcome.report.AddedRuntimes) != 0) {
+				// Publish the newly written configuration without waiting for
+				// the periodic config watcher to notice it.
+				refreshRuntimeController(ctx, state)
+			}
+			var notice *string
+			failure := false
+			state.availabilityField.With(func(held *availability) {
+				if outcome.err == nil {
+					report := outcome.report
+					if text, found := discoveries(&report); found {
+						notice = &text
+					}
+					held.report = &report
+					held.failure = nil
+				} else {
+					// A parse error chain can quote lines from the config.
+					text := errorChainText(outcome.err)
+					failure = true
+					if held.failure == nil || *held.failure != text {
+						message := "Could not check what is available: " + text
+						summary, _, _ := strings.Cut(message, "\n")
+						slog.Warn("availability check failed", "summary", summary)
+						held.failure = &text
+						notice = &message
+					}
+				}
+				held.complete()
+			})
+			switch {
+			case notice == nil:
+				state.publishRevision()
+			case failure:
+				state.pushNoticeWithPublicText(*notice, "Could not check what is available. Check the daemon configuration and try again.")
+			default:
+				state.pushPublicNotice("", *notice)
+			}
+		}
+	}
+}
+
+// startAvailabilityCheck is `self.availability().start()`.
+func (r *RuntimeState) startAvailabilityCheck() bool {
+	started := false
+	r.availabilityField.With(func(held *availability) { started = held.start() })
+	return started
 }
 
 func discoveries(report *setup.AvailabilityReport) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/availability.rs discoveries")
+	sentences := []string{}
+	if len(report.AddedProfiles) != 0 {
+		sentences = append(sentences, fmt.Sprintf("Added agent profiles: %s.", strings.Join(report.AddedProfiles, ", ")))
+	}
+	// Rust walks a `BTreeMap`: by machine id.
+	for _, machine := range slices.Sorted(maps.Keys(report.AddedRuntimes)) {
+		sentences = append(sentences, fmt.Sprintf("Added runtimes for %s: %s.", machine, strings.Join(report.AddedRuntimes[machine], ", ")))
+	}
+	if len(sentences) == 0 {
+		return "", false
+	}
+	return strings.Join(sentences, " "), true
 }
 
 // Whether a local engine command is on PATH. Keep the existing PATH cache
@@ -74,11 +214,65 @@ type installedEngines struct {
 }
 
 func (i *installedEngines) observeCheck(report *setup.AvailabilityReport) {
-	panic("unported: mj-daemon/src/daemon/availability.rs InstalledEngines::observe_check")
+	if report != nil && i.checkedReport != report {
+		i.checkedReport = report
+		i.checkedAt = nil
+	}
 }
 
 func (i *installedEngines) runtimeMissing(template core.TargetTemplate, path *string) bool {
-	panic("unported: mj-daemon/src/daemon/availability.rs InstalledEngines::runtime_missing")
+	engine, found := targets.LocalEngineCommand(template)
+	if !found {
+		return false
+	}
+	if !optionalStringEqual(i.path, path) || i.checkedAt == nil || time.Since(*i.checkedAt) >= CapacityPollInterval {
+		i.missing = map[string]bool{}
+		i.path = nil
+		if path != nil {
+			held := *path
+			i.path = &held
+		}
+		now := time.Now()
+		i.checkedAt = &now
+	}
+	if missing, known := i.missing[engine]; known {
+		return missing
+	}
+	pathValue := ""
+	if i.path != nil {
+		pathValue = *i.path
+	}
+	missing := targets.RuntimeMissingOnHost(template, pathValue, i.path != nil)
+	if i.missing == nil {
+		i.missing = map[string]bool{}
+	}
+	i.missing[engine] = missing
+	return missing
+}
+
+// localEngineName is how a local container target names its engine to a
+// person, or nil for any other target.
+func localEngineName(target core.TargetTemplate) *string {
+	var name string
+	switch target.(type) {
+	case core.TargetTemplateLocalDocker, *core.TargetTemplateLocalDocker:
+		name = "Docker"
+	case core.TargetTemplateLocalPodman, *core.TargetTemplateLocalPodman:
+		name = "Podman"
+	case core.TargetTemplateAppleContainer, *core.TargetTemplateAppleContainer:
+		name = "Apple container"
+	default:
+		return nil
+	}
+	return &name
+}
+
+func isLocalBare(target core.TargetTemplate) bool {
+	switch target.(type) {
+	case core.TargetTemplateLocalBare, *core.TargetTemplateLocalBare:
+		return true
+	}
+	return false
 }
 
 type targetFinding interface{ isTargetFinding() }
@@ -99,34 +293,323 @@ func (targetFindingUnreachable) isTargetFinding() {}
 
 // Rust: `TargetFinding::reason`.
 func targetFindingReason(reason string) targetFinding {
-	panic("unported: mj-daemon/src/daemon/availability.rs TargetFinding::reason")
+	return targetFindingVerdict{value: client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: reason}}
 }
 
 // Rust: `TargetFinding::verdict`.
 func availabilityTargetFindingVerdict(self targetFinding) client.AvailabilityVerdict {
-	panic("unported: mj-daemon/src/daemon/availability.rs TargetFinding::verdict")
+	switch finding := self.(type) {
+	case targetFindingVerdict:
+		return finding.value
+	case targetFindingUnreachable:
+		return client.AvailabilityVerdict{
+			Kind: client.AvailabilityVerdictMissing,
+			Reason: sentence(
+				fmt.Sprintf("%s. %s", sshFailure(&finding.machine, finding.answeredNothing), strings.TrimSpace(finding.detail)),
+				finding.remediation,
+			),
+		}
+	default:
+		panic(fmt.Sprintf("unknown target finding %T", self))
+	}
+}
+
+// unreachableMachine is the targets one unreachable machine keeps out of the
+// list, with the machine's first failure.
+type unreachableMachine struct {
+	ids             []string
+	detail          string
+	remediation     string
+	answeredNothing bool
 }
 
 func project(report *setup.AvailabilityReport, config *core.Config, engines *installedEngines) client.RuntimeAvailability {
-	panic("unported: mj-daemon/src/daemon/availability.rs project")
+	projection := client.RuntimeAvailability{
+		Profiles:               map[string]client.AvailabilityVerdict{},
+		Targets:                map[string]client.AvailabilityVerdict{},
+		TargetNotes:            []client.AvailabilityNote{},
+		MachinesWithoutRuntime: map[string]string{},
+		Browser: client.BrowserAvailabilityReasons{
+			Profiles:    map[string]string{},
+			Targets:     map[string]string{},
+			TargetNotes: []client.AvailabilityNote{},
+		},
+		UninstalledEngines: map[string]struct{}{},
+	}
+	machines := map[string]*setup.MachineProbe{}
+	if report != nil {
+		for index := range report.Machines {
+			probe := &report.Machines[index]
+			if current, found := config.Machines[probe.MachineID]; found && reflect.DeepEqual(current, probe.Machine) {
+				machines[string(probe.MachineID)] = probe
+			}
+		}
+	}
+	for id, current := range config.EnabledProfiles() {
+		var checked *setup.ProfileCheck
+		if report != nil {
+			if found, ok := report.Profiles[id]; ok && found.Profile.Equal(current) {
+				checked = &found
+			}
+		}
+		verdict := client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
+		switch {
+		case checked != nil && checked.Missing != nil:
+			projection.Browser.Profiles[id] = checked.Missing.BrowserReason
+			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: checked.Missing.Detail}
+		case checked != nil:
+			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}
+		}
+		projection.Profiles[id] = verdict
+	}
+	unreachable := map[string]*unreachableMachine{}
+	pathValue, pathSet := os.LookupEnv("PATH")
+	var path *string
+	if pathSet {
+		path = &pathValue
+	}
+	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
+		target := config.Targets[id]
+		engine := localEngineName(target)
+		installedMissing := engines.runtimeMissing(target, path)
+		if installedMissing {
+			projection.UninstalledEngines[id] = struct{}{}
+		}
+		var finding targetFinding
+		if refusal, refused := target.LaunchRefusal(); refused {
+			finding = targetFindingReason(refusal)
+		} else if _, disabled := config.DisabledTargets[id]; disabled {
+			finding = targetFindingReason(fmt.Sprintf(
+				"runtime %s is turned off; turn it on in Settings › Runtimes or choose another",
+				core.RustDebugString(id),
+			))
+		} else if installedMissing {
+			if engine == nil {
+				panic("only local engine commands are checked")
+			}
+			finding = targetFindingReason(targets.EngineNotInstalled(*engine))
+		} else {
+			finding = availabilityTargetFinding(config, id, target, report, machines)
+		}
+		verdict := availabilityTargetFindingVerdict(finding)
+		var browserReason *string
+		if reason, missing := verdict.MissingReason(); missing {
+			var text string
+			_, enabled := config.EnabledTarget(id)
+			switch finding := finding.(type) {
+			case targetFindingUnreachable:
+				text = fmt.Sprintf("%s. Check the connection in Settings › Runtimes.", sshFailure(&finding.machine, finding.answeredNothing))
+			case targetFindingVerdict:
+				switch {
+				case installedMissing && enabled:
+					text = reason
+				case engine != nil:
+					text = fmt.Sprintf("%s failed its availability check. Make sure %s is running and the daemon can reach it.", *engine, *engine)
+				default:
+					text = "This runtime failed its availability check. Verify it in Settings › Runtimes."
+				}
+			}
+			browserReason = &text
+		}
+		if browserReason != nil {
+			projection.Browser.Targets[id] = *browserReason
+		}
+		if _, enabled := config.EnabledTarget(id); enabled && !(installedMissing && config.IsDefaultTarget(id)) {
+			switch finding := finding.(type) {
+			case targetFindingUnreachable:
+				group, known := unreachable[finding.machine]
+				if !known {
+					group = &unreachableMachine{detail: finding.detail, remediation: finding.remediation, answeredNothing: finding.answeredNothing}
+					unreachable[finding.machine] = group
+				}
+				group.ids = append(group.ids, id)
+			case targetFindingVerdict:
+				if reason, missing := verdict.MissingReason(); missing && browserReason != nil {
+					text := fmt.Sprintf("%s: %s", id, reason)
+					browserText := fmt.Sprintf("%s: %s", id, *browserReason)
+					projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{Full: browserText, Text: browserText, Routine: false})
+					projection.TargetNotes = append(projection.TargetNotes, client.AvailabilityNote{Full: text, Text: text, Routine: false})
+				}
+			}
+		}
+		projection.Targets[id] = verdict
+	}
+	for _, machine := range slices.Sorted(maps.Keys(unreachable)) {
+		group := unreachable[machine]
+		brief := fmt.Sprintf("%s; not listing %s.", sshFailure(&machine, group.answeredNothing), strings.Join(group.ids, ", "))
+		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{
+			Full:    brief + " Check the connection in Settings › Runtimes.",
+			Text:    brief,
+			Routine: group.answeredNothing,
+		})
+		full := sentence(brief+" "+strings.TrimSpace(group.detail), group.remediation)
+		text := full
+		if group.answeredNothing {
+			text = brief
+		}
+		projection.TargetNotes = append(projection.TargetNotes, client.AvailabilityNote{Text: text, Full: full, Routine: group.answeredNothing})
+	}
+	for id := range config.MachinesWithoutRuntimes() {
+		name := string(id)
+		probe, found := machines[name]
+		if !found {
+			continue
+		}
+		reason := findingReason(probe)
+		var note client.AvailabilityNote
+		if unreachableOutcome, ok := probe.Outcome.(setup.MachineProbeOutcomeUnreachable); ok && unreachableOutcome.AnsweredNothing {
+			note = client.AvailabilityNote{
+				Text:    name + " did not answer.",
+				Full:    fmt.Sprintf("%s: %s", name, reason),
+				Routine: true,
+			}
+		} else {
+			text := fmt.Sprintf("Machine %s has no runtime: %s", name, reason)
+			note = client.AvailabilityNote{Full: text, Text: text, Routine: false}
+		}
+		var browserText string
+		switch outcome := probe.Outcome.(type) {
+		case setup.MachineProbeOutcomeUnreachable:
+			browserText = sshFailure(&name, outcome.AnsweredNothing) + "."
+		case setup.MachineProbeOutcomeAnswered:
+			browserText = fmt.Sprintf("Machine %s has no configured runtime.", name)
+		}
+		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{
+			Full:    browserText + " Verify it in Settings › Runtimes.",
+			Text:    browserText,
+			Routine: note.Routine,
+		})
+		projection.MachinesWithoutRuntime[name] = reason
+		projection.TargetNotes = append(projection.TargetNotes, note)
+	}
+	return projection
 }
 
 func availabilityTargetFinding(config *core.Config, id string, target core.TargetTemplate, report *setup.AvailabilityReport, machines map[string]*setup.MachineProbe) targetFinding {
-	panic("unported: mj-daemon/src/daemon/availability.rs target_finding")
+	unknown := targetFindingVerdict{value: client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}}
+	available := targetFindingVerdict{value: client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}}
+	if report == nil {
+		return unknown
+	}
+	if probed, found := report.Targets[id]; !found || !reflect.DeepEqual(probed, target) {
+		return unknown
+	}
+	kind := core.RuntimeKindName(target)
+	_, localEngine := targets.LocalEngineCommand(target)
+	switch {
+	case isLocalBare(target):
+		return available
+	case localEngine:
+		for index := range report.Local {
+			runtimeProbe := &report.Local[index]
+			if runtimeProbe.Kind.Name() != kind {
+				continue
+			}
+			if runtimeProbe.Usable() {
+				return available
+			}
+			if runtimeProbe.Remediation != nil {
+				return targetFindingReason(fmt.Sprintf("%s %s", strings.TrimSpace(runtimeProbe.Detail), *runtimeProbe.Remediation))
+			}
+			return targetFindingReason(runtimeProbe.Detail)
+		}
+		return unknown
+	default:
+		machineID, found := core.TargetMachineID(target, config.Machines)
+		if !found {
+			return unknown
+		}
+		probe, found := machines[string(machineID)]
+		if !found {
+			return unknown
+		}
+		switch outcome := probe.Outcome.(type) {
+		case setup.MachineProbeOutcomeUnreachable:
+			return targetFindingUnreachable{
+				machine:         string(probe.MachineID),
+				detail:          outcome.Detail,
+				remediation:     outcome.Remediation,
+				answeredNothing: outcome.AnsweredNothing,
+			}
+		case setup.MachineProbeOutcomeAnswered:
+			for index := range outcome.Value {
+				runtimeProbe := &outcome.Value[index]
+				if runtimeProbe.Kind.Name() != kind {
+					continue
+				}
+				if runtimeProbe.Usable() {
+					return available
+				}
+				remediation := ""
+				if runtimeProbe.Remediation != nil {
+					remediation = *runtimeProbe.Remediation
+				}
+				return targetFindingReason(sentence(runtimeProbe.Detail, remediation))
+			}
+			return unknown
+		default:
+			panic(fmt.Sprintf("unknown machine probe outcome %T", outcome))
+		}
+	}
 }
 
 func sshFailure(machine *string, answeredNothing bool) string {
-	panic("unported: mj-daemon/src/daemon/availability.rs ssh_failure")
+	switch {
+	case machine != nil && answeredNothing:
+		return *machine + " did not answer"
+	case machine != nil:
+		return "SSH to " + *machine + " failed"
+	case answeredNothing:
+		return "it did not answer"
+	default:
+		return "its SSH check failed"
+	}
 }
 
 // Why a machine has no runtime, from what probing it found: the reason it
 // did not answer, or each runtime it cannot run. A finding with usable
 // runtimes only arises when they could not be added.
 func findingReason(probe *setup.MachineProbe) string {
-	panic("unported: mj-daemon/src/daemon/availability.rs finding_reason")
+	switch outcome := probe.Outcome.(type) {
+	case setup.MachineProbeOutcomeUnreachable:
+		return sentence(
+			fmt.Sprintf("%s. %s", sshFailure(nil, outcome.AnsweredNothing), strings.TrimSpace(outcome.Detail)),
+			outcome.Remediation,
+		)
+	case setup.MachineProbeOutcomeAnswered:
+		if runtimes := probe.Runtimes(); len(runtimes) != 0 {
+			ids := make([]string, len(runtimes))
+			for index, runtimeEntry := range runtimes {
+				ids[index] = runtimeEntry.ID
+			}
+			return fmt.Sprintf("it can run %s; choose Detect runtimes in Settings › Runtimes to add them.", strings.Join(ids, ", "))
+		}
+		reason := "it can run none."
+		for rejected := range probe.Rejected() {
+			remediation := ""
+			if rejected.Remediation != nil {
+				remediation = *rejected.Remediation
+			}
+			reason += " " + sentence(fmt.Sprintf("%s: %s", rejected.Kind.Label(), strings.TrimSpace(rejected.Detail)), remediation)
+		}
+		return reason
+	default:
+		panic(fmt.Sprintf("unknown machine probe outcome %T", outcome))
+	}
 }
 
 // `text` as a sentence, followed by `then` as another.
 func sentence(text string, then string) string {
-	panic("unported: mj-daemon/src/daemon/availability.rs sentence")
+	result := strings.TrimSpace(text)
+	if !strings.HasSuffix(result, ".") {
+		result += "."
+	}
+	then = strings.TrimSpace(then)
+	if then != "" {
+		result += " " + then
+		if !strings.HasSuffix(result, ".") {
+			result += "."
+		}
+	}
+	return result
 }

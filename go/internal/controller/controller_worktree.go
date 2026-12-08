@@ -3068,10 +3068,14 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	if err != nil {
 		return err
 	}
+	sourceOnly := false
 	for _, name := range rustLines(refs) {
-		if name == "refs/remotes/origin/HEAD" {
-			continue
+		if name != "refs/remotes/origin/HEAD" {
+			sourceOnly = true
+			break
 		}
+	}
+	if sourceOnly {
 		// Dissociation copies objects reachable from the clone's own refs, not
 		// source-only remote refs whose objects live in an alternate store.
 		// Fetch their objects and refs together from the trusted local seed.
@@ -3091,11 +3095,34 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 			},
 			"preserve cached origin branches",
 		)
-		_, err := targets.ExecuteChecked(executor, fetch)
+		if _, err := targets.ExecuteChecked(executor, fetch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeDirectoryIfEmpty is Rust's `std::fs::remove_dir`, which leaves a
+// missing directory and a directory with something in it alone, and refuses
+// anything that is not a directory (`os.Remove` would delete a file).
+func removeDirectoryIfEmpty(directory string) error {
+	info, err := os.Lstat(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return &os.PathError{Op: "remove", Path: directory, Err: errNotADirectory}
+	}
+	if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
 		return err
 	}
 	return nil
 }
+
+var errNotADirectory = errors.New("not a directory")
 
 func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
 	listCommand := managedGitCommand(
@@ -4241,8 +4268,7 @@ func removeEmptyManagedWorktreeDirectories(executor core.CommandExecutor, worktr
 	switch worktree.Target.(type) {
 	case core.ManagedWorktreeTargetLocal:
 		for _, directory := range []string{worktrees, hel} {
-			err := os.Remove(directory)
-			if err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
+			if err := removeDirectoryIfEmpty(directory); err != nil {
 				return err
 			}
 		}

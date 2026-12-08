@@ -2202,6 +2202,7 @@ mod admission_tests {
                     user: None,
                     identity_file: None,
                     extra_args: vec![],
+                    os: Default::default(),
                 },
                 container: serde_json::from_value(serde_json::json!({})).unwrap(),
             },

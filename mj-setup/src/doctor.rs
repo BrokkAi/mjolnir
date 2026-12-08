@@ -273,11 +273,20 @@ fn git_checks(config: ConfigStatus<'_>, executor: &impl CommandExecutor) -> Vec<
         for (id, target) in &config.targets {
             if let TargetTemplate::SshBare { ssh, .. } = target {
                 let ssh = RuntimeSshTarget::from(ssh);
-                let command = strict_ssh_validation_command(
-                    &ssh,
-                    vec!["git".into(), "--version".into()],
-                    "check remote Git version",
-                );
+                let command = if ssh.os.is_windows() {
+                    // A probe already refuses an unknown host key.
+                    mj_core::targets::ssh_windows_direct_probe_command(
+                        &ssh,
+                        &["git".into(), "--version".into()],
+                        "check remote Git version",
+                    )
+                } else {
+                    strict_ssh_validation_command(
+                        &ssh,
+                        vec!["git".into(), "--version".into()],
+                        "check remote Git version",
+                    )
+                };
                 checks.push(git_version_check(
                     &format!("git.ssh-bare.{id}"),
                     &ssh.destination,
@@ -2208,7 +2217,8 @@ fn ssh_bare_checks(config: ConfigStatus<'_>, executor: &impl CommandExecutor) ->
                 let ssh = RuntimeSshTarget::from(ssh);
                 let (check, reachable) = ssh_bare_check(id, &ssh, executor);
                 let mut checks = vec![check];
-                if reachable {
+                // A Windows session has no `gh` rules to check.
+                if reachable && !ssh.os.is_windows() {
                     checks.push(github::github_access_check(
                         format!("github.ssh-bare.{id}"),
                         format!("GitHub access from target {id}"),
