@@ -5095,6 +5095,16 @@ mod tests {
         let fixture = QueryFixture::start("query-cancel").await;
         let first = fixture.subscribe("is:issue label:bug", false).await;
         fixture.poll().await;
+        // Asking again, as a replay after a daemon handoff does, finds the same one.
+        let again = fixture.subscribe("is:issue label:bug", false).await;
+        assert_eq!(again.subscription_id, first.subscription_id);
+        assert_eq!(
+            list_session_queries(&fixture.session_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(
             unsubscribe_session_query("someone-else", &first.subscription_id)
                 .await

@@ -548,7 +548,8 @@ fn activate_pending_subscriptions(
     Ok(enqueued)
 }
 
-/// Save a query subscription for a session that has not been cleared or closed.
+/// Save a query subscription for a session that has not been cleared or closed,
+/// or return the session's identical one.
 /// It starts matching at once when the repository's history is already read;
 /// otherwise it waits, and the first subscription to wait starts that read.
 pub fn insert_github_query_subscription(
@@ -566,6 +567,24 @@ pub fn insert_github_query_subscription(
         )?;
         if !live {
             return Ok(None);
+        }
+        // The same request again, such as a replay after a daemon handoff, finds
+        // the subscription it made.
+        let existing = tx
+            .query_row(
+                "SELECT id, active_from IS NOT NULL FROM github_query_subscriptions
+                 WHERE session_id=?1 AND owner=?2 AND repo=?3 AND query=?4 AND follow=?5",
+                params![new.session_id, new.owner, new.repo, new.query, new.follow],
+                |row| {
+                    Ok(GithubQuerySubscribed {
+                        id: row.get(0)?,
+                        active: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(existing);
         }
         let now = Utc::now().to_rfc3339();
         tx.execute(

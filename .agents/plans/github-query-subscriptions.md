@@ -28,7 +28,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) Milestone 2: store schema (revision 187, compatible) and data access (facets, history cursor, query subscriptions).
 - [x] (2026-12-07) Milestone 3: watcher (facet recording, history read, activation, match detection, follow, poll set).
 - [x] (2026-12-07) Milestone 4: mailbox event type, rendering, relay protocol 110 and the older-worker text path. Landed before Milestones 2 and 3 because the store builds the event.
-- [ ] Milestone 5: tool surface (`gh_subscribe` query form, `gh_unsubscribe`, `gh_subscriptions`) and daemon wiring.
+- [x] (2026-12-07) Milestone 5: tool surface (`gh_subscribe` query form, `gh_unsubscribe`, `gh_subscriptions`) and daemon wiring; user documentation in `docs/src/content/docs/github-watch.md`.
 - [ ] Milestone 6: validation in an isolated instance; review; commit and push.
 
 
@@ -45,6 +45,14 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 
 ## Decision Log
+
+- Decision: the extended `SubagentToolAction::SubscribeGithub` and the two new actions are not gated by a relay protocol check.
+  Rationale: the daemon speaks the worker's relay protocol and a worker never runs a newer protocol than its daemon, so only a worker at protocol 110 or later can send the new forms, and it can only be served by a daemon that decodes them. An older worker's `{"target": ...}` still decodes (`target` is now optional, `query` and `follow` default), and the item form serializes exactly as before (test `subscribe_github_keeps_the_item_encoding_and_adds_the_query_form`).
+  Date/Author: 2026-12-07, Claude (implementer).
+
+- Decision: subscribing to the same query again (same session, repository, normalized query and `follow`) returns the existing subscription. `gh_unsubscribe` and `gh_subscriptions` take the default delegation admission; only the idempotent `SubscribeGithub` runs without it.
+  Rationale: a request replayed after a daemon handoff must not create a second subscription, and a replayed unsubscribe would report an error for work that had succeeded, so it has to wait for admission instead of repeating.
+  Date/Author: 2026-12-07, Claude (implementer).
 
 - Decision: the last history page and the activation of pending subscriptions commit in one transaction (`record_github_page` with `GithubFeedProgress::History`), and `activate_github_query_subscriptions` is private to the store.
   Rationale: a separate activation transaction left a window in which an existing item could start to match between the last history page and activation, unreported. One transaction closes it and removes the "known gap" for that window; only changes during the history read itself remain unreported.
