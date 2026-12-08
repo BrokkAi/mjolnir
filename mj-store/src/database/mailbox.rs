@@ -520,15 +520,30 @@ fn enqueue_mailbox_event_with_attempt(
     {
         failure = read_outbox_row(connection, event_key)?.and_then(|row| row.failure);
     } else if let Some(request_id) = peer_request_id {
-        if read_outbox_row(connection, event_key)?
-            .is_some_and(|row| !row.accepted && row.failure.is_none() && row.attempt_id.is_none())
-        {
-            begin_mailbox_attempt_with(
-                connection,
-                event_key,
-                &mj_core::mailbox::mailbox_command_id(event_key),
-                request_id,
-            )?;
+        if let Some(row) = read_outbox_row(connection, event_key)? {
+            let legacy_failed = row
+                .failure
+                .as_deref()
+                .is_some_and(|reason| reason != MAILBOX_CLEARED_REASON)
+                && row.accepted_ordinal.is_none()
+                && row.accepted_command_id.is_none()
+                && row.attempt_id.is_none();
+            if legacy_failed {
+                connection.execute(
+                    "UPDATE mailbox_outbox SET accepted_at=NULL, failure=NULL WHERE event_key=?1",
+                    [event_key],
+                )?;
+                failure = None;
+            }
+            if legacy_failed || (!row.accepted && row.failure.is_none() && row.attempt_id.is_none())
+            {
+                begin_mailbox_attempt_with(
+                    connection,
+                    event_key,
+                    &mj_core::mailbox::mailbox_command_id(event_key),
+                    request_id,
+                )?;
+            }
         }
         settle_recipient_mailbox_with(
             connection,
@@ -1502,6 +1517,81 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(attempts, 0, "{order}");
+        }
+    }
+
+    #[test]
+    fn mailbox_peer_catchup_repairs_legacy_failed_receipts() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        const CHILD: &str = "MJ_TEST_LEGACY_PEER_FAILURE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mailbox_peer_catchup_repairs_legacy_failed_receipts",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let mut parent = super::super::tests::session("parent", "project");
+        parent.state = SessionState::Running;
+        save_session(&parent).unwrap();
+        for mode in ["archived", "running", "cleared"] {
+            let mut session = super::super::tests::session(mode, "project");
+            session.state = SessionState::Running;
+            let relation = super::super::tests::test_subagent("parent", mode);
+            save_subagent_session(&session, &relation).unwrap();
+            let event = mj_core::mailbox::MailboxEvent {
+                key: format!("subagent-message-{mode}"),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            };
+            let json = serde_json::to_string(&event).unwrap();
+            enqueue_mailbox_event(&event.key, mode, &json, true, true).unwrap();
+            if mode == "archived" {
+                session.state = SessionState::Error;
+                session.last_error = Some("boom".into());
+                save_startup_cleanup_outcome(&session, true).unwrap();
+            } else {
+                let reason = if mode == "cleared" {
+                    MAILBOX_CLEARED_REASON
+                } else {
+                    "child startup failed: boom"
+                };
+                open(&database_path()).unwrap().execute(
+                    "UPDATE mailbox_outbox SET accepted_at='legacy', failure=?2 WHERE event_key=?1",
+                    params![event.key, reason],
+                ).unwrap();
+            }
+            assert_eq!(
+                enqueue_peer_mailbox_event(&event.key, mode, &json, true, true, mode).unwrap(),
+                Enqueued::AlreadyQueued
+            );
+            let connection = open(&database_path()).unwrap();
+            let row = read_outbox_row(&connection, &event.key).unwrap().unwrap();
+            if mode == "cleared" {
+                assert_eq!(row.failure.as_deref(), Some(MAILBOX_CLEARED_REASON));
+                assert!(row.attempt_id.is_none());
+                assert_eq!(
+                    mailbox_delivery_state(mode, &event.key).unwrap(),
+                    MailboxDeliveryState::Discarded
+                );
+            } else {
+                assert!(row.failure.is_none());
+                assert_eq!(row.attempt_id.as_deref(), Some(mode));
+                assert_eq!(
+                    row.uncertain_reason.as_deref(),
+                    (mode == "archived").then_some("child startup failed: boom")
+                );
+                assert_eq!(row.accepted, mode == "archived");
+            }
         }
     }
 
