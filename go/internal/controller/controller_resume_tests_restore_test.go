@@ -316,7 +316,7 @@ exit 0
 		requireNoError(t, err)
 	}
 	if generationMode == "matching" {
-		requireNoError(t, restoreArchiveProjection(ctx, sessionID, verified.CanonicalSession, nil, false, false))
+		requireNoError(t, restoreArchiveProjection(ctx, sessionID, verified.CanonicalSession, nil, false, false, nil))
 		rebuilt, err := store.LoadMaterializedSession(sessionID)
 		requireNoError(t, err)
 		if rebuilt == nil {
@@ -394,6 +394,7 @@ exit 0
 				MoveTransfer:              nil,
 				UtilityHandoff:            utilityHandoff,
 				ProjectionBuild:           projectionBuild,
+				MirrorMailbox:             nil,
 				ResumeNotices:             moveNotice,
 				IncludeInPlaceSubagents:   false,
 				InstallAttachedResources:  true,

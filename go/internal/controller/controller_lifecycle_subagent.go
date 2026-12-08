@@ -24,10 +24,10 @@ import (
 // worker state. No repository or native-session archive is needed: a
 // closed child is not resumed independently of its parent.
 func (c *Controller) SuspendSubagentControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose) (bool, error) {
-	return c.SuspendSubagentControlledReserved(ctx, admission, sessionID, executor, manager, beforeClose, nil)
+	return c.SuspendSubagentControlledReserved(ctx, admission, sessionID, executor, manager, beforeClose, nil, core.CloseKindSuspend)
 }
 
-func (c *Controller) SuspendSubagentControlledReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, heldReservation *SuspendRelayReservation) (bool, error) {
+func (c *Controller) SuspendSubagentControlledReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, heldReservation *SuspendRelayReservation, closeKind core.CloseKind) (bool, error) {
 	// The close runs on its own goroutine, so a daemon handoff can end the
 	// wait for it. Rust drops the close future at its next await point; the
 	// context ends the same wait here, and the close is awaited, so nothing
@@ -41,7 +41,7 @@ func (c *Controller) SuspendSubagentControlledReserved(ctx context.Context, admi
 	done := make(chan closeResult, 1)
 	go func() {
 		closed, err := store.RunAdmitted(closeCtx, admission, sessionID, func(ctx context.Context) (bool, error) {
-			return c.closeSubagentAdmitted(ctx, admission, sessionID, executor, manager, beforeClose, heldReservation)
+			return c.closeSubagentAdmitted(ctx, admission, sessionID, executor, manager, beforeClose, heldReservation, closeKind)
 		})
 		done <- closeResult{closed, err}
 	}()
@@ -63,7 +63,7 @@ func (c *Controller) SuspendSubagentControlledReserved(ctx context.Context, admi
 
 // The close itself, under the child's worker permit. Nested in
 // `suspend_subagent_controlled_reserved` in Rust (the `run_admitted` block).
-func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, heldReservation *SuspendRelayReservation) (bool, error) {
+func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, heldReservation *SuspendRelayReservation, closeKind core.CloseKind) (bool, error) {
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
 		return false, err
@@ -107,9 +107,9 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 	if live {
 		record := c.State.Sessions.GetMut(sessionID)
 		applyCloseCheckpointStarted(record, now())
-		if err := c.persistSessionTransitionOrRestore(sessionID, &previous,
-			"persist child close intent before synchronizing its conversation"); err != nil {
-			return false, err
+		if err := store.SaveLifecycleSession(record); err != nil {
+			return false, c.restorePriorSessionAfterPersistenceFailure(sessionID, &previous,
+				fmt.Errorf("persist child close intent before synchronizing its conversation: %w", err))
 		}
 		// Closing retains the target and journal, and startup resumes
 		// it. None of the worker waits below should hold up replacing
@@ -216,9 +216,9 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 	record := c.State.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateDestroying
 	record.UpdatedAt = now()
-	if err := c.persistSessionTransitionOrRestore(sessionID, &beforeTeardown,
-		"persist child teardown after synchronizing its final conversation"); err != nil {
-		return false, err
+	if err := store.SaveLifecycleSessionWithCloseKind(record, closeKind); err != nil {
+		return false, c.restorePriorSessionAfterPersistenceFailure(sessionID, &beforeTeardown,
+			fmt.Errorf("persist child teardown after synchronizing its final conversation: %w", err))
 	}
 	session := *c.State.Sessions.Index(sessionID)
 	outcome, outcomeErr := c.stopTargetAndSettle(ctx, sessionID, &session, executor, cloneRetirementPrerequisiteNone, store.SaveLifecycleSession)

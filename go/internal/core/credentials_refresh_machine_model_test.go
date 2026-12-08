@@ -1045,8 +1045,9 @@ func (m rmLogin) adoptReplaces(current rmOptGrant, incoming rmGrant) bool {
 		return false
 	case rmMutantCanonicalAdoptsStrippedCopy:
 		return m.replaces(InstallPolicySessionCopy, current, incoming)
+	default:
+		return m.replaces(InstallPolicyCanonical, current, incoming)
 	}
-	return m.replaces(InstallPolicyCanonical, current, incoming)
 }
 
 // renewer is which refreshers the daemon has for this profile.
@@ -1165,8 +1166,9 @@ func (m rmLogin) commitHeld(w *rmWorld) bool {
 			return w.sync.kind == rmSyncQueued || w.sync.kind == rmSyncStaging || w.sync.kind == rmSyncAdopting
 		case rmMutantFlushInsideCommitLock:
 			return w.sync.kind == rmSyncStaging || w.sync.kind == rmSyncAdopting || w.sync.kind == rmSyncSyncing
+		default:
+			return w.sync.kind == rmSyncAdopting
 		}
-		return w.sync.kind == rmSyncAdopting
 	}
 	panic("unclassified commit lock")
 }
