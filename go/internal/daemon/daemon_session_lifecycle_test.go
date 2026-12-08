@@ -146,8 +146,6 @@ func TestLifecycleAcceptanceWaitsForPreparationButNotExecution(t *testing.T) {
 func TestUnavailableLifecycleObservationCrossesTheWireAsATypedError(t *testing.T) {
 	ctx := context.Background()
 	state := lifecycleTestState(t)
-	// The failed Restart records its public failure on the session.
-	skipWhenUnported(t, func() { _, _ = new(controller.Controller).RecordFailedClose("probe", "probe", nil) })
 	failed, err := state.admitPreparedLifecycle(ctx, "failed-observation", lifecycleKindRestart,
 		lifecycleStartRequest("selected-checkpoint", nil, nil), nil,
 		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -168,15 +166,16 @@ func TestUnavailableLifecycleObservationCrossesTheWireAsATypedError(t *testing.T
 	if _, err := runtimeStateWaitLifecycleResult(ctx, failed.result); err == nil {
 		t.Fatal("the failing lifecycle reported success")
 	}
+	api := startTestDashboardHTTPAPI(t, state)
 	receipt := client.LifecycleReceipt{SessionID: "session-observation", OperationID: "superseded"}
-	unavailable, err := state.waitSessionLifecycle(ctx, receipt)
+	unavailable, err := api.HTTP.WaitSessionLifecycle(ctx, receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if actual, ok := unavailable.(client.LifecycleCompletionLifecycleObservationUnavailable); !ok || actual.Receipt != receipt {
 		t.Fatalf("completion = %#v, want an unavailable observation of %+v", unavailable, receipt)
 	}
-	failure, err := state.waitSessionLifecycle(ctx, failedReceipt)
+	failure, err := api.HTTP.WaitSessionLifecycle(ctx, failedReceipt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,8 +183,5 @@ func TestUnavailableLifecycleObservationCrossesTheWireAsATypedError(t *testing.T
 	if !ok || !strings.Contains(detail.Detail, "Restart failed: Environment kept; the worker refused the checkpoint: Resolve uncertain steering delivery") || strings.Contains(detail.Detail, "/secret") {
 		t.Fatalf("completion = %#v, want the public Restart failure without the private path", failure)
 	}
-	// The rest of the Rust test sends the same two observations through the
-	// dashboard HTTP API (`start_test_dashboard_http_api`), which has no Go
-	// port yet; the daemon's answers above are what that API carries.
-	t.Skip("needs daemon/tests.rs start_test_dashboard_http_api (the HTTP round trip; not yet ported)")
+	api.Stop(t)
 }

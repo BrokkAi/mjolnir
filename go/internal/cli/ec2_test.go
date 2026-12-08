@@ -689,12 +689,12 @@ func TestEc2CreateRequiresPositiveContainerDefaults(t *testing.T) {
 	ec2RequireUnix(t)
 	for _, test := range []struct {
 		sizes []string
-		kind  string
+		kind  ErrorKind
 	}{
-		{[]string{"--memory-gib", "32"}, "MissingRequiredArgument"},
-		{[]string{"--cpus", "16"}, "MissingRequiredArgument"},
-		{[]string{"--cpus", "0", "--memory-gib", "32"}, "ValueValidation"},
-		{[]string{"--cpus", "16", "--memory-gib", "0"}, "ValueValidation"},
+		{[]string{"--memory-gib", "32"}, ErrorKindMissingRequiredArgument},
+		{[]string{"--cpus", "16"}, ErrorKindMissingRequiredArgument},
+		{[]string{"--cpus", "0", "--memory-gib", "32"}, ErrorKindValueValidation},
+		{[]string{"--cpus", "16", "--memory-gib", "0"}, ErrorKindValueValidation},
 	} {
 		arguments := append([]string{"ec2", "create", "c8id.16xlarge", "--zone", "us-east-1a"}, test.sizes...)
 		_, err := parseCommandLine(arguments)
@@ -702,17 +702,8 @@ func TestEc2CreateRequiresPositiveContainerDefaults(t *testing.T) {
 		if !errors.As(err, &usage) {
 			t.Fatalf("%q: expected a usage error, got %v", arguments, err)
 		}
-		// clap's ErrorKind is not kept by the Go parser; the message each
-		// kind prints names it.
-		var kind string
-		switch {
-		case strings.HasPrefix(usage.Message, "the following required arguments were not provided"):
-			kind = "MissingRequiredArgument"
-		case strings.HasPrefix(usage.Message, "invalid value"):
-			kind = "ValueValidation"
-		}
-		if kind != test.kind {
-			t.Fatalf("%q: %s, want %s: %s", arguments, kind, test.kind, usage.Message)
+		if usage.Kind != test.kind {
+			t.Fatalf("%q: %s, want %s: %s", arguments, usage.Kind, test.kind, usage.Message)
 		}
 	}
 }
