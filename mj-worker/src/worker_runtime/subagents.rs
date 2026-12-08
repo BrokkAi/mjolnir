@@ -220,7 +220,13 @@ pub(super) fn configure_claude_subagent_mcp_with_github(
                     settings_path.display()
                 )
             })?;
-        allow.retain(|rule| rule.as_str() != Some("mcp__mj-util__gh_subscribe"));
+        let github_rules = mj_core::util_mcp::GITHUB_SUBSCRIBE_TOOLS
+            .map(|tool| format!("mcp__{}__{tool}", mj_core::util_mcp::UTIL_MCP_SERVER));
+        allow.retain(|rule| {
+            !rule
+                .as_str()
+                .is_some_and(|rule| github_rules.iter().any(|g| g == rule))
+        });
         let (oracle, orchestrators_enabled) = capabilities;
         let agents = role
             .into_iter()
@@ -234,7 +240,10 @@ pub(super) fn configure_claude_subagent_mcp_with_github(
             })
             .into_iter()
             .flatten();
-        let utility = github_subscribe.then_some("mcp__mj-util__gh_subscribe".to_owned());
+        let utility = github_subscribe
+            .then_some(github_rules)
+            .into_iter()
+            .flatten();
         for rule in agents.chain(review).chain(utility) {
             let rule = serde_json::Value::from(rule);
             if !allow.contains(&rule) {
@@ -3802,7 +3811,9 @@ mod tests {
         let pending = mj_core::runtime::spawn(async move {
             caller
                 .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
-                    target: "#42".into(),
+                    target: Some("#42".into()),
+                    query: None,
+                    follow: false,
                 })
                 .await
         });
@@ -3810,7 +3821,7 @@ mod tests {
         let requests = endpoint.snapshot().0;
         assert_eq!(requests.len(), 1);
         assert!(
-            matches!(&requests[0].action, mj_core::subagent::SubagentToolAction::SubscribeGithub { target } if target == "#42")
+            matches!(&requests[0].action, mj_core::subagent::SubagentToolAction::SubscribeGithub { target: Some(target), .. } if target == "#42")
         );
         let request_id = requests[0].request_id.clone();
         endpoint
@@ -3845,7 +3856,9 @@ mod tests {
         let pending = mj_core::runtime::spawn(async move {
             caller
                 .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
-                    target: "#42".into(),
+                    target: Some("#42".into()),
+                    query: None,
+                    follow: false,
                 })
                 .await
         });
@@ -8543,7 +8556,9 @@ mod review_gate_tests {
         assert!(servers.get("mj-claude").is_none());
         assert!(servers["mj-util"].get("alwaysLoad").is_none());
         assert!(string_args(&servers["mj-util"]).contains(&"--github-subscribe"));
-        assert!(allow.contains(&"mcp__mj-util__gh_subscribe".to_string()));
+        for tool in mj_core::util_mcp::GITHUB_SUBSCRIBE_TOOLS {
+            assert!(allow.contains(&format!("mcp__mj-util__{tool}")), "{tool}");
+        }
         assert!(
             !configure_claude_subagent_mcp_with_github(
                 root.path(),
@@ -8559,7 +8574,9 @@ mod review_gate_tests {
         );
         let (config, allow) = claude_files(&home);
         assert!(config["mcpServers"].get("mj-util").is_none());
-        assert!(!allow.contains(&"mcp__mj-util__gh_subscribe".to_string()));
+        for tool in mj_core::util_mcp::GITHUB_SUBSCRIBE_TOOLS {
+            assert!(!allow.contains(&format!("mcp__mj-util__{tool}")), "{tool}");
+        }
     }
 
     // Hard-won: 32d96d199: review registration required granting the delegation role.

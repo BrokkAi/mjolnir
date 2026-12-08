@@ -347,7 +347,6 @@ func TestInPlaceMoveFencesCredentialSyncUntilRestartedOrCleared(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Rust: #[cfg(unix)]")
 	}
-	t.Skip("needs controller.InPlaceOperation (mj-controller move_session/test_fixtures.rs in_place_operation, not yet ported)")
 	temp := t.TempDir()
 	workerRoot := filepath.Join(temp, core.LatchRelaySession)
 	if err := os.MkdirAll(filepath.Join(workerRoot, "profile"), 0o777); err != nil {

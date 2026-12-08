@@ -6,6 +6,10 @@ use std::path::Path;
 pub const UTIL_MCP_SERVER: &str = "mj-util";
 pub const LEGACY_CLAUDE_MCP_SERVER: &str = "mj-claude";
 
+/// The tools the GitHub subscription capability offers.
+pub const GITHUB_SUBSCRIBE_TOOLS: [&str; 3] =
+    ["gh_subscribe", "gh_unsubscribe", "gh_subscriptions"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UtilMcpCapability {
     WebFetch,
@@ -60,7 +64,7 @@ impl UtilMcpCapabilities {
                 UtilMcpCapability::Monitor => &["monitor", "monitor_stop", "monitor_list"][..],
                 UtilMcpCapability::Cron => &["cron_create", "cron_list", "cron_delete"][..],
                 UtilMcpCapability::ScheduleWakeup => &["schedule_wakeup"][..],
-                UtilMcpCapability::GithubSubscribe => &["gh_subscribe"][..],
+                UtilMcpCapability::GithubSubscribe => &GITHUB_SUBSCRIBE_TOOLS[..],
             })
             .copied()
             .collect()
@@ -120,9 +124,14 @@ mod tests {
         ] {
             let without = UtilMcpCapabilities::for_launch(harness, false);
             let with = UtilMcpCapabilities::for_launch(harness, true);
-            assert!(!without.supports_tool("gh_subscribe"));
-            assert!(with.supports_tool("gh_subscribe"));
-            assert_eq!(with.tool_names().len(), without.tool_names().len() + 1);
+            for tool in GITHUB_SUBSCRIBE_TOOLS {
+                assert!(!without.supports_tool(tool));
+                assert!(with.supports_tool(tool));
+            }
+            assert_eq!(
+                with.tool_names().len(),
+                without.tool_names().len() + GITHUB_SUBSCRIBE_TOOLS.len()
+            );
             assert!(
                 !UtilMcpCapabilities::server_args(Path::new("/socket"), harness, false)
                     .contains(&"--github-subscribe".to_owned())
@@ -135,7 +144,7 @@ mod tests {
         assert!(UtilMcpCapabilities::for_launch(HarnessKind::Claude, false).is_empty());
         assert_eq!(
             UtilMcpCapabilities::for_launch(HarnessKind::Claude, true).tool_names(),
-            ["gh_subscribe"]
+            GITHUB_SUBSCRIBE_TOOLS
         );
     }
 }

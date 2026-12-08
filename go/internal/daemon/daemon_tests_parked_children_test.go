@@ -46,7 +46,7 @@ func parkedLoadState(t *testing.T) core.StateState {
 func parkedMust(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("unwrap: %s", errorChainText(err))
 	}
 }
 

@@ -1,0 +1,496 @@
+// Tests of mj-daemon/src/server_runtime/tests.rs (module path
+// mj_daemon::server_runtime::tests) lines 3383-3827: the daemon's HTTP API
+// against the daemon's own state (workspace drafts, projects and workspaces),
+// and the resume preview a phone gets from a selected mirror.
+
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// serverRuntimeTestsModule is `module_path!()` of server_runtime/tests.rs.
+const serverRuntimeTestsModule = "mj_daemon::server_runtime::tests"
+
+// httpWait bounds each HTTP call of these tests. It is not a production
+// timeout: it only keeps a broken test from hanging.
+const httpWait = 120 * time.Second
+
+// requireHTTPStatus is `err.downcast_ref::<HttpApiError>().unwrap().status()`
+// compared with want.
+func requireHTTPStatus(t *testing.T, err error, want int) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("the call succeeded, want HTTP status %d", want)
+	}
+	var apiError *client.HttpApiError
+	if !errors.As(err, &apiError) {
+		t.Fatalf("the error is not an HTTP API error: %v", err)
+	}
+	if apiError.Status != want {
+		t.Fatalf("HTTP status = %d (%v), want %d", apiError.Status, err, want)
+	}
+}
+
+func TestWorkspaceDraftHTTPListsPreviewsRecoversAndDiscards(t *testing.T) {
+	if !isolatedTestStore(t, serverRuntimeTestsModule) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), httpWait)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("Draft HTTP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("draft-session", workspace.ID, core.SessionStateStopped)
+	session.DraftInput = "inherited seed"
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprintf(`mjolnir-chat-draft-v1:{"text":"some\n   readable %s"}`, strings.Repeat("界", 210))
+	pid := uint32(os.Getpid())
+	if err := store.SaveTerminalDraft(session.ID, "other terminal", pid, 7, core.DetachedSessionDraft{Text: text}); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	api := startTestHTTPAPI(t, state)
+	http := api.HTTP
+	groups, err := http.ListWorkspaceDrafts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) == 0 || len(groups[0].Drafts) == 0 {
+		t.Fatalf("workspace drafts = %+v, want one draft", groups)
+	}
+	draft := groups[0].Drafts[0]
+	if draft.SessionTitle == nil || *draft.SessionTitle != session.ListedTitle() {
+		t.Fatalf("draft session title = %v, want %q", draft.SessionTitle, session.ListedTitle())
+	}
+	if !strings.HasPrefix(draft.Preview, "some readable 界") {
+		t.Fatalf("preview = %q, want it to start with %q", draft.Preview, "some readable 界")
+	}
+	if got := utf8.RuneCountInString(draft.Preview); got != 201 {
+		t.Fatalf("preview has %d characters, want 201", got)
+	}
+	if !strings.HasSuffix(draft.Preview, "…") {
+		t.Fatalf("preview = %q, want it to end with an ellipsis", draft.Preview)
+	}
+
+	seven := int64(7)
+	recovered, err := http.RecoverDraft(ctx, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (client.RecoveredDraft{SessionID: session.ID, Text: text, Revision: &seven}); !reflect.DeepEqual(recovered, want) {
+		t.Fatalf("recovered = %+v, want %+v", recovered, want)
+	}
+	again, err := http.RecoverDraft(ctx, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(again, recovered) {
+		t.Fatalf("a second recovery = %+v, want %+v", again, recovered)
+	}
+	loaded, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Sessions.GetShared(session.ID).DraftInput; got != "inherited seed" {
+		t.Fatalf("session draft input = %q, want %q", got, "inherited seed")
+	}
+
+	six := int64(6)
+	if err := http.PersistTerminalDraft(ctx, "receiving terminal", session.ID, pid, 1, core.DetachedSessionDraft{
+		Text:          text,
+		RetiredDrafts: []core.RetiredDetachedDraft{{DraftID: draft.ID, Revision: &six}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stillThere, err := http.RecoverDraft(ctx, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stillThere, recovered) {
+		t.Fatalf("a stale retirement removed the source: %+v, want %+v", stillThere, recovered)
+	}
+	if err := http.PersistTerminalDraft(ctx, "receiving terminal", session.ID, pid, 2, core.DetachedSessionDraft{
+		Text:          text,
+		RetiredDrafts: []core.RetiredDetachedDraft{{DraftID: draft.ID, Revision: recovered.Revision}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = http.RecoverDraft(ctx, draft.ID)
+	requireHTTPStatus(t, err, 404)
+	receipt, err := http.PersistReadReceipt(ctx, "receiving terminal", workspace.ID, session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt != 0 {
+		t.Fatalf("read receipt = %d, want 0", receipt)
+	}
+	transferred, err := http.ListWorkspaceDrafts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transferred) == 0 || len(transferred[0].Drafts) != 1 {
+		t.Fatalf("transferred drafts = %+v, want one draft", transferred)
+	}
+	if got := transferred[0].Drafts[0].Source; got != "receiving terminal" {
+		t.Fatalf("transferred source = %q, want %q", got, "receiving terminal")
+	}
+	if got := transferred[0].Drafts[0].Preview; got != draft.Preview {
+		t.Fatalf("transferred preview = %q, want %q", got, draft.Preview)
+	}
+	transferredID := transferred[0].Drafts[0].ID
+	discarded, err := http.DiscardDrafts(ctx, workspace.ID, &transferredID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if discarded != 1 {
+		t.Fatalf("discarded %d drafts, want 1", discarded)
+	}
+
+	for _, legacy := range []string{"single discard", "bulk 1", "bulk 2"} {
+		seedLegacyDetachedDraft(t, workspace.ID, nil, "legacy", nil, legacy)
+	}
+	drafts, err := store.ListDetachedDrafts(workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(drafts, func(draft core.DetachedDraft) bool { return draft.Text == "single discard" })
+	if index < 0 {
+		t.Fatalf("no seeded draft says %q: %+v", "single discard", drafts)
+	}
+	single := drafts[index].ID
+	for _, discard := range []struct {
+		draftID  *string
+		expected uint64
+	}{{&single, 1}, {nil, 2}} {
+		got, err := http.DiscardDrafts(ctx, workspace.ID, discard.draftID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != discard.expected {
+			t.Fatalf("discarded %d drafts, want %d", got, discard.expected)
+		}
+	}
+	remaining, err := store.ListDetachedDrafts(workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("remaining drafts = %+v, want none", remaining)
+	}
+	api.Stop(t)
+}
+
+// barePreflightConfigS2 is `bare_preflight_config`.
+func barePreflightConfigS2() core.Config {
+	config := core.DefaultConfig()
+	config.Targets["raw"] = core.TargetTemplateLocalBare{}
+	return config
+}
+
+func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
+	const child = "MJ_TEST_PROJECT_WORKSPACE_HTTP_CHILD"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		root := t.TempDir()
+		globalGit := filepath.Join(root, "gitconfig")
+		if err := os.WriteFile(globalGit, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(serverRuntimeTestsModule, t.Name())).
+			Env(child, "1").
+			Env("GIT_CONFIG_GLOBAL", globalGit).
+			Env("GIT_CONFIG_NOSYSTEM", "1").
+			IsolatedStore(root))
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), httpWait)
+	defer cancel()
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	configDir := core.CurrentConfigLayout().Root()
+	if err := os.MkdirAll(configDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	config := barePreflightConfigS2()
+	config.Profiles["agent"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	api := startTestHTTPAPI(t, state)
+	http := api.HTTP
+	workspace, err := http.CreateWorkspace(ctx, "Before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := http.RenameWorkspace(ctx, workspace.ID, "After"); err != nil {
+		t.Fatal(err)
+	}
+	if err := http.TouchWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	workspaces, err := http.ListWorkspaces(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workspaces) == 0 || workspaces[0].Name != "After" {
+		t.Fatalf("workspaces = %+v, want the renamed workspace first", workspaces)
+	}
+	if workspaces[0].LastOpenedAt < workspace.LastOpenedAt {
+		t.Fatalf("last opened at %q went back from %q", workspaces[0].LastOpenedAt, workspace.LastOpenedAt)
+	}
+
+	completions, err := http.CompletePath(ctx, core.CompletionHostTarget{ID: "raw"}, filepath.Join(root, "pro"), core.CompletionKindDirectories)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(completions.Candidates, func(candidate string) bool { return strings.HasSuffix(candidate, "project/") }) {
+		t.Fatalf("completions = %v, want one ending in project/", completions.Candidates)
+	}
+	preflight, err := http.PreflightNewSession(ctx, &client.NewSessionPreflightRequest{
+		ProfileID:        "agent",
+		WorkspaceID:      workspace.ID,
+		BundleID:         "",
+		TargetID:         "raw",
+		ProjectDirectory: &project,
+		AdditionalMounts: []core.AdditionalMount{},
+		RemoteRepairs:    []core.LocalRemoteRepair{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != project {
+		t.Fatalf("preflight project directory = %v, want %q", preflight.ProjectDirectory, project)
+	}
+	discovered, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: root, Filter: "project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(discovered.Entries, func(entry core.ProjectEntry) bool { return entry.Name == "project" }) {
+		t.Fatalf("discovered entries = %+v, want project", discovered.Entries)
+	}
+	catalog, err := http.ProjectCatalog(ctx, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Projects) != 0 {
+		t.Fatalf("catalog projects = %+v, want none", catalog.Projects)
+	}
+	if _, err := http.ProjectCatalog(ctx, true, true); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := http.SetGitIdentity(ctx, "HTTP Test", "http@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Name == nil || *identity.Name != "HTTP Test" {
+		t.Fatalf("identity name = %v, want %q", identity.Name, "HTTP Test")
+	}
+	read, err := http.GitIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(read.Email, identity.Email) {
+		t.Fatalf("git identity email = %v, want %v", read.Email, identity.Email)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"commit", "-q", "--allow-empty", "-m", "initial"},
+	} {
+		command := exec.Command("git", args...)
+		command.Dir = project
+		output, err := core.RunWithInput(command, []byte{})
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		if !output.Status.Success() {
+			t.Fatalf("git %v: %s", args, output.Stderr)
+		}
+	}
+	created, err := http.CreateProject(ctx, []string{project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(created.Project.Bundle.Repositories); got != 1 {
+		t.Fatalf("created project has %d repositories, want 1", got)
+	}
+	if err := http.RemoveProject(ctx, created.BundleID); err != nil {
+		t.Fatal(err)
+	}
+	var selection core.MoveSelection
+	if err := json.Unmarshal([]byte(`{"session_id":"missing"}`), &selection); err != nil {
+		t.Fatal(err)
+	}
+	_, err = http.PrepareMoveSession(ctx, selection)
+	requireHTTPStatus(t, err, 409)
+	requireHTTPStatus(t, http.CancelWorkspaceClose(ctx, workspace.ID), 409)
+	if err := http.CloseWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := http.ListWorkspaces(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("workspaces after the close = %+v, want none", remaining)
+	}
+	api.Stop(t)
+}
+
+func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_PHONE_RAW_MIRROR_PREVIEW"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(serverRuntimeTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	checkout, remoteParent, _ := controller.CheckoutWithNetworkRemote(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	daemon := exec.Command("git", "daemon",
+		"--reuseaddr",
+		"--export-all",
+		"--listen=127.0.0.1",
+		fmt.Sprintf("--port=%d", port),
+		"--base-path="+remoteParent,
+	)
+	if err := daemon.Start(); err != nil {
+		t.Fatalf("start git daemon: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = daemon.Process.Kill()
+		_ = daemon.Wait()
+	})
+	address := fmt.Sprintf("127.0.0.1:%d", port)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		connection, err := net.Dial("tcp", address)
+		if err == nil {
+			_ = connection.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("git daemon does not accept connections at %s: %v", address, err)
+		}
+	}
+	store.TestGit(checkout, []string{"remote", "set-url", "origin", fmt.Sprintf("git://127.0.0.1:%d/remote.git", port)})
+	store.TestGit(checkout, []string{"checkout", "-b", "captured-branch"})
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(checkout, "pack"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := controller.RawSessionOn("local-bare", checkout)
+	bundle := store.LocalBundle(checkout)
+	projected, err := mjimport.Snapshot(&bundle, core.ProcessExecutor{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Project = &projected
+	id := session.ID
+	config := controller.ResumeCompatibilityConfig()
+	config.Bundles[session.BundleID] = bundle
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(id, id)
+	state.Sessions.Insert(id, session)
+	if err := store.SaveState(&state); err != nil {
+		t.Fatal(err)
+	}
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	files := controller.MirrorGitParts(id, []string{"project"})
+	metadataIndex := slices.IndexFunc(files, func(file checkpoint.ManifestFile) bool { return strings.HasSuffix(file.Path, "metadata.json") })
+	if metadataIndex < 0 {
+		t.Fatal("no metadata.json part")
+	}
+	metadata := &files[metadataIndex]
+	bytes, err := core.SerdeJSON(snapshot.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, metadata.Storage), bytes, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	metadata.Len = uint64(len(bytes))
+	digest := sha256.Sum256(bytes)
+	hash := core.LowerHex(digest[:])
+	metadata.Sha256 = &hash
+	zero := uint64(0)
+	primary := "project"
+	manifest := checkpoint.Manifest{
+		Files:               files,
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   &primary,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          &zero,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	encoded, err := core.SerdeJSON(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration(id, 1, 0, "one", string(encoded), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatal(err)
+	}
+	result := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
+	converting, ok := result.(server.PreflightResumeConvertingRawCheckout)
+	if !ok {
+		t.Fatalf("expected mirror conversion preview: %#v", result)
+	}
+	preview := converting.Preview
+	if preview.Branch == nil || *preview.Branch != "refs/heads/captured-branch" {
+		t.Fatalf("preview branch = %v, want refs/heads/captured-branch", preview.Branch)
+	}
+	if preview.CaptureDescription == nil {
+		t.Fatal("the preview has no capture description")
+	}
+}
