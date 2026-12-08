@@ -154,6 +154,9 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 }
 
 func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func()) (core.MaterializedSession, error) {
+	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
 		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted)
 	})
@@ -1617,8 +1620,17 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 	// start can already be serving work, so its files are no longer a
 	// disposable archive reconstruction, even before Running is published.
 	missingNativeHistory := isMissingNativeHistoryError(errorArg)
-	var detail string
+	var refusal *string
 	if missingNativeHistory {
+		if line, ok := harnessStartupRefusalLine(errorArg); ok {
+			refusal = &line
+		}
+	}
+	var detail string
+	if refusal != nil {
+		// The worker's own refusal, not the relay error that surfaced it.
+		detail = *refusal
+	} else if missingNativeHistory {
 		// The worker kept the session, checkout, and transcript. Retrying
 		// Resume cannot restore a native conversation the harness no
 		// longer has, so keep the operator instruction whole.
@@ -1639,6 +1651,9 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 	record.LastError = &lastError
 	if err := store.SaveLifecycleSession(record); err != nil {
 		return nil, err
+	}
+	if refusal != nil {
+		return newMissingNativeHistoryError(detail), nil
 	}
 	if missingNativeHistory {
 		return errorArg, nil

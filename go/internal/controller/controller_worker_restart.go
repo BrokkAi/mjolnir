@@ -155,6 +155,19 @@ func markIfTransportDied(errorArg error) error {
 	return errorArg
 }
 
+// A worker that accepted the relay connection and then died while the
+// harness started leaves only a closed pipe on the error. Ask the target why
+// it exited, so the worker's own startup refusal leads the error chain. An
+// error that already names the cause is left alone.
+func enrichReadinessError(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, errorArg error) error {
+	var preparation sessiontypes.HarnessPreparationFailure
+	var startup core.WorkerHarnessStartupFailure
+	if executor.CancellationRequested() || errors.As(errorArg, &preparation) || errors.As(errorArg, &startup) {
+		return errorArg
+	}
+	return workerstaging.WorkerProbeDiagnosis(executor, locator, workerRoot, errorArg)
+}
+
 // Apply the same boot observation decision as reconnect recovery.
 func workerRestartObservation(sessionID string, connection *sessionruntime.StandaloneSession, desiredBuild string) (core.WorkerRestartMachineEffect, error) {
 	ready, failed := core.SnapshotReadiness(connection.OperationalState())
@@ -611,7 +624,7 @@ func (c *Controller) UpgradeSessionWorker(ctx context.Context, admission *core.S
 	connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, "project memory will not be synchronized after worker upgrade"))
 	opened, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness)
 	if err != nil {
-		return nil, err
+		return nil, enrichReadinessError(executor, &backend, workerRoot, err)
 	}
 	if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 		return nil, err
@@ -849,7 +862,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, "project memory will not be synchronized after worker upgrade"))
 		opened, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness)
 		if err != nil {
-			return withWorkerRestartLeftNoWorker(err)
+			return enrichReadinessError(executor, &backend, workerRoot, withWorkerRestartLeftNoWorker(err))
 		}
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
@@ -1158,13 +1171,13 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 			connection.Close()
 		}
 	}()
-	if restart.DiscardQueuedPrompts != nil {
-		if _, err := connection.Submit(ctx, *restart.DiscardQueuedPrompts, core.RelayCommandClearQueuedPrompts{}); err != nil {
-			return sessionruntime.StandaloneSession{}, err
-		}
-	}
 	connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, restart.Messages.ProjectMemory))
 	readiness := func() error {
+		if restart.DiscardQueuedPrompts != nil {
+			if _, err := connection.Submit(ctx, *restart.DiscardQueuedPrompts, core.RelayCommandClearQueuedPrompts{}); err != nil {
+				return err
+			}
+		}
 		snapshot, err := connection.Sync(ctx)
 		if err != nil {
 			return err
@@ -1184,6 +1197,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	}()
 	if readiness != nil {
 		readiness = markIfTransportDied(readiness)
+		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, readiness)
 		var failure sessiontypes.HarnessPreparationFailure
 		if errors.As(readiness, &failure) && observedUpdatedAt != nil {
 			if err := c.persistHarnessPreparationFailure(ctx, sessionID, failure.Error(), *observedUpdatedAt); err != nil {
