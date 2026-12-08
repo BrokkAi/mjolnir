@@ -198,6 +198,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	initLocked(&state.interruptAdmissions, map[string][]interruptAdmissionEntry{})
 	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[controller.RwLock[struct{}]]{})
 	initLocked(&state.containerReservations, map[string]containerCapacityReservation{})
+	initLocked(&state.browser, defaultBrowserState())
 	return state
 }
 
