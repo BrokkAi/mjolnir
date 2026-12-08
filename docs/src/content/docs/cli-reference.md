@@ -149,9 +149,9 @@ a secret. See [GitHub App credentials](/github-app/) for setup and CI usage.
 mj import <harness> (--session <uuid> | --latest) [options]
 ```
 
-`<harness>` is one of `claude`, `codex`, `kimi`, `grok`, or `muse`. OpenCode
-keeps its sessions in a SQLite store and is not importable yet; DSH sessions
-are not importable yet either.
+`<harness>` is one of `claude`, `codex`, `kimi`, `grok`, `muse`,
+`opencode`, `dsh`, or `antigravity`. OpenCode imports sessions from its SQLite
+database, and DSH imports dsh-acp session records.
 
 | Option | Meaning |
 | --- | --- |
