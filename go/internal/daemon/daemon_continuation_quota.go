@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+//sumtype:decl
 type plan interface{ isPlan() }
 
 type planObsolete struct{}

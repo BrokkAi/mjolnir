@@ -35,6 +35,8 @@ type cli struct {
 
 // command is one `mj` subcommand and its arguments (Rust's Command enum).
 // The variants are the command* types below; plain `mj` has none.
+//
+//sumtype:decl
 type command interface{ isCommand() }
 
 // commandImage is `mj image`: build and inspect project session images

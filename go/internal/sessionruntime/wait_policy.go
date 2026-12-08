@@ -662,6 +662,8 @@ func ResolveWait(observation *WaitObservation, request *WaitRequest) *WaitDecisi
 // StartStatus is how far a created session's follow-up has got: a sealed
 // interface over StartStatusPending, StartStatusSubmitted and
 // StartStatusFailed. Served in M2.
+//
+//sumtype:decl
 type StartStatus interface{ isStartStatus() }
 
 // StartStatusPending: the session is still provisioning, or its harness is not

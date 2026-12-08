@@ -81,6 +81,8 @@ func (e SettingEdit) Dotted() string {
 
 // UiAction is what a request asks a dashboard to do. Internally tagged by
 // "kind" in snake_case.
+//
+//sumtype:decl
 type UiAction interface {
 	isUiAction()
 }
@@ -202,6 +204,8 @@ func (v *UiRequestReceipt) UnmarshalJSON(data []byte) error {
 
 // UiRequestRefusal is why a request was not published. String (and Error)
 // is Rust's Display.
+//
+//sumtype:decl
 type UiRequestRefusal interface {
 	isUiRequestRefusal()
 	String() string

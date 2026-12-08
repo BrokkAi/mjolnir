@@ -65,6 +65,8 @@ type PurgeUntrackedResponse struct {
 }
 
 // PurgeUntrackedFailure is why a purge did not produce a report.
+//
+//sumtype:decl
 type PurgeUntrackedFailure interface{ isPurgeUntrackedFailure() }
 
 type PurgeUntrackedFailureBadRequest struct{ Message string }

@@ -41,6 +41,8 @@ const (
 var guardianClassifierManifestJSON []byte
 
 // GuardianStage1Result is the approve-only stage's verdict on one review.
+//
+//sumtype:decl
 type GuardianStage1Result interface {
 	isGuardianStage1Result()
 }

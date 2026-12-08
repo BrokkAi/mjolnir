@@ -23,6 +23,8 @@ type ec2Args struct {
 }
 
 // ec2Command is a `mj ec2` subcommand.
+//
+//sumtype:decl
 type ec2Command interface{ isEc2Command() }
 
 // ec2AwsArgs are the AWS options `list` and `destroy` share.

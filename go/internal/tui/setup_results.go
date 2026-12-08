@@ -18,6 +18,8 @@ import (
 
 // SetupLoginOutcome is how an interactive sign-in ended. A cancel is the
 // user's choice, not a failure (sealed: the SetupLoginOutcome* variants).
+//
+//sumtype:decl
 type SetupLoginOutcome interface {
 	isSetupLoginOutcome()
 }

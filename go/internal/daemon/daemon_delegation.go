@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+//sumtype:decl
 type childCompletion interface{ isChildCompletion() }
 
 type childCompletionSettled struct{}
@@ -188,6 +189,7 @@ func delegationResultFromStoredDelegationResult(stored store.StoredDelegationRes
 	return delegationResult{result: stored.Result, persisted: true}
 }
 
+//sumtype:decl
 type completed interface{ isCompleted() }
 
 // The result, and how its first delivery attempt ended (a

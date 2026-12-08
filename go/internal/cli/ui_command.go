@@ -77,6 +77,8 @@ func (args *uiArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // uiCommand is a `mj ui` subcommand.
+//
+//sumtype:decl
 type uiCommand interface{ isUiCommand() }
 
 // uiCommandPane sets one support pane's size, as its title-bar control does.

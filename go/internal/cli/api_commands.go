@@ -3520,6 +3520,8 @@ func (args *reviewArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // reviewCommand is a `mj review` subcommand.
+//
+//sumtype:decl
 type reviewCommand interface{ isReviewCommand() }
 
 // reviewCommandStart reviews the turn the session just finished, with the

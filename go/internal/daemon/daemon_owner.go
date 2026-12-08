@@ -301,6 +301,7 @@ func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRec
 	return "", false
 }
 
+//sumtype:decl
 type storeState interface{ isStoreState() }
 
 type storeStateBootstrap struct{}

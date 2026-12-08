@@ -55,6 +55,8 @@ func (v *LoginTerminalRequest) UnmarshalJSON(data []byte) error {
 // Internally tagged by "event", in snake_case. A sealed interface over
 // AdoptionEventWaiting, AdoptionEventInstalled, AdoptionEventDone and
 // AdoptionEventFailed.
+//
+//sumtype:decl
 type AdoptionEvent interface {
 	isAdoptionEvent()
 }

@@ -108,6 +108,8 @@ type WorkerRecoveryPlan struct {
 // recovery task.
 //
 // Variants: WorkerBinaryRefreshPrepared, WorkerBinaryRefreshDeferred.
+//
+//sumtype:decl
 type WorkerBinaryRefresh interface {
 	isWorkerBinaryRefresh()
 }

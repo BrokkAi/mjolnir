@@ -62,6 +62,8 @@ func (e *microvmCLIError) print() error {
 }
 
 // microvmCommand is the subcommand.
+//
+//sumtype:decl
 type microvmCommand interface {
 	isMicrovmCommand()
 }
@@ -183,6 +185,8 @@ type microvmPullArgs struct {
 }
 
 // microvmImageCommand is the image subcommand.
+//
+//sumtype:decl
 type microvmImageCommand interface {
 	isMicrovmImageCommand()
 }
@@ -256,6 +260,8 @@ type microvmCpArgs struct {
 }
 
 // microvmContainerCommand is the container subcommand.
+//
+//sumtype:decl
 type microvmContainerCommand interface {
 	isMicrovmContainerCommand()
 }
@@ -280,6 +286,8 @@ func (microvmContainerCommandInspect) isMicrovmContainerCommand()     {}
 func (microvmContainerCommandReplaceRoot) isMicrovmContainerCommand() {}
 
 // microvmReplaceRootCommand is the replace-root subcommand.
+//
+//sumtype:decl
 type microvmReplaceRootCommand interface {
 	isMicrovmReplaceRootCommand()
 }
@@ -346,6 +354,8 @@ type microvmRmArgs struct {
 }
 
 // microvmVolumeCommand is the volume subcommand.
+//
+//sumtype:decl
 type microvmVolumeCommand interface {
 	isMicrovmVolumeCommand()
 }

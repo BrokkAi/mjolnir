@@ -34,6 +34,8 @@ import (
 // Write it with its own MarshalJSON, never through json.Marshal: the
 // encoder re-escapes <, > and & in a Marshaler's output, which serde_json
 // does not.
+//
+//sumtype:decl
 type workerEvent interface {
 	MarshalJSON() ([]byte, error)
 	isWorkerEvent()

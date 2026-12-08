@@ -113,6 +113,8 @@ const narrowTerminalWidth = 60
 
 // TerminalSizeRequirement is which dimension of the terminal is too small,
 // and the size it needs.
+//
+//sumtype:decl
 type TerminalSizeRequirement interface {
 	isTerminalSizeRequirement()
 }

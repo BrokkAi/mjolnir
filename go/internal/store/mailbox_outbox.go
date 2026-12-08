@@ -34,6 +34,8 @@ func NotifyMailboxOutboxChanged() {
 
 // MailboxEventDelivery is how a mailbox event's delivery ended, or what it
 // still waits for.
+//
+//sumtype:decl
 type MailboxEventDelivery interface {
 	isMailboxEventDelivery()
 }

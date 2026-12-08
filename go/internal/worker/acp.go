@@ -467,6 +467,8 @@ func removeSessionFailure(update *schema.SessionUpdate) {
 }
 
 // CommandRequest is a command the relay sends the ACP runtime.
+//
+//sumtype:decl
 type CommandRequest interface {
 	isCommandRequest()
 }
@@ -923,6 +925,8 @@ type OpenedSession struct {
 }
 
 // SessionRestart says how to reopen the native session on a fresh bridge.
+//
+//sumtype:decl
 type SessionRestart interface {
 	isSessionRestart()
 }
@@ -1025,6 +1029,8 @@ type BridgeRestart struct {
 }
 
 // BridgeRestartNotice is the notice a bridge restart shows.
+//
+//sumtype:decl
 type BridgeRestartNotice interface {
 	isBridgeRestartNotice()
 }

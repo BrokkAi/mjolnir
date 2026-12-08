@@ -37,6 +37,8 @@ import (
 
 // dashboardIoUpdate is everything the dashboard learns from a background
 // job.
+//
+//sumtype:decl
 type dashboardIoUpdate interface{ isDashboardIoUpdate() }
 
 // dashboardIoUpdateResumeRows is one finished session search build, reported
@@ -858,6 +860,7 @@ type registeredDashboardSession struct {
 	cancelled               *atomic.Bool
 }
 
+//sumtype:decl
 type dashboardCreateSessionUpdate interface {
 	isDashboardCreateSessionUpdate()
 }
@@ -881,6 +884,7 @@ func (dashboardCreateSessionUpdateRemoteRepair) isDashboardCreateSessionUpdate()
 func (dashboardCreateSessionUpdateRegistered) isDashboardCreateSessionUpdate()   {}
 func (dashboardCreateSessionUpdateFailed) isDashboardCreateSessionUpdate()       {}
 
+//sumtype:decl
 type remotePreflightOutcome interface{ isRemotePreflightOutcome() }
 
 type remotePreflightOutcomeReady struct {

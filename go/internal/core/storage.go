@@ -44,6 +44,8 @@ type StoreSchemaMismatch struct {
 
 // StoreSchemaMismatchReason says why the schema does not match. Its variants
 // are comparable, so StoreSchemaMismatch compares with ==.
+//
+//sumtype:decl
 type StoreSchemaMismatchReason interface {
 	isStoreSchemaMismatchReason()
 }
@@ -164,6 +166,8 @@ const (
 )
 
 // TranscriptMutation is one change to a session's transcript.
+//
+//sumtype:decl
 type TranscriptMutation interface {
 	isTranscriptMutation()
 }
@@ -217,6 +221,8 @@ func (s *ProjectedMailboxStatus) UnmarshalJSON(data []byte) error {
 
 // MaterializedMailboxDeliveryEvent is one mailbox delivery fact a relay
 // event establishes.
+//
+//sumtype:decl
 type MaterializedMailboxDeliveryEvent interface {
 	isMaterializedMailboxDeliveryEvent()
 }

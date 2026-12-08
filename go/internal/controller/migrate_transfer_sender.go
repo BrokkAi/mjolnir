@@ -279,6 +279,7 @@ func (m *MigrationStream[R, W]) IntoSender(plan SenderPlan) Sender[R, W] {
 	return Sender[R, W]{link: m.link, plan: plan}
 }
 
+//sumtype:decl
 type origin interface{ isOrigin() }
 
 type originNothing struct{}

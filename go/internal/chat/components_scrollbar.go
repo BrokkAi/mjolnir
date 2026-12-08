@@ -30,6 +30,8 @@ type ScrollbarGeometry struct {
 
 // ScrollbarPointer is the result of offering a pointer event to a
 // scrollbar.
+//
+//sumtype:decl
 type ScrollbarPointer interface {
 	isScrollbarPointer()
 }

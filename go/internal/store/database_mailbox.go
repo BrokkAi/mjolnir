@@ -36,6 +36,8 @@ func sessionHasUndeliveredMailboxEventsWith(conn Queryer, sessionID string) (boo
 const MailboxClearedReason = core.ClearedReason
 
 // MailboxDeliveryState is one outbox row's durable delivery status.
+//
+//sumtype:decl
 type MailboxDeliveryState interface {
 	isMailboxDeliveryState()
 }
@@ -216,6 +218,8 @@ type SubagentMailboxMessage struct {
 // Enqueued is what an enqueue did. The store ignores an event for a session
 // that is gone (schema revision 121), so the caller learns there is no one to
 // deliver to and decides whether that is an error for its sender.
+//
+//sumtype:decl
 type Enqueued interface {
 	isEnqueued()
 	// Inserted is whether this enqueue inserted the event.

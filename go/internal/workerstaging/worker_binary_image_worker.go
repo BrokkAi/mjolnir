@@ -29,6 +29,8 @@ const imageWorkerBuildScript = "if [ -e /opt/mjolnir/mj-worker ]; then exec /opt
 // needs: WorkerInstallImage or WorkerInstallHost. Either way the worker
 // carries core.WorkerBuildID. Rust enum; the variants are comparable with
 // ==.
+//
+//sumtype:decl
 type WorkerInstall interface {
 	isWorkerInstall()
 	// HostBinary is the host binary this install copies, if it copies one.

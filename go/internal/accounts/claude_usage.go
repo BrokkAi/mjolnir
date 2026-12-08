@@ -82,6 +82,8 @@ type ClaudeUsageWindow struct {
 
 // ClaudeUsageError is why a Claude usage query or login renewal failed.
 // Every variant is an error whose text is Rust's Display.
+//
+//sumtype:decl
 type ClaudeUsageError interface {
 	error
 	isClaudeUsageError()
@@ -182,6 +184,8 @@ func ClaudeUsageQuery(ctx context.Context, logger *slog.Logger, home string, env
 }
 
 // ClaudeLauncher is where a host renewal gets its `claude`.
+//
+//sumtype:decl
 type ClaudeLauncher interface {
 	isClaudeLauncher()
 	// locate resolves the program, installing the pinned Claude Code when
@@ -513,6 +517,8 @@ func GrantDueAt(expiresAtMs int64) int64 {
 }
 
 // GrantRefresh is what RefreshGrantIfDue found.
+//
+//sumtype:decl
 type GrantRefresh interface {
 	isGrantRefresh()
 }
@@ -646,6 +652,8 @@ func RefreshGrantIfDue(ctx context.Context, source LoginSource, environment map[
 
 // LoginSource is where the login a renewal works on is kept, and how Claude
 // Code is told to find it. Built from core.HarnessKind.LoginStore.
+//
+//sumtype:decl
 type LoginSource interface {
 	isLoginSource()
 	// lock takes the native refresh locks every writer of this login takes.

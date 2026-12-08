@@ -50,6 +50,8 @@ type cli struct {
 
 // command is the top-level subcommand. Rust's enum has the one variant
 // commandWorker.
+//
+//sumtype:decl
 type command interface{ isCommand() }
 
 // commandWorker is `mj-worker worker ...`: internal target-side worker
@@ -69,6 +71,8 @@ type authorizedKeysArgs struct {
 }
 
 // authorizedKeysCommand is a `worker authorized-keys` subcommand.
+//
+//sumtype:decl
 type authorizedKeysCommand interface{ isAuthorizedKeysCommand() }
 
 // authorizedKeysCommandInstall installs a restricted temporary Move key
@@ -102,6 +106,8 @@ func (authorizedKeysCommandReconcile) isAuthorizedKeysCommand() {}
 
 // workerCommand is a `worker` subcommand. Each variant's fields are its
 // `--kebab-case` options, in declaration order.
+//
+//sumtype:decl
 type workerCommand interface{ isWorkerCommand() }
 
 // workerCommandInspectRoot inspects a stopped worker root without modifying

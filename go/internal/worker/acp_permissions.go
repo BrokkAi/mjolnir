@@ -161,6 +161,8 @@ func restorePlanExecutionMode(ctx context.Context, connection *acp.Connection, s
 }
 
 // PlanPermissionAnswer is how a plan permission request is answered.
+//
+//sumtype:decl
 type PlanPermissionAnswer interface {
 	isPlanPermissionAnswer()
 }

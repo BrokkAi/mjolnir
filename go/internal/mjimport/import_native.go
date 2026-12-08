@@ -23,6 +23,8 @@ import (
 // keyed by the file itself. One of cachedNativeMetadataClaude,
 // cachedNativeMetadataCodex, cachedNativeMetadataIndexEligible or
 // cachedNativeMetadataMetadata.
+//
+//sumtype:decl
 type cachedNativeMetadata interface {
 	isCachedNativeMetadata()
 }

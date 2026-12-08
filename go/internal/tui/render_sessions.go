@@ -1047,6 +1047,8 @@ func sessionDisplayTargets(dashboard *DashboardState, sessions []*core.SessionRe
 }
 
 // SessionRowForm is one decision about which lines a session row contains.
+//
+//sumtype:decl
 type SessionRowForm interface {
 	isSessionRowForm()
 }

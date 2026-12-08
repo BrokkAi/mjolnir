@@ -451,6 +451,8 @@ func InferStructuredWithFailover(ctx context.Context, candidates []UtilityCandid
 // GuardianUtilityOutcome is GuardianUtilityOutcomeReviewed,
 // GuardianUtilityOutcomeNoUtilityModel or GuardianUtilityOutcomeFailed,
 // serialized internally tagged by "status" (snake_case).
+//
+//sumtype:decl
 type GuardianUtilityOutcome interface {
 	isGuardianUtilityOutcome()
 }

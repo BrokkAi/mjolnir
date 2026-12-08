@@ -497,6 +497,8 @@ func planDirectEC2Route(sourceHost string, destinationHost string, source *ec2En
 // found. A bare or EC2 host runs the session's own `{worker_root}/hel`; a
 // container host has no such binary on the host, so the probe looks for one
 // that runs there.
+//
+//sumtype:decl
 type hostWorker interface{ isHostWorker() }
 
 type hostWorkerKnown struct {

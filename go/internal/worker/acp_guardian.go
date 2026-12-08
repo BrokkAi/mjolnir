@@ -102,6 +102,8 @@ func (e *ReviewEvidence) authorizationChangedSince(earlier *ReviewEvidence) bool
 }
 
 // GuardianDecision is how the guardian answered one permission request.
+//
+//sumtype:decl
 type GuardianDecision interface {
 	isGuardianDecision()
 }

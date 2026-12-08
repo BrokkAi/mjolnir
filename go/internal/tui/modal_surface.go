@@ -41,6 +41,8 @@ import (
 
 // ModalSurface is what the dashboard needs from the modal that is currently
 // open.
+//
+//sumtype:decl
 type ModalSurface interface {
 	confirmationOpen() bool
 	renderConfirmation(frame *chat.Frame, area uv.Rectangle, surfaces *chat.FrameSurfaces)
@@ -67,16 +69,22 @@ type DialogModal[K comparable] interface {
 }
 
 // dialogModalTextInput is DialogModal::text_input_focused, default false.
+//
+//sumtype:decl
 type dialogModalTextInput interface {
 	textInputFocused() bool
 }
 
 // dialogModalPrepare is DialogModal::prepare, default nothing.
+//
+//sumtype:decl
 type dialogModalPrepare interface {
 	prepareDialogState()
 }
 
 // dialogModalLayerDetail is DialogModal::layer_detail, default empty.
+//
+//sumtype:decl
 type dialogModalLayerDetail interface {
 	layerDetail() string
 }

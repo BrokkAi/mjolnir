@@ -221,6 +221,7 @@ type quotaBoard struct {
 	refresh *core.Unbounded[quotaRefreshIntent]
 }
 
+//sumtype:decl
 type quotaRefreshIntent interface{ isQuotaRefreshIntent() }
 
 type quotaRefreshIntentForce struct{}
@@ -662,6 +663,7 @@ type activeLifecycle struct {
 	acceptance        lifecycleAcceptance
 }
 
+//sumtype:decl
 type lifecyclePhase interface{ isLifecyclePhase() }
 
 type lifecyclePhaseExecuting struct{}
@@ -839,6 +841,7 @@ func (a *activeLifecycle) interruptForShutdown() bool {
 	return interruptible
 }
 
+//sumtype:decl
 type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
 
 type daemonLifecycleResultDone struct{}

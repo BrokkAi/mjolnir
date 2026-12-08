@@ -28,6 +28,8 @@ type imageArgs struct {
 }
 
 // imageCommand is a `mj image` subcommand.
+//
+//sumtype:decl
 type imageCommand interface{ isImageCommand() }
 
 // imageCommandBase prints a Containerfile baking every pinned harness into a

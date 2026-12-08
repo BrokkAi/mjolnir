@@ -28,6 +28,8 @@ const ProductDir = "mjolnir"
 
 // ConfigLoadError is configuration load context with metadata safe to report
 // without the TOML input. Callers find it with errors.As.
+//
+//sumtype:decl
 type ConfigLoadError interface {
 	error
 	isConfigLoadError()

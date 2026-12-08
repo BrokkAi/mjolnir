@@ -112,6 +112,8 @@ func (r *RemoteSessionRequests) Recv(ctx context.Context) (RemoteSessionRequest,
 
 // RemoteSessionRequest is a request a remote manager forwards to the daemon:
 // a sealed interface over the RemoteSessionRequest* variants.
+//
+//sumtype:decl
 type RemoteSessionRequest interface{ isRemoteSessionRequest() }
 
 // RemoteSessionRequestSubmit forwards a submit.

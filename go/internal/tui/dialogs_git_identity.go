@@ -63,6 +63,8 @@ type GitIdentityGate struct {
 
 // GitIdentityResume is the new-session request a check or the dialog holds,
 // continued once the identity is settled.
+//
+//sumtype:decl
 type GitIdentityResume interface {
 	isGitIdentityResume()
 }

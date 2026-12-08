@@ -30,6 +30,8 @@ import (
 // The chat runs in the terminal process, which owns no session state and no
 // database: everything here crosses to the daemon, which does. Review start
 // requests travel this way too -- the review runs there.
+//
+//sumtype:decl
 type ChatDaemonRequest interface {
 	isChatDaemonRequest()
 }
@@ -55,6 +57,8 @@ const sessionActorReconnectWait = 5 * time.Second
 
 // ChatIoUpdate is one result a background task reports over the chat's I/O
 // feed. Each Rust `Result<_, String>` is a value with Err set on failure.
+//
+//sumtype:decl
 type ChatIoUpdate interface {
 	isChatIoUpdate()
 }
@@ -198,6 +202,8 @@ func spawnTranscriptPrefix(pending PendingPrefix, attempt uint32, updates *core.
 
 // PrefixRebuild is whether applying an update left history that still has
 // to be converted.
+//
+//sumtype:decl
 type PrefixRebuild interface {
 	isPrefixRebuild()
 }
@@ -903,6 +909,8 @@ func (c *ActiveChat) dropComposerRuntime() {
 }
 
 // VoiceUpdate is one report from the dictation and availability tasks.
+//
+//sumtype:decl
 type VoiceUpdate interface {
 	isVoiceUpdate()
 }

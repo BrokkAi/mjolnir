@@ -23,6 +23,8 @@ const LargeCatalog int = 50
 
 // What the daemon reported for each enabled profile, or why nothing could be
 // read.
+//
+//sumtype:decl
 type Catalogs interface{ isCatalogs() }
 
 // No catalogue was read, for a reason that applies to every profile, such

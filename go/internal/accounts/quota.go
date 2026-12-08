@@ -601,6 +601,8 @@ func (d quotaDisplay) String() string { return string(d) }
 
 // ClaudeGrantCheck is what the daemon's early Claude grant refresh decided
 // for one profile.
+//
+//sumtype:decl
 type ClaudeGrantCheck interface {
 	isClaudeGrantCheck()
 }

@@ -133,6 +133,7 @@ func IsUnsealedCancelledMove(operation *core.MoveOperation) bool {
 		operation.RecoverySession == nil
 }
 
+//sumtype:decl
 type InPlaceMoveReconciliation interface{ isInPlaceMoveReconciliation() }
 
 type InPlaceMoveReconciliationResolved struct {
@@ -161,6 +162,7 @@ type committedReloadFailure struct {
 // Static Move safety refusals that may be written to the worker's quota journal.
 const QuotaMoveSafetyRefusal = "quota_move_safety"
 
+//sumtype:decl
 type subagentMutationDrain interface{ isSubagentMutationDrain() }
 
 type subagentMutationDrainDrained struct{}

@@ -139,6 +139,8 @@ type StandaloneSession struct {
 
 // ConnectionActivity is what wait_for_activity woke for: a sealed interface
 // over ConnectionActivityRelayChanged and ConnectionActivityGuardianCompleted.
+//
+//sumtype:decl
 type ConnectionActivity interface{ isConnectionActivity() }
 
 // ConnectionActivityRelayChanged: the worker reported a change.

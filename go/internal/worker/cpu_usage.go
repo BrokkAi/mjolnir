@@ -190,6 +190,8 @@ type cpuReading struct {
 }
 
 // cpuCounter is a cumulative CPU time source for one accounting mode.
+//
+//sumtype:decl
 type cpuCounter interface {
 	read() (time.Duration, error)
 }

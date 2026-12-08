@@ -304,6 +304,8 @@ func finishWorkerRestartWith(conn Queryer, sessionID, operationID string) error 
 }
 
 // SubagentUnparkFailure is why a sub-agent wake failed.
+//
+//sumtype:decl
 type SubagentUnparkFailure interface {
 	isSubagentUnparkFailure()
 }

@@ -155,6 +155,8 @@ func (f ConnectFailure) Unwrap() error { return f.Err }
 // worker's health, so the connect tries again. Either way the worker was never
 // reached. A sealed interface over ConnectRetryRefused and
 // ConnectRetrySocketMissing.
+//
+//sumtype:decl
 type ConnectRetry interface{ isConnectRetry() }
 
 // ConnectRetryRefused: the SSH server turned the proxy away, and this is what

@@ -14,6 +14,8 @@ import (
 
 // readKey is one read summaryReads owns (sealed: readKeySummary,
 // readKeyMessage). Both variants are comparable, so a readKey is a map key.
+//
+//sumtype:decl
 type readKey interface {
 	isReadKey()
 }

@@ -113,6 +113,8 @@ func (g *preparationStage) release() {
 
 // ReviewScope is which repositories a review covers, as its requester asked.
 // Sealed: one struct per variant.
+//
+//sumtype:decl
 type ReviewScope interface{ isReviewScope() }
 
 // ReviewScopeWorkingDirectory is the repository that contains the session's
