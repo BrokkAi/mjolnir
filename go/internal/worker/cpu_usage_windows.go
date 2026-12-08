@@ -1,7 +1,7 @@
 // Port of the branches of mj-worker/src/cpu_usage.rs for hosts other than
 // Linux and macOS.
 
-//go:build !linux && !darwin
+//go:build windows
 
 package worker
 

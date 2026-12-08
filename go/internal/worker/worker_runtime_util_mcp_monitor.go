@@ -1,7 +1,5 @@
 // Port of mj-worker/src/worker_runtime/util_mcp/monitor.rs.
 
-//go:build unix
-
 package worker
 
 import (
@@ -15,7 +13,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -85,14 +82,14 @@ func utilMCPMonitorList(s *utilMCPService) any {
 // child's wait returned.
 func utilMCPExitDebug(state *exec.ExitError, err error) string {
 	if state != nil {
-		if status, ok := state.Sys().(syscall.WaitStatus); ok {
-			return fmt.Sprintf("Ok(ExitStatus(unix_wait_status(%d)))", int(status))
+		if status, ok := utilMCPExitStatusDebug(state); ok {
+			return "Ok(" + status + ")"
 		}
 	}
 	if err != nil {
 		return fmt.Sprintf("Err(%s)", err)
 	}
-	return "Ok(ExitStatus(unix_wait_status(0)))"
+	return "Ok(" + utilMCPSuccessStatusDebug + ")"
 }
 
 func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
@@ -150,7 +147,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	for key, value := range s.environmentSnapshot() {
 		child.Env = append(child.Env, key+"="+value)
 	}
-	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	child.SysProcAttr = utilMCPMonitorProcAttr()
 	// Pipes the worker owns: exec's own pipes close when the shell is
 	// reaped, which would drop what its descendants still write.
 	stdout, stdoutWriter, err := os.Pipe()

@@ -29,6 +29,6 @@ func main() {
 	core.Install(buildid.Identity())
 	// A build without go/scripts/build.sh's stamp must not run as a worker;
 	// WorkerBuildStamp panics in one.
-	workerBuildStamp = buildid.WorkerBuildStamp()
+	workerBuildStamp = buildid.WorkerBuildStamp(workerBuildStampLiteral)
 	os.Exit(workerbin.Main())
 }

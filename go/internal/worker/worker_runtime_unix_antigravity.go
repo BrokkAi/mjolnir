@@ -3,8 +3,6 @@
 // Antigravity's Stop hook and its native task state, read from the
 // databases the harness keeps in its home.
 
-//go:build unix
-
 package worker
 
 import (

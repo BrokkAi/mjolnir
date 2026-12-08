@@ -11,8 +11,6 @@
 //
 // A TOML table (Rust's toml::Table) is a map[string]any here.
 
-//go:build unix
-
 package worker
 
 import (

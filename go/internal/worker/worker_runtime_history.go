@@ -3,8 +3,6 @@
 // Transient history requests. No history payload is written to worker
 // state.
 
-//go:build unix
-
 package worker
 
 import (

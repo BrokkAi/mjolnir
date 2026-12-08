@@ -81,3 +81,6 @@ func startSupervisedBridge(_ context.Context, spec *AcpSupervisorSpec) (*supervi
 		release:         job.Close,
 	}, nil
 }
+
+// LeadProcessGroup does nothing: Windows has no process groups to lead.
+func LeadProcessGroup() {}

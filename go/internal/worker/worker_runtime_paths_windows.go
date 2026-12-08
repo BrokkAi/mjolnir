@@ -20,3 +20,24 @@ func toolCacheJoinPaths(entries []string) (string, error) {
 	}
 	return strings.Join(parts, ";"), nil
 }
+
+// toolCacheSplitPaths is Rust's std::env::split_paths on Windows: entries
+// separated by semicolons, where a double quote toggles a quoted run that may
+// hold semicolons and is itself dropped.
+func toolCacheSplitPaths(path string) []string {
+	var entries []string
+	var current strings.Builder
+	quoted := false
+	for _, character := range path {
+		switch {
+		case character == '"':
+			quoted = !quoted
+		case character == ';' && !quoted:
+			entries = append(entries, current.String())
+			current.Reset()
+		default:
+			current.WriteRune(character)
+		}
+	}
+	return append(entries, current.String())
+}

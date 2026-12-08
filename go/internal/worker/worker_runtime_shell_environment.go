@@ -2,8 +2,6 @@
 
 // Session shell hooks and safely published executable wrappers.
 
-//go:build unix
-
 package worker
 
 import (

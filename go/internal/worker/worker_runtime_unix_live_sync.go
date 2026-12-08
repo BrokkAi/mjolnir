@@ -5,8 +5,6 @@
 // worker's root and served range by range to the connection that prepared
 // it.
 
-//go:build unix
-
 package worker
 
 import (

@@ -79,13 +79,13 @@ func buildWorkerExecutable() (string, error) {
 	}
 	stamp := filepath.Join(directory, "stamp.go")
 	if err := os.WriteFile(stamp, []byte(fmt.Sprintf(
-		"package buildid\n\nconst workerBuildStampLiteral = \"\\x00MJ-WORKER-BUILD:%s+%s\\x00\"\n",
+		"package main\n\nconst workerBuildStampLiteral = \"\\x00MJ-WORKER-BUILD:%s+%s\\x00\"\n",
 		core.PackageVersion, inputs)), 0o666); err != nil {
 		return "", err
 	}
 	overlay := filepath.Join(directory, "overlay.json")
 	if err := os.WriteFile(overlay, []byte(fmt.Sprintf(`{"Replace":{%q:%q}}`,
-		filepath.Join(module, "internal", "buildid", "stamp.go"), stamp)), 0o666); err != nil {
+		filepath.Join(module, "cmd", "mj-worker", "stamp.go"), stamp)), 0o666); err != nil {
 		return "", err
 	}
 	const buildid = "github.com/BrokkAi/mjolnir/go/internal/buildid"
