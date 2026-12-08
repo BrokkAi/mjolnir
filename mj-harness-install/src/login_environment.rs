@@ -40,6 +40,24 @@ pub fn initialize_from_parent() -> Result<()> {
 pub async fn resolve() -> Result<&'static Environment> {
     ENVIRONMENT
         .get_or_try_init(|| async {
+            // Test builds get one fixed environment. A login shell's startup
+            // would count against test deadlines and depend on the host's
+            // profile (.agents/plans/guardian-review-escalation.md:56-57), and
+            // no MJ_* variable from the session running the tests may leak in.
+            // Every test sees the same environment whichever runs first (#1859).
+            if cfg!(feature = "test-login-environment") {
+                return Ok([
+                    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL",
+                    "LC_CTYPE", "TERM",
+                ]
+                .into_iter()
+                .filter_map(|name| {
+                    std::env::var(name)
+                        .ok()
+                        .map(|value| (name.to_owned(), value))
+                })
+                .collect());
+            }
             let cancellation = mj_core::subprocess::scoped_preparation_cancellation();
             mj_core::runtime::spawn_blocking(move || discover_with_cancellation(cancellation))
                 .await
