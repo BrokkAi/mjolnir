@@ -114,6 +114,8 @@ struct HomeFiles {
 struct ProbeOutcome {
     choices: ProfileConfig,
     home_digest: Option<[u8; 32]>,
+    probed: bool,
+    failure: Option<AttemptError>,
 }
 
 /// Delays before the owner of a failed entry tries again. Every attempt
@@ -136,6 +138,7 @@ const RETRY_DELAYS: [Duration; 6] = [
 #[derive(Clone)]
 struct AttemptError {
     message: Arc<str>,
+    diagnostics: Arc<str>,
     /// The refusal the failure carries, kept so a reader serving the cached
     /// message still reports it as the person's to fix.
     refusal: Option<Refusal>,
@@ -146,6 +149,7 @@ impl AttemptError {
     fn new(error: &anyhow::Error, home_digest: Option<[u8; 32]>) -> Self {
         Self {
             message: format!("{error:#}").into(),
+            diagnostics: crate::profile_config::probe_diagnostics(error).into(),
             refusal: Refusal::of(error),
             retryable: !crate::profile_config::discovery_is_unsupported(error),
             home_digest,
@@ -207,6 +211,8 @@ struct Inner {
     /// Probes replacing out-of-date ready entries, which stay served
     /// until a probe succeeds.
     refreshing: BTreeMap<CacheKey, Attempt>,
+    /// Retryability of each ongoing failure episode.
+    reported_failures: BTreeMap<CacheKey, bool>,
     /// The catalog-input state of each watched home, a pure polling
     /// optimization: content hashes are reused while a file's stat holds,
     /// so a pass that no edit touched reads no file.
@@ -227,6 +233,38 @@ struct Inner {
 }
 
 impl Inner {
+    fn report_probe_result(&mut self, key: &CacheKey, result: &Result<ProbeOutcome, AttemptError>) {
+        match result {
+            Ok(outcome) if outcome.failure.is_some() => {
+                self.report_probe(key, outcome.failure.as_ref())
+            }
+            Ok(outcome) if outcome.probed => self.report_probe(key, None),
+            Err(error) => self.report_probe(key, Some(error)),
+            _ => {}
+        }
+    }
+
+    fn report_probe(&mut self, key: &CacheKey, error: Option<&AttemptError>) {
+        let definition = &self.definitions[&key.0];
+        let profile = &definition.id;
+        let harness = definition.config.profiles[profile].kind;
+        match error {
+            Some(error) => {
+                let previous = self.reported_failures.insert(key.clone(), error.retryable);
+                if previous == Some(error.retryable) {
+                    tracing::debug!(%profile, ?harness, model = ?key.1, error = %error.message, diagnostics = %error.diagnostics, "profile discovery still failing");
+                } else if error.retryable {
+                    tracing::warn!(%profile, ?harness, model = ?key.1, error = %error.message, diagnostics = %error.diagnostics, "profile discovery failed");
+                } else {
+                    tracing::info!(%profile, ?harness, model = ?key.1, error = %error.message, diagnostics = %error.diagnostics, "profile capabilities stay unknown");
+                }
+            }
+            None if self.reported_failures.remove(key).is_some() => {
+                tracing::info!(%profile, ?harness, model = ?key.1, "profile discovery recovered");
+            }
+            None => {}
+        }
+    }
     /// Whether background work (periodic refresh, home watching) may probe
     /// `definition`'s profile. A retained definition keeps the configuration
     /// it was built from, so ask the live one: disabling a profile ends its
@@ -1316,6 +1354,9 @@ impl ProfileCatalog {
                 return;
             }
             inner.refreshing.remove(&key);
+            if let Some(result) = &result {
+                inner.report_probe_result(&key, result);
+            }
             let outcome = match result {
                 Some(Ok(outcome)) => outcome,
                 Some(Err(error)) => {
@@ -1431,6 +1472,7 @@ impl ProfileCatalog {
                     Ok::<_, anyhow::Error>(crate::profile_config::Discovery {
                         choices,
                         probed: true,
+                        failure: None,
                     })
                 }
                 .boxed()
@@ -1468,6 +1510,11 @@ impl ProfileCatalog {
             Ok(ProbeOutcome {
                 choices: discovery.choices,
                 home_digest,
+                probed: discovery.probed,
+                failure: discovery
+                    .failure
+                    .as_ref()
+                    .map(|error| AttemptError::new(error, digest_at_start)),
             })
         }
         .boxed()
@@ -1508,6 +1555,7 @@ impl ProfileCatalog {
                     {
                         return;
                     }
+                    inner.report_probe_result(&key, &result);
                     match &result {
                         Ok(outcome) => {
                             if let Some(digest) = outcome.home_digest {
@@ -1537,6 +1585,7 @@ impl ProfileCatalog {
                             refusal,
                             retryable,
                             home_digest,
+                            ..
                         }) => {
                             // The same delay the owner sleeps below, so a
                             // reader can say when the next attempt is due.
@@ -1553,12 +1602,6 @@ impl ProfileCatalog {
                                     retry_at,
                                 },
                             );
-                            let profile = &inner.definitions[&key.0].id;
-                            if *retryable {
-                                tracing::warn!(%profile, model = ?key.1, error = %message, "profile capability hydration failed; retrying with backoff");
-                            } else {
-                                tracing::info!(%profile, model = ?key.1, error = %message, "profile capabilities stay unknown");
-                            }
                         }
                     }
                 }
@@ -4076,31 +4119,106 @@ mod tests {
     // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.
     #[tokio::test(start_paused = true)]
     async fn a_disabled_profile_retries_a_failure_only_when_requested_again() {
+        #[derive(Clone)]
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let output = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || LogWriter(output.clone()))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
         let calls = calls();
         let failing = Arc::new(AtomicBool::new(true));
-        let catalog = ProfileCatalog::with_probe(flag_probe(failing.clone(), calls.clone()));
+        let probe_calls = calls.clone();
+        let probe_failing = failing.clone();
+        let catalog = ProfileCatalog::with_probe(Arc::new(move |profile| {
+            let attempt = probe_calls.fetch_add(1, Ordering::SeqCst);
+            let failing = probe_failing.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if failing {
+                    return Err(crate::profile_config::ProbeFailure {
+                        message: format!("probe failure for attempt {attempt}"),
+                        diagnostics: format!("private bridge diagnostic {attempt}"),
+                    }
+                    .into());
+                }
+                Ok(test_choices(&profile))
+            })
+        }));
         let mut config = test_config(&[("parent", HarnessKind::Codex)]);
         config.profiles.get_mut("parent").unwrap().enabled = false;
         catalog.sync_now(&config).await;
-        assert!(
-            catalog
-                .fetch_settled(&config, "parent", None)
-                .await
-                .is_err()
-        );
+        let error = catalog
+            .fetch_settled(&config, "parent", None)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:#}").contains("private bridge diagnostic"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         tokio::time::advance(Duration::from_secs(600)).await;
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no background retry");
+        let key = (config.profiles["parent"].capabilities_key("parent"), None);
+        assert!(catalog.lock().reported_failures[&key]);
+        assert!(
+            catalog
+                .fetch_settled(&config, "parent", None)
+                .await
+                .is_err()
+        );
+        assert!(catalog.lock().reported_failures[&key]);
+        let unsupported =
+            AttemptError::new(&crate::profile_config::DiscoveryUnsupported.into(), None);
+        catalog.lock().report_probe(&key, Some(&unsupported));
+        catalog.lock().report_probe(&key, Some(&unsupported));
 
         failing.store(false, Ordering::SeqCst);
         catalog
             .fetch_settled(&config, "parent", None)
             .await
             .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!catalog.lock().reported_failures.contains_key(&key));
+        let next = AttemptError::new(&anyhow::anyhow!("new failure"), None);
+        catalog.lock().report_probe(&key, Some(&next));
+        catalog.lock().report_probe(&key, Some(&next));
+        catalog.lock().report_probe(&key, None);
+        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("private bridge diagnostic 0"), "{log}");
+        assert!(log.contains("private bridge diagnostic 1"), "{log}");
+        assert_eq!(
+            log.matches(": profile discovery failed profile=").count(),
+            2,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("profile discovery still failing").count(),
+            3,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("profile capabilities stay unknown").count(),
+            1,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("profile discovery recovered").count(),
+            2,
+            "{log}"
+        );
     }
 
     // Hard-won: a5eb2adae: re-enabling a profile kept its failed entry with no supervisor to retry it.

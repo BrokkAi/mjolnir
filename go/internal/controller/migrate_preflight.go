@@ -148,6 +148,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 				} else if key == "SSH_AUTH_SOCK" || filepath.IsAbs(value.Value) {
 					warnings = append(warnings, fmt.Sprintf("profile %s environment %s points at host-local path %s", id, key, value.Value))
 				}
+			default:
 			}
 		}
 		home, err := core.ExpandHome(profile.Home, &oldHome)
@@ -266,6 +267,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			addConnection(machine.SSH.IdentityFile, machine.SSH.ExtraArgs, true)
 		case core.MachineAwsEc2:
 			addConnection(machine.IdentityFile, machine.SSHArgs, true)
+		case core.MachineLocal:
 		}
 	}
 	for _, id := range sortedKeys(config.Targets) {
@@ -282,6 +284,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			addConnection(target.SSH.IdentityFile, target.SSH.ExtraArgs, true)
 		case core.TargetTemplateAwsEc2:
 			addConnection(target.IdentityFile, target.SSHArgs, true)
+		default:
 		}
 	}
 	for _, query := range []string{
@@ -302,6 +305,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 				addConnection(connection.SSH.IdentityFile, connection.SSH.ExtraArgs, false)
 			case core.TargetConnectionAws:
 				addConnection(connection.IdentityFile, connection.SSHArgs, false)
+			case core.TargetConnectionLocal:
 			}
 		}
 	}
@@ -1031,8 +1035,9 @@ func localRuntimeTemplate(target core.TargetTemplate) bool {
 	switch target.(type) {
 	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker, core.TargetTemplateAppleContainer:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // configRelativeCredential is where a credential sits under the source

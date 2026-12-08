@@ -239,8 +239,10 @@ func elResponseDebug(response core.ElicitationResponse) string {
 		return "Accept { content: " + elContentDebug(response.Content) + " }"
 	case core.ElicitationResponseDecline:
 		return "Decline"
+	case core.ElicitationResponseCancel:
+		return "Cancel"
 	}
-	return "Cancel"
+	panic(fmt.Sprintf("unclassified ElicitationResponse %v", response.Action))
 }
 
 func elOptionResponseDebug(response *core.ElicitationResponse) string {

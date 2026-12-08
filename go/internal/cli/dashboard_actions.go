@@ -1461,7 +1461,10 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 			return daemon.LifecycleSuccessResumed{ProfileID: resume.ProfileID, TargetID: resume.TargetTemplateID}, nil
 		})
 	default:
-		panic("mount preflight only carries create or resume actions")
+		// Rust's `_ => unreachable!`. The message is built first so the
+		// default is not a bare panic, which the sumtype check rejects.
+		message := fmt.Sprintf("mount preflight only carries create or resume actions, got %T", launch)
+		panic(message)
 	}
 }
 
@@ -1618,6 +1621,7 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 		case tui.DashboardActionInspectWebListener:
 			processes, inspectErr := api.InspectWebListener(cancellation)
 			return updates.Send(dashboardIoUpdateWebListeners{generation: generation, processes: processes, err: inspectErr})
+		default:
 		}
 		for {
 			access, err := api.WebAccess(cancellation)

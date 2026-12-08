@@ -46,8 +46,10 @@ func InstructionRoleFromLaunch(config *WorkerLaunchConfig) *InstructionRole {
 		return role(InstructionRoleOracle)
 	case SubagentKindReviewer:
 		return role(InstructionRoleReviewer)
+	case SubagentKindWorker, "":
+		return role(InstructionRoleWorker)
 	}
-	return role(InstructionRoleWorker)
+	panic(fmt.Sprintf("unclassified subagent kind %v", *config.SubagentKind))
 }
 
 type AgentTools struct {
@@ -111,6 +113,7 @@ func Compose(facts *InstructionContext, index string, indexFailed bool) string {
 			case InstructionRoleBriefWriter:
 				role := ReviewChildRoleBriefWriter
 				reviewRole = &role
+			default:
 			}
 		}
 		sections = append(sections, StandingInstructions(agentSocket.Role, facts.Harness, reviewRole))
@@ -200,7 +203,7 @@ var OrchestratorInstructions = "You are a Mjolnir orchestrator sub-agent. You ow
 
 func StandingInstructions(role SubagentMcpRole, harness HarnessKind, reviewRole *ReviewChildRole) string {
 	switch role {
-	case SubagentMcpRoleParent:
+	case SubagentMcpRoleParent, "": // the zero value is Rust's default, parent
 		if harness == HarnessKindCodex {
 			return codexServerInstructions
 		}
@@ -209,11 +212,13 @@ func StandingInstructions(role SubagentMcpRole, harness HarnessKind, reviewRole 
 		return OrchestratorInstructions
 	case SubagentMcpRoleMessageOnly, SubagentMcpRoleFetchOnly:
 		return messageOnlyInstructions
+	case SubagentMcpRoleChild:
+		if reviewRole != nil {
+			return ReviewChildOutputContract(*reviewRole)
+		}
+		return childInstructions
 	}
-	if reviewRole != nil {
-		return ReviewChildOutputContract(*reviewRole)
-	}
-	return childInstructions
+	panic(fmt.Sprintf("unclassified subagent MCP role %v", role))
 }
 
 // ReviewChildOutputContract: the output contract is also part of the child's

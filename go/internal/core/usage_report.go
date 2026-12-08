@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -394,8 +395,10 @@ func (r UsageAgentRole) Label() string {
 		return "Reviewers"
 	case UsageAgentRoleSubagent:
 		return "Other subagents"
+	case UsageAgentRoleUnclassifiedSubagent:
+		return "Unclassified subagents"
 	}
-	return "Unclassified subagents"
+	panic(fmt.Sprintf("unclassified usage agent role %q", string(r)))
 }
 
 // Compare is UsageAgentRole's Ord: declaration order.
@@ -420,8 +423,10 @@ func (r UsageAgentRole) usageAgentRoleOrder() int {
 		return 5
 	case UsageAgentRoleSubagent:
 		return 6
+	case UsageAgentRoleUnclassifiedSubagent:
+		return 7
 	}
-	return 7
+	panic(fmt.Sprintf("unclassified usage agent role %q", string(r)))
 }
 
 type AgentUsageEstimate struct {

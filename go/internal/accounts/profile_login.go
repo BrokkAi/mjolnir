@@ -91,8 +91,14 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 		default:
 			return core.LoginStatusSignedOut{}
 		}
+	case core.AuthSchemeNativeLogin:
+		return nativeLoginStatus(profile, executor)
 	}
-	// AuthScheme::NativeLogin.
+	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
+}
+
+// nativeLoginStatus is the AuthScheme::NativeLogin arm of ProfileLoginStatus.
+func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
 	//
 	// On a Mac the Keychain item is the only Claude login; a
 	// `.credentials.json` there (a profile home's, or Claude Code's

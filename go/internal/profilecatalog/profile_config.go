@@ -434,6 +434,7 @@ func ObservationCheckFor(target core.TargetLocator) (ObservationCheck, bool) {
 	switch target.(type) {
 	case core.TargetLocatorLocalBare, core.TargetLocatorSshBare, core.TargetLocatorSshHostBare, core.TargetLocatorAwsEc2:
 		return ObservationCheckProbeBuild, true
+	default:
 	}
 	return 0, false
 }

@@ -731,14 +731,15 @@ func liveSubagentState(session *core.SessionRecord) string {
 		return "stopping"
 	case core.SessionStateDisconnected:
 		return "disconnected"
-	}
-	summary, err := store.LoadMaterializedSessionSummary(session.ID)
-	if err == nil && summary != nil {
-		if _, idle := summary.Execution.(core.MaterializedExecutionStateIdle); idle {
-			return "idle"
+	default:
+		summary, err := store.LoadMaterializedSessionSummary(session.ID)
+		if err == nil && summary != nil {
+			if _, idle := summary.Execution.(core.MaterializedExecutionStateIdle); idle {
+				return "idle"
+			}
 		}
+		return "running"
 	}
-	return "running"
 }
 
 // The refusal a parent model reads when it asks for one child too many: how

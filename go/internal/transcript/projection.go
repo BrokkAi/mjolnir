@@ -154,6 +154,7 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 			if id, ok := externalEventsItemID(wake.Events); ok {
 				ids[id] = struct{}{}
 			}
+		default:
 		}
 	}
 	for terminal := range terminals {
@@ -244,6 +245,7 @@ func (x *ProjectionIndex) insertAt(item *core.TranscriptItem, position int) {
 			}
 			referrers[item.StableID] = struct{}{}
 		}
+	default:
 	}
 	x.transcriptPositions[item.StableID] = position
 	x.transcript[item.StableID] = item
@@ -462,6 +464,7 @@ func cloneTranscriptItem(item *core.TranscriptItem) core.TranscriptItem {
 		body.TerminalOutputs = slices.Clone(body.TerminalOutputs)
 		body.TerminalRefs = slices.Clone(body.TerminalRefs)
 		clone.Body = body
+	default:
 	}
 	return clone
 }

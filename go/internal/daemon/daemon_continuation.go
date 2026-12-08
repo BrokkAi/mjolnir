@@ -157,6 +157,7 @@ func evidenceOrdinal(view *client.ManagedSessionView) (uint64, bool) {
 				return *item.LatestContentEventOrdinal, true
 			}
 			return item.Position, true
+		default:
 		}
 	}
 	return 0, false
@@ -546,8 +547,11 @@ func (u *updateFeed) next(ctx context.Context) (sessionruntime.SessionManagerUpd
 	switch end.Value {
 	case feedEndShutdown:
 		return sessionruntime.SessionManagerUpdate{}, false, nil
+	case feedEndSessionManagerStopped:
+		return sessionruntime.SessionManagerUpdate{}, false, errors.New("controller daemon session manager stopped")
+	default:
+		panic(fmt.Sprintf("unclassified feed end %d", end.Value))
 	}
-	return sessionruntime.SessionManagerUpdate{}, false, errors.New("controller daemon session manager stopped")
 }
 
 // Wait for the service after the daemon has cancelled it. An end that

@@ -824,6 +824,12 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 	if !chat.HasPendingElicitationInput() {
 		t.Fatal("accepted answer retains its result owner after the form closes")
 	}
+	// The answer's task fails against the stopped session. In Rust it is not
+	// polled until the test awaits, so the failure the test injects below is
+	// the only one that reaches the composer; a goroutine answers at once and
+	// its result would be forwarded to the composer when it is handed over.
+	// Take that result off the feed.
+	takeReviewerAnswerResult(t, chat)
 	// Hard-won: f69edee: a failure for A lost its draft while reviewer B owned the dialog.
 	reviewA := chat.turnReviews[0].view
 	reviewB := reviewA
@@ -884,6 +890,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 	}
 	// Hard-won: f69edee: a standby composer consumed a reviewer failure without its review projection.
 	chat.HandleElicitationEvent(key(tea.KeyEnter))
+	takeReviewerAnswerResult(t, chat)
 	var config core.Config
 	activeUnmarshal(t, `{"version":0}`, &config)
 	standby := ChatStateStandby("session-deferred-review", &config, SessionHeaderIdentity{}, NewNotices())
@@ -2214,6 +2221,26 @@ func TestClipboardCapabilityFollowsInitializedSessionViews(t *testing.T) {
 	applySessionView(chat, view, nil)
 	if !chat.clipboardIsTextOnly() {
 		t.Fatal("no capabilities paste text only")
+	}
+}
+
+// takeReviewerAnswerResult waits for the next reviewer-answer result on the
+// chat's remote feed and drops it; results ahead of it stay on the feed in
+// their order.
+func takeReviewerAnswerResult(t *testing.T, chat *ActiveChat) {
+	t.Helper()
+	var earlier []chatRemoteResult
+	for {
+		result := remoteRecv(t, chat.remote, 5*time.Second)
+		if _, answer := result.(chatRemoteResultReviewerAnswer); answer {
+			break
+		}
+		earlier = append(earlier, result)
+	}
+	for _, result := range earlier {
+		if err := chat.remote.resultsTx.Send(result); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -3606,6 +3633,7 @@ func TestNativeAcknowledgementsSurviveDroppingTheViewThatSubmittedThem(t *testin
 					case chatRemoteResultPrompt, chatRemoteResultPlanCommand,
 						chatRemoteResultDeliveryUnconfirmed, chatRemoteResultFollowupUnconfirmed:
 						done = true
+					default:
 					}
 				}
 				owner.applyComposerUpdate(result)

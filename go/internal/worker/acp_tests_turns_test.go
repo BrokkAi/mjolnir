@@ -71,6 +71,7 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 		switch event.(type) {
 		case core.RuntimeEventPromptFinished, core.RuntimeEventWarning:
 			t.Fatalf("a turn blocked in a tool call must not be failed: %#v", event)
+		default:
 		}
 	}
 
@@ -866,6 +867,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				switch event.(type) {
 				case core.RuntimeEventSteerApplied, core.RuntimeEventPromptFinished:
 					t.Fatalf("unexpected %#v", event)
+				default:
 				}
 				if interrupted, ok := event.(core.RuntimeEventCommandInterrupted); ok && interrupted.RequestID == id &&
 					interrupted.Reason == core.OutcomeReasonRequestedCancellation {

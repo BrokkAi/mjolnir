@@ -39,6 +39,7 @@ func ValidateHostBare(dataRoot, sessionID string) error {
 			hasParent = true
 		case pathComponentNormal:
 			hasNormal = true
+		default:
 		}
 	}
 	if !IsAbsolute(dataRoot) || hasParent || !hasNormal {

@@ -678,8 +678,11 @@ func (s modelProfileCandidateSource) anchorAndPlacement(category *string) (*stri
 		return &anchor, placement
 	case candidateSourceSession:
 		return s.rankingAnchor, accounts.PlacementTopLevel
+	case candidateSourceReviewers, candidateSourceReviewersReady:
+		return nil, accounts.PlacementChild
+	default:
+		panic(fmt.Sprintf("unclassified candidate source %d", s.kind))
 	}
-	return nil, accounts.PlacementChild
 }
 
 // effortRequirementKind is how strictly an effort is required.
@@ -1093,12 +1096,15 @@ func chooseEffort(
 		return nil, true, nil
 	case effortRequirementDefault:
 		return nil, false, nil
+	case effortRequirementAny:
+		effort, err = childEffort(candidate.model.Value, efforts, nil, inheritedEffort)
+		if err != nil {
+			return nil, false, err
+		}
+		return effort, false, nil
+	default:
+		panic(fmt.Sprintf("unclassified effort requirement %d", requirement.kind))
 	}
-	effort, err = childEffort(candidate.model.Value, efforts, nil, inheritedEffort)
-	if err != nil {
-		return nil, false, err
-	}
-	return effort, false, nil
 }
 
 func modelEfforts(ctx context.Context, backend SubagentBackend, candidate *accounts.SubagentCandidate, model string) ([]core.SessionConfigChoice, error) {

@@ -200,8 +200,10 @@ func installMethodUpdateCommand(self InstallMethod) (string, bool) {
 			return "cargo install --locked brokk-mjolnir brokk-mj-voice-worker", true
 		}
 		return "cargo install --locked brokk-mjolnir", true
+	case InstallMethodDirect:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown install method %T", self))
 }
 
 // Rust: `InstallMethod::channel_name`.
@@ -213,8 +215,10 @@ func installMethodChannelName(self InstallMethod) string {
 		return "Homebrew"
 	case InstallMethodCargo:
 		return "crates.io"
+	case InstallMethodDirect:
+		return "GitHub Releases"
 	}
-	return "GitHub Releases"
+	panic(fmt.Sprintf("unknown install method %T", self))
 }
 
 func installMethodFromExe(exePath string, currentVersion string) InstallMethod {
@@ -597,8 +601,10 @@ func fetchLatestManagedVersion(ctx context.Context, sources *updateSources, meth
 			return semverVersion{}, fmt.Errorf("fetch crates.io index entry: %w", err)
 		}
 		return parseCargoIndexVersion(body)
+	case InstallMethodDirect:
+		return semverVersion{}, errors.New("direct installs use GitHub release metadata")
 	}
-	return semverVersion{}, errors.New("direct installs use GitHub release metadata")
+	panic(fmt.Sprintf("unknown install method %T", method))
 }
 
 const cargoIndexURL = "https://index.crates.io/br/ok/brokk-mjolnir"
@@ -884,8 +890,10 @@ func StartupUpdateOutcomeDashboardNotice(self StartupUpdateOutcome) StartupUpdat
 		return StartupUpdateNoticeAvailable{Text: self.Value}
 	case StartupUpdateOutcomeFailed:
 		return StartupUpdateNoticeFailed{Text: self.Value}
+	case StartupUpdateOutcomeSkipped, StartupUpdateOutcomeUpToDate, StartupUpdateOutcomeDeclined:
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unknown startup update outcome %T", self))
 }
 
 // Checks the running install's channel for a newer release, asks before
@@ -964,8 +972,10 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 				panic("notice-only channels have an update command")
 			}
 			return StartupUpdateOutcomeNotified{Value: notice}
+		case InstallMethodDirect:
+			panic("direct installs never report managed updates")
 		}
-		panic("direct installs never report managed updates")
+		panic(fmt.Sprintf("unknown install method %T", update.method))
 	}
 	panic(fmt.Sprintf("unknown update %T", update))
 }
@@ -1124,8 +1134,9 @@ func managedRestartTarget(method InstallMethod, currentExe string) (restartTarge
 		return restartTargetSameExe{value: currentExe}, nil
 	case InstallMethodHomebrew:
 		return restartTargetWrapper{}, nil
+	default:
+		return nil, fmt.Errorf("%s installs do not support delegated upgrades", installMethodDebug(method))
 	}
-	return nil, fmt.Errorf("%s installs do not support delegated upgrades", installMethodDebug(method))
 }
 
 func restartCurrentProcess(target restartTarget) error {

@@ -490,8 +490,9 @@ func LaunchImageGateFor(target *core.TargetsTargetTemplate) LaunchImageGate {
 		return LaunchImageGateSharedPullOnMiss
 	case core.ImagePullPolicyNever:
 		return LaunchImageGateShared
+	default:
+		return LaunchImageGateExclusive
 	}
-	return LaunchImageGateExclusive
 }
 
 // ImageMissingStatus is the exit status of a creation command that found

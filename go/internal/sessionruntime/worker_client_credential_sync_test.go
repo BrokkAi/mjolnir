@@ -650,6 +650,8 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 			body = map[string]any{"token": map[string]any{"expiry": "2026-11-25T00:00:00Z"}}
 		case core.HarnessKindClaude:
 			body = map[string]any{"claudeAiOauth": map[string]any{"expiresAt": int64(1795564800000), "refreshToken": "grant"}}
+		default:
+			t.Fatalf("unexpected harness %s", kind.ID())
 		}
 		body["padding"] = string(slices.Repeat([]byte("x"), 70000))
 		bytes, err := core.SerdeJSON(body)
@@ -725,6 +727,8 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 			rotated["token"].(map[string]any)["refresh_token"] = "rotated"
 		case core.HarnessKindClaude:
 			rotated["claudeAiOauth"].(map[string]any)["refreshToken"] = "rotated"
+		default:
+			t.Fatalf("unexpected harness %s", kind.ID())
 		}
 		tied.Bytes, err = core.SerdeJSON(rotated)
 		if err != nil {

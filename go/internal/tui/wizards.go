@@ -361,6 +361,7 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 				Provider: resolved.provider, ProfileID: &id, TargetTemplateID: &target,
 			}
 		}
+	default:
 	}
 	return nil
 }

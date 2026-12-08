@@ -139,6 +139,8 @@ func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string
 				return found, true
 			}
 		}
+	default:
+		// other locators name no EC2 host
 	}
 	return Ec2InstanceRef{}, false
 }

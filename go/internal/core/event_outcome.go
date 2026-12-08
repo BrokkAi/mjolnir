@@ -42,8 +42,9 @@ func (r OutcomeReason) ExpectedCancellation() bool {
 	switch r {
 	case OutcomeReasonControllerDisconnected, OutcomeReasonOwnerLostOnRestart, OutcomeReasonRequestedCancellation:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 type TurnResultKind string
@@ -216,6 +217,7 @@ func CommandResultCompleted(commandID string, command RelayCommandKind, outcome 
 		shell = &v.Result
 	case *RelayCommandOutcomeUserShell:
 		shell = &v.Result
+	default:
 	}
 	if shell == nil {
 		return result
@@ -235,8 +237,10 @@ func CommandResultCompleted(commandID string, command RelayCommandKind, outcome 
 		reason = OutcomeReasonRequestedCancellation
 	case UserShellStatusInterrupted:
 		reason = OutcomeReasonWorkerRestarted
-	default:
+	case UserShellStatusFailed:
 		reason = OutcomeReasonCommandFailed
+	default:
+		panic(fmt.Sprintf("unclassified user shell status %q", string(shell.Status)))
 	}
 	if reason.ExpectedCancellation() {
 		result.Outcome = CommandResultKindCancelled
@@ -276,8 +280,10 @@ func userShellStatusDebug(status UserShellStatus) string {
 		return "Cancelled"
 	case UserShellStatusInterrupted:
 		return "Interrupted"
+	case UserShellStatusFailed:
+		return "Failed"
 	}
-	return "Failed"
+	panic(fmt.Sprintf("unclassified user shell status %q", string(status)))
 }
 
 // ApiTurnOutcome: the public turn result keeps raw provider evidence but

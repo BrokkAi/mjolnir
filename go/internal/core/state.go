@@ -410,20 +410,22 @@ func turnOutcomeKindString(kind TurnOutcomeKind) string {
 		return "completed, waiting for input"
 	case TurnResultKindCancelled, TurnResultKindInterrupted:
 		return "interrupted"
+	case TurnResultKindFailed, TurnResultKindRejected:
+		if result.Kind == TurnResultKindFailed && result.Reason != nil && *result.Reason == OutcomeReasonQuotaLimit {
+			return "failed: quota limit reached"
+		}
+		message := "unknown failure"
+		if result.Message != nil {
+			message = *result.Message
+		}
+		if result.StopReason != nil {
+			return "failed: " + stopReasonWords(message)
+		}
+		first, _, _ := strings.Cut(message, "\n")
+		first = strings.TrimSuffix(first, "\r")
+		return "failed: " + strings.TrimSpace(first)
 	}
-	if result.Kind == TurnResultKindFailed && result.Reason != nil && *result.Reason == OutcomeReasonQuotaLimit {
-		return "failed: quota limit reached"
-	}
-	message := "unknown failure"
-	if result.Message != nil {
-		message = *result.Message
-	}
-	if result.StopReason != nil {
-		return "failed: " + stopReasonWords(message)
-	}
-	first, _, _ := strings.Cut(message, "\n")
-	first = strings.TrimSuffix(first, "\r")
-	return "failed: " + strings.TrimSpace(first)
+	panic(fmt.Sprintf("unclassified turn result kind %q", string(result.Kind)))
 }
 
 // stopReasonWords renders a stop reason as the harness spells it
@@ -997,6 +999,7 @@ func (w *ProjectionWindow) Trim(session *MaterializedSession, target int) {
 			case TranscriptBodyTool:
 				status, ok := body.Call.RawStatus()
 				unsettled = ok && (status == "pending" || status == "in_progress")
+			default:
 			}
 			if unsettled {
 				break
@@ -1187,8 +1190,9 @@ func (s SessionState) TransitionKind() (SessionTransitionKind, bool) {
 		return SessionTransitionKindSuspending, true
 	case SessionStateDestroying:
 		return SessionTransitionKindDestroying, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // IsActive is true while the session still belongs on the dashboard.
@@ -1203,8 +1207,9 @@ func (s SessionState) IsActive() bool {
 		SessionStateDisconnected, SessionStateCheckpointing, SessionStateClosing,
 		SessionStateDestroying, SessionStateParked, SessionStateError:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // CanReceiveChildWork reports whether a managed child in this state can
@@ -1215,8 +1220,9 @@ func (s SessionState) CanReceiveChildWork() bool {
 	case SessionStateProvisioning, SessionStateRunning, SessionStateDisconnected,
 		SessionStateCheckpointing, SessionStateParked:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // HasLiveWorker is true while the session may have a worker process tree on
@@ -1228,8 +1234,9 @@ func (s SessionState) HasLiveWorker() bool {
 		SessionStateDisconnected, SessionStateCheckpointing, SessionStateClosing,
 		SessionStateDestroying:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // PodmanWorkspaceLocator records where a Podman session's workspace lives.
@@ -1565,8 +1572,9 @@ func targetLocatorCpuContainerScope(l TargetLocator) (string, *string, string, b
 		return "apple", &v.Host, v.ContainerID, true
 	case TargetLocatorSshNitro:
 		return "nitro", &v.Host, v.ContainerID, true
+	default:
+		return "", nil, "", false
 	}
-	return "", nil, "", false
 }
 
 func targetLocatorSharesCpuContainer(l, other TargetLocator) bool {
@@ -1602,8 +1610,10 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 		return v.BorrowedFrom == nil
 	case TargetLocatorSshNitro:
 		return v.BorrowedFrom == nil
+	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorAwsEc2:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified target locator %T", l))
 }
 
 func targetLocatorSkillsScope(l TargetLocator) SkillsScope {
@@ -3326,6 +3336,7 @@ func (r *SessionRecord) PublicationStateIn(checkout Checkout) (PublicationState,
 		independentClone = checkout.Worktree.Kind == ManagedCheckoutKindClone
 	case CheckoutManagedWorkspace:
 		independentClone = true
+	case CheckoutAttached, CheckoutBorrowed:
 	}
 	if !independentClone {
 		return "", false
@@ -3510,8 +3521,10 @@ func (r *SessionRecord) ProjectName(config *Config) string {
 		return pathLeaf(checkout.Path)
 	case CheckoutManagedWorkspace:
 		return r.bundleSourceName(config)
+	case CheckoutBorrowed:
+		panic("effective checkout resolves borrowing")
 	}
-	panic("effective checkout resolves borrowing")
+	panic(fmt.Sprintf("unclassified checkout %T", r.RecordCheckout().Effective()))
 }
 
 // ProjectTarget is the target label used by the live session summary. Bare
@@ -3527,7 +3540,7 @@ func (r *SessionRecord) ProjectTarget(config *Config, targetID string) string {
 		path := checkout.Path
 		project = &path
 	case CheckoutManagedWorkspace:
-	default:
+	case CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
 	return TargetLabel(config, targetID, project)
@@ -3561,6 +3574,7 @@ func (r *SessionRecord) ProjectSource(config *Config) ProjectSourceIdentity {
 		case TargetLocatorSshHostBare:
 			host := target.Host
 			remote = &host
+		default:
 		}
 		return ProjectSourceIdentityPath(checkout.Path, remote)
 	case CheckoutManagedWorkspace:
@@ -3572,8 +3586,10 @@ func (r *SessionRecord) ProjectSource(config *Config) ProjectSourceIdentity {
 			Short: pathLeaf(r.BundleID),
 			Full:  r.BundleID,
 		}
+	case CheckoutBorrowed:
+		panic("effective checkout resolves borrowing")
 	}
-	panic("effective checkout resolves borrowing")
+	panic(fmt.Sprintf("unclassified checkout %T", r.RecordCheckout().Effective()))
 }
 
 // bundleSourceName resolves the display name shared by session headings,

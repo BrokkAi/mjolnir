@@ -55,6 +55,7 @@ func SessionTargetIsPollable(session *core.SessionRecord) bool {
 	case core.SessionStateError, core.SessionStateStartupCleanup, core.SessionStateProvisioning,
 		core.SessionStateDestroying, core.SessionStateParked:
 		return false
+	default:
 	}
 	return session.Target != nil
 }

@@ -33,6 +33,7 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 	switch operation.Phase {
 	case core.MovePhaseSourceRetired, core.MovePhaseQueueAdmitted, core.MovePhaseCompleted:
 		return nil
+	default:
 	}
 	id := operation.Selection.SessionID
 	sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)

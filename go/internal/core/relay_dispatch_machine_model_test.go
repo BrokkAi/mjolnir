@@ -663,6 +663,10 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 				panic("interruption decision")
 			}
 			observation = record.Observation
+		case dmActionStart, dmActionClaim, dmActionCommit, dmActionFailBefore, dmActionFailAfter,
+			dmActionReceive, dmActionCrash, dmActionRecover, dmActionReply, dmActionLoseReply,
+			dmActionResend, dmActionSetHold, dmActionClearHold, dmActionLivelock:
+			panic("unreachable")
 		}
 		m.stageJournal(&s, id, observation, action.kind == dmActionInterrupt)
 	case dmActionCrash:

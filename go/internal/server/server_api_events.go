@@ -203,6 +203,7 @@ func runEventStream(
 				return eventStopGone
 			case eventSendShutdown:
 				break drain
+			case eventSent:
 			}
 			*delivered = seq
 		}
@@ -246,6 +247,7 @@ func runEventStream(
 					return eventStopGone
 				case eventSendShutdown:
 					return eventStopShutdown
+				case eventSent:
 				}
 			}
 			previousActivity = current

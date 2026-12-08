@@ -1949,6 +1949,7 @@ func (d *DashboardState) selectedQuotaRow() QuotaRow {
 				if row.ID == id {
 					return row
 				}
+			default:
 			}
 		}
 		for _, provider := range providers {

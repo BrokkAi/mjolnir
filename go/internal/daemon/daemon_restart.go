@@ -696,7 +696,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 			}
 			defer syncExclusion.Release()
 			return controllerArg.CleanupStoppedTarget(ctx, sessionID, executor, syncExclusion)
-		default:
+		case daemonLifecycleResultMove, daemonLifecycleResultPark:
 			panic("Restart fallback suspension returned another lifecycle result")
 		}
 		return nil
@@ -741,8 +741,9 @@ func restartCheckpointMatches(record *core.SessionRecord, intent *store.SessionR
 	switch record.State {
 	case core.SessionStateClosing, core.SessionStateError, core.SessionStateStopped, core.SessionStateProvisioning:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func restartIntentWasSuperseded(state *core.SessionState, phase store.SessionRestartPhase) bool {

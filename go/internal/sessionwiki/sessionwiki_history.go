@@ -499,6 +499,7 @@ func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, call
 	switch request.Query.(type) {
 	case core.HistoryQuerySearchHistory, core.HistoryQueryReadSession:
 		return jsonvalue.Object{{Key: "data", Value: value}, {Key: "index_state", Value: string(state)}}, nil
+	default:
 	}
 	return jsonvalue.Object{
 		{Key: "data", Value: value},
@@ -539,8 +540,9 @@ func historyReadsFullText(request *core.HistoryRequest) bool {
 	switch request.Query.(type) {
 	case core.HistoryQuerySearchHistory, core.HistoryQuerySearchSessions:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // historyWaitForTokenizerMigration waits until the index leaves the trigram

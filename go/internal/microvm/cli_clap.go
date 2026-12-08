@@ -663,28 +663,30 @@ func (p *microvmClapParser) apply(arg *microvmClapArg, values []string) error {
 		}
 		p.mark(arg)
 		return nil
-	}
-	if len(values) == 0 {
-		return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display())})
-	}
-	if arg.action == microvmClapSet && p.matches.present[arg.id] {
-		return p.conflict(arg)
-	}
-	p.mark(arg)
-	for _, value := range values {
-		if arg.parse != nil {
-			parsed, err := arg.parse(value)
-			if errors.Is(err, microvmClapEmptyValue) {
-				return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display())})
-			}
-			if err != nil {
-				return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("invalid value '%s' for '%s': %s", value, arg.display(), err)})
-			}
-			p.matches.parsed[arg.id] = parsed
+	case microvmClapSet, microvmClapAppend:
+		if len(values) == 0 {
+			return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display())})
 		}
-		p.matches.values[arg.id] = append(p.matches.values[arg.id], value)
+		if arg.action == microvmClapSet && p.matches.present[arg.id] {
+			return p.conflict(arg)
+		}
+		p.mark(arg)
+		for _, value := range values {
+			if arg.parse != nil {
+				parsed, err := arg.parse(value)
+				if errors.Is(err, microvmClapEmptyValue) {
+					return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display())})
+				}
+				if err != nil {
+					return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("invalid value '%s' for '%s': %s", value, arg.display(), err)})
+				}
+				p.matches.parsed[arg.id] = parsed
+			}
+			p.matches.values[arg.id] = append(p.matches.values[arg.id], value)
+		}
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unclassified clap action %d", arg.action))
 }
 
 func (p *microvmClapParser) conflict(arg *microvmClapArg) error {

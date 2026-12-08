@@ -123,6 +123,7 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard, profileID st
 		switch targets[targetTemplateID].(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 			clearResourceAllocation = true
+		default:
 		}
 	}
 	d.nextMovePreparationRequestID++
@@ -455,6 +456,7 @@ func (d *DashboardState) ApplySessionMountPreflightFailure(source string, messag
 		}
 		mountFailure := message
 		wizard.mounts.error = &mountFailure
+	default:
 	}
 	d.EndResumePreflight()
 }

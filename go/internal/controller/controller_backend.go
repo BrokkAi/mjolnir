@@ -364,6 +364,8 @@ func templateSSH(template core.TargetTemplate) core.SshConnection {
 		return template.SSH
 	case core.TargetTemplateSshNitro:
 		return template.SSH
+	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker,
+		core.TargetTemplateAppleContainer, core.TargetTemplateAwsEc2:
 	}
 	panic(fmt.Sprintf("target template %T has no SSH connection", template))
 }
@@ -452,6 +454,7 @@ func sshStoragePaths(template core.TargetTemplate) []string {
 		paths = append(paths, core.ContainerStorageDocker.Path())
 	case core.TargetTemplateSshNitro:
 		paths = append(paths, core.ContainerStorageMicrovm.Path())
+	default:
 	}
 	if directory, ok := buildCacheDirectory(template); ok {
 		paths = append(paths, directory)
@@ -480,6 +483,7 @@ func localStoragePaths(template core.TargetTemplate, mbxPaths []string) []string
 		paths = append(paths, core.LocalHomePath(core.ContainerStoragePodman.Path()))
 	case core.TargetTemplateLocalDocker:
 		paths = append(paths, core.ContainerStorageDocker.Path())
+	default:
 	}
 	if directory, ok := buildCacheDirectory(template); ok {
 		paths = append(paths, directory)
@@ -507,8 +511,9 @@ func preflightTarget(template core.TargetTemplate, executor core.CommandExecutor
 		ssh := templateSSH(template)
 		target := core.SshTargetFromSshConnection(&ssh)
 		return targets.CgroupCapabilities{}, false, verifySSHConnectivity(&target, executor)
+	default:
+		return verifyTarget(template, executor, check)
 	}
-	return verifyTarget(template, executor, check)
 }
 
 // [`preflight_target`] for a launch that is about to create `target`.
@@ -808,6 +813,10 @@ func configureGithubTokenEnvironment(target *core.TargetsTargetTemplate) bool {
 	switch target.Kind {
 	case core.TargetsTargetTemplateLocalBare, core.TargetsTargetTemplateSshBare:
 		return false
+	case core.TargetsTargetTemplateLocalPodman, core.TargetsTargetTemplateLocalDocker,
+		core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshPodman,
+		core.TargetsTargetTemplateSshDocker, core.TargetsTargetTemplateSshAppleContainer,
+		core.TargetsTargetTemplateSshNitro:
 	}
 	container := target.Container
 	container.ExtraRunArgs = append(container.ExtraRunArgs, "--env", "GH_TOKEN")

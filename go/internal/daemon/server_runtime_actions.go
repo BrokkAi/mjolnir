@@ -467,6 +467,7 @@ func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
 		default:
 			return fmt.Errorf("Move returned an unknown outcome: %s", outcome.Outcome)
 		}
+	default:
+		return errors.New("unexpected lifecycle outcome")
 	}
-	return errors.New("unexpected lifecycle outcome")
 }

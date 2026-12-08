@@ -144,8 +144,9 @@ func (s ProvisionStage) Compare(other ProvisionStage) int {
 			return c
 		}
 		return cmp.Compare(s.SinceMs, other.SinceMs)
+	default:
+		return 0
 	}
-	return 0
 }
 
 // MarshalJSON writes serde's externally tagged form: a unit variant as its
@@ -271,8 +272,9 @@ func (s ProvisionStage) PausesStallClock() bool {
 		ProvisionStageWaitingForWorkerStore, ProvisionStageWaitingForSshConnection,
 		ProvisionStageWaitingForStartSlot, ProvisionStagePreparingHarness:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // StartedAtEpochSeconds: the worker owns the start time for harness
@@ -3915,11 +3917,13 @@ func (p ImagePullPolicy) Describe(image string) string {
 		return "Pull only if missing"
 	case ImagePullPolicyNever:
 		return "Never pull"
+	case ImagePullPolicyAuto, "": // the zero value is Rust's default, Auto
+		if p.Resolve(image) == ImagePullPolicyNewer {
+			return "Pull if missing at launch; refresh :latest in background"
+		}
+		return "Pull if missing"
 	}
-	if p.Resolve(image) == ImagePullPolicyNewer {
-		return "Pull if missing at launch; refresh :latest in background"
-	}
-	return "Pull if missing"
+	panic(fmt.Sprintf("unclassified image pull policy %v", p))
 }
 
 // PodmanValue is Podman's spelling of an already-resolved policy.
@@ -3933,8 +3937,10 @@ func (p ImagePullPolicy) PodmanValue() string {
 		return "missing"
 	case ImagePullPolicyNever:
 		return "never"
+	case ImagePullPolicyAuto:
+		panic("auto pull policy must resolve")
 	}
-	panic("auto pull policy must resolve")
+	panic(fmt.Sprintf("unclassified image pull policy %v", p))
 }
 
 // ImageHostKind names an ImageHost variant.
@@ -4683,8 +4689,9 @@ func (t *TargetsTargetTemplate) ContainerEngine() (string, bool) {
 		return "container", true
 	case TargetsTargetTemplateSshNitro:
 		return MicrovmEngine, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // ImageHost is the host that downloads this target's image, with the
@@ -4834,8 +4841,9 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 		return "container", true
 	case TargetsTargetLocatorSshNitro:
 		return MicrovmEngine, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // TargetRecoveryPlan is the commands and identity needed to bring a stopped

@@ -112,6 +112,7 @@ func locateUnlistedClaudeSessions(home string, nativeSessionID string) (unlisted
 				result.Rejected = append(result.Rejected, string(entry))
 			}
 			continue
+		case namedEntryImportable:
 		}
 		var metadata fs.FileInfo
 		switch entry := claudeStore.File(path).(type) {

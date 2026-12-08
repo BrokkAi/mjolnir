@@ -14,6 +14,19 @@ use std::{
     pin::Pin,
 };
 
+/// The sync stopped because its cancellation token fired: a preemption by a
+/// checkpoint or a lifecycle operation, not a failure to report.
+#[derive(Debug)]
+pub(crate) struct SyncCancelled;
+
+impl std::fmt::Display for SyncCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("live sync cancelled")
+    }
+}
+
+impl std::error::Error for SyncCancelled {}
+
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static MATERIALIZER_BYTES: std::cell::RefCell<HashMap<&'static str, u64>>;
@@ -106,11 +119,11 @@ async fn transfer(
     let mut hash = Sha256::new();
     let mut done = 0;
     while done < len {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(!cancel.is_cancelled(), SyncCancelled);
         let n = (len - done).min(CHUNK);
         let data = tokio::select! {
             result = source.read(path, start + done, n) => result?,
-            () = cancel.cancelled() => anyhow::bail!("sync cancelled"),
+            () = cancel.cancelled() => anyhow::bail!(SyncCancelled),
         };
         ensure!(data.len() as u64 == n, "short sync read for {path}");
         hash.update(&data);
@@ -144,7 +157,7 @@ async fn log_integrity(
     let mut remaining = len - full_chunks as u64 * CHUNK;
     let mut buf = vec![0; CHUNK as usize];
     while remaining > 0 {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(!cancel.is_cancelled(), SyncCancelled);
         let n = remaining.min(CHUNK) as usize;
         file.read_exact(&mut buf[..n]).await?;
         #[cfg(test)]
@@ -173,7 +186,7 @@ async fn copy_chunks(
     let _ = sync_type;
     let mut buffer = vec![0; CHUNK as usize];
     loop {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(!cancel.is_cancelled(), SyncCancelled);
         let len = input.read(&mut buffer).await?;
         if len == 0 {
             break;
@@ -297,7 +310,7 @@ pub(crate) async fn materialize_generation_with_intent(
     // A prior failed writer may have left an unpublished tail. The actor owns
     // the exclusive sync slot, and readers are limited to the published prefix.
     for old in published.into_iter().flat_map(|m| &m.files) {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(!cancel.is_cancelled(), SyncCancelled);
         if matches!(
             old.sync_type,
             SyncType::AppendLog | SyncType::CompressedAppendLog
@@ -468,7 +481,7 @@ pub(crate) async fn materialize_generation_with_intent(
     }
     let git_ordinal = git_ordinals.get(&answer.primary_id).copied();
     for (index, item) in items.iter().enumerate() {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(!cancel.is_cancelled(), SyncCancelled);
         ensure!(
             !item.path.is_empty()
                 && Path::new(&item.path)
@@ -764,7 +777,7 @@ pub(crate) async fn materialize_generation_with_intent(
         }
         files.push(f);
     }
-    ensure!(!cancel.is_cancelled(), "sync cancelled");
+    ensure!(!cancel.is_cancelled(), SyncCancelled);
     let mut git_notices = Vec::new();
     for metadata in files
         .iter()
@@ -792,7 +805,7 @@ pub(crate) async fn materialize_generation_with_intent(
     sync_dir(live.clone()).await?;
     sync_dir(build.path().to_owned()).await?;
     sync_dir(session_dir.to_owned()).await?;
-    ensure!(!cancel.is_cancelled(), "sync cancelled");
+    ensure!(!cancel.is_cancelled(), SyncCancelled);
     let mut manifest_file = create_private_file(build.path().join("manifest.json")).await?;
     manifest_file
         .write_all(&serde_json::to_vec(&manifest)?)
@@ -829,7 +842,7 @@ pub(crate) async fn materialize_generation_with_intent(
         .collect();
     let mut entries = tokio::fs::read_dir(&live).await?;
     while let Some(entry) = entries.next_entry().await? {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(!cancel.is_cancelled(), SyncCancelled);
         let relative =
             PathBuf::from(mj_core::config::SESSION_MIRROR_LIVE_DIR).join(entry.file_name());
         if !refs.contains(&relative) && entry.file_type().await?.is_file() {

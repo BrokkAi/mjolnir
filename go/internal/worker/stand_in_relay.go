@@ -286,6 +286,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			origin := "test autonomous completion"
 			_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{Origin: &origin, PromptInFlight: false})
 			standInMust(err, "settle a harness turn")
+		default:
 		}
 	}
 	// The harness keeps talking while a checkpoint barrier holds: this
@@ -559,6 +560,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			}
 			_, err = relay.RecordCommandCompleted(promptID, core.RelayCommandOutcomePrompt{StopReason: "cancelled"})
 			standInMust(err, "complete the cancelled prompt")
+		default:
 		}
 	}
 	if disconnected {
@@ -600,6 +602,7 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 			core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestSubmitFront,
 			core.RelayRequestReleaseInPlaceMoveDispatch:
 			name = core.RelayRequestMethodName(request.Request)
+		default:
 		}
 		if standInSubmits[core.RelayCommandInstallPromptContext](request.Request) {
 			name = "install_prompt_context"
@@ -622,6 +625,7 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 		if response := subagentConnectionResponse(request); response != nil {
 			payload = response.Body.(core.RelayResponseBodyOk).Payload
 		}
+	default:
 	}
 	if payload != nil {
 		protocolVersion := request.ProtocolVersion
@@ -1271,6 +1275,7 @@ func ServeLeasedRelay() {
 			standInMust(os.WriteFile(at("history-result.json"), body, 0o666), "write the history result")
 			standInMust(os.Remove(at("history-request.json")), "remove the history request")
 			history = core.RelayResponsePayloadHistoryRequestCompleted{}
+		default:
 		}
 		if history != nil {
 			protocolVersion := request.ProtocolVersion
@@ -1394,6 +1399,7 @@ func withStandInPreparation(body core.RelayResponseBody, preparation core.Harnes
 		payload.StateDigest = nil
 		edit(&payload.State)
 		ok.Payload = payload
+	default:
 	}
 	return ok
 }

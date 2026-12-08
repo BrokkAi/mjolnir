@@ -462,8 +462,10 @@ func moveRecoverySourceOf(controller *Controller, sessionID string) (MoveRecover
 		return MoveRecoverySource{Notice: core.MoveRecoveryNotice{CreatedAt: source.value.PublishedAt, LiveCheckpoint: true}}, nil
 	case restoreSourceLegacyArchive:
 		return MoveRecoverySource{Notice: core.MoveRecoveryNotice{CreatedAt: source.value.CreatedAt, LiveCheckpoint: false}}, nil
+	case restoreSourceNone:
+		return MoveRecoverySource{}, errors.New("The source is gone and has no recovery copy")
 	}
-	return MoveRecoverySource{}, errors.New("The source is gone and has no recovery copy")
+	panic(fmt.Sprintf("unclassified restore source %T", source))
 }
 
 // Rust: the `MirrorCheckout` nested in `validate_mirror_git_preflight`.

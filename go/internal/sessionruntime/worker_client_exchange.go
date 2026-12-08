@@ -35,8 +35,9 @@ func slowOperationWarningAfter(request core.RelayRequest) time.Duration {
 		return 20 * time.Second
 	case core.RelayRequestWaitForChange:
 		return relaySlowOperationWarning + core.RelayChangeWaitBound
+	default:
+		return relaySlowOperationWarning
 	}
-	return relaySlowOperationWarning
 }
 
 func transferAction(request core.RelayRequest) (string, bool) {
@@ -121,6 +122,7 @@ func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest
 			timeout = relayHistoryTimeout
 		case core.RelayRequestStatus, core.RelayRequestHistoryRequests:
 			timeout = relayObservationTimeout
+		default:
 		}
 		operation := core.RelayRequestMethodName(request)
 		requestID := c.requestID()
@@ -548,6 +550,7 @@ func isPipelineableRead(request core.RelayRequest) bool {
 		core.RelayRequestAttachmentPresent,
 		core.RelayRequestFileAttachmentPresent:
 		return true
+	default:
+		return false
 	}
-	return false
 }

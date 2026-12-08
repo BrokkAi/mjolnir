@@ -422,8 +422,10 @@ func runtimeReferencesEc2Path(text string) (bool, error) {
 		return (connection.SSH.IdentityFile != nil && hasEc2(*connection.SSH.IdentityFile)) || argsHaveEc2(connection.SSH.ExtraArgs), nil
 	case core.TargetConnectionAws:
 		return (connection.IdentityFile != nil && hasEc2(*connection.IdentityFile)) || argsHaveEc2(connection.SSHArgs), nil
+	case core.TargetConnectionLocal:
+		return false, nil
 	}
-	return false, nil
+	panic(fmt.Sprintf("unclassified target connection %T", runtime.Connection))
 }
 
 func unresolvedMoveTemplateIDs(operation core.StoredMoveOperation) []string {

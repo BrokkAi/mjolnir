@@ -122,21 +122,28 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 	if _, err := endpoint.claimRequests([]string{id}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := endpoint.Complete(core.SubagentToolResult{RequestID: id, CompletedAtMs: 1, IsError: false, Message: "{}"}); err != nil {
-		t.Fatal(err)
-	}
-	{
-		feedGuard := relay.mutationGate.tryEnter()
-		if feedGuard == nil {
-			t.Fatal("the mutation gate refused an admission")
+	// The caller must see the completion only after the gate has closed. In
+	// Rust the caller is a task that is not polled until the test awaits; a
+	// goroutine runs at once, and woken it can persist its own acknowledgement
+	// before the test closes the gate. So the daemon's completion and receipt
+	// are stored, and the gate closed, in one hold of the queue lock that the
+	// caller needs to read the result; the caller is woken after.
+	endpoint.state.mu.Lock()
+	err = endpoint.storeResultWith(&endpoint.state.state, core.SubagentToolResult{RequestID: id, CompletedAtMs: 1, IsError: false, Message: "{}"}, false)
+	if err == nil {
+		// The daemon's receipt, as acknowledgeReplies(.., false) records it.
+		next := endpoint.state.state.clone()
+		next.daemonAcknowledged[id] = struct{}{}
+		if err = endpoint.persist(&next); err == nil {
+			endpoint.state.state = next
 		}
-		err := endpoint.acknowledgeReplies([]string{id}, false)
-		feedGuard.release()
-		subagentsMust(t, err)
 	}
 	relay.mutationGate.mu.Lock()
 	relay.mutationGate.quiesced = true
 	relay.mutationGate.mu.Unlock()
+	endpoint.state.mu.Unlock()
+	subagentsMust(t, err)
+	endpoint.completed.SendReplace(struct{}{})
 	select {
 	case done := <-pending:
 		if done.err != nil || done.result.Message != "{}" {

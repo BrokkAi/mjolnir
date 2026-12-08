@@ -223,6 +223,7 @@ func NativeProjectDirectory(
 			cwd, present = importJSONGet(record, "cwd")
 		case core.HarnessKindMuse, core.HarnessKindMuseNative:
 			cwd, present = importJSONPointer(record, "payload", "record", "workspace_root")
+		default:
 		}
 		if text, ok := importJSONStr(cwd, present); ok {
 			if !core.IsAbsoluteOnHostOrTarget(text) {
@@ -537,6 +538,7 @@ func importPathParent(path string) (string, bool) {
 	switch components[len(components)-1].kind {
 	case importComponentNormal, importComponentCurDir, importComponentParentDir:
 		return importJoinComponents(components[:len(components)-1]), true
+	default:
 	}
 	return "", false
 }

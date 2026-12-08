@@ -197,6 +197,7 @@ func TestGrokUsageCrossesACPWithMetadataDuplicatesAndLateNotifications(t *testin
 					t.Fatalf("elapsed %v", details.ElapsedMs)
 				}
 				break prompt
+			default:
 			}
 		}
 	}
@@ -277,6 +278,7 @@ live:
 				t.Log(event.Message)
 			case core.RuntimeEventStopped:
 				t.Fatal("runtime stopped before the live prompt completed")
+			default:
 			}
 		case <-deadline:
 			break live

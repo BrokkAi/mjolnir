@@ -667,6 +667,7 @@ func DeliveryStep(state *RecipientDelivery, event DeliveryEvent) []DeliveryEffec
 			state.blocked = &key
 			return []DeliveryEffect{DeliveryEffectWait{Key: key}}
 		}
+	default:
 	}
 	return nil
 }

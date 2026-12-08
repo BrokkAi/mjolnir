@@ -332,8 +332,10 @@ func (e entry) state() core.CapabilityState[core.ProfileConfig] {
 		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: cloneChoices(e.choices)}
 	case entryFailed:
 		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateFailed, Error: e.err}
+	case entryPending:
+		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStatePending}
 	}
-	return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStatePending}
+	panic(fmt.Sprintf("unclassified cache entry kind %d", e.kind))
 }
 
 func (e entry) owns(attempt *probeAttempt) bool {
@@ -1757,6 +1759,7 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 			return cloneChoices(current.choices), nil
 		case entryFailed:
 			return core.ProfileConfig{}, errors.New(current.err)
+		case entryPending:
 		}
 		// Shutdown also cancels this definition; report the owning cause
 		// consistently when both tokens are ready.

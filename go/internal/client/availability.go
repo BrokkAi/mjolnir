@@ -6,6 +6,8 @@
 package client
 
 import (
+	"fmt"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -117,8 +119,10 @@ func (v AvailabilityVerdict) MarshalJSON() ([]byte, error) {
 		return daemonInternalJSON("status", "missing", struct {
 			Reason string `json:"reason"`
 		}{v.Reason})
+	case AvailabilityVerdictUnknown:
+		return daemonInternalJSON("status", "unknown", nil)
 	}
-	return daemonInternalJSON("status", "unknown", nil)
+	panic(fmt.Sprintf("unclassified AvailabilityVerdictKind %d", int(v.Kind)))
 }
 
 func (v *AvailabilityVerdict) UnmarshalJSON(data []byte) error {

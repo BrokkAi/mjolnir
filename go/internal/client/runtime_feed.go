@@ -460,6 +460,7 @@ func (s *scopeSelection) keeps(full *RuntimeProjection, parents map[string]struc
 			case core.SessionAttentionNeedsInput, core.SessionAttentionImportant,
 				core.SessionAttentionFailed, core.SessionAttentionUnreachable:
 				notification = true
+			default:
 			}
 		}
 	}
@@ -2070,10 +2071,12 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 		retainAlerts(from.AlertSequence, cursor.AlertSequence)
 		r.Cursor = &cursor
 		return true, nil
+	case RuntimeFrameResetRequired:
+		r.Projection.Metadata.AlertEvents = nil
+		r.Cursor = nil
+		return false, nil
 	}
-	r.Projection.Metadata.AlertEvents = nil
-	r.Cursor = nil
-	return false, nil
+	panic(fmt.Sprintf("unclassified RuntimeFrame kind %d", int(frame.Kind)))
 }
 
 // serializeClientProjection writes projection without the internal

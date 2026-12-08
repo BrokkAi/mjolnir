@@ -534,9 +534,20 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	if err := connection.Detach(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	relay, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
-	if err != nil {
-		t.Fatal(err)
+	// Detach drops the connection and returns; the proxy process that owns the
+	// relay database exits on its own afterwards, and the relay opens with no
+	// busy timeout, so wait for that owner to leave.
+	var relay *worker.DurableRelay
+	relayOwnerDeadline := time.Now().Add(30 * time.Second)
+	for {
+		relay, err = worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "database is locked") || time.Now().After(relayOwnerDeadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	defer relay.Shutdown()
 	drained, err := relay.DrainMailbox("PostToolBatch", nil)

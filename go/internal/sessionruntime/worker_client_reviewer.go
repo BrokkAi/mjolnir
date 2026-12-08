@@ -277,7 +277,7 @@ func (c *RelayClient) SubagentRequests(ctx context.Context) (SubagentQueueSnapsh
 					requests = append(requests, entry.Request)
 				case core.SubagentQueueChangeCompleted:
 					completions = append(completions, entry.Completion)
-				default:
+				case core.SubagentQueueChangeRetired:
 					panic("retirement removes the entry")
 				}
 			}
@@ -495,8 +495,9 @@ func subagentCompletionDelivery(payload core.RelayResponsePayload) (bool, error)
 		return true, nil
 	case core.RelayResponsePayloadSubagentRequestCompletedWithDelivery:
 		return payload.DeliveredToWaiter, nil
+	default:
+		return false, errors.New("relay returned an unexpected sub-agent completion response")
 	}
-	return false, errors.New("relay returned an unexpected sub-agent completion response")
 }
 
 // ObservedChange is what a worker reported from WaitForChange.

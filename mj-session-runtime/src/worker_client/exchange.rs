@@ -4,8 +4,16 @@ use anyhow::ensure;
 // Finished-warning samples in relay-slow-triage.md (2026-12-04): memory
 // p95 38s, hello 24s, acknowledge 18s. These samples exclude calls
 // faster than the old threshold.
-fn slow_operation_warning_after(request: &RelayRequest) -> Duration {
-    match request {
+//
+// Live-sync bulk calls have no threshold. A sync is a long transfer by design
+// (a 1 MiB range read took 8-12 s on an EC2 target, and Git capture 5-15 s on
+// loaded hosts, in daemon logs 2026-12-05..08), so a per-call warning only
+// repeats once per range. The sync reports its own failure once.
+fn slow_operation_warning_after(request: &RelayRequest) -> Option<Duration> {
+    Some(match request {
+        RelayRequest::PrepareSync { .. }
+        | RelayRequest::ReadSyncRange { .. }
+        | RelayRequest::ReleaseSync { .. } => return None,
         RelayRequest::ProjectMemoryTransfer { .. } => Duration::from_secs(40),
         RelayRequest::Hello { .. } => Duration::from_secs(25),
         RelayRequest::Acknowledge { .. } => Duration::from_secs(20),
@@ -13,7 +21,7 @@ fn slow_operation_warning_after(request: &RelayRequest) -> Duration {
             RELAY_SLOW_OPERATION_WARNING + mj_core::relay::RELAY_CHANGE_WAIT_BOUND
         }
         _ => RELAY_SLOW_OPERATION_WARNING,
-    }
+    })
 }
 
 fn transfer_action(request: &RelayRequest) -> Option<&'static str> {
@@ -343,7 +351,15 @@ impl RelayClient {
                 tokio::pin!(response);
                 let response = tokio::select! {
                     response = &mut response => response,
-                    () = tokio::time::sleep(warning_after) => {
+                    warning_after = async {
+                        match warning_after {
+                            Some(after) => {
+                                tokio::time::sleep(after).await;
+                                after
+                            }
+                            None => std::future::pending().await,
+                        }
+                    } => {
                         tracing::warn!(
                             %session_id,
                             %operation,

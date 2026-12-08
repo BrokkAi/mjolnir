@@ -45,10 +45,12 @@ func (s PaneSize) Cycled() PaneSize {
 	switch s {
 	case PaneSizeMinimized:
 		return PaneSizeStandard
-	case PaneSizeStandard:
+	case PaneSizeStandard, "": // the zero value is Rust's default, Standard
 		return PaneSizeMaximized
+	case PaneSizeMaximized:
+		return PaneSizeMinimized
 	}
-	return PaneSizeMinimized
+	panic(fmt.Sprintf("unclassified pane size %q", string(s)))
 }
 
 // PaneSizes is the persisted sizes for the dashboard's three support panes.
