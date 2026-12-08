@@ -52,12 +52,8 @@ func (t *daemonActivityTransport) report(ctx context.Context, generation uint64)
 	api := t.client
 	t.client = nil
 	if api == nil {
-		daemon, err := client.ConnectExisting(ctx)
-		if err != nil {
-			return err
-		}
-		defer daemon.Close()
-		if api, err = daemon.HTTP(ctx); err != nil {
+		var err error
+		if api, err = connectExistingHTTP(ctx); err != nil {
 			return err
 		}
 	}
