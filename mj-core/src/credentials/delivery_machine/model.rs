@@ -238,6 +238,10 @@ enum Mutant {
     /// A new generation of the same target erases the rejection, as a
     /// registration that replaces the whole entry does.
     RegisterClearsRejection,
+    /// A registration takes the session's membership from the worker's latest
+    /// lifecycle state instead of the consumed publication, which a Move or a
+    /// withdrawal published after the pass took its target has not reached yet.
+    ReadsLiveMembership,
     /// An unreadable login concludes only the pass's own entry: a session that
     /// left the list and came back keeps its old pending entry.
     UnreadableDoesNotRegister,
@@ -292,6 +296,17 @@ enum Mutant {
     /// 13b15a094, 092de4e59: the retry the worker owes is not read from its
     /// view.
     RetryOwedIgnored,
+}
+
+/// Whose target list a session is in, as a publication of the targets says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Member {
+    /// This profile's.
+    This,
+    /// Another profile's, one that syncs no login file.
+    Other,
+    /// In no list.
+    Neither,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -523,6 +538,10 @@ struct Daemon {
     /// The newest published generation: the channel, ahead of the consumed one
     /// while the coordinator has not yet consumed it.
     channel: [u8; S],
+    /// Whose list each session is in, in the consumed publication and in the
+    /// newest one, as the lifecycle left it when each was published.
+    member: [Member; S],
+    channel_member: [Member; S],
     /// A pass's job that waits for the session's previous job (the session's
     /// deliveries run one at a time).
     waiting: [Option<u8>; S],
@@ -623,6 +642,10 @@ struct Events {
     stale_wake: bool,
     job_looped: bool,
     registered_for_a_departed_target: bool,
+    /// A registration was decided on something other than the consumed
+    /// publication: what it decided differs from what the consumed publication
+    /// alone says.
+    decided_off_the_consumed_publication: bool,
     repeated_rejected_install: bool,
     /// The login a worker rejected, as it read back, and the value of the
     /// session's target when it did, while the daemon that learned of it still
@@ -908,6 +931,28 @@ impl Delivery {
         )
         .renewed()
         .split_registration()
+    }
+
+    /// A session moves to another profile, or is parked, while the coordinator
+    /// has not yet consumed the publication that says so and a pass that took
+    /// the session as a target registers: membership, profile and generation
+    /// are the consumed publication's.
+    fn lagging_membership(mutant: Mutant) -> Self {
+        Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.ops = 1;
+                b.moves = 1;
+                b.parks = 1;
+            },
+        )
+        .renewed()
+        .split_registration()
+        .lagging_consume()
     }
 
     /// The worker's install does not take, and a pass cannot
@@ -1292,10 +1337,6 @@ impl Delivery {
         w.alive && matches!(w.life, Life::Live | Life::Moved)
     }
 
-    fn eligible(&self, w: &Worker) -> bool {
-        w.life == Life::Live
-    }
-
     /// The connection is not available to a sync: background work holds it,
     /// or the worker is not connected.
     fn busy(&self, w: &Worker) -> bool {
@@ -1468,18 +1509,39 @@ impl Delivery {
         pass_owner: u8,
         pass_stamp: u8,
     ) -> EntryUpdate {
+        // Membership, profile and generation all come from the consumed
+        // publication; the mutant reads membership from the worker's state.
+        let member = if self.mutant == Mutant::ReadsLiveMembership {
+            Self::member_of(s.workers[i].life)
+        } else {
+            s.daemon.member[i]
+        };
+        self.entry_update_for(s, i, change, entry, pass_owner, pass_stamp, member)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn entry_update_for(
+        &self,
+        s: &State,
+        i: usize,
+        change: DeliveryChange,
+        entry: Option<(u8, u8)>,
+        pass_owner: u8,
+        pass_stamp: u8,
+        member: Member,
+    ) -> EntryUpdate {
         let (zero, one) = (0u8, 1u8);
         let consumed = u64::from(s.daemon.stamp[i]);
-        let current = match s.workers[i].life {
-            Life::Live => CurrentTarget::Target(Stamped {
+        let current = match member {
+            Member::This => CurrentTarget::Target(Stamped {
                 target: &zero,
                 generation: consumed,
             }),
-            Life::Moved => CurrentTarget::Target(Stamped {
+            Member::Other => CurrentTarget::Target(Stamped {
                 target: &one,
                 generation: consumed,
             }),
-            Life::Parked | Life::Closed => CurrentTarget::NotTarget,
+            Member::Neither => CurrentTarget::NotTarget,
         };
         let pass = Stamped {
             target: if pass_owner == 0 { &zero } else { &one },
@@ -1505,9 +1567,19 @@ impl Delivery {
             .map_or(0, |pass| pass.stamps[i])
     }
 
+    /// Whose list a session with this lifecycle state is in.
+    fn member_of(life: Life) -> Member {
+        match life {
+            Life::Live => Member::This,
+            Life::Moved => Member::Other,
+            Life::Parked | Life::Closed => Member::Neither,
+        }
+    }
+
     /// The session's target changed in the published list.
     fn target_changed(&self, s: &mut State, i: usize) {
         s.daemon.channel[i] += 1;
+        s.daemon.channel_member[i] = Self::member_of(s.workers[i].life);
         if !self.lagging {
             self.consume(s, i);
         }
@@ -1518,6 +1590,7 @@ impl Delivery {
     fn consume(&self, s: &mut State, i: usize) {
         let old = s.daemon.stamp[i];
         s.daemon.stamp[i] = s.daemon.channel[i];
+        s.daemon.member[i] = s.daemon.channel_member[i];
         // The coordinator concludes the old target's entry only when the
         // session's target changed in place: a session that dropped out of the
         // list (a Move holds it) and came back is not compared with the target
@@ -1555,10 +1628,22 @@ impl Delivery {
             let allowed = (entry.is_none() && self.mutant == Mutant::EmptyEntrySkipsTheRule)
                 || self.entry_update(s, i, DeliveryChange::Register, entry, 0, stamps[i])
                     == EntryUpdate::Replace;
+            let from_the_publication = self.entry_update_for(
+                s,
+                i,
+                DeliveryChange::Register,
+                entry,
+                0,
+                stamps[i],
+                s.daemon.member[i],
+            ) == EntryUpdate::Replace;
+            if allowed != from_the_publication && entry.is_some() {
+                s.ev.decided_off_the_consumed_publication = true;
+            }
             if allowed {
                 // A registration for a target that is no longer the
                 // session's current one is stale.
-                if s.workers[i].life != Life::Live {
+                if s.daemon.member[i] != Member::This {
                     s.ev.registered_for_a_departed_target = true;
                 }
                 self.begin_delivery(s, i, stamps[i]);
@@ -2229,6 +2314,8 @@ impl Model for Delivery {
                 waiting: [None; S],
                 stamp: [0; S],
                 channel: [0; S],
+                member: [Member::This; S],
+                channel_member: [Member::This; S],
                 retargeted: [false; S],
                 ticks: self.ticks,
                 owed: [false; S],
@@ -2295,8 +2382,7 @@ impl Model for Delivery {
             let w = &s.workers[i];
             // The other profile's pass runs once its publication is consumed;
             // the mutant never queues it.
-            if w.life == Life::Moved
-                && d.channel[i] == d.stamp[i]
+            if d.member[i] == Member::Other
                 && self.mutant != Mutant::SkipWithoutSettling
                 && d.delivery[i].is_none_or(|delivery| delivery.owner != 1)
             {
@@ -2474,7 +2560,7 @@ impl Model for Delivery {
                         Trigger::Wake(only) => usize::from(only) == i,
                         _ => true,
                     };
-                    *target = wanted && self.eligible(&s.workers[i]);
+                    *target = wanted && s.daemon.member[i] == Member::This;
                 }
                 // The pass takes its targets, and their generations, from the
                 // publication the registry holds; the mutant reads the channel,
@@ -2888,6 +2974,8 @@ impl Model for Delivery {
                     // stands.
                     stamp: channel,
                     channel,
+                    member: d.channel_member,
+                    channel_member: d.channel_member,
                     retargeted: [false; S],
                     ticks: self.ticks,
                     owed: [false; S],
@@ -2950,6 +3038,10 @@ impl Model for Delivery {
             Property::always(
                 "a_pass_registers_nothing_for_a_target_the_session_has_left",
                 |_, s: &State| !s.ev.registered_for_a_departed_target,
+            ),
+            Property::always(
+                "a_registration_reads_only_the_consumed_publication",
+                |_, s: &State| !s.ev.decided_off_the_consumed_publication,
             ),
             Property::always("a_rejected_install_is_not_sent_again", |_, s: &State| {
                 !s.ev.repeated_rejected_install
@@ -3262,6 +3354,7 @@ mod tests {
             "configure" => &["a_worker_retries_its_failed_turn"],
             "lagging" => &["a_rejected_install_is_remembered"],
             "returning_rejection" => &["a_rejected_install_is_remembered"],
+            "lagging_membership" => &[],
             _ => &[],
         }
     }
@@ -3340,6 +3433,11 @@ mod tests {
     #[test]
     fn login_delivery_machine_lagging_scenario() {
         check_scenario("lagging", Delivery::lagging);
+    }
+
+    #[test]
+    fn login_delivery_machine_lagging_membership_scenario() {
+        check_scenario("lagging_membership", Delivery::lagging_membership);
     }
 
     #[test]
@@ -3465,6 +3563,7 @@ mod tests {
         login_delivery_machine_mutant_pass_reads_newer_publication: (Mutant::PassReadsNewerPublication, "lagging", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_unreadable_clears_mismatch: (Mutant::UnreadableClearsMismatch, "mismatch", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_register_clears_rejection: (Mutant::RegisterClearsRejection, "returning_rejection", "a_rejected_install_is_not_sent_again"),
+        login_delivery_machine_mutant_reads_live_membership: (Mutant::ReadsLiveMembership, "lagging_membership", "a_registration_reads_only_the_consumed_publication"),
         login_delivery_machine_mutant_empty_entry_skips_the_rule: (Mutant::EmptyEntrySkipsTheRule, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
         login_delivery_machine_mutant_settle_unconditionally: (Mutant::SettleUnconditionally, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
         login_delivery_machine_mutant_skip_without_settling: (Mutant::SkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"),
@@ -3496,6 +3595,7 @@ mod tests {
             "stale_pass" => Delivery::stale_pass,
             "mismatch" => Delivery::mismatch,
             "returning_rejection" => Delivery::returning_rejection,
+            "lagging_membership" => Delivery::lagging_membership,
             "return_unreadable" => Delivery::return_unreadable,
             "lagging" => Delivery::lagging,
             "withdrawal" => Delivery::withdrawal,
