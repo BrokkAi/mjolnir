@@ -20,6 +20,10 @@ pub(super) fn checks(
                 | TargetTemplate::SshNitro { ssh, .. } => RuntimeSshTarget::from(ssh),
                 _ => return None,
             };
+            // The limits come from `sshd -T`, which a Windows host lacks.
+            if ssh.os.is_windows() {
+                return None;
+            }
             Some(check(id, &ssh, executor))
         })
         .collect()

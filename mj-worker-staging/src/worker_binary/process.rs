@@ -24,15 +24,11 @@ pub fn kill_retired_worker(
     worker_root: &str,
 ) -> Result<()> {
     run_owned_worker_stop(owner, executor, locator, worker_root, |locator, root| {
-        let script = targets::kill_worker_daemon_script(root);
-        script.into_command(|script| {
-            targets::locator_command(
-                SshTrafficClass::Control,
-                locator,
-                vec!["sh".into(), "-c".into(), script],
-            )
-            .purpose("kill retired Mjolnir worker daemon")
-        })
+        targets::kill_worker_daemon_script(root).into_locator_command(
+            SshTrafficClass::Control,
+            locator,
+            "kill retired Mjolnir worker daemon",
+        )
     })
 }
 
@@ -214,30 +210,22 @@ pub fn stop_worker_command(
     locator: &targets::TargetLocator,
     worker_root: &str,
 ) -> targets::ControlCommand {
-    let script = targets::stop_worker_daemon_script(worker_root);
-    script.into_command(|script| {
-        targets::locator_command(
-            SshTrafficClass::Control,
-            locator,
-            vec!["sh".into(), "-c".into(), script],
-        )
-        .purpose("stop Mjolnir worker daemon")
-    })
+    targets::stop_worker_daemon_script(worker_root).into_locator_command(
+        SshTrafficClass::Control,
+        locator,
+        "stop Mjolnir worker daemon",
+    )
 }
 
 pub fn worker_liveness_command(
     locator: &targets::TargetLocator,
     worker_root: &str,
 ) -> targets::ControlCommand {
-    let script = targets::worker_daemon_liveness_script(worker_root);
-    script.into_command(|script| {
-        targets::locator_command(
-            SshTrafficClass::Control,
-            locator,
-            vec!["sh".into(), "-c".into(), script],
-        )
-        .purpose("probe Mjolnir worker daemon liveness")
-    })
+    targets::worker_daemon_liveness_script(worker_root).into_locator_command(
+        SshTrafficClass::Control,
+        locator,
+        "probe Mjolnir worker daemon liveness",
+    )
 }
 
 /// Whether a session's worker root holds anything a worker could recover.
@@ -402,6 +390,9 @@ pub fn worker_exit_record_command(
     locator: &targets::TargetLocator,
     worker_root: &str,
 ) -> CommandSpec {
+    if let Some(ssh) = super::windows::windows_host(locator) {
+        return targets::windows_worker_exit_record_command(ssh, worker_root);
+    }
     let path = format!("{worker_root}/{}", mj_core::relay::WORKER_EXIT_FILE);
     let missing = prove_path_absent(&path, "null");
     let script = format!(
@@ -457,7 +448,8 @@ pub fn start_worker(
         "worker launch does not match its admitted placement"
     );
     crate::database::admit_environment_worker(owner.session_id(), target)?;
-    if github.session_token_path.is_some() {
+    // A Windows session has no `gh` rules and no git credential helper.
+    if github.session_token_path.is_some() && super::windows::windows_host(locator).is_none() {
         let session = crate::database::read_durable_session_record(owner.session_id())?
             .context("session disappeared before installing its GitHub token")?;
         if !session.no_github_credentials {
@@ -566,6 +558,9 @@ pub fn start_worker_durably_with_aws_profile(
 }
 
 pub fn start_worker_command(locator: &targets::TargetLocator, worker_root: &str) -> CommandSpec {
+    if let Some(ssh) = super::windows::windows_host(locator) {
+        return targets::windows_worker_launch_command(ssh, worker_root);
+    }
     let binary = format!("{worker_root}/hel");
     let config = format!("{worker_root}/launch.json");
     // A launch attempt cannot touch the incumbent's diagnostics or socket.
@@ -656,13 +651,27 @@ pub fn worker_binary_probe_failure(
     locator: &targets::TargetLocator,
     worker_root: &str,
 ) -> Option<String> {
-    let binary = format!("{worker_root}/hel");
-    let command = targets::locator_command(
-        SshTrafficClass::Control,
-        locator,
-        vec![binary.clone(), "--version".into()],
-    )
-    .purpose("probe installed worker binary");
+    let (binary, command) = match super::windows::windows_host(locator) {
+        Some(ssh) => {
+            let binary = targets::windows_worker_binary(worker_root);
+            let command = targets::ssh_windows_direct_command_in_home(
+                SshTrafficClass::Control,
+                ssh,
+                &[binary.clone(), "--version".to_owned()],
+            );
+            (binary, command)
+        }
+        None => {
+            let binary = format!("{worker_root}/hel");
+            let command = targets::locator_command(
+                SshTrafficClass::Control,
+                locator,
+                vec![binary.clone(), "--version".into()],
+            );
+            (binary, command)
+        }
+    };
+    let command = command.purpose("probe installed worker binary");
     match executor.execute(&command) {
         Ok(output) if output.status == 0 => None,
         Ok(output) => {
@@ -870,6 +879,9 @@ fn worker_probe_command(
     locator: &targets::TargetLocator,
     worker_root: &str,
 ) -> targets::ControlCommand {
+    if let Some(ssh) = super::windows::windows_host(locator) {
+        return targets::windows_worker_probe_command(ssh, worker_root).into();
+    }
     worker_probe_script(worker_root).into_command(|script| {
         targets::locator_command(
             SshTrafficClass::Control,

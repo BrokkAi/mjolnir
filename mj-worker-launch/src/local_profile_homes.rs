@@ -183,7 +183,15 @@ pub fn probe_staged_home_on_target(
         _ => {
             return Some(if !session_has_a_staged_home_of_its_own(session) {
                 SharedHome
-            } else if session_shares_profile_login(session, session.harness_kind) {
+            } else if session_shares_profile_login(
+                session,
+                session.harness_kind,
+                &config
+                    .profiles
+                    .get(&session.last_profile)
+                    .map(profile_login_file)
+                    .unwrap_or_default(),
+            ) {
                 OwnedSharedLogin
             } else {
                 Owned
@@ -258,26 +266,62 @@ pub fn probe_staged_home_on_target(
     }
 }
 
-/// Whether a local session's login file is a link to its profile's own, which
-/// install makes for a harness that can share one (see
+/// The profile's own login file as a link must name it: absolute, as
+/// `shared_profile_login` makes it.
+pub fn profile_login_file(profile: &mj_core::config::HarnessProfile) -> PathBuf {
+    std::path::absolute(profile.authentication_marker())
+        .unwrap_or_else(|_| profile.authentication_marker())
+}
+
+/// How a local session's staged login stands on disk, or
+/// [`LinkObservation::Absent`] for a session that is not a local bare one.
+pub fn observe_local_staged_login(
+    session: &mj_core::state::SessionRecord,
+    harness: mj_core::config::HarnessKind,
+) -> mj_core::credentials::custody_machine::LinkObservation {
+    use mj_core::credentials::custody_machine::LinkObservation;
+    let Some(TargetLocator::LocalBare { worker_root }) = session.target.as_deref() else {
+        return LinkObservation::Absent;
+    };
+    let marker =
+        mj_core::config::harness_authentication_marker(harness, &worker_root.join("profile"));
+    match std::fs::symlink_metadata(&marker) {
+        Ok(metadata) if metadata.file_type().is_symlink() => LinkObservation::Link {
+            points_at: std::fs::read_link(&marker).ok(),
+        },
+        Ok(_) => LinkObservation::Regular,
+        Err(_) => LinkObservation::Absent,
+    }
+}
+
+/// Whether a local session's login file is a link, which install makes for a
+/// harness that can share one (see
 /// [`mj_core::config::HarnessKind::shares_local_login`]). The credential sync
-/// has nothing to reconcile for such a session: both sides are one file.
+/// has nothing to reconcile for such a session: both sides are one file. The
+/// answer is the one [`mj_core::credentials::custody_machine::login_custody`]
+/// gives; `owning_profile_file` is the file a link must point at to be the
+/// profile's (a link elsewhere is also left to the sync, which never writes
+/// through one).
 ///
 /// The file itself is checked rather than the harness, so a session an earlier
 /// release staged with a copy keeps its sync until it is staged again.
 pub fn session_shares_profile_login(
     session: &mj_core::state::SessionRecord,
     harness: mj_core::config::HarnessKind,
+    owning_profile_file: &Path,
 ) -> bool {
-    let Some(TargetLocator::LocalBare { worker_root }) = session.target.as_deref() else {
-        return false;
-    };
-    harness.shares_local_login()
-        && std::fs::symlink_metadata(mj_core::config::harness_authentication_marker(
-            harness,
-            &worker_root.join("profile"),
-        ))
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    use mj_core::credentials::custody_machine::{LoginScheme, TargetKind, login_custody};
+    // The link is a fact on disk whatever the profile's scheme says, so the
+    // scheme given here only decides what a session without a link holds.
+    login_custody(
+        harness,
+        mj_core::targets::HOST_RUNS_WORKERS,
+        TargetKind::LocalBare,
+        LoginScheme::NativeFile,
+        &observe_local_staged_login(session, harness),
+        owning_profile_file,
+    )
+    .is_linked()
 }
 
 /// The argument lists of every process running on this machine, or `None`
@@ -594,6 +638,7 @@ mod tests {
                 user: None,
                 identity_file: None,
                 extra_args: vec![],
+                os: Default::default(),
             },
         };
         record.target_runtime = Some(runtime.into());

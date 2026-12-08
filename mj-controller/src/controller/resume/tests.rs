@@ -7,12 +7,12 @@ use anyhow::Result;
 
 use crate::controller::test_support::{
     FIXTURE_FETCH_URL, IsolatedTest, RefusingExecutor, checkout_with_network_remote,
-    checkpoint_test_session, committed_repository, local_bundle, managed_clone_session,
-    managed_worktree_session, network_remote_for, raw_session_on, resume_compatibility_config,
-    test_name, write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
+    checkpoint_test_session, committed_repository, local_bundle, managed_worktree_session,
+    network_remote_for, raw_session_on, resume_compatibility_config, test_name,
+    write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
 };
 #[cfg(unix)]
-use crate::controller::test_support::{FixtureRemoteExecutor, test_git};
+use crate::controller::test_support::{FixtureRemoteExecutor, managed_clone_session, test_git};
 use crate::controller::{Controller, SessionResumeOptions};
 use mj_checkpoint::archive::{GitCommandRunner, verify_archive_streaming};
 use mj_core::config::{
@@ -1256,6 +1256,7 @@ async fn native_prior_streams_remote_output_and_distinguishes_failure_from_cance
         ssh: targets::SshTarget {
             destination: "user@example.invalid".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: ".local/share/hel/workspaces/session-1".into(),
         worker_id: None,
@@ -4877,6 +4878,7 @@ fn resume_starts_retained_apple_containers_before_probing_their_worker() {
                         user: None,
                         identity_file: None,
                         extra_args: Vec::new(),
+                        os: Default::default(),
                     },
                 }
             } else {
@@ -6544,6 +6546,7 @@ fn resume_running_remote_missing_container_enters_retained_checkout_repair() {
                 user: None,
                 identity_file: None,
                 extra_args: vec![],
+                os: Default::default(),
             },
             container: serde_json::from_value(serde_json::json!({})).unwrap(),
         },

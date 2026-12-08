@@ -122,7 +122,12 @@ pub(crate) async fn current_profile_login(
     let profile = profile.clone();
     mj_core::runtime::spawn_blocking(move || {
         // Codex's auth scheme comes from its config file.
-        if profile.auth_scheme().uses_native_login_file() {
+        if mj_core::credentials::custody_machine::copied_login_custody(
+            kind,
+            (&profile.auth_scheme()).into(),
+        )
+        .holds_pullable_copy()
+        {
             LoginFingerprint::read_file(kind, &marker)
         } else {
             Ok(None)
