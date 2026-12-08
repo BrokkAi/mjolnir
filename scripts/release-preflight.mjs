@@ -378,7 +378,7 @@ const verifyBuild = async () => {
 const verifyVersion = async () => {
   assertPublishOrder();
   const kind = destinationKind();
-  if (kind === 'github-release') {
+  if (kind === 'github-release' || kind === 'github-update-feed') {
     assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
     assert.equal(ghSucceeds(`repos/${REPO}/releases/tags/${tag}`), false, `GitHub release ${tag} already exists`);
     const latest = JSON.parse(gh(['api', `repos/${REPO}/releases/latest`]));
@@ -420,7 +420,7 @@ const verifyAuthorization = async () => {
   const authorizationRuns = plan.authorization_runs || {};
   const kind = destinationKind();
   await preflightRun();
-  if (kind === 'github-release' || kind === 'container-image') {
+  if (kind === 'github-release' || kind === 'github-update-feed' || kind === 'container-image') {
     assertRunContext(evidence.github_release_run_id, {
       name: 'GitHub Release', event: 'push', head_branch: plan.previous_release_tag,
       head_sha: plan.previous_release_commit, conclusion: 'success',
@@ -428,7 +428,7 @@ const verifyAuthorization = async () => {
     assertGitHubJob(evidence.github_release_run_id, 'Create GitHub Release');
     assert.match(releaseWorkflow, /permissions:\n      actions: write\n      contents: write/);
     assertGitHubJob(plan.preflight_run_id, 'Create GitHub Release');
-    if (kind === 'github-release') {
+    if (kind === 'github-release' || kind === 'github-update-feed') {
       console.log('authorization: the configured GitHub token published v2.81.1 through Create GitHub Release, and the current release job has contents:write');
       return;
     }
@@ -519,8 +519,24 @@ const githubReleasePublished = async () => {
   assert.equal(latest.tag_name, tag, 'GitHub latest update feed does not point at this release');
   console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all 11 verified assets, tag ${tag} resolves to ${commit}, and it is the latest update feed`);
 }
+const githubUpdateFeedPublished = async () => {
+  const release = JSON.parse(gh(["release", "view", tag, "--repo", REPO, "--json", "tagName,isDraft,publishedAt,url"]));
+  assert.equal(release.tagName, tag);
+  assert.equal(release.isDraft, false);
+  assert.ok(release.publishedAt, "GitHub release has no publication timestamp");
+
+  const refs = run("git", ["ls-remote", "--tags", "origin", "refs/tags/" + tag, "refs/tags/" + tag + "^{}"])
+    .trim().split("\n").filter(Boolean);
+  const direct = refs.find(line => line.endsWith("refs/tags/" + tag))?.split(/\s+/)[0];
+  const peeled = refs.find(line => line.endsWith("refs/tags/" + tag + "^{}"))?.split(/\s+/)[0];
+  assert.equal(peeled || direct, commit, "published tag " + tag + " does not resolve to RELEASE_COMMIT");
+
+  const latest = JSON.parse(gh(["api", "repos/" + REPO + "/releases/latest"]));
+  assert.equal(latest.tag_name, tag, "GitHub latest update feed does not point at this release");
+  console.log("github/BrokkAi/mjolnir-latest-feed: " + release.url + " is published and the GitHub latest-release feed names " + tag + " at " + commit);
+}
 const cratesPublished = async () => {
-  for (const crate of CRATES) {
+  for (const crate of [destinationCrate()]) {
     const records = await cratesIndex(crate);
     const record = records.find(item => item.vers === version);
     assert.ok(record, `${crate} ${version} is missing from crates.io`);
@@ -533,7 +549,7 @@ const cratesPublished = async () => {
     assert.equal(sha256(bytes), record.cksum, `downloaded checksum mismatch for ${crate} ${version}`);
     assert.ok(bytes.length > 0);
   }
-  console.log(`crates.io: all ${CRATES.length} packages at ${version} are published, unyanked, downloadable, and match registry checksums`);
+  console.log(`crates.io/${destinationCrate()}: ${version} is published, unyanked, downloadable, and matches the registry checksum`);
 }
 
 const npmPublished = async () => {
@@ -598,6 +614,7 @@ else if (mode === 'authorization') await verifyAuthorization();
 else {
   const kind = destinationKind();
   if (kind === 'github-release') await githubReleasePublished();
+  else if (kind === 'github-update-feed') await githubUpdateFeedPublished();
   else if (kind === 'crates.io') await cratesPublished();
   else if (kind === 'npm') await npmPublished();
   else if (kind === 'container-image') await imagePublished();
