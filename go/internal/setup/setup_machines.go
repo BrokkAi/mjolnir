@@ -23,7 +23,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -427,12 +426,12 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 			Remediation: &remediation,
 		}
 	}
-	var observation sessionruntime.Result[targets.AppleContainerObservation]
+	var observation Result[targets.AppleContainerObservation]
 	if platformErr == nil {
 		observed, err := targets.ObserveSSHAppleContainerOnPlatform(&target, platform, recorded)
-		observation = sessionruntime.Result[targets.AppleContainerObservation]{Value: observed, Err: err}
+		observation = Result[targets.AppleContainerObservation]{Value: observed, Err: err}
 	} else {
-		observation = sessionruntime.Result[targets.AppleContainerObservation]{Value: targets.AppleContainerObservation{
+		observation = Result[targets.AppleContainerObservation]{Value: targets.AppleContainerObservation{
 			Kind:   targets.AppleContainerObservationUnsupportedPlatform,
 			Detail: alternate(platformErr),
 		}}
