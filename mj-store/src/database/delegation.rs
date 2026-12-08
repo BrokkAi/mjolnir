@@ -453,15 +453,28 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                 params![child_id, parent], |row| row.get(0),
             )?;
             let mut relation: mj_core::subagent::SubagentRecord = serde_json::from_str(&stored)?;
-            if relation.kind == mj_core::subagent::SubagentKind::Reviewer {
+            use mj_core::state::handback_machine::{
+                ChildFinishImage, SettlementPlan, settlement_plan,
+            };
+            let mut preliminary = ChildFinishImage {
+                reviewer: relation.kind == mj_core::subagent::SubagentKind::Reviewer,
+                reported_finish: relation.reported_finish.clone(),
+                ..Default::default()
+            };
+            if matches!(
+                settlement_plan(&preliminary, &identity),
+                SettlementPlan::Skip(_)
+            ) {
                 continue;
             }
-            if relation.reported_finish.as_ref() == Some(&identity) {
-                continue;
+            if let Some(reported) = &relation.reported_finish {
+                preliminary.folded =
+                    told_by_folded_marker(&transaction, &parent, child_id, reported, &identity)?;
             }
-            if let Some(reported) = &relation.reported_finish
-                && told_by_folded_marker(&transaction, &parent, child_id, reported, &identity)?
-            {
+            if matches!(
+                settlement_plan(&preliminary, &identity),
+                SettlementPlan::Skip(_)
+            ) {
                 continue;
             }
             // A report only counts as advice if the parent could have read
@@ -479,26 +492,33 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                         .as_str()
                         .is_none_or(|key| !previously_advised.contains(key))
             });
-            if let Some(&parent_accepted_ordinal) = local_finishes.confirmed.get(child_id)
-                && report.unanswered_event_keys.is_empty()
+            let plain_key = subagent_report_key(&parent, child_id, &identity);
+            let correction_key =
+                mj_core::subagent::subagent_unanswered_correction_key(&parent, child_id, &identity);
+            let (plain_exists, correction_exists): (bool, bool) = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1), EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?2)",
+                params![plain_key, correction_key], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let image = mj_core::state::handback_machine::ChildFinishImage {
+                newer: mj_core::state::handback_machine::newer_finish(
+                    relation.reported_finish.as_ref(),
+                    &identity,
+                ),
+                plain_exists,
+                correction_exists,
+                confirmed_ordinal: local_finishes.confirmed.get(child_id).copied(),
+                unanswered: !report.unanswered_event_keys.is_empty(),
+                peer_possible: local_finishes.peer_delivery_possible.contains(child_id),
+                plain_key,
+                correction_key,
+                ..Default::default()
+            };
+            let plan = settlement_plan(&image, &identity);
+            if let SettlementPlan::InsertAccepted {
+                ordinal: parent_accepted_ordinal,
+            } = plan
             {
-                let key = subagent_report_key(&parent, child_id, &identity);
-                // A stale reconciliation may arrive after a newer finish, and
-                // a committed row needs no second write.
-                let newer = relation
-                    .reported_finish
-                    .as_ref()
-                    .and_then(mj_core::subagent::SubagentFinishIdentity::completed_ordinal)
-                    .zip(identity.completed_ordinal())
-                    .is_some_and(|(old, new)| old > new);
-                let already_enqueued: bool = transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )?;
-                if newer || already_enqueued {
-                    continue;
-                }
+                let key = image.plain_key.clone();
                 // The peer delivery carried an empty delivery list, so the
                 // local report must not claim any message delivery as told to
                 // the parent.
@@ -513,6 +533,31 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                     },
                 };
                 let now = Utc::now().to_rfc3339();
+                use mj_core::mailbox::delivery_machine::{
+                    OutboxRow, RowDecision, RowEvent, apply_row,
+                };
+                let pending = OutboxRow {
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                    attempt_id: None,
+                    attempt_command_id: None,
+                    uncertain_reason: None,
+                };
+                let RowDecision::Accepted {
+                    command_id,
+                    ordinal,
+                } = apply_row(
+                    &pending,
+                    RowEvent::PeerAccepted {
+                        command_id: mj_core::mailbox::mailbox_command_id(&key),
+                        ordinal: parent_accepted_ordinal,
+                    },
+                )
+                else {
+                    anyhow::bail!("peer acceptance was not accepted by the mailbox machine")
+                };
                 // The parent accepted this event through its peer socket; an
                 // already-accepted row gives the daemon the receipt without
                 // making anything pending for the outbox drainer.
@@ -528,8 +573,8 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                         parent,
                         serde_json::to_string(&event)?,
                         now,
-                        mj_core::mailbox::mailbox_command_id(&key),
-                        i64::try_from(parent_accepted_ordinal)
+                        command_id,
+                        i64::try_from(ordinal)
                             .context("parent acceptance ordinal exceeds the store's range")?,
                     ],
                 )?;
@@ -540,41 +585,9 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                 )?;
                 continue;
             }
-            let correction = !report.unanswered_event_keys.is_empty()
-                && (local_finishes.confirmed.contains_key(child_id)
-                    || local_finishes.peer_delivery_possible.contains(child_id));
-            let key = if correction {
-                mj_core::subagent::subagent_unanswered_correction_key(&parent, child_id, &identity)
-            } else {
-                subagent_report_key(&parent, child_id, &identity)
-            };
-            // A stale reconciliation may arrive after a newer finish. Its
-            // event is already durable; neither replace its data nor move the
-            // latest marker back to that older finish. A plain report also
-            // stays absent when an earlier correction already told this
-            // finish's unanswered messages: this reconciliation filtered
-            // those keys out as previously advised, so enqueueing the plain
-            // report would deliver the same finish twice.
-            let newer = relation
-                .reported_finish
-                .as_ref()
-                .and_then(mj_core::subagent::SubagentFinishIdentity::completed_ordinal)
-                .zip(identity.completed_ordinal())
-                .is_some_and(|(old, new)| old > new);
-            let already_enqueued: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM mailbox_outbox
-                 WHERE event_key IN (?1, ?2))",
-                params![
-                    subagent_report_key(&parent, child_id, &identity),
-                    mj_core::subagent::subagent_unanswered_correction_key(
-                        &parent, child_id, &identity
-                    ),
-                ],
-                |row| row.get(0),
-            )?;
-            if newer || already_enqueued {
+            let SettlementPlan::InsertPending { key } = plan else {
                 continue;
-            }
+            };
             let event = mj_core::mailbox::MailboxEvent {
                 key: key.clone(),
                 source: "mjolnir".into(),
@@ -662,17 +675,7 @@ pub fn child_has_undelivered_mail(child: &str) -> Result<bool> {
 
 pub use mj_core::subagent::subagent_report_key;
 
-/// One key per failed request. It must not start with `subagent-message-`,
-/// which names a parent's message to its child.
-fn failed_delivery_key(parent: &str, child: &str, request_id: &str) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    Ok(format!(
-        "subagent-delivery-failed-{}",
-        mj_core::hex::lower_hex(Sha256::digest(serde_json::to_vec(&(
-            parent, child, request_id
-        ))?))
-    ))
-}
+use mj_core::subagent::failed_delivery_key;
 
 /// Move old wait-owned reports to the mailbox and durably replace its answer.
 /// The compatibility result remains replayable until worker acknowledgement.
