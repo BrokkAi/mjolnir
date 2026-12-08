@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Pin check: pinned Codex against a symlinked, shared `auth.json`.
+
+Mjolnir links a local Codex session's `auth.json` to the profile's own file
+(`link_shared_login`, `HarnessKind::shares_local_login`). That is safe only
+while the pinned Codex behaves in three ways, which this script verifies
+against the real pinned binary so a pin bump that changes one fails here
+(`.agents/docs/login-model/codex-auth-behaviour.md` has the source references):
+
+  1. A refresh replaces the file it resolved the link to: the staged
+     `auth.json` is still a symlink afterwards, the new tokens are in the
+     profile's file, and no `.auth-*` temporary file is left behind.
+  2. A forced refresh rereads the file first: a process whose cached login was
+     rotated by another process adopts the new tokens and sends nothing to the
+     token endpoint.
+  3. Refreshes that start together on one linked file both reach the token
+     endpoint, because no lock covers the exchange. This is reported as an
+     observation, not asserted either way beyond the file ending up with the
+     winner's tokens and the link surviving.
+
+Also checked: Codex's commit lock `auth.json.lock` lives next to the resolved
+target (so every linked session and the daemon's probe share it), and a commit
+waits while another process holds it.
+
+No credentials and no network: logins are synthetic (unsigned JWT-shaped
+tokens), the token endpoint is a local stub reached through
+CODEX_REFRESH_TOKEN_URL_OVERRIDE, and the whole run happens with only loopback
+reachable (a private network namespace from `unshare -rn` on Linux, a
+`sandbox-exec` profile on macOS). Refreshes are forced the way the daemon's
+quota probe forces them: `codex app-server --stdio`, `account/read` with
+`refreshToken: true`. Opt-in, like the other tests/e2e scripts:
+
+    python3 tests/e2e/codex_linked_login.py [--bundle <managed codex install>]
+
+The bundle defaults to the managed harness cache entry for the pin in
+mj-core/src/harness_runtime.rs; any mj session or doctor run with the Codex
+harness installs it. When it is absent the script prints a skip message and
+exits 0. It refuses a bundle whose package versions differ from
+mj-harness-install/assets/harnesses/codex/package.json.
+"""
+
+import argparse
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+REPO = Path(__file__).resolve().parents[2]
+NETNS_MARKER = "CODEX_LINKED_LOGIN_NETNS"
+
+# Everything but loopback is refused (see claude_stripped_credentials.py).
+MACOS_LOOPBACK_ONLY = """(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+"""
+
+
+def enter_private_network():
+    """Re-execute where only loopback is reachable."""
+    if os.environ.get(NETNS_MARKER) != "1":
+        os.environ[NETNS_MARKER] = "1"
+        if sys.platform == "linux" and shutil.which("unshare"):
+            os.execvp("unshare", ["unshare", "-rn", sys.executable, *sys.argv])
+        if sys.platform == "darwin":
+            os.execv("/usr/bin/sandbox-exec", ["sandbox-exec", "-p", MACOS_LOOPBACK_ONLY, sys.executable, *sys.argv])
+        sys.exit("this test needs Linux with unshare(1) or macOS with sandbox-exec for network isolation")
+    if sys.platform == "linux":
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        flags = struct.unpack("16sH14x", fcntl.ioctl(sock, 0x8913, struct.pack("16sH14x", b"lo", 0)))[1]
+        fcntl.ioctl(sock, 0x8914, struct.pack("16sH14x", b"lo", flags | 1))
+    for address in (("192.0.2.1", 9), ("1.1.1.1", 443)):
+        probe = socket.socket()
+        probe.settimeout(2)
+        try:
+            probe.connect(address)
+            sys.exit(f"network is not isolated: reached {address[0]}:{address[1]}")
+        except OSError:
+            pass
+
+
+def pinned_codex(explicit):
+    """The pinned `codex` launcher, or None when the managed bundle is not installed."""
+    expected = json.loads((REPO / "mj-harness-install/assets/harnesses/codex/package.json").read_text())["dependencies"]
+    if explicit:
+        root = Path(explicit).resolve()
+    else:
+        install_id = re.search(r'"(brokkai-codex-acp-[\d.]+_codex-[\d.]+_pkg\d+)"',
+                               (REPO / "mj-core/src/harness_runtime.rs").read_text()).group(1)
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        root = cache / "mjolnir/harnesses/codex" / install_id
+    modules = root / "node_modules"
+    launcher = modules / ".bin/codex"
+    if not launcher.exists():
+        return None, root
+    for name, version in expected.items():
+        have = json.loads((modules / name / "package.json").read_text())["version"]
+        assert have == version, f"{name} is {have} in {root}, pinned {version}"
+    return launcher, root
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+
+def jwt(claims):
+    """Unsigned, JWT-shaped; Codex parses claims and never verifies the signature."""
+    return f"{b64({'alg': 'none', 'typ': 'JWT'})}.{b64(claims)}.sig"
+
+
+def synthetic_login(generation):
+    """A ChatGPT login whose tokens carry `generation`, valid for an hour so only a forced refresh runs."""
+    now = int(time.time())
+    auth = {"chatgpt_account_id": "acct-synthetic", "chatgpt_user_id": "user-synthetic", "chatgpt_plan_type": "plus"}
+    return {
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": None,
+        "tokens": {
+            "id_token": jwt({"email": "synthetic@example.invalid", "exp": now + 3600,
+                             "https://api.openai.com/auth": auth}),
+            "access_token": jwt({"sub": "user-synthetic", "exp": now + 3600, "jti": f"access-{generation}"}),
+            "refresh_token": f"refresh-{generation}",
+            "account_id": "acct-synthetic",
+        },
+        "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60)),
+    }
+
+
+class TokenEndpoint:
+    """Stub OAuth token endpoint with single-use rotating refresh tokens."""
+
+    def __init__(self, current, delay=0.0):
+        self.lock = threading.Lock()
+        self.requests = []  # (refresh token sent, verdict)
+        self.current = current
+        self.rotations = 0
+        self.delay = delay
+        endpoint = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("content-length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                sent = body.get("refresh_token")
+                with endpoint.lock:
+                    accepted = sent == endpoint.current
+                    if accepted:
+                        endpoint.rotations += 1
+                        endpoint.current = f"refresh-rotated-{endpoint.rotations}"
+                        reply = {"access_token": jwt({"sub": "user-synthetic", "exp": int(time.time()) + 3600,
+                                                      "jti": f"access-rotated-{endpoint.rotations}"}),
+                                 "refresh_token": endpoint.current}
+                    endpoint.requests.append((sent, "accepted" if accepted else "reused"))
+                time.sleep(endpoint.delay)
+                if accepted:
+                    self.reply(200, reply)
+                else:
+                    self.reply(401, {"error": {"code": "refresh_token_reused", "message": "synthetic reuse"}})
+
+            def reply(self, status, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}/oauth/token"
+
+    def count(self):
+        with self.lock:
+            return len(self.requests)
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+CHILDREN = []
+
+
+def terminate_children():
+    """Kill and reap every started process group; callers delete files only afterwards."""
+    while CHILDREN:
+        child = CHILDREN.pop()
+        try:
+            os.killpg(child.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.process.wait()
+
+
+class AppServer:
+    """`codex app-server --stdio` on its own CODEX_HOME, speaking JSON-RPC lines."""
+
+    def __init__(self, launcher, codex_home, scratch, endpoint):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX", "OPENAI", "MJ_"))}
+        env.update({"HOME": str(scratch), "CODEX_HOME": str(codex_home),
+                    "CODEX_REFRESH_TOKEN_URL_OVERRIDE": endpoint.url})
+        self.process = subprocess.Popen([str(launcher), "app-server", "--stdio"], cwd=scratch, env=env,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, start_new_session=True)
+        CHILDREN.append(self)
+        self.lines = queue.Queue()
+        self.stderr = []
+        self.ids = 0
+        threading.Thread(target=self.read_stdout, daemon=True).start()
+        threading.Thread(target=lambda: self.stderr.extend(self.process.stderr), daemon=True).start()
+        self.request("initialize", {"clientInfo": {"name": "codex-linked-login-test", "version": "0"}})
+        self.send({"method": "initialized"})
+
+    def read_stdout(self):
+        for line in self.process.stdout:
+            if line.lstrip().startswith("{"):
+                self.lines.put(json.loads(line))
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def start(self, method, params):
+        self.ids += 1
+        self.send({"id": self.ids, "method": method, "params": params})
+        return self.ids
+
+    def wait(self, request_id, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                message = self.lines.get(timeout=1)
+            except queue.Empty:
+                assert self.process.poll() is None, f"app-server exited: {''.join(self.stderr)[-800:]}"
+                continue
+            if message.get("id") == request_id and "method" not in message:
+                return message
+        raise AssertionError(f"no reply to request {request_id}; stderr: {''.join(self.stderr)[-800:]}")
+
+    def request(self, method, params, timeout=60):
+        return self.wait(self.start(method, params), timeout)
+
+    def force_refresh(self):
+        """The refresh runs before account/read goes on to discover the workspace, which needs the
+        real ChatGPT backend over https and is refused here; the reply is therefore not evidence.
+        The token endpoint's log and the login file are."""
+        return self.wait(self.start("account/read", {"refreshToken": True}))
+
+
+class Lab:
+    """A scratch tree: one profile home with a login, any number of staged homes linked to it."""
+
+    def __init__(self, delay=0.0):
+        self.root = Path(tempfile.mkdtemp(prefix="codex-linked-login-"))
+        self.profile = self.root / "profile"
+        self.profile.mkdir()
+        self.login = self.profile / "auth.json"
+        self.login.write_text(json.dumps(synthetic_login("0"), indent=2))
+        self.login.chmod(0o600)
+        self.endpoint = TokenEndpoint("refresh-0", delay)
+
+    def staged_home(self, name):
+        home = self.root / name
+        home.mkdir()
+        os.symlink(self.login, home / "auth.json")  # absolute, like link_shared_login
+        # Workspace discovery would otherwise wait out a 15 s timeout on an unreachable ChatGPT host.
+        (home / "config.toml").write_text('chatgpt_base_url = "http://127.0.0.1:1"\n')
+        return home
+
+    def start(self, launcher, home):
+        return AppServer(launcher, home, self.root, self.endpoint)
+
+    def stored(self):
+        return json.loads(self.login.read_text())["tokens"]["refresh_token"]
+
+    def leftovers(self):
+        return sorted(p.name for p in self.profile.iterdir() if p.name.startswith(".auth-"))
+
+    def close(self):
+        terminate_children()
+        self.endpoint.close()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def with_lab(body, delay=0.0):
+    lab = Lab(delay)
+    try:
+        body(lab)
+    finally:
+        lab.close()
+
+
+def assert_link_intact(lab, home):
+    link = home / "auth.json"
+    assert link.is_symlink(), f"{link} is no longer a symlink (Codex replaced the link itself)"
+    assert Path(os.readlink(link)) == lab.login, os.readlink(link)
+    assert lab.leftovers() == [], f"temporary files left in the profile home: {lab.leftovers()}"
+    assert (lab.login.stat().st_mode & 0o777) == 0o600, oct(lab.login.stat().st_mode)
+
+
+def linked_refresh_survives(launcher):
+    """Check 1, and the lock location (check 4a), and the reload (check 2)."""
+    def body(lab):
+        first_home, second_home = lab.staged_home("session-a"), lab.staged_home("session-b")
+        first, second = lab.start(launcher, first_home), lab.start(launcher, second_home)
+        inode_before = lab.login.stat().st_ino
+
+        first.force_refresh()
+        assert lab.endpoint.requests == [("refresh-0", "accepted")], lab.endpoint.requests
+        assert_link_intact(lab, first_home)
+        assert lab.stored() == "refresh-rotated-1", lab.stored()
+        replaced = lab.login.stat().st_ino != inode_before
+        print(f"  check 1: link survives; profile file holds the rotated token (replaced by rename: {replaced})")
+
+        lock = lab.profile / "auth.json.lock"
+        assert lock.exists(), f"no commit lock next to the resolved target; profile has {sorted(os.listdir(lab.profile))}"
+        assert not (first_home / "auth.json.lock").exists()
+        print(f"  check 4a: {lock.name} is in the profile home; staged home holds {sorted(os.listdir(first_home))}")
+
+        # The second process still caches refresh-0. Its forced refresh must reload and adopt.
+        before = lab.endpoint.count()
+        second.force_refresh()
+        assert lab.endpoint.count() == before, f"stale process spent a token: {lab.endpoint.requests}"
+        assert lab.stored() == "refresh-rotated-1"
+        assert_link_intact(lab, second_home)
+        print("  check 2: a refresh after another process rotated the file sent nothing to the endpoint")
+    with_lab(body)
+
+
+def concurrent_refresh(launcher):
+    """Check 3: both processes forced at once; the endpoint's single-use rule decides."""
+    def body(lab):
+        homes = [lab.staged_home("session-a"), lab.staged_home("session-b")]
+        servers = [lab.start(launcher, home) for home in homes]
+        ids = [server.start("account/read", {"refreshToken": True}) for server in servers]
+        for server, request_id in zip(servers, ids):
+            server.wait(request_id)
+        sent = list(lab.endpoint.requests)
+        reached = sum(1 for token, _ in sent if token == "refresh-0")
+        for home in homes:
+            assert_link_intact(lab, home)
+        assert lab.stored() == "refresh-rotated-1", f"profile file does not hold the winner's tokens: {lab.stored()}"
+        json.loads(lab.login.read_text())  # whole document, never torn
+        print(f"  check 3 (observation): {reached} of 2 concurrent forced refreshes sent the same "
+              f"refresh token to the endpoint; endpoint saw {sent}")
+        if reached == 2:
+            print("    both spent the token: no lock covers the exchange (known gap; the endpoint's single-use "
+                  "rule picked the winner)")
+        else:
+            print("    only one reached the endpoint: the second reloaded the winner's file first")
+    with_lab(body, delay=1.5)
+
+
+def commit_waits_for_lock(launcher):
+    """Check 4b: the commit lock is the shared file, and the exchange is not under it."""
+    def body(lab):
+        home = lab.staged_home("session-a")
+        server = lab.start(launcher, home)
+        lock = open(lab.profile / "auth.json.lock", "a+")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            request_id = server.start("account/read", {"refreshToken": True})
+            deadline = time.monotonic() + 30
+            while lab.endpoint.count() == 0 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert lab.endpoint.count() == 1, "the exchange did not start while another process held the lock"
+            time.sleep(1.5)
+            assert lab.stored() == "refresh-0", "a commit went through while another process held auth.json.lock"
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.close()
+        server.wait(request_id)
+        assert lab.stored() == "refresh-rotated-1", lab.stored()
+        assert_link_intact(lab, home)
+        print("  check 4b: the exchange ran while the lock was held, the commit waited and then landed")
+    with_lab(body)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bundle", help="managed codex harness install directory (default: the pin in the cache)")
+    args = parser.parse_args()
+    launcher, root = pinned_codex(args.bundle)
+    if launcher is None:
+        print(f"skip: the managed Codex bundle is not installed at {root}; run an mj session "
+              "or doctor with the Codex harness to install it")
+        return
+    enter_private_network()
+    print(f"codex: {subprocess.run([str(launcher), '--version'], capture_output=True, text=True).stdout.strip()} ({root.name})")
+    linked_refresh_survives(launcher)
+    concurrent_refresh(launcher)
+    commit_waits_for_lock(launcher)
+    print("ok: pinned Codex keeps a linked auth.json linked, reloads before refreshing, and commits under auth.json.lock")
+
+
+if __name__ == "__main__":
+    main()
