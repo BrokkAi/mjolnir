@@ -8,22 +8,172 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 const acceptedNextAction = "The oracle's answer arrives later as a Mjolnir message. Do independent work meanwhile; if none remains, end your turn with a brief waiting status."
 
 func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, message string) (any, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/oracle.rs ApiBackend::ask_oracle")
+	if strings.TrimSpace(message) == "" {
+		return nil, errors.New("the question cannot be empty")
+	}
+	ownsEnvironment, err := apiBlocking(ctx, "check oracle workspace ownership", func() (bool, error) {
+		return store.SessionOwnsEnvironment(primaryID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !ownsEnvironment {
+		return nil, errors.New("only workspace owners may ask the oracle")
+	}
+	question := "Question:\n" + message
+	// A replay of a start that already chose its model starts it again
+	// unchanged, as `spawn` does.
+	var selected store.PreparedSpawn
+	// The quota placement the selection reserved. Rust releases it when the
+	// slot is dropped; here every path that does not commit it releases it.
+	var reservation *server.ReservationSlot
+	defer func() {
+		if reservation != nil {
+			reservation.Release()
+		}
+	}()
+	if prepared != nil && prepared.Spawn != nil {
+		selected = *prepared.Spawn
+	} else {
+		primary, found := a.exports.SessionRecord(primaryID)
+		if !found {
+			return nil, errors.New("primary session disappeared")
+		}
+		subagentConfig := a.exports.SubagentConfig()
+		choices := slices.Clone(primary.EffectiveOracle(&subagentConfig))
+		if len(choices) == 0 {
+			return nil, errors.New("The oracle is not configured for this session.")
+		}
+		oracle, found, err := a.liveOracle(ctx, primaryID)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return a.askLiveOracle(ctx, oracle, question, request)
+		}
+		selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), primary.LastProfile, choices)
+		if err != nil {
+			return nil, errors.New(apiFailureText(err))
+		}
+		held := selection.Reservation
+		reservation = &held
+		selected = store.PreparedSpawn{
+			ProfileID: selection.ProfileID,
+			Model:     selection.Model,
+			Effort:    selection.Effort,
+			FastMode:  selection.FastMode,
+			Prompt:    question,
+		}
+		if prepared != nil {
+			requestID := request.RequestID
+			selected, err = apiBlocking(ctx, "persist selected oracle", func() (store.PreparedSpawn, error) {
+				return store.PrepareDelegationSpawn(primaryID, requestID, selected)
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	model := selected.Model
+	relation, err := a.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
+		SpawnWorktree:       nil,
+		NoGithubCredentials: false,
+		Kind:                core.SubagentKindOracle,
+		Orchestrator:        false,
+		ReviewerLaunch:      nil,
+		ParentSessionID:     primaryID,
+		TaskName:            "oracle",
+		ProfileID:           selected.ProfileID,
+		Model:               &model,
+		Effort:              selected.Effort,
+		FastMode:            selected.FastMode,
+		WorkingDirectory:    "",
+		InitialPrompt:       selected.Prompt,
+		RequestKey:          request.RequestID,
+		ReportRoot:          nil,
+		Category:            "oracle",
+	})
+	var alreadyLive store.OracleAlreadyLive
+	switch {
+	case err == nil:
+		if reservation != nil {
+			reservation.Commit(relation.ChildSessionID)
+		}
+	// A concurrent first question registered the oracle first; this
+	// one is an ordinary question to it.
+	case errors.As(err, &alreadyLive):
+		oracle, found, err := a.liveOracle(ctx, primaryID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, errors.New("the oracle stopped before it could be asked")
+		}
+		return a.askLiveOracle(ctx, oracle, question, request)
+	default:
+		return nil, err
+	}
+	// An earlier oracle that cannot answer any more took its context with it.
+	listed, err := apiBlocking(ctx, "list earlier oracles", func() ([]core.SubagentRecord, error) {
+		return store.ListSubagents(primaryID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	earlier := slices.ContainsFunc(listed, func(child core.SubagentRecord) bool {
+		return child.Kind == core.SubagentKindOracle && child.RequestKey != request.RequestID
+	})
+	reply := jsonvalue.Object{
+		{Key: "status", Value: "accepted"},
+		{Key: "next_action", Value: acceptedNextAction},
+	}
+	if earlier {
+		reply.Set("context_lost", true)
+		reply.Set("notice", "The earlier oracle could no longer answer, so its context was lost; a fresh oracle is answering.")
+	}
+	return reply, nil
 }
 
 // The primary's newest oracle that can still be asked a question.
 func (a *ApiBackend) liveOracle(ctx context.Context, primaryID string) (string, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/oracle.rs ApiBackend::live_oracle")
+	oracles, err := apiBlocking(ctx, "list oracles", func() ([]core.SubagentRecord, error) {
+		return store.ListSubagents(primaryID)
+	})
+	if err != nil {
+		return "", false, err
+	}
+	for index := len(oracles) - 1; index >= 0; index-- {
+		child := oracles[index]
+		if child.Kind != core.SubagentKindOracle {
+			continue
+		}
+		if record, found := a.exports.SessionRecord(child.ChildSessionID); found && record.State.CanReceiveChildWork() {
+			return child.ChildSessionID, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func (a *ApiBackend) askLiveOracle(ctx context.Context, oracleID string, question string, request *core.SubagentToolRequest) (any, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/oracle.rs ApiBackend::ask_live_oracle")
+	if _, err := a.deliverToOwnChild(ctx, oracleID, question, request.RequestID, request.CreatedAtMs, false); err != nil {
+		return nil, err
+	}
+	return jsonvalue.Object{
+		{Key: "status", Value: "accepted"},
+		{Key: "next_action", Value: acceptedNextAction},
+	}, nil
 }
