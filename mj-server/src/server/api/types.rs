@@ -63,6 +63,10 @@ pub struct SessionMessageResponse {
     /// shape. It is not part of the HTTP response contract.
     #[serde(skip)]
     pub managed_child: bool,
+    #[serde(skip)]
+    pub uncertain_reason: Option<String>,
+    #[serde(skip)]
+    pub event_key: Option<String>,
 }
 
 /// A message sent by the CLI or another authenticated API client.

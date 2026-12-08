@@ -391,6 +391,89 @@ fn isolated_restore_source_test(name: &str) -> bool {
     false
 }
 
+#[tokio::test]
+async fn mirror_handoff_failure_keeps_receipts_until_projection_restore_commits() {
+    if !isolated_restore_source_test(
+        "mirror_handoff_failure_keeps_receipts_until_projection_restore_commits",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "mirror-handoff-recipient";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Running;
+    crate::database::save_session(&session).unwrap();
+    crate::database::save_materialized_session(&MaterializedSession::empty(id)).unwrap();
+    let generation = crate::database::read_projection_generation(id).unwrap();
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "subagent-message-mirror-handoff".into(),
+        source: "parent".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+            text: "hello".into(),
+        },
+    };
+    crate::database::enqueue_peer_mailbox_event(
+        &event.key,
+        id,
+        &serde_json::to_string(&event).unwrap(),
+        true,
+        true,
+        "peer",
+    )
+    .unwrap();
+    let command = mj_core::mailbox::mailbox_command_id(&event.key);
+    crate::database::mark_mailbox_event_accepted_for_attempt(&event.key, &command, 26, "peer")
+        .unwrap();
+    let connection = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    connection.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,26,1)", rusqlite::params![id,event.key]).unwrap();
+    let receipt_present = || {
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2)", rusqlite::params![id,event.key], |row| row.get::<_,bool>(0)).unwrap()
+    };
+    let canonical = claude_prior_snapshot();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    assert!(
+        utility_handoff_while_cancellable(
+            id,
+            &Config::default(),
+            &canonical,
+            None,
+            0,
+            &RefusingExecutor("handoff cancelled"),
+            cancellation
+        )
+        .await
+        .is_err()
+    );
+    assert!(receipt_present());
+    assert_eq!(
+        crate::database::read_projection_generation(id).unwrap(),
+        generation
+    );
+    assert_eq!(
+        crate::database::mailbox_delivery_state(id, &event.key).unwrap(),
+        crate::database::MailboxDeliveryState::Accepted(26)
+    );
+
+    let projection = MaterializedSession::empty(id);
+    let build = mj_core::runtime::spawn(async move { Ok(projection) });
+    let mailbox = (mj_core::archive::CanonicalMailbox::default(), 20);
+    restore_archive_projection(id, &canonical, Some(build), false, false, Some(&mailbox))
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::database::read_projection_generation(id).unwrap(),
+        generation + 1
+    );
+    assert!(!receipt_present());
+    assert_eq!(
+        crate::database::mailbox_delivery_state(id, &event.key).unwrap(),
+        crate::database::MailboxDeliveryState::Pending
+    );
+}
+
 const CLAUDE_PRIOR_TRANSCRIPT: &str = r#"{"type":"user","message":{"content":"work"}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-a"}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-a"}]}}
@@ -4235,6 +4318,7 @@ exit 0
                 None,
                 false,
                 false,
+                None,
             ))
             .unwrap();
         let rebuilt = crate::database::load_materialized_session(session_id)
@@ -4310,6 +4394,7 @@ exit 0
                     move_transfer: None,
                     utility_handoff: (opening == FreshNativeOpening::CrossHarness)
                         .then(|| new_handoff.clone()),
+                    mirror_mailbox: None,
                     projection_build: (std::env::var_os("MJ_TEST_RESTORE_GENERATION")
                         .is_some_and(|v| v == "rebuild"))
                     .then(|| {
