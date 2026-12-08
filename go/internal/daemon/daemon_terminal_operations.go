@@ -283,7 +283,7 @@ func (r *RuntimeState) TerminalMoveSources(ctx context.Context, sessionID string
 			if err != nil {
 				return nil, err
 			}
-			if err := loaded.CleanupRetainedMoveSource(sessionID, *request.CleanupOperationID, &core.ProcessExecutor{}); err != nil {
+			if err := loaded.CleanupRetainedMoveSource(owner.ScopeBlocking(ctx), sessionID, *request.CleanupOperationID, &core.ProcessExecutor{}); err != nil {
 				return nil, err
 			}
 		}
