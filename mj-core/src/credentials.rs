@@ -21,8 +21,8 @@ mod locking;
 pub use delivery_machine::{
     CompletionFacts, Deferral, IntentFacts, LoginEnd, LoginReply, LoginStep, LoginView,
     PinnedReading, RecordFacts, RefusalEvidence, RetryDecision, RetryFacts, TargetAdmission,
-    TargetFacts, desired_login, locked_evidence, login_step, refusal_verdict, retry_intent,
-    retry_owner, session_admission, session_copy_action, target_admission,
+    TargetFacts, desired_login, locked_evidence, login_step, ownerless_admission, refusal_verdict,
+    retry_intent, retry_owner, session_admission, session_copy_action, target_admission,
 };
 mod refresh_machine;
 pub use locking::{
