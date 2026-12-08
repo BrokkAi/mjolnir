@@ -251,6 +251,7 @@ func (m handbackModel) requiredFaults() uint64 {
 				applies = m.allowsReminder()
 			case hbFaultLocalHandback, hbFaultHandbackStore, hbFaultHandbackReply:
 				applies = m.allowsLocalHandback()
+			default:
 			}
 			if applies {
 				mask |= fault.bit()
