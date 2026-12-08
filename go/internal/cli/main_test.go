@@ -4,12 +4,16 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -230,7 +234,45 @@ func TestHumanDoctorFailurePointsAtThePrintedFixes(t *testing.T) {
 }
 
 func TestFailedArchiveRemovalRetainsSessionMetadataForRetry(t *testing.T) {
-	t.Skip("needs mj-controller (not yet ported): Controller::destroy_session_controlled with ProcessExecutor")
+	// Rust runs this against whatever default data directory its test binary
+	// resolves; the Go test keeps the store and configuration in its own.
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	archivePath := filepath.Join(t.TempDir(), "checkpoint.hel.zip")
+	if err := os.Mkdir(archivePath, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "1123456789abcdef0123456789abcdef"
+	state := core.NewStateState()
+	state.Sessions.Insert(sessionID, core.SessionRecord{
+		Oracle:           true,
+		WorkspaceID:      core.DefaultWorkspaceID,
+		ID:               sessionID,
+		Title:            "stopped",
+		HarnessKind:      core.HarnessKindCodex,
+		LastProfile:      "codex",
+		BundleID:         "project",
+		TargetTemplateID: "podman",
+		AdditionalMounts: []core.AdditionalMount{},
+		State:            core.SessionStateStopped,
+		NativeSessionID:  stringPointer("native-session"),
+		CreatedAt:        "2026-08-12T00:00:00Z",
+		UpdatedAt:        "2026-08-12T00:00:00Z",
+		Checkpoint: &core.CheckpointMetadata{
+			ArchivePath:   archivePath,
+			Sha256:        strings.Repeat("a", 64),
+			CreatedAt:     "2026-08-12T00:00:00Z",
+			EventFrontier: 7,
+		},
+	})
+	ctl := controller.Controller{Config: core.DefaultConfig(), State: state}
+
+	if err := ctl.DestroySessionControlled(context.Background(), sessionID, core.ProcessExecutor{}); err == nil {
+		t.Fatal("destroying a session whose archive cannot be removed succeeded")
+	}
+	if !ctl.State.Sessions.ContainsKey(sessionID) {
+		t.Fatal("the failed destroy dropped the session record")
+	}
 }
 
 func TestSuspendFixBlockersConflictsWithDryRun(t *testing.T) {
