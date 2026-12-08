@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -61,7 +60,505 @@ type moveSourceStopProbe struct {
 }
 
 func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
-	panic("unported: mj-controller/src/controller/move_session.rs Controller::recover_move_managed_controlled")
+	id := operation.Selection.SessionID
+	return store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (core.MoveOutcome, error) {
+		err := c.recoverMoveManagedBody(ctx, admission, &operation, executor, manager)
+		return c.finishMoveResultWithSubagentRecovery(
+			ctx,
+			admission,
+			&operation,
+			sessionruntime.Result[struct{}]{Err: err},
+			executor,
+			manager,
+		)
+	})
+}
+
+// The inner `async` block of `recover_move_managed_controlled`, whose result
+// the caller hands to `finish_move_result_with_subagent_recovery`.
+func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {
+	id := operation.Selection.SessionID
+	shared := c.State.Sessions.GetShared(id)
+	if shared == nil {
+		return errors.New("move session is missing")
+	}
+	session := *shared
+	// Check in-place moves FIRST so `MovePhase::DispatchReleased`
+	// (which also sets `queue_admission_started`) routes to the
+	// idempotent release handler rather than cross-target
+	// `admit_move_queue`.
+	recovery := core.MoveMachineRecover(core.RecoveryImage{
+		Operation: operation,
+		Session:   &core.RecoverySession{Record: &session},
+	})
+	if recovery.Entry != nil && *recovery.Entry == core.RecoveryEntryInPlace {
+		inPlaceSession := c.State.Sessions.Index(id)
+		if inPlaceSession.State == core.SessionStateParked {
+			if operation.CancellationRequested {
+				return errors.New("Move cancelled")
+			}
+			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+		}
+		if operation.Phase == core.MovePhaseDestinationStarting &&
+			inPlaceSession.State == core.SessionStateRunning &&
+			!operation.InPlaceState.IsFenced() {
+			return c.finishParkedInPlaceMove(ctx, admission, operation, executor)
+		}
+		if !(!operation.InPlaceState.IsFenced() &&
+			(operation.CancellationRequested || operation.Phase == core.MovePhaseCancelled)) {
+			failure, found, err := c.committedInPlaceFailure(operation, executor)
+			if err != nil {
+				slog.Warn("could not probe committed in-place reload failure",
+					"session_id", id, "error", err.Error())
+			} else if found {
+				message := failure.message
+				if err := c.settleInPlaceReloadFailure(operation, failure); err != nil {
+					return err
+				}
+				return errors.New(message)
+			}
+		}
+
+		if recovery.InPlace == nil {
+			panic("in-place recovery decision")
+		}
+		inPlaceRecovery := *recovery.InPlace
+		if inPlaceRecovery == core.InPlaceRecoveryReleaseDispatch {
+			relay, err := moveSourceRelayLease(ctx, admission, manager, id)
+			if err != nil {
+				return err
+			}
+			defer relay.Drop()
+			if relay.v0 == nil {
+				return errors.New("in-place Move dispatch hold release requires a live worker connection")
+			}
+			conn := controllerRelayLeaseConnectionMut(&relay.v0)
+			return c.finishInPlaceDispatchReleasedOnRelay(ctx, operation, conn)
+		}
+		if inPlaceRecovery == core.InPlaceRecoveryReconcileCancellation {
+			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCancellationRequested})
+			fenced := operation.InPlaceState.IsFenced()
+			reconciliation, err := c.ReconcileCancelledInPlaceMove(ctx, admission, operation, executor, manager, false)
+			if err != nil {
+				return err
+			}
+			// A fenced cancel settled by reconciliation is a
+			// finished outcome, not a Move failure to publish.
+			if resolved, ok := reconciliation.(InPlaceMoveReconciliationResolved); ok && fenced {
+				return &settledMoveCancellation{message: resolved.Message}
+			}
+			return inPlaceReconciliationFailure(reconciliation)
+		}
+		// A failed Move that still carries its store fence owns the
+		// worker's hold. Settle it through the same reconciliation
+		// instead of re-executing the Move, whose closed admission
+		// would refuse it.
+		if inPlaceRecovery == core.InPlaceRecoveryReconcileFailedReload {
+			relay, err := moveSourceRelayLease(ctx, admission, manager, id)
+			if err != nil {
+				return err
+			}
+			defer relay.Drop()
+			if relay.v0 == nil {
+				return errors.New("in-place Move recovery requires a live worker connection")
+			}
+			conn := controllerRelayLeaseConnectionMut(&relay.v0)
+			reconciliation, err := c.reconcileInPlaceMoveOnRelay(ctx, operation, conn, executor, core.MovePhaseFailed)
+			if err != nil {
+				return err
+			}
+			return inPlaceReconciliationFailure(reconciliation)
+		}
+		relay, err := moveSourceRelayLease(ctx, admission, manager, id)
+		if err != nil {
+			return err
+		}
+		defer func() { relay.Drop() }()
+		// A recreated relay store proves the recorded hold is gone.
+		// Settle the fence as failed instead of entering `execute_move`,
+		// which can only refuse the changed store.
+		if expectedStoreID, fenced := operation.InPlaceState.ExpectedStoreIDOf(); fenced {
+			if relay.v0 == nil {
+				return errors.New("in-place Move recovery requires a live worker connection")
+			}
+			conn := controllerRelayLeaseConnectionMut(&relay.v0)
+			status, err := conn.Client.Status(ctx)
+			if err != nil {
+				return err
+			}
+			if status.StoreID == nil || *status.StoreID != expectedStoreID {
+				reconciliation, err := c.reconcileInPlaceMoveOnRelay(ctx, operation, conn, executor, core.MovePhaseFailed)
+				if err != nil {
+					return err
+				}
+				return inPlaceReconciliationFailure(reconciliation)
+			}
+		}
+		// `execute_move` owns the relay from here.
+		held := relay
+		relay = MoveSourceRelay{}
+		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, held)
+	}
+	if recovery.Entry != nil && *recovery.Entry == core.RecoveryEntryDestinationOwned {
+		if !core.DestinationQueueMayContinue(operation) {
+			return errors.New("Move was cancelled; destination retained without further queue admission")
+		}
+		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {
+			return err
+		}
+		return c.admitMoveQueue(ctx, operation, executor)
+	}
+	if recovery.NeedsFinalCaptureProbe {
+		generation, err := store.LoadSuspendGeneration(id)
+		if err != nil {
+			return err
+		}
+		if generation != nil {
+			if err := c.recoverMoveFinalCapture(ctx, admission, id, operation, executor, manager); err != nil {
+				return err
+			}
+			if operation.CancellationRequested {
+				if operation.RecoverySession == nil {
+					return errors.New("Move source session is missing")
+				}
+				previous := core.DeepClone(*operation.RecoverySession)
+				if _, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor); err != nil {
+					return err
+				}
+				return errors.New("Move was cancelled; source retained")
+			}
+			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+		}
+	}
+	if session.State == core.SessionStateClosing || session.State == core.SessionStateDestroying {
+		// A person's cancel must not cut the source's cleanup short,
+		// but daemon shutdown and the bound still do.
+		cleanup := core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)
+		// An in-place Move writes `recovery_session` only after its
+		// relay reported Closed, so the seal is a durable fact of the
+		// Move. Asking the sealed relay again cannot change it and
+		// fails when its actor is gone, which left the record
+		// `Closing` (suspending) with nothing to finish it.
+		sealed := operation.InPlace && operation.RecoverySession != nil && session.State == core.SessionStateClosing
+		if !sealed {
+			if err := c.recoverMoveSourceStop(ctx, admission, operation, cleanup, manager); err != nil {
+				return err
+			}
+		}
+		// A Move that keeps the environment restores only from the
+		// handoff its seal recorded. Taking the source's older full
+		// checkpoint here would make a lost handoff look retained.
+		if !operation.RetainsSourceEnvironment() {
+			operation.Checkpoint = core.DeepClone(c.State.Sessions.Index(id).Checkpoint)
+		}
+		if operation.RetainsSourceEnvironment() && c.State.Sessions.Index(id).State == core.SessionStateClosing {
+			previous := *c.State.Sessions.Index(id)
+			if operation.InPlace {
+				recoverySession := core.DeepClone(previous)
+				operation.RecoverySession = &recoverySession
+				if operation.IsActive() && !operation.CancellationRequested {
+					return c.retryInterruptedInPlaceMove(ctx, admission, operation, &previous, executor, manager)
+				}
+				cause := errors.New("Move source sealed; environment retained for explicit retry")
+				return c.retainedInPlaceMoveFailure(ctx, id, &previous, cause)
+			}
+			restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, cleanup)
+			if err != nil {
+				return fmt.Errorf("could not restart retained Move source after stop settled: %w", err)
+			}
+			if restarted {
+				operation.RecoverySession = nil
+				operation.SourceSnapshot = nil
+				operation.SourceCheckpointOnly = false
+				switch core.AfterReconciledSourceStop(
+					operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
+					operation.CancellationRequested,
+					operation.Error != nil,
+				) {
+				case core.ReconciledSourceStopActionContinueMove:
+					session = *c.State.Sessions.Index(id)
+				case core.ReconciledSourceStopActionPublishFailure:
+					if operation.Error != nil {
+						return errors.New(*operation.Error)
+					}
+					return errors.New("Move source capture was interrupted; source agent restarted in place. Retry Move when ready")
+				}
+			} else {
+				recoverySession := core.DeepClone(previous)
+				operation.RecoverySession = &recoverySession
+				message := "Move source sealed; environment retained for explicit retry"
+				if operation.CancellationRequested {
+					message = "Move was cancelled; source environment retained for explicit retry"
+				}
+				return c.retainedInPlaceMoveFailure(ctx, id, &previous, errors.New(message))
+			}
+		} else {
+			current := c.State.Sessions.Index(id)
+			if !operation.RetainsSourceEnvironment() &&
+				current.State == core.SessionStateStopped &&
+				current.Target != nil {
+				if err := c.cleanupStoppedTargetUnderSyncExclusion(ctx, admission, id, cleanup); err != nil {
+					return err
+				}
+			}
+			reopened := c.State.Sessions.Index(id).State == core.SessionStateRunning ||
+				c.State.Sessions.Index(id).State == core.SessionStateDisconnected
+			canContinueCapturing := core.AfterReconciledSourceStop(
+				operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
+				operation.CancellationRequested,
+				operation.Error != nil,
+			) == core.ReconciledSourceStopActionContinueMove
+			if canContinueCapturing && !reopened {
+				canContinueCapturing = false
+				if !operation.InPlace && c.State.Sessions.Index(id).State == core.SessionStateStopped {
+					retained, err := moveCheckpointRetained(operation)
+					if err != nil {
+						return err
+					}
+					canContinueCapturing = retained
+				}
+			}
+			if !canContinueCapturing {
+				if operation.Error != nil {
+					return errors.New(*operation.Error)
+				}
+				return errors.New(interruptedSourceStopMessage(
+					"Move source stop recovered; no destination work was started. Retry Move or Resume with previous settings",
+					operation.InPlace,
+				))
+			}
+			// The stop was interrupted before the seal (or finished sealing
+			// a cross-target Move): resume the Move in the arm below.
+			session = *c.State.Sessions.Index(id)
+		}
+	}
+	continuation := core.MoveMachineRecover(core.RecoveryImage{
+		Operation: operation,
+		Session:   &core.RecoverySession{Record: &session},
+	}).Continuation
+	if continuation == nil {
+		panic("recovery continuation")
+	}
+	switch *continuation {
+	case core.RecoveryContinuationResumeCapture:
+		if core.AfterReconciledSourceStop(
+			operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
+			operation.CancellationRequested,
+			operation.Error != nil,
+		) != core.ReconciledSourceStopActionContinueMove {
+			if operation.Error != nil {
+				return errors.New(*operation.Error)
+			}
+			return errors.New("Move source stop recovered; no destination work was started")
+		}
+		var relay MoveSourceRelay
+		if operation.InPlace {
+			leased, err := moveSourceRelayLease(ctx, admission, manager, id)
+			if err != nil {
+				return err
+			}
+			relay = leased
+		}
+		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, relay)
+	case core.RecoveryContinuationCancelBeforeInterruption:
+		if !c.State.Sessions.ContainsKey(id) {
+			return errors.New("move source is missing")
+		}
+		if c.SourceHasRequestQueue(id) {
+			if _, err := moveSourceRelaySetSubagentAdmissionViaManager(ctx, admission, manager, id, true); err != nil {
+				return err
+			}
+		}
+		return errors.New("Move was cancelled before source interruption; source retained and sub-agent requests reopened")
+	case core.RecoveryContinuationResumeDestination:
+		c.CleanupMoveGrantedKeys(operation, executor)
+		if !core.DestinationQueueMayContinue(operation) {
+			return errors.New("Move was cancelled; ready destination retained")
+		}
+		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {
+			return err
+		}
+		RestoreMoveQueueHold(operation)
+		return c.admitMoveQueue(ctx, operation, executor)
+	case core.RecoveryContinuationAdoptReadyDestination, core.RecoveryContinuationReadyDestinationMismatch:
+		c.CleanupMoveGrantedKeys(operation, executor)
+		if *continuation != core.RecoveryContinuationAdoptReadyDestination {
+			return errors.New("ready destination does not match the move intent")
+		}
+		core.MoveMachineStep(operation, core.MoveMachineEventDestinationIdentified(&session))
+		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationReady})
+		if err := store.CommitMoveDestinationOwns(operation, &session); err != nil {
+			return err
+		}
+		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {
+			return err
+		}
+		RestoreMoveQueueHold(operation)
+		if !core.DestinationQueueMayContinue(operation) {
+			return errors.New("Move was cancelled; ready destination retained")
+		}
+		return c.admitMoveQueue(ctx, operation, executor)
+	case core.RecoveryContinuationRollBackDestination:
+		c.CleanupMoveGrantedKeys(operation, executor)
+		if operation.RecoverySession == nil {
+			return errors.New("move lacks its stopped recovery identity; retain resources for inspection")
+		}
+		previous := core.DeepClone(*operation.RecoverySession)
+		if operation.InPlace && !operation.CancellationRequested {
+			return c.retryInterruptedInPlaceMove(ctx, admission, operation, &previous, executor, manager)
+		}
+		cause := errors.New("destination restoration was interrupted before DestinationOwns; source retained for retry")
+		if operation.InPlace {
+			return c.retainedInPlaceMoveFailure(ctx, id, &previous, cause)
+		}
+		// Before DestinationOwns, source owns the session:
+		// tear down any destination environment FIRST, and ONLY
+		// restart the source agent in place once destination
+		// teardown is confirmed so two workers can never run
+		// concurrently.
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
+		cleanupResult := c.CleanupPreparedMoveDestination(ctx, operation, executor)
+		if err := executor.EndResumableWork("record Move recovery rollback"); err != nil {
+			return err
+		}
+		preparedCleaned := cleanupResult == nil
+		if cleanupResult != nil {
+			slog.Warn("prepared destination cleanup failed during Move recovery; keeping source stopped",
+				"session_id", id,
+				"operation_id", operation.OperationID,
+				"error", cleanupResult.Error(),
+			)
+		}
+		sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
+		if err != nil {
+			return err
+		}
+		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, executor)
+		if err != nil {
+			return err
+		}
+		destinationTeardownConfirmed := core.DestinationTeardownConfirmed(preparedCleaned, c.State.Sessions.GetShared(id), &previous)
+		if destinationTeardownConfirmed && !operation.CancellationRequested && operation.IsActive() {
+			retained, err := moveCheckpointRetained(operation)
+			if err != nil {
+				return err
+			}
+			if retained {
+				if record := c.State.Sessions.GetMut(id); record != nil {
+					if previous.LastError != nil {
+						lastError := *previous.LastError
+						record.LastError = &lastError
+					} else {
+						record.LastError = nil
+					}
+					record.UpdatedAt = now()
+					_ = c.persistSessionState(id)
+				}
+				slog.Info("continuing interrupted cross-target Move after daemon restart",
+					"session_id", id,
+					"reference", operation.OperationID,
+					"phase", operation.Phase,
+				)
+				return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+			}
+		}
+		if destinationTeardownConfirmed {
+			restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor)
+			if err != nil {
+				slog.Warn("could not restart retained Move source after destination rollback",
+					"session_id", id,
+					"operation_id", operation.OperationID,
+					"error", err.Error(),
+				)
+			} else if restarted {
+				operation.RecoverySession = nil
+				operation.SourceSnapshot = nil
+			}
+		} else {
+			slog.Warn("skipping source restart because destination teardown was not confirmed",
+				"session_id", id,
+				"operation_id", operation.OperationID,
+			)
+		}
+		return rollbackErr
+	case core.RecoveryContinuationRecoverCapture:
+		if session.State == core.SessionStateClosing || session.State == core.SessionStateDestroying {
+			if err := c.recoverMoveSourceStop(ctx, admission, operation, executor, manager); err != nil {
+				return err
+			}
+		}
+		if !operation.RetainsSourceEnvironment() {
+			operation.Checkpoint = core.DeepClone(c.State.Sessions.Index(id).Checkpoint)
+		}
+		if !operation.RetainsSourceEnvironment() &&
+			c.State.Sessions.Index(id).State == core.SessionStateStopped &&
+			c.State.Sessions.Index(id).Target != nil {
+			if err := c.cleanupStoppedTargetUnderSyncExclusion(ctx, admission, id, executor); err != nil {
+				return err
+			}
+		}
+		if !operation.InPlace &&
+			core.AfterReconciledSourceStop(
+				operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
+				operation.CancellationRequested,
+				operation.Error != nil,
+			) == core.ReconciledSourceStopActionContinueMove {
+			retained, err := moveCheckpointRetained(operation)
+			if err != nil {
+				return err
+			}
+			if retained {
+				return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+			}
+		}
+		if operation.Error != nil {
+			return errors.New(*operation.Error)
+		}
+		return errors.New(interruptedSourceStopMessage(
+			"source stop was recovered; verified checkpoint retained. Retry move or Resume with previous settings",
+			operation.InPlace,
+		))
+	case core.RecoveryContinuationExplicitRetry:
+		return errors.New("Move requires an explicit retry after the daemon restarted")
+	}
+	panic("unknown recovery continuation")
+}
+
+// Rust: the exhaustive `match` over a reconciliation that ends in an error.
+func inPlaceReconciliationFailure(reconciliation InPlaceMoveReconciliation) error {
+	switch reconciled := reconciliation.(type) {
+	case InPlaceMoveReconciliationResolved:
+		return errors.New(reconciled.Message)
+	case InPlaceMoveReconciliationFailedAfterCommit:
+		return errors.New(reconciled.Message)
+	case InPlaceMoveReconciliationNeedsRepair:
+		return reconciled.Value
+	}
+	panic("unknown in-place Move reconciliation")
+}
+
+// Rust: `Err(self.retain_failed_in_place_move(..)?)`: the retained failure
+// is the Move's own error, unless retaining it fails.
+func (c *Controller) retainedInPlaceMoveFailure(ctx context.Context, sessionID string, previous *core.SessionRecord, cause error) error {
+	retained, err := c.retainFailedInPlaceMove(ctx, sessionID, previous, cause)
+	if err != nil {
+		return err
+	}
+	return retained
+}
+
+// Rust: `gate.project_memory_sync_slot(&id).checkpoint().await` held across
+// `cleanup_stopped_target`.
+func (c *Controller) cleanupStoppedTargetUnderSyncExclusion(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor) error {
+	gate, _ := admission.GateAndSession()
+	syncExclusion, err := gate.ProjectMemorySyncSlot(sessionID).Checkpoint(ctx)
+	if err != nil {
+		return err
+	}
+	defer syncExclusion.Release()
+	return c.CleanupStoppedTarget(sessionID, executor, syncExclusion)
 }
 
 // Finish an in-place Move whose daemon stopped after the source was
@@ -443,7 +940,7 @@ func (c *Controller) settleRetainedSourceWorkerLiveness(ctx context.Context, id 
 			return false, nil
 		}
 		return false, fmt.Errorf("unexpected legacy Move source worker liveness: %s",
-			core.RustDebugString(strings.ToValidUTF8(string(output.Stdout), "�")))
+			core.RustDebugString(core.LossyUTF8(output.Stdout)))
 	}()
 	readmitted := executor.EndResumableWork("probe legacy Move source worker liveness")
 	if executor.ShutdownInterrupted() {
