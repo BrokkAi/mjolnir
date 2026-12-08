@@ -4,14 +4,24 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 type createDefaults int
@@ -26,15 +36,350 @@ const (
 const reportRootTimeout time.Duration = 60 * time.Second
 
 func (r *RuntimeState) startCreateSession(ctx context.Context, request client.CreateSessionRequest) (client.RegisteredSession, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_create_session")
+	return r.startCreateSessionWithDefaults(ctx, request, createDefaultsInteractive)
+}
+
+// The profile a bare `mj new` was load-balanced to, with the backend that
+// then queues its model and effort.
+type primarySelection struct {
+	selected server.SubagentSelection
+	backend  server.SubagentBackend
 }
 
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_create_session_with_defaults")
+	var primary *primarySelection
+	var providerReservation server.ReservationSlot
+	var delegationNotice *string
+	// A reservation not committed to a session on the way out goes back, as
+	// dropping the slot does in Rust.
+	defer func() {
+		providerReservation.Release()
+		if primary != nil {
+			primary.selected.Reservation.Release()
+		}
+	}()
+	if request.ProfileID == "" || request.Provider != nil {
+		config := withOwner(r, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
+		apiBackend := r.quotaReportBackend()
+		if apiBackend == nil {
+			return client.RegisteredSession{}, errors.New("session selection backend is unavailable")
+		}
+		backend, err := subagentBackendOf(apiBackend)
+		if err != nil {
+			return client.RegisteredSession{}, err
+		}
+		defaultEmptyTitle := core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, "")
+		applyChosenProfile := func(request *client.CreateSessionRequest, profileID string) {
+			if strings.TrimSpace(request.Title) == "" || strings.HasSuffix(request.Title, " ()") || request.Title == defaultEmptyTitle {
+				request.Title = core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, profileID)
+			}
+			request.ProfileID = profileID
+		}
+		if request.Provider != nil {
+			// The wizard resolves a provider before editing profile-specific
+			// settings. Admission validates and reserves that exact placement
+			// against the final target and current quota without reselecting it.
+			if request.ProfileID != "" {
+				pinned := map[string]core.HarnessProfile{}
+				for id, profile := range config.Profiles {
+					if id == request.ProfileID {
+						pinned[id] = profile
+					}
+				}
+				config.Profiles = pinned
+			}
+			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents)
+			if err != nil {
+				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
+			}
+			providerReservation = selected.Reservation
+			applyChosenProfile(&request, selected.ProfileID)
+			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
+				if profile, enabled := config.EnabledProfile(selected.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
+					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+					notice := fmt.Sprintf(
+						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
+						selected.ProfileID, profile.Kind.DisplayName())
+					delegationNotice = &notice
+				}
+			}
+		} else {
+			if !config.Subagents.PrimaryConfigured() {
+				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
+			}
+			selected, err := server.ResolvePrimarySessionSelection(ctx, backend, nil, config.Subagents.PrimaryChoices())
+			if err != nil {
+				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
+			}
+			primary = &primarySelection{selected: selected, backend: backend}
+			applyChosenProfile(&request, selected.ProfileID)
+		}
+	}
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults)
+	if err != nil {
+		return client.RegisteredSession{}, err
+	}
+	sessionID := registered.Session.ID
+	providerReservation.CommitSession(&sessionID)
+	if delegationNotice != nil {
+		r.pushNotice(sessionID, *delegationNotice)
+	}
+	if primary != nil {
+		primary.selected.Reservation.CommitSession(&sessionID)
+		followup := store.StartFollowup{Model: &primary.selected.Model, Effort: primary.selected.Effort}
+		if err := primary.backend.StartFollowup(ctx, sessionID, followup); err != nil {
+			slog.Warn("failed to queue selected primary model/effort after creating session",
+				"session_id", sessionID, "model", primary.selected.Model, "effort", primary.selected.Effort, "error", err)
+			r.pushNotice(sessionID, fmt.Sprintf(
+				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
+				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
+		}
+	}
+	if warning != nil {
+		r.pushNotice(sessionID, *warning)
+	}
+	return registered, nil
 }
 
 func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_orchestrator_session")
+	spawn, isSpawn := request.Action.(core.SubagentToolActionSpawnOrchestrator)
+	if !isSpawn {
+		return core.SubagentRecord{}, errors.New("expected an orchestrator spawn")
+	}
+	taskName, instructions, target, repos := spawn.TaskName, spawn.Instructions, spawn.Target, spawn.Repos
+	requestID := request.RequestID
+	existing, err := blocking(ctx, func() (*core.SubagentRecord, error) {
+		return store.LookupSubagentRequest(parentID, core.SubagentKindWorker.RequestKey(requestID))
+	})
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	if existing != nil {
+		session, found := r.SessionRecord(existing.ChildSessionID)
+		if err := r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false); err != nil {
+			return core.SubagentRecord{}, err
+		}
+		return *existing, nil
+	}
+
+	projection, err := r.runtimePublication()
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	parent := projection.Records.GetShared(parentID)
+	if parent == nil {
+		return core.SubagentRecord{}, errors.New("unknown parent session")
+	}
+	if parent.Subagents == nil || !parent.Subagents.OrchestratorsEnabled() {
+		return core.SubagentRecord{}, errors.New("orchestrators are not enabled for this session")
+	}
+	policy := parent.Subagents
+	if projection.Subagents.ContainsKey(parentID) {
+		return core.SubagentRecord{}, errors.New("only top-level sessions can spawn orchestrators")
+	}
+	if !parent.State.CanReceiveChildWork() {
+		return core.SubagentRecord{}, errors.New("parent is no longer accepting child work")
+	}
+	if strings.TrimSpace(taskName) == "" {
+		return core.SubagentRecord{}, errors.New("sub-agent task name cannot be empty")
+	}
+	if strings.TrimSpace(instructions) == "" {
+		return core.SubagentRecord{}, errors.New("sub-agent instructions cannot be empty")
+	}
+
+	targetID := parent.TargetTemplateID
+	if target != nil {
+		targetID = *target
+	}
+	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
+	template, err := config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	bare := core.IsBareProjectTarget(template)
+	bareError := func() error {
+		container := "configure and choose a container target"
+		for id, candidate := range config.EnabledTargets() {
+			if core.IsContainerTarget(candidate) {
+				container = "use container target " + core.RustDebugString(id)
+				break
+			}
+		}
+		return fmt.Errorf("Bare target %s requires an existing project directory. Please %s for repository URLs", core.RustDebugString(targetID), container)
+	}
+	if repos != nil {
+		if len(*repos) == 0 {
+			return core.SubagentRecord{}, errors.New("repos must contain at least one repository URL")
+		}
+		for _, url := range *repos {
+			if err := core.ValidateNetworkURL(url); err != nil {
+				return core.SubagentRecord{}, fmt.Errorf("invalid repository URL: %w", err)
+			}
+		}
+	}
+
+	var directory *string
+	if bare {
+		if repos != nil {
+			return core.SubagentRecord{}, bareError()
+		}
+		if parent.ProjectDirectory == nil || targetID != parent.TargetTemplateID {
+			return core.SubagentRecord{}, bareError()
+		}
+		inherited := *parent.ProjectDirectory
+		directory = &inherited
+	}
+	var bundleID string
+	var project *core.ProjectBundleSnapshot
+	if repos != nil {
+		created, err := r.CreateBundleFromSources(ctx, *repos, false)
+		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		bundleID = created.BundleID
+		project, err = blocking(ctx, func() (*core.ProjectBundleSnapshot, error) {
+			catalog, err := store.ReadProjectCatalog()
+			if err != nil {
+				return nil, err
+			}
+			for index := range catalog.Projects {
+				if catalog.Projects[index].BundleID == created.BundleID {
+					found := catalog.Projects[index].Project
+					return &found, nil
+				}
+			}
+			return nil, errors.New("created project is missing from the catalog")
+		})
+		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+	} else {
+		inherited := parent.Project
+		if inherited == nil || inherited.PrimaryIsPlainDirectory() {
+			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs on a container target")
+		}
+		cloneable := bare
+		if !cloneable {
+			cloneable = true
+			for _, repository := range inherited.Bundle.Repositories {
+				if _, networked := inherited.NetworkSources[repository.ID]; repository.Github == nil && !networked {
+					cloneable = false
+					break
+				}
+			}
+		}
+		if !cloneable {
+			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
+		}
+		bundleID, project = parent.BundleID, inherited
+	}
+	var allocation core.SessionResourceAllocation
+	if sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID)); sized {
+		allocation = core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
+	}
+	if allocation != nil {
+		if err := validateMinimumContainerAllocation(allocation); err != nil {
+			return core.SubagentRecord{}, err
+		}
+	}
+	durable := prepared != nil
+	var selection *store.PreparedSpawn
+	if prepared != nil {
+		selection = prepared.Spawn
+	}
+	var reservation server.ReservationSlot
+	// A placement not committed to the child on the way out goes back.
+	defer func() { reservation.Release() }()
+	if selection == nil {
+		apiBackend := r.quotaReportBackend()
+		if apiBackend == nil {
+			return core.SubagentRecord{}, errors.New("orchestrator placement backend is unavailable")
+		}
+		backend, err := subagentBackendOf(apiBackend)
+		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		selected, err := server.ResolveSubagentPolicySelection(ctx, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
+		if err != nil {
+			return core.SubagentRecord{}, errors.New(apiFailureMessage(err))
+		}
+		reservation = selected.Reservation
+		chosen := store.PreparedSpawn{
+			ProfileID: selected.ProfileID,
+			Model:     selected.Model,
+			Effort:    selected.Effort,
+			FastMode:  selected.FastMode,
+			Prompt:    instructions,
+		}
+		if durable {
+			chosen, err = blocking(ctx, func() (store.PreparedSpawn, error) {
+				return store.PrepareDelegationSpawn(parentID, requestID, chosen)
+			})
+			if err != nil {
+				return core.SubagentRecord{}, err
+			}
+		}
+		selection = &chosen
+	}
+	capacity, err := r.admitContainerLaunch(ctx, targetID, allocation, nil, nil, nil)
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	defer capacity.Drop()
+	upgradeWork, err := core.UpgradeActivity("orchestrator admission")
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	defer upgradeWork.Release()
+	relation, err := blocking(ctx, func() (core.SubagentRecord, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		var resolved *string
+		if directory != nil {
+			executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
+			path, err := loaded.ResolveProjectDirectory(targetID, *directory, &executor)
+			if err != nil {
+				return core.SubagentRecord{}, err
+			}
+			resolved = &path
+		}
+		model := selection.Model
+		return loaded.RegisterOrchestratorWithManager(sessiontypes.RegisterSubagentRequest{
+			SpawnWorktree:       nil,
+			Kind:                core.SubagentKindWorker,
+			Orchestrator:        true,
+			ReviewerLaunch:      nil,
+			ParentSessionID:     parentID,
+			TaskName:            taskName,
+			ProfileID:           selection.ProfileID,
+			Model:               &model,
+			Effort:              selection.Effort,
+			FastMode:            selection.FastMode,
+			WorkingDirectory:    "",
+			InitialPrompt:       selection.Prompt,
+			RequestKey:          requestID,
+			ReportRoot:          nil,
+			Category:            core.SubagentTaskTypeOrchestrator.ID(),
+			NoGithubCredentials: spawn.NoGithubCredentials,
+		}, controller.OrchestratorPlacement{
+			TargetID:   targetID,
+			BundleID:   bundleID,
+			Project:    project,
+			Directory:  resolved,
+			Allocation: allocation,
+		}, &r.sessionManager)
+	})
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	reservation.CommitSession(&relation.ChildSessionID)
+	capacity.Drop()
+	if err := r.finishSubagentRegistration(ctx, &relation, true, true); err != nil {
+		return core.SubagentRecord{}, err
+	}
+	return relation, nil
 }
 
 // Register and start a child worker on its parent's existing target.
@@ -45,11 +390,88 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 // parent sees a failed child and the oracle's one-live-oracle rule frees
 // its slot.
 func (r *RuntimeState) StartSubagentSession(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_subagent_session")
+	upgradeWork, err := core.UpgradeActivity("subagent admission")
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	defer upgradeWork.Release()
+	if !request.Orchestrator {
+		if gate := r.borrowerRegistrationGate(request.ParentSessionID); gate != nil {
+			if _, acquired := gate.TryRLock(); !acquired {
+				return core.SubagentRecord{}, core.RefusalPrecondition("Cannot start a sub-agent while suspend blockers are being repaired on its workspace.")
+			}
+			// Held through `finishSubagentRegistration`, which publishes the
+			// child through `ReloadController` and cleans up newly registered
+			// children on any failure.
+			defer gate.RUnlock()
+		}
+	}
+	type registration struct {
+		relation          core.SubagentRecord
+		needsProvisioning bool
+		registeredHere    bool
+	}
+	registered, err := blocking(ctx, func() (registration, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return registration{}, err
+		}
+		existing, err := store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+		if err != nil {
+			return registration{}, err
+		}
+		if existing != nil {
+			child := loaded.State.Sessions.GetShared(existing.ChildSessionID)
+			needsProvisioning := child != nil && child.State == core.SessionStateProvisioning
+			if needsProvisioning {
+				if err := controller.RecoverRegisteredSubagentStartup(existing, request.FastMode); err != nil {
+					return registration{}, err
+				}
+			}
+			return registration{relation: *existing, needsProvisioning: needsProvisioning, registeredHere: false}, nil
+		}
+		// The parent's report root is made before the child exists, so the
+		// child's first prompt can name its own directory under it. A
+		// request run again after a restart finds the same root.
+		executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
+		if request.Kind != core.SubagentKindReviewer {
+			root, err := loaded.PrepareSubagentReportRoot(request.ParentSessionID, &executor)
+			if err != nil {
+				return registration{}, fmt.Errorf("create the sub-agent report directory: %w", err)
+			}
+			request.ReportRoot = &root
+		}
+		relation, err := loaded.RegisterSubagentWithManager(request, &r.sessionManager)
+		if err != nil {
+			return registration{}, err
+		}
+		return registration{relation: relation, needsProvisioning: true, registeredHere: true}, nil
+	})
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	if err := r.finishSubagentRegistration(ctx, &registered.relation, registered.needsProvisioning, registered.registeredHere); err != nil {
+		return core.SubagentRecord{}, err
+	}
+	return registered.relation, nil
 }
 
 func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, relation *core.SubagentRecord, needsProvisioning bool, registeredHere bool) error {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::finish_subagent_registration")
+	if err := r.startRegisteredSubagent(ctx, relation, needsProvisioning); err != nil {
+		if registeredHere {
+			r.failUnstartedSubagent(ctx, relation.ChildSessionID, err)
+		}
+		if reloadErr := r.ReloadController(ctx); reloadErr != nil {
+			slog.Warn("could not reload the controller after a sub-agent failed to start",
+				"child_session_id", relation.ChildSessionID, "error", errorChainText(reloadErr))
+		}
+		if promptErr := r.reconcileParentReports(ctx, relation.ParentSessionID); promptErr != nil {
+			slog.Warn("could not enqueue the parent's finished child reports after provisioning failure",
+				"child_session_id", relation.ChildSessionID, "parent_session_id", relation.ParentSessionID, "error", errorChainText(promptErr))
+		}
+		return err
+	}
+	return r.ReloadController(ctx)
 }
 
 // Everything a registered child needs before its own lifecycle owns it:
@@ -57,26 +479,364 @@ func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, relation 
 // the lifecycle that provisions it. The lifecycle records its own
 // failures.
 func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *core.SubagentRecord, needsProvisioning bool) error {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_registered_subagent")
+	if err := r.ReloadController(ctx); err != nil {
+		return err
+	}
+	childID := relation.ChildSessionID
+	delivery, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(childID) })
+	if err != nil {
+		return err
+	}
+	if delivery != nil {
+		r.startPersistedStartupDelivery(*delivery, context.Background())
+	}
+	if !needsProvisioning {
+		if launch := relation.ReviewerLaunch; launch != nil {
+			steps, err := blocking(ctx, func() ([]store.StartupDelivery, error) { return store.LoadLatestStartupGroup(childID) })
+			if err != nil {
+				return err
+			}
+			state, known := r.SessionState(childID)
+			if len(steps) == 0 && known && (state == core.SessionStateRunning || state == core.SessionStateDisconnected) {
+				// An older Create could reach Running before the review
+				// host queued its brief. The running worker can only take
+				// that missing input through the legacy delivery path.
+				prompt := relation.InitialPrompt
+				followup := store.StartFollowup{
+					Model:    relation.Model,
+					Effort:   relation.Effort,
+					FastMode: launch.FastMode != nil && *launch.FastMode,
+					Prompt:   &prompt,
+				}
+				if err := r.queueAPIFollowup(ctx, childID, relation.RequestKey, followup); err != nil {
+					return err
+				}
+			}
+			for _, step := range steps {
+				if step.Phase == "failed" && step.Error != nil {
+					r.reportReviewerStartupRejection(childID, *step.Error)
+					break
+				}
+			}
+		}
+		return nil
+	}
+	return r.startCreateLifecycle(ctx, childID, NewLifecycleControl(), createInputs{
+		child:                 relation,
+		publication:           nil,
+		rememberLaunchChoices: false,
+	}, nil)
 }
 
 // Record, through the ordinary lifecycle write, that a child registered by
 // this call failed before its lifecycle started. A child that has already
 // left `Provisioning` is not touched.
 func (r *RuntimeState) failUnstartedSubagent(ctx context.Context, childSessionID string, errorArg error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::fail_unstarted_subagent")
+	cause := fmt.Sprintf("sub-agent startup failed: %s", errorChainText(errorArg))
+	_, written := blocking(ctx, func() (bool, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return false, err
+		}
+		return loaded.FailInterruptedLifecycle(childSessionID, cause)
+	})
+	if written != nil {
+		slog.Warn("could not record a sub-agent that failed to start",
+			"child_session_id", childSessionID, "error", errorChainText(written))
+	}
 }
 
 func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) error {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_reviewer_child")
+	relation, err := blocking(ctx, func() (*core.SubagentRecord, error) { return store.LoadSubagent(child) })
+	if err != nil {
+		return err
+	}
+	if relation == nil {
+		return errors.New("reviewer child is missing")
+	}
+	launch := relation.ReviewerLaunch
+	if launch == nil {
+		return errors.New("reviewer launch configuration is missing")
+	}
+	category := "reviewer"
+	if launch.Role == core.ReviewChildRoleBriefWriter {
+		category = "brief_writer"
+	}
+	_, err = r.StartSubagentSession(ctx, sessiontypes.RegisterSubagentRequest{
+		SpawnWorktree:       nil,
+		NoGithubCredentials: false,
+		Kind:                relation.Kind,
+		Orchestrator:        relation.Orchestrator,
+		ReviewerLaunch:      relation.ReviewerLaunch,
+		ParentSessionID:     relation.ParentSessionID,
+		TaskName:            relation.TaskName,
+		ProfileID:           relation.ProfileID,
+		Model:               relation.Model,
+		Effort:              relation.Effort,
+		FastMode:            launch.FastMode != nil && *launch.FastMode,
+		WorkingDirectory:    relation.WorkingDirectory,
+		InitialPrompt:       relation.InitialPrompt,
+		RequestKey:          relation.RequestKey,
+		ReportRoot:          nil,
+		Category:            category,
+	})
+	return err
 }
 
 func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_create_session_controlled")
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsWeb)
+}
+
+// What the registration step read before the session exists: the
+// configuration, the profile's harness, its provider key and the delegation
+// choice remembered for it.
+type createLaunchInputs struct {
+	config      core.Config
+	kind        core.HarnessKind
+	providerKey *string
+	remembered  *core.SubagentPolicy
+}
+
+// What the registration step answers: the session, and the notices for the
+// review and the oracle choice.
+type createRegistration struct {
+	registered   client.RegisteredSession
+	reviewNotice *string
+	oracleNotice *string
 }
 
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]], defaults createDefaults) (client.RegisteredSession, *string, *string, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_create_session_inner")
+	// The registration step is the one the publication's owner waits on: an
+	// admission refused before a create owns the receiver drops it here, as
+	// Rust drops it with the failed future.
+	owned := false
+	defer func() {
+		if !owned && publication != nil {
+			publication.Drop()
+		}
+	}()
+	admissionTiming := workerlaunch.NewLaunchPhaseTimer("", "admit and register session")
+	var admissionTimingOnce sync.Once
+	endAdmissionTiming := func() { admissionTimingOnce.Do(admissionTiming.End) }
+	defer endAdmissionTiming()
+	slog.Info("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
+	parent := request.ProfileID
+	useRememberedPolicy := request.RememberLaunchChoices && request.Subagents == nil
+	resolveProvider := request.RememberLaunchChoices || request.Oracle == nil
+	inputs, err := blocking(ctx, func() (createLaunchInputs, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return createLaunchInputs{}, err
+		}
+		profile, err := loaded.Config.NamedProfile(parent)
+		if err != nil {
+			return createLaunchInputs{}, err
+		}
+		kind := profile.Kind
+		var providerKey *string
+		if resolveProvider {
+			if key, ok := profile.QuotaProvider().LaunchPreferenceKey(); ok {
+				providerKey = &key
+			}
+		}
+		var remembered *core.SubagentPolicy
+		if useRememberedPolicy && kind.SupportsDelegationTools() {
+			if policy, ok := loaded.State.RememberedSubagentPolicyFor(parent, providerKey); ok {
+				remembered = &policy
+			}
+		}
+		return createLaunchInputs{config: loaded.Config, kind: kind, providerKey: providerKey, remembered: remembered}, nil
+	})
+	if err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
+	explicitPolicy := request.Subagents != nil
+	var policy core.SubagentPolicy
+	switch {
+	case request.Subagents != nil:
+		policy = *request.Subagents
+	case remembered != nil:
+		policy = remembered.AsChoiceFor(kind)
+	case defaults == createDefaultsHarness:
+		policy = core.SubagentPolicyDefaultFor(kind)
+	default:
+		policy = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	}
+	validationTiming := workerlaunch.NewLaunchPhaseTimer("", "validate subagent choices")
+	catalog, installed := r.profileCatalog.Get()
+	if !installed {
+		panic("catalog installed before serving")
+	}
+	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.TargetTemplateID)
+	validationTiming.End()
+	var delegationNotice *string
+	if validation != nil {
+		refusal, refused := core.RefusalOf(validation)
+		code, coded := refusal.Code()
+		if explicitPolicy || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
+			return client.RegisteredSession{}, nil, nil, validation
+		}
+		policy = core.SubagentPolicyDefaultFor(kind)
+		mode := "none"
+		if policy.IsNative() {
+			mode = "native"
+		}
+		notice := fmt.Sprintf("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		delegationNotice = &notice
+	}
+	if request.ResourceAllocation != nil {
+		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
+	if request.BundleID != "" {
+		configOnly := controller.ConfigOnlyController(config)
+		if err := configOnly.ValidateGithubBundleInstallations(ctx, request.BundleID); err != nil {
+			var selection *sessionruntime.GithubBundleSelectionError
+			if errors.As(err, &selection) {
+				err = selection.IntoError()
+			}
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
+	containerAdmission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, request.ResourceAllocation, nil, nil, nil)
+	if err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	defer containerAdmission.Drop()
+	// Discovery is restartable preparation, not admitted lifecycle work.
+	upgradeWork, err := core.UpgradeActivityUnlessDraining("session admission")
+	if err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	defer upgradeWork.Release()
+	var subagentPreference store.SubagentPreferenceWrite
+	switch {
+	case delegationNotice != nil || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
+		subagentPreference = store.SubagentPreferenceWriteSkip
+	case explicitPolicy:
+		subagentPreference = store.SubagentPreferenceWriteReplace
+	default:
+		subagentPreference = store.SubagentPreferenceWriteIfAbsent
+	}
+	registration, err := blocking(ctx, func() (createRegistration, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return createRegistration{}, err
+		}
+		pathExecutor := control.executor().WithDeadline(30 * time.Second)
+		var projectDirectory *string
+		if request.ProjectDirectory != nil {
+			resolved, err := loaded.ResolveProjectDirectory(request.TargetTemplateID, *request.ProjectDirectory, &pathExecutor)
+			if err != nil {
+				return createRegistration{}, err
+			}
+			projectDirectory = &resolved
+		}
+		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
+			ProviderKey:           providerKey,
+			RememberLaunchChoices: request.RememberLaunchChoices,
+			SubagentPreference:    subagentPreference,
+			RememberContainerSize: request.RememberContainerSize,
+			CreateManagedWorktree: request.CreateManagedWorktree,
+			At:                    request.At,
+			Branch:                request.Branch,
+			Base:                  request.Base,
+			NoLaterHistory:        request.NoLaterHistory,
+			Subagents:             &policy,
+			Oracle:                request.Oracle,
+			OracleDefault:         defaults != createDefaultsWeb || !loaded.Config.Subagents.OracleConfigured(),
+			OracleChoice:          request.OracleChoice,
+			Review:                request.Review,
+			NoProjectMemory:       request.NoProjectMemory,
+			NoGithubEvents:        request.NoGithubEvents,
+			NoGithubCredentials:   request.NoGithubCredentials,
+			NotificationsIgnored:  request.NotificationsIgnored,
+			InitialPrompt:         request.InitialPrompt,
+			WorkspaceID:           request.WorkspaceID,
+			AdditionalMounts:      request.AdditionalMounts,
+			ResourceAllocation:    request.ResourceAllocation,
+			ProjectDirectory:      projectDirectory,
+			SessionTitleOverride:  request.SessionTitleOverride,
+		})
+		if err != nil {
+			return createRegistration{}, err
+		}
+		sessionID := registration.ID
+		// Only interactive launches seed defaults. A failed preference write
+		// does not undo a session that was created.
+		if request.RememberLaunchChoices {
+			if err := core.GoPreferencesRememberFirstPair(core.GoPreferencesPath(), request.ProfileID, request.TargetTemplateID); err != nil {
+				slog.Warn("could not save the default profile and target", "error", err)
+			}
+		}
+		created := loaded.State.Sessions.GetShared(sessionID)
+		if created == nil {
+			panic("newly registered session exists")
+		}
+		if request.RememberLaunchChoices {
+			recent := core.RecentLaunch{
+				ProfileID:        request.ProfileID,
+				TargetID:         request.TargetTemplateID,
+				BundleID:         created.BundleID,
+				ProjectDirectory: created.ProjectDirectory,
+			}
+			r.recentLaunchUpdate.Lock()
+			if err := core.GoPreferencesRememberRecent(core.GoPreferencesPath(), recent); err != nil {
+				slog.Warn("could not save recent interactive launch choices", "error", err)
+			} else {
+				r.recentLaunch.SendReplace(&recent)
+			}
+			r.recentLaunchUpdate.Unlock()
+		}
+		var rememberedSize *client.DaemonPair[string, core.HostContainerSize]
+		if host, ok := core.ContainerSizeHost(loaded.Config.Targets[request.TargetTemplateID]); ok {
+			if size, remembered := loaded.State.ContainerSizes.Get(host); remembered {
+				rememberedSize = &client.DaemonPair[string, core.HostContainerSize]{First: host, Second: size}
+			}
+		}
+		return createRegistration{
+			registered:   client.RegisteredSession{Session: *created, RememberedContainerSize: rememberedSize},
+			reviewNotice: registration.ReviewNotice,
+			oracleNotice: registration.OracleNotice,
+		}, nil
+	})
+	if err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	registered := registration.registered
+	admissionTiming.SetSessionID(registered.Session.ID)
+	endAdmissionTiming()
+	var notices []string
+	for _, notice := range []*string{delegationNotice, registration.oracleNotice, containerAdmission.warning} {
+		if notice != nil {
+			notices = append(notices, *notice)
+		}
+	}
+	var warning *string
+	if joined := strings.Join(notices, "\n"); joined != "" {
+		warning = &joined
+	}
+	containerAdmission.Drop()
+	sessionID := registered.Session.ID
+	// From here the create owns the publication, whether or not admission
+	// accepts it.
+	owned = true
+	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
+		child:                 nil,
+		publication:           publication,
+		rememberLaunchChoices: request.RememberLaunchChoices,
+	}, nil); err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")
+	err = r.ReloadController(ctx)
+	publishing.End()
+	if err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	return registered, registration.reviewNotice, warning, nil
 }
 
 // Admit the Create lifecycle of a registered session, top-level or
@@ -91,15 +851,258 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 // under its own request key, so a replayed spawn joins it instead of
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_create_lifecycle")
+	recovering := recoveryOperation != nil
+	scheduledAt := time.Now()
+	automatic := recovering || inputs.child != nil
+	var requestKey *string
+	switch {
+	case inputs.child != nil:
+		key := inputs.child.RequestKey
+		requestKey = &key
+	case recoveryOperation != nil:
+		key := "recovery:" + *recoveryOperation
+		requestKey = &key
+	}
+	start := lifecycleStartRequest("", nil, &control)
+	start.requestKey = requestKey
+	if automatic {
+		start = start.automatic()
+	}
+	result, err := r.admitLifecycle(ctx, sessionID, lifecycleKindCreate, start,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, inputs, recovering, scheduledAt)
+		})
+	if err != nil {
+		// The create never ran, so nothing else gives the phone's
+		// publication receiver back.
+		inputs.dropPublication()
+		return err
+	}
+	result.Close()
+	return nil
+}
+
+// dropPublication ends the receiver of the phone's publication, if the create
+// has one: the publication's sender then sees it closed.
+func (c createInputs) dropPublication() {
+	if c.publication != nil {
+		c.publication.Drop()
+	}
+}
+
+// endAcceptanceWithLifecycle drops the acceptance sender of a lifecycle when
+// the lifecycle's result is in, whether or not its work ever ran: Rust drops
+// the sender with the work's closure.
+func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleWatch, accepted *sessionruntime.WatchSender[*sessionruntime.Result[struct{}]]) {
+	watcher := result.Clone()
+	goLogged(what, func() {
+		defer watcher.Close()
+		if _, err := runtimeStateWaitLifecycleResult(context.Background(), watcher); err != nil {
+			slog.Debug("the lifecycle holding an acceptance sender ended with a failure", "session_id", sessionID, "task", what, "error", errorChainText(err))
+		}
+		accepted.Close()
+	})
 }
 
 func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::start_failed_launch_retry")
+	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	scheduledAt := time.Now()
+	started, err := r.admitPreparedLifecycle(ctx, record.ID, lifecycleKindCreate,
+		lifecycleStartRequest(requestKey, nil, &control), acceptance,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			defer accepted.Close()
+			cancelled := control.Cancelled
+			capacity, err := state.admitContainerLaunch(ctx, record.TargetTemplateID, record.ResourceAllocation, &sessionID, map[string]struct{}{sessionID: {}}, nil)
+			if err != nil {
+				return nil, err
+			}
+			defer capacity.Drop()
+			if err := func() error {
+				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
+				if err != nil {
+					return err
+				}
+				defer handoff.Release()
+				if cancelled.Load() {
+					return errors.New("launch retry cancelled before admission")
+				}
+				type retryBegun struct {
+					operationID       *string
+					firstPromptUnsent bool
+				}
+				begun, err := blocking(ctx, func() (retryBegun, error) {
+					// Retry dismisses settled groups, so check for an unsent
+					// first prompt before it does. This only affects the notice.
+					firstPromptUnsent := false
+					steps, err := store.LoadLatestStartupGroup(record.ID)
+					if err != nil {
+						slog.Warn("could not read startup steps for the retry notice", "session_id", record.ID, "error", err)
+					} else {
+						for _, step := range steps {
+							if step.Phase != "failed" || step.AcceptedOrdinal != nil {
+								continue
+							}
+							if decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON)); err == nil {
+								if _, isPrompt := decoded.(store.StartupStepApiPrompt); isPrompt {
+									firstPromptUnsent = true
+									break
+								}
+							}
+						}
+					}
+					operationID, err := store.BeginFailedLaunchRetry(record)
+					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
+				})
+				if err != nil {
+					return err
+				}
+				if begun.operationID == nil {
+					return core.RefusalPrecondition("This session changed while Retry launch was waiting. Check its current status.")
+				}
+				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
+				var notice string
+				if begun.firstPromptUnsent {
+					instance := ""
+					if name, ok := core.InstanceName(); ok {
+						instance = " --instance=" + name
+					}
+					notice = fmt.Sprintf("Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
+				} else {
+					notice = "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent."
+				}
+				state.pushPublicNotice(sessionID, notice)
+				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				return nil
+			}(); err != nil {
+				return nil, err
+			}
+			if err := state.ReloadController(ctx); err != nil {
+				return nil, err
+			}
+			capacity.Drop()
+			return state.runAdmittedCreate(ctx, sessionID, cancelled, control, createInputs{}, true, scheduledAt)
+		})
+	if err != nil {
+		accepted.Close()
+		return startedLifecycle{}, err
+	}
+	endAcceptanceWithLifecycle("failed launch retry acceptance", record.ID, started.result, accepted)
+	return started, nil
 }
 
 func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, cancelled *atomic.Bool, control LifecycleControl, inputs createInputs, recovering bool, scheduledAt time.Time) (daemonLifecycleResult, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::run_admitted_create")
+	state := r
+	// Whatever the create does with the phone's publication, it is finished
+	// with it when this ends.
+	defer inputs.dropPublication()
+	slog.Info("session launch lifecycle scheduled", "session_id", sessionID, "elapsed_ms", time.Since(scheduledAt).Milliseconds())
+	total := workerlaunch.NewLaunchPhaseTimer(sessionID, "create lifecycle")
+	defer total.End()
+	loading := workerlaunch.NewLaunchPhaseTimer(sessionID, "load controller")
+	type loadedController struct {
+		controller controller.Controller
+		err        error
+	}
+	loaded, err := core.SpawnBlocking(func() loadedController {
+		loaded, err := controller.ControllerLoad()
+		return loadedController{controller: loaded, err: err}
+	}).Join(ctx)
+	loading.End()
+	if err != nil {
+		return nil, fmt.Errorf("load controller for daemon create task: %w", err)
+	}
+	if loaded.err != nil {
+		return nil, loaded.err
+	}
+	loadedState := loaded.controller
+	// Recovery may already have settled this registration before
+	// admission; replay never provisions a finished session. A
+	// recovering create is checked by its reset instead.
+	if !recovering {
+		if record := loadedState.State.Sessions.GetShared(sessionID); record == nil || record.State != core.SessionStateProvisioning {
+			return daemonLifecycleResultDone{}, nil
+		}
+	}
+	var parent *string
+	if inputs.child != nil {
+		parentID := inputs.child.ParentSessionID
+		parent = &parentID
+	}
+	publicationTiming := workerlaunch.NewLaunchPhaseTimer(sessionID, "await publication")
+	var publicationError error
+	if inputs.publication != nil {
+		publicationError = awaitCreatePublication(ctx, inputs.publication, &control)
+	}
+	publicationTiming.End()
+	if publicationError != nil {
+		control.RequestCancel("session publication failed")
+	}
+	executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+	// The commit and the write that marks the session running
+	// are the one stretch a handoff waits for: a daemon replaced
+	// between them would redo a create that had just succeeded.
+	var commitAdmission *core.UpgradeWork
+	commit := func() error {
+		admission, err := core.UpgradeActivity("session create commit")
+		if err != nil {
+			// The daemon is being replaced: the next one owns
+			// this create, which has not committed.
+			control.cancelForShutdown()
+			return err
+		}
+		if !control.GrantCommit() {
+			admission.Release()
+			return errors.New("session creation cancelled before commit")
+		}
+		commitAdmission = admission
+		return nil
+	}
+	// A create stopped before the phone was told it exists is
+	// discarded by the ordinary rollback, not left for the next
+	// daemon to provision for a client that was never answered.
+	published := publicationError == nil
+	interrupted := func() bool { return published && control.StoppedForShutdown() }
+	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)
+	commitAdmission.Release()
+	if parent != nil && provision != nil {
+		if err := state.ReloadController(ctx); err != nil {
+			return nil, err
+		}
+		if err := state.reconcileParentReports(ctx, *parent); err != nil {
+			slog.Warn("could not enqueue the parent's finished child reports after provisioning failure",
+				"child_session_id", sessionID, "parent_session_id", *parent, "error", errorChainText(err))
+		}
+	}
+	if publicationError != nil {
+		if provision == nil {
+			return nil, publicationError
+		}
+		return nil, &errorContext{message: "discard unpublished session: " + errorChainText(provision), cause: publicationError}
+	}
+	if provision != nil {
+		return nil, provision
+	}
+	return daemonLifecycleResultDone{}, nil
+}
+
+// awaitCreatePublication waits until the phone was told the session exists,
+// and answers why it was not, if it was not. A create cancelled meanwhile
+// stops waiting.
+func awaitCreatePublication(ctx context.Context, receiver publication, control *LifecycleControl) error {
+	cancelled, stopWatching := watchCancelled(ctx, control)
+	defer stopWatching()
+	select {
+	case <-receiver.Ready():
+		published, err := receiver.Recv(ctx)
+		if err != nil {
+			return fmt.Errorf("session publication owner stopped: %w", err)
+		}
+		return published.Err
+	case <-cancelled:
+		return errors.New("session creation cancelled before publication")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Re-admit the creates a previous daemon's shutdown interrupted. Runs at
@@ -113,7 +1116,54 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 // that gate, and refusing here would strand a session the person already
 // has.
 func (r *RuntimeState) recoverCreates(ctx context.Context, intents []store.SessionCreateIntent) (map[string]struct{}, error) {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::recover_creates")
+	owned := map[string]struct{}{}
+	for _, intent := range intents {
+		creating := withOwner(r, func(owner *runtimeStateOwner) bool {
+			record := owner.controller().State.Sessions.GetShared(intent.SessionID)
+			return record != nil && !store.CreateIntentIsStale(record)
+		})
+		if !creating {
+			if err := store.DiscardSessionCreateIntent(intent.SessionID, intent.OperationID); err != nil {
+				return nil, err
+			}
+			slog.Info("discarded a create intent whose session is no longer creating", "session_id", intent.SessionID)
+			continue
+		}
+		slog.Info("resuming a session creation interrupted by a daemon restart", "session_id", intent.SessionID)
+		inputs := createInputs{child: nil, publication: nil, rememberLaunchChoices: intent.RememberLaunchChoices}
+		relation, err := store.LoadSubagent(intent.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if relation != nil {
+			recovered, err := blocking(ctx, func() (*core.SubagentRecord, error) {
+				fastMode := false
+				if relation.ReviewerLaunch != nil && relation.ReviewerLaunch.FastMode != nil {
+					fastMode = *relation.ReviewerLaunch.FastMode
+				}
+				// Existing groups preserve the requested settings.
+				if relation.ReviewerLaunch != nil {
+					if err := controller.RecoverRegisteredSubagentStartup(relation, fastMode); err != nil {
+						return nil, err
+					}
+				}
+				return relation, nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := r.sessionManager.RestoreStarting(ctx, intent.SessionID); err != nil {
+				return nil, err
+			}
+			inputs.child = recovered
+		}
+		operationID := intent.OperationID
+		if err := r.startCreateLifecycle(ctx, intent.SessionID, NewLifecycleControl(), inputs, &operationID); err != nil {
+			return nil, err
+		}
+		owned[intent.SessionID] = struct{}{}
+	}
+	return owned, nil
 }
 
 // How a wait for a session's creation ends, answered from durable state
@@ -122,7 +1172,30 @@ func (r *RuntimeState) recoverCreates(ctx context.Context, intents []store.Sessi
 // again. While the intent row exists the create is unfinished and the
 // wait sleeps until the daemon publishes a change to session records.
 func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) createWait {
-	panic("unported: mj-daemon/src/daemon/create.rs RuntimeState::wait_create_outcome")
+	// Subscribed before the first read, so a change between the read and
+	// the sleep still wakes it.
+	changes := r.revisions.subscribe()
+	defer changes.Close()
+	for {
+		outcome, err := blockingTask(ctx, "create outcome task panicked", func() (store.CreateEnd, error) {
+			return store.SessionCreateEnd(sessionID)
+		})
+		if err != nil {
+			return createWaitFailed{value: err}
+		}
+		switch outcome := outcome.(type) {
+		case store.CreateEndFinished:
+			return createWaitFinished{}
+		case store.CreateEndFailed:
+			return createWaitFailed{value: errors.New(outcome.Message)}
+		}
+		if err := changes.Changed(ctx); err != nil {
+			if ctx.Err() != nil {
+				return createWaitFailed{value: ctx.Err()}
+			}
+			return createWaitFailed{value: errors.New("the daemon is shutting down")}
+		}
+	}
 }
 
 type createInputs struct {
@@ -147,5 +1220,8 @@ func (createWaitFinished) isCreateWait() {}
 func (createWaitFailed) isCreateWait()   {}
 
 func validateMinimumContainerAllocation(allocation core.SessionResourceAllocation) error {
-	panic("unported: mj-daemon/src/daemon/create.rs validate_minimum_container_allocation")
+	if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
+		return core.RefusalUnusable(err.Error()).WithCode("container-size-too-small")
+	}
+	return nil
 }
