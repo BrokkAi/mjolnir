@@ -374,6 +374,7 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
             let text = session_base_containerfile(&base, platform).unwrap();
             assert!(!text.contains(IMAGE_RECIPE_DIR));
             assert!(!text.contains("mise install"));
+            assert!(text.contains("apt-get install -y --no-install-recommends jq ripgrep"));
             for kind in HarnessKind::ALL {
                 assert!(text.contains(&format!("dev.mj.harnesses.{}=", kind.id())));
             }
@@ -825,6 +826,22 @@ fn harness_stage(
     Ok((stage, copies, labels))
 }
 
+/// Tools the default session image installs for agent shell commands. Keep
+/// this list small: the image is also used for targets that need no project
+/// toolchain.
+const SESSION_BASE_PACKAGES: &[&str] = &["jq", "ripgrep"];
+
+/// The extra package layer for the session base. The published base is
+/// Debian-based (`buildpack-deps:noble`), so this uses apt.
+fn session_base_package_layer() -> String {
+    format!(
+        "RUN apt-get update \\\n    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {} \\\n    && rm -rf /var/lib/apt/lists/*\n",
+        SESSION_BASE_PACKAGES.join(" ")
+    )
+}
+
+/// The published session base is Debian-based, so the extra package layer
+/// uses apt-get.
 pub fn session_base_containerfile(base: &ImageBase, platform: &str) -> Result<String> {
     ensure!(
         base.reference.contains("@sha256:") && !base.reference.contains(['\r', '\n']),
@@ -845,8 +862,9 @@ pub fn session_base_containerfile(base: &ImageBase, platform: &str) -> Result<St
     }
 
     let (stage, copies, labels) = harness_stage(base, platform, &HarnessKind::ALL)?;
+    let packages = session_base_package_layer();
     Ok(format!(
-        "{stage}FROM {}\nUSER root\n{copies}{labels}USER {}\nWORKDIR {}\n",
+        "{stage}FROM {}\nUSER root\n{copies}{packages}{labels}USER {}\nWORKDIR {}\n",
         base.reference,
         if base.user.is_empty() {
             "root"
