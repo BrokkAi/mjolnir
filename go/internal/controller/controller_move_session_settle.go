@@ -260,20 +260,13 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 	return err
 }
 
-// Rust: `SuspendSettlement::is_suspend_like`. The Go SuspendSettlement has no
-// PermanentClose variant yet; every variant but TemporaryStop is suspend-like.
-func suspendSettlementIsSuspendLike(settlement SuspendSettlement) bool {
-	return settlement != SuspendSettlementTemporaryStop
-}
-
 // settleSupersededMoveSource persists the settled source and releases the
 // Move's restore authority in one commit.
 //
-// Rust calls `settle_superseded_move_source_with_close_kind` and also passes
-// `settlement.close_kind()`; the Go store has no close kind (`CloseKind`, the
-// `close_kind` column) yet, so only the suspend flag reaches it.
+// Rust at 1087a9799: `settle_superseded_move_source(record, environment,
+// operation_id, settlement == SuspendSettlement::Suspend)`.
 func settleSupersededMoveSource(record *core.SessionRecord, environmentID *string, operationID string, settlement SuspendSettlement) error {
-	return store.SettleSupersededMoveSource(record, environmentID, operationID, suspendSettlementIsSuspendLike(settlement))
+	return store.SettleSupersededMoveSource(record, environmentID, operationID, settlement == SuspendSettlementSuspend)
 }
 
 func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
