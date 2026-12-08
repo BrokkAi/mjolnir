@@ -56,7 +56,7 @@ func (c *dashboardContext) updateSubagentScope() bool {
 // does.
 func (c *dashboardContext) requestTranscriptTailSeed(sessionID string) {
 	updates := c.dashboardIoTx
-	core.Spawn(func() struct{} {
+	spawnDetached("requestTranscriptTailSeed", func() struct{} {
 		ctx := context.Background()
 		seeded, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.MaterializedSession, error) {
 			return api.StoredProjectionTail(ctx, sessionID, chat.TailSeedItems)
