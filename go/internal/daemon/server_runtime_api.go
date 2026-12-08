@@ -43,7 +43,6 @@ import (
 // first half's can change without touching them.
 import (
 	"io"
-	"log/slog"
 	"math"
 	"os"
 	"os/exec"
