@@ -263,14 +263,10 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 // settleSupersededMoveSource persists the settled source and releases the
 // Move's restore authority in one commit.
 //
-// Rust at 1087a9799 calls `settle_superseded_move_source(record, environment,
-// operation_id, settlement == SuspendSettlement::Suspend)`. The Go
-// SuspendSettlement also has the lifecycle unit's PermanentClose variant
-// (newer Rust), which the lifecycle code persists as a suspension too, so the
-// flag is `isSuspendLike`; for the two variants 1087a9799 has it is the same
-// value as `== Suspend`.
+// Rust at 1087a9799: `settle_superseded_move_source(record, environment,
+// operation_id, settlement == SuspendSettlement::Suspend)`.
 func settleSupersededMoveSource(record *core.SessionRecord, environmentID *string, operationID string, settlement SuspendSettlement) error {
-	return store.SettleSupersededMoveSource(record, environmentID, operationID, settlement.isSuspendLike())
+	return store.SettleSupersededMoveSource(record, environmentID, operationID, settlement == SuspendSettlementSuspend)
 }
 
 func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
