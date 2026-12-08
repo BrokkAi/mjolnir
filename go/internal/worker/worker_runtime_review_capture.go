@@ -73,11 +73,15 @@ func (c *reviewCapture) run(ctx context.Context, request core.ReviewerRequest) (
 	git := checkpoint.SystemGit{}
 	switch request := request.(type) {
 	case core.ReviewerRequestCaptureDelta:
-		return c.captureDelta(ctx, request.Repositories)
+		return c.captureDelta(ctx, request.Repositories, request.DefaultBase)
 	case core.ReviewerRequestRecordReviewed:
 		for _, root := range slices.Sorted(maps.Keys(request.Trees)) {
 			tree, commit := request.Trees[root][0], request.Trees[root][1]
-			if err := workerreview.RecordReviewBase(git, root, tree, commit); err != nil {
+			var scope *string
+			if id, ok := request.Stacked[root]; ok {
+				scope = &id
+			}
+			if err := workerreview.RecordReviewBaseWithScope(git, root, tree, commit, scope); err != nil {
 				return nil, err
 			}
 		}
@@ -85,7 +89,11 @@ func (c *reviewCapture) run(ctx context.Context, request core.ReviewerRequest) (
 	case core.ReviewerRequestRecordOverridden:
 		for _, root := range slices.Sorted(maps.Keys(request.Trees)) {
 			tree, commit := request.Trees[root][0], request.Trees[root][1]
-			if err := checkpoint.RecordOverriddenTree(git, root, tree, commit); err != nil {
+			if id, ok := request.Stacked[root]; ok {
+				if err := checkpoint.RecordStackedOverriddenTree(git, root, tree, commit, id); err != nil {
+					return nil, err
+				}
+			} else if err := checkpoint.RecordOverriddenTree(git, root, tree, commit); err != nil {
 				return nil, err
 			}
 		}
@@ -109,7 +117,7 @@ func (c *reviewCapture) roots() []string {
 // Git work is blocking and can take a moment on a large tree, so it runs
 // on the blocking pool rather than on the runtime that also serves the
 // primary session's relay.
-func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string) (core.RelayResponseBody, error) {
+func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, defaultBase bool) (core.RelayResponseBody, error) {
 	git := checkpoint.SystemGit{}
 	discovered := workerreview.DiscoverRepositories(git, c.roots())
 	repositories, origins := discovered, map[string]string{}
@@ -135,11 +143,16 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string) (
 		if start == nil {
 			return nil, errors.New("the repository has no HEAD commit")
 		}
-		capture, err := workerreview.CapturePushableCommits(git, root, *start)
+		mode := workerreview.ReviewBaseModeAuto
+		if defaultBase {
+			mode = workerreview.ReviewBaseModeDefault
+		}
+		capture, err := workerreview.CapturePushableCommitsWithMode(git, root, *start, mode)
 		if err != nil {
 			return nil, err
 		}
 		delta := capture.Delta
+		delta.Stacked = capture.Stacked
 		delta.BaseCommit = capture.Base.BaseCommit()
 		head := capture.HeadCommit
 		delta.HeadCommit = &head

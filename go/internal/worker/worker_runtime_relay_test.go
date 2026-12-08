@@ -11952,3 +11952,73 @@ func TestCoalescingDeadlineFlushesWithoutAnotherEvent(t *testing.T) {
 		t.Fatalf("coordinator ended with %v, %v", value, joinErr)
 	}
 }
+
+func TestAcpSupervisorReportsBridgeThatClosesStdoutWithoutExiting(t *testing.T) {
+	root := t.TempDir()
+	spec := AcpSupervisorSpec{
+		Command:             "python3",
+		Args:                []string{"-c", "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); os.close(1); time.sleep(60)"},
+		Environment:         map[string]string{},
+		ExcludedEnvironment: []string{},
+		Cwd:                 root,
+	}
+	input, _ := runtimeRelayHeldStdin(t)
+	task := core.Spawn(func() error {
+		return runACPSupervisorWithStreams(context.Background(), spec, input, io.Discard)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err, joinErr := task.Join(ctx)
+	if joinErr != nil {
+		t.Fatal(joinErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "did not exit after closing stdout") {
+		t.Fatalf("supervisor error = %v", err)
+	}
+}
+
+func TestAcpSupervisorRetiresCleanlyWhenLateOutputHitsClosedStdout(t *testing.T) {
+	root := t.TempDir()
+	spec := AcpSupervisorSpec{
+		Command: "python3",
+		Args: []string{
+			"-c",
+			"import signal, sys\n" +
+				"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" +
+				"sys.stdout.write('r'); sys.stdout.flush()\n" +
+				"sys.stdin.read()\n" +
+				"sys.stdout.write('late-frame\\n'); sys.stdout.flush()\n",
+		},
+		Environment:         map[string]string{},
+		ExcludedEnvironment: []string{},
+		Cwd:                 root,
+	}
+	input, inputWriter := io.Pipe()
+	defer inputWriter.Close()
+	outputReader, output := io.Pipe()
+	defer outputReader.Close()
+	task := core.Spawn(func() error {
+		return runACPSupervisorWithStreams(context.Background(), spec, input, output)
+	})
+	ready := testSupportWaitFor("bridge ready byte", func() byte {
+		var one [1]byte
+		if _, err := io.ReadFull(outputReader, one[:]); err != nil {
+			t.Error(err)
+		}
+		return one[0]
+	})
+	if ready != 'r' {
+		t.Fatalf("ready byte %q", ready)
+	}
+	outputReader.Close()
+	inputWriter.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	defer cancel()
+	err, joinErr := task.Join(ctx)
+	if joinErr != nil {
+		t.Fatal(joinErr)
+	}
+	if err != nil {
+		t.Fatalf("planned retirement must succeed when late output hits closed stdout: %v", err)
+	}
+}

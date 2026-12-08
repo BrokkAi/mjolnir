@@ -176,7 +176,7 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 		t.Fatalf("command %q, want %q", prepared.Spec.Command, expected)
 	}
 	entries := filepath.SplitList(prepared.environment["PATH"])
-	if len(entries) == 0 || entries[0] != root {
+	if len(entries) == 0 || filepath.Clean(entries[0]) != root {
 		t.Fatalf("PATH %q", prepared.environment["PATH"])
 	}
 }
