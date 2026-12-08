@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -214,7 +215,7 @@ func startupPromptOutcomes(ctx context.Context, state *serverState, r *http.Requ
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, outcomes), nil
+	return JSONResponse(http.StatusOK, emptyCollection(outcomes)), nil
 }
 
 // syncSession: Path<String>.
@@ -443,7 +444,7 @@ func moveSources(ctx context.Context, state *serverState, r *http.Request) (*Res
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, sources), nil
+	return JSONResponse(http.StatusOK, emptyCollection(sources)), nil
 }
 
 // destroyStoppedSession: Path<String>.
@@ -610,6 +611,25 @@ func (b *importAcknowledgementBody) Close() error {
 
 var _ io.ReadCloser = (*importAcknowledgementBody)(nil)
 
+// emptyCollection is the value of a Rust `Vec` or `BTreeMap` that is empty:
+// serde writes `[]` and `{}` where Go's nil slice and map are `null` when they
+// are the whole response (a field of a struct is written through
+// core.SerdeJSON's collection handling).
+func emptyCollection[T any](value T) T {
+	reflected := reflect.ValueOf(&value).Elem()
+	switch reflected.Kind() {
+	case reflect.Slice:
+		if reflected.IsNil() {
+			reflected.Set(reflect.MakeSlice(reflected.Type(), 0, 0))
+		}
+	case reflect.Map:
+		if reflected.IsNil() {
+			reflected.Set(reflect.MakeMap(reflected.Type()))
+		}
+	}
+	return value
+}
+
 // runTerminalRead runs disposable terminal work, which can run during drain
 // and ends when the daemon shuts down. Cancelling the context cancels the
 // backend's probes.
@@ -618,7 +638,7 @@ func runTerminalRead[T any](ctx context.Context, state *serverState, work func(c
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, value), nil
+	return JSONResponse(http.StatusOK, emptyCollection(value)), nil
 }
 
 // runDetached runs work on its own goroutine, which the request's end does not
