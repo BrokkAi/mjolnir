@@ -838,7 +838,13 @@ mod tests {
             .with_ansi(false)
             .with_writer(move || LogWriter(output.clone()))
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        if !mj_targets::test_isolation::global_log_in_isolated_child(
+            module_path!(),
+            "direct_discovery_reports_returned_and_cached_probe_failures_once",
+            subscriber,
+        ) {
+            return;
+        }
         let failure = || {
             anyhow::Error::new(ProbeFailure {
                 message: "bridge stopped".into(),

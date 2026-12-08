@@ -4117,6 +4117,7 @@ mod tests {
     }
 
     // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.
+    // Hard-won: f75e023e0: thread-local log capture raced the global callsite cache in parallel tests.
     #[tokio::test(start_paused = true)]
     async fn a_disabled_profile_retries_a_failure_only_when_requested_again() {
         #[derive(Clone)]
@@ -4138,7 +4139,13 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(move || LogWriter(output.clone()))
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        if !mj_targets::test_isolation::global_log_in_isolated_child(
+            module_path!(),
+            "a_disabled_profile_retries_a_failure_only_when_requested_again",
+            subscriber,
+        ) {
+            return;
+        }
         let calls = calls();
         let failing = Arc::new(AtomicBool::new(true));
         let probe_calls = calls.clone();

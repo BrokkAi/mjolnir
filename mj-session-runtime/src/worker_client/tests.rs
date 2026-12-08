@@ -152,27 +152,11 @@ while IFS= read -r request; do :; done
         .purpose("refused relay fixture")
 }
 
-/// Run the named test alone in a child process with a global subscriber, so
-/// the log also has what other threads say, such as the thread that reaps a
-/// dropped relay proxy. Returns the log in the child, and `None` in the
-/// parent once the child has passed.
 #[cfg(unix)]
 fn global_log_in_isolated_child(test: &str) -> Option<CapturedLog> {
-    const CHILD: &str = "MJ_WORKER_CLIENT_GLOBAL_LOG_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let root = tempfile::tempdir().expect("temp dir");
-        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
-            module_path!(),
-            test,
-        ))
-        .env(CHILD, "1")
-        .isolated_store(root.path())
-        .run();
-        return None;
-    }
     let log = CapturedLog::default();
-    tracing::subscriber::set_global_default(log.clone()).expect("the only global subscriber");
-    Some(log)
+    mj_targets::test_isolation::global_log_in_isolated_child(module_path!(), test, log.clone())
+        .then_some(log)
 }
 
 /// Connect on a runtime of this test's own, for a test that runs with a
