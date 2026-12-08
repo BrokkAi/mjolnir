@@ -221,85 +221,81 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 	if childRuntime == nil || !reflect.DeepEqual(*childRuntime, *runtime) {
 		t.Fatalf("the child records the parent's runtime: %+v != %+v", childRuntime, runtime)
 	}
-	// The rest force-destroys and stops through lifecycle.rs (ctl-u14,
-	// ctl-u15); it skips, naming the stub, until those bodies land.
-	skipWhenUnported(t, func() {
-		ctx := context.Background()
-		requireNoError(t, store.WorkerTestScope(ctx, child.ChildSessionID, func(ctx context.Context) error {
-			_, err := controller.ForceDestroySession(child.ChildSessionID, executor, BranchDispositionKeep)
-			return err
-		}))
-		if !controller.State.Sessions.ContainsKey(id) {
-			t.Fatal("the parent session is gone")
+	ctx := context.Background()
+	requireNoError(t, store.WorkerTestScope(ctx, child.ChildSessionID, func(ctx context.Context) error {
+		_, err := controller.ForceDestroySession(ctx, child.ChildSessionID, executor, BranchDispositionKeep)
+		return err
+	}))
+	if !controller.State.Sessions.ContainsKey(id) {
+		t.Fatal("the parent session is gone")
+	}
+	executor.mu.Lock()
+	for _, command := range executor.commands {
+		if strings.Contains(command.Args[len(command.Args)-1], "'podman' 'rm'") {
+			t.Fatalf("borrowed cleanup must retain the parent container: %+v", command)
 		}
-		executor.mu.Lock()
-		for _, command := range executor.commands {
-			if strings.Contains(command.Args[len(command.Args)-1], "'podman' 'rm'") {
-				t.Fatalf("borrowed cleanup must retain the parent container: %+v", command)
-			}
-		}
-		executor.mu.Unlock()
-		executor.mu.Lock()
-		executor.failing = true
-		executor.mu.Unlock()
-		stopErr := store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-			_, err := controller.StopSubagent(id, executor)
-			return err
-		})
-		if stopErr == nil {
-			t.Fatal("stopping with a failing target succeeded")
-		}
-		saved, err := store.LoadState()
-		requireNoError(t, err)
-		savedRuntime := saved.Sessions.Index(id).TargetRuntime
-		if savedRuntime == nil || !reflect.DeepEqual(*savedRuntime, *runtime) {
-			t.Fatalf("the saved runtime changed: %+v", savedRuntime)
-		}
-		if saved.Sessions.Index(id).Target == nil {
-			t.Fatal("the saved target was dropped")
-		}
-		executor.mu.Lock()
-		executor.failing = false
-		executor.mu.Unlock()
-		requireNoError(t, store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-			_, err := controller.ForceDestroySession(id, executor, BranchDispositionKeep)
-			return err
-		}))
-		after, err := store.LoadState()
-		requireNoError(t, err)
-		if after.Sessions.ContainsKey(id) {
-			t.Fatal("the destroyed session is still stored")
-		}
-		executor.mu.Lock()
-		defer executor.mu.Unlock()
-		removed := false
-		for _, command := range executor.commands {
-			if strings.Contains(command.Args[len(command.Args)-1], "rm") {
-				removed = true
-			}
-		}
-		if !removed {
-			t.Fatal("no command removed the container")
-		}
-		for _, command := range executor.commands {
-			if command.Program != "ssh" {
-				t.Fatalf("%+v", command)
-			}
-			if !slices.Contains(command.Args, "builder@original.test") {
-				t.Fatalf("%+v", command)
-			}
-			if !slices.Contains(command.Args, "/keys/original key") {
-				t.Fatalf("%+v", command)
-			}
-			adjacent := false
-			for i := 0; i+1 < len(command.Args); i++ {
-				adjacent = adjacent || (command.Args[i] == "-p" && command.Args[i+1] == "2222")
-			}
-			if !adjacent {
-				t.Fatalf("%+v", command)
-			}
-		}
+	}
+	executor.mu.Unlock()
+	executor.mu.Lock()
+	executor.failing = true
+	executor.mu.Unlock()
+	stopErr := store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+		_, err := controller.StopSubagent(ctx, id, executor)
+		return err
 	})
+	if stopErr == nil {
+		t.Fatal("stopping with a failing target succeeded")
+	}
+	saved, err := store.LoadState()
+	requireNoError(t, err)
+	savedRuntime := saved.Sessions.Index(id).TargetRuntime
+	if savedRuntime == nil || !reflect.DeepEqual(*savedRuntime, *runtime) {
+		t.Fatalf("the saved runtime changed: %+v", savedRuntime)
+	}
+	if saved.Sessions.Index(id).Target == nil {
+		t.Fatal("the saved target was dropped")
+	}
+	executor.mu.Lock()
+	executor.failing = false
+	executor.mu.Unlock()
+	requireNoError(t, store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+		_, err := controller.ForceDestroySession(ctx, id, executor, BranchDispositionKeep)
+		return err
+	}))
+	after, err := store.LoadState()
+	requireNoError(t, err)
+	if after.Sessions.ContainsKey(id) {
+		t.Fatal("the destroyed session is still stored")
+	}
+	executor.mu.Lock()
+	defer executor.mu.Unlock()
+	removed := false
+	for _, command := range executor.commands {
+		if strings.Contains(command.Args[len(command.Args)-1], "rm") {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatal("no command removed the container")
+	}
+	for _, command := range executor.commands {
+		if command.Program != "ssh" {
+			t.Fatalf("%+v", command)
+		}
+		if !slices.Contains(command.Args, "builder@original.test") {
+			t.Fatalf("%+v", command)
+		}
+		if !slices.Contains(command.Args, "/keys/original key") {
+			t.Fatalf("%+v", command)
+		}
+		adjacent := false
+		for i := 0; i+1 < len(command.Args); i++ {
+			adjacent = adjacent || (command.Args[i] == "-p" && command.Args[i+1] == "2222")
+		}
+		if !adjacent {
+			t.Fatalf("%+v", command)
+		}
+	}
 }
 
 func TestLegacyAccessBackfillsBeforeReloadAndRefusesAnUnrecoverableHost(t *testing.T) {
@@ -367,35 +363,31 @@ func TestLegacyAccessBackfillsBeforeReloadAndRefusesAnUnrecoverableHost(t *testi
 	if !strings.Contains(refusal.Message(), session.ID) || !strings.Contains(refusal.Message(), "podman") {
 		t.Fatalf("%s", refusal.Message())
 	}
-	// `stop_subagent` is lifecycle.rs (ctl-u14, ctl-u15); the rest of the
-	// test skips, naming it, until that body lands.
-	skipWhenUnported(t, func() {
-		stopErr := store.WorkerTestScope(context.Background(), session.ID, func(ctx context.Context) error {
-			_, err := controller.StopSubagent(session.ID, unusedExecutor())
-			return err
-		})
-		if stopErr == nil {
-			t.Fatal("stopping an unrecoverable host succeeded")
-		}
-		stored, err := store.LoadState()
-		requireNoError(t, err)
-		if !stored.Sessions.ContainsKey(session.ID) {
-			t.Fatal("the record was removed")
-		}
-		controller.Config.Targets["podman"] = durableRemoteTemplate(t, "different.test")
-		if _, err := controller.SessionExportLayout(session.ID, unusedExecutor()); err == nil {
-			t.Fatal("a template naming another host resolved the layout")
-		}
-		// A legacy local locator is self-contained even with no template.
-		controller.State.Sessions.GetMut(session.ID).Target = core.TargetLocatorLocalDocker{
-			ContainerID:  "local-container",
-			BorrowedFrom: nil,
-		}
-		controller.Config.Targets = map[string]core.TargetTemplate{}
-		if _, err := controller.SessionExportLayout(session.ID, unusedExecutor()); err != nil {
-			t.Fatal(err)
-		}
+	stopErr := store.WorkerTestScope(context.Background(), session.ID, func(ctx context.Context) error {
+		_, err := controller.StopSubagent(ctx, session.ID, unusedExecutor())
+		return err
 	})
+	if stopErr == nil {
+		t.Fatal("stopping an unrecoverable host succeeded")
+	}
+	stored, err := store.LoadState()
+	requireNoError(t, err)
+	if !stored.Sessions.ContainsKey(session.ID) {
+		t.Fatal("the record was removed")
+	}
+	controller.Config.Targets["podman"] = durableRemoteTemplate(t, "different.test")
+	if _, err := controller.SessionExportLayout(session.ID, unusedExecutor()); err == nil {
+		t.Fatal("a template naming another host resolved the layout")
+	}
+	// A legacy local locator is self-contained even with no template.
+	controller.State.Sessions.GetMut(session.ID).Target = core.TargetLocatorLocalDocker{
+		ContainerID:  "local-container",
+		BorrowedFrom: nil,
+	}
+	controller.Config.Targets = map[string]core.TargetTemplate{}
+	if _, err := controller.SessionExportLayout(session.ID, unusedExecutor()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Revision 160 leaves SSH placements without a machine. Loading the daemon
@@ -925,7 +917,6 @@ func TestARelaunchConfigKeepsTheSessionsSubagentTools(t *testing.T) {
 		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{},
 	}
 
-	t.Skip("needs mj-worker-launch worker_launch_config_for_move (workerlaunch is not yet ported)")
 	relaunch, err := controller.currentWorkerLaunchConfig(id, &backend)
 	requireNoError(t, err)
 

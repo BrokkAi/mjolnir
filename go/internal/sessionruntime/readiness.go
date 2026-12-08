@@ -1044,7 +1044,10 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 		// An attempt made before this worker accepted can sit in a previous
 		// worker's socket or backlog and never be answered.
 		pendingAreStuck := accepting && lastProbeBegan != nil && attempts.allStartedBefore(*lastProbeBegan)
-		if !now.Before(nextAttempt) && (attempts.isEmpty() || pendingAreStuck) {
+		// Past the deadline the wait is only giving the final probe its
+		// chance; a connection started now could still be pending when it
+		// answers and would replace the last real failure with a timeout.
+		if now.Before(deadline) && !now.Before(nextAttempt) && (attempts.isEmpty() || pendingAreStuck) {
 			attempts.start(probe.connectAttempt)
 		}
 		limit := deadline

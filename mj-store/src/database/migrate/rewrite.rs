@@ -994,6 +994,7 @@ mod tests {
                 user: Some("alice".into()),
                 identity_file: Some(old_config.join("ec2/source/key")),
                 extra_args: vec![],
+                os: Default::default(),
             },
             source_machine_id: MachineId::new("source").unwrap(),
             source_templates: BTreeMap::from([(
@@ -1579,6 +1580,7 @@ mod tests {
                         .to_string_lossy()
                         .into(),
                 ],
+                os: Default::default(),
             },
         };
         remote.target_runtime = Some(Arc::new(remote_runtime));
@@ -1641,6 +1643,7 @@ mod tests {
                     "-i{}",
                     spec.old_home.join(".ssh/grant-extra").display()
                 )],
+                os: Default::default(),
             }),
         });
         op.destination_target = session.target.as_deref().cloned();
@@ -1671,6 +1674,7 @@ mod tests {
         let ssh = mj_core::targets::SshTarget {
             destination: "ec2".into(),
             ssh_args: vec!["-i".into(), old_key.to_string_lossy().into_owned()],
+            os: Default::default(),
         };
         connection.execute("INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at) VALUES ('one','local','a','/a','now'),('one',?1,'b','/b','now')",[format!("ssh:{}",serde_json::to_string(&ssh).unwrap())]).unwrap();
         connection.execute("INSERT INTO host_container_sizes(host,cpus,memory_bytes) VALUES ('local',1,1),('source',2,2)",[]).unwrap();

@@ -33,179 +33,177 @@ func TestSuspendedArchiveSerializesCompactToolAndTerminalBodies(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	skipWhenUnported(t, func() {
-		ctx := context.Background()
-		dataDir := core.CurrentDataLayout().Root()
-		relayRoot := filepath.Join(dataDir, "relay")
-		requireNoError(t, os.MkdirAll(relayRoot, 0o777))
-		relay, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
+	ctx := context.Background()
+	dataDir := core.CurrentDataLayout().Root()
+	relayRoot := filepath.Join(dataDir, "relay")
+	requireNoError(t, os.MkdirAll(relayRoot, 0o777))
+	relay, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
+	requireNoError(t, err)
+	for _, observation := range []core.RelayObservation{
+		core.RelayObservationSessionOpened{
+			NativeSessionID:               "native-session",
+			NativeContinuityLost:          false,
+			ReplacedUnusedNativeSessionID: nil,
+			Resumed:                       true,
+		},
+		core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}},
+	} {
+		_, err := relay.RecordObservation(observation)
 		requireNoError(t, err)
-		for _, observation := range []core.RelayObservation{
-			core.RelayObservationSessionOpened{
-				NativeSessionID:               "native-session",
-				NativeContinuityLost:          false,
-				ReplacedUnusedNativeSessionID: nil,
-				Resumed:                       true,
+	}
+	fullBodyBytes := 0
+	for turn := int64(1); turn <= 2; turn++ {
+		_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: turn})
+		requireNoError(t, err)
+		output := strings.Repeat("tool output\n", 8*1024)
+		var patch strings.Builder
+		for line := range 8192 {
+			fmt.Fprintf(&patch, "changed line %04d\n", line)
+		}
+		rawInput := strings.Repeat("i", 64*1024)
+		tool := map[string]any{
+			"sessionUpdate": "tool_call", "toolCallId": fmt.Sprintf("edit-%d", turn),
+			"title": "Edit", "kind": "edit", "status": "completed",
+			"content": []any{
+				map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": output}},
+				map[string]any{"type": "diff", "path": "notes.txt", "newText": patch.String()},
 			},
-			core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}},
-		} {
-			_, err := relay.RecordObservation(observation)
-			requireNoError(t, err)
+			"rawInput": rawInput,
 		}
-		fullBodyBytes := 0
-		for turn := int64(1); turn <= 2; turn++ {
-			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: turn})
-			requireNoError(t, err)
-			output := strings.Repeat("tool output\n", 8*1024)
-			var patch strings.Builder
-			for line := range 8192 {
-				fmt.Fprintf(&patch, "changed line %04d\n", line)
-			}
-			rawInput := strings.Repeat("i", 64*1024)
-			tool := map[string]any{
-				"sessionUpdate": "tool_call", "toolCallId": fmt.Sprintf("edit-%d", turn),
-				"title": "Edit", "kind": "edit", "status": "completed",
-				"content": []any{
-					map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": output}},
-					map[string]any{"type": "diff", "path": "notes.txt", "newText": patch.String()},
-				},
-				"rawInput": rawInput,
-			}
-			encodedTool, err := core.SerdeJSON(tool)
-			requireNoError(t, err)
-			fullBodyBytes += len(encodedTool)
-			recordLatchSessionUpdate(t, relay, string(encodedTool))
-			terminalID := fmt.Sprintf("unclaimed-%d", turn)
-			terminalOutput := strings.Repeat("one\n", 64*1024)
-			exitCode := uint32(1)
-			terminal := core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{
-				TerminalID: terminalID,
-				Output:     core.NewPackedText(terminalOutput),
-				Truncated:  false,
-				ExitCode:   &exitCode,
-				Signal:     nil,
-			})
-			encodedTerminal, err := core.SerdeJSON(terminal)
-			requireNoError(t, err)
-			fullBodyBytes += len(encodedTerminal)
-			_, err = relay.RecordObservation(core.RelayObservationTerminalOutput{
-				TerminalID: terminalID,
-				Output:     terminalOutput,
-				Truncated:  false,
-				ExitCode:   &exitCode,
-				Signal:     nil,
-			})
-			requireNoError(t, err)
-			_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{
-				Autonomous:     nil,
-				Origin:         nil,
-				PromptInFlight: false,
-			})
-			requireNoError(t, err)
-		}
-		relay.Shutdown()
-
-		controller, channels, handle := CloseCutController(ctx, core.SessionStateClosing)
-		WaitUntilTheActorServesAgain(ctx, handle)
-		manifest := checkpoint.Manifest{
-			Files:               MirrorGitParts(core.LatchRelaySession, []string{"project"}),
-			RepositoriesCovered: []string{"project"},
-			PrimaryRepository:   nil,
-			WorkerFieldsOrdinal: 0,
-			Trigger:             "suspend",
-			Git:                 core.GitCaptureCaptured{},
-			GitOrdinal:          nil,
-			GitOrdinals:         map[string]uint64{},
-			RetainedCheckouts:   map[string]string{},
-			GitCaptureTimes:     nil,
-			HistoryOnly:         false,
-			GitNotices:          []string{},
-		}
-		encodedManifest, err := core.SerdeJSON(manifest)
+		encodedTool, err := core.SerdeJSON(tool)
 		requireNoError(t, err)
-		_, err = store.PublishGeneration(core.LatchRelaySession, 1, 0, "compact", string(encodedManifest), false)
-		requireNoError(t, err)
-		requireNoError(t, store.RecordSuspendGeneration(core.LatchRelaySession, 1, false))
-		record := controller.State.Sessions.GetShared(core.LatchRelaySession)
-		generation := int64(1)
-		selected, err := selectRestoreSource(record, &controller.Config, restoreScopeFullRestore, &generation)
-		requireNoError(t, err)
-		openedOrdinal := (*uint64)(nil)
-		selected.MirrorFields.NativeUseEvidence = &core.NativeSessionUseEvidence{
-			Version:         1,
-			NativeSessionID: "barrier-native",
-			OpenedOrdinal:   openedOrdinal,
-			Usage:           core.NativeSessionUseUsed,
-		}
-		var prepared preparedMirrorArchive
-		var prepareErr error
-		store.WorkerTestScopeAsync(ctx, core.LatchRelaySession, func(ctx context.Context) struct{} {
-			owner, err := store.Require(ctx, core.LatchRelaySession)
-			requireNoError(t, err)
-			admission := owner.Admission()
-			gate, _ := admission.GateAndSession()
-			slot := gate.ProjectMemorySyncSlot(core.LatchRelaySession)
-			guard, err := slot.Checkpoint(ctx)
-			requireNoError(t, err)
-			prepared, prepareErr = controller.prepareMirrorArchive(record, &selected, false, nil, guard)
-			return struct{}{}
+		fullBodyBytes += len(encodedTool)
+		recordLatchSessionUpdate(t, relay, string(encodedTool))
+		terminalID := fmt.Sprintf("unclaimed-%d", turn)
+		terminalOutput := strings.Repeat("one\n", 64*1024)
+		exitCode := uint32(1)
+		terminal := core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{
+			TerminalID: terminalID,
+			Output:     core.NewPackedText(terminalOutput),
+			Truncated:  false,
+			ExitCode:   &exitCode,
+			Signal:     nil,
 		})
-		requireNoError(t, prepareErr)
-		shutdownLatchSessionManager(ctx, t, channels)
-		verified, err := checkpoint.VerifyArchiveStreaming(prepared.Archive.Path)
+		encodedTerminal, err := core.SerdeJSON(terminal)
 		requireNoError(t, err)
-		if verified.Manifest.Session.NativeSessionID != "barrier-native" {
-			t.Fatalf("native session id = %q", verified.Manifest.Session.NativeSessionID)
-		}
-		restored, err := transcript.MaterializedSessionFromCanonical(core.LatchRelaySession, &verified.CanonicalSession)
+		fullBodyBytes += len(encodedTerminal)
+		_, err = relay.RecordObservation(core.RelayObservationTerminalOutput{
+			TerminalID: terminalID,
+			Output:     terminalOutput,
+			Truncated:  false,
+			ExitCode:   &exitCode,
+			Signal:     nil,
+		})
 		requireNoError(t, err)
-		trimmed := 0
-		for _, item := range restored.Transcript {
-			if core.TranscriptBodyDetailTrimmed(item.Body) {
-				trimmed++
-			}
-		}
-		if trimmed != 4 {
-			t.Fatalf("trimmed items = %d, want 4", trimmed)
-		}
-		archive, err := zip.OpenReader(prepared.Archive.Path)
+		_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{
+			Autonomous:     nil,
+			Origin:         nil,
+			PromptInFlight: false,
+		})
 		requireNoError(t, err)
-		defer archive.Close()
-		var canonicalBytes uint64
-		found := false
-		for _, file := range archive.File {
-			if file.Name == "canonical/session.json" {
-				canonicalBytes = file.UncompressedSize64
-				found = true
-			}
-		}
-		if !found {
-			t.Fatal("the archive has no canonical/session.json")
-		}
-		if canonicalBytes*5 >= uint64(fullBodyBytes) {
-			t.Fatalf("%d of %d", canonicalBytes, fullBodyBytes)
-		}
-		database, err := store.OpenConnectionReadOnly(store.DatabasePath())
-		requireNoError(t, err)
-		defer database.Close()
-		var bodyBytes uint64
-		requireNoError(t, database.QueryRow(
-			"SELECT sum(length(CAST(body_json AS BLOB))) FROM materialized_transcript_items WHERE session_id = ?1",
-			core.LatchRelaySession,
-		).Scan(&bodyBytes))
-		if bodyBytes*5 >= uint64(fullBodyBytes) {
-			t.Fatalf("%d of %d", bodyBytes, fullBodyBytes)
-		}
+	}
+	relay.Shutdown()
 
-		details := filepath.Join(dataDir, "tool-details", core.LatchRelaySession+".mjtd")
-		if _, err := os.Stat(details); err != nil {
-			t.Fatalf("the tool details were not written: %v", err)
-		}
-		requireNoError(t, store.DeleteSession(core.LatchRelaySession))
-		if _, err := os.Stat(details); err == nil {
-			t.Fatal("the tool details outlived the session")
-		}
+	controller, channels, handle := CloseCutController(ctx, core.SessionStateClosing)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	manifest := checkpoint.Manifest{
+		Files:               MirrorGitParts(core.LatchRelaySession, []string{"project"}),
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   nil,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "suspend",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	encodedManifest, err := core.SerdeJSON(manifest)
+	requireNoError(t, err)
+	_, err = store.PublishGeneration(core.LatchRelaySession, 1, 0, "compact", string(encodedManifest), false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(core.LatchRelaySession, 1, false))
+	record := controller.State.Sessions.GetShared(core.LatchRelaySession)
+	generation := int64(1)
+	selected, err := selectRestoreSource(record, &controller.Config, restoreScopeFullRestore, &generation)
+	requireNoError(t, err)
+	openedOrdinal := (*uint64)(nil)
+	selected.MirrorFields.NativeUseEvidence = &core.NativeSessionUseEvidence{
+		Version:         1,
+		NativeSessionID: "barrier-native",
+		OpenedOrdinal:   openedOrdinal,
+		Usage:           core.NativeSessionUseUsed,
+	}
+	var prepared preparedMirrorArchive
+	var prepareErr error
+	store.WorkerTestScopeAsync(ctx, core.LatchRelaySession, func(ctx context.Context) struct{} {
+		owner, err := store.Require(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
+		admission := owner.Admission()
+		gate, _ := admission.GateAndSession()
+		slot := gate.ProjectMemorySyncSlot(core.LatchRelaySession)
+		guard, err := slot.Checkpoint(ctx)
+		requireNoError(t, err)
+		prepared, prepareErr = controller.prepareMirrorArchive(record, &selected, false, nil, guard)
+		return struct{}{}
 	})
+	requireNoError(t, prepareErr)
+	shutdownLatchSessionManager(ctx, t, channels)
+	verified, err := checkpoint.VerifyArchiveStreaming(prepared.Archive.Path)
+	requireNoError(t, err)
+	if verified.Manifest.Session.NativeSessionID != "barrier-native" {
+		t.Fatalf("native session id = %q", verified.Manifest.Session.NativeSessionID)
+	}
+	restored, err := transcript.MaterializedSessionFromCanonical(core.LatchRelaySession, &verified.CanonicalSession)
+	requireNoError(t, err)
+	trimmed := 0
+	for _, item := range restored.Transcript {
+		if core.TranscriptBodyDetailTrimmed(item.Body) {
+			trimmed++
+		}
+	}
+	if trimmed != 4 {
+		t.Fatalf("trimmed items = %d, want 4", trimmed)
+	}
+	archive, err := zip.OpenReader(prepared.Archive.Path)
+	requireNoError(t, err)
+	defer archive.Close()
+	var canonicalBytes uint64
+	found := false
+	for _, file := range archive.File {
+		if file.Name == "canonical/session.json" {
+			canonicalBytes = file.UncompressedSize64
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the archive has no canonical/session.json")
+	}
+	if canonicalBytes*5 >= uint64(fullBodyBytes) {
+		t.Fatalf("%d of %d", canonicalBytes, fullBodyBytes)
+	}
+	database, err := store.OpenConnectionReadOnly(store.DatabasePath())
+	requireNoError(t, err)
+	defer database.Close()
+	var bodyBytes uint64
+	requireNoError(t, database.QueryRow(
+		"SELECT sum(length(CAST(body_json AS BLOB))) FROM materialized_transcript_items WHERE session_id = ?1",
+		core.LatchRelaySession,
+	).Scan(&bodyBytes))
+	if bodyBytes*5 >= uint64(fullBodyBytes) {
+		t.Fatalf("%d of %d", bodyBytes, fullBodyBytes)
+	}
+
+	details := filepath.Join(dataDir, "tool-details", core.LatchRelaySession+".mjtd")
+	if _, err := os.Stat(details); err != nil {
+		t.Fatalf("the tool details were not written: %v", err)
+	}
+	requireNoError(t, store.DeleteSession(core.LatchRelaySession))
+	if _, err := os.Stat(details); err == nil {
+		t.Fatal("the tool details outlived the session")
+	}
 }
 
 // syncPeerScript is the Python peer the cross-target Move test puts between

@@ -650,10 +650,35 @@ pub enum AwsAddressSource {
     PrivateIp,
 }
 
+/// The operating system of an SSH host. Only a bare runtime may name
+/// `windows`; the one conversion that builds an execution plan rejects it on
+/// every other target kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshHostOs {
+    #[default]
+    Posix,
+    Windows,
+}
+
+impl SshHostOs {
+    pub const fn is_posix(&self) -> bool {
+        matches!(self, Self::Posix)
+    }
+
+    pub const fn is_windows(&self) -> bool {
+        matches!(self, Self::Windows)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshConnection {
     /// OpenSSH destination such as `builder.example.com` or an SSH config alias.
     pub host: String,
+    /// The host's operating system. `windows` is accepted only for a bare
+    /// runtime and reaches the host through `cmd.exe` and PowerShell.
+    #[serde(default, skip_serializing_if = "SshHostOs::is_posix")]
+    pub os: SshHostOs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -775,6 +800,29 @@ pub enum TargetTemplate {
 }
 
 impl TargetTemplate {
+    /// The SSH connection of an SSH runtime.
+    pub const fn ssh_connection(&self) -> Option<&SshConnection> {
+        match self {
+            Self::SshBare { ssh, .. }
+            | Self::SshPodman { ssh, .. }
+            | Self::SshDocker { ssh, .. }
+            | Self::SshAppleContainer { ssh, .. }
+            | Self::SshNitro { ssh, .. } => Some(ssh),
+            Self::LocalBare
+            | Self::LocalPodman { .. }
+            | Self::LocalDocker { .. }
+            | Self::AppleContainer { .. }
+            | Self::AwsEc2 { .. } => None,
+        }
+    }
+
+    /// The operating system of the host this runtime reaches over SSH
+    /// (`Posix` for every runtime that does not use SSH).
+    pub fn ssh_host_os(&self) -> SshHostOs {
+        self.ssh_connection()
+            .map_or_else(SshHostOs::default, |ssh| ssh.os)
+    }
+
     /// One availability rule for runtime kinds retained only to read history.
     pub fn launch_refusal(&self) -> Option<&'static str> {
         matches!(self, Self::AwsEc2 { .. }).then_some(super::LEGACY_EC2_TARGET_NOTICE)
@@ -909,6 +957,11 @@ impl TargetTemplate {
 
     pub(super) fn validate(&self, id: &str) -> Result<()> {
         validate_id("target template", id)?;
+        // Also refused where machines resolve into targets; this covers a
+        // template built another way.
+        if self.ssh_host_os().is_windows() && !matches!(self, Self::SshBare { .. }) {
+            bail!("target {id:?}: a Windows SSH machine runs a bare harness only");
+        }
         if matches!(
             self,
             Self::AppleContainer { .. } | Self::SshAppleContainer { .. } | Self::SshNitro { .. }

@@ -33,13 +33,16 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -783,28 +786,90 @@ func runLoggingPanics(parsed cli, logFile *string) error {
 // (as GOMAXPROCS) is measured when the daemon is ported.
 const maxRuntimeThreads = 16
 
-// run runs the parsed command and the bounded shutdown that follows. The
-// dashboard's startup update check and its detach notice run with the
-// dashboard, which is not ported.
+// run runs the parsed command and the bounded shutdown that follows.
 func run(parsed cli, logFile *string) error {
 	runtime := core.CurrentRuntime()
 	ctx := context.Background()
 	_, daemon := parsed.command.(commandDaemonRun)
-	result := runCommand(ctx, parsed.command, parsed.workspace, parsed.noSplash, logFile)
-	if daemon {
+	var updateNotice controller.StartupUpdateNotice
+	if opensWorkspaceDashboard(parsed.command) {
+		// Interactive dashboard startup is the one place an update may be
+		// checked, prompted for, and applied on every launch. The whole flow
+		// finishes before daemon startup and the TUI takes over the terminal;
+		// a successful upgrade never returns because the process re-execs. A
+		// failure is reported inside the dashboard, which starts regardless.
+		updateNotice = controller.StartupUpdateOutcomeDashboardNotice(controller.CheckPromptAndApply(ctx))
+	}
+	exit, result := runCommandExit(ctx, parsed.command, parsed.workspace, updateNotice, parsed.noSplash, logFile)
+	runtimeShutdownStarted := time.Now()
+	// A dashboard that detached, was interrupted, or hands the terminal to an
+	// upgraded executable has already drained durable mutations and restored
+	// its terminal.
+	var detached *string
+	finishedDashboard := false
+	if result == nil {
+		switch exit := exit.(type) {
+		case dashboardExitDetached:
+			notice := detachNotice(exit.sessions)
+			detached = &notice
+			finishedDashboard = true
+		case dashboardExitInterrupted, dashboardExitRestart:
+			finishedDashboard = true
+		}
+	}
+	switch {
+	case daemon:
 		shutdownDaemonRuntime(runtime)
-	} else {
+	case finishedDashboard:
+		// Do not let disposable blocking reads delay process exit.
+		shutdownDashboardRuntime(runtime)
+		if detached != nil {
+			fmt.Println(*detached)
+		}
+	default:
 		core.Shutdown(runtime, core.BlockingWorkAwait{}, runtimeShutdownGrace)
 	}
-	return result
+	logQuitTimings(runtimeShutdownStarted)
+	if result != nil {
+		return result
+	}
+	if restart, ok := exit.(dashboardExitRestart); ok {
+		return restart.resume.restart(restart.target)
+	}
+	return nil
 }
 
 // detachNotice is what a detaching terminal says it leaves behind: the
 // daemon, how many sessions it is still running, and the command that stops
-// them all. run prints it once the dashboard returns dashboardExitDetached,
-// which runCommand does not pass up yet.
+// them all. run prints it once the dashboard returns dashboardExitDetached.
 func detachNotice(sessions detachedSessions) string {
-	panic("unported: mj-cli/src/main.rs detach_notice")
+	stopAll := mjCommand("daemon stop --suspend-sessions")
+	switch sessions := sessions.(type) {
+	case detachedSessionsKnown:
+		if sessions.count == 0 {
+			return fmt.Sprintf(
+				"The Mjolnir daemon is still running with no active sessions. `%s` stops it.",
+				mjCommand("daemon stop"))
+		}
+		plural, verb := "s", ""
+		if sessions.count == 1 {
+			plural, verb = "", "s"
+		}
+		return fmt.Sprintf(
+			"The Mjolnir daemon is still running, and %d active session%s keep%s working; "+
+				"Mjolnir reattaches to them on your next invocation.\n"+
+				"`%s` suspends every session and stops the daemon.",
+			sessions.count, plural, verb, stopAll)
+	case detachedSessionsDaemonNotRunning:
+		return fmt.Sprintf(
+			"The Mjolnir daemon is not running. Sessions whose workers are still running "+
+				"keep working; `%s` suspends them.",
+			stopAll)
+	}
+	return fmt.Sprintf(
+		"Active sessions keep working; Mjolnir reattaches to them on your next invocation.\n"+
+			"`%s` suspends every session and stops the daemon.",
+		stopAll)
 }
 
 // mjCommand is an `mj` command line for this instance, for a message to
@@ -1190,31 +1255,13 @@ func stdinAndStdoutAreTerminals() bool {
 	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
 }
 
-// runCommand runs one parsed command. Rust returns the dashboard's
-// DashboardExit and takes the startup update notice (mj-controller's
-// StartupUpdateNotice); both belong to the dashboard, which is not ported, so
-// the Go declaration returns only the error until dashboard.rs is.
+// runCommand runs one parsed command that does not open the dashboard; the
+// ones that do (the dashboard, `go`, `simple` and the workspace manager) are
+// runCommandExit's, which runs the rest through this.
 func runCommand(ctx context.Context, parsed command, requestedWorkspace *string, noSplash bool, logFile *string) error {
-	// The dashboard, `go` and `simple` first ask a computer that never ran a
-	// daemon where it runs; the question belongs to the dashboard and runs
-	// with it.
 	switch parsed := parsed.(type) {
-	case nil:
-		return fmt.Errorf("the dashboard: %w", errNotPorted)
-	case commandGo:
-		if requestedWorkspace != nil {
-			return errors.New("mj go selects its workspace from the folder; omit --workspace")
-		}
-		return fmt.Errorf("mj go: %w", errNotPorted)
-	case commandSimple:
-		if requestedWorkspace != nil {
-			return errors.New("mj simple selects its workspace from the folder; omit --workspace")
-		}
-		return fmt.Errorf("mj simple: %w", errNotPorted)
 	case commandWorkspaces:
 		switch command := parsed.args.command.(type) {
-		case nil:
-			return fmt.Errorf("the dashboard's workspace manager: %w", errNotPorted)
 		case workspacesCommandList:
 			return workspacesList(ctx, command.args)
 		case workspacesCommandCreate:
@@ -1223,21 +1270,29 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandDaemon:
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
-		// daemon::run_daemon_process(parsed.args.launchID, logFile) is the
-		// daemon, which this build does not have.
-		return fmt.Errorf("mj daemon-run: %w", errNotPorted)
+		return runDaemonRun(ctx, parsed.args, logFile)
 	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
 		panic("internal command runs before anything else starts")
 	case commandMigrate:
-		return runMigrate(parsed.args)
+		return runMigrate(ctx, parsed.args)
 	case commandAcp:
-		return fmt.Errorf("mj acp: %w", errNotPorted)
+		workspace := parsed.args.workspace.or(requestedWorkspace)
+		if workspace == nil {
+			return workspaceRequired(ctx, "mj acp")
+		}
+		// A running daemon's list, or the store's when none runs, as for
+		// `mj new`: an unknown name is refused before anything is served
+		// and without starting a daemon (launch finding R6-2).
+		if err := refuseUnknownWorkspace(ctx, *workspace); err != nil {
+			return err
+		}
+		return acpServe(ctx, parsed.args, workspace)
 	case commandEc2:
 		forwarded, err := runWhereDaemonLives(ctx, daemonForwardedArgs(), false)
 		if err != nil || forwarded {
 			return err
 		}
-		return fmt.Errorf("mj ec2: %w", errNotPorted)
+		return runEc2(ctx, parsed.args)
 	case commandDoctor:
 		if parsed.args.command != nil {
 			return printSetupInstructions(parsed.args.command)
@@ -1250,7 +1305,17 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandSetup:
 		return printSetupInstructions(parsed.args.command)
 	case commandImport:
-		return fmt.Errorf("mj import: %w", errNotPorted)
+		workspaceID, err := resolveStoreWorkspace(ctx, parsed.args.workspace().or(requestedWorkspace))
+		if err != nil {
+			return err
+		}
+		imported, err := core.SpawnBlocking(func() error {
+			return importCommand(parsed.args, workspaceID)
+		}).Join(ctx)
+		if err != nil {
+			return fmt.Errorf("import task panicked: %w", err)
+		}
+		return imported
 	case commandRecover:
 		return runRecover(ctx, parsed.args)
 	case commandUpgradeContainer:
@@ -1298,7 +1363,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		}
 		return login(ctx, parsed.args)
 	case commandImage:
-		return fmt.Errorf("mj image: %w", errNotPorted)
+		return runImage(ctx, parsed.args)
 	case commandNew:
 		return newSession(ctx, parsed.args, parsed.args.workspace.or(requestedWorkspace))
 	case commandPrompt:
@@ -2191,7 +2256,147 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 // starts, keeps this client attached to the daemon while it runs, and
 // detaches when it returns.
 func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, openWorkspaceManager bool, goStart *dashboardGo, updateNotice controller.StartupUpdateNotice, noSplash bool) (dashboardExit, error) {
-	panic("unported: mj-cli/src/main.rs run_workspace_dashboard")
+	resume, err := loadUpgradeResume(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if resume != nil {
+		goStart = nil
+	}
+	interactive := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+	var clientID string
+	if resume != nil {
+		clientID = resume.ClientID
+	} else {
+		workspaceID, err := core.NewWorkspaceID()
+		if err != nil {
+			return nil, err
+		}
+		clientID = fmt.Sprintf("tui-%d-%s", os.Getpid(), workspaceID)
+	}
+	var goMode *tui.GoMode
+	goSetup := false
+	if goStart != nil {
+		mode := goStart.mode
+		goMode, goSetup = &mode, goStart.setup
+	}
+	var screen *dashboardScreen
+	if interactive && !noSplash && resume == nil && splashWanted() {
+		screen, err = enterDashboardScreen()
+		if err != nil {
+			return nil, err
+		}
+	}
+	var resumedWorkspace, requested *string
+	if resume != nil {
+		workspaceID := resume.WorkspaceID
+		resumedWorkspace = &workspaceID
+	} else if requestedWorkspace != nil {
+		name := *requestedWorkspace
+		requested = &name
+	}
+	// A JoinHandle cannot be aborted, so the startup runs under a context
+	// that ends with this function, which is Rust's loading.abort().
+	startupCtx, abortStartup := context.WithCancel(ctx)
+	defer abortStartup()
+	startup := core.Spawn(func() splashLoad[dashboardStartup] {
+		started, err := startDashboard(startupCtx, resumedWorkspace, requested, goMode, clientID, interactive)
+		return splashLoad[dashboardStartup]{value: started, err: err}
+	})
+	// The splash takes the terminal first and plays while startup runs. A
+	// terminal resuming after an upgrade goes straight back to work.
+	var started dashboardStartup
+	if screen != nil {
+		outcome, err := playUntilLoaded(screen, startup, func(started *dashboardStartup) chat.Color {
+			if started.loaded == nil {
+				return chat.ColorReset
+			}
+			return started.loaded.background()
+		})
+		if err != nil {
+			abortStartup()
+			screen.terminal.close()
+			return nil, err
+		}
+		switch outcome.kind {
+		case splashReady:
+			// The dashboard plays the rest of the splash while it starts.
+			started = outcome.value
+			screen.splash = outcome.playback
+		case splashFailed:
+			// Giving the terminal back first puts the error in the normal
+			// scrollback.
+			abortStartup()
+			screen.terminal.close()
+			return nil, outcome.err
+		default:
+			abortStartup()
+			screen.terminal.close()
+			return dashboardExitInterrupted{}, nil
+		}
+	} else {
+		loaded, err := startup.Join(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("dashboard startup task failed: %w", err)
+		}
+		if loaded.err != nil {
+			return nil, loaded.err
+		}
+		started = loaded.value
+	}
+	var startGo *dashboardGo
+	if started.goMode != nil {
+		startGo = &dashboardGo{mode: *started.goMode, setup: goSetup}
+	}
+
+	// Attach only once the dashboard is certain to run, so a startup that
+	// fails or is cancelled never leaves an attachment behind.
+	if err := started.http.Attach(ctx, clientID); err != nil {
+		if screen != nil {
+			screen.terminal.close()
+		}
+		return nil, err
+	}
+	attachmentCtx, cancelAttachment := context.WithCancel(ctx)
+	defer cancelAttachment()
+	attachment := MaintainAttachment(attachmentCtx, clientID)
+	var result dashboardExit
+	var runErr error
+	if started.loaded != nil {
+		if screen == nil {
+			screen, runErr = enterDashboardScreen()
+		}
+		if runErr == nil {
+			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, resume, updateNotice)
+		}
+	} else {
+		printNoninteractiveWelcome()
+		result = dashboardExitNormal{}
+	}
+	dashboardDropFinishedAt := time.Now()
+	// The detach below must run even when the caller's context has ended.
+	teardown := context.WithoutCancel(ctx)
+	attachmentShutdownStartedAt := time.Now()
+	cancelAttachment()
+	if _, err := attachment.Task.Join(teardown); err != nil {
+		slog.Warn("workspace attachment task failed", "error", err.Error())
+	}
+	attachmentShutdown := time.Since(attachmentShutdownStartedAt)
+	detachConnectStartedAt := time.Now()
+	var detachConnect, detachRequest time.Duration
+	currentDaemon, err := connectExistingHTTP(teardown)
+	detachConnect = time.Since(detachConnectStartedAt)
+	if err != nil {
+		slog.Warn("daemon unavailable while dashboard detached", "error", err.Error())
+	} else {
+		detachRequestStartedAt := time.Now()
+		if err := currentDaemon.Detach(teardown, clientID); err != nil {
+			slog.Warn("could not detach dashboard from workspace", "error", err.Error())
+		}
+		detachRequest = time.Since(detachRequestStartedAt)
+	}
+	recordAttachmentTeardown(dashboardDropFinishedAt, attachmentShutdown, detachConnect, detachRequest)
+	return result, runErr
 }
 
 func printNoninteractiveWelcome() {
@@ -2211,7 +2416,78 @@ type dashboardStartup struct {
 // startDashboard connects to the daemon, chooses the workspace, and loads
 // the store. It runs as its own task so the splash can animate meanwhile.
 func startDashboard(ctx context.Context, resumedWorkspace, requestedWorkspace *string, goMode *tui.GoMode, clientID string, interactive bool) (dashboardStartup, error) {
-	panic("unported: mj-cli/src/main.rs start_dashboard")
+	daemon, err := ConnectOrStart(ctx)
+	if err != nil {
+		return dashboardStartup{}, err
+	}
+	defer daemon.Close()
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return dashboardStartup{}, err
+	}
+	workspaces, err := api.ListWorkspaces(ctx)
+	if err != nil {
+		return dashboardStartup{}, err
+	}
+	var selected string
+	switch {
+	case resumedWorkspace != nil && slices.ContainsFunc(workspaces, func(workspace core.WorkspaceRecord) bool {
+		return workspace.ID == *resumedWorkspace
+	}):
+		selected = *resumedWorkspace
+	case goMode != nil:
+		selected, err = resolveGoWorkspace(ctx, api, goMode)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+	case requestedWorkspace != nil:
+		wanted := strings.ToLower(strings.TrimSpace(*requestedWorkspace))
+		index := slices.IndexFunc(workspaces, func(candidate core.WorkspaceRecord) bool {
+			return strings.ToLower(candidate.Name) == wanted
+		})
+		if index < 0 {
+			return dashboardStartup{}, unknownWorkspace(*requestedWorkspace, workspaces)
+		}
+		selected = workspaces[index].ID
+	case len(workspaces) > 0:
+		// The listing is alphabetical; reopen the most recently opened one.
+		// max_by_key keeps the last of equally recent ones.
+		latest := workspaces[0]
+		for _, candidate := range workspaces[1:] {
+			if candidate.LastOpenedAt >= latest.LastOpenedAt {
+				latest = candidate
+			}
+		}
+		selected = latest.ID
+	default:
+		name, err := suggestedWorkspaceName(workspaces)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		created, err := api.CreateWorkspace(ctx, name)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		selected = created.ID
+	}
+	if err := api.TouchWorkspace(ctx, selected); err != nil {
+		return dashboardStartup{}, err
+	}
+	var loaded *loadedDashboard
+	if interactive {
+		// Listed again: choosing may have created a workspace.
+		startupWorkspaces, err := api.ListWorkspaces(ctx)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		startup, err := api.DashboardStartup(ctx, clientID, selected)
+		if err != nil {
+			return dashboardStartup{}, err
+		}
+		dashboard := loadedDashboardFromDaemon(selected, clientID, startupWorkspaces, startup)
+		loaded = &dashboard
+	}
+	return dashboardStartup{http: api, goMode: goMode, loaded: loaded}, nil
 }
 
 // resolveStoreWorkspace is the id of the workspace requested by name, or of
@@ -2687,11 +2963,24 @@ func daemonForwardedArgs() []string {
 // fingerprints before and after so it can tell the operator whether anything
 // changed.
 //
-// The daemon-local login installs mj-controller's termination coordinator
-// and runs mj-controller's harness_login, neither of which the Go build has
-// yet.
+// The daemon-local login installs the termination coordinator for login, so
+// a signal cancels the login's preparation instead of ending the process.
 func login(ctx context.Context, args loginArgs) error {
-	return loginInner(ctx, args)
+	cancellation := context.Background()
+	var coordinator *targets.Coordinator
+	if args.daemonLocal {
+		coordinator = targets.CoordinatorInstallLogin()
+		cancellation = coordinator.Token()
+	}
+	// with_preparation_cancellation owns the token: it is cancelled when the
+	// login ends, whatever the outcome.
+	token, endPreparation := context.WithCancel(cancellation)
+	err := loginInner(core.WithPreparationCancellation(ctx, token), args)
+	endPreparation()
+	if coordinator != nil {
+		coordinator.FinishLogin()
+	}
+	return err
 }
 
 // loginInner signs in with only the configuration and the profile's own
@@ -2706,10 +2995,22 @@ func loginInner(ctx context.Context, args loginArgs) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := config.Profiles[profileID]; !ok {
+	profile, ok := config.Profiles[profileID]
+	if !ok {
 		return fmt.Errorf("unknown profile %s; configured profiles: %s", core.RustDebugString(profileID), profileIDs(&config))
 	}
-	return fmt.Errorf("mj login: signing in runs mj-controller's harness login: %w", errNotPorted)
+	status, err := accounts.Login(ctx, profileID, &profile, accounts.LoginOptions{
+		SetupToken: args.setupToken,
+		CLI:        args.cli,
+		Method:     args.method,
+	})
+	if err != nil {
+		return err
+	}
+	if status != 0 {
+		os.Exit(status)
+	}
+	return nil
 }
 
 // profileIDs is the enabled profiles' ids, comma separated.
@@ -2854,10 +3155,15 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for
-// the platform. mj-setup is not ported, so it says so.
+// the platform.
 func printSetupInstructions(parsed doctorCommand) error {
 	instructions := parsed.(doctorCommandInstructions)
-	return fmt.Errorf("mj doctor instructions --platform %s: the instructions are mj-setup's: %w", instructions.platform, errNotPorted)
+	platform := setup.InstructionsPlatformLinux
+	if instructions.platform == setupPlatformMacos {
+		platform = setup.InstructionsPlatformMacos
+	}
+	fmt.Print(setup.SetupInstructions(platform))
+	return nil
 }
 
 // catalogWait is how long doctor waits for the daemon to report one
@@ -2865,15 +3171,117 @@ func printSetupInstructions(parsed doctorCommand) error {
 // reported as not checked.
 const catalogWait = 10 * time.Second
 
-// doctor_catalogs (the catalogues each enabled profile advertises, read from
-// a daemon that is already running; doctor never starts one) returns
-// mj-setup's doctor::Catalogs and is declared when mj-setup is ported.
+// doctorCatalogs is the catalogues each enabled profile advertises, read
+// from a daemon that is already running. Doctor never starts one: it is a
+// diagnostic, and the answer "not checked" is accurate when nothing has
+// discovered the models.
+func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
+	ids := setup.CatalogProfileIDs(config)
+	if len(ids) == 0 {
+		return setup.CatalogsRead{Value: map[string]sessionruntime.Result[core.ProfileConfig]{}}
+	}
+	connecting, cancel := context.WithTimeout(ctx, catalogWait)
+	api, err := apiClientConnectRunning(connecting)
+	cancel()
+	if err != nil {
+		return setup.CatalogsNotChecked{Value: "no running Mjolnir daemon reported the models"}
+	}
+	read := make([]sessionruntime.Result[core.ProfileConfig], len(ids))
+	var reading sync.WaitGroup
+	for index, id := range ids {
+		reading.Add(1)
+		go func() {
+			defer reading.Done()
+			asking, cancel := context.WithTimeout(ctx, catalogWait)
+			defer cancel()
+			choices, err := api.models(asking, id, nil, true, false)
+			switch {
+			case err == nil:
+				read[index] = sessionruntime.Result[core.ProfileConfig]{Value: choices}
+			case errors.Is(asking.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+				read[index] = sessionruntime.Result[core.ProfileConfig]{Err: fmt.Errorf(
+					"its models were still being discovered after %d seconds", uint64(catalogWait/time.Second))}
+			default:
+				read[index] = sessionruntime.Result[core.ProfileConfig]{Err: err}
+			}
+		}()
+	}
+	reading.Wait()
+	catalogs := make(map[string]sessionruntime.Result[core.ProfileConfig], len(ids))
+	for index, id := range ids {
+		catalogs[id] = read[index]
+	}
+	return setup.CatalogsRead{Value: catalogs}
+}
 
-// doctor runs `mj doctor`'s prerequisite checks, which are mj-setup's. Its
-// "daemon.ancestry" warning (core.DaemonAncestryWarning for a running host
-// daemon with a worker ancestor) lands with them.
+// doctor runs `mj doctor`'s prerequisite checks and reports them.
 func doctor(ctx context.Context, args doctorArgs) error {
-	return fmt.Errorf("mj doctor: the prerequisite checks are mj-setup's: %w", errNotPorted)
+	checks := setup.RunCurrent(setup.DoctorOptions{Smoke: args.smoke})
+	// An unreadable configuration is already reported by the checks above.
+	if config, err := core.ConfigLoadFrom(core.ConfigPath()); err == nil {
+		catalogs := doctorCatalogs(ctx, &config)
+		checks = append(checks, setup.CatalogChecks(&config, catalogs)...)
+	}
+	if api, err := apiClientConnectRunning(ctx); err == nil {
+		failures, err := api.profileLoginErrors(ctx)
+		if err == nil {
+			checks = append(checks, setup.LoginChecks(failures)...)
+		} else {
+			checks = append(checks, setup.DoctorCheck{
+				ID:     "harness.logins",
+				Title:  "Profile login status",
+				Status: setup.CheckStatusWarning,
+				Detail: fmt.Sprintf("The running daemon did not report profile login status: %v", err),
+			})
+		}
+	}
+	if ancestry, ok := daemonAncestryCheck(ctx); ok {
+		checks = append(checks, ancestry)
+	}
+	if args.json {
+		if checks == nil {
+			checks = []setup.DoctorCheck{}
+		}
+		encoded, err := core.SerdeJSONPretty(checks)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(encoded))
+	} else if err := setup.RenderHuman(checks, os.Stdout); err != nil {
+		return err
+	}
+	if setup.AllReady(checks) {
+		return nil
+	}
+	return doctorFailure(args.json)
+}
+
+// daemonAncestryCheck warns about a running host daemon that is a
+// descendant of a session's worker, which stopping that session can stop.
+func daemonAncestryCheck(ctx context.Context) (setup.DoctorCheck, bool) {
+	daemon, err := client.ConnectManagement(ctx)
+	if err != nil {
+		return setup.DoctorCheck{}, false
+	}
+	defer daemon.Close()
+	status, err := daemon.Status(ctx)
+	if err != nil {
+		return setup.DoctorCheck{}, false
+	}
+	identity, err := daemon.Identity(ctx)
+	if err != nil || identity.Placement.Kind != client.DaemonPlacementKindHost {
+		return setup.DoctorCheck{}, false
+	}
+	worker, found := core.FindWorkerAncestor(status.Pid)
+	if !found {
+		return setup.DoctorCheck{}, false
+	}
+	return setup.DoctorCheck{
+		ID:     "daemon.ancestry",
+		Title:  "Daemon ancestry",
+		Status: setup.CheckStatusWarning,
+		Detail: core.DaemonAncestryWarning(&worker),
+	}, true
 }
 
 // doctorFailure is doctor's closing error. The human report already prints
@@ -2888,63 +3296,3 @@ func doctorFailure(json bool) error {
 
 // Rust re-exports mj_core::state::short_id here as the prefix every message
 // uses when it names a session; Go callers use core.ShortID.
-
-// terminalGuard owns the terminal while a dashboard runs: raw mode, the
-// alternate screen, mouse capture, bracketed paste, unambiguous key
-// reporting where the terminal supports it, and the window title. Rust draws
-// through ratatui over crossterm; the Charm terminal handle it holds in Go is
-// chosen when the dashboard is ported, so until then the guard refuses to
-// take the terminal rather than half-own it.
-type terminalGuard struct {
-	// noticeOwnership keeps notices off stderr for the whole life of the
-	// guard: claimed before raw mode is enabled, released after the terminal
-	// is restored.
-	noticeOwnership     *terminalNoticeOwnership
-	keyboardEnhancement bool
-	// title is the window title last written, so it is only rewritten when
-	// it changes and cleared on exit only if it was ever set.
-	title *string
-}
-
-// errTerminalNotPorted is why the guard does not take the terminal.
-var errTerminalNotPorted = fmt.Errorf("the dashboard's terminal: %w", errNotPorted)
-
-// terminalGuardEnter takes the terminal (TerminalGuard::enter). The first
-// entry asks the terminal for its background before anything reads input.
-func terminalGuardEnter() (*terminalGuard, error) {
-	return nil, errTerminalNotPorted
-}
-
-// draw draws one frame as a synchronized update (DEC mode 2026), so a
-// terminal applies the frame as a whole; terminals without the mode ignore
-// it.
-func (g *terminalGuard) draw(render func(*chat.Frame)) error {
-	return errTerminalNotPorted
-}
-
-// ringBell rings the terminal bell. Terminals, multiplexers, and SSH clients
-// pass BEL through, which is what makes it the one signal that works
-// everywhere.
-func (g *terminalGuard) ringBell() error {
-	return errTerminalNotPorted
-}
-
-// setTitle sets the terminal window title, writing only when it changed.
-func (g *terminalGuard) setTitle(title string) error {
-	return errTerminalNotPorted
-}
-
-// copyToTerminalClipboard hands text to the terminal's own clipboard with
-// OSC 52, the path that works over SSH and inside multiplexers, where the
-// desktop clipboard the process can reach is the wrong machine's.
-func (g *terminalGuard) copyToTerminalClipboard(text string) error {
-	return errTerminalNotPorted
-}
-
-// close restores the terminal (Rust's Drop), then lets notices reach stderr
-// again. A guard that never took the terminal has nothing to restore.
-func (g *terminalGuard) close() {
-	if g.noticeOwnership != nil {
-		g.noticeOwnership.Close()
-	}
-}

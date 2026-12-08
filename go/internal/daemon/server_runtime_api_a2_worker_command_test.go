@@ -1,0 +1,413 @@
+// Tests of mj-daemon/src/server_runtime/api/tests.rs for the worker-command
+// path of api.rs (worker_command_staging, should_stage_control_worker,
+// install_renewed_session_github_token, worker_command, export_patch and
+// bundle), as of Rust 1087a9799.
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// apiTestsModule is `module_path!()` of server_runtime/api/tests.rs.
+const apiTestsModule = "mj_daemon::server_runtime::api::tests"
+
+const workerCommandTestSession = "0123456789abcdef0123456789abcdef"
+
+func localBareLayout(workerRoot string) controller.SessionExportLayout {
+	return controller.SessionExportLayout{
+		Backend:           core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot},
+		WorkspaceRoot:     "",
+		PrimaryRepository: "project",
+		Repositories:      nil,
+		ReportRoot:        "",
+		ManagedWorktree:   nil,
+	}
+}
+
+func skipWithoutUnix(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the worker stand-ins are shell scripts (cfg(unix))")
+	}
+}
+
+// controlStager is the `Stager` of these tests: it installs `script` as the
+// root's `hel-control` and counts how often it is asked.
+type controlStager struct {
+	script      string
+	createsRoot bool
+	staged      *atomic.Int64
+}
+
+func (s controlStager) StageControlWorker(_ core.CommandExecutor, _ *core.TargetsTargetLocator, _ string, root string) error {
+	s.staged.Add(1)
+	if s.createsRoot {
+		if err := os.MkdirAll(root, 0o777); err != nil {
+			return err
+		}
+	}
+	core.InstallScriptOnlyFake(root, "hel-control", s.script)
+	return nil
+}
+
+func exportErrorReason(t *testing.T, err error) (string, bool) {
+	t.Helper()
+	var refused server.ExportErrorRefused
+	if errors.As(err, &refused) {
+		return refused.Message, true
+	}
+	return "", false
+}
+
+func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *testing.T) {
+	skipWithoutUnix(t)
+	run := func(controlScript string) (result []byte, resultErr error, staged int64, untouched bool) {
+		directory := t.TempDir()
+		workerRoot := filepath.Join(directory, workerCommandTestSession)
+		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		const oldHel = "#!/bin/sh\necho 'error: unrecognized subcommand' >&2\nexit 2\n"
+		core.InstallScriptOnlyFake(workerRoot, "hel", oldHel)
+		layout := localBareLayout(workerRoot)
+		count := new(atomic.Int64)
+		stager := controlStager{script: controlScript, staged: count}
+		result, resultErr = workerCommandStaging(t.Context(), layout, workerCommandTestSession, []string{"bundle"}, "session bundle", nil, stager)
+		script, err := os.ReadFile(filepath.Join(workerRoot, "hel.script"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result, resultErr, count.Load(), string(script) == oldHel
+	}
+
+	result, err, staged, untouched := run("#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(result), "/hel-control.script") {
+		t.Errorf("the staged control worker ran the command: %q", result)
+	}
+	if staged != 1 || !untouched {
+		t.Errorf("(staged, untouched) = (%d, %v), want (1, true)", staged, untouched)
+	}
+
+	// A staged worker that does not know the subcommand either is not asked
+	// again: the caller is told to resume, and nothing loops.
+	_, err, staged, untouched = run("#!/bin/sh\nexit 2\n")
+	reason, refused := exportErrorReason(t, err)
+	if !refused {
+		t.Fatalf("expected an upgrade refusal, got %#v", err)
+	}
+	if !strings.Contains(reason, "resume the session to upgrade") {
+		t.Errorf("%s", reason)
+	}
+	if staged != 1 || !untouched {
+		t.Errorf("(staged, untouched) = (%d, %v), want (1, true)", staged, untouched)
+	}
+}
+
+// An absent `hel` reports a local `NotFound` error, while a remote root
+// reports 127 through its shell. Both mean the same thing, and both must
+// stage the current build's control worker beside the root and rerun.
+func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
+	skipWithoutUnix(t)
+	runCase := func(missingRoot bool, hel string) ([]byte, error, int64) {
+		directory := t.TempDir()
+		workerRoot := filepath.Join(directory, workerCommandTestSession)
+		if !missingRoot {
+			if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			core.InstallScriptOnlyFake(workerRoot, "hel", hel)
+		}
+		layout := localBareLayout(workerRoot)
+		count := new(atomic.Int64)
+		stager := controlStager{script: "#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n", createsRoot: true, staged: count}
+		result, err := workerCommandStaging(t.Context(), layout, workerCommandTestSession, []string{"bundle"}, "session bundle", nil, stager)
+		return result, err, count.Load()
+	}
+
+	for _, testCase := range []struct {
+		missingRoot bool
+		hel         string
+	}{{true, ""}, {false, "#!/bin/sh\nexit 127\n"}} {
+		result, err, staged := runCase(testCase.missingRoot, testCase.hel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(string(result), "/hel-control.script") {
+			t.Errorf("the staged control worker ran the command: %q", result)
+		}
+		if staged != 1 {
+			t.Errorf("staged = %d, want 1", staged)
+		}
+	}
+
+	// A transport failure on a remote target is not proof that its `hel` is
+	// missing: only a local failed lookup stages.
+	missing := func() sessionruntime.Result[core.CommandOutput] {
+		return sessionruntime.Result[core.CommandOutput]{Err: fmt.Errorf("no such file: %w", fs.ErrNotExist)}
+	}
+	remote := core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &core.SshTarget{Destination: "builder", SSHArgs: []string{}},
+		Workspace: ".local/share/hel/workspaces/x",
+		WorkerID:  nil,
+	}
+	if shouldStageControlWorker(&remote, missing()) {
+		t.Error("a remote transport failure must not stage")
+	}
+	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/workers/x"}
+	if !shouldStageControlWorker(&local, missing()) {
+		t.Error("a local failed lookup must stage")
+	}
+}
+
+// A root kept for an `Error` session can lose its `hel`. `mj fetch` must
+// stage the control worker there and read through it, with a fresh spool for
+// the retried command.
+func TestAFetchFromARootWithoutHelStagesTheControlWorker(t *testing.T) {
+	skipWithoutUnix(t)
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	directory := t.TempDir()
+	checkout := filepath.Join(directory, "checkout")
+	if err := os.MkdirAll(checkout, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	workerRoot := filepath.Join(directory, "worker roots", workerCommandTestSession)
+	session := store.CheckpointTestSession(workerCommandTestSession)
+	session.State = core.SessionStateError
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	session.TargetTemplateID = "local-bare"
+	session.ProjectDirectory = &checkout
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+
+	count := new(atomic.Int64)
+	stager := controlStager{
+		script:      "#!/bin/sh\nprintf '%s\\n' '{\"kind\":\"file\",\"path\":\"/w/out\",\"length\":5}'\nprintf 'hello'\n",
+		createsRoot: true,
+		staged:      count,
+	}
+	fetched, err := readWithStager(t.Context(), workerCommandTestSession, "out", checkpoint.FetchModeContent, stager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fetched.Close()
+	if fetched.Kind != checkpoint.FetchedKindFile {
+		t.Errorf("kind = %v", fetched.Kind)
+	}
+	if fetched.Path != "/w/out" {
+		t.Errorf("path = %q", fetched.Path)
+	}
+	if fetched.Len() != 5 {
+		t.Errorf("len = %d", fetched.Len())
+	}
+	content, err := io.ReadAll(fetched.Reader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "hello" {
+		t.Errorf("content = %q", content)
+	}
+	if count.Load() != 1 {
+		t.Errorf("staged = %d, want 1", count.Load())
+	}
+}
+
+// noActorBackend is the `NoActor` of the Rust test: no session is managed.
+type noActorBackend struct{}
+
+func (noActorBackend) Session(_ context.Context, sessionID string) (client.SessionHandle, error) {
+	return client.SessionHandle{}, fmt.Errorf("session %s is not managed", sessionID)
+}
+
+func (noActorBackend) FindSession(context.Context, string) (*client.SessionHandle, error) {
+	return nil, nil
+}
+
+// A session in `Error` keeps its target and worker root but has no actor. A
+// renewed export token must land in that root rather than fail as unmanaged.
+func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) {
+	skipWithoutUnix(t)
+	directory := t.TempDir()
+	root := filepath.Join(directory, "workers", workerCommandTestSession)
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	layout := localBareLayout(root)
+	sessions := client.NewSessionControl(noActorBackend{})
+	if err := installRenewedSessionGithubToken(t.Context(), &sessions, workerCommandTestSession, &layout, "github_app_token"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := os.ReadFile(filepath.Join(root, "github-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(token) != "github_app_token\n" {
+		t.Errorf("token file = %q", token)
+	}
+	info, err := os.Stat(filepath.Join(root, "github-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("token file mode = %o", info.Mode().Perm())
+	}
+}
+
+// stoppedExports is the `StoppedWithLocator` and `Stopped` of the Rust tests:
+// an export runtime that knows one session record and takes no checkpoint.
+type stoppedExports struct {
+	ExportRuntime
+	record core.SessionRecord
+}
+
+func (s stoppedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
+	if sessionID == s.record.ID {
+		return s.record, true
+	}
+	return core.SessionRecord{}, false
+}
+
+// The default `checkpoint_for_export`: the record as it is, with no archive.
+func (s stoppedExports) CheckpointForExport(_ context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
+	return record, nil, nil
+}
+
+// A stopped session whose cleanup is deferred keeps its locator. Its work is
+// in the checkpoint, so a patch export reads that instead of addressing a
+// target that no longer runs it, and a stopped session with nothing saved is
+// told so rather than told to export a bundle.
+func TestAStoppedSessionsPatchExportReadsItsCheckpointEvenWithALocator(t *testing.T) {
+	record := store.CheckpointTestSession("stopped-1")
+	record.State = core.SessionStateStopped
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/nonexistent/worker-root"}
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedExports{record: record})
+	_, err := backend.ExportPatch(t.Context(), "stopped-1")
+	reason, refused := exportErrorReason(t, err)
+	if !refused {
+		t.Fatalf("expected a refusal naming the missing checkpoint, got %#v", err)
+	}
+	if !strings.Contains(reason, "no checkpoint") {
+		t.Errorf("%s", reason)
+	}
+	if strings.Contains(reason, "bundle") {
+		t.Errorf("%s", reason)
+	}
+	_, err = backend.ExportPatch(t.Context(), "unknown")
+	reason, refused = exportErrorReason(t, err)
+	if !refused {
+		t.Fatalf("expected a refusal, got %#v", err)
+	}
+	if !strings.Contains(reason, "unknown session") {
+		t.Errorf("%s", reason)
+	}
+}
+
+// A live export runs a worker command on the target. When its request is
+// dropped (the client left, or the daemon is stopping) that command must stop
+// at once rather than run on to its five-minute timeout.
+// Hard-won: review of b5c722d: dropped live export requests left their target Git/SSH subprocess running.
+func TestADroppedLiveExportRequestStopsItsWorkerCommand(t *testing.T) {
+	skipWithoutUnix(t)
+	directory := t.TempDir()
+	// The worker root is named for its session.
+	workerRoot := filepath.Join(directory, workerCommandTestSession)
+	if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(workerRoot, "pid")
+	core.InstallScriptOnlyFake(workerRoot, "hel", fmt.Sprintf("#!/bin/sh\necho $$ > '%s'\nexec sleep 300\n", pidFile))
+	layout := localBareLayout(workerRoot)
+	request, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type finished struct {
+		output []byte
+		err    error
+	}
+	done := make(chan finished, 1)
+	go func() {
+		output, err := workerCommand(request, layout, workerCommandTestSession, []string{"diff"}, "session diff")
+		done <- finished{output, err}
+	}()
+	started := time.Now()
+	var pid uint32
+	for pid == 0 {
+		select {
+		case ended := <-done:
+			t.Fatalf("the command ended before it was dropped: %v", ended.err)
+		default:
+		}
+		if time.Since(started) >= 30*time.Second {
+			t.Fatal("no command started")
+		}
+		if text, err := os.ReadFile(pidFile); err == nil {
+			if parsed, err := strconv.ParseUint(strings.TrimSpace(string(text)), 10, 32); err == nil {
+				pid = uint32(parsed)
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !client.ProcessIsAlive(pid) {
+		t.Fatal("the worker command is not running")
+	}
+	cancel()
+	deadline := time.Now().Add(20 * time.Second)
+	for client.ProcessIsAlive(pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("the worker command outlived its request")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A bundle of a session with no checkout comes from its stored checkpoint,
+// rebuilt in a scratch checkout, even when the session keeps a locator while
+// its cleanup is deferred (#1674). A live session's bundle is written by Git
+// on its target and never reads a checkpoint.
+func TestAStoppedSessionsBundleExportReadsItsStoredCheckpoint(t *testing.T) {
+	record := store.CheckpointTestSession("stopped-1")
+	record.State = core.SessionStateStopped
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/nonexistent/worker-root"}
+	record.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/nonexistent/checkpoint.hel.zip",
+		Sha256:        strings.Repeat("0", 64),
+		CreatedAt:     "2026-08-14T12:00:00Z",
+		EventFrontier: 0,
+	}
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedExports{record: record})
+	_, err := backend.Bundle(t.Context(), "stopped-1")
+	reason, refused := exportErrorReason(t, err)
+	if !refused {
+		t.Fatalf("expected the stored checkpoint to be read, got %#v", err)
+	}
+	if !strings.Contains(reason, "checkpoint archive") {
+		t.Errorf("%s", reason)
+	}
+}

@@ -117,7 +117,8 @@ test('a release publishes its version image and leaves :latest to master', () =>
 // publication steps remain unreachable from its dispatch input.
 test('preflight packages every deliverable without dispatching publication', () => {
   assert.match(release, /preflight_tag:/);
-  assert.match(release, /if: inputs\.preflight_tag != '' \|\| needs\.verify-version\.outputs\.publish_release == 'true'/);
+  // Publishing is gated on the planner output, which is false for a preflight.
+  assert.match(release, /- name: Publish release\n        if: needs\.verify-version\.outputs\.publish_release == 'true'/);
   assert.match(release, /publish: \$\{\{ inputs\.preflight_tag && 'false' \|\| 'true' \}\}/);
   assert.match(release, /name: Package crates preflight/);
   assert.match(release, /name: Package npm preflight/);

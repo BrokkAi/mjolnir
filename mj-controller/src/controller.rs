@@ -862,6 +862,35 @@ fn selected_host_container_size(
 }
 
 impl Controller {
+    /// Refuse `operation` for a session that runs on a Windows host, or for a
+    /// move or resume toward one (`destination`), before anything is
+    /// mutated or probed. A Windows worker cannot yet checkpoint, suspend,
+    /// resume or move, and their POSIX commands would only fail later.
+    pub fn ensure_supported_on_windows_target(
+        &self,
+        session_id: &str,
+        destination: Option<&str>,
+        operation: &str,
+    ) -> Result<()> {
+        let source_is_windows = self
+            .state
+            .sessions
+            .get(session_id)
+            .and_then(|session| session.target_runtime.as_deref())
+            .is_some_and(|runtime| runtime.host_os().is_windows());
+        let destination_is_windows = destination
+            .and_then(|target| self.config.targets.get(target))
+            .is_some_and(|template| template.ssh_host_os().is_windows());
+        if source_is_windows || destination_is_windows {
+            // The person asked for it, so they are told why it cannot run.
+            return Err(mj_core::refusal::Refusal::unusable(format!(
+                "{operation} is not yet supported on Windows targets"
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
     pub fn load() -> Result<Self> {
         let (config, state) = crate::database::load_config_and_state()?;
         Ok(Self { config, state })
@@ -1164,11 +1193,34 @@ impl Controller {
         if create_managed_worktree == Some(true) && !is_bare_project_target(template) {
             bail!("managed worktree creation requires a bare Git project");
         }
+        if template.ssh_host_os().is_windows() {
+            // Before any session record: a harness with no Windows launch
+            // would otherwise fail only when the worker starts.
+            mj_core::harness_runtime::windows_ambient_launch(
+                profile.kind,
+                mj_core::config::ExecutionPolicy::ConfiguredApprovals,
+            )
+            .map_err(|error| mj_core::refusal::Refusal::unusable(error.to_string()))?;
+        }
+        if template.ssh_host_os().is_windows() && (branch.is_some() || launch_base.is_some()) {
+            return Err(mj_core::refusal::Refusal::unusable(
+                "a Windows target runs in the selected checkout (managed clones are not yet \
+                 supported, #1791), so `branch` and `base` cannot choose its starting revision",
+            )
+            .into());
+        }
+        if create_managed_worktree == Some(true) && template.ssh_host_os().is_windows() {
+            return Err(mj_core::refusal::Refusal::unusable(
+                "a managed clone is not yet supported on Windows targets (#1791); \
+                 omit `create_managed_worktree` to run in the selected checkout",
+            )
+            .into());
+        }
         if project_directory.is_some() != is_bare_project_target(template) {
             bail!("raw project directories require a bare target, and bare targets require one");
         }
         if let Some(path) = &project_directory {
-            targets::validate_bare_project_path(path)?;
+            targets::validate_bare_project_path(template.ssh_host_os(), path)?;
         }
         let bundle = project_directory
             .is_none()
@@ -1251,12 +1303,17 @@ impl Controller {
         };
         // The choice is stored as requested. The automatic rules apply at
         // every launch; this reports what they do to this one.
-        let review_notice = mj_core::review::settings::automatic_review_off(
-            &self.config.review,
-            review.as_ref(),
-            plain_directory,
-        )
-        .map(mj_core::review::settings::AutomaticReviewOff::notice);
+        let review_notice = if let Some(notice) = worktree::direct_checkout_notice(template) {
+            // The one notice a Windows session gets; it also says there is no review gate.
+            Some(notice)
+        } else {
+            mj_core::review::settings::automatic_review_off(
+                &self.config.review,
+                review.as_ref(),
+                plain_directory,
+            )
+            .map(mj_core::review::settings::AutomaticReviewOff::notice)
+        };
         validate_resource_allocation(template, resource_allocation.as_ref())?;
         let selected_container_size =
             selected_host_container_size(template, resource_allocation.as_ref())
@@ -1330,7 +1387,8 @@ impl Controller {
             project_directory,
             managed_worktree: None,
             review: review.map(Box::new),
-            no_project_memory,
+            // A Windows worker has no project-memory endpoint to sync.
+            no_project_memory: no_project_memory || template.ssh_host_os().is_windows(),
             no_github_events,
             no_github_credentials: no_github_credentials || !self.config.github.session_credentials,
             target_template_id: target_id.to_string(),

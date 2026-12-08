@@ -926,7 +926,9 @@ func SpawnImageRefresher(config func() core.Config, report func(ImageRefreshRepo
 				defer interval.Stop()
 				tick = interval.C
 			}
-			refreshImages(cancellation, config(), report, lastFailures, appleContainerSettled, cancellation)
+			// Hosts finish before the pass returns, as Rust joins them: a pull the
+			// cancellation stops is awaited, never left running past shutdown.
+			refreshImages(context.Background(), config(), report, lastFailures, appleContainerSettled, cancellation)
 		}
 	})
 }

@@ -76,10 +76,12 @@ mod prewarm;
 pub use install::*;
 pub use prewarm::{prewarm_profile_content, shared_content_ssh};
 mod store;
+mod windows;
 use store::*;
 pub use store::{
     install_session_executable, install_worker_binary, prestage_host_container_worker, store_root,
 };
+pub use windows::windows_host;
 mod microvm;
 pub use microvm::ensure_microvm_engine;
 mod upgrade;

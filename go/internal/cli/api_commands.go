@@ -1921,26 +1921,30 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 	if chosenWorkspace == nil {
 		knownEmpty := listedOK && len(listed) == 0
 		if local {
-			if _, err := folder(); err == nil {
-				// go.rs's inferred_workspace reads the folder's saved
-				// workspace binding; the Go build does not have it yet.
-				return nil, "", nil, nil, nil, fmt.Errorf("choosing the workspace from the current folder (go.rs's project bindings): %w; pass --workspace NAME", errNotPorted)
+			if directory, folderErr := folder(); folderErr == nil {
+				inferred, err := inferredWorkspace(ctx, listed, directory)
+				if err != nil {
+					return nil, "", nil, nil, nil, err
+				}
+				chosenWorkspace = inferred
 			}
 		}
-		switch {
-		case len(listed) == 1:
-			id := listed[0].ID
-			chosenWorkspace = &id
-		case knownEmpty:
-			open = append(open, "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)")
-		case len(listed) == 0:
-			open = append(open, "--workspace NAME (see `mj workspaces`)")
-		default:
-			names := make([]string, 0, len(listed))
-			for _, workspace := range listed {
-				names = append(names, workspace.Name)
+		if chosenWorkspace == nil {
+			switch {
+			case len(listed) == 1:
+				id := listed[0].ID
+				chosenWorkspace = &id
+			case knownEmpty:
+				open = append(open, "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)")
+			case len(listed) == 0:
+				open = append(open, "--workspace NAME (see `mj workspaces`)")
+			default:
+				names := make([]string, 0, len(listed))
+				for _, workspace := range listed {
+					names = append(names, workspace.Name)
+				}
+				open = append(open, fmt.Sprintf("--workspace NAME (one of: %s)", strings.Join(names, ", ")))
 			}
-			open = append(open, fmt.Sprintf("--workspace NAME (one of: %s)", strings.Join(names, ", ")))
 		}
 	}
 	chosenDirectory := args.projectDirectory
@@ -3379,14 +3383,44 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 			return fmt.Sprintf("restored %s into %s", restoring, response.SessionID)
 		})
 	case sessionwiki.WikiContinuationImport:
-		if args.workspaceID == nil {
-			if _, err := resolveStoreWorkspace(ctx, args.workspace.name); err != nil {
+		var workspaceID string
+		if args.workspaceID != nil {
+			workspaceID = *args.workspaceID
+		} else {
+			resolved, err := resolveStoreWorkspace(ctx, args.workspace.name)
+			if err != nil {
 				return err
 			}
+			workspaceID = resolved
 		}
-		// The import is import.rs's import_named_native_session, which the
-		// Go build does not have yet.
-		return fmt.Errorf("import the %s session %s, which the index read from %s: %w", info.Tool, continuation.NativeSessionID, info.Path, errNotPorted)
+		indexedAt := info.Path
+		type namedImport struct {
+			sessionID *string
+			err       error
+		}
+		imported, err := core.SpawnBlocking(func() namedImport {
+			sessionID, err := importNamedNativeSession(continuation.Harness, continuation.NativeSessionID, indexedAt, workspaceID)
+			if err != nil {
+				err = fmt.Errorf("import the %s session %s, which the index read from %s: %w", info.Tool, continuation.NativeSessionID, indexedAt, err)
+			}
+			return namedImport{sessionID: sessionID, err: err}
+		}).Join(ctx)
+		if err != nil {
+			return fmt.Errorf("import task panicked: %w", err)
+		}
+		if imported.err != nil {
+			return imported.err
+		}
+		if imported.sessionID == nil {
+			return errors.New("the import was cancelled")
+		}
+		response, err := resumeWithWarnings(ctx, api, *imported.sessionID, resumeRequest(&args))
+		if err != nil {
+			return err
+		}
+		return reportWikiContinuation(&args, "import", wikiID, response.SessionID, func() string {
+			return fmt.Sprintf("imported %s session %s as %s and resumed it", info.Tool, continuation.NativeSessionID, response.SessionID)
+		})
 	}
 	panic(fmt.Sprintf("unknown wiki continuation %T", continuation))
 }

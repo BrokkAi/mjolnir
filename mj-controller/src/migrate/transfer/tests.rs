@@ -338,6 +338,7 @@ impl CutoverHooks for Hooks {
             user: None,
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         };
         Ok(CommitPublication {
             rewrite_spec: MigrationRewriteSpec {

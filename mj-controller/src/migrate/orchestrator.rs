@@ -181,6 +181,7 @@ fn ssh_target(ssh: &SshConnection) -> SshTarget {
             .as_ref()
             .map_or_else(|| ssh.host.clone(), |user| format!("{user}@{}", ssh.host)),
         ssh_args,
+        os: ssh.os,
     }
 }
 
@@ -312,6 +313,7 @@ pub async fn run<D: MigrationDaemonControl>(args: MigrateOptions, daemon: D) -> 
         None => SshTarget {
             destination: args.destination.clone(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
     };
     ensure!(
@@ -573,6 +575,7 @@ where
         user: source_user,
         identity_file: None,
         extra_args: args.source_ssh_arg.clone(),
+        os: Default::default(),
     };
     let machine_id = args
         .source_machine_id

@@ -33,13 +33,44 @@ impl Drop for ReapChild {
     }
 }
 
-async fn accept_within(listener: &LocalListener, wait: Duration) -> LocalStream {
-    tokio::time::timeout(wait, async {
-        listener.accept_pending().await?.finish().await
-    })
-    .await
-    .expect("relay proxy connection timed out")
-    .expect("accept the relay proxy connection")
+fn drain_stderr(mut stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    rx
+}
+
+async fn accept_within(
+    listener: &LocalListener,
+    proxy: &mut ReapChild,
+    stderr: &std::sync::mpsc::Receiver<String>,
+    wait: Duration,
+) -> LocalStream {
+    let deadline = tokio::time::Instant::now() + wait;
+    let accept = async { listener.accept_pending().await?.finish().await };
+    tokio::pin!(accept);
+    loop {
+        tokio::select! {
+            result = &mut accept => {
+                return result.expect("accept the relay proxy connection");
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                if let Some(status) = proxy.0.try_wait().expect("poll relay proxy before connect") {
+                    let stderr_text = stderr.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+                    panic!("relay proxy exited before connecting: {status}\nstderr:\n{stderr_text}");
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let _ = proxy.0.kill();
+                    let status = proxy.0.wait().ok();
+                    let stderr_text = stderr.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+                    panic!("relay proxy connection timed out (status: {status:?})\nstderr:\n{stderr_text}");
+                }
+            }
+        }
+    }
 }
 
 // Hard-won: 5dc31b4: a dead worker left its proxy waiting for the 900-second relay timeout.
@@ -63,8 +94,9 @@ async fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() 
     // Hold the read end open: a closed stdout would end the proxy for the
     // wrong reason.
     let _client_stdout = proxy.0.stdout.take().expect("relay proxy stdout");
+    let stderr = drain_stderr(proxy.0.stderr.take().expect("relay proxy stderr"));
 
-    let mut worker = accept_within(&listener, ACCEPT_WAIT).await;
+    let mut worker = accept_within(&listener, &mut proxy, &stderr, ACCEPT_WAIT).await;
     // The proxy forwards nothing until its client speaks first.
     client_stdin
         .write_all(b"hello\n")
@@ -116,12 +148,13 @@ async fn proxy_stdin_eof_half_closes_worker_socket() {
     let mut proxy = ReapChild(command.spawn().unwrap());
     let mut stdin = proxy.0.stdin.take().unwrap();
     let mut stdout = proxy.0.stdout.take().unwrap();
+    let stderr = drain_stderr(proxy.0.stderr.take().unwrap());
     let (output_sender, output) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = output_sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let mut worker = accept_within(&listener, ACCEPT_WAIT).await;
+    let mut worker = accept_within(&listener, &mut proxy, &stderr, ACCEPT_WAIT).await;
     stdin.write_all(b"request").unwrap();
     let mut request = [0; 7];
     tokio::time::timeout(ACCEPT_WAIT, worker.read_exact(&mut request))

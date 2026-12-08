@@ -1,0 +1,3 @@
+# The fixtures are compared byte for byte with toml_edit's, carriage returns,
+# control characters and invalid UTF-8 included; Git must not convert them.
+* -text

@@ -334,7 +334,13 @@ pub fn worker_launch_config_with_checkout(
             profile.kind.display_name()
         );
     }
-    let (bridge_command, bridge_args) = bridge_launch(profile.kind, execution_policy);
+    // A Windows host has no `sh` for the generated launcher: it runs the
+    // harness's own executable from `PATH` (`Ambient`).
+    let (bridge_command, bridge_args) = if backend.host_os().is_windows() {
+        mj_core::harness_runtime::windows_ambient_launch(profile.kind, execution_policy)?
+    } else {
+        bridge_launch(profile.kind, execution_policy)
+    };
     let podman_container = backend.container_engine() == Some("podman");
     let nitro_build_cache =
         session.build_cache.is_some() && matches!(backend, targets::TargetLocator::SshNitro { .. });
@@ -512,7 +518,10 @@ pub fn worker_launch_config_with_checkout(
             environment.insert(CLAUDE_DISABLE_AUTO_MEMORY_ENV.into(), "1".into());
         }
     }
-    let project_memory = (!session.no_project_memory).then_some(project_memory);
+    // A Windows worker binds no helper sockets, so it has no project memory
+    // replica or history server to point at.
+    let project_memory =
+        (!session.no_project_memory && !backend.host_os().is_windows()).then_some(project_memory);
     let _ = apply_claude_setup_token(
         &mut environment,
         profile.kind,
@@ -547,6 +556,20 @@ pub fn worker_launch_config_with_checkout(
         );
     }
     let approval_choices = config.profile_approval_choices(profile);
+    // A Windows host spells every path with `\`. Only these fields name
+    // target directories in the launch file.
+    let os = backend.host_os();
+    let spell = |path: PathBuf| {
+        if os.is_windows() {
+            PathBuf::from(mj_core::target_path::text_for_ssh(os, &path))
+        } else {
+            path
+        }
+    };
+    let cwd = spell(cwd);
+    let additional_directories: Vec<_> = additional_directories.into_iter().map(spell).collect();
+    let writable_directories: Vec<_> = writable_directories.into_iter().map(spell).collect();
+    let harness_home = spell(PathBuf::from(&target_profile_home));
     Ok((
         WorkerLaunchConfig {
             parked_move: None,
@@ -575,7 +598,7 @@ pub fn worker_launch_config_with_checkout(
             review_capture: false,
             review_trigger: Default::default(),
             harness: profile.kind,
-            harness_home: PathBuf::from(&target_profile_home),
+            harness_home,
             // The staged home mirrors the profile home, so the marker's path
             // within the profile home is the one the worker must check and
             // the credential sync must write. Kimi's is nested
@@ -646,6 +669,11 @@ pub fn exclude_harness_environment(
 pub fn harness_runtime_policy(backend: &targets::TargetLocator) -> HarnessRuntimePolicy {
     match backend {
         targets::TargetLocator::LocalBare { .. } => mj_core::placement::local_harness_runtime(),
+        // A Windows host has no managed Node.js install; the harness runs as
+        // the host provides it.
+        targets::TargetLocator::SshBare { ssh, .. } if ssh.os.is_windows() => {
+            HarnessRuntimePolicy::Ambient
+        }
         targets::TargetLocator::AwsEc2 { .. }
         | targets::TargetLocator::SshBare { .. }
         | targets::TargetLocator::SshHostBare { .. } => HarnessRuntimePolicy::Managed,

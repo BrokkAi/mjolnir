@@ -9,7 +9,7 @@
 //! same computer, so they share one identity here and one inspection of it.
 
 use mj_core::targets::SshTrafficClass;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -22,16 +22,46 @@ use crate::targets::{self, CommandExecutor, CommandSpec, SshTarget};
 /// screen is open, and a burst of completions must not probe it per keystroke.
 const HOME_LIFETIME: Duration = Duration::from_secs(600);
 
-/// Successfully resolved login homes, keyed by `CacheHost::key`.
-static HOMES: LazyLock<Mutex<BTreeMap<String, (Instant, PathBuf)>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// The connection a login home belongs to. A destination alone is not one:
+/// two targets may reach different accounts or machines through the same name
+/// with another port (`-p`), identity (`-i`) or option (`-o`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HomeCacheKey {
+    os: mj_core::config::SshHostOs,
+    destination: String,
+    ssh_args: Vec<String>,
+}
+
+impl From<&SshTarget> for HomeCacheKey {
+    fn from(ssh: &SshTarget) -> Self {
+        Self {
+            os: ssh.os,
+            destination: ssh.destination.clone(),
+            ssh_args: ssh.ssh_args.clone(),
+        }
+    }
+}
+
+/// Successfully resolved login homes.
+static HOMES: LazyLock<Mutex<HashMap<HomeCacheKey, (Instant, PathBuf)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// `$0` for the shell that prints a remote home.
 const HOME_LABEL: &str = "hel-home";
 const HOME_SCRIPT: &str = r#"printf '%s' "$HOME""#;
 const HOME_PURPOSE: &str = "resolve remote home directory";
 
-fn parse_home_output(output: &targets::CommandOutput) -> Result<PathBuf> {
+/// The login home of a Windows host, written as raw UTF-8 bytes so the console
+/// code page cannot change a non-ASCII profile directory. The directory the
+/// worker's relative paths are anchored to (`POWERSHELL_HOME_PATH`).
+const WINDOWS_HOME_SCRIPT: &str = "$h = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }; \
+     $b = [Text.Encoding]::UTF8.GetBytes($h); $o = [Console]::OpenStandardOutput(); \
+     $o.Write($b, 0, $b.Length); $o.Flush()";
+
+fn parse_home_output(
+    output: &targets::CommandOutput,
+    os: mj_core::config::SshHostOs,
+) -> Result<PathBuf> {
     ensure!(
         output.status == 0,
         "Could not resolve remote home: {}",
@@ -41,14 +71,16 @@ fn parse_home_output(output: &targets::CommandOutput) -> Result<PathBuf> {
         String::from_utf8(output.stdout.clone()).context("Remote home is not valid UTF-8")?;
     ensure!(!home.is_empty(), "Remote home is empty");
     let home = PathBuf::from(home);
-    ensure!(
-        mj_core::target_path::is_absolute(&home),
-        "Remote home is not absolute"
-    );
+    let absolute = if os.is_windows() {
+        mj_core::target_path::is_windows_absolute(&home)
+    } else {
+        mj_core::target_path::is_absolute(&home)
+    };
+    ensure!(absolute, "Remote home is not absolute");
     Ok(home)
 }
 
-fn remember_home(key: String, home: &Path) {
+fn remember_home(key: HomeCacheKey, home: &Path) {
     HOMES
         .lock()
         .expect("resolved homes")
@@ -110,6 +142,7 @@ pub(crate) fn parse_platform_output(output: &targets::CommandOutput) -> Result<H
     Ok(match platform.os {
         targets::TargetOs::Linux => HostPlatform::Linux,
         targets::TargetOs::Darwin => HostPlatform::Darwin,
+        targets::TargetOs::Windows => HostPlatform::Windows,
     })
 }
 
@@ -197,18 +230,27 @@ impl CacheHost {
     /// The login home on this host, cached for ten minutes per host. Only a
     /// successful answer is cached; a host that was unreachable is retried.
     pub fn home(&self, executor: &impl CommandExecutor) -> Result<PathBuf> {
-        let Self::Ssh(_) = self else {
+        let Self::Ssh(ssh) = self else {
             return mj_core::path_input::user_home()
                 .context("Cannot expand ~: the home directory is unavailable.");
         };
-        let key = self.key();
+        let key = HomeCacheKey::from(ssh);
         if let Some((recorded, home)) = HOMES.lock().expect("resolved homes").get(&key)
             && recorded.elapsed() < HOME_LIFETIME
         {
             return Ok(home.clone());
         }
-        let command = self.shell_command(HOME_SCRIPT, HOME_LABEL, [], HOME_PURPOSE);
-        let home = parse_home_output(&executor.execute(&command)?)?;
+        let command = if ssh.os.is_windows() {
+            targets::ssh_windows_powershell_command(
+                SshTrafficClass::Control,
+                ssh,
+                Ok(WINDOWS_HOME_SCRIPT.to_owned()),
+            )
+            .purpose(HOME_PURPOSE)
+        } else {
+            self.shell_command(HOME_SCRIPT, HOME_LABEL, [], HOME_PURPOSE)
+        };
+        let home = parse_home_output(&executor.execute(&command)?, ssh.os)?;
         remember_home(key, &home);
         Ok(home)
     }
@@ -221,9 +263,14 @@ impl CacheHost {
         &self,
         executor: &impl CommandExecutor,
     ) -> Result<(HostPlatform, Result<PathBuf>)> {
-        let Self::Ssh(_) = self else {
+        let Self::Ssh(ssh) = self else {
             return Ok((self.platform(executor)?, self.home(executor)));
         };
+        if ssh.os.is_windows() {
+            // The framed probe is a POSIX script; a Windows host is configured
+            // as one, so only its home needs asking.
+            return Ok((HostPlatform::Windows, self.home(executor)));
+        }
         let script = format!(
             "{}probe platform uname -sm || exit 0\nprobe home sh -c \"$1\" {HOME_LABEL}\nexit 0\n",
             targets::PROBE_HELPER_SH
@@ -248,9 +295,9 @@ impl CacheHost {
         let home = probes
             .get("home")
             .context("the host did not report its home")
-            .and_then(parse_home_output);
+            .and_then(|output| parse_home_output(output, ssh.os));
         if let Ok(home) = &home {
-            remember_home(self.key(), home);
+            remember_home(HomeCacheKey::from(ssh), home);
         }
         Ok((platform, home))
     }
@@ -313,7 +360,9 @@ impl CacheHost {
         let Some(ssh) = self.ssh() else {
             return self.shell_command(script, label, arguments, purpose);
         };
-        if std::env::var_os("SSH_AUTH_SOCK").is_none() || ssh_agent_forwarding_is_configured(ssh) {
+        if mj_core::targets::ssh_agent::resolved_socket().is_none()
+            || ssh_agent_forwarding_is_configured(ssh)
+        {
             return self.shell_command(script, label, arguments, purpose);
         }
 
@@ -335,4 +384,149 @@ fn ssh_agent_forwarding_is_configured(ssh: &SshTarget) -> bool {
                 .split_once('=')
                 .is_some_and(|(name, _)| name.eq_ignore_ascii_case("ForwardAgent"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mj_core::config::SshHostOs;
+    use std::cell::RefCell;
+
+    /// A host that answers every command with fixed output and keeps the
+    /// command lines it was sent.
+    struct Host {
+        stdout: Vec<u8>,
+        seen: RefCell<Vec<CommandSpec>>,
+        os: SshHostOs,
+    }
+
+    impl CommandExecutor for Host {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &CommandSpec,
+        ) -> Result<targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _input: &mut (dyn std::io::Read + Send),
+        ) -> Result<targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
+            // Whatever reaches the host must be one it accepts.
+            command.refuse_unsupported_host(self.os)?;
+            self.seen.borrow_mut().push(command.clone());
+            Ok(targets::CommandOutput {
+                status: 0,
+                stdout: self.stdout.clone(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    fn ssh(destination: &str, os: SshHostOs) -> CacheHost {
+        CacheHost::Ssh(SshTarget {
+            destination: destination.into(),
+            ssh_args: Vec::new(),
+            os,
+        })
+    }
+
+    // A Windows login home is asked in PowerShell, as raw UTF-8, and expands
+    // `~` paths the way the worker's relative paths resolve.
+    #[test]
+    fn a_windows_hosts_home_is_read_as_utf8_and_expands_tilde_paths() {
+        let host = Host {
+            stdout: "C:\\Users\\Jörg".as_bytes().to_vec(),
+            seen: RefCell::default(),
+            os: SshHostOs::Windows,
+        };
+        let cache_host = ssh("win-home-test", SshHostOs::Windows);
+        let home = cache_host.home(&host).unwrap();
+        assert_eq!(home, Path::new("C:\\Users\\Jörg"));
+        let seen = host.seen.borrow();
+        let script =
+            mj_core::targets::decode_powershell_command(seen[0].args.last().unwrap()).unwrap();
+        assert!(script.contains("$env:USERPROFILE") && script.contains("OpenStandardOutput()"));
+        drop(seen);
+        // Cached: a second ask runs nothing.
+        assert_eq!(cache_host.home(&host).unwrap(), home);
+        assert_eq!(host.seen.borrow().len(), 1);
+        // A POSIX host of the same name is another host.
+        assert_ne!(
+            HomeCacheKey::from(cache_host.ssh().unwrap()),
+            HomeCacheKey::from(ssh("win-home-test", SshHostOs::Posix).ssh().unwrap())
+        );
+        let posix_answer = parse_home_output(
+            &targets::CommandOutput {
+                status: 0,
+                stdout: b"C:\\Users\\x".to_vec(),
+                stderr: Vec::new(),
+            },
+            SshHostOs::Posix,
+        );
+        assert!(posix_answer.is_err());
+        assert!(
+            parse_home_output(
+                &targets::CommandOutput {
+                    status: 0,
+                    stdout: b"/home/x".to_vec(),
+                    stderr: Vec::new()
+                },
+                SshHostOs::Windows
+            )
+            .is_err()
+        );
+        // `~` paths resolve through it, as `resolve_target_input_path` does.
+        let expanded = mj_core::path_input::expand_home(Path::new("~/dir/repo"), Some(&home));
+        assert_eq!(expanded.unwrap(), Path::new("C:\\Users\\Jörg\\dir\\repo"));
+        // The platform of a Windows host is known without a POSIX probe.
+        let (platform, answered) = cache_host.platform_and_home(&host).unwrap();
+        assert_eq!(platform, HostPlatform::Windows);
+        assert_eq!(answered.unwrap(), home);
+    }
+
+    // The same destination reached on another port (or with another identity or
+    // option) is another account: it never shares a cached home.
+    #[test]
+    fn the_same_destination_with_other_ssh_arguments_has_its_own_home() {
+        let on_port = |port: &str, os| {
+            CacheHost::Ssh(SshTarget {
+                destination: "same-name-home-test".into(),
+                ssh_args: vec!["-p".into(), port.into()],
+                os,
+            })
+        };
+        for (os, first, second) in [
+            (SshHostOs::Windows, "C:\\Users\\one", "C:\\Users\\two"),
+            (SshHostOs::Posix, "/home/one", "/home/two"),
+        ] {
+            let host = |home: &str| Host {
+                stdout: home.as_bytes().to_vec(),
+                seen: RefCell::default(),
+                os,
+            };
+            let (one, two) = (host(first), host(second));
+            let a = on_port("2222", os);
+            let b = on_port("2223", os);
+            assert_eq!(a.home(&one).unwrap(), Path::new(first));
+            assert_eq!(b.home(&two).unwrap(), Path::new(second), "{os:?}");
+            // Each is asked once and then answered from its own entry.
+            assert_eq!(a.home(&two).unwrap(), Path::new(first));
+            assert_eq!(b.home(&one).unwrap(), Path::new(second));
+            assert_eq!((one.seen.borrow().len(), two.seen.borrow().len()), (1, 1));
+        }
+    }
 }

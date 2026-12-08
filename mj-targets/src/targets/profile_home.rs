@@ -18,10 +18,15 @@ pub fn target_profile_home_for_kind(
 ) -> String {
     let root = removable_profile_root_for_kind(locator, session_id, kind);
     if kind.nested_home() {
-        mj_core::target_path::text(&mj_core::target_path::join(
-            Path::new(&root),
-            Path::new(kind.product_leaf()),
-        ))
+        let os = locator.host_os();
+        mj_core::target_path::text_for_ssh(
+            os,
+            &mj_core::target_path::join_for_ssh(
+                os,
+                Path::new(&root),
+                Path::new(kind.product_leaf()),
+            ),
+        )
     } else {
         root
     }
@@ -87,6 +92,9 @@ pub(super) fn session_profile_root(locator: &TargetLocator, session_id: &str) ->
         | TargetLocator::SshAppleContainer { .. }
         | TargetLocator::SshNitro { .. } => {
             format!("/var/lib/hel/profiles/{session_id}")
+        }
+        TargetLocator::SshBare { ssh, .. } if ssh.os.is_windows() => {
+            format!(r".local\share\hel\profiles\{session_id}")
         }
         TargetLocator::AwsEc2 { .. } | TargetLocator::SshBare { .. } => {
             format!(".local/share/hel/profiles/{session_id}")
