@@ -422,14 +422,16 @@ fn discover_blocking(
     refresh: bool,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<ProfileConfig> {
-    ensure!(
-        !cancelled.load(std::sync::atomic::Ordering::Acquire),
-        "profile discovery cancelled"
-    );
-    let config = Config::load()?;
     finish_direct_discovery(
         profile_id,
-        discover_with_provenance(&config, profile_id, model, refresh, cancelled),
+        (|| {
+            ensure!(
+                !cancelled.load(std::sync::atomic::Ordering::Acquire),
+                "profile discovery cancelled"
+            );
+            let config = Config::load()?;
+            discover_with_provenance(&config, profile_id, model, refresh, cancelled)
+        })(),
     )
 }
 
@@ -438,8 +440,8 @@ fn finish_direct_discovery(profile_id: &str, result: Result<Discovery>) -> Resul
         Ok(discovery) => discovery.failure.as_ref(),
         Err(error) => Some(error),
     };
-    if let Some(error) = error.and_then(|error| error.downcast_ref::<ProbeFailure>()) {
-        tracing::warn!(profile = %profile_id, %error, diagnostics = %error.diagnostics, "profile discovery failed");
+    if let Some(error) = error {
+        tracing::warn!(profile = %profile_id, error = %format!("{error:#}"), diagnostics = %probe_diagnostics(error), "profile discovery failed");
     }
     result.map(|discovery| discovery.choices)
 }
@@ -849,11 +851,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(served, choices);
+        let served = finish_direct_discovery(
+            "direct",
+            Ok(Discovery {
+                choices: choices.clone(),
+                probed: false,
+                failure: Some(anyhow::anyhow!("profile staging failed")),
+            }),
+        )
+        .unwrap();
+        assert_eq!(served, choices);
         let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("profile staging failed"), "{log}");
         assert_eq!(
             log.matches(": profile discovery failed profile=direct")
                 .count(),
-            2,
+            3,
             "{log}"
         );
         assert_eq!(
