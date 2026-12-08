@@ -9,7 +9,6 @@ package worker
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -103,7 +102,7 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 		release()
 		return nil, fmt.Errorf("retain inherited worker root ownership: %w", err)
 	}
-	owner := &WorkerRootOwner{root: root, file: lock}
+	owner := newWorkerRootOwner(root, lock)
 	if _, err := owner.SetReexecInheritance(false); err != nil {
 		owner.Release()
 		return nil, err
@@ -116,12 +115,7 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 // startup records.
 func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 	if !reexec {
-		for _, name := range []string{core.WorkerExitFile, core.WorkerStartupFile} {
-			err := os.Remove(filepath.Join(o.root, name))
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				core.DiagnosticStderr("Mjolnir: could not clear worker diagnostic %s: %v", name, err)
-			}
-		}
+		o.ClearStartupRecords()
 	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if reexec {

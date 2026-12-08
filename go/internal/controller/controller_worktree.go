@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,20 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// What a Windows session does not have, said once when it is created.
+const windowsDirectCheckoutNotice = "This Windows session runs directly in the selected checkout, not in a managed clone. " +
+	"It has no pre-push review gate, no git sandbox or `gh` rules, and no Mjolnir MCP tools " +
+	"(sub-agents, utility and history tools, mailbox hooks)."
+
+// The notice a new session on template gets about the checkout it runs in:
+// the Windows one, which also covers the missing review gate, or none.
+func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
+	if template.SSHHostOS().IsWindows() {
+		return windowsDirectCheckoutNotice, true
+	}
+	return "", false
+}
 
 // The persisted checkout intent; materialization may run alongside worker setup.
 type preparedManagedCheckout struct {
@@ -119,6 +134,13 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 		return core.ManagedWorktreeOptions{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
 	}
 	if !core.IsBareProjectTarget(template) {
+		return core.ManagedWorktreeOptions{}, nil
+	}
+	if template.SSHHostOS().IsWindows() {
+		// The only checkout a Windows session has is the selected one
+		// (#1791), so none is offered or chosen by default. The caller
+		// has validated the project through the Windows commands, and the
+		// POSIX inspection below could not run there.
 		return core.ManagedWorktreeOptions{}, nil
 	}
 	target, err := client.ManagedWorktreeTarget(template)
@@ -418,12 +440,27 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		return preparedManagedCheckout{}, false, nil
 	}
 	selected := attached.Path
-	if session.CreateManagedWorktree != nil && !*session.CreateManagedWorktree {
-		return preparedManagedCheckout{}, false, nil
-	}
 	template, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
 		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
+	}
+	if template.SSHHostOS().IsWindows() {
+		// The only checkout a Windows session has is the selected one.
+		if session.CreateManagedWorktree != nil && *session.CreateManagedWorktree {
+			return preparedManagedCheckout{}, false, core.RefusalUnusable(
+				"a managed clone is not yet supported on Windows targets (#1791)")
+		}
+		if session.LaunchBranch != nil || session.LaunchBase != nil {
+			return preparedManagedCheckout{}, false, core.RefusalUnusable(
+				"`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)")
+		}
+		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		return preparedManagedCheckout{}, false, nil
+	}
+	if session.CreateManagedWorktree != nil && !*session.CreateManagedWorktree {
+		return preparedManagedCheckout{}, false, nil
 	}
 	if _, isSSHBare := template.(core.TargetTemplateSshBare); isSSHBare {
 		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
@@ -1013,8 +1050,9 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 		return "", false, fmt.Errorf("project Git root was not UTF-8: %w", err)
 	}
 	root := strings.TrimRight(stdout, "\r\n")
-	// A local project's root is a host path; a remote one is POSIX.
-	if !core.IsAbsoluteOnHostOrTarget(root) {
+	// A local project's root is a host path; a remote one is POSIX or a
+	// Windows drive path.
+	if !core.IsProjectAbsolute(root) {
 		return "", false, fmt.Errorf("resolve project Git root returned a non-absolute path: %s", root)
 	}
 	commonOutput, err := managedGitStdout(
@@ -2787,6 +2825,17 @@ func publishManagedCloneMoveKeep(worktree *core.ManagedWorktree, sessionID strin
 	return nil
 }
 
+// The string Git must receive to reach a recorded snapshot origin. A relative
+// legacy origin is anchored at the checkout's final location, not at the
+// staging clone or the daemon's working directory.
+func resolvedOriginURL(worktreeRoot string, origin string) (string, error) {
+	resolved, err := checkpoint.ResolveRecordedOrigin(origin, worktreeRoot)
+	if err != nil {
+		return "", err
+	}
+	return resolved.URL(), nil
+}
+
 func createManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree) error {
 	_, err := createManagedCloneWithSnapshot(executor, checkout, cloneSeedModeFreshBranch{})
 	return err
@@ -2962,6 +3011,10 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if !ok {
 				return nil, errors.New("origin-seeded managed clone requires a snapshot origin URL")
 			}
+			origin, err := resolvedOriginURL(checkout.WorktreeRoot, origin)
+			if err != nil {
+				return nil, err
+			}
 			clone := targets.ManagedTargetCommand(
 				core.SshTrafficClassBulk,
 				checkout.Target,
@@ -2977,7 +3030,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		if local {
 			notices = slices.Clone(snapshot.Metadata.Notices)
 			// Restore runs Git fetches; keep them off the async workers.
-			restored, err := checkpoint.RestoreWorkspaceSnapshot(git, *snapshot, staging)
+			restored, err := checkpoint.RestoreWorkspaceSnapshotAt(git, *snapshot, staging, checkout.WorktreeRoot)
 			if err != nil {
 				return nil, err
 			}
@@ -3069,19 +3122,23 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 }
 
 func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	refs, err := managedGitStdout(
-		executor,
+	refsCommand := managedGitCommand(
+		core.SshTrafficClassControl,
 		checkout.Target,
 		checkout.SourceRepository,
 		[]string{"for-each-ref", "--format=%(refname)", "refs/remotes/origin"},
 		"read cached origin branches",
 	)
+	refs, err := executor.Execute(&refsCommand)
 	if err != nil {
 		return err
 	}
+	if refs.Status != 0 {
+		return fmt.Errorf("read cached origin branches failed with status %d: %s", refs.Status, strings.TrimSpace(lossyText(refs.Stderr)))
+	}
 	sourceOnly := false
-	for _, name := range rustLines(refs) {
-		if name != "refs/remotes/origin/HEAD" {
+	for _, name := range bytes.Split(refs.Stdout, []byte{'\n'}) {
+		if len(name) != 0 && string(name) != "refs/remotes/origin/HEAD" {
 			sourceOnly = true
 			break
 		}
@@ -3109,6 +3166,51 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 		if _, err := targets.ExecuteChecked(executor, fetch); err != nil {
 			return err
 		}
+	}
+	headCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		checkout.SourceRepository,
+		[]string{"symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"},
+		"read cached origin HEAD",
+	)
+	head, err := executor.Execute(&headCommand)
+	if err != nil {
+		return err
+	}
+	switch head.Status {
+	case 0:
+		if utf8.Valid(head.Stdout) {
+			target := strings.TrimRight(string(head.Stdout), "\r\n")
+			if strings.HasPrefix(target, "refs/remotes/origin/") && target != "refs/remotes/origin/HEAD" {
+				verify := managedGitCommand(
+					core.SshTrafficClassControl,
+					checkout.Target,
+					staging,
+					[]string{"rev-parse", "--verify", "--quiet", target + "^{commit}"},
+					"verify cached origin HEAD",
+				)
+				resolved, err := executor.Execute(&verify)
+				if err != nil {
+					return err
+				}
+				if resolved.Status == 0 {
+					preserve := managedGitCommand(
+						core.SshTrafficClassControl,
+						checkout.Target,
+						staging,
+						[]string{"symbolic-ref", "refs/remotes/origin/HEAD", target},
+						"preserve cached origin HEAD",
+					)
+					if _, err := targets.ExecuteChecked(executor, preserve); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	case 1:
+	default:
+		return fmt.Errorf("read cached origin HEAD failed with status %d: %s", head.Status, strings.TrimSpace(lossyText(head.Stderr)))
 	}
 	return nil
 }
@@ -3399,6 +3501,10 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	create := func() ([]string, error) {
 		origin := strings.TrimSpace(repository.Metadata.Origin)
 		if origin != "" {
+			origin, err := resolvedOriginURL(checkout.WorktreeRoot, origin)
+			if err != nil {
+				return nil, err
+			}
 			clone := targets.ManagedTargetCommand(
 				core.SshTrafficClassBulk,
 				checkout.Target,
