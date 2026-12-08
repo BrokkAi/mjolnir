@@ -33,14 +33,16 @@ subscriptions, here's why you should use Mjolnir.
 ### 1. You want to own the agent and its record
 
 Even in the local CLI, the agent loop runs on Amp's servers: the CLI executes
-the tools Amp Server asks for and sends the results back, and every model
-request goes through Amp Server on its way to the provider
-([Amp security](https://ampcode.com/security)). A linked Claude subscription
+the tools Amp Server asks for and sends the results back
+([Amp security](https://ampcode.com/security)). Every model request, including
+those billed to your own keys or subscriptions, is sent from Amp's servers
+([Model routing](https://ampcode.com/docs/customize/model-routing)). A linked Claude subscription
 runs Claude Code on Amp's servers
 ([Model selector](https://ampcode.com/docs/model-selector)).
 
-Self-hosted orbs move the tools onto your hardware, not the agent. Amp still
-runs the agent loop and model inference, and the orb sends back the file
+Self-hosted orbs move the tools onto your hardware, not the agent. Amp's
+servers still run the agent loop and send the model requests, and the orb sends
+back the file
 contents the agent reads, command output, and diffs
 ([Self-hosted orbs](https://ampcode.com/docs/orbs/self-hosted)), which Amp
 stores with the thread on Google Cloud
@@ -78,23 +80,27 @@ Because Mjolnir works with native sessions, your history comes with you:
 
 ### 3. You pay for more than one subscription
 
-Amp can bill models to a linked Claude or ChatGPT subscription or your own API
-keys, tried in a fixed order: personal connections, then workspace connections,
-then Amp credits. Web search, reading web pages, voice, and image generation
-always use Amp credits
-([Model selector](https://ampcode.com/docs/model-selector)). Amp documents no
-failover between accounts and no routing by remaining quota, and its Task
+Amp can bill models to linked subscriptions such as Claude, ChatGPT, or
+SuperGrok, or to your own API keys. It tries them in a fixed order—personal
+connections, then workspace connections, then Amp credits—and switches to
+another subscription of the same plan when one hits its limit, but it does not
+choose by remaining quota
+([Model routing](https://ampcode.com/docs/customize/model-routing)). Web search,
+reading web pages, voice, and image generation always use Amp credits
+([Model selector](https://ampcode.com/docs/model-selector)), and Task
 sub-agents run on the parent's model and effort
 ([Models and subagents](https://ampcode.com/docs/models-and-subagents)).
 
 Mjolnir treats every Claude, Codex, Antigravity, Kimi, Grok, Muse, OpenCode, and
 DeepSeek plan you hold as one pool ([Usage and quota](/usage-and-quota/)):
 
-- **Quota-aware routing:** Mjolnir tracks 5-hour and weekly windows and burn
-  rate for every account and starts new work on the healthiest one.
-- **Automove on quota stops:** when a session hits a subscription limit, it
-  moves in place to another account on the same harness, keeping its container,
-  files, and conversation. If no account is free, it resumes after the reset.
+- **Quota-aware routing:** Mjolnir reads the 5-hour and weekly windows each
+  provider reports, along with recent burn rate, and starts new work on the
+  account with the most room before it hits a limit.
+- **Automove on quota stops:** when a session hits a long-window subscription
+  limit, it moves in place to another eligible account on the same harness,
+  keeping its container, files, and conversation. If none is free, it can
+  continue automatically after the reset.
 - **Sub-agent roles:** children are `straightforward` (a cheaper model for
   bounded work such as builds, tests, and mechanical edits) or `subtle` (a
   frontier model for design and multi-file changes), and each goes to whichever
@@ -110,7 +116,7 @@ another orb provider or size. It keeps uncommitted Git changes and a backup
 folder, and loses running servers, installed packages, and ignored files such
 as build output.
 
-Mjolnir moves any session between any hosts you attach—your laptop, SSH build
+Mjolnir moves sessions between the hosts you attach—your laptop, SSH build
 boxes, EC2 instances, local or remote containers
 ([Durability and recovery](/durability/)):
 
@@ -134,8 +140,8 @@ without asking for approval by default ([Tools](https://ampcode.com/docs/tools))
 and runner threads can use that user's files, credentials, and logins
 ([Runners](https://ampcode.com/docs/cli/runners)). For isolation you need an
 orb: hosted orbs are metered ([Pricing](https://ampcode.com/pricing)), and
-self-hosted orbs require you to write a dispatch program for your platform and
-keep `amp orb provider` running as a service
+self-hosted orbs require you to run Amp's orb provider on your infrastructure
+with a dispatcher for your platform
 ([Self-hosted orbs](https://ampcode.com/docs/orbs/self-hosted)).
 
 Mjolnir runs every managed session in a disposable container on Podman,
@@ -165,7 +171,8 @@ Mjolnir builds review into the agent loop ([Code review](/turn-review/)):
 - **Measured results:** in [our 70-diff benchmark](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/),
   Sol 6.2/medium + Terra 6.1/xhigh in Mjolnir found 222 confirmed findings for
   $0.28 in 111 seconds, versus Greptile's 117 for $1.00 in 147 seconds.
-- **Enforced before push:** agents get `request_review`, `override_review`, and
+- **Enforced before push:** Claude Code, Codex, DSH, Kimi Code, and
+  Antigravity sessions get `request_review`, `override_review`, and
   `set_baseline` through the `mj-review` MCP server, and Mjolnir's Git pre-push
   hook refuses unreviewed commits, with automatic exemptions for plain
   documentation changes and conflict-free upstream merges.
@@ -181,10 +188,10 @@ Mjolnir builds review into the agent loop ([Code review](/turn-review/)):
 | **Source** | Closed source | GPL-3.0 |
 | **Harnesses** | Amp's agent with a model picker | Eight native harnesses with their own tools and settings, plus shared memory and tools |
 | **History** | Amp threads | Session History across harnesses, including native sessions run outside Mjolnir; `mj import` |
-| **Multiple subscriptions** | Fixed routing order; no documented failover by quota | Quota-aware routing, automove on quota stops, sub-agent roles routed by quota |
-| **Moving work** | Orb threads between orb providers; keeps Git changes and a backup folder | Any session between any attached hosts; in-place profile or harness swap keeps caches; turns survive daemon restarts |
+| **Multiple subscriptions** | Fixed routing order; switches to another subscription of the same plan at its limit | Routing by remaining quota and pace, automove on quota stops, sub-agent roles routed by quota |
+| **Moving work** | Orb threads between orb providers; keeps Git changes and a backup folder | Sessions between attached hosts; in-place profile or harness swap keeps caches; turns survive daemon restarts |
 | **Isolation** | No approvals by default on the host; isolation requires an orb | Containers by default with shared Git and build caches |
-| **Code review** | `amp review` removed; prompt or script it yourself | Up to three cross-provider reviewers enforced by a pre-push hook |
+| **Code review** | `amp review` removed; prompt or script it yourself | Up to three cross-provider reviewers, enforced by a pre-push hook on five harnesses |
 
 ## Ready to switch?
 
