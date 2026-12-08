@@ -228,7 +228,11 @@ impl DurableRelay {
                             ordinal: None,
                             refused: Some(
                                 mj_core::relay::SuspendBusyReason::UnknownBackgroundWork {
-                                    detail: None,
+                                    detail: Some(if synced_epoch.is_none() {
+                                        "the Antigravity task inventory refresh returned no result"
+                                    } else {
+                                        "the Antigravity task inventory changed while suspend was checking it"
+                                    }.into()),
                                 },
                             ),
                         }
@@ -1223,7 +1227,11 @@ impl DurableRelay {
         }
         if !no_live_harness {
             if state.background_work_known == Some(false) {
-                return Some(R::UnknownBackgroundWork { detail: None });
+                return Some(R::UnknownBackgroundWork {
+                    detail: Some(
+                        "the provider's background task inventory is not synchronized yet".into(),
+                    ),
+                });
             }
             // The idle verdict says busy while the quiet check says quiet:
             // name what the verdict is waiting for.
@@ -1242,7 +1250,10 @@ impl DurableRelay {
                     )
                 {
                     return Some(R::UnknownBackgroundWork {
-                        detail: Some(verdict.reasons().join("; ")),
+                        detail: Some(format!(
+                            "the idle check is waiting for: {}",
+                            verdict.reasons().join("; ")
+                        )),
                     });
                 }
             }
@@ -1271,7 +1282,7 @@ impl DurableRelay {
                 mj_core::activity::Quiet::Barrier => return Some(R::ActiveCheckpointBarrier),
                 mj_core::activity::Quiet::No(reason) => {
                     return Some(R::RunningOrStartingTurn {
-                        detail: Some(reason.into()),
+                        detail: Some(format!("the session is not quiet: {reason}")),
                     });
                 }
                 mj_core::activity::Quiet::Yes => {}
@@ -1284,7 +1295,7 @@ impl DurableRelay {
         }
         if ignore_barrier.is_some() && self.hold_ended_for.as_deref() == ignore_barrier {
             return Some(R::RunningOrStartingTurn {
-                detail: Some("relay state changed after the suspend reservation".into()),
+                detail: Some("relay state changed while suspend was checking the session".into()),
             });
         }
         None

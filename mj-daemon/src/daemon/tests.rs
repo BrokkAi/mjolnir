@@ -23226,7 +23226,9 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                                     description: Some("fixture monitor".into()),
                                 })
                             } else if spoiled.load(Ordering::SeqCst) {
-                                Some(SuspendBusyReason::RunningOrStartingTurn { detail: None })
+                                Some(SuspendBusyReason::RunningOrStartingTurn {
+                                    detail: Some("relay state changed while suspend was checking the session".into())
+                                })
                             } else {
                                 None
                             };

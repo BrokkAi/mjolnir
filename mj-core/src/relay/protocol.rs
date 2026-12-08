@@ -2095,13 +2095,14 @@ pub enum SuspendBusyReason {
     BackgroundTask {
         detail: String,
     },
-    /// `detail` lists what the idle verdict still waits for; `None` means the
-    /// provider has not reported its background work (and old workers send none).
+    /// `detail` is displayed alone, without the category, so it must read on
+    /// its own as the reason. Only workers that predate it send `None`.
     UnknownBackgroundWork {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// `detail` names the fact that fired; workers that predate it send none.
+    /// `detail` is displayed alone, without the category, so it must read on
+    /// its own as the reason. Only workers that predate it send `None`.
     RunningOrStartingTurn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
@@ -2132,13 +2133,13 @@ impl std::fmt::Display for SuspendBusyReason {
             }
             Self::UnknownBackgroundWork {
                 detail: Some(detail),
-            } => write!(f, "background work is not settled ({detail})"),
+            } => f.write_str(detail),
             Self::RunningOrStartingTurn { detail: None } => {
                 write!(f, "a turn is running or starting")
             }
             Self::RunningOrStartingTurn {
                 detail: Some(detail),
-            } => write!(f, "a turn is running or starting ({detail})"),
+            } => f.write_str(detail),
             Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
             Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
             Self::ReviewInProgress => write!(f, "a review is in progress"),
@@ -2267,10 +2268,8 @@ mod suspend_busy_reason_tests {
             serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
             new
         );
-        assert_eq!(
-            new.to_string(),
-            "a turn is running or starting (tool call in flight)"
-        );
+        assert_eq!(new.to_string(), "tool call in flight");
+        assert_eq!(old.to_string(), "a turn is running or starting");
 
         let old: SuspendBusyReason =
             serde_json::from_str(r#"{"kind":"unknown_background_work"}"#).unwrap();
@@ -2295,9 +2294,6 @@ mod suspend_busy_reason_tests {
             serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
             new
         );
-        assert_eq!(
-            new.to_string(),
-            "background work is not settled (goal state not reported)"
-        );
+        assert_eq!(new.to_string(), "goal state not reported");
     }
 }

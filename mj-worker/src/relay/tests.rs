@@ -15235,7 +15235,7 @@ fn reserve_suspend_recheck_rejects_spoiled_or_cancelled_cut() {
         assert!(
             match case {
                 0 =>
-                    matches!(reason, R::RunningOrStartingTurn { detail: Some(ref d) } if d.contains("after the suspend reservation")),
+                    matches!(reason, R::RunningOrStartingTurn { detail: Some(ref d) } if d == "relay state changed while suspend was checking the session"),
                 1 => matches!(reason, R::BackgroundTask { .. }),
                 _ => matches!(reason, R::ActiveCheckpointBarrier),
             },
@@ -15403,7 +15403,7 @@ fn reserve_suspend_refuses_each_busy_state_without_mutation() {
                 0 =>
                     matches!(reason, R::RunningOrStartingTurn { detail: Some(ref d) } if d == "execution is not idle"),
                 1 => matches!(reason, R::BackgroundTask { .. }),
-                2 => matches!(reason, R::UnknownBackgroundWork { detail: None }),
+                2 => matches!(reason, R::UnknownBackgroundWork { detail: Some(_) }),
                 3 => matches!(reason, R::QueuedPrompts { .. }),
                 4 => matches!(reason, R::UndeliveredMailbox { .. }),
                 5 | 7 => matches!(reason, R::ReviewInProgress),
