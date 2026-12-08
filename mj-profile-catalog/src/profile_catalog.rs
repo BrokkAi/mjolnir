@@ -209,8 +209,8 @@ struct Inner {
     /// Probes replacing out-of-date ready entries, which stay served
     /// until a probe succeeds.
     refreshing: BTreeMap<CacheKey, Attempt>,
-    /// Last reported failure, retained across retries and refreshes.
-    reported_failures: BTreeMap<CacheKey, Arc<str>>,
+    /// Retryability of each ongoing failure episode.
+    reported_failures: BTreeMap<CacheKey, bool>,
     /// The catalog-input state of each watched home, a pure polling
     /// optimization: content hashes are reused while a file's stat holds,
     /// so a pass that no edit touched reads no file.
@@ -248,15 +248,8 @@ impl Inner {
         let harness = definition.config.profiles[profile].kind;
         match error {
             Some(error) => {
-                // Authentication errors can contain per-attempt bridge details.
-                // The expired Claude login remains the same cause until it changes.
-                let cause: Arc<str> = if error.message.contains("Your Claude session has expired") {
-                    "Claude session has expired".into()
-                } else {
-                    error.message.clone()
-                };
-                let previous = self.reported_failures.insert(key.clone(), cause.clone());
-                if previous.as_deref() == Some(cause.as_ref()) {
+                let previous = self.reported_failures.insert(key.clone(), error.retryable);
+                if previous == Some(error.retryable) {
                     tracing::debug!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery still failing");
                 } else if error.retryable {
                     tracing::warn!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery failed");
@@ -4123,6 +4116,26 @@ mod tests {
     // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.
     #[tokio::test(start_paused = true)]
     async fn a_disabled_profile_retries_a_failure_only_when_requested_again() {
+        #[derive(Clone)]
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let output = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || LogWriter(output.clone()))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
         let calls = calls();
         let failing = Arc::new(AtomicBool::new(true));
         let probe_calls = calls.clone();
@@ -4132,9 +4145,7 @@ mod tests {
             let failing = probe_failing.load(Ordering::SeqCst);
             Box::pin(async move {
                 if failing {
-                    anyhow::bail!(
-                        "create ACP session (ACP auth_required): Your Claude session has expired; sessionId=attempt-{attempt}"
-                    );
+                    anyhow::bail!("probe failure for attempt {attempt}");
                 }
                 Ok(test_choices(&profile))
             })
@@ -4155,15 +4166,18 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no background retry");
         let key = (config.profiles["parent"].capabilities_key("parent"), None);
-        let first = catalog.lock().reported_failures[&key].clone();
-        assert_eq!(&*first, "Claude session has expired");
+        assert!(catalog.lock().reported_failures[&key]);
         assert!(
             catalog
                 .fetch_settled(&config, "parent", None)
                 .await
                 .is_err()
         );
-        assert_eq!(catalog.lock().reported_failures[&key], first);
+        assert!(catalog.lock().reported_failures[&key]);
+        let unsupported =
+            AttemptError::new(&crate::profile_config::DiscoveryUnsupported.into(), None);
+        catalog.lock().report_probe(&key, Some(&unsupported));
+        catalog.lock().report_probe(&key, Some(&unsupported));
 
         failing.store(false, Ordering::SeqCst);
         catalog
@@ -4172,6 +4186,27 @@ mod tests {
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert!(!catalog.lock().reported_failures.contains_key(&key));
+        let next = AttemptError::new(&anyhow::anyhow!("new failure"), None);
+        catalog.lock().report_probe(&key, Some(&next));
+        catalog.lock().report_probe(&key, Some(&next));
+        catalog.lock().report_probe(&key, None);
+        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("profile discovery failed").count(), 2, "{log}");
+        assert_eq!(
+            log.matches("profile discovery still failing").count(),
+            3,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("profile capabilities stay unknown").count(),
+            1,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("profile discovery recovered").count(),
+            2,
+            "{log}"
+        );
     }
 
     // Hard-won: a5eb2adae: re-enabling a profile kept its failed entry with no supervisor to retry it.
