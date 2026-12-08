@@ -25,7 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -180,7 +180,7 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 			updates:     results,
 		},
 		tracker,
-		func(_ *atomic.Bool, admission lifecycleSubmission) (daemon.LifecycleSuccess, error) {
+		func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			receipt, err := admission.submitReceipt(func() (client.LifecycleReceipt, error) {
 				return daemonHTTP.StartSessionLifecycle(context.Background(), client.SessionLifecycleRequestSuspend{
 					Interrupt:           false,
@@ -198,7 +198,7 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 			if _, err := daemonHTTP.WaitSessionLifecycle(context.Background(), receipt); err != nil {
 				return nil, err
 			}
-			return daemon.LifecycleSuccessClosed{}, nil
+			return daemonfeed.LifecycleSuccessClosed{}, nil
 		},
 	)
 	select {
@@ -232,7 +232,7 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	if !ok {
 		t.Fatal("the lifecycle reported nothing")
 	}
-	if _, closed := result.success.(daemon.LifecycleSuccessClosed); result.failure != nil || !closed {
+	if _, closed := result.success.(daemonfeed.LifecycleSuccessClosed); result.failure != nil || !closed {
 		t.Fatalf("lifecycle result %#v, failure %v; want Closed", result.success, result.failure)
 	}
 	select {

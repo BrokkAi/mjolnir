@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -214,13 +215,13 @@ func TestAFailedPullIsReportedAndLeavesTheOtherHostAlone(t *testing.T) {
 	}
 	recordRefreshResult(lastFailures, healthy.Host.Label(), healthy.Image, nil, reports.record())
 
-	failures := []ImageRefreshReport{}
+	failures := []daemonfeed.ImageRefreshReport{}
 	for _, report := range reports.taken() {
-		if _, failed := report.(ImageRefreshReportFailed); failed {
+		if _, failed := report.(daemonfeed.ImageRefreshReportFailed); failed {
 			failures = append(failures, report)
 		}
 	}
-	want := []ImageRefreshReport{ImageRefreshReportFailed{Host: "local podman", Image: failingImage, Error: reported}}
+	want := []daemonfeed.ImageRefreshReport{daemonfeed.ImageRefreshReportFailed{Host: "local podman", Image: failingImage, Error: reported}}
 	if !reflect.DeepEqual(failures, want) {
 		t.Fatalf("only the host that could not pull is reported as failed: %v, want %v", failures, want)
 	}
@@ -289,7 +290,7 @@ destination = "app"
 	for _, failedImage := range []string{"ghcr.io/example/bundle:latest", ""} {
 		plan := targets.ImageRefreshPlanFor(&config, []string{"first", "second"}, nil)
 		executor := newFailingPullExecutor(failedImage)
-		results := refreshHostImages(&host, plan, executor, func(ImageRefreshReport) {})
+		results := refreshHostImages(&host, plan, executor, func(daemonfeed.ImageRefreshReport) {})
 		maintenance := []struct {
 			index   int
 			command string
@@ -366,12 +367,12 @@ func TestAMissingImageIsPulledOnceAndNotAgainWhenPresent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first refresh downloads the image: %v", err)
 	}
-	if want := (ImageRefreshOutcomePulled{ID: "sha256:1111"}); outcome != ImageRefreshOutcome(want) {
+	if want := (daemonfeed.ImageRefreshOutcomePulled{ID: "sha256:1111"}); outcome != daemonfeed.ImageRefreshOutcome(want) {
 		t.Fatalf("outcome = %v, want %v", outcome, want)
 	}
-	wantReports := []ImageRefreshReport{
-		ImageRefreshReportStarted{Host: "local podman", Image: "ghcr.io/example/dev:1.2.3"},
-		ImageRefreshReportPulled{Host: "local podman", Image: "ghcr.io/example/dev:1.2.3"},
+	wantReports := []daemonfeed.ImageRefreshReport{
+		daemonfeed.ImageRefreshReportStarted{Host: "local podman", Image: "ghcr.io/example/dev:1.2.3"},
+		daemonfeed.ImageRefreshReportPulled{Host: "local podman", Image: "ghcr.io/example/dev:1.2.3"},
 	}
 	if got := reports.taken(); !reflect.DeepEqual(got, wantReports) {
 		t.Fatalf("the user should hear about the download and about it finishing: %v", got)
@@ -380,7 +381,7 @@ func TestAMissingImageIsPulledOnceAndNotAgainWhenPresent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the second refresh finds it present: %v", err)
 	}
-	if outcome != ImageRefreshOutcome(ImageRefreshOutcomePresent{}) {
+	if outcome != daemonfeed.ImageRefreshOutcome(daemonfeed.ImageRefreshOutcomePresent{}) {
 		t.Fatalf("outcome = %v, want present", outcome)
 	}
 	if got := reports.taken(); len(got) != 0 {
@@ -430,7 +431,7 @@ func TestAFailedPullIsReportedOnceUntilTheErrorChanges(t *testing.T) {
 	}
 
 	fail("podman: no space left on device")
-	want := []ImageRefreshReport{ImageRefreshReportFailed{Host: host, Image: image, Error: "podman: no space left on device"}}
+	want := []daemonfeed.ImageRefreshReport{daemonfeed.ImageRefreshReportFailed{Host: host, Image: image, Error: "podman: no space left on device"}}
 	if got := reports.taken(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("a different failure is news again: %v", got)
 	}
