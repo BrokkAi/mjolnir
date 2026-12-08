@@ -217,6 +217,11 @@ pub enum ProjectedMailboxStatus {
     Unknown,
 }
 
+/// Final successful delivery states across mailbox projections and tool replies.
+pub fn is_final_success_delivery_status(status: &str) -> bool {
+    matches!(status, "delivered" | "acknowledged")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaterializedMailboxDeliveryEvent {
     Accepted {

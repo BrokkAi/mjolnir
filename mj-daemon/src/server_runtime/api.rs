@@ -2314,7 +2314,9 @@ impl ApiBackend {
                         inputs.annotate(&relation.child_session_id, &mut entry);
                         if let Some(deliveries) = entry["message_deliveries"].as_array_mut() {
                             let total = deliveries.len();
-                            deliveries.retain(|delivery| delivery["status"] != "delivered");
+                            deliveries.retain(|delivery| {
+                                !delivery["status"].as_str().is_some_and(mj_core::storage::is_final_success_delivery_status)
+                            });
                             let omitted = total - deliveries.len();
                             if omitted > 0 {
                                 entry["input_deliveries"] = entry["message_deliveries"].clone();

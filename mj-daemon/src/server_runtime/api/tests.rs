@@ -8405,6 +8405,15 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
     ] {
         conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child-1',?1,1,'wake','mailbox-wake-12345678',1)",[key]).unwrap();
     }
+    conn.execute(
+        "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,explicitly_acknowledged,updated_at_ms) VALUES ('child-1','subagent-message-projected-ack',1,'tool_hook',1,1)",
+        [],
+    ).unwrap();
+    let projected =
+        mj_controller::database::load_projected_mailbox_deliveries(&conn, "child-1").unwrap();
+    assert!(projected.iter().any(|delivery| delivery.event_key
+        == "subagent-message-projected-ack"
+        && delivery.status == mj_core::storage::ProjectedMailboxStatus::Acknowledged));
     drop(conn);
     for failed in [false, true] {
         let mut parent = ready_view("model");
@@ -8495,7 +8504,12 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
                 );
             }
             let deliveries = child["message_deliveries"].as_array().unwrap();
-            assert_eq!(child["omitted_delivered_count"], 1);
+            assert_eq!(child["omitted_delivered_count"], 2);
+            assert!(
+                !deliveries
+                    .iter()
+                    .any(|v| v["request_id"] == "projected-ack")
+            );
             assert!(
                 !deliveries
                     .iter()
