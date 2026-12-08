@@ -8,14 +8,23 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// Preserve the ten-minute ceiling previously shared with automatic checkpoints.
 const quotaRetryBackoffCeiling time.Duration = 10 * 60 * time.Second
 
 type outcome interface{ isOutcome() }
@@ -61,6 +70,14 @@ type pending struct {
 	evidenceOrdinal *uint64
 }
 
+// release gives up the admission a Resolving request holds. Rust drops it
+// with the request; Go releases it wherever the request leaves the map.
+func (p *pending) release() {
+	if resolving, ok := p.phase.(continuationPhaseResolving); ok {
+		resolving.value.Release()
+	}
+}
+
 type quotaRetry struct {
 	revision *uint64
 	failures uint32
@@ -68,15 +85,79 @@ type quotaRetry struct {
 }
 
 func assessmentRevision(view *client.ManagedSessionView) (uint64, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs assessment_revision")
+	if view.Snapshot == nil {
+		return 0, false
+	}
+	assessment := view.Snapshot.Operational.Get().Assessment
+	if assessment == nil {
+		return 0, false
+	}
+	return assessment.Revision, true
+}
+
+// optionalAssessmentRevision is `assessment_revision(view)` as an Option.
+func optionalAssessmentRevision(view *client.ManagedSessionView) *uint64 {
+	if revision, ok := assessmentRevision(view); ok {
+		return &revision
+	}
+	return nil
+}
+
+// optionalOrdinal is `evidence_ordinal(view)` as an Option.
+func optionalEvidenceOrdinal(view *client.ManagedSessionView) *uint64 {
+	if ordinal, ok := evidenceOrdinal(view); ok {
+		return &ordinal
+	}
+	return nil
+}
+
+// debugOptionalInt64 is `{:?}` of an `Option<i64>`.
+func debugOptionalInt64(value *int64) string {
+	if value == nil {
+		return "None"
+	}
+	return fmt.Sprintf("Some(%d)", *value)
+}
+
+// equalOptions is `Option<T> == Option<T>`.
+func equalOptions[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func failedQuotaAttempt(retries map[string]quotaRetry, id string, view *client.ManagedSessionView) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs failed_quota_attempt")
+	revision := optionalAssessmentRevision(view)
+	failures := uint32(1)
+	if previous, found := retries[id]; found && equalOptions(previous.revision, revision) {
+		// saturating_add
+		failures = previous.failures
+		if failures != ^uint32(0) {
+			failures++
+		}
+	}
+	// Retain the existing 30-second retry cadence and recovery policy ceiling.
+	delay := core.BackoffDelay(30*time.Second, quotaRetryBackoffCeiling, failures)
+	retries[id] = quotaRetry{revision: revision, failures: failures, after: time.Now().Add(delay)}
 }
 
 func evidenceOrdinal(view *client.ManagedSessionView) (uint64, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs evidence_ordinal")
+	if view.Snapshot == nil {
+		return 0, false
+	}
+	transcript := view.Snapshot.Materialized.Transcript
+	for i := len(transcript) - 1; i >= 0; i-- {
+		item := transcript[i]
+		switch item.Body.(type) {
+		case core.TranscriptBodyUser, core.TranscriptBodyAgent:
+			if item.LatestContentEventOrdinal != nil {
+				return *item.LatestContentEventOrdinal, true
+			}
+			return item.Position, true
+		}
+	}
+	return 0, false
 }
 
 // Workers from this protocol on record turns the harness ends on its own and
@@ -85,12 +166,14 @@ func evidenceOrdinal(view *client.ManagedSessionView) (uint64, bool) {
 const endedTurnProtocol uint32 = 23
 
 func currentRules(s *core.ManagedSessionSnapshot) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs current_rules")
+	version := s.Operational.Get().RelayProtocolVersion
+	return version != nil && *version >= endedTurnProtocol
 }
 
 // Keep goal recovery identical for a timed retry and a quota Move.
 func goalResumesAfterQuota(s *core.RelayOperationalState) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs goal_resumes_after_quota")
+	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= endedTurnProtocol &&
+		s.Goal.ResumableAfterQuota()
 }
 
 // The turn a check is about: the last prompted turn, or one the harness
@@ -107,33 +190,88 @@ type endedTurn struct {
 }
 
 func (e *endedTurn) quotaCandidate() bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs EndedTurn::quota_candidate")
+	if e.Outcome == nil {
+		return true
+	}
+	completed, ok := e.Outcome.(core.TurnOutcomeKindCompleted)
+	return ok && !core.IsCapacityStopReason(completed.StopReason) &&
+		core.ClassifyPromptCompletion(completed.StopReason) != core.PromptCompletionCancelled
 }
 
 func continuationEndedTurn(s *core.ManagedSessionSnapshot) (endedTurn, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs ended_turn")
+	c := &s.Operational.Get().Continuation
+	if currentRules(s) && c.HarnessTurn != nil && c.CompletedCommandID != nil && *c.CompletedCommandID == c.HarnessTurn.ID {
+		turn := c.HarnessTurn
+		start := turn.StartPosition
+		return endedTurn{
+			Key:              turn.ID,
+			StartPosition:    &start,
+			CompletedOrdinal: turn.SettledOrdinal,
+			CompletedAtMs:    turn.SettledAtMs,
+		}, true
+	}
+	if t := s.Materialized.LastTurnOutcome; t != nil {
+		return endedTurn{
+			Key:              t.CommandID,
+			StartPosition:    t.TurnStartPosition,
+			CompletedOrdinal: t.CompletedOrdinal,
+			CompletedAtMs:    t.CompletedAtMs,
+			Outcome:          t.Outcome,
+			Diagnostic:       t.Diagnostic,
+		}, true
+	}
+	return endedTurn{}, false
 }
 
 // What workers older than the ended-turn rules still require before a quota
 // recovery is recorded or resumed.
 func legacyQuiet(s *core.ManagedSessionSnapshot) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs legacy_quiet")
+	operational := s.Operational.Get()
+	facts := operational.Facts()
+	return core.IsQuiet(&facts) && len(operational.BackgroundCommands) == 0 && !operational.Goal.Active()
 }
 
 // Everything a quota recovery needs except the chance to submit a prompt.
 func quotaAllowed(view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs quota_allowed")
+	return len(quotaUnallowed(view)) == 0
 }
 
 // What [`quota_allowed`] found missing, by name.
 func quotaUnallowed(view *client.ManagedSessionView) []string {
-	panic("unported: mj-daemon/src/daemon/continuation.rs quota_unallowed")
+	s := view.Snapshot
+	if s == nil {
+		return []string{"no session snapshot"}
+	}
+	operational := s.Operational.Get()
+	c := &operational.Continuation
+	turn, hasTurn := continuationEndedTurn(s)
+	turnMatches := hasTurn && c.CompletedCommandID != nil && *c.CompletedCommandID == turn.Key &&
+		(unified(s) || turn.quotaCandidate())
+	checks := []struct {
+		blocked bool
+		name    string
+	}{
+		{!view.Connected, "session is not connected"},
+		{operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < 20, "worker is too old for quota recovery"},
+		{c.QuotaSuppressed, "quota recovery is suppressed (a user action cancelled it)"},
+		{c.UserCommandID == nil, "no user request to continue"},
+		{operational.Goal.BudgetLimited(), "goal budget is spent"},
+		{len(s.Materialized.PendingElicitations) != 0, "a question is waiting for the user"},
+		{!turnMatches, "the blocked turn is no longer the last one"},
+	}
+	var missing []string
+	for _, check := range checks {
+		if check.blocked {
+			missing = append(missing, check.name)
+		}
+	}
+	return missing
 }
 
 // A quota recovery may be recorded: a turn, background work or a goal does
 // not stop that, since none of them gets past the limit.
 func quotaSchedulable(view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs quota_schedulable")
+	return quotaAllowed(view) && view.Snapshot != nil && (currentRules(view.Snapshot) || legacyQuiet(view.Snapshot))
 }
 
 // Due quota recoveries the loop declined to submit. A due deadline that
@@ -153,44 +291,116 @@ type quotaSkips struct {
 const quotaSkipsEvery time.Duration = 60 * time.Second
 
 func (q *quotaSkips) note(logArg *core.DecisionLog, session string, recovery *core.QuotaRecovery, reasons []string) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs QuotaSkips::note")
+	reason := strings.Join(reasons, "; ")
+	now := time.Now()
+	previous, seen := q.value[session]
+	if seen && previous.V1 == reason && now.Sub(previous.V0) < quotaSkipsEvery {
+		return
+	}
+	changed := !seen || previous.V1 != reason
+	slog.Info("a due quota recovery was not submitted",
+		"session", session,
+		"retry_at_ms", debugOptionalInt64(recovery.RetryAtMs),
+		"reason", reason)
+	if changed && logArg != nil {
+		attempt := logArg.Start(
+			session,
+			"quota-recovery",
+			"Can the quota recovery that is due be submitted now?",
+			"Session activity facts and the stored quota recovery.",
+		)
+		answer := "Not yet."
+		// serde_json's object keeps its keys sorted.
+		technical, err := json.Marshal(map[string]any{"retry_at_ms": recovery.RetryAtMs, "refused_by": reasons})
+		if err != nil {
+			slog.Warn("could not encode the quota skip", "error", err.Error())
+		} else {
+			attempt.Update(&answer, technical)
+		}
+		attempt.Finish("deferred", fmt.Sprintf("The due quota recovery was not submitted: %s. It is checked again every minute.", reason))
+		attempt.Release()
+	}
+	if q.value == nil {
+		q.value = map[string]struct {
+			V0 time.Time
+			V1 string
+		}{}
+	}
+	q.value[session] = struct {
+		V0 time.Time
+		V1 string
+	}{now, reason}
 }
 
 func (q *quotaSkips) forget(session string) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs QuotaSkips::forget")
+	delete(q.value, session)
 }
 
 func (q *quotaSkips) retain(live *liveSessions) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs QuotaSkips::retain")
+	maps.DeleteFunc(q.value, func(id string, _ struct {
+		V0 time.Time
+		V1 string
+	}) bool {
+		return !live.ContainsKey(id)
+	})
 }
 
 // A due quota recovery may be submitted now.
 func quotaResumable(view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs quota_resumable")
+	return len(quotaResumeBlockers(view)) == 0
 }
 
 // Why a due quota recovery cannot be submitted now, by name; empty when it can.
 func quotaResumeBlockers(view *client.ManagedSessionView) []string {
-	panic("unported: mj-daemon/src/daemon/continuation.rs quota_resume_blockers")
+	blockers := quotaUnallowed(view)
+	if s := view.Snapshot; s != nil {
+		if currentRules(s) {
+			facts := s.Operational.Get().Facts()
+			blockers = append(blockers, core.SubmitBlockers(&facts)...)
+		} else if !legacyQuiet(s) {
+			blockers = append(blockers, "the session is not quiet")
+		}
+	}
+	return blockers
 }
 
 func unified(s *core.ManagedSessionSnapshot) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs unified")
+	version := s.Operational.Get().RelayProtocolVersion
+	return version != nil && *version >= core.Protocol
 }
 
 // A worker's current assessment says the turn hit a provider quota, and a
 // recovery for that turn may be recorded. Workers older than the assessment
 // protocol have no such assessment and are not recovered automatically.
 func quotaAssessmentEligible(view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs quota_assessment_eligible")
+	s := view.Snapshot
+	if s == nil || !unified(s) {
+		return false
+	}
+	assessment := s.Operational.Get().Assessment
+	return assessment != nil && assessment.Current() && recoversQuota(assessment) && quotaSchedulable(view)
+}
+
+// recoversQuota is `a.action == Some(Action::RecoverQuota)`.
+func recoversQuota(assessment *core.TurnAssessment) bool {
+	return assessment.Action != nil && *assessment.Action == core.AssessmentActionRecoverQuota
 }
 
 func checkEligible(view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs check_eligible")
+	if !quotaAssessmentEligible(view) {
+		return false
+	}
+	operational := view.Snapshot.Operational.Get()
+	assessment := operational.Assessment
+	recovery := operational.Continuation.QuotaRecovery
+	return recovery == nil || recovery.CompletedCommandID != assessment.TurnID
 }
 
 func schedulingEligible(env *environment, id string, view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation.rs scheduling_eligible")
+	if unanswered(env, id) {
+		return view.Connected
+	}
+	return checkEligible(view) && !finished(env, id, view)
 }
 
 // Who may act on a session now. One call reads the quota recovery setting, the
@@ -212,7 +422,23 @@ const (
 )
 
 func continuationClaim(state *RuntimeState, session string) claim {
-	panic("unported: mj-daemon/src/daemon/continuation.rs claim")
+	return withOwner(state, func(owner *runtimeStateOwner) claim {
+		lifecycle := owner.lifecycle[session]
+		if lifecycle != nil && !lifecycle.isRunning() {
+			lifecycle = nil
+		}
+		if (lifecycle != nil && lifecycle.kind == lifecycleKindMove) || sessionruntime.MoveOwnsSession(session) {
+			return claimMove
+		}
+		current := owner.controller()
+		child, isChild := current.State.Subagents.Get(session)
+		if lifecycle == nil && current.Config.QuotaRecoveryEnabled() &&
+			current.State.Sessions.ContainsKey(session) &&
+			(!isChild || child.Kind == core.SubagentKindWorker) {
+			return claimAllowed
+		}
+		return claimBlocked
+	})
 }
 
 type environment struct {
@@ -241,7 +467,22 @@ type liveSessions = core.SnapshotMap[string, core.SessionRecord]
 type reviewObserver = func(string, *client.ManagedSessionView)
 
 func publish(tx *sessionruntime.CoalescedUpdateSender, environment *environment, sessionID string, view client.ManagedSessionView, checking bool) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs publish")
+	if checking {
+		if view.Snapshot != nil {
+			// The view shares its snapshot with the copies the service keeps;
+			// the marker goes on a copy, as Rust's by-value snapshot has it.
+			snapshot := *view.Snapshot
+			operational := *snapshot.Operational.Get()
+			operational.Activity = core.ActivityState{Kind: core.ActivityStateCheckingQuota}
+			snapshot.Operational = core.NewSharedSnapshot(operational)
+			view.Snapshot = &snapshot
+		}
+	} else if view.Snapshot == nil {
+		environment.review(sessionID, &view)
+	} else if recovery := view.Snapshot.Operational.Get().Continuation.QuotaRecovery; recovery == nil || recovery.Submitted {
+		environment.review(sessionID, &view)
+	}
+	tx.Send(sessionruntime.SessionManagerUpdate{SessionID: sessionID, View: view})
 }
 
 // Why the continuation service stopped forwarding session updates.
@@ -269,7 +510,7 @@ type updateFeed struct {
 
 // Rust: `UpdateFeed::new`.
 func newUpdateFeed(updates sessionruntime.SessionManagerUpdates, service *core.JoinHandle[sessionruntime.Result[feedEnd]]) updateFeed {
-	panic("unported: mj-daemon/src/daemon/continuation.rs UpdateFeed::new")
+	return updateFeed{updates: updates, service: service}
 }
 
 // The next update. `Ok(None)` means the service stopped because shutdown
@@ -277,23 +518,829 @@ func newUpdateFeed(updates sessionruntime.SessionManagerUpdates, service *core.J
 // shutdown request, or the service failed. After the end is reported,
 // the feed stays pending. Cancel safe.
 func (u *updateFeed) next(ctx context.Context) (sessionruntime.SessionManagerUpdate, bool, error) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs UpdateFeed::next")
+	if update, ok := u.updates.Recv(ctx); ok {
+		return update, true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return sessionruntime.SessionManagerUpdate{}, false, err
+	}
+	if u.service == nil {
+		<-ctx.Done()
+		return sessionruntime.SessionManagerUpdate{}, false, ctx.Err()
+	}
+	// The service holds the only sender and drops it as it finishes, so
+	// its result is ready or about to be.
+	end, err := u.service.Join(ctx)
+	if ctx.Err() != nil && err != nil {
+		return sessionruntime.SessionManagerUpdate{}, false, ctx.Err()
+	}
+	u.service = nil
+	if err != nil {
+		return sessionruntime.SessionManagerUpdate{}, false, fmt.Errorf("continuation service task failed: %w", err)
+	}
+	if end.Err != nil {
+		return sessionruntime.SessionManagerUpdate{}, false, end.Err
+	}
+	switch end.Value {
+	case feedEndShutdown:
+		return sessionruntime.SessionManagerUpdate{}, false, nil
+	}
+	return sessionruntime.SessionManagerUpdate{}, false, errors.New("controller daemon session manager stopped")
 }
 
 // Wait for the service after the daemon has cancelled it. An end that
 // [`Self::next`] already reported is not reported again.
 func (u *updateFeed) join(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/continuation.rs UpdateFeed::join")
+	if u.service == nil {
+		return nil
+	}
+	end, err := u.service.Join(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("continuation service task failed: %w", err)
+	}
+	if end.Err != nil {
+		return end.Err
+	}
+	if end.Value == feedEndSessionManagerStopped {
+		return errors.New("controller daemon session manager stopped")
+	}
+	return nil
 }
 
 func continuationSpawn(state *RuntimeState, input sessionruntime.SessionManagerUpdates, cancellation context.Context) updateFeed {
-	panic("unported: mj-daemon/src/daemon/continuation.rs spawn")
+	environment := environment{
+		control:     state.sessionManager,
+		sessionGate: state.sessionGateField,
+		schedules:   controller.NewMutex(map[string]schedule{}),
+		claim:       func(id string) claim { return continuationClaim(state, id) },
+		live:        state.sessionRecords,
+		quota: func(ctx context.Context, id string, view client.ManagedSessionView) (plan, error) {
+			return prepare(ctx, state, id, &view)
+		},
+		childSwitchRuntime: state,
+		moveRecovery:       state,
+		startQuotaMove: func(ctx context.Context, request core.MoveSessionRequest, reason string, continuation core.QuotaMoveContinuation, admission *core.UpgradeWork) (core.MoveOutcome, error) {
+			return state.startQuotaMove(ctx, request, reason, continuation, admission)
+		},
+		profile: func(id string) (string, bool) {
+			return withOwner2(state, func(owner *runtimeStateOwner) (string, bool) {
+				session, found := owner.controller().State.Sessions.Get(id)
+				return session.LastProfile, found
+			})
+		},
+		review: func(id string, view *client.ManagedSessionView) { state.ReviewHost().Observe(id, view) },
+	}
+	log, err := core.DecisionLogOpen(core.ControllerLogDir())
+	if err != nil {
+		slog.Warn("Jev diagnostic log unavailable", "error", err.Error())
+	} else {
+		environment.log = &log
+	}
+	updates, service := spawnIn(environment, input, cancellation)
+	if environment.log != nil {
+		// The log's owner closes it once nothing can write to it any more.
+		goLogged("close the continuation decision log", func() {
+			<-service.Done()
+			environment.log.Close()
+		})
+	}
+	return newUpdateFeed(updates, service)
 }
 
 func spawnIn(environment environment, input sessionruntime.SessionManagerUpdates, cancellation context.Context) (sessionruntime.SessionManagerUpdates, *core.JoinHandle[sessionruntime.Result[feedEnd]]) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs spawn_in")
+	return spawnWithGate(environment, input, cancellation, core.UpgradeGate())
+}
+
+// sortedKeys is a BTreeMap's iteration order.
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+// continuationJob is what a quota task of the service reports: the session,
+// the generation that started it, and what it found.
+type continuationJob struct {
+	session string
+	epoch   uint64
+	outcome outcome
+}
+
+// seedResult is what an authorization seed task reports.
+type seedResult struct {
+	session string
+	err     error
+}
+
+// continuationService is the state the service's loop owns. Only the loop's
+// goroutine touches it: every fact has this one owner.
+type continuationService struct {
+	environment environment
+	tx          sessionruntime.CoalescedUpdateSender
+	gate        *core.Gate
+	// ctx is the parent of the tasks the service starts; the service aborts
+	// and joins them all before it returns.
+	ctx context.Context
+
+	// A refused admission must not consume a completed-turn trigger.
+	admissionDeferred map[string]*string
+	pending           map[string]*pending
+	latest            map[string]client.ManagedSessionView
+	retryAfter        map[string]quotaRetry
+	skips             quotaSkips
+	jobs              *sessionruntime.JoinSet[continuationJob]
+	seedJobs          *sessionruntime.JoinSet[seedResult]
+	seedAfter         map[string]time.Time
+	assessed          map[string]uint64
+	rechecks          map[string]struct{}
+	actionRecheck     map[string]time.Time
+	generation        uint64
+	// preferRecheck alternates which of an update and a recheck goes first
+	// when both are ready, as tokio's randomised select does not starve either.
+	preferRecheck bool
 }
 
 func spawnWithGate(environment environment, input sessionruntime.SessionManagerUpdates, cancellation context.Context, gate *core.Gate) (sessionruntime.SessionManagerUpdates, *core.JoinHandle[sessionruntime.Result[feedEnd]]) {
-	panic("unported: mj-daemon/src/daemon/continuation.rs spawn_with_gate")
+	tx, rx := sessionruntime.CoalescedUpdateChannel()
+	task := core.Spawn(func() sessionruntime.Result[feedEnd] {
+		// The service holds the only sender; closing the feed's wake is
+		// dropping it, so a consumer sees the end once the service has one.
+		defer rx.Wake.Close()
+		service := &continuationService{
+			environment:       environment,
+			tx:                tx,
+			gate:              gate,
+			ctx:               context.WithoutCancel(cancellation),
+			admissionDeferred: map[string]*string{},
+			pending:           map[string]*pending{},
+			latest:            map[string]client.ManagedSessionView{},
+			retryAfter:        map[string]quotaRetry{},
+			jobs:              sessionruntime.NewJoinSet[continuationJob](),
+			seedJobs:          sessionruntime.NewJoinSet[seedResult](),
+			seedAfter:         map[string]time.Time{},
+			assessed:          map[string]uint64{},
+			rechecks:          map[string]struct{}{},
+			actionRecheck:     map[string]time.Time{},
+		}
+		end := service.run(&input, cancellation)
+		// Timed apart from the loop's own exit, so a slow join says whether
+		// the loop or its checks held the daemon's shutdown.
+		stopping := time.Now()
+		seedJobs, jobs := service.seedJobs.Len(), service.jobs.Len()
+		shutdownJoinSet(service.seedJobs)
+		shutdownJoinSet(service.jobs)
+		for _, p := range service.pending {
+			p.release()
+		}
+		if took := time.Since(stopping); took >= 250*time.Millisecond {
+			slog.Info("session update service stopped", "seed_jobs", seedJobs, "jobs", jobs, "duration_ms", took.Milliseconds())
+		}
+		return sessionruntime.Result[feedEnd]{Value: end}
+	})
+	return *rx, task
+}
+
+// shutdownJoinSet is tokio's `JoinSet::shutdown`: abort every task and wait
+// for each to finish.
+func shutdownJoinSet[T any](set *sessionruntime.JoinSet[T]) {
+	set.AbortAll()
+	for !set.IsEmpty() {
+		set.JoinNext(context.Background())
+	}
+}
+
+// run is the service's loop. Its select is biased: shutdown first, then an
+// update, a finished seed task, a finished quota task and last the tick. A
+// source that is ready is taken in that order, and the loop blocks only when
+// none is.
+func (s *continuationService) run(input *sessionruntime.SessionManagerUpdates, cancellation context.Context) feedEnd {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	// tokio's interval completes its first tick at once.
+	tickDue := true
+	for {
+		if cancellation.Err() != nil {
+			return feedEndShutdown
+		}
+		update, got, closed := s.nextUpdate(input)
+		switch {
+		case got:
+			s.handleUpdate(update)
+			continue
+		case closed:
+			return feedEndSessionManagerStopped
+		}
+		if result, ok := s.seedJobs.TryJoinNext(); ok {
+			s.handleSeedResult(result)
+			continue
+		}
+		if result, ok := s.jobs.TryJoinNext(); ok {
+			s.handleJobResult(result)
+			continue
+		}
+		if tickDue {
+			tickDue = false
+			s.handleTick()
+			continue
+		}
+		select {
+		case <-cancellation.Done():
+		case <-input.Wake.Ready():
+		case <-s.seedJobs.Ready():
+		case <-s.jobs.Ready():
+		case <-ticker.C:
+			tickDue = true
+		}
+	}
+}
+
+// nextUpdate is the loop's update arm: a session manager update, or the
+// stored view of a session that asked for a recheck. closed says the manager
+// stopped with nothing left to deliver.
+func (s *continuationService) nextUpdate(input *sessionruntime.SessionManagerUpdates) (update sessionruntime.SessionManagerUpdate, got bool, closed bool) {
+	s.preferRecheck = !s.preferRecheck
+	if s.preferRecheck {
+		if update, got = s.nextRecheck(); got {
+			return update, true, false
+		}
+	}
+	update, got, closed = input.TryRecvDetailed()
+	if got || closed {
+		return update, got, closed && !got
+	}
+	if !s.preferRecheck {
+		update, got = s.nextRecheck()
+	}
+	return update, got, false
+}
+
+// nextRecheck pops the first session that asked for a recheck and still has a
+// view.
+func (s *continuationService) nextRecheck() (sessionruntime.SessionManagerUpdate, bool) {
+	for len(s.rechecks) > 0 {
+		id := slices.Min(slices.Collect(maps.Keys(s.rechecks)))
+		delete(s.rechecks, id)
+		if view, found := s.latest[id]; found {
+			return sessionruntime.SessionManagerUpdate{SessionID: id, View: view}, true
+		}
+	}
+	return sessionruntime.SessionManagerUpdate{}, false
+}
+
+func (s *continuationService) publish(id string, view client.ManagedSessionView, checking bool) {
+	publish(&s.tx, &s.environment, id, view, checking)
+}
+
+func (s *continuationService) nextEpoch() uint64 {
+	s.generation++
+	return s.generation
+}
+
+func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerUpdate) {
+	env := &s.environment
+	if update.RawObservation != nil {
+		s.tx.StashObservation(update.SessionID, *update.RawObservation)
+	}
+	id := update.SessionID
+	view := update.View
+	s.latest[id] = view
+	// A fenced in-place Move has no daemon-side owner while its lifecycle is
+	// gone. A fresh worker connection is the point where a recreated store or a
+	// settled reload can be reconciled by the Move controller.
+	if view.Connected && view.ConnectionGeneration != 0 && env.moveRecovery != nil &&
+		env.moveRecovery.hasFencedInPlaceMove(id, view.ConnectionGeneration) {
+		recovery := env.moveRecovery
+		sessionID := id
+		generation := view.ConnectionGeneration
+		goLogged("recover a fenced in-place Move", func() {
+			if _, err := recovery.maybeRecoverFencedInPlaceMove(context.WithoutCancel(s.ctx), sessionID, &generation, false, nil); err != nil {
+				slog.Debug("in-place Move recovery was not admitted", "session_id", sessionID, "error", err.Error())
+			}
+		})
+	}
+	if snapshot := view.Snapshot; snapshot != nil && unified(snapshot) && snapshot.Operational.Get().AssessmentContext == nil &&
+		view.Connected && s.seedDue(id) {
+		if seedWork, err := s.gate.EnterUnlessDraining("seed Jev authorization"); err == nil {
+			s.seedAfter[id] = time.Now().Add(60 * time.Second)
+			s.startSeed(id, snapshot, seedWork)
+		}
+	}
+	var completed *string
+	if view.Snapshot != nil {
+		if turn, ok := continuationEndedTurn(view.Snapshot); ok {
+			key := turn.Key
+			completed = &key
+		}
+	}
+	if p := s.pending[id]; p != nil {
+		sameFrontier := env.claim(id) == claimAllowed && view.Snapshot != nil &&
+			equalOptions(view.Snapshot.Operational.Get().Continuation.UserCommandID, &p.user) &&
+			equalOptions(view.Snapshot.Operational.Get().Continuation.CompletedCommandID, &p.completed) &&
+			equalOptions(optionalEvidenceOrdinal(&view), p.evidenceOrdinal)
+		if sameFrontier && schedulingEligible(env, id, &view) {
+			p.view = view
+			s.publish(id, view, true)
+			return
+		}
+		if _, submitting := p.phase.(continuationPhaseSubmitting); submitting {
+			// Submission owns its acceptance and remaining control
+			// transition until the task settles, even if stale.
+			s.publish(id, view, false)
+			return
+		}
+		previous := p
+		delete(s.pending, id)
+		// A disconnected provider watch is deferred durable work,
+		// not a failed scheduling attempt.
+		if _, waiting := previous.phase.(continuationPhaseWaitingQuota); waiting {
+			deferred := previous.completed
+			s.admissionDeferred[id] = &deferred
+		} else {
+			failedQuotaAttempt(s.retryAfter, id, &previous.view)
+		}
+		previous.abort.Abort()
+		previous.release()
+	}
+	// The worker's assessment decides whether the turn hit a quota; each
+	// assessment revision is acted on once.
+	var workerAssessment *core.TurnAssessment
+	if view.Snapshot != nil && unified(view.Snapshot) {
+		if assessment := view.Snapshot.Operational.Get().Assessment; assessment != nil && assessment.Current() && recoversQuota(assessment) {
+			workerAssessment = assessment
+		}
+	}
+	now := time.Now()
+	newCompletion := false
+	if workerAssessment != nil {
+		revision, assessedBefore := s.assessed[id]
+		newCompletion = !assessedBefore || revision != workerAssessment.Revision
+	}
+	currentRevision := optionalAssessmentRevision(&view)
+	retry, retrying := s.retryAfter[id]
+	retryReady := retrying && (!equalOptions(retry.revision, currentRevision) || !retry.after.After(now))
+	retryBlocked := retrying && equalOptions(retry.revision, currentRevision) && retry.after.After(now)
+	if key, deferred := s.admissionDeferred[id]; deferred && !equalOptions(key, completed) {
+		delete(s.admissionDeferred, id)
+	}
+	_, admissionRetry := s.admissionDeferred[id]
+	reconcile := unanswered(env, id)
+	if !retryBlocked && (reconcile || newCompletion || admissionRetry || retryReady) &&
+		schedulingEligible(env, id, &view) && (reconcile || env.claim(id) == claimAllowed) {
+		upgradeWork, err := s.gate.EnterUnlessDraining("quota assessment")
+		if err != nil {
+			failedQuotaAttempt(s.retryAfter, id, &view)
+			s.admissionDeferred[id] = completed
+			s.publish(id, view, false)
+			return
+		}
+		// Commit the processed frontier only after this decision can run.
+		// Disconnection and refused admission preserve it.
+		if !reconcile && workerAssessment != nil {
+			s.assessed[id] = workerAssessment.Revision
+		}
+		delete(s.admissionDeferred, id)
+		epoch := s.nextEpoch()
+		session := id
+		quotaView := view
+		var phase continuationPhase
+		var abort sessionruntime.AbortHandle
+		if reconcile {
+			abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
+				defer upgradeWork.Release()
+				result, err := wait(ctx, env2(env), session, &quotaView, nil)
+				return continuationJob{session, epoch, outcomeSubmitted{value: sessionruntime.Result[*client.ManagedSessionView]{Value: result, Err: err}}}
+			})
+			phase = continuationPhaseSubmitting{}
+		} else {
+			taskWork := upgradeWork.Clone()
+			resolve := env.quota
+			abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
+				defer taskWork.Release()
+				prepared, err := resolve(ctx, session, quotaView)
+				return continuationJob{session, epoch, outcomeQuotaPrepared{value: sessionruntime.Result[plan]{Value: prepared, Err: err}}}
+			})
+			phase = continuationPhaseResolving{value: upgradeWork}
+		}
+		var user string
+		if view.Snapshot != nil {
+			if userCommand := view.Snapshot.Operational.Get().Continuation.UserCommandID; userCommand != nil {
+				user = *userCommand
+			}
+		}
+		completedKey := ""
+		if completed != nil {
+			completedKey = *completed
+		}
+		s.pending[id] = &pending{
+			phase:           phase,
+			generation:      epoch,
+			abort:           abort,
+			view:            view,
+			user:            user,
+			completed:       completedKey,
+			evidenceOrdinal: optionalEvidenceOrdinal(&view),
+		}
+		s.publish(id, view, true)
+		return
+	}
+	s.publish(id, view, false)
+}
+
+// env2 is the environment a task of the service runs against: a copy, as
+// Rust's `environment.clone()` hands each task its own.
+func env2(env *environment) *environment {
+	copied := *env
+	return &copied
+}
+
+// seedDue is `seed_after.get(&id).is_none_or(|at| *at <= Instant::now())`.
+func (s *continuationService) seedDue(id string) bool {
+	at, found := s.seedAfter[id]
+	return !found || !at.After(time.Now())
+}
+
+// startSeed seeds the session's authorization context from the evidence the
+// store retained, on a task of its own that holds seedWork until it ends.
+func (s *continuationService) startSeed(id string, snapshot *core.ManagedSessionSnapshot, seedWork *core.UpgradeWork) {
+	control := s.environment.control
+	session := id
+	operational := snapshot.Operational.Get()
+	expected := core.RelayCursor{Ordinal: operational.LatestOrdinal, Digest: operational.LatestDigest}
+	sessionID := snapshot.Materialized.SessionID
+	appliedOrdinal := snapshot.Materialized.AppliedEventOrdinal
+	appliedDigest := snapshot.Materialized.AppliedEventDigest
+	s.seedJobs.Spawn(s.ctx, func(ctx context.Context) seedResult {
+		defer seedWork.Release()
+		err := func() error {
+			evidence, err := seedEvidence(ctx, sessionID, appliedOrdinal, appliedDigest)
+			if err != nil {
+				return err
+			}
+			history := core.ContextHistory{
+				Messages:                evidence.Messages,
+				AuthorizationComplete:   true,
+				AssistantHistoryOmitted: evidence.AssistantHistoryOmitted,
+			}
+			handle, err := control.WaitForSession(ctx, session, 5*time.Second)
+			if err != nil {
+				return err
+			}
+			if _, err := handle.Submit(ctx, fmt.Sprintf("assessment-seed-%d", expected.Ordinal),
+				core.RelayCommandSeedAssessmentContext{Expected: expected, Context: history}); err != nil {
+				return err
+			}
+			return handle.SyncNow(ctx)
+		}()
+		return seedResult{session: session, err: err}
+	})
+}
+
+func (s *continuationService) handleSeedResult(result sessionruntime.JoinResult[seedResult]) {
+	switch {
+	case result.Err == nil && result.Value.err != nil:
+		slog.Warn("Jev authorization seed unavailable", "session", result.Value.session, "error", result.Value.err.Error())
+	case result.Err != nil && !errors.Is(result.Err, sessionruntime.ErrAborted):
+		slog.Error("Jev authorization seed task failed", "error", result.Err.Error())
+	}
+}
+
+func (s *continuationService) handleJobResult(result sessionruntime.JoinResult[continuationJob]) {
+	env := &s.environment
+	if result.Err != nil {
+		if errors.Is(result.Err, sessionruntime.ErrAborted) {
+			return
+		}
+		slog.Error("quota recovery task failed", "error", result.Err.Error())
+		for _, id := range sortedKeys(s.pending) {
+			if p := s.pending[id]; p.abort.ID() == result.ID {
+				delete(s.pending, id)
+				failedQuotaAttempt(s.retryAfter, id, &p.view)
+				s.publish(id, p.view, false)
+				p.release()
+				break
+			}
+		}
+		return
+	}
+	id, epoch := result.Value.session, result.Value.epoch
+	p := s.pending[id]
+	if p == nil || p.generation != epoch {
+		return
+	}
+	delete(s.pending, id)
+	// The request ends here, with its admission, unless a branch below puts
+	// it back in the map: that branch says so by setting kept.
+	kept := false
+	defer func() {
+		if !kept {
+			p.release()
+		}
+	}()
+	if latest, found := s.latest[id]; found &&
+		(!equalOptions(optionalEvidenceOrdinal(&latest), p.evidenceOrdinal) ||
+			!equalOptions(optionalAssessmentRevision(&latest), optionalAssessmentRevision(&p.view))) {
+		s.rechecks[id] = struct{}{}
+	}
+	switch outcome := result.Value.outcome.(type) {
+	case outcomeQuotaChanged:
+		if outcome.value.Err != nil {
+			slog.Warn("quota publication wait failed", "session", id, "error", outcome.value.Err.Error())
+			failedQuotaAttempt(s.retryAfter, id, &p.view)
+			s.publish(id, p.view, false)
+			return
+		}
+		if env.claim(id) != claimAllowed || !quotaSchedulable(&p.view) {
+			failedQuotaAttempt(s.retryAfter, id, &p.view)
+			s.publish(id, p.view, false)
+			return
+		}
+		work, err := s.gate.EnterUnlessDraining("quota recovery")
+		if err != nil {
+			failedQuotaAttempt(s.retryAfter, id, &p.view)
+			completed := p.completed
+			s.admissionDeferred[id] = &completed
+			s.publish(id, p.view, false)
+			return
+		}
+		session := id
+		view := p.view
+		taskWork := work.Clone()
+		resolve := env.quota
+		p.phase = continuationPhaseResolving{value: work}
+		p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
+			defer taskWork.Release()
+			prepared, err := resolve(ctx, session, view)
+			return continuationJob{session, epoch, outcomeQuotaPrepared{value: sessionruntime.Result[plan]{Value: prepared, Err: err}}}
+		})
+		s.pending[id] = p
+		kept = true
+	case outcomeQuotaPrepared:
+		kept = s.handlePrepared(id, epoch, p, outcome.value)
+	case outcomeSubmitted:
+		if outcome.value.Err == nil {
+			delete(s.retryAfter, id)
+			view := p.view
+			if outcome.value.Value != nil {
+				view = *outcome.value.Value
+			} else if latest, found := s.latest[id]; found {
+				view = latest
+			}
+			s.latest[id] = view
+			s.rechecks[id] = struct{}{}
+			s.tx.Send(sessionruntime.SessionManagerUpdate{SessionID: id, View: view})
+		} else {
+			slog.Warn("quota recovery not submitted", "session", id, "error", outcome.value.Err.Error())
+			failedQuotaAttempt(s.retryAfter, id, &p.view)
+			s.publish(id, p.view, false)
+		}
+	}
+}
+
+// handlePrepared acts on what the quota resolver planned for a session and
+// reports whether it put the request back in the map.
+func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending, result sessionruntime.Result[plan]) (kept bool) {
+	env := &s.environment
+	if result.Err == nil {
+		switch planned := result.Value.(type) {
+		case planObsolete:
+			delete(s.retryAfter, id)
+			s.publish(id, p.view, false)
+			return false
+		case planPending:
+			// The turn is durable and will be reconsidered after a restart.
+			// Waiting for a provider must not hold daemon handoff admission.
+			p.release()
+			p.phase = continuationPhaseWaitingQuota{}
+			session := id
+			wait := planned.value
+			p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
+				err := wait.wait(ctx)
+				return continuationJob{session, epoch, outcomeQuotaChanged{value: sessionruntime.Result[struct{}]{Err: err}}}
+			})
+			s.publish(id, p.view, true)
+			s.pending[id] = p
+			return true
+		case planWait, planMove:
+			if env.claim(id) == claimAllowed && quotaSchedulable(&p.view) {
+				session := id
+				view := p.view
+				resolving, _ := p.phase.(continuationPhaseResolving)
+				// Child staging and admitted Moves own their own lifecycle
+				// admission: the task takes this one over and releases it.
+				work := resolving.value
+				gate := s.gate
+				taskEnv := env2(env)
+				scheduled := result.Value
+				p.phase = continuationPhaseSubmitting{}
+				p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
+					submitted, err := quotaSchedule(ctx, taskEnv, session, view, scheduled, gate, work)
+					return continuationJob{session, epoch, outcomeSubmitted{value: sessionruntime.Result[*client.ManagedSessionView]{Value: submitted, Err: err}}}
+				})
+				s.pending[id] = p
+				return true
+			}
+		}
+	}
+	slog.Warn("quota recovery could not be scheduled", "session", id, "result", describePlanResult(result))
+	failedQuotaAttempt(s.retryAfter, id, &p.view)
+	s.publish(id, p.view, false)
+	return false
+}
+
+// describePlanResult is `{result:?}` of a `Result<Box<Plan>>`, as far as the
+// log line reads it: the plan's variant, or the error.
+func describePlanResult(result sessionruntime.Result[plan]) string {
+	if result.Err != nil {
+		return "Err(" + result.Err.Error() + ")"
+	}
+	return fmt.Sprintf("Ok(%T)", result.Value)
+}
+
+func (s *continuationService) handleTick() {
+	env := &s.environment
+	gate := s.gate
+	if !gate.IsDraining() {
+		for _, id := range sortedKeys(s.admissionDeferred) {
+			retry, retrying := s.retryAfter[id]
+			if retrying && retry.after.After(time.Now()) {
+				continue
+			}
+			if view, found := s.latest[id]; found && schedulingEligible(env, id, &view) &&
+				(unanswered(env, id) || env.claim(id) == claimAllowed) {
+				s.rechecks[id] = struct{}{}
+			}
+		}
+		for _, id := range sortedKeys(s.retryAfter) {
+			retry := s.retryAfter[id]
+			if retry.after.After(time.Now()) {
+				continue
+			}
+			if _, busy := s.pending[id]; busy {
+				continue
+			}
+			if view, found := s.latest[id]; found && schedulingEligible(env, id, &view) &&
+				(unanswered(env, id) || env.claim(id) == claimAllowed) {
+				s.rechecks[id] = struct{}{}
+			}
+		}
+	}
+	if gate.IsDraining() {
+		var waiting []string
+		for _, id := range sortedKeys(s.pending) {
+			if _, isWaiting := s.pending[id].phase.(continuationPhaseWaitingQuota); isWaiting {
+				waiting = append(waiting, id)
+			}
+		}
+		for _, id := range waiting {
+			p := s.pending[id]
+			delete(s.pending, id)
+			p.abort.Abort()
+			completed := p.completed
+			s.admissionDeferred[id] = &completed
+			s.publish(id, p.view, false)
+		}
+	}
+	var invalid []string
+	for _, id := range sortedKeys(s.pending) {
+		_, submitting := s.pending[id].phase.(continuationPhaseSubmitting)
+		if env.claim(id) != claimAllowed && !submitting {
+			invalid = append(invalid, id)
+		}
+	}
+	for _, id := range invalid {
+		p := s.pending[id]
+		delete(s.pending, id)
+		if _, waiting := p.phase.(continuationPhaseWaitingQuota); waiting {
+			completed := p.completed
+			s.admissionDeferred[id] = &completed
+		} else {
+			failedQuotaAttempt(s.retryAfter, id, &p.view)
+		}
+		p.abort.Abort()
+		s.publish(id, p.view, false)
+		p.release()
+	}
+	for _, id := range sortedKeys(s.latest) {
+		s.dueRecovery(id)
+	}
+	for _, id := range sortedKeys(s.latest) {
+		view := s.latest[id]
+		seedDue := view.Snapshot != nil && view.Snapshot.Operational.Get().AssessmentContext == nil && s.seedDue(id)
+		_, busy := s.pending[id]
+		if view.Snapshot != nil && unified(view.Snapshot) && (schedulingEligible(env, id, &view) || seedDue) && !busy {
+			if at, found := s.actionRecheck[id]; !found || !at.After(time.Now()) {
+				s.actionRecheck[id] = time.Now().Add(30 * time.Second)
+				s.rechecks[id] = struct{}{}
+			}
+		}
+	}
+	live := env.live()
+	keepLive := func(id string) bool { return live.ContainsKey(id) }
+	maps.DeleteFunc(s.admissionDeferred, func(id string, _ *string) bool { return !keepLive(id) })
+	maps.DeleteFunc(s.rechecks, func(id string, _ struct{}) bool { return !keepLive(id) })
+	maps.DeleteFunc(s.latest, func(id string, _ client.ManagedSessionView) bool { return !keepLive(id) })
+	maps.DeleteFunc(s.retryAfter, func(id string, _ quotaRetry) bool { return !keepLive(id) })
+	schedules := env.schedules.Lock()
+	maps.DeleteFunc(*schedules, func(id string, _ schedule) bool { return !keepLive(id) })
+	env.schedules.Unlock()
+	s.skips.retain(&live)
+	maps.DeleteFunc(s.assessed, func(id string, _ uint64) bool { return !keepLive(id) })
+	maps.DeleteFunc(s.actionRecheck, func(id string, _ time.Time) bool { return !keepLive(id) })
+	maps.DeleteFunc(s.seedAfter, func(id string, _ time.Time) bool { return !keepLive(id) })
+}
+
+// dueRecovery resumes or clears a recorded quota recovery whose time has
+// come, naming every refusal to do so.
+func (s *continuationService) dueRecovery(id string) {
+	env := &s.environment
+	view := s.latest[id]
+	if _, busy := s.pending[id]; busy {
+		return
+	}
+	if retry, retrying := s.retryAfter[id]; retrying && equalOptions(retry.revision, optionalAssessmentRevision(&view)) && retry.after.After(time.Now()) {
+		return
+	}
+	if view.Snapshot == nil {
+		return
+	}
+	recovery := view.Snapshot.Operational.Get().Continuation.QuotaRecovery
+	if recovery == nil || recovery.Submitted {
+		return
+	}
+	// A timed record survives a Move; any other owner of the session clears it.
+	// One snapshot feeds both decisions: a Move that fails between two reads
+	// would clear a record whose session is free again.
+	owner := env.claim(id)
+	profile, hasProfile := env.profile(id)
+	clearIt := (recovery.RetryAtMs != nil && owner == claimBlocked) || !hasProfile || profile != recovery.ProfileID
+	if unanswered(env, id) {
+		return
+	}
+	if !clearIt && (recovery.RetryAtMs == nil || *recovery.RetryAtMs > core.EpochMillis()) {
+		return
+	}
+	// Due from here on: every refusal to submit is named, once a minute.
+	var refusal []string
+	if !clearIt {
+		refusal = quotaResumeBlockers(&view)
+	}
+	switch {
+	case owner == claimMove && !clearIt:
+		refusal = append(refusal, "a Move owns the session")
+	case owner == claimBlocked && !clearIt:
+		refusal = append(refusal, "quota recovery is off or another lifecycle operation owns the session")
+	}
+	if clearIt && !view.Connected {
+		refusal = append(refusal, "session is not connected")
+	}
+	if len(refusal) > 0 {
+		s.skips.note(env.log, id, recovery, refusal)
+		return
+	}
+	epoch := s.nextEpoch()
+	upgradeWork, err := s.gate.EnterUnlessDraining("quota continuation")
+	if err != nil {
+		s.skips.note(env.log, id, recovery, []string{"the daemon is draining for an upgrade"})
+		return
+	}
+	s.skips.forget(id)
+	session := id
+	current := view
+	taskEnv := env2(env)
+	abort := s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
+		defer upgradeWork.Release()
+		resumed, err := resume(ctx, taskEnv, session, &current, clearIt)
+		return continuationJob{session, epoch, outcomeSubmitted{value: sessionruntime.Result[*client.ManagedSessionView]{Value: resumed, Err: err}}}
+	})
+	s.pending[id] = &pending{
+		phase:           continuationPhaseSubmitting{},
+		generation:      epoch,
+		abort:           abort,
+		view:            view,
+		user:            recovery.UserCommandID,
+		completed:       recovery.CompletedCommandID,
+		evidenceOrdinal: optionalEvidenceOrdinal(&view),
+	}
+}
+
+// seedEvidence is the retained authorization evidence of a session, read off
+// the loop. The seed task already holds an upgrade admission, so this reads
+// on a plain blocking task, not under the database operation's own.
+func seedEvidence(ctx context.Context, sessionID string, ordinal uint64, digest string) (core.ContinuationEvidence, error) {
+	type loaded struct {
+		evidence core.ContinuationEvidence
+		err      error
+	}
+	read, err := core.SpawnBlockingIn(ctx, func() loaded {
+		evidence, err := store.LoadContinuationEvidence(sessionID, ordinal, digest)
+		return loaded{evidence, err}
+	}).Join(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return core.ContinuationEvidence{}, ctx.Err()
+		}
+		return core.ContinuationEvidence{}, fmt.Errorf("collect retained authorization: %w", err)
+	}
+	return read.evidence, read.err
 }
