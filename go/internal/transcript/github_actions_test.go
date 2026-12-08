@@ -300,4 +300,12 @@ func TestFailuresReadOnlyAndOpaqueOutputs(t *testing.T) {
 			t.Fatalf("%s: %+v", status, got)
 		}
 	}
+	// Truncated/unclosed quotes on a partial parse must not panic.
+	for _, malformed := range []string{
+		`gh issue comment 5 --body "unclosed`,
+		`gh issue comment 5 --body 'unclosed`,
+		`FOO="unclosed gh issue comment 5`,
+	} {
+		_ = githubActionsRun(malformed, url)
+	}
 }
