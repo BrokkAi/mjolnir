@@ -3084,7 +3084,7 @@ if owner == 'login':
         .stderr(fs::File::create(storage.path().join("login-daemon.log")).unwrap());
     let mut daemon = command.spawn().unwrap();
     // Where the scenario is, for the report if it times out.
-    let progress = std::sync::Mutex::new(String::new());
+    let progress = std::sync::Mutex::new("opening the preparation login".to_owned());
     let note = |text: String| *progress.lock().unwrap() = text;
     let deadline = Instant::now() + Duration::from_secs(30);
     let data = storage.path().join("data");
