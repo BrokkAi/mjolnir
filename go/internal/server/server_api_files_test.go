@@ -327,9 +327,19 @@ func TestSessionWikiDisconnectIsNotAnInternalFailureButABackendErrorIs(t *testin
 			defer close(served)
 			app.ServeHTTP(httptest.NewRecorder(), httpRequest)
 		}()
-		<-backend.started
+		select {
+		case <-backend.started:
+		case <-served:
+			t.Fatalf("%s: request exited before reaching the wiki backend", target)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: timed out waiting for the wiki backend to start", target)
+		}
 		disconnect()
-		<-served
+		select {
+		case <-served:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: timed out waiting for the cancelled request to finish", target)
+		}
 		if got := log.String(); got != "" {
 			t.Fatalf("%s: the disconnect was logged: %s", target, got)
 		}

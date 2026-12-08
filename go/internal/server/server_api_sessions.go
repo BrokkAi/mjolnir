@@ -837,7 +837,7 @@ func wikiSyncRequest(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	status, err := backend.WikiSyncRequest()
 	if err != nil {
-		return nil, ApiFailureFromError(ctx, fmt.Errorf("session history sync failed: %w", err))
+		return nil, wikiInternalFailure(ctx, "session history sync failed", err)
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -871,7 +871,7 @@ func wikiSyncWatch(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, apiFailureShutdown(state)
 	}
 	if err != nil {
-		return nil, ApiFailureFromError(ctx, fmt.Errorf("session history sync watch failed: %w", err))
+		return nil, wikiInternalFailure(ctx, "session history sync watch failed", err)
 	}
 	return JSONResponse(http.StatusOK, status), nil
 }
@@ -893,9 +893,20 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	page, err := backend.WikiSearch(ctx, text, limit)
 	if err != nil {
-		return nil, ApiFailureFromError(ctx, fmt.Errorf("session history search failed: %w", err))
+		return nil, wikiInternalFailure(ctx, "session history search failed", err)
 	}
 	return JSONResponse(http.StatusOK, page), nil
+}
+
+// wikiInternalFailure keeps the explicit 500 response Rust writes for
+// SessionWiki endpoints (even if err carries a typed refusal) while skipping
+// the warning when the caller disconnected.
+func wikiInternalFailure(ctx context.Context, prefix string, err error) *ApiFailure {
+	message := fmt.Sprintf("%s: %v", prefix, err)
+	if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return NewApiFailure(http.StatusInternalServerError, message)
+	}
+	return ApiFailureInternal(ctx, message)
 }
 
 // clampUsize is `value.unwrap_or(fallback).clamp(low, high)` on a `usize`
