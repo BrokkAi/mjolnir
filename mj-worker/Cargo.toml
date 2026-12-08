@@ -56,7 +56,6 @@ mj-worker-review.workspace = true
 mach2 = "0.4"
 
 [dev-dependencies]
-mj-harness-install = { workspace = true, features = ["test-login-environment"] }
 proptest = "1"
 tempfile.workspace = true
 

@@ -26,9 +26,6 @@ include = [
 name = "mj_harness_install"
 doctest = false
 
-[features]
-test-login-environment = []
-
 [lints]
 workspace = true
 

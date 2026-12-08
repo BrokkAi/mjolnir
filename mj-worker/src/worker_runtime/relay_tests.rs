@@ -432,9 +432,7 @@ async fn harness_launch_records_the_profile_temp_dir_relative_to_its_workspace()
     );
     let expected = workspace.join(&relative);
     std::fs::create_dir_all(&expected).unwrap();
-    let login = mj_harness_install::login_environment::resolve()
-        .await
-        .unwrap();
+    let login = crate::login_environment::resolve().await.unwrap();
     assert_ne!(login.get("TMPDIR"), Some(&relative));
 
     let mut config = launch_config(temp.path().join("profile").to_str().unwrap());

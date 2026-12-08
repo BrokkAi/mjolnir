@@ -53,7 +53,7 @@ pub(crate) fn supervisor_environment(
 async fn launch_environment(
     overrides: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
-    mj_harness_install::login_environment::with_overrides(overrides).await
+    crate::login_environment::with_overrides(overrides).await
 }
 #[cfg(windows)]
 async fn launch_environment(_: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {

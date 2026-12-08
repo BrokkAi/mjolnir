@@ -4335,7 +4335,7 @@ async fn prepare_harness_private(
     let base_environment = bounded_preparation_step(&login_budget, async {
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            mj_harness_install::login_environment::resolve(),
+            crate::login_environment::resolve(),
         )
         .await
         .context("login environment resolution exceeded its 10-second bound")?
