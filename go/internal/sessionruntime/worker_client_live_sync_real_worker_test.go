@@ -218,7 +218,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	temp := t.TempDir()
+	temp := writableTempDir(t)
 	root := filepath.Join(temp, "worker")
 	repo := filepath.Join(temp, "repo")
 	origin := filepath.Join(temp, "origin.git")
