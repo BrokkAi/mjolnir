@@ -334,14 +334,8 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 			return core.SubagentRecord{}, err
 		}
 	}
-	if parent.State == core.SessionStateStartupCleanup {
-		return core.SubagentRecord{}, errors.New("parent startup cleanup is pending")
-	}
-	if !parent.State.IsActive() {
-		return core.SubagentRecord{}, errors.New("parent session is not active")
-	}
-	if parent.Target == nil {
-		return core.SubagentRecord{}, errors.New("parent session has no live target")
+	if refusal := core.AdmitParentSnapshot(parent.State, parent.Target != nil); refusal != nil {
+		return core.SubagentRecord{}, refusal
 	}
 	parentSubagent, err := store.LoadSubagent(parent.ID)
 	if err != nil {
@@ -620,28 +614,23 @@ func (c *Controller) EnsureSubagentSlotAvailable(parentSessionID string, startin
 }
 
 func ensureSubagentSlotAvailable(state *core.StateState, parentSessionID string, starting *string, maximum int) error {
-	ownerID, ok := state.EnvironmentOwnerID(parentSessionID)
-	if !ok {
-		ownerID = parentSessionID
+	durable := core.WorkspaceDurableOf(state, parentSessionID, maximum)
+	refusal := core.SlotAvailable(&durable, core.SubagentKindWorker, starting)
+	if refusal == nil {
+		return nil
 	}
-	var candidates []string
-	for _, id := range state.ActiveBorrowers(ownerID) {
-		if meta, ok := state.Subagents.Get(id); ok && meta.Kind == core.SubagentKindWorker {
-			candidates = append(candidates, id)
-		}
+	if full, ok := refusal.(core.BorrowRefusalSlotsFull); ok {
+		return errors.New(slotRefusal(liveSubagents(state, full.Live), full.Maximum))
 	}
-	for _, id := range state.DirectOwnedChildIDs(ownerID) {
-		if meta, ok := state.Subagents.Get(id); ok && meta.Orchestrator {
-			candidates = append(candidates, id)
-		}
-	}
+	return refusal
+}
+
+// The live children a cap refusal names.
+func liveSubagents(state *core.StateState, ids []string) []liveSubagent {
 	var live []liveSubagent
-	for _, id := range candidates {
-		if starting != nil && id == *starting {
-			continue
-		}
+	for _, id := range ids {
 		session := state.Sessions.GetShared(id)
-		if session == nil || !session.State.HasLiveWorker() {
+		if session == nil {
 			continue
 		}
 		live = append(live, liveSubagent{
@@ -650,10 +639,7 @@ func ensureSubagentSlotAvailable(state *core.StateState, parentSessionID string,
 			state:          liveSubagentState(session),
 		})
 	}
-	if len(live) >= maximum {
-		return errors.New(slotRefusal(live, maximum))
-	}
-	return nil
+	return live
 }
 
 // Older daemons registered children before saving their initial input. A
@@ -768,6 +754,12 @@ func StoppedSubagent(state *core.StateState, childSessionID string, liveness *co
 	if session := state.Sessions.GetShared(childSessionID); session != nil {
 		title = session.MessageName()
 	}
+	return StoppedSubagentTitled(childSessionID, title, liveness)
+}
+
+// StoppedSubagent for a child the caller's snapshot does not hold: the title
+// comes from the child's durable record.
+func StoppedSubagentTitled(childSessionID string, title string, liveness *core.Liveness) (core.StoppedSubagent, error) {
 	report, err := store.LoadSubagentReport(childSessionID)
 	if err != nil {
 		return core.StoppedSubagent{}, err
