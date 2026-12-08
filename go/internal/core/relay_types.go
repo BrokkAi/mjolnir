@@ -145,6 +145,8 @@ func (e *SequencedEvent) UnmarshalJSON(data []byte) error {
 
 // WorkerEvent is the event shape used only to decode/import histories
 // produced before relay-v1.
+//
+//sumtype:decl
 type WorkerEvent interface {
 	json.Marshaler
 	isWorkerEvent()

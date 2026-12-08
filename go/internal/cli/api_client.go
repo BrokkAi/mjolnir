@@ -1381,6 +1381,8 @@ func waitingNotice(busy *actionSlots) string {
 
 // exportResult is what an export answered with: exportResultBranch or
 // exportResultBytes.
+//
+//sumtype:decl
 type exportResult interface{ isExportResult() }
 
 type exportResultBranch struct{ branch server.PushedBranch }

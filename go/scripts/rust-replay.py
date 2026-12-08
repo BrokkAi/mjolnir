@@ -115,11 +115,11 @@ def is_crate_path(path):
 
 def go_homes(crate):
     """The Go directories that hold a crate's port: its package under
-    go/internal, and its binary under go/cmd."""
+    go/internal, its binary under go/cmd, or a standalone module under go/."""
     package = crate[3:] if crate.startswith("mj-") else crate
     package = {"import": "mjimport", "worker-bin": "workerbin"}.get(package, package)
     package = package.replace("-", "")
-    return (f"go/internal/{package}/", f"go/cmd/{crate}/")
+    return (f"go/internal/{package}/", f"go/cmd/{crate}/", f"go/{crate}/")
 
 
 def copies_of(path, copies, added=False):

@@ -30,6 +30,8 @@ type SessionMirrorRecord struct {
 
 // PublishOutcome is the result of publishing a generation: PublishOutcomePublished
 // or PublishOutcomeStale.
+//
+//sumtype:decl
 type PublishOutcome interface{ isPublishOutcome() }
 
 // PublishOutcomePublished is a publication that took effect; ReplacedBuildDir

@@ -1085,6 +1085,8 @@ type BundleExport struct {
 // ExportErrorRefused is the session in a state where this export is not
 // possible; the caller can act on it, so it answers 409. ExportErrorFailed is
 // the export attempted and failed.
+//
+//sumtype:decl
 type ExportError interface {
 	error
 	isExportError()

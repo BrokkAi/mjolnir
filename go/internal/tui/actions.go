@@ -278,6 +278,8 @@ func (s Scope) heading() string {
 // means it would make sense but something is in the way, and carries the
 // sentence saying so. Every variant is a comparable value, so
 // `availability == (AvailabilityReady{})` is Rust's `== Availability::Ready`.
+//
+//sumtype:decl
 type Availability interface {
 	isAvailability()
 }

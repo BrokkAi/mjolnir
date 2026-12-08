@@ -27,6 +27,8 @@ import (
 const missingWireExitStatus int32 = 44
 
 // One poll of the original worker during a stop.
+//
+//sumtype:decl
 type workerPoll interface{ isWorkerPoll() }
 
 type workerPollExited struct{}
@@ -383,6 +385,8 @@ func clearSuspendRecordsAtTarget(backend *core.TargetsTargetLocator, sessionID s
 
 // The checkouts whose `origin` remote decides whether a new suspend captures
 // OriginDelta.
+//
+//sumtype:decl
 type originPlan interface{ isOriginPlan() }
 
 type originPlanNotApplicable struct{}

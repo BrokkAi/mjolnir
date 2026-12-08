@@ -28,6 +28,8 @@ func (RelayWriterClosed) Error() string { return "relay writer closed" }
 
 // relayWriterCommand is one request to the writer: a *relayWrite,
 // *relayWriteDetached or *relayRead.
+//
+//sumtype:decl
 type relayWriterCommand interface{ isRelayWriterCommand() }
 
 // relayWrite changes the relay. op returns the reply to deliver, which the

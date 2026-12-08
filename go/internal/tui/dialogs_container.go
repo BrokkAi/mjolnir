@@ -80,6 +80,8 @@ const containerEditScope = "Replace the container where supported, or save for i
 
 // containerRow is one drawn row of the container editor (Rust's private
 // `Row`, renamed for setup/search.rs's `Row` in the same package).
+//
+//sumtype:decl
 type containerRow interface {
 	isContainerRow()
 }

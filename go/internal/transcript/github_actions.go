@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -217,49 +218,35 @@ func githubActionsAdd(result *ToolGithubActions, item githubItem, kind GithubAct
 	result.Actions = append(result.Actions, action)
 }
 
-// githubShellCommands walks simple commands, including scripts passed to an
-// interpreter inside a list.
+// githubShellCommands walks simple commands, including those inside lists,
+// pipelines and subshells. A script that does not parse completely still
+// yields the commands read before the error.
 func githubShellCommands(source string, out *[][]string) {
-	root, ok := parseShell(source)
-	if !ok {
+	file, _ := parseShell(source)
+	if file == nil {
 		return
 	}
-	githubShellWalk(root, source, out)
-}
-
-func githubShellWalk(node shellNode, source string, out *[][]string) {
-	if node.Kind() == "command" {
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 || isNonCommandBuiltin(wordText(call.Args[0], source)) {
+			return true
+		}
 		var words []string
-		for index := range node.NamedChildCount() {
-			child, _ := node.NamedChild(index)
-			switch child.Kind() {
-			case "variable_assignment":
-				words = append(words, nodeText(child, source))
-			case "command_name":
-				if name, ok := child.NamedChild(0); ok {
-					if text, ok := shellLiteralText(name, source); ok {
-						words = append(words, text)
-					}
-				}
-			case "number":
-				// Bash's grammar tokenizes bare numeric arguments separately
-				// from words; they are literal shell arguments too.
-				words = append(words, nodeText(child, source))
-			default:
-				if text, ok := shellLiteralText(child, source); ok {
-					words = append(words, text)
-				}
+		for _, assign := range call.Assigns {
+			if raw, ok := sourceSpan(source, assign.Pos(), assign.End()); ok {
+				words = append(words, raw)
+			}
+		}
+		for _, arg := range call.Args {
+			if text, ok := shellLiteralText(arg, source); ok {
+				words = append(words, text)
 			}
 		}
 		if len(words) > 0 {
 			*out = append(*out, words)
 		}
-		return
-	}
-	for index := range node.NamedChildCount() {
-		child, _ := node.NamedChild(index)
-		githubShellWalk(child, source, out)
-	}
+		return false
+	})
 }
 
 // githubJSONValue is a raw JSON value as Rust's Option<serde_json::Value>:

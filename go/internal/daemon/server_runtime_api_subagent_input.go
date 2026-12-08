@@ -37,6 +37,7 @@ const queuedUntilStartupNote = "Queued until startup ends."
 
 const queuedUntilMoveNote = "Target session is moving; message queued in its mailbox for delivery when the move finishes."
 
+//sumtype:decl
 type subagentInputDelivery interface{ isSubagentInputDelivery() }
 
 type subagentInputDeliveryMailbox struct{}
@@ -933,6 +934,7 @@ func mailboxDeliveryNote(delivery *core.MailboxDeliveryMode) (string, bool) {
 	return core.MailboxDeliveryNote(delivery)
 }
 
+//sumtype:decl
 type targetResolutionScope interface{ isTargetResolutionScope() }
 
 type targetResolutionScopeHuman struct{}

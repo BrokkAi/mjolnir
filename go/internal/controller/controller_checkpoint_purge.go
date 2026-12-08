@@ -29,6 +29,8 @@ import (
 )
 
 // One session's purge, ready for a later command or HTTP surface to render.
+//
+//sumtype:decl
 type PurgeSessionOutcome interface{ isPurgeSessionOutcome() }
 
 type PurgeSessionOutcomePurged struct {

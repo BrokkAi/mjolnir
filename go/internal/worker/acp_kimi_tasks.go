@@ -111,6 +111,8 @@ func (s *KimiTaskSnapshot) Task(taskID string) *KimiBackgroundTask {
 // truncation invalidates the incremental offset and previously materialized
 // level; the caller should invoke KimiWireFollower.Rescan before accepting
 // another update.
+//
+//sumtype:decl
 type KimiWireRefresh interface {
 	isKimiWireRefresh()
 }
@@ -952,6 +954,7 @@ type TaskEvent struct {
 	parentToolCallID *string
 }
 
+//sumtype:decl
 type TaskEventKind interface {
 	isTaskEventKind()
 }

@@ -885,6 +885,8 @@ func elicitationFloatText(value float64) string {
 
 // ElicitationFieldKind is a field's type and constraints, tagged by "kind"
 // with unknown fields denied. Decode with DecodeElicitationFieldKind.
+//
+//sumtype:decl
 type ElicitationFieldKind interface {
 	isElicitationFieldKind()
 }
@@ -1116,6 +1118,8 @@ func (r *ElicitationResponse) UnmarshalJSON(data []byte) error {
 
 // ElicitationValue is one answered value, untagged on the wire. Decode with
 // DecodeElicitationValue.
+//
+//sumtype:decl
 type ElicitationValue interface {
 	isElicitationValue()
 }

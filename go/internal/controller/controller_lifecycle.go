@@ -91,6 +91,7 @@ const (
 // previous state with its relay unsealed.
 type BeforeClose = func(ctx context.Context) error
 
+//sumtype:decl
 type finalCheckpointOutcome interface{ isFinalCheckpointOutcome() }
 
 type finalCheckpointOutcomeCaptured struct {
@@ -4279,6 +4280,7 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	return nil
 }
 
+//sumtype:decl
 type verifiedSuspendSource interface{ isVerifiedSuspendSource() }
 
 type verifiedSuspendSourceArchive struct {

@@ -140,6 +140,8 @@ func (args *workspacesArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // workspacesCommand is a `mj workspaces` subcommand.
+//
+//sumtype:decl
 type workspacesCommand interface{ isWorkspacesCommand() }
 
 // workspacesCommandList lists the workspaces sessions can be created in.
@@ -244,6 +246,8 @@ func (args *daemonFenceArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // daemonCommand is a `mj daemon` subcommand.
+//
+//sumtype:decl
 type daemonCommand interface{ isDaemonCommand() }
 
 // daemonCommandEndpoint prints the local authenticated control endpoint for
@@ -544,6 +548,8 @@ func (args *recoverArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // recoverCommand is a `mj recover` subcommand.
+//
+//sumtype:decl
 type recoverCommand interface{ isRecoverCommand() }
 
 // recoverCommandScan lists managed worker resources not present in
@@ -645,6 +651,8 @@ func bindDoctorCommand(meta *clapCommand, run func(doctorCommand) error) {
 }
 
 // doctorCommand is a `mj doctor` subcommand.
+//
+//sumtype:decl
 type doctorCommand interface{ isDoctorCommand() }
 
 // doctorCommandInstructions prints coding-agent instructions for preparing

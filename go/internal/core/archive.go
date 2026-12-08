@@ -1015,6 +1015,8 @@ func (t *CanonicalTranscriptItem) UnmarshalJSON(data []byte) error {
 // CanonicalTranscriptBody is the archived body of a transcript item,
 // internally tagged by "kind" with unknown fields denied. Decode with
 // DecodeCanonicalTranscriptBody.
+//
+//sumtype:decl
 type CanonicalTranscriptBody interface {
 	isCanonicalTranscriptBody()
 }
@@ -1617,6 +1619,8 @@ type NativeArtifact struct {
 
 // NativeArtifactData is the one owner for native bytes: generated runtime
 // state (NativeArtifactDataBytes) or a disk source (NativeArtifactDataFile).
+//
+//sumtype:decl
 type NativeArtifactData interface {
 	isNativeArtifactData()
 }

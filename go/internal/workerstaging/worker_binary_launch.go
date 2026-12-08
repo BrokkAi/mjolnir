@@ -62,6 +62,8 @@ const (
 // worker's relay state, so the history the restore brings back decides what
 // the launch must not repeat. Everywhere else the stored projection is the
 // live history.
+//
+//sumtype:decl
 type LaunchHistory interface {
 	isLaunchHistory()
 }

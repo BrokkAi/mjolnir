@@ -130,6 +130,8 @@ type ReplySubmission struct {
 // NotificationReadSource is where a notification item's message is read
 // from: a located message (NotificationReadSourceItem) or the transcript
 // through a completed ordinal (NotificationReadSourceThrough).
+//
+//sumtype:decl
 type NotificationReadSource interface {
 	isNotificationReadSource()
 }
@@ -194,6 +196,8 @@ func (c *CardIdentity) equal(other *CardIdentity) bool {
 
 // SkippedCard is a deferred card: a published card by its session, or a
 // legacy card by its full identity.
+//
+//sumtype:decl
 type SkippedCard interface {
 	isSkippedCard()
 }

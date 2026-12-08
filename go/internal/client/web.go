@@ -103,6 +103,8 @@ type BrowserDiffStat struct {
 // WebViewerAccess is how a client reaches the web viewer. Externally tagged
 // with the Rust variant names. String is Rust's Debug, which redacts the
 // viewer credentials.
+//
+//sumtype:decl
 type WebViewerAccess interface {
 	isWebViewerAccess()
 	String() string
@@ -227,6 +229,8 @@ func (v *WebListenerProcess) UnmarshalJSON(data []byte) error {
 
 // WebViewerRecovery is how the person asked to recover the web viewer.
 // Externally tagged with the Rust variant names.
+//
+//sumtype:decl
 type WebViewerRecovery interface {
 	isWebViewerRecovery()
 }

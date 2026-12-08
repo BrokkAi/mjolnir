@@ -21,6 +21,8 @@ type mcpArgs struct {
 }
 
 // mcpCommand is a `mj mcp` subcommand.
+//
+//sumtype:decl
 type mcpCommand interface{ isMcpCommand() }
 
 // mcpCommandAdd adds a stdio MCP server to every new session.

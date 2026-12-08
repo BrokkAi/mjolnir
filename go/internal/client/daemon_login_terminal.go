@@ -11,6 +11,8 @@ import (
 // TerminalInput is what a client sends a login terminal. Externally tagged
 // with the Rust variant names; Bytes is a JSON array of numbers, as serde
 // writes a Vec<u8>.
+//
+//sumtype:decl
 type TerminalInput interface {
 	isTerminalInput()
 }
@@ -65,6 +67,8 @@ func UnmarshalTerminalInputJSON(data []byte) (TerminalInput, error) {
 
 // TerminalOutput is what a login terminal sends back. Externally tagged with
 // the Rust variant names.
+//
+//sumtype:decl
 type TerminalOutput interface {
 	isTerminalOutput()
 }

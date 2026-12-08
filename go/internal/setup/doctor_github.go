@@ -43,6 +43,8 @@ func rewriteCommands() []string {
 const fingerprintsURL = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints"
 
 // Where a bare target's commands run.
+//
+//sumtype:decl
 type bareHost interface{ isBareHost() }
 
 type bareHostLocal struct{}
@@ -102,6 +104,7 @@ type sshRefusal struct {
 	reported string
 }
 
+//sumtype:decl
 type githubSsh interface{ isGithubSsh() }
 
 type githubSshAuthenticated struct{}
@@ -139,6 +142,7 @@ func probeGithubSSH(host bareHost, executor core.CommandExecutor) githubSsh {
 	return githubSshRefused{value: sshRefusal{kind: classifySSHStderr(stderr), reported: reported}}
 }
 
+//sumtype:decl
 type httpsCredentials interface{ isHttpsCredentials() }
 
 type httpsCredentialsSupplied struct{}

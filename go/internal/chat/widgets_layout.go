@@ -307,6 +307,8 @@ const (
 )
 
 // Constraint is ratatui's layout Constraint.
+//
+//sumtype:decl
 type Constraint interface {
 	isConstraint()
 }

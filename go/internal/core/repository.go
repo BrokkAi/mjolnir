@@ -172,6 +172,8 @@ func (s *ProjectBundleSnapshot) Name() string {
 // RepositoryIdentityNetwork, RepositoryIdentityLocal and
 // RepositoryIdentityRemoteDirectory. A nil value means Rust's None. It
 // serializes as serde's externally tagged, snake_case enum.
+//
+//sumtype:decl
 type RepositoryIdentity interface {
 	isRepositoryIdentity()
 	Key() string
@@ -411,6 +413,8 @@ type ResolvedDirectory struct {
 // directories. Other resolver failures still indicate an error that
 // discovery must report and retry. A sealed interface over
 // RepositoryUnavailableDirectory and RepositoryUnavailableNotRepository.
+//
+//sumtype:decl
 type RepositoryUnavailable interface {
 	error
 	isRepositoryUnavailable()

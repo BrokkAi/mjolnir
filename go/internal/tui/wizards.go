@@ -247,6 +247,8 @@ func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest
 // ProfilePickerItem is one row of the new-session profile picker:
 // [ProfilePickerItemAuto], [ProfilePickerItemProvider], or
 // [ProfilePickerItemProfile].
+//
+//sumtype:decl
 type ProfilePickerItem interface {
 	isProfilePickerItem()
 }
@@ -762,6 +764,8 @@ const (
 // PreparationIssue is why a Move preparation is not ready: a failure, which
 // the review shows after "Move preparation failed:", or a recovery hint,
 // which it shows alone.
+//
+//sumtype:decl
 type PreparationIssue interface {
 	// Text is the failure or the hint as it was reported.
 	Text() string

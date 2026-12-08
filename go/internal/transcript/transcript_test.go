@@ -408,6 +408,17 @@ func TestShellSummaryHandlesALoopWithALeadingPipelineAndNice(t *testing.T) {
 	})
 }
 
+// Arithmetic commands and test expressions are syntax, not steps: the
+// tree-sitter port needed its own grammar to read `((i++))`.
+func TestShellSummarySkipsArithmeticCommandsAndTestExpressions(t *testing.T) {
+	transcriptAssertCommandSummaries(t, [][2]string{
+		{"((i++)); echo done", "echo"},
+		{"for ((i=0; i<3; i++)); do echo $i; done; ((j++)); rm out", "echo ; rm"},
+		{"[ -f x ] && rm x; [[ -d y ]] || mkdir y", "rm || mkdir"},
+		{"unset GH_REPO; echo done", "echo"},
+	})
+}
+
 func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 	for _, entry := range []struct {
 		command  any

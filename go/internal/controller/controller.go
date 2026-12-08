@@ -244,6 +244,8 @@ type QuickBundleCreation struct {
 // Failure stages exposed to a viewer request without exposing the underlying
 // filesystem/configuration error. The detailed error remains available to
 // the caller for logs and terminal notices.
+//
+//sumtype:decl
 type QuickBundleFailure interface{ isQuickBundleFailure() }
 
 type QuickBundleFailureInvalidSource struct {
@@ -590,6 +592,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 	return bundleID, nil
 }
 
+//sumtype:decl
 type repositorySourceKind interface{ isRepositorySourceKind() }
 
 type repositorySourceKindNetwork struct {

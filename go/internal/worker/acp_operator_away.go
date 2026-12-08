@@ -159,6 +159,8 @@ func questionEvidence(question *core.ElicitationRequest) any {
 }
 
 // AwayRequest is the kind of request the operator-away policy answers.
+//
+//sumtype:decl
 type AwayRequest interface {
 	isAwayRequest()
 }
@@ -688,6 +690,8 @@ type PendingElicitation struct {
 }
 
 // PendingResponder is who answers a pending form.
+//
+//sumtype:decl
 type PendingResponder interface {
 	isPendingResponder()
 	acpIdentity() (awayIdentity, bool)
@@ -757,6 +761,8 @@ func (e *PendingElicitation) cancel() {
 }
 
 // PendingAnswer is how a pending form was answered.
+//
+//sumtype:decl
 type PendingAnswer interface {
 	isPendingAnswer()
 	actionName() string

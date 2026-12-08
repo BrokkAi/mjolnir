@@ -28,6 +28,8 @@ import (
 
 // namedEntry is what a lookup by session id found where the id pointed. One
 // of namedEntryAbsent, namedEntryImportable or namedEntryRejected.
+//
+//sumtype:decl
 type namedEntry interface {
 	isNamedEntry()
 }

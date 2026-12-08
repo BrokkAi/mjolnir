@@ -586,6 +586,8 @@ func ValidateCredentialPayload(kind HarnessKind, bytes []byte) error {
 
 // LoginStatus is how a profile's harness login stands. It serializes as
 // serde's externally tagged enum: `"SignedIn"`, or `{"NotRequired":"..."}`.
+//
+//sumtype:decl
 type LoginStatus interface {
 	isLoginStatus()
 	// Label is short text for a settings row, without a trailing period.
@@ -1425,6 +1427,8 @@ type rejectedLoginProfile struct {
 // snake_case externally tagged enum: `{"access_token":"..."}` or
 // `{"file":"..."}`. Its variants are comparable, so two LoginFingerprint
 // values compare with ==.
+//
+//sumtype:decl
 type LoginFingerprint interface {
 	isLoginFingerprint()
 }
@@ -1494,6 +1498,8 @@ func LoginFingerprintReadFile(kind HarnessKind, marker string) (LoginFingerprint
 
 // LoginFailureVerdict is the one verdict on a failed turn. Its variants are
 // comparable, so two verdicts compare with ==.
+//
+//sumtype:decl
 type LoginFailureVerdict interface {
 	isLoginFailureVerdict()
 }
@@ -1524,6 +1530,7 @@ type loginFailure struct {
 	conclusion loginConclusion
 }
 
+//sumtype:decl
 type loginConclusion interface {
 	verdict() LoginFailureVerdict
 }
@@ -1560,6 +1567,8 @@ func (f *loginFailure) matches(profileID string, cause *CredentialSyncCause) boo
 
 // LoginDeliveryState is the current profile login's delivery to a live
 // session. Its variants are comparable.
+//
+//sumtype:decl
 type LoginDeliveryState interface {
 	isLoginDeliveryState()
 }

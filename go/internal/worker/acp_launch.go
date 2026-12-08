@@ -1059,6 +1059,8 @@ func samePath(a, b string) bool {
 }
 
 // SystemPromptAppend keeps vendor prompt shapes at the ACP request boundary.
+//
+//sumtype:decl
 type SystemPromptAppend interface {
 	isSystemPromptAppend()
 }

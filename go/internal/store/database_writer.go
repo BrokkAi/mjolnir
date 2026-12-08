@@ -31,6 +31,8 @@ const slowWrite = 250 * time.Millisecond
 type databaseWriteJob func(conn *Connection, err error)
 
 // databaseWriterMessage is one message on the writer's queue.
+//
+//sumtype:decl
 type databaseWriterMessage interface {
 	isDatabaseWriterMessage()
 }

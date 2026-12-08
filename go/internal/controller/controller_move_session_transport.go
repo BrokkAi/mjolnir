@@ -45,6 +45,8 @@ func PreviewTransferRoute(source *core.TargetsTargetLocator, destination *core.T
 }
 
 // Normalized host identity used to decide whether two targets share a machine.
+//
+//sumtype:decl
 type hostIdentity interface{ isHostIdentity() }
 
 type hostIdentityLocal struct{}

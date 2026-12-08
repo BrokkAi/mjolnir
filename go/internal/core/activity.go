@@ -889,6 +889,8 @@ func CheckpointBlocker(facts *ActivityFacts, harness HarnessKind) (string, bool)
 }
 
 // CheckpointWait is why a routine checkpoint has to wait.
+//
+//sumtype:decl
 type CheckpointWait interface {
 	isCheckpointWait()
 }
@@ -1043,6 +1045,8 @@ func (p StallPolicy) NextCheck(facts *ActivityFacts, nowMs int64) time.Duration 
 }
 
 // StallVerdict is whether a turn has stopped responding, and why.
+//
+//sumtype:decl
 type StallVerdict interface {
 	isStallVerdict()
 }

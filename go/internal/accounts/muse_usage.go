@@ -88,6 +88,8 @@ type MuseUsageWindow struct {
 
 // MuseUsage is what Meta's key endpoint said about the subscription's
 // usage.
+//
+//sumtype:decl
 type MuseUsage interface {
 	isMuseUsage()
 }

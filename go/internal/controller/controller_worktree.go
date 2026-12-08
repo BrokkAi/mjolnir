@@ -1119,6 +1119,8 @@ func projectIdentitiesEqual(a map[string]core.RepositoryIdentity, b map[string]c
 
 // A resume that changes how a session is represented, resolved before the
 // session record or the configuration changes.
+//
+//sumtype:decl
 type resumeConversion interface{ isResumeConversion() }
 
 type resumeConversionRawToWorkspace struct {
@@ -1757,6 +1759,7 @@ type executorGit[E core.CommandExecutor] struct {
 	location executorGitLocation
 }
 
+//sumtype:decl
 type executorGitLocation interface{ isExecutorGitLocation() }
 
 type executorGitLocationLocal struct{}
@@ -2637,6 +2640,7 @@ func createManagedWorktree(executor core.CommandExecutor, worktree *core.Managed
 	return nil
 }
 
+//sumtype:decl
 type cloneSeedMode interface{ isCloneSeedMode() }
 
 type cloneSeedModeFreshBranch struct{}
@@ -2702,6 +2706,7 @@ func cloneSeedModeIsFreshBranch(self cloneSeedMode) bool {
 	return false
 }
 
+//sumtype:decl
 type managedCloneRestoreOutcome interface{ isManagedCloneRestoreOutcome() }
 
 // Snapshot was applied directly into the local managed clone.

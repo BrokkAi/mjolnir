@@ -180,6 +180,8 @@ func DefaultToolDisplay() ToolDisplay {
 
 // HydratedToolDetail is the full body of a trimmed tool call: loading, the
 // full entry, or why it is unavailable.
+//
+//sumtype:decl
 type HydratedToolDetail interface{ isHydratedToolDetail() }
 
 type HydratedToolDetailLoading struct{}
@@ -424,6 +426,8 @@ func (s *TranscriptSnapshot) BrowserTail(maximumLines int) []string {
 // an entry rather than an absolute row keeps the view stable while the agent
 // appends new rows below, and lets the renderer touch only the entries the
 // viewport covers. Every variant is comparable, so anchors compare with ==.
+//
+//sumtype:decl
 type TranscriptAnchor interface{ isTranscriptAnchor() }
 
 // TranscriptAnchorBottom follows the newest rows.

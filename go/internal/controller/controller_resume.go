@@ -26,6 +26,7 @@ type resumeRepositoryBundles struct {
 	repositories     []checkpoint.CheckpointRepositoryBundle
 }
 
+//sumtype:decl
 type restoreSourceId interface{ isRestoreSourceId() }
 
 type restoreSourceIdLegacyArchive struct {
@@ -53,6 +54,7 @@ func selectedMirrorFromSessionMirrorRecord(mirror *store.SessionMirrorRecord) se
 	return newSelectedMirror(mirror)
 }
 
+//sumtype:decl
 type restoreSource interface{ isRestoreSource() }
 
 type restoreSourceLegacyArchive struct {
@@ -159,6 +161,7 @@ func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Con
 	return validateMirrorRestoreLocationOf(session, config, targetID, manifest, executor)
 }
 
+//sumtype:decl
 type snapshotOrigin interface{ isSnapshotOrigin() }
 
 type snapshotOriginConfigured struct {
@@ -883,6 +886,7 @@ func (c *Controller) PrepareResumeRepositoryOrigin(ctx context.Context, sessionI
 	return c.prepareResumeRepositoryOrigin(ctx, sessionID, repositoryID, replacement, executor)
 }
 
+//sumtype:decl
 type ResumeOriginPreparation interface{ isResumeOriginPreparation() }
 
 type ResumeOriginPreparationMismatch struct {
@@ -927,6 +931,8 @@ func (s *SavedResumeOrigin) CheckRemaining(controller *Controller, executor core
 // before a person confirms, and neither owns a [`Controller`] at that point,
 // so it takes the record and the configuration directly.
 // How a restore prepares the worker root it is about to install into.
+//
+//sumtype:decl
 type workerRootReset interface{ isWorkerRootReset() }
 
 // Today's behaviour for a freshly provisioned target: clear leftover relay

@@ -32,6 +32,8 @@ func TextDefault() uint64 { return 16_000 }
 // HistoryQuery is one history tool call, adjacently tagged as
 // {"tool": ..., "arguments": {...}} with unknown fields denied. Decode with
 // DecodeHistoryQuery.
+//
+//sumtype:decl
 type HistoryQuery interface {
 	isHistoryQuery()
 	// Validate checks the query's arguments.

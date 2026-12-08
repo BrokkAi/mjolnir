@@ -1465,6 +1465,8 @@ func defaultMutatingAdmission() bool { return true }
 
 // unavailableReply is what one serialized decision under the queue lock
 // does with a request whose daemon stopped collecting requests.
+//
+//sumtype:decl
 type unavailableReply interface{ isUnavailableReply() }
 
 // unavailableReplyCompleted: the daemon completed the request before the

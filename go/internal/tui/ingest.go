@@ -122,6 +122,8 @@ type SessionDetail struct {
 
 // NotificationDismissalState is a dismissal this dashboard submitted and
 // the daemon's answer to it. A nil value is Rust's None.
+//
+//sumtype:decl
 type NotificationDismissalState interface {
 	isNotificationDismissalState()
 }
