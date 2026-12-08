@@ -643,3 +643,45 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 		t.Fatalf("recovered target = %+v, want %+v", record.Target, recovering.Target)
 	}
 }
+
+func TestCloseRefusesPendingMailBeforePersistingIntent(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const sessionID = "daemon-pending-mail-refusal"
+	record := runtimeTestSession(sessionID, "default", core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	event := core.MailboxEvent{
+		Key:         "pending-event",
+		Source:      "parent",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyParentMessage{Text: "hello"},
+	}
+	encoded, err := core.SerdeJSON(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(event.Key, sessionID, string(encoded), true, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), closeTestTimeout)
+	defer cancel()
+	err = state.SuspendSessionWithConsent(ctx, sessionID, core.SuspendConsent{})
+	if err == nil || !strings.Contains(errorChainText(err), "session has undelivered mailbox events") {
+		t.Fatalf("suspend = %v, want the undelivered-mail refusal", err)
+	}
+	current, err := store.ReadDurableSessionRecord(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current == nil || current.State != core.SessionStateRunning {
+		t.Fatalf("the refused suspend moved the session: %+v", current)
+	}
+	if current.LastError != nil {
+		t.Fatalf("the refused suspend stamped last_error %q", *current.LastError)
+	}
+}
