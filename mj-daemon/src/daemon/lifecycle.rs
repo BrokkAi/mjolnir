@@ -1258,7 +1258,15 @@ impl RuntimeState {
                             .lifecycle
                             .get(&operation_session_id)
                             .and_then(|active| active.control.cancel_cause());
-                        if !lifecycle_was_accepted && error.refusal.is_some() {
+                        if !lifecycle_was_accepted
+                            && error.refusal.is_some()
+                            && kind == LifecycleKind::Suspend
+                        {
+                            // Every suspend refusal, whether the daemon's own checks or the
+                            // worker's idle reservation refused it, so its reason can be read
+                            // from the log afterward.
+                            tracing::info!(session_id = %operation_session_id, ?kind, reference = %operation_reference, %error, "suspend refused");
+                        } else if !lifecycle_was_accepted && error.refusal.is_some() {
                             tracing::debug!(session_id = %operation_session_id, ?kind, reference = %operation_reference, %error, "lifecycle operation refused");
                         } else if kind == LifecycleKind::ArchiveStopped {
                             // The archive batch reports errors, including those
