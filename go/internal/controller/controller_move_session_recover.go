@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -941,7 +940,7 @@ func (c *Controller) settleRetainedSourceWorkerLiveness(ctx context.Context, id 
 			return false, nil
 		}
 		return false, fmt.Errorf("unexpected legacy Move source worker liveness: %s",
-			core.RustDebugString(strings.ToValidUTF8(string(output.Stdout), "�")))
+			core.RustDebugString(core.LossyUTF8(output.Stdout)))
 	}()
 	readmitted := executor.EndResumableWork("probe legacy Move source worker liveness")
 	if executor.ShutdownInterrupted() {
