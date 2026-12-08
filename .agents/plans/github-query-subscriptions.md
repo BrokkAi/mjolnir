@@ -7,15 +7,16 @@ Tracking issue: BrokkAi/mjolnir#1835. Deferred follow-up: BrokkAi/mjolnir#1836 (
 
 ## Purpose / Big Picture
 
-Today an agent session in Mjolnir can call the `gh_subscribe` tool to follow one existing GitHub issue or pull request (PR). After that, the session receives a notification in its mailbox for each new comment, review, or merge/close/reopen on that item. There is no way to say "tell me when someone opens a new issue" or "tell me when an issue gets the `bug` label".
+Today an agent session in Mjolnir can call the `gh_subscribe` tool to follow one existing GitHub issue or pull request (PR). After that, the session receives a notification in its mailbox for each new comment, review, or merge/close/reopen on that item. There is no way to say "tell me when someone opens a new issue".
 
-After this change, a session can call `gh_subscribe` with a `query` instead of a `target`. The query uses GitHub's search syntax, for example `repo:BrokkAi/mjolnir is:issue author:alice label:bug "crash"`, or it can be a GitHub search URL copied from the browser. Each time an issue or PR in that repository starts to match the query, the session receives one mailbox notification. That covers a new item that matches, and an existing item that changes so that it now matches (for example, a label is added or a closed issue is reopened). We call this "entering the result set". With `follow: true`, each matching item is also followed for comments, exactly as `gh_subscribe(target)` would do. Two new tools, `gh_unsubscribe` and `gh_subscriptions`, cancel and list query subscriptions.
+After this change, a session can call `gh_subscribe` with a `query` instead of a `target`. The query uses GitHub's search syntax, for example `is:issue author:alice label:bug "crash"`, or it can be a GitHub search URL copied from the browser. It covers one of the session's own GitHub repositories. Each issue or PR created after the subscription is reported once, the first time Mjolnir sees it match the query. That includes a new issue that only matches later, for example when someone adds the `bug` label a few minutes after opening it. Items that already existed when the session subscribed are never reported. With `follow: true`, each reported item is also followed for comments, exactly as `gh_subscribe(target)` would do. Two new tools, `gh_unsubscribe` and `gh_subscriptions`, cancel and list query subscriptions.
 
-To see it working: in an isolated Mjolnir instance, start a session on a GitHub repository and have the agent call `gh_subscribe(query: "is:issue label:bug")`. The tool returns a subscription id such as `ghq-1` and a plain-English interpretation of the query. Once the subscription is active, adding the `bug` label to an issue makes a notification like this appear in the session:
+To see it working: in an isolated Mjolnir instance, start a session on a GitHub repository and have the agent call `gh_subscribe(query: "is:issue label:bug")`. The tool returns a subscription id such as `ghq-1` and a plain-English interpretation of the query. When someone then opens an issue with the `bug` label, a notification like this appears in the session:
 
-    Issue #1840 now matches your GitHub query ghq-1: "Crash when resizing"
-    Opened by alice.
-    ...
+    New issue #1840 matches your GitHub query ghq-1: "Crash when resizing"
+    You subscribed with gh_subscribe(query: "repo:BrokkAi/mjolnir is:issue label:bug"). Cancel with gh_unsubscribe("ghq-1").
+      > Opened by alice.
+      > ...
 
 The integration tests in `mj-github-watch/src/service.rs` show the same thing against a fake GitHub server.
 
@@ -24,14 +25,11 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 - [x] (2026-12-07 18:40Z) Design agreed with the user. Issues #1835 and #1836 filed.
 - [x] (2026-12-07 19:30Z) Code map gathered (see Context and Orientation).
-- [x] (2026-12-07) Milestone 1: query language (parser, matcher, interpretation text, golden tests).
-- [x] (2026-12-07) Milestone 2: store schema (revision 187, breaking after review) and data access (facets, history cursor, query subscriptions).
-- [x] (2026-12-07) Milestone 3: watcher (facet recording, history read, activation, match detection, follow, poll set).
-- [x] (2026-12-07) Milestone 4: mailbox event type, rendering, relay protocol 110 and the older-worker text path. Landed before Milestones 2 and 3 because the store builds the event.
-- [x] (2026-12-07) Milestone 5: tool surface (`gh_subscribe` query form, `gh_unsubscribe`, `gh_subscriptions`) and daemon wiring; user documentation in `docs/src/content/docs/github-watch.md`.
-- [x] (2026-12-07) Review fixes: pending/active redesign (no activation step; `change` new/entered/unconfirmed), query normalization round trip and login validation, history completion with ties (`history_complete`), revision 187 classified breaking.
-- [x] (2026-12-07) Review round 2 fixes: issues-feed registration probe, anonymous fallback for all feed reads, separate history loop, Unicode-safe free text.
-- [ ] Milestone 6: validation in an isolated instance; review; commit and push.
+- [x] (2026-12-07) First design implemented in commits da4cde027, d45614e51, 175fc776e, 823dd833b (query language, mailbox event and relay protocol 110, store and watcher, tool surface).
+- [x] (2026-12-07) Review round 1 fixes (d496f966d), live-check fix for the history start date (5d6e0327b), review round 2 fixes (c781fb92c).
+- [x] (2026-12-07) Review round 3 was not clean; design check with the user; the user chose the simplified design (Decision Log, first entry).
+- [ ] Milestone 7: simplify to the user's chosen design (own repositories, items created after subscribing), and fix `author:app/<slug>`.
+- [ ] Milestone 6: review; merge upstream; compile; push to `origin/master`.
 
 
 ## Surprises & Discoveries
@@ -39,117 +37,70 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - Observation: the stored item snapshot only starts when a repository is first watched, so it cannot say whether an older item matched a query at the moment a subscription began.
   Evidence: `github_repo_cursor` in `mj-store/src/database/github_watch.rs` creates the cursor with `updated_at = watch_started_at = reconciled_through = now`; items not updated since then were never read.
 
-- Observation: `github_seen_items` keeps the full body, but not labels, assignees, or open/closed state.
-  Evidence: columns in `mj-store/src/database/schema.rs` around line 2228; `parse_github_item` (`mj-github-watch/src/service.rs:1425`) drops those fields from the raw JSON.
-
 - Observation: workers, not the daemon, render mailbox events, and a worker can be older than the daemon. Each event type therefore declares the minimum relay protocol that can render it; older workers get text that the daemon renders.
-  Evidence: `MailboxEventBody::minimum_relay_protocol` (`mj-core/src/mailbox.rs:342`), used by `RelayCommand::minimum_protocol` (`mj-core/src/relay/snapshot.rs:335`); the comment there says "a report that carries them reaches it as text rendered here".
+  Evidence: `MailboxEventBody::minimum_relay_protocol` (`mj-core/src/mailbox.rs`), used by `RelayCommand::minimum_protocol` (`mj-core/src/relay/snapshot.rs`).
 
-- Observation (review): reporting only items created after the cutoff when the history read finished lost every existing item that started to match while it ran, and a feed page committed between the cutoff and the insert was never compared. Evidence: the review of da4cde027..823dd833b; covered now by `pending_subscription_reports_items_that_start_to_match_during_the_history_read` and `subscribing_reports_matches_committed_between_the_cutoff_and_the_insert`.
+- Observation (live check): GitHub's issues endpoint returns nothing for a `since` anywhere on 1970-01-01. Evidence, 2026-12-07: `gh api 'repos/BrokkAi/mjolnir/issues?state=all&sort=updated&direction=asc&per_page=100&since=…'` returned 0 items for `since=1970-01-01T00:00:00Z` and `1970-01-01T00:00:01Z`, and 100 for `1970-01-02T00:00:00Z` and `2007-01-01T00:00:00Z`. This mattered only for the full-history read, which the simplified design removes.
 
-- Observation (review): `history_through >= history_until` is not completion. A full page ending at `history_until` can leave tied items on the next page. Evidence: `history_is_complete_only_after_its_range_is_read_through_ties_at_the_end`.
-
-- Observation (live check): GitHub's issues endpoint returns nothing for a `since` on 1970-01-01, so a history read that began at the epoch found an empty first page, counted it as complete, and stored nothing; a comment on an old issue was then reported as a new issue. Evidence, 2026-12-07: `gh api 'repos/BrokkAi/mjolnir/issues?state=all&sort=updated&direction=asc&per_page=100&since=…'` returned 0 items for `since=1970-01-01T00:00:00Z` and `1970-01-01T00:00:01Z`, and 100 for `1970-01-02T00:00:00Z` and `2007-01-01T00:00:00Z`. The history now starts at `2007-01-01T00:00:00Z`, and the fake server in the tests refuses a 1970-01-01 `since` as GitHub does.
+- Observation (three review rounds): reporting existing items that start to match ("enters the result set") needs a correct stored copy of every item's earlier state. Keeping that copy correct produced most of the review findings: entries lost while the history read ran, a race while saving a subscription, a history read finishing early on tied timestamps, the history read blocking other notifications, a stale copy after a period when nobody watched the repository, and an older same-second read overwriting a newer one. Allowing queries on repositories outside the session's own produced the rest: which credential to probe with, metadata versus issues access, anonymous fallbacks for feeds and timelines, and continued delivery after access is lost. Evidence: the reviews of da4cde027..823dd833b, ..5d6e0327b and ..c781fb92c.
 
 
 ## Decision Log
 
-- Decision (review round 2): registration probes the feed the watcher will read (`GET repos/{o}/{r}/issues?state=all&per_page=1`) under the session credential, with the public fallback, not the repository metadata.
-  Rationale: a credential can read repository metadata without being allowed to read issues, while the poller then reads the feed with a repository credential and delivers titles and bodies.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision (2026-12-07, user, after the design check; supersedes "notify when an item enters the result set", the snapshot comparison, the full-history read and everything built for it, and queries on repositories outside the session's own): a query subscription covers one of the subscribing session's own GitHub repositories, and it reports each issue or PR created at or after the subscription's `created_at`, once, the first time Mjolnir stores a state of it that matches. Existing items are never reported.
+  Rationale: the two recurring groups of review findings came from (a) keeping every item's earlier state correct and (b) reading repositories with a credential other than the session's. This rule needs no earlier state: "created after subscribing" is in every feed item, and "once" is enforced by a mailbox event key without a timestamp. Limiting queries to the session's own repositories means the daemon already polls them with the credential that serves that session, so no probe, no anonymous fallback, and no second access policy exist. A new issue labelled shortly after it is opened is still reported. The cost, accepted by the user: an old issue that later gains a label is not reported, and other repositories cannot be watched.
 
-- Decision (review round 2): `GithubApi::get_json_or_public` is the one rule for reading feed pages: the credential first, then anonymously when it is denied (403/404/410), remembered for the rest of that API's reads. Main feed, reconciliation, history and the registration probe use it. Item timeline polling keeps its existing per-item fallback.
-  Rationale: a public repository accepted at registration through the public fallback could otherwise stay pending forever when the repository credential is denied.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision (2026-12-07, round 3 review): `author:app/<slug>` and `-author:app/<slug>` match the feed login `<slug>[bot]`, case-insensitively.
+  Rationale: GitHub's search syntax names apps that way, while the issues feed reports the bot login.
 
-- Decision (review round 2): history reads run in their own `history_loop` started by `run` beside the poll loop, sharing the stop token. Each pass takes repositories whose history was requested and is incomplete and that a live session subscribed, resolves credentials as the feed does, runs them `REPOSITORY_CONCURRENCY` at a time, resumes from stored progress, and backs off failures with the feed's schedule (`back_off_feed`). The poll cycle no longer reads history.
-  Rationale: the poll stage waits for every repository before timelines run, so a long backfill (rate-limit waits included) delayed unrelated comment and review notifications. Page commits from both loops serialize in the store and advance separate cursor fields. Test: `a_held_up_history_read_does_not_delay_timeline_notifications`.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision: match queries locally against the per-repository issues feed the watcher already polls, not with GitHub's search API, saved searches, or RSS.
+  Rationale: the feed already reads every new or changed issue and PR, so matching costs no extra API calls. The search API has a separate, low rate limit and an index that lags behind changes. GitHub has, as far as we know, no public API for saved searches and no RSS feed for issue search results.
+  Date/Author: 2026-12-07, agreed with the user.
 
-- Decision (review round 2): free-text terms are tokenized first and lowercased per token, only when compared. `normalized()` and `interpretation()` keep the user's spelling, and a lone `OR`/`AND`/`NOT` term is quoted.
-  Rationale: `İstanbul` lowercases to a string with a combining mark, which re-tokenizing splits, so the stored query changed meaning.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision: single-repository queries only, with free text matched in the title and body. Organization-wide queries are out of scope; comment text is deferred to #1836.
+  Date/Author: 2026-12-07, user.
 
-- Decision (review revision, supersedes the activation rules in the earlier decisions on the history read and on the last history page): a subscription has no activation step. Every query subscription of a repository is evaluated on every stored write, pending or not. `active` versus `pending` is read only from the repository cursor's `history_complete`, which is the one owner of that fact. A write reports a match when the item's `updated_at` is not before the subscription's `created_at` and its new state matches, as `entered` (the stored earlier state is known and did not match), `new` (earlier state unknown and the item was created at or after the cutoff) or `unconfirmed` (earlier state unknown, item created before the cutoff). Inserting a subscription scans the repository's stored items updated since the cutoff in the same transaction. `GithubQueryMatch.created` became `change`.
-  Rationale: the review found that entries during the history read were lost (activation reported only created items) and that matches committed between the cutoff and the insert were lost. Reporting unknown earlier state as `unconfirmed` makes the remaining uncertainty visible instead of dropping it, and removing the activation step removes a second owner of "is this subscription on".
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision: the match decision runs inside the store transaction that records each item (`record_github_page`, and `observe_github_seen_item` for the single-item hydrate path), through a `GithubQueryMatcher` trait object supplied by `mj-github-watch`, so `mj-store` does not know the query language.
+  Rationale: one serialized decision point. A subscription saved concurrently with a page commit either sees the page's items in its insert scan or is seen by the page's write, never neither.
+  Date/Author: 2026-12-07, Claude (parent and implementer).
 
-- Decision: history is complete only when its range is proved read (a short page or an item past `history_until`), recorded in an explicit `history_complete` column, and a restart at `history_until` re-reads that second.
-  Rationale: a full page whose last item is exactly at `history_until` left `history_through >= history_until` true while more tied items remained.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision: saving a subscription scans, in the same transaction, the repository's stored items created at or after the subscription's `created_at`, and reports those that match.
+  Rationale: `created_at` is the time the tool call was made; a feed page can commit a new matching item between that time and the insert.
+  Date/Author: 2026-12-07, Claude (parent), from round 1 review.
 
-- Decision: revision 187 is breaking, not compatible (supersedes the compatible classification above). It raises the minimum compatible revision to 187.
-  Rationale: an older writer's `/clear` would not delete query subscriptions, and an older feed writer would leave facets stale. Revision 187 is unpushed, so it is changed in place.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision: the feed stores each item's open/closed state, labels, and assignees in a side table, `github_seen_item_facets`, written with the item in the same transaction and with the same "keep only the newer state" rule.
+  Rationale: the insert scan above must match stored items, and labels and assignees are not in `github_seen_items`. A side table avoids appending often-read columns after that table's large `body` column.
+  Date/Author: 2026-12-07, Claude (parent).
 
-- Decision: `author:` and `assignee:` values must be GitHub logins (letters, digits, hyphens, optionally ending in `[bot]`, or `app/<slug>`), repository parts use letters, digits, `-`, `_` and `.`, and `normalized()` quotes labels whenever bare text would be read differently. Every accepted input in the golden parses back to the same normalized text.
-  Rationale: the stored query text is the only representation, so it must round-trip.
-  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+- Decision: store the query text, not a parsed form, and parse it again when loaded. Every accepted input must parse back from its normalized text to the same query: `author:`/`assignee:` values must be GitHub logins (letters, digits, hyphens, optionally ending in `[bot]`, or `app/<slug>`), repository parts use letters, digits, `-`, `_` and `.`, labels and phrases are quoted whenever bare text would read differently, and free text keeps the user's spelling and is lowercased per token only when compared.
+  Rationale: one representation. Review rounds 1 and 2 found stored text that changed meaning (`"OR"`, `-author:"alice bob"`, `İstanbul`).
+  Date/Author: 2026-12-07, Claude (parent and implementer).
+
+- Decision: deliver matches as a new mailbox event type, `GithubQueryMatch`, with relay protocol 110. Workers below 110 receive text rendered by the daemon.
+  Rationale: the existing pattern for new event types. Plain text from the daemon would bypass the shared escaping of untrusted GitHub content.
+  Date/Author: 2026-12-07, Claude (parent).
 
 - Decision: the extended `SubagentToolAction::SubscribeGithub` and the two new actions are not gated by a relay protocol check.
-  Rationale: the daemon speaks the worker's relay protocol and a worker never runs a newer protocol than its daemon, so only a worker at protocol 110 or later can send the new forms, and it can only be served by a daemon that decodes them. An older worker's `{"target": ...}` still decodes (`target` is now optional, `query` and `follow` default), and the item form serializes exactly as before (test `subscribe_github_keeps_the_item_encoding_and_adds_the_query_form`).
+  Rationale: a worker never runs a newer protocol than its daemon. An older worker's `{"target": ...}` still decodes, and the item form serializes exactly as before (test `subscribe_github_keeps_the_item_encoding_and_adds_the_query_form`).
   Date/Author: 2026-12-07, Claude (implementer).
 
 - Decision: subscribing to the same query again (same session, repository, normalized query and `follow`) returns the existing subscription. `gh_unsubscribe` and `gh_subscriptions` take the default delegation admission; only the idempotent `SubscribeGithub` runs without it.
-  Rationale: a request replayed after a daemon handoff must not create a second subscription, and a replayed unsubscribe would report an error for work that had succeeded, so it has to wait for admission instead of repeating.
+  Rationale: a request replayed after a daemon handoff must not create a second subscription.
   Date/Author: 2026-12-07, Claude (implementer).
 
-- Decision: the last history page and the activation of pending subscriptions commit in one transaction (`record_github_page` with `GithubFeedProgress::History`), and `activate_github_query_subscriptions` is private to the store.
-  Rationale: a separate activation transaction left a window in which an existing item could start to match between the last history page and activation, unreported. One transaction closes it and removes the "known gap" for that window; only changes during the history read itself remain unreported.
-  Date/Author: 2026-12-07, Claude (implementer).
-
-- Decision (superseded by the live-check observation above: the history starts at `2007-01-01T00:00:00Z`): the history read starts at `1970-01-01T00:00:01Z`, not `00:00:00Z`.
-  Rationale: the feed reader steps back one second to overlap its range, so the first request would otherwise ask GitHub for a time before the epoch.
-  Date/Author: 2026-12-07, Claude (implementer).
-
-- Decision: `load_github_watched_repositories` is unchanged. A separate `load_github_query_subscribers` feeds the poll set, which adds repositories of live sessions with query subscriptions to the repositories whose main feed is read.
-  Rationale: `load_github_watched_repositories` only selects repositories whose item timelines are polled; a query subscription needs the issues feed, which is the other poll set. Adding query repositories to the timeline set would poll nothing.
-  Date/Author: 2026-12-07, Claude (implementer).
-
-- Decision: the single-item hydrate path (`hydrate_item`) records through the same match decision as a feed page (`observe_github_seen_item`).
-  Rationale: it overwrites an item's stored state; without the decision, a state that enters a result set through hydration would be the baseline for the next feed read and never reported.
-  Date/Author: 2026-12-07, Claude (implementer).
-
-- Decision: an item stored with no facets is not evaluated against a subscription's previous state (the subscription is skipped for that item), and an item whose feed JSON has no `state` is stored without facets.
-  Rationale: a missing previous state cannot say whether the item matched, and guessing either way gives a false event or a lost one. Production items always carry `state`; only older rows and test fixtures lack it.
-  Date/Author: 2026-12-07, Claude (implementer).
-
-- Decision: match queries locally against the per-repository issues feed the watcher already polls, not with GitHub's search API, saved searches, or RSS.
-  Rationale: the feed already reads every new or changed issue and PR, so matching costs no extra API calls. The search API has a separate, low rate limit (about 30 requests per minute per token) and an index that lags behind changes. GitHub has, as far as we know, no public API for saved searches and no RSS feed for issue search results. Keeping one reader of item state also follows the project rule of one owner per fact.
-  Date/Author: 2026-12-07, agreed with the user.
-
-- Decision: notify when an item enters the result set, not only when a matching item is created.
-  Rationale: the user chose saved-search behaviour. Queries on labels, assignees, or state would otherwise miss most of what users expect.
-  Date/Author: 2026-12-07, user.
-
-- Decision: version 1 supports single-repository queries only, with free text matched in the title and body. Organization-wide queries are out of scope; comment text is deferred to #1836.
-  Rationale: the user does not need organization-wide queries. Comment matching needs a second feed and can come later.
-  Date/Author: 2026-12-07, user.
-
-- Decision: decide "entered the result set" by comparing each item's previous stored state with its new state, inside the database transaction that records each feed page (`record_github_page`). To make the previous state always known, the feed stores labels, assignees, and open/closed state for every item, and a repository's full history is read once, the first time a query subscription needs it.
-  Rationale: this is exact for every field, including body edits, and needs no per-subscription list of matching items. The other options were: (a) fetch the current result set when subscribing, which leaves a gap for items that change during the fetch; and (b) rebuild an item's earlier state from its timeline, which cannot see body edits. Putting the comparison in the page-commit transaction puts it at one serialized decision point: a page is committed either before a subscription becomes active (and becomes part of its baseline) or after (and is compared), so the race cannot happen.
+- Decision: `gh_unsubscribe` and `gh_subscriptions` cover query subscriptions only. `/clear` and session deletion remove query subscriptions as they remove item subscriptions.
   Date/Author: 2026-12-07, Claude (parent).
 
-- Decision: a query subscription becomes active in the same transaction that finds the repository's history complete: at registration if the history is already complete, otherwise when the history read finishes. Only updates with `updated_at` at or after the subscription's creation time are reported. When a pending subscription activates, matching items created after the subscription was registered are reported.
-  Rationale: the first rule stops reports of changes that happened before the user subscribed, even when the repository's feed has been idle for a while. The second rule means a new item is never missed while the history read runs. One known gap remains: an existing item that starts to match while the subscription is pending is not reported. This happens only during the one-time history read for a repository.
-  Date/Author: 2026-12-07, Claude (parent).
+- Decision: revision 187 is breaking: it raises the minimum compatible revision to 187.
+  Rationale: an older writer's `/clear` would not delete query subscriptions, and an older feed writer would leave facets stale.
+  Date/Author: 2026-12-07, Claude (parent), from round 1 review. Revision 187 is unpushed, so it is changed in place.
 
-- Decision: store the query text, not a parsed form. Parse it again whenever it is loaded.
-  Rationale: one representation, and no stored JSON format to evolve. The parser is deterministic.
-  Date/Author: 2026-12-07, Claude (parent).
-
-- Decision: deliver matches as a new mailbox event type, `GithubQueryMatch`, with its own relay protocol revision. Workers below that revision receive text rendered by the daemon.
-  Rationale: this is the existing pattern for new event types (see Surprises). Plain text sent from the daemon would bypass the shared escaping of untrusted GitHub content in `render_mailbox_events`.
-  Date/Author: 2026-12-07, Claude (parent).
-
-- Decision: `gh_unsubscribe` and `gh_subscriptions` cover query subscriptions only. Item subscriptions keep their current life cycle (removed by `/clear` and session deletion).
-  Rationale: a query subscription has no natural end, so it must be cancellable. Unsubscribing from items was not requested.
-  Date/Author: 2026-12-07, Claude (parent).
+- Superseded decisions, kept for the record: "enters the result set" with a stored earlier state per item; a full-history read per repository (first inside the poll cycle, then in its own loop) with `history_until`/`history_through`/`history_complete` cursor columns and a 2007 start date; `pending`/`active` status; `new`/`entered`/`unconfirmed` change kinds; a registration probe of the issues endpoint with the session credential; an anonymous fallback for feed reads (`GithubApi::get_json_or_public`); polling repositories outside the session's projects for query subscribers (`load_github_query_subscribers`). All are removed by Milestone 7.
 
 
 ## Outcomes & Retrospective
 
-Not started.
+Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removes both groups of findings by design. To be completed after Milestone 7.
 
 
 ## Context and Orientation
@@ -158,175 +109,96 @@ Terms used in this plan:
 
 The daemon is the long-running Mjolnir server process (`mj daemon-run`). It owns the SQLite database (the "store"), the session records, and background services such as the GitHub watcher. A worker is a separate process, one per agent session, that runs the agent harness. A worker can be older than the daemon because it keeps running when the daemon is upgraded. The relay protocol is the versioned request format the daemon uses to talk to workers. Each worker accepts exactly one protocol version, and the daemon speaks the worker's version.
 
-The mailbox is how Mjolnir puts notifications into an agent's context. A producer (such as the GitHub watcher) writes a `MailboxEvent` with a structured `MailboxEventBody` (`mj-core/src/mailbox.rs`) into an outbox table, the daemon delivers it to the worker, and the worker turns it into text with `render_mailbox_events`. Rendering marks GitHub content as untrusted, because anyone on GitHub can write it.
+The mailbox is how Mjolnir puts notifications into an agent's context. A producer (such as the GitHub watcher) writes a `MailboxEvent` with a structured `MailboxEventBody` (`mj-core/src/mailbox.rs`) into an outbox table with a stable key (a second event with the same key is not stored), the daemon delivers it to the worker, and the worker turns it into text with `render_mailbox_events`. Rendering marks GitHub content as untrusted, because anyone on GitHub can write it.
 
-The GitHub watcher lives in `mj-github-watch/src/service.rs`. Its loop (`run`, then `poll_cycle_with_backoff`) works out which repositories to poll: the repositories of live sessions (`sessions_by_github_repo`), plus repositories that have item subscriptions (`database::load_github_watched_repositories` in `mj-store/src/database/github_watch.rs`). For each repository, `acquire_repository` reads `GET repos/{owner}/{repo}/issues?state=all&sort=updated&direction=asc&since=…` page by page. This list is called "the feed" here. It returns issues and PRs (PRs have a `pull_request` key), with labels, assignees, state, author (`user.login`), title, and body. Each page is converted by `parse_github_item` and stored by `database::record_github_page` in `github_seen_items`, in one transaction that also advances the repository's cursor. The cursor (`github_watch_cursors`) records how far the main feed has read (`updated_at`), when watching started (`watch_started_at`), and how far `reconcile_repository` has re-read (`reconciled_through`). Reconciliation re-reads the feed about an hour later to recover items skipped when many updates share one timestamp. Every write to `github_seen_items` keeps only the newer state (`WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)`).
+The GitHub watcher lives in `mj-github-watch/src/service.rs`. Its loop (`run`, then `poll_cycle_with_backoff`) polls the issues feed of every GitHub repository of a live session (`sessions_by_github_repo`; `session_github_repositories(session)` gives one session's repositories), with a credential from `github_token_for_repository`. For each repository, `acquire_repository` reads `GET repos/{owner}/{repo}/issues?state=all&sort=updated&direction=asc&since=…` page by page. This list is "the feed". It returns issues and PRs (PRs have a `pull_request` key), with labels, assignees, state, author (`user.login`), title, body, `created_at` and `updated_at`. Each page is converted by `parse_github_item` and stored by `database::record_github_page` (`mj-store/src/database/github_watch.rs`) in `github_seen_items`, in one transaction that also advances the repository's cursor. `reconcile_repository` re-reads the feed about an hour later to recover items skipped when many updates share one timestamp. Every write to `github_seen_items` keeps only the newer state (`WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)`). `hydrate_item` fetches and stores one item; it is used by `gh_subscribe(target)` and by the scan of the session's own GitHub tool calls.
 
-Item subscriptions are rows in `github_watch_subscriptions` keyed by (owner, repo, number, session_id) with a role (`Creator` or `Participant`). `subscribe_session_at` (`service.rs:114`) handles `gh_subscribe(target)`. It checks the session may own subscriptions (top-level sessions and orchestrators; `is_subscription_owner` and `resolve_subscription_owner`), refuses sessions started with `--no-github-events` and refuses when GitHub Watch is disabled, loads the item with the session's GitHub credentials (and falls back to no credentials for public items), and commits a `Participant` registration with `database::commit_github_watch_registration`. That registration is guarded by the session's clear ordinal (a counter that `/clear` increments), so a registration started before `/clear` cannot land after it. `/clear` deletes the session's subscriptions in `clear_github_subscriptions_with` (`github_watch.rs:7-25`). Session deletion removes them through triggers that `mj-store/src/database/schema.rs` installs (around lines 4400-4418).
+Item subscriptions are rows in `github_watch_subscriptions`. `subscribe_session_at` handles `gh_subscribe(target)`: it checks the session may own subscriptions (top-level sessions and orchestrators; `checked_subscription_owner`, `is_subscription_owner`, `resolve_subscription_owner`), refuses sessions started with `--no-github-events` and refuses when GitHub Watch is disabled. Registrations are guarded by the session's clear ordinal (a counter that `/clear` increments). `/clear` deletes the session's subscriptions in `clear_github_subscriptions_with`; session deletion removes them through triggers in `mj-store/src/database/schema.rs`.
 
-The tool path is: the tool's schema and description in `mj-worker-mcp/src/util_mcp.rs` (`definition("gh_subscribe")`, around line 96); the capability-to-tool-name table in `mj-core/src/util_mcp.rs` (`UtilMcpCapability::GithubSubscribe`, around line 63); the worker handler in `mj-worker/src/worker_runtime/util_mcp/mod.rs` (around line 97), which sends `mj_core::subagent::SubagentToolAction::SubscribeGithub { target }` (`mj-core/src/subagent.rs` around 506, with its wire form and tool-name mapping nearby) to the daemon; and the daemon, which handles it in `mj-daemon/src/server_runtime/api.rs` (around 1832-1844, calling the export at 577-590) and calls `mj_github_watch::service::subscribe_session_at`. The result type is `GithubSubscribeResult` (`service.rs:96`).
+The tool path: schemas in `mj-worker-mcp/src/util_mcp.rs`; the capability-to-tool-name table in `mj-core/src/util_mcp.rs` (`UtilMcpCapability::GithubSubscribe`, `GITHUB_SUBSCRIBE_TOOLS`); the worker handler in `mj-worker/src/worker_runtime/util_mcp/mod.rs`, which sends `mj_core::subagent::SubagentToolAction::{SubscribeGithub, UnsubscribeGithub, ListGithubSubscriptions}` to the daemon; the daemon routes them in `mj-daemon/src/server_runtime/api.rs` to `mj_github_watch::service::{subscribe_session_query_at, unsubscribe_session_query, list_session_queries}`.
 
-Schema changes are revisions in `mj-store/src/database/schema.rs`, applied as an `if version < N` ladder. The current revision constant is in `mj-store/src/database.rs` (around lines 44-47; 186 when this plan was written). Read `.agents/docs/schema-migrations.md` before adding one. Every revision must be marked compatible or breaking, with a reason.
+Schema changes are revisions in `mj-store/src/database/schema.rs`, applied as an `if version < N` ladder; the revision constant is in `mj-store/src/database.rs`. Read `.agents/docs/schema-migrations.md` before changing one.
 
-The existing GitHub watcher tests are in `mod tests` at the bottom of `mj-github-watch/src/service.rs`. They run against a fake GitHub server built with axum (`start_fake_github`, routes declared around line 2111) and an isolated store (`run_isolated_child`). The mailbox rendering golden test is `golden_mailbox_agent_context` in `mj-core/src/mailbox.rs`, with expected text in `mj-core/tests/golden/mailbox-events.txt`.
+The GitHub watcher tests are in `mod tests` at the bottom of `mj-github-watch/src/service.rs`, against a fake GitHub server built with axum (`start_fake_github`) and an isolated store (`run_isolated_child`). The query goldens are `mj-github-watch/tests/golden/github-query-interpretations.txt` and `github-query-matches.txt`. The mailbox rendering golden test is `golden_mailbox_agent_context` in `mj-core/src/mailbox.rs`, with expected text in `mj-core/tests/golden/mailbox-events.txt`.
 
 
 ## Plan of Work
 
-### Milestone 1: query language
+Milestones 1 to 5 of the first design are implemented in the commits listed in Progress. Milestone 7 changes that code to the chosen design. The end state is described here in full.
 
-Create `mj-github-watch/src/query.rs` (declare it in `mj-github-watch/src/lib.rs`). It holds a parser, a matcher, and an interpretation renderer. It makes no network or database calls.
+### Query language (`mj-github-watch/src/query.rs`, done; one fix)
 
-`parse_github_query(input: &str, default_repo: Option<(&str, &str)>) -> Result<GithubQuery>` accepts either search text or a URL. For a URL (`https://github.com/...`), read and percent-decode the `q` parameter (`+` means a space). A URL of the form `https://github.com/{owner}/{repo}/issues?q=…` or `/pulls?q=…` supplies the repository, and if `q` has no `is:issue`/`is:pr`/`type:` term, `/issues` implies `is:issue` and `/pulls` implies `is:pr`. A URL without a repository path (`https://github.com/issues?q=…`) needs `repo:` in `q`. Split the text into terms on whitespace, keeping double-quoted phrases together. Supported terms, all case-insensitive in the qualifier name:
+`parse_github_query(input, default_repo)` accepts search text or a github.com `/issues` or `/pulls` search URL and supports `repo:`, `is:issue`/`is:pr`/`type:`, `is:open`/`is:closed`/`state:`, `author:` and `-author:`, `label:` (repeat for all, comma for any), `-label:`, `no:label`, `assignee:`, `-assignee:`, `no:assignee`, `in:title`/`in:body`, `sort:` (ignored), and free words and quoted phrases matched as whole words in the title and body. Anything else fails with a message naming the term and listing the supported ones; `in:comments` names #1836. `GithubQuery::matches`, `interpretation`, and `normalized` exist, and every accepted golden input round-trips. The one change in Milestone 7: `author:app/<slug>` and `-author:app/<slug>` compare against the login `<slug>[bot]`, case-insensitively. Add a row to `github-query-matches.txt` showing `author:app/dependabot` matching an item by `dependabot[bot]` and `-author:app/dependabot` excluding it.
 
-- `repo:owner/name`: exactly one. If missing, use `default_repo`; if there is none, fail with "add repo:owner/name; this session does not have exactly one GitHub repository". A URL repository and a different `repo:` term is an error.
-- `is:issue`, `is:pr`, `type:issue`, `type:pr`: item kind. Conflicting kinds are an error.
-- `is:open`, `is:closed`, `state:open`, `state:closed`: item state. Conflicting states are an error.
-- `author:login` and `-author:login`. At most one positive `author:`.
-- `label:name` (repeat for "has all"), `label:a,b` (has any of these), `-label:name`, `no:label`. Label names may be quoted: `label:"good first issue"`.
-- `assignee:login`, `-assignee:login`, `no:assignee`. At most one positive `assignee:`.
-- `sort:…`: accepted and ignored, because order does not matter for notifications. The interpretation says it was ignored.
-- `in:title`, `in:body`, `in:title,body`: restrict where free text is matched (default: title and body). `in:comments`, or any list containing `comments`, fails with "matching text in comments is not supported yet (BrokkAi/mjolnir#1836)".
-- Any other bare word or "quoted phrase" is free text. Every word and phrase must appear.
-- Anything else fails with one message that names the unsupported term and lists the supported qualifiers. This covers other qualifiers (`org:`, `user:`, `milestone:`, `created:`, `is:merged`, `mentions:`, …), negated free text (`-word`), boolean `OR`/`AND`/`NOT`, and parentheses. Never drop a term silently.
+### Store (`mj-store`)
 
-`GithubQuery` stores the owner, repo, and these constraints, plus `fn interpretation(&self) -> String`, a plain-English sentence such as `open issues in BrokkAi/mjolnir by alice with label "bug", containing "crash" in the title or body (sort:updated-desc ignored)`, and `fn normalized(&self) -> String`, a canonical query text.
+Revision 187 (breaking; raises the minimum compatible revision to 187) creates exactly two things: `github_seen_item_facets(owner, repo, number, updated_at, state, labels, assignees, PRIMARY KEY(owner, repo, number))`, and `github_query_subscriptions(id INTEGER PRIMARY KEY, session_id, owner, repo, follow, clear_ordinal, created_at, query)` with indexes on `session_id` and `(owner, repo)`, removed with the session like item subscriptions. It no longer adds any column to `github_watch_cursors`, and the subscription table has no `active_from`.
 
-`GithubItemState` is the input to matching, and is built from the raw feed JSON or from the stored row plus facets: kind, state (open or closed), author, labels, assignees, title, body. `GithubQuery::matches(&self, item: &GithubItemState) -> bool` compares logins and labels without regard to case. Free text is matched as whole words, ignoring case: split title and body into words on any character that is not alphanumeric (Unicode-aware, `char::is_alphanumeric`), lowercase them, and require each query word to appear and each phrase to appear as consecutive words.
+In `mj-store/src/database/github_watch.rs`, `write_seen_item` stores the item and its facets; when the write won the "newer" rule, it evaluates each query subscription of the repository: report when `item.created_at >= subscription.created_at` and the matcher returns `Some(true)` for the new state. It never loads or compares the previous state. The mailbox event key is `github-query:<id>:<owner>/<repo>#<number>` (no timestamp), so an item is reported at most once per subscription; `follow` registers the item as `gh_subscribe(target)` would (role `Participant`). `insert_github_query_subscription(new, matcher)` checks the clear ordinal and that the session is live, returns an identical existing subscription unchanged, otherwise inserts and, in the same transaction, scans the repository's stored items created at or after `created_at` and reports those that match. `list_github_query_subscriptions(session_id)` returns the rows; `delete_github_query_subscription(session_id, id)` deletes only the owner's row; `clear_github_subscriptions_with` deletes the session's query subscriptions. Remove `GithubFeedProgress::History`, the history columns and helpers (`history_remaining`, `history_is_complete`, `GITHUB_HISTORY_START`, `load_github_history_pending`), and `load_github_query_subscribers`.
 
-Test (golden): add `mj-github-watch/tests/golden/github-query-interpretations.txt` and one test in `query.rs` that runs a fixed list of inputs through the parser and writes, for each, either the normalized text and interpretation or the exact error message, then compares the whole output with the file. The list must include: a browser URL for `/issues` and one for `/pulls`; a URL with percent-encoding and `+`; quoted label names; `label:a,b`; every error case above; a Unicode phrase (for example `"naïve café"`); and `sort:` being ignored. A second golden section (or a second file) lists match results for a small fixed set of items × queries, including whole-word cases (`crash` does not match `crashes`; `"crash report"` matches only those words next to each other). Regenerate with `MJ_UPDATE_GOLDEN=1` if the repository's golden helper supports it; otherwise follow the existing golden helper used by `mj-core/src/mailbox.rs`.
+The matcher decides delivery eligibility as well as matching: `GithubQueryMatcher::matches` returns `None` for a subscription whose session no longer lists the repository among its GitHub repositories, so a session that loses a repository stops receiving its matches. Build the eligible set from the watcher's state snapshot where the matcher is created, and pass it in.
 
-### Milestone 2: store
+### Watcher (`mj-github-watch/src/service.rs`)
 
-Add one schema revision in `mj-store/src/database/schema.rs` and advance the revision constant in `mj-store/src/database.rs`. Mark it **compatible**, with this reason in a comment: the revision only adds a table, a side table, and nullable columns on `github_watch_cursors`; older daemons ignore them; downgrade is unsupported, and an older writer would only leave facets stale for a feature it does not know about. The revision:
+`subscribe_session_query_at` applies `checked_subscription_owner`, parses the query with the session's single repository as the default, and requires the query's repository to be one of `session_github_repositories(session)`. Otherwise it fails with: `query subscriptions cover this session's GitHub repositories (<list>); <owner>/<repo> is not one of them. Start a session on <owner>/<repo> to watch it.` It makes no GitHub request. It inserts the subscription and returns `subscription_id`, `repository`, `query` (normalized), and `interpretation`; there is no `status` or `note`. `list_session_queries` returns `subscription_id`, `repository`, `query`, `interpretation`, and `follow`. Remove `history_loop`, `history_pass`, `read_repository_history`, `FeedRange::History` (keep `FeedRange` only if the main and reconciliation ranges still need it), the poll-set extension for query subscribers, `GithubApi::with_public_fallback`, `get_json_or_public` and its state, and the registration probe. `run` goes back to running only the poll loop. Keep `back_off_feed` only if the poll loop still uses it.
 
-1. Creates `github_seen_item_facets(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, updated_at TEXT NOT NULL, state TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, PRIMARY KEY(owner, repo, number))`. `labels` and `assignees` are JSON arrays of strings. It is a side table, not new columns on `github_seen_items`, because the project's migration rules say not to append columns we read often after that table's large `body` column.
-2. Adds `history_until TEXT` and `history_through TEXT` (both nullable) to `github_watch_cursors`. Both NULL means the full history has never been requested. `history_until` is the main-feed cursor when the history read started. `history_through` is how far the history read has got. History is complete when both are set and `history_through >= history_until`.
-3. Creates `github_query_subscriptions(id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, active_from TEXT, query TEXT NOT NULL)`, with an index on `session_id` and one on `(owner, repo)`. `active_from` is NULL while the subscription waits for the repository history. Remove rows when the session is deleted, the same way `github_watch_subscriptions` rows are removed: extend the trigger in `schema.rs`, or use a foreign key with `ON DELETE CASCADE` if that table's sibling tables already do (match the existing pattern). Do not use `CHECK` constraints for any enumerated values.
+### Mailbox event (`mj-core/src/mailbox.rs`)
 
-Data access in `mj-store/src/database/github_watch.rs`:
+`GithubQueryMatch` loses `change`: every report is a new item. Header: `New issue #1840 matches your GitHub query ghq-1: "Title"` (`PR` for pull requests, `item_reference` for the reference). Context: `You subscribed with gh_subscribe(query: "<query>"). Cancel with gh_unsubscribe("ghq-1").` Body: `Opened by <author>.` and the body excerpt. Relay protocol 110 and the older-worker text path stay. Remove `GithubQueryChange`. The mailbox golden shows one issue and one PR.
 
-- `GithubSeenItem` gains `facets: Option<GithubItemFacets>` (`state`, `labels`, `assignees`). `record_github_page` writes facets in the same transaction, with the same "keep only the newer state" condition as the item row. `GithubFeedProgress` gains `History(String)`, which advances `history_through` in that transaction.
-- `record_github_page` gets a match hook. Before it overwrites an item row, it loads the previous row and facets. After the write, if the new state won the "newer" condition, it evaluates every active query subscription for that repository. For each subscription where `previous` did not match (or there was no previous row) and the new state matches, and the new `updated_at >= created_at` of the subscription, it enqueues a mailbox event in the same transaction, and, with `follow`, an item registration identical to `gh_subscribe(target)` (role `Participant`). To keep `mj-store` free of the query language, pass the evaluation in as a closure or trait object from `mj-github-watch` (for example `record_github_page(owner, repo, items, progress, &dyn GithubPageObserver)`), and have the closure return the events and registrations to write. Load the repository's active subscriptions inside the transaction so activation and matching see the same state.
-- `insert_github_query_subscription(...)` inserts a row under the session's current clear ordinal (fail as `commit_github_watch_registration` does if the session was cleared or closed). If the repository's history is complete, set `active_from = created_at` in the same transaction. Otherwise leave it NULL and, if `history_until` is NULL, set `history_until = updated_at` and `history_through = '1970-01-01T00:00:00Z'` so the watcher starts the history read. Return the id and whether the subscription is active.
-- `activate_github_query_subscriptions(owner, repo, observer)` runs in one transaction. If history is complete, it sets `active_from = created_at` on every pending subscription for the repository, and, for each one, enqueues an event for every stored item whose `created_at >= subscription.created_at` that matches now. Those are new items that appeared while the subscription waited.
-- `list_github_query_subscriptions(session_id)` and `delete_github_query_subscription(session_id, id) -> bool` (only the owning session can delete).
-- `clear_github_subscriptions_with` also deletes the session's query subscriptions. `load_github_watched_repositories` also returns repositories that have query subscriptions.
+### Tool surface
 
-Test (integration, store against schema): a test that runs the new revision on a store at the previous revision that already holds `github_seen_items` and cursor rows, then checks the old rows are unchanged and the new columns are NULL. Use the existing migration-test pattern in `mj-store`.
+The `gh_subscribe` description says the query covers one of this session's GitHub repositories and reports each issue or PR created after subscribing, once, the first time it matches; existing items are not reported. `gh_subscriptions` no longer mentions active or pending. Everything else stays.
 
-### Milestone 3: watcher
+### Tests (replace the tests of removed behaviour)
 
-In `mj-github-watch/src/service.rs`:
+Remove the tests for history reads, ties, pending status, change kinds, the anonymous fallback, and the held-up history read, and the fake-server features only they use. Keep and adapt the follow, clear, and unsubscribe coverage. Scenario tests against the fake server:
 
-- Extend `parse_github_item` to fill `facets` from the raw JSON: `state`, `labels[].name`, `assignees[].login`. Build `GithubItemState` from a raw value or from a stored item plus facets in one helper, so both sides of every comparison use the same projection.
-- Implement the page observer (Milestone 2) on top of `GithubQuery`. Parse each subscription's stored query text with `parse_github_query`; if a stored query no longer parses, log a warning with the subscription id and skip it. Do not delete it.
-- Add a history stage for each repository that has a query subscription and an incomplete history. It calls `acquire_repository(owner, repo, from = history_through, until = Some(history_until), api, stop)`, with pages committed as `GithubFeedProgress::History`, so the read survives restarts and resumes where it stopped. Run it like `reconcile_repository`: after the main feed for that repository, and cancellable through the stop token. When the history becomes complete, call `activate_github_query_subscriptions`. Do not add a page or time limit; rely on the existing rate-limit handling (`wait_for_rate_limit`).
-- In `poll_cycle_with_backoff`, treat a session with a query subscription as a live subscriber for its repository, so the repository is polled with that session's credentials when no project session covers it (the same choice made today for item subscriptions).
-- Change `subscribe_session_at` (or add `subscribe_query_session_at` next to it) to take either a target or a query. For a query, apply the same ownership, `--no-github-events`, and "GitHub Watch disabled" checks; work out the default repository the same way the target path does; check that the repository is readable with the session's credentials (`GET repos/{owner}/{repo}`, with the same public fallback and error text style as items); then call `insert_github_query_subscription`. Return a result with `subscription_id` (`ghq-<id>`), `repository`, `query` (normalized), `interpretation`, and `status` (`active`, or `pending` with the note "reading the existing issues and pull requests in owner/repo; notifications start when that finishes").
+1. An existing matching item, an existing item that gains the `bug` label after subscribing, and an existing item that is edited are never reported. A new matching issue is reported once; a later update to it is not reported again. A new issue that does not match when opened and gains the `bug` label later is reported once, at that point.
+2. A matching item created after the cutoff and committed before the insert is reported by the insert scan, once.
+3. A query naming a repository outside the session's repositories is refused with the message above. A subscription whose session no longer lists the repository receives nothing.
 
-Tests (integration, against the fake GitHub server and an isolated store), as a few scenario tests and not one test per rule:
-
-1. History and new items: the fake repository has existing items, some matching `is:issue label:bug`. Subscribe; the subscription is pending; the poll reads history and activates it. No events for existing matches. Then add a new matching issue to the fake data and poll: exactly one event. Poll again with no changes: no event. Also, an item created after subscribing but before activation produces one event at activation.
-2. Enters, stays, leaves, enters again: an existing non-matching issue gets the `bug` label (event); then gets a comment, which only changes `updated_at` (no event); then is closed with `is:open` in the query (no event); then is reopened (event).
-3. Reconciliation re-read of an unchanged item produces no second event (run `reconcile_repository` over the same range).
-4. `follow: true` registers the matched item, and a later comment on it is delivered through the existing timeline path.
-5. `/clear` removes query subscriptions; `delete_github_query_subscription` stops further events; deletion by another session fails.
-
-### Milestone 4: mailbox event
-
-In `mj-core/src/mailbox.rs` add:
-
-    GithubQueryMatch {
-        subscription_id: String,   // "ghq-<id>"
-        query: String,             // normalized query text
-        item_kind: GithubItemKind,
-        number: u64,
-        title: String,
-        author: String,
-        body: String,              // truncated to MAILBOX_COMMENT_BODY_LIMIT like comments
-        created: bool,             // true: a new item; false: an existing item that now matches
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        repo: Option<String>,      // same rule as the other GitHub variants
-    }
-
-Render it in `render_mailbox_event`, escaping title and body with the same helpers the GitHub comment variant uses. Header: `New issue #1840 matches your GitHub query ghq-1: "Title"` when `created`, otherwise `Issue #1840 now matches your GitHub query ghq-1: "Title"` (use `item_reference` for the reference, `PR` for pull requests). Body: `Opened by alice.` followed by the body excerpt. Context: `You subscribed with gh_subscribe(query: "<query>"). Cancel with gh_unsubscribe("ghq-1").` Transcript line: `Issue #1840 matches ghq-1: <short title>`. Check `mj-transcript/src/projection` for the per-variant handling the other GitHub variants have (the "External events" list), and add the same handling.
-
-Add a relay protocol revision constant next to the others in `mj-core/src/relay` (for example `RELAY_GITHUB_QUERY_MATCH_PROTOCOL`), raise `RELAY_PROTOCOL_VERSION` to it, and return it from `minimum_relay_protocol` for the new variant. Follow the precedent of `RELAY_FINISH_FACTS_PROTOCOL` (`git log -S RELAY_FINISH_FACTS_PROTOCOL` shows every place that change touched, including any compatibility test). Workers below the new revision must receive the event as daemon-rendered text, the way older workers receive `SubagentFinished` reports with facts.
-
-Tests: extend `golden_mailbox_agent_context` and `mj-core/tests/golden/mailbox-events.txt` with one created-issue and one now-matching-PR event (run with `TZ=UTC`). Extend the existing relay compatibility test that covers a newer event sent to an older-protocol worker, so it also covers `GithubQueryMatch`.
-
-### Milestone 5: tool surface
-
-- `mj-worker-mcp/src/util_mcp.rs`: change the `gh_subscribe` schema to `target` (string), `query` (string), `follow` (boolean), with no required fields; the description states that exactly one of `target` or `query` is required, lists the supported qualifiers in one sentence, and explains `follow`. Add `gh_unsubscribe` (`subscription_id`, required) and `gh_subscriptions` (no parameters; "lists this session's GitHub query subscriptions and whether each is active"). Give the new tools the same reply timeout as `gh_subscribe`.
-- `mj-core/src/util_mcp.rs`: `UtilMcpCapability::GithubSubscribe` advertises all three names.
-- `mj-core/src/subagent.rs`: `SubagentToolAction::SubscribeGithub` gains `query: Option<String>` and `follow: bool` (wire form included; `target` becomes `Option<String>`), and add `UnsubscribeGithub { subscription_id }` and `ListGithubSubscriptions`, with their tool names. Check whether this wire enum crosses the worker/daemon version boundary the same way relay commands do. If it does, gate the new forms the same way, so an older daemon answers with a clear "not supported by this daemon" error and not a parse failure.
-- `mj-worker/src/worker_runtime/util_mcp/mod.rs`: validate that exactly one of `target`/`query` is given (error text: "gh_subscribe needs exactly one of target or query"), forward, and handle the two new tools.
-- `mj-daemon/src/server_runtime/api.rs`: route the new actions to the service functions, using the parent session the same way `SubscribeGithub` does.
-
-Tests: extend `subscribe_advertisement_and_forwarding_follow_launch_gate` in `mj-worker-mcp/src/util_mcp.rs` so it checks that all three tools are advertised only when the capability is on. Extend the daemon API test that covers `SubscribeGithub` with one query subscription, a list, and an unsubscribe.
-
-### Milestone 6: validation
-
-Run the focused suites (Concrete Steps), then an isolated-instance check (Validation and Acceptance), then request review, commit, and push to `origin/master`.
+The daemon API test and the older-worker mailbox test follow the new result and event shapes. Documentation in `docs/src/content/docs/github-watch.md` describes the chosen behaviour and its limits.
 
 
 ## Concrete Steps
 
-Work in the repository root. Build with plain `cargo` (the project's build cache, mbx, is already configured; do not set `CARGO_TARGET_DIR`). Run tests outside the sandbox.
+Work in the repository root. Build with plain `cargo` (mbx caching is configured; do not set `CARGO_TARGET_DIR`). Run tests outside the sandbox. Do not build the `mj` CLI package unless asked.
 
-    cargo test -p mj-github-watch query
-    cargo test -p mj-github-watch service::tests
-    cargo test -p mj-store github
-    TZ=UTC cargo test -p mj-core golden_mailbox_agent_context
-    cargo test -p mj-core relay
-    cargo test -p <package in mj-worker-mcp/Cargo.toml> util_mcp
-    cargo test -p mj-daemon <filter matching the SubscribeGithub API test>
-    cargo clippy -p mj-github-watch -p mj-store -p mj-core -p mj-daemon --all-targets -- -D warnings
+    cargo test -p brokk-mj-github-watch
+    cargo test -p brokk-mj-store --lib github
+    cargo test -p brokk-mj-store --lib revision_187
+    TZ=UTC cargo test -p brokk-mj-core golden_mailbox_agent_context
+    cargo test -p brokk-mj-daemon a_github_query_match_reaches
+    cargo test -p brokk-mj-daemon server_runtime::api::tests
+    cargo test -p brokk-mj-worker-mcp util_mcp
+    cargo clippy -p brokk-mj-github-watch -p brokk-mj-store -p brokk-mj-core -p brokk-mj-daemon --all-targets -- -D warnings
     cargo fmt --all --check
 
-Check that every filter ran at least one test: Cargo reports success when a filter matches nothing. Because this changes a relay protocol and a mailbox wire type, also run `cargo test -p mj-core --lib` and `cargo test -p brokk-mj-worker-runtime --lib`, plus the web unit tests (`node --test *.unit.test.mjs` in `tests/e2e/web`) if the transcript projection changed.
+Check that every filter ran at least one test: Cargo reports success when a filter matches nothing.
 
 
 ## Validation and Acceptance
 
-Acceptance is behaviour:
-
-1. `gh_subscribe(query: "repo:o/r is:issue label:bug")` returns `subscription_id`, an interpretation sentence, and `status`. An unsupported query such as `org:BrokkAi is:issue` fails with an error that names `org:` and lists the supported qualifiers.
-2. In the integration tests, existing matches produce no events; a new matching item produces exactly one; an existing item that gains the label produces exactly one; re-reading the same state produces none; closing and reopening under `is:open` produces one per reopen.
-3. `gh_subscriptions` lists the subscription as pending or active, and `gh_unsubscribe("ghq-1")` stops further events.
-4. An older-protocol worker receives the event as text (relay compatibility test).
-
-Isolated-instance check (read-only against real GitHub): build, start an isolated instance with `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID mj --instance ghq-test ...`, create a session on a clone of BrokkAi/mjolnir, and have the agent call `gh_subscribe(query: "is:issue is:open")`, then `gh_subscriptions` until the subscription is active (the first history read of this repository is about 20 pages), and confirm no notification arrives for existing open issues. Ask the user before creating any real issue to observe a notification. Stop the instance's daemon afterwards and check that its process has exited.
+1. `gh_subscribe(query: "is:issue label:bug")` in a session on BrokkAi/mjolnir returns `subscription_id`, the repository, the normalized query, and an interpretation sentence. `org:BrokkAi is:issue` fails naming `org:`. `repo:other/repo is:issue` fails with the "not one of this session's repositories" message.
+2. In the integration tests: existing items are never reported; a new matching item is reported exactly once; a new item that matches only after a later label is reported once; the insert scan reports an item committed between the cutoff and the insert.
+3. `gh_subscriptions` lists the subscription, and `gh_unsubscribe("ghq-1")` stops further reports.
+4. An older-protocol worker receives the event as text.
 
 
 ## Idempotence and Recovery
 
-The schema revision is additive and runs once under the migration ladder. The history read commits each page and resumes from `history_through` after a crash or restart. Page commits and activation are each one transaction, so a crash between them leaves no half-made decision. Each mailbox event gets a stable key (`github-query:<id>:<owner>/<repo>#<number>:<updated_at>`), so a commit retried after a crash cannot deliver the same match twice.
+Revision 187 runs once under the migration ladder. Each report is written in the same transaction as the item state that caused it, with a key per subscription and item, so a retried commit or a re-read of the same item cannot report it twice.
 
 
 ## Artifacts and Notes
 
-None yet.
+The live check of the first design (isolated instance `ghq-test`, deleted afterwards) showed the three tools working against real GitHub: subscribe returned an id and interpretation, `org:` was refused, `gh_subscriptions` and `gh_unsubscribe` worked.
 
 
 ## Interfaces and Dependencies
 
-No new crates. New public items:
+No new crates. In `mj-github-watch/src/query.rs`: `GithubQuery`, `GithubItemState`, `parse_github_query`, and `GithubQuery::{owner, repo, matches, interpretation, normalized}`. In `mj-store/src/database/github_watch.rs`: `GithubItemFacets`, `GithubQueryMatcher`, `GithubQuerySubscription`, `NewGithubQuerySubscription`, `insert_github_query_subscription`, `list_github_query_subscriptions`, `delete_github_query_subscription`, and the matcher parameter on `record_github_page` and `observe_github_seen_item`. In `mj-core/src/mailbox.rs`: `MailboxEventBody::GithubQueryMatch`. In `mj-core/src/relay`: relay protocol 110. In `mj-core/src/subagent.rs`: the extended `SubscribeGithub`, `UnsubscribeGithub`, and `ListGithubSubscriptions`.
 
-In `mj-github-watch/src/query.rs`:
 
-    pub struct GithubQuery { /* owner, repo, constraints */ }
-    pub struct GithubItemState { pub kind: GithubItemKind, pub open: bool, pub author: String,
-        pub labels: Vec<String>, pub assignees: Vec<String>, pub title: String, pub body: String }
-    pub fn parse_github_query(input: &str, default_repo: Option<(&str, &str)>) -> anyhow::Result<GithubQuery>;
-    impl GithubQuery {
-        pub fn owner(&self) -> &str; pub fn repo(&self) -> &str;
-        pub fn matches(&self, item: &GithubItemState) -> bool;
-        pub fn interpretation(&self) -> String;
-        pub fn normalized(&self) -> String;
-    }
-
-In `mj-store/src/database/github_watch.rs`: `GithubItemFacets`, `GithubFeedProgress::History`, `insert_github_query_subscription`, `activate_github_query_subscriptions`, `list_github_query_subscriptions`, `delete_github_query_subscription`, and the page observer parameter on `record_github_page`.
-
-In `mj-core/src/mailbox.rs`: `MailboxEventBody::GithubQueryMatch`. In `mj-core/src/relay`: the new protocol constant. In `mj-core/src/subagent.rs`: the extended `SubscribeGithub` and the two new actions.
+Revision note (2026-12-07): rewritten after the round-3 design check. The user chose to limit query subscriptions to the session's own repositories and to report only items created after subscribing. The history read, snapshot comparison, pending status, and cross-repository credential handling are removed; the superseded decisions are summarized in the Decision Log.
