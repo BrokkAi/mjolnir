@@ -724,6 +724,9 @@ fn read_retired_login_record(
 }
 
 fn capture_retired_login(root: &Path, pending: &PendingInPlaceReload) -> Result<()> {
+    use mj_core::credentials::custody_machine::{
+        CopyReading, Custody, Harvest, HarvestFacts, ProfileState, harvest_decision,
+    };
     use mj_core::worker_launch::{WorkerLaunchConfig, WorkerOwnership};
     let path = retired_path(root, &pending.operation_id)?;
     let login = match std::fs::read(root.join("ownership.json")) {
@@ -732,31 +735,53 @@ fn capture_retired_login(root: &Path, pending: &PendingInPlaceReload) -> Result<
             let launch = WorkerLaunchConfig::read(&root.join("launch.json"))?;
             let copied =
                 mj_core::credentials::read_copied_login(launch.harness, &launch.harness_home)?;
-            let copied = match copied {
+            let harvestable = match &copied {
                 Some(bytes) => {
-                    match mj_core::credentials::harvestable_login_bytes(launch.harness, &bytes) {
-                        Ok(true) => Some(bytes),
-                        Ok(false) => None,
+                    match mj_core::credentials::harvestable_login_bytes(launch.harness, bytes) {
+                        Ok(harvestable) => harvestable,
                         Err(error) => {
                             tracing::warn!(harness = ?launch.harness, %error, "ignoring corrupt retired source login");
-                            None
+                            false
                         }
                     }
                 }
-                None => None,
+                None => false,
             };
-            copied.map(|bytes| mj_core::credentials::RetiredLoginSnapshot {
-                id: pending.operation_id.clone(),
-                profile_id: ownership.profile_id,
-                harness: launch.harness,
-                store_id: pending.expected_store_id.clone(),
-                login_relative_path: mj_core::credentials::copied_login_relative_path(
-                    launch.harness,
-                )
-                .expect("harvested login has a descriptor")
-                .to_owned(),
-                bytes,
-            })
+            // The worker knows neither the profile's scheme nor whether the
+            // profile still exists; the daemon decides both when it adopts.
+            // The home is the source's own, and the bridge has been reaped.
+            let facts = HarvestFacts {
+                kind: launch.harness,
+                custody: Custody::Copy,
+                staged_home_owned: true,
+                ownership_profile: Some(&ownership.profile_id),
+                expected_profile: &ownership.profile_id,
+                profile: ProfileState::Present,
+                staged_is_profile_file: false,
+                writer_gone: true,
+                // This is the commit itself, before the log exists.
+                reload_commit_pending: false,
+                copy: if copied.is_some() {
+                    CopyReading::Present { harvestable }
+                } else {
+                    CopyReading::Absent
+                },
+            };
+            match (harvest_decision(&facts), copied) {
+                (Harvest::Adopt, Some(bytes)) => Some(mj_core::credentials::RetiredLoginSnapshot {
+                    id: pending.operation_id.clone(),
+                    profile_id: ownership.profile_id,
+                    harness: launch.harness,
+                    store_id: pending.expected_store_id.clone(),
+                    login_relative_path: mj_core::credentials::copied_login_relative_path(
+                        launch.harness,
+                    )
+                    .expect("harvested login has a descriptor")
+                    .to_owned(),
+                    bytes,
+                }),
+                _ => None,
+            }
         }
         // Legacy workers may not have an ownership marker.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -854,27 +879,32 @@ pub fn read_retired_logins_page(
 }
 
 pub fn ack_retired_login(root: &Path, id: &str, expected_fingerprint: &str) -> Result<()> {
-    ensure!(
-        !root.join(PENDING_RELOAD_FILE).try_exists()?,
-        "reload is still committing"
-    );
+    use mj_core::credentials::custody_machine::{Ack, Held, ack_plan};
+    let wal_pending = root.join(PENDING_RELOAD_FILE).try_exists()?;
     let path = retired_path(root, id)?;
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    let record = match std::fs::read(&path) {
+        Ok(bytes) => Some(serde_json::from_slice::<RetiredLoginRecord>(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    let record: RetiredLoginRecord = serde_json::from_slice(&bytes)?;
-    if let Some(login) = record.login {
-        ensure!(
-            mj_core::credentials::credential_fingerprint(&login.bytes) == expected_fingerprint,
-            "retired login receipt changed before acknowledgement"
-        );
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => mj_core::config::sync_directory(&root.join(RETIRED_LOGINS)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    let fingerprint = record
+        .as_ref()
+        .and_then(|record| record.login.as_ref())
+        .map(|login| mj_core::credentials::credential_fingerprint(&login.bytes));
+    let held = match (&record, &fingerprint) {
+        (None, _) => Held::Nothing,
+        (Some(_), None) => Held::NoLogin,
+        (Some(_), Some(fingerprint)) => Held::Login(fingerprint),
+    };
+    match ack_plan(wal_pending, held, expected_fingerprint) {
+        Ack::RefuseReloadCommitting => anyhow::bail!("reload is still committing"),
+        Ack::RefuseChanged => anyhow::bail!("retired login receipt changed before acknowledgement"),
+        Ack::AlreadyGone => Ok(()),
+        Ack::Delete => match std::fs::remove_file(path) {
+            Ok(()) => mj_core::config::sync_directory(&root.join(RETIRED_LOGINS)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        },
     }
 }
 
@@ -884,30 +914,51 @@ fn reconcile_retired_login(
     record: &RetiredLoginRecord,
     manifest: &ReloadCandidateManifest,
 ) -> Result<()> {
-    use mj_core::{
-        credentials::{CredentialSnapshot, SyncAction},
-        worker_launch::WorkerOwnership,
+    use mj_core::credentials::custody_machine::{
+        Destination, Restore, RestoreFacts, restore_gate, restore_plan,
     };
-    if manifest.shared_login.is_some() {
+    use mj_core::worker_launch::WorkerOwnership;
+    let shares_profile_login = manifest.shared_login.is_some();
+    // A shared login is kept whatever the identity, so the candidate's
+    // identity files are not read for it.
+    let same_profile_and_harness = match &record.login {
+        Some(login) if !shares_profile_login => {
+            let ownership: WorkerOwnership =
+                serde_json::from_slice(&std::fs::read(candidate.join("ownership.json"))?)?;
+            let launch =
+                mj_core::worker_launch::WorkerLaunchConfig::read(&candidate.join("launch.json"))?;
+            ownership.profile_id == login.profile_id && launch.harness == login.harness
+        }
+        _ => false,
+    };
+    // Nothing at the destination is read until the identity says the receipt
+    // may be restored there: an unreadable destination of another profile or
+    // harness must not fail the reload.
+    if restore_gate(
+        shares_profile_login,
+        record.login.is_some(),
+        same_profile_and_harness,
+    )
+    .is_some()
+    {
         return Ok(());
     }
-    let Some(login) = &record.login else {
-        return Ok(());
-    };
-    let ownership: WorkerOwnership =
-        serde_json::from_slice(&std::fs::read(candidate.join("ownership.json"))?)?;
-    let launch = mj_core::worker_launch::WorkerLaunchConfig::read(&candidate.join("launch.json"))?;
-    if ownership.profile_id != login.profile_id || launch.harness != login.harness {
-        return Ok(());
-    }
+    let login = record
+        .login
+        .as_ref()
+        .expect("the gate passes only with a receipt");
     let mut inspected = home.to_owned();
+    let mut link = false;
     let mut absent = false;
     for component in std::iter::once(None).chain(login.login_relative_path.components().map(Some)) {
         if let Some(component) = component {
             inspected.push(component);
         }
         match std::fs::symlink_metadata(&inspected) {
-            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(()),
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                link = true;
+                break;
+            }
             Ok(_) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 absent = true;
@@ -916,23 +967,26 @@ fn reconcile_retired_login(
             Err(error) => return Err(error.into()),
         }
     }
-    let copy = mj_core::credentials::credential_copy_for_harness(login.harness, &login.bytes);
-    let replace = if absent {
-        true
+    let current = if link || absent {
+        None
     } else {
-        let Some(bytes) = mj_core::credentials::read_copied_login(login.harness, home)? else {
-            return Ok(());
-        };
-        copy.as_ref() != bytes
-            && !matches!(
-                mj_core::credentials::reconcile(
-                    &CredentialSnapshot::of(login.harness, &bytes),
-                    &CredentialSnapshot::of(login.harness, &login.bytes)
-                ),
-                SyncAction::Push
-            )
+        mj_core::credentials::read_copied_login(login.harness, home)?
     };
-    if replace {
+    let destination = match (&current, link, absent) {
+        (_, true, _) => Destination::Link,
+        (_, _, true) => Destination::Absent,
+        (Some(bytes), _, _) => Destination::Regular(bytes),
+        (None, _, _) => Destination::NotARegularFile,
+    };
+    let plan = restore_plan(&RestoreFacts {
+        shares_profile_login,
+        receipt: Some(&login.bytes),
+        same_profile_and_harness,
+        destination,
+        kind: login.harness,
+    });
+    if plan == Restore::Write {
+        let copy = mj_core::credentials::credential_copy_for_harness(login.harness, &login.bytes);
         let path = home.join(&login.login_relative_path);
         let mut parent = home.to_owned();
         for component in login
@@ -2124,6 +2178,59 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.path().join("shared-auth")).unwrap(),
             b"shared login"
+        );
+    }
+
+    /// A retired login of another profile or harness is kept whatever the
+    /// destination holds: the identity settles it before anything at the
+    /// destination is read, so a destination that cannot be read (a regular
+    /// file where the login's directory should be) does not fail the reload.
+    #[test]
+    fn reload_commit_a_retired_login_of_another_identity_never_reads_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let candidate = root.join("candidate");
+        let home = root.join("home");
+        std::fs::create_dir_all(&candidate).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("credentials"), "not a directory").unwrap();
+        let ownership = serde_json::json!({"version":3,"session_id":"session","profile_id":"destination",
+            "bundle_id":"bundle","target_template_id":"target"});
+        std::fs::write(
+            candidate.join("ownership.json"),
+            serde_json::to_vec(&ownership).unwrap(),
+        )
+        .unwrap();
+        crate::worker_runtime::relay_tests::launch_config(home.to_str().unwrap())
+            .write(&candidate.join("launch.json"))
+            .unwrap();
+        let record = RetiredLoginRecord {
+            operation_id: "move".into(),
+            store_id: "store".into(),
+            login: Some(mj_core::credentials::RetiredLoginSnapshot {
+                id: "move".into(),
+                profile_id: "source".into(),
+                harness: mj_core::config::HarnessKind::Kimi,
+                store_id: "store".into(),
+                login_relative_path: "credentials/kimi-code.json".into(),
+                bytes: br#"{"expires_at":1}"#.to_vec(),
+            }),
+        };
+        let manifest = ReloadCandidateManifest {
+            operation_id: "move".into(),
+            expected_store_id: "store".into(),
+            candidate_id: "candidate".into(),
+            harness: mj_core::config::HarnessKind::Codex,
+            target_profile_home: home.to_string_lossy().into_owned(),
+            clear_paths: Vec::new(),
+            protected_paths: Vec::new(),
+            shared_login: None,
+            clear_github_token: false,
+        };
+        reconcile_retired_login(&candidate, &home, &record, &manifest).unwrap();
+        assert_eq!(
+            std::fs::read(home.join("credentials")).unwrap(),
+            b"not a directory"
         );
     }
 }
