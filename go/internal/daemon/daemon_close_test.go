@@ -429,3 +429,217 @@ func TestAnUnstartedAutomaticRecreationIsCancelledOnDaemonRecovery(t *testing.T)
 		t.Fatalf("saved session = %+v, want %+v", saved, session)
 	}
 }
+
+func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const sealed = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	insertTestSession(state, session)
+	ctx, cancel := context.WithTimeout(t.Context(), closeTestTimeout)
+	defer cancel()
+
+	alreadyCancelled := new(atomic.Bool)
+	alreadyCancelled.Store(true)
+	if _, err := store.BeginSessionRestart("session-1", "restart-cancelled", alreadyCancelled, true); err == nil {
+		t.Fatal("a cancelled Restart was admitted")
+	}
+	assertRestartIntents(t, nil)
+
+	control := NewLifecycleControl()
+	release := make(chan struct{})
+	operation, err := state.startOrJoinLifecycleControlled(ctx, "session-1", lifecycleKindRestart, nil, nil, &control, closeTestWaiter(release))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := control.Cancelled
+	intent, err := store.BeginSessionRestart("session-1", "restart-accepted", cancelled, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.bindRestartIntent("session-1", intent.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if intent.CheckpointStarted {
+		t.Fatal("a new intent has a checkpoint started")
+	}
+	if err := store.MarkSessionRestartCheckpointStarted("session-1", "restart-accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordSessionRestartCheckpoint("session-1", "restart-accepted", sealed); err != nil {
+		t.Fatal(err)
+	}
+
+	durable, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closing, found := durable.Sessions.Get("session-1")
+	if !found {
+		t.Fatal("the saved session is gone")
+	}
+	closing.State = core.SessionStateClosing
+	closing.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/isolated/checkpoint.hel.zip",
+		Sha256:        sealed,
+		CreatedAt:     "now",
+		EventFrontier: 1,
+	}
+	if err := store.SaveCheckpointedSession(&closing); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AdvanceSessionRestart("session-1", "restart-accepted", store.SessionRestartPhaseRestoringInPlace); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionRestarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 1 || !saved[0].CheckpointStarted || saved[0].Phase != store.SessionRestartPhaseRestoringInPlace ||
+		saved[0].CheckpointSHA256 == nil || *saved[0].CheckpointSHA256 != sealed {
+		t.Fatalf("saved intents = %+v", saved)
+	}
+	if _, err := store.PublishGeneration("session-1", 1, 0, "cancel-test", "{}", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordSuspendGeneration("session-1", 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishSessionRestart("session-1", "superseded"); err != nil {
+		t.Fatal(err)
+	}
+	if generation, err := store.LoadSuspendGeneration("session-1"); err != nil || generation == nil {
+		t.Fatalf("a superseded finish dropped the suspend generation: %v, %v", generation, err)
+	}
+	if err := state.CancelLifecycleWithIntent(ctx, "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !cancelled.Load() {
+		t.Fatal("the cancel did not reach the Restart")
+	}
+	phases, err := store.LoadSessionRestarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(phases) == 0 || phases[0].Phase != store.SessionRestartPhaseCancelRequested {
+		t.Fatalf("intents after the cancel = %+v", phases)
+	}
+	refused := store.SetSessionContainerSettings("session-1", nil, nil, "while cancelling")
+	if refused == nil {
+		t.Fatal("container settings were accepted while a Restart was cancelling")
+	}
+	if _, isRefusal := core.RefusalOf(refused); !isRefusal {
+		t.Fatalf("the settings refusal is not a refusal: %v", refused)
+	}
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, operation); err != nil {
+		t.Fatal(err)
+	}
+	assertRestartIntents(t, nil)
+	if generation, err := store.LoadSuspendGeneration("session-1"); err != nil || generation != nil {
+		t.Fatalf("the cancelled Restart kept its suspend generation: %v, %v", generation, err)
+	}
+
+	second := runtimeTestSession("session-2", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&second); err != nil {
+		t.Fatal(err)
+	}
+	insertTestSession(state, second)
+	secondControl := NewLifecycleControl()
+	secondRelease := make(chan struct{})
+	if _, err := state.startOrJoinLifecycleControlled(ctx, "session-2", lifecycleKindRestart, nil, nil, &secondControl, closeTestWaiter(secondRelease)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginSessionRestart("session-2", "restart-preempted", secondControl.Cancelled, true); err != nil {
+		t.Fatal(err)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycle["session-2"].origin = core.LifecycleOriginAutomatic
+		return struct{}{}
+	})
+	if err := state.bindRestartIntent("session-2", "restart-preempted"); err != nil {
+		t.Fatal(err)
+	}
+	waiting := make(chan error, 1)
+	go func() { waiting <- state.waitBeforeClose(ctx, "session-2") }()
+	deadline := time.Now().Add(2 * time.Second)
+	for !secondControl.Cancelled.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("Suspend requested cancellation before waiting for Restart")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	restarts, err := store.LoadSessionRestarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	preempted := false
+	for _, pending := range restarts {
+		preempted = preempted || pending.SessionID == "session-2"
+	}
+	if !preempted {
+		t.Fatal("the preempted Restart's intent was released before its owner stopped")
+	}
+	close(secondRelease)
+	if err := closeTestReceive(t, waiting, "the close"); err != nil {
+		t.Fatal(err)
+	}
+	assertRestartIntents(t, nil)
+
+	recovering := runtimeTestSession("cancelled-recovery", core.DefaultWorkspaceID, core.SessionStateClosing)
+	containerID, err := core.ResourceName(recovering.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovering.Target = core.TargetLocatorLocalPodman{
+		ContainerID:      containerID,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	if err := store.SaveSession(&recovering); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := store.BeginSessionRestart(recovering.ID, "cancel-survives-crash", new(atomic.Bool), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration(recovering.ID, 1, 0, "cancel-recovery", "{}", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordSuspendGeneration(recovering.ID, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestSessionRestartCancel(recovering.ID, recovered.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionRestarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, err := state.recoverRestarts(ctx, intents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(owned) != 0 {
+		t.Fatalf("recovery of a cancelled Restart took ownership of %v", owned)
+	}
+	assertRestartIntents(t, nil)
+	if generation, err := store.LoadSuspendGeneration(recovering.ID); err != nil || generation != nil {
+		t.Fatalf("recovery kept the suspend generation: %v, %v", generation, err)
+	}
+	final, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := final.Sessions.GetShared(recovering.ID)
+	if record == nil || record.State != core.SessionStateError {
+		t.Fatalf("recovered session = %+v, want Error", record)
+	}
+	if !reflect.DeepEqual(record.Target, recovering.Target) {
+		t.Fatalf("recovered target = %+v, want %+v", record.Target, recovering.Target)
+	}
+}
