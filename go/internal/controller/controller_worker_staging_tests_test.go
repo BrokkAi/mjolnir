@@ -1038,7 +1038,7 @@ func TestWorkerStagingAwsProfileIsPublishedOnlyOnActivation(t *testing.T) {
 				}
 				if success {
 					native := "new-native"
-					if err := controller.MarkWorkerConnected(id, &native); err != nil {
+					if err := controller.MarkWorkerConnected(ctx, id, &native); err != nil {
 						return err
 					}
 					if pin := controller.State.Sessions.GetShared(id).StagedAwsProfile; pin == nil || *pin != "destination" {
