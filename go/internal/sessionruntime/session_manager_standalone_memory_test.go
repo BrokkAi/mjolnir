@@ -62,7 +62,7 @@ func TestProjectMemoryInstallQueuesOnlyReplicaChanges(t *testing.T) {
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestProjectMemoryInstallQueuesOnlyReplicaChanges")).
 			Env(child, "1").
-			IsolatedStore(t.TempDir()).
+			IsolatedStore(writableTempDir(t)).
 			Run()
 		return
 	}
@@ -71,7 +71,7 @@ func TestProjectMemoryInstallQueuesOnlyReplicaChanges(t *testing.T) {
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
 
-	root := t.TempDir()
+	root := writableTempDir(t)
 	worker := &replicaWorker{
 		replica:  core.NewProjectMemoryStore(filepath.Join(root, "replica")),
 		baseline: core.NewProjectMemoryStore(filepath.Join(root, "baseline")),
@@ -218,7 +218,7 @@ func TestRelayAttachDoesNotProbeOrInstallProjectMemory(t *testing.T) {
 		for _, protocol := range []int{58, 59} {
 			targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestRelayAttachDoesNotProbeOrInstallProjectMemory")).
 				Env(child, strconv.Itoa(protocol)).
-				IsolatedStore(t.TempDir()).
+				IsolatedStore(writableTempDir(t)).
 				Run()
 		}
 		return
@@ -228,7 +228,7 @@ func TestRelayAttachDoesNotProbeOrInstallProjectMemory(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
-	relayRoot := t.TempDir()
+	relayRoot := writableTempDir(t)
 	protocol, err := strconv.ParseUint(protocolText, 10, 32)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestRelayAttachDoesNotProbeOrInstallProjectMemory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(relayRoot, "memory-sync-protocol"), []byte(protocolText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	canonical := t.TempDir()
+	canonical := writableTempDir(t)
 	target := LeasedRelayTarget(relayRoot)
 	target.ProjectMemory = &sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: canonical, Relay: target.Spec}
 
