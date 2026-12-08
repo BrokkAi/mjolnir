@@ -59,6 +59,7 @@ func recordActivityStream(ctx context.Context, snapshots *sessionruntime.WatchRe
 			joined, err := task.Join(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
+					logAbandonedTask("API activity recorder", task)
 					return err
 				}
 				err = fmt.Errorf("API activity recorder task failed: %w", err)
