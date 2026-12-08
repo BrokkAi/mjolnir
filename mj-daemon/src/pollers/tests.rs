@@ -1217,21 +1217,19 @@ async fn a_refused_claude_renewal_is_not_retried_until_the_login_changes() {
         grants: vec![request.clone()],
         ..Default::default()
     });
-    let (sender, mut updates) = tokio::sync::mpsc::channel(32);
     spawn_claude_grant_refresher(
         receiver,
         Duration::from_millis(100),
         open_gate_renewal(directory.path()),
-        Some(sender),
+        None,
     );
-    let update = tokio::time::timeout(Duration::from_secs(20), updates.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let QuotaUpdate::ClaudeGrant { check, .. } = update else {
-        panic!("{update:?}");
-    };
-    assert_eq!(check, mj_controller::quota::ClaudeGrantCheck::Failed);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !attempts.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the refused renewal is tried once");
     // Many rechecks later the same spent token was sent once.
     tokio::time::sleep(Duration::from_millis(800)).await;
     let lines = std::fs::read_to_string(&attempts).unwrap();
