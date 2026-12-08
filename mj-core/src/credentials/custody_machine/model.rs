@@ -2650,7 +2650,7 @@ fn login_custody_machine_every_property_has_a_mutant_or_a_reason() {
 /// Close, suspend, destroy, host destroy and worker replacement remove or
 /// overwrite a staged home without asking the harvest, so a grant a session
 /// refreshed and the sync has not yet pulled is lost. Park, which asks, is
-/// the control. The fix asks on every path.
+/// the control. The fix asks on every path. Tracked as #1833.
 #[test]
 fn login_custody_machine_known_defect_harvest_gap() {
     for path in [
