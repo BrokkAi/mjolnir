@@ -503,6 +503,7 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		mode.SetProfileStepSkipped(true)
 		mode.profile = 0
 		return d.advanceResumeWizard(mode.ResumeWizard)
+	default:
 	}
 	return DashboardActionNone{}
 }

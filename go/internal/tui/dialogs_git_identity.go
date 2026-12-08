@@ -317,6 +317,7 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 			field = &dialog.name
 		case GitIdentityControlEmail:
 			field = &dialog.email
+		default:
 		}
 		if field != nil {
 			chat.TextFieldApply(field, interaction.Edit)

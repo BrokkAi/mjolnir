@@ -375,6 +375,7 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		d.CycleFocus(action.Reverse)
 	case chat.ChatActionPasteFromClipboard:
 		return DashboardActionPasteFromClipboard{}
+	default:
 	}
 	if !result.Consumed {
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -684,6 +685,7 @@ func (d *DashboardState) notificationItemInDirection(entry *NotificationEntry, c
 		if index+1 < entry.itemCount() {
 			return index + 1, true
 		}
+	default:
 	}
 	return 0, false
 }
@@ -895,6 +897,7 @@ func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
 				CommandIdNotificationPreviousMessage,
 				CommandIdNotificationNextMessage:
 				return false
+			default:
 			}
 		}
 		return d.focus == FocusNotifications

@@ -347,6 +347,7 @@ func (e *ContainerEditor) removeSelected() {
 		if len(e.suggestions) == 0 {
 			e.form.Focus(ContainerEditFocusSource)
 		}
+	default:
 	}
 }
 
@@ -597,6 +598,7 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 			editor.mountIndex = interaction.Index
 		case ContainerEditFocusSuggestions:
 			editor.suggestionIndex = interaction.Index
+		default:
 		}
 	case chat.InteractionToggle[ContainerEditFocus]:
 		if interaction.ID == ContainerEditFocusMounts {

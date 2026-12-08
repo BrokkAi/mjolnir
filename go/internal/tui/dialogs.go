@@ -838,6 +838,8 @@ func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) {
 	dialog := webDialogLoading()
 	dialog.loading = false
 	switch access := access.(type) {
+	case client.WebViewerAccessStarting:
+		panic("web access starting is handled above")
 	case client.WebViewerAccessReady:
 		viewerURL, viewerCode := access.ViewerURL, access.ViewerCode
 		dialog.viewerURL = &viewerURL
@@ -1147,6 +1149,7 @@ func (d *DashboardState) handleTextPromptEvent(form *chat.Dialog[DialogControl],
 				return TextPromptOutcomeRejected
 			}
 			return TextPromptOutcomeSubmit
+		default:
 		}
 	case chat.InteractionEdit[DialogControl]:
 		if interaction.ID == DialogControlField {
@@ -1589,6 +1592,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 			if hasGroup {
 				selectSessionCpuReportRow(&dialog, &groups[groupIndex], interaction.Index)
 			}
+		default:
 		}
 		d.mode = ModeSessionCpuReport{&dialog}
 	case chat.InteractionActivate[DialogControl]:
@@ -1613,6 +1617,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 			if dialog.selectedSessionID != nil {
 				return d.focusSessionFromCPUReport(*dialog.selectedSessionID)
 			}
+		default:
 		}
 		d.mode = ModeSessionCpuReport{&dialog}
 	default:
@@ -1729,6 +1734,7 @@ func (d *DashboardState) handleImportBundleEvent(event tea.Msg, confirmation Imp
 				ProjectRoot:           confirmation.projectRoot.Value(),
 				Accepted:              true,
 			}
+		default:
 		}
 		d.mode = ModeConfirmImportBundle{&confirmation}
 	case chat.InteractionToggle[DialogControl]:
@@ -1789,6 +1795,7 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}
 		}
+	default:
 	}
 	return d.handleConfirmationControls(dialog, event)
 }

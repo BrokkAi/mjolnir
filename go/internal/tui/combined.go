@@ -1400,6 +1400,8 @@ func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reaso
 			invitation = "Select a session to open its conversation."
 		case EmptyConversationOpening:
 			invitation = "Bringing your conversation into focus" + chat.ThemeGlyphs().Ellipsis
+		case EmptyConversationFailed:
+			invitation = ""
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(
