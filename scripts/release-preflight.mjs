@@ -600,12 +600,21 @@ const imagePublished = async () => {
 
 const homebrewPublished = async () => {
   const formula = homebrewFormula();
-  assert.match(formula, new RegExp(`^  version "${version.replaceAll('.', '\\.')}"$`, 'm'), `Homebrew formula has not advanced to ${version}`);
-  assert.ok(formula.includes(`/download/${tag}/`), 'Homebrew formula does not consume this release');
-  for (const target of TARGETS.filter(item => !item.includes('windows'))) {
-    assert.ok(formula.includes(`brokk-mjolnir-${tag}-${target}.tar.gz`), `Homebrew formula is missing ${target}`);
+  assert.match(formula, new RegExp("^  version \"" + version.replaceAll(".", "\\.") + "\"$", "m"), "Homebrew formula has not advanced to " + version);
+  const release = JSON.parse(gh(["release", "view", tag, "--repo", REPO, "--json", "assets"]));
+  const expected = [];
+  for (const target of TARGETS.filter(item => !item.includes("windows"))) {
+    const assetName = "brokk-mjolnir-" + tag + "-" + target + ".tar.gz";
+    assert.ok(formula.includes(assetName), "Homebrew formula is missing " + target);
+    const asset = release.assets.find(item => item.name === assetName);
+    assert.ok(asset, "published GitHub release is missing " + assetName);
+    const digest = String(asset.digest || "").replace(/^sha256:/, "");
+    assert.match(digest, /^[a-f0-9]{64}$/, assetName + " has no published SHA-256 digest");
+    expected.push(digest);
   }
-  console.log(`homebrew/BrokkAi/tap/mjolnir: formula advertises ${version} and all four non-Windows release archives`);
+  const actual = [...formula.matchAll(/^\s*sha256 "([a-f0-9]{64})"$/gm)].map(match => match[1]);
+  assert.deepEqual(actual.toSorted(), expected.toSorted(), "Homebrew formula checksums differ from published release assets");
+  console.log("homebrew/BrokkAi/tap/mjolnir: formula advertises " + version + " and all four archive checksums match the GitHub release");
 }
 
 if (mode === 'build') await verifyBuild();
