@@ -1146,10 +1146,31 @@ struct Renewal {
     program: ClaudeProgram,
 }
 
-/// Run `claude auth login` with the stored refresh token while the caller
-/// holds the native locks, and return the credentials it left. Fails when the
-/// access token did not change.
+/// Run `claude auth login` with the stored refresh token and return the
+/// credentials it left, failing when the access token did not change.
+///
+/// Deciding (done by the caller), exchanging, rereading the stored login and
+/// recording the outcome are one serialized step: a task that owns the slot, the
+/// native locks and the admission through all of them, and lets go only after
+/// the result is fixed, so the value returned is always the reread made under
+/// the lock, never a read after it was released. That task also runs to its
+/// end if the caller is dropped.
 async fn renew_locked(
+    active: Value,
+    source: &LoginSource,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    renewal: Renewal,
+) -> Result<Value, ClaudeUsageError> {
+    let source = source.clone();
+    mj_core::runtime::spawn(async move {
+        renew_under_lock(active, &source, environment, executor, renewal).await
+    })
+    .await
+    .map_err(|error| ClaudeUsageError::Refresh(format!("worker failed: {error}")))?
+}
+
+async fn renew_under_lock(
     active: Value,
     source: &LoginSource,
     mut environment: HashMap<String, String>,
@@ -1161,9 +1182,23 @@ async fn renew_locked(
         .and_then(Value::as_str)
         .map(str::to_owned);
     source.configure_environment(&mut environment);
-    let refresh_error = run_claude_refresh(active, source, environment, executor, renewal)
+    let renewal = Arc::new(renewal);
+    let refresh_error = run_claude_refresh(active, source, environment, executor, &renewal)
         .await
         .err();
+    // Still holding the slot and the locks: what the exchange produced is read
+    // before anything else can replace it.
+    let outcome = judge_renewed_login(source, before.as_deref(), refresh_error).await;
+    drop(renewal);
+    outcome
+}
+
+/// What the stored login says about the exchange that just ran.
+async fn judge_renewed_login(
+    source: &LoginSource,
+    before: Option<&str>,
+    refresh_error: Option<ClaudeUsageError>,
+) -> Result<Value, ClaudeUsageError> {
     let credentials = match source.read().await {
         Ok(credentials) => credentials,
         Err(error) => return Err(refresh_error.unwrap_or(error)),
@@ -1178,7 +1213,7 @@ async fn renew_locked(
             }));
         }
     };
-    if !exchange_renewed(before.as_deref(), token) {
+    if !exchange_renewed(before, token) {
         return Err(refresh_error.unwrap_or_else(|| {
             ClaudeUsageError::Refresh("Claude auth login did not renew the access token".to_owned())
         }));
@@ -1213,7 +1248,7 @@ async fn run_claude_refresh(
     source: &LoginSource,
     mut environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
-    renewal: Renewal,
+    renewal: &Arc<Renewal>,
 ) -> Result<(), ClaudeUsageError> {
     let request = ExchangeRequest::of(&credentials)?;
     for (name, value) in request.environment() {
@@ -1234,11 +1269,11 @@ async fn run_claude_refresh(
     // (`fn(1e4, ...)`) each time out. The executor therefore has no deadline
     // and no cancellation, and the lock wait is counted apart
     // (`CLAUDE_REFRESH_LOCK_WAIT`).
+    let renewal = Arc::clone(renewal);
     let output = mj_core::runtime::spawn_blocking(move || {
         // Keep the locks, the installation and the handoff admission until
         // the executor has reaped its child, even if the async caller is
         // cancelled while this thread is still running.
-        let renewal = renewal;
         let output = executor.execute(&command);
         // Record the outcome here, still holding the locks and the slot, so it
         // is recorded whether or not anyone is still waiting for it.
