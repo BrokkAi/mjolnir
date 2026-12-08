@@ -849,7 +849,7 @@ func pushTestCaptureWithMode(t *testing.T, root, start string, mode ReviewBaseMo
 
 func pushTestRecordStackedOverridden(t *testing.T, root, tree, commit, id string) error {
 	t.Helper()
-	if err := validateReviewRemoteID(id); err != nil {
+	if err := checkpoint.ValidateReviewRemoteID(id); err != nil {
 		return err
 	}
 	return checkpoint.PinReviewTree(checkpoint.SystemGit{}, root, "refs/mj/overridden-stacked/"+id+"/"+tree, commit)

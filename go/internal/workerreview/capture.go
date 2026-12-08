@@ -658,25 +658,6 @@ func isNonRelativeRemoteURL(url string) bool {
 	return ok && host != "" && path != "" && !strings.ContainsAny(host, "/\\")
 }
 
-// validateReviewRemoteID is mj_checkpoint::archive::validate_review_remote_id:
-// a remote identity is embedded in a Git ref, so it is lowercase hex.
-func validateReviewRemoteID(id string) error {
-	if id == "" || strings.IndexFunc(id, func(c rune) bool { return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') }) >= 0 {
-		return errors.New("invalid review remote identity")
-	}
-	return nil
-}
-
-// pushReviewBaseStackedRef is mj_checkpoint::archive::push_review_base_stacked_ref:
-// a stacked review selection is scoped to its remote and worktree.
-func pushReviewBaseStackedRef(scope, remoteID string) (string, error) {
-	if err := validateReviewRemoteID(remoteID); err != nil {
-		return "", err
-	}
-	digest := strings.TrimPrefix(checkpoint.PushReviewBaseRef(scope), "refs/mj/push-base/")
-	return "refs/mj/push-base-stacked/" + remoteID + "/" + digest, nil
-}
-
 // originURLID names origin by a hash of its URL when fetch and push agree
 // on one non-relative URL; nil otherwise.
 func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, error) {
@@ -713,7 +694,7 @@ func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, erro
 		return nil, err
 	}
 	id := strings.TrimSpace(text)
-	if err := validateReviewRemoteID(id); err != nil {
+	if err := checkpoint.ValidateReviewRemoteID(id); err != nil {
 		return nil, err
 	}
 	return &id, nil
@@ -1101,7 +1082,7 @@ func RecordReviewBase(runner checkpoint.GitCommandRunner, root, tree, commit str
 func RecordReviewBaseWithScope(runner checkpoint.GitCommandRunner, root, tree, commit string, stacked *string) error {
 	tier := "reviewed"
 	if stacked != nil {
-		if err := validateReviewRemoteID(*stacked); err != nil {
+		if err := checkpoint.ValidateReviewRemoteID(*stacked); err != nil {
 			return err
 		}
 		tier = "reviewed-stacked/" + *stacked
@@ -1129,7 +1110,7 @@ func worktreeReviewBaseRef(runner checkpoint.GitCommandRunner, root string, remo
 		return "", err
 	}
 	if remoteID != nil {
-		return pushReviewBaseStackedRef(scope, *remoteID)
+		return checkpoint.PushReviewBaseStackedRef(scope, *remoteID)
 	}
 	return checkpoint.PushReviewBaseRef(scope), nil
 }
