@@ -226,7 +226,7 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
 		requireNoError(t, store.WorkerTestScope(ctx, child.ChildSessionID, func(ctx context.Context) error {
-			_, err := controller.ForceDestroySession(child.ChildSessionID, executor, BranchDispositionKeep)
+			_, err := controller.ForceDestroySession(ctx, child.ChildSessionID, executor, BranchDispositionKeep)
 			return err
 		}))
 		if !controller.State.Sessions.ContainsKey(id) {
@@ -243,7 +243,7 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 		executor.failing = true
 		executor.mu.Unlock()
 		stopErr := store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-			_, err := controller.StopSubagent(id, executor)
+			_, err := controller.StopSubagent(ctx, id, executor)
 			return err
 		})
 		if stopErr == nil {
@@ -262,7 +262,7 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 		executor.failing = false
 		executor.mu.Unlock()
 		requireNoError(t, store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-			_, err := controller.ForceDestroySession(id, executor, BranchDispositionKeep)
+			_, err := controller.ForceDestroySession(ctx, id, executor, BranchDispositionKeep)
 			return err
 		}))
 		after, err := store.LoadState()
@@ -371,7 +371,7 @@ func TestLegacyAccessBackfillsBeforeReloadAndRefusesAnUnrecoverableHost(t *testi
 	// test skips, naming it, until that body lands.
 	skipWhenUnported(t, func() {
 		stopErr := store.WorkerTestScope(context.Background(), session.ID, func(ctx context.Context) error {
-			_, err := controller.StopSubagent(session.ID, unusedExecutor())
+			_, err := controller.StopSubagent(ctx, session.ID, unusedExecutor())
 			return err
 		})
 		if stopErr == nil {
