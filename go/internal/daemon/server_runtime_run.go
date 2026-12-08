@@ -1029,6 +1029,9 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 		lifecycle = &suspend
 	}
 	if lifecycle != nil {
+		// Dropping the started lifecycle gives its watches back.
+		defer lifecycle.acceptance.Close()
+		defer lifecycle.result.Close()
 		if _, err := lifecycle.confirmAcceptance(ctx); err != nil {
 			return err
 		}
