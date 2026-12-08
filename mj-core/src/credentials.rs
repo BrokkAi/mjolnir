@@ -38,7 +38,7 @@ pub use refresh_machine::{
 };
 
 use crate::hex::lower_hex;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1187,27 +1187,38 @@ pub struct RejectedLogins {
     published: Option<Arc<TargetPublication>>,
 }
 
-/// One consumed publication of the credential targets. Each session's stamp is
-/// the generation at which its target took its present value; it carries over
-/// a publication that leaves the target unchanged.
+/// One consumed publication of the credential targets, indexed by session.
+/// Each session's stamp is the generation at which its target took its present
+/// value; it carries over a publication that leaves the target unchanged.
 #[derive(Debug)]
 pub struct TargetPublication {
     generation: u64,
+    /// In published order.
     targets: Vec<CredentialSyncTarget>,
-    stamps: BTreeMap<String, u64>,
+    /// Each session's position in `targets` and its stamp.
+    sessions: HashMap<String, (usize, u64)>,
 }
 
 impl TargetPublication {
     /// Targets no coordinator consumed (a pass run directly): generation 0.
     pub fn unpublished(targets: Vec<CredentialSyncTarget>) -> Self {
-        let stamps = targets
+        Self::stamped(0, targets, |_| 0)
+    }
+
+    fn stamped(
+        generation: u64,
+        targets: Vec<CredentialSyncTarget>,
+        stamp: impl Fn(&CredentialSyncTarget) -> u64,
+    ) -> Self {
+        let sessions = targets
             .iter()
-            .map(|target| (target.session_id.clone(), 0))
+            .enumerate()
+            .map(|(position, target)| (target.session_id.clone(), (position, stamp(target))))
             .collect();
         Self {
-            generation: 0,
+            generation,
             targets,
-            stamps,
+            sessions,
         }
     }
 
@@ -1224,19 +1235,19 @@ impl TargetPublication {
     pub fn pass_target_of<'a>(&self, target: &'a CredentialSyncTarget) -> PassTarget<'a> {
         PassTarget {
             target,
-            generation: self.stamps.get(&target.session_id).copied().unwrap_or(0),
+            generation: self
+                .sessions
+                .get(&target.session_id)
+                .map_or(0, |(_, stamp)| *stamp),
         }
     }
 
     /// The session's target and stamp, when it is in this publication.
     pub fn pass_target(&self, session_id: &str) -> Option<PassTarget<'_>> {
-        let target = self
-            .targets
-            .iter()
-            .find(|target| target.session_id == session_id)?;
+        let (position, generation) = *self.sessions.get(session_id)?;
         Some(PassTarget {
-            target,
-            generation: self.stamps[session_id],
+            target: &self.targets[position],
+            generation,
         })
     }
 }
@@ -1424,21 +1435,15 @@ impl RejectedLogins {
     ) -> Arc<TargetPublication> {
         let previous = self.published.as_deref();
         let generation = previous.map_or(1, |previous| previous.generation + 1);
-        let stamps = targets
-            .iter()
-            .map(|target| {
-                let stamp = previous
-                    .and_then(|previous| previous.pass_target(&target.session_id))
-                    .filter(|held| held.target == target)
-                    .map_or(generation, |held| held.generation);
-                (target.session_id.clone(), stamp)
-            })
-            .collect();
-        let publication = Arc::new(TargetPublication {
-            generation,
-            targets,
-            stamps,
-        });
+        // A session whose target is the one the previous publication held keeps
+        // its stamp; any other, including one that left and came back, takes
+        // the new generation.
+        let publication = Arc::new(TargetPublication::stamped(generation, targets, |target| {
+            previous
+                .and_then(|previous| previous.pass_target(&target.session_id))
+                .filter(|held| held.target == target)
+                .map_or(generation, |held| held.generation)
+        }));
         self.published = Some(publication.clone());
         publication
     }
