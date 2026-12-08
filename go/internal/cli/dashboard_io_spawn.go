@@ -153,6 +153,11 @@ func awaitTask[T any](ctx context.Context, timeout *time.Duration, work func(ctx
 	}
 	select {
 	case <-handle.Done():
+		// An abort that lands together with the answer wins: an aborted
+		// Rust task reports nothing.
+		if ctx.Err() != nil {
+			return taskOutcome[T]{status: taskAborted}
+		}
 		answer, joinErr := handle.Join(context.Background())
 		return taskOutcome[T]{value: answer.value, err: answer.err, joinErr: joinErr}
 	case <-ctx.Done():
@@ -171,6 +176,11 @@ func awaitBlocking[T any](ctx context.Context, work func() (T, error)) taskOutco
 	})
 	select {
 	case <-handle.Done():
+		// An abort that lands together with the answer wins: an aborted
+		// Rust task reports nothing.
+		if ctx.Err() != nil {
+			return taskOutcome[T]{status: taskAborted}
+		}
 		answer, joinErr := handle.Join(context.Background())
 		return taskOutcome[T]{value: answer.value, err: answer.err, joinErr: joinErr}
 	case <-ctx.Done():
