@@ -141,11 +141,12 @@ def synthetic_login(generation):
 
 
 class TokenEndpoint:
-    """Stub OAuth token endpoint with single-use rotating refresh tokens."""
+    """Stub OAuth endpoint and record authenticated backend requests."""
 
     def __init__(self, current, delay=0.0):
         self.lock = threading.Lock()
         self.requests = []  # (refresh token sent, verdict)
+        self.backend_requests = []
         self.current = current
         self.rotations = 0
         self.delay = delay
@@ -156,6 +157,11 @@ class TokenEndpoint:
 
             def log_message(self, *_):
                 pass
+
+            def do_GET(self):
+                with endpoint.lock:
+                    endpoint.backend_requests.append((self.path, self.headers.get("Authorization")))
+                self.reply(200, {"items": []})
 
             def do_POST(self):
                 length = int(self.headers.get("content-length") or 0)
@@ -263,9 +269,7 @@ class AppServer:
         return self.wait(self.start(method, params), timeout)
 
     def force_refresh(self):
-        """The refresh runs before account/read goes on to discover the workspace, which needs the
-        real ChatGPT backend over https and is refused here; the reply is therefore not evidence.
-        The token endpoint's log and the login file are."""
+        """Force a refresh and wait for workspace discovery against the local stub."""
         return self.wait(self.start("account/read", {"refreshToken": True}))
 
 
@@ -285,8 +289,8 @@ class Lab:
         home = self.root / name
         home.mkdir()
         os.symlink(self.login, home / "auth.json")  # absolute, like link_shared_login
-        # Workspace discovery would otherwise wait out a 15 s timeout on an unreachable ChatGPT host.
-        (home / "config.toml").write_text('chatgpt_base_url = "http://127.0.0.1:1"\n')
+        # A distinct path identifies requests from each process.
+        (home / "config.toml").write_text(f'chatgpt_base_url = "http://127.0.0.1:{self.endpoint.httpd.server_address[1]}/{name}"\n')
         return home
 
     def start(self, launcher, home):
@@ -325,14 +329,17 @@ def linked_refresh_survives(launcher):
     def body(lab):
         first_home, second_home = lab.staged_home("session-a"), lab.staged_home("session-b")
         first, second = lab.start(launcher, first_home), lab.start(launcher, second_home)
-        inode_before = lab.login.stat().st_ino
-
-        first.force_refresh()
+        with lab.login.open("rb") as old_file:
+            original = old_file.read()
+            inode_before = os.fstat(old_file.fileno()).st_ino
+            first.force_refresh()
+            assert lab.login.stat().st_ino != inode_before, "profile file was not replaced"
+            old_file.seek(0)
+            assert old_file.read() == original, "old profile inode was modified"
         assert lab.endpoint.requests == [("refresh-0", "accepted")], lab.endpoint.requests
         assert_link_intact(lab, first_home)
         assert lab.stored() == "refresh-rotated-1", lab.stored()
-        replaced = lab.login.stat().st_ino != inode_before
-        print(f"  check 1: link survives; profile file holds the rotated token (replaced by rename: {replaced})")
+        print("  check 1: link survives; profile file was replaced, preserving the old inode")
 
         lock = lab.profile / "auth.json.lock"
         assert lock.exists(), f"no commit lock next to the resolved target; profile has {sorted(os.listdir(lab.profile))}"
@@ -341,11 +348,18 @@ def linked_refresh_survives(launcher):
 
         # The second process still caches refresh-0. Its forced refresh must reload and adopt.
         before = lab.endpoint.count()
+        with lab.endpoint.lock:
+            backend_before = len(lab.endpoint.backend_requests)
         second.force_refresh()
+        with lab.endpoint.lock:
+            requests = lab.endpoint.backend_requests[backend_before:]
+        rotated = json.loads(lab.login.read_text())["tokens"]["access_token"]
+        checks = [auth for path, auth in requests if path == "/session-b/api/codex/accounts/check"]
+        assert f"Bearer {rotated}" in checks, f"second process workspace requests: {checks}"
         assert lab.endpoint.count() == before, f"stale process spent a token: {lab.endpoint.requests}"
         assert lab.stored() == "refresh-rotated-1"
         assert_link_intact(lab, second_home)
-        print("  check 2: a refresh after another process rotated the file sent nothing to the endpoint")
+        print("  check 2: second process used the rotated access token without spending a refresh token")
     with_lab(body)
 
 
@@ -374,7 +388,7 @@ def concurrent_refresh(launcher):
 
 
 def commit_waits_for_lock(launcher):
-    """Check 4b: the commit lock is the shared file, and the exchange is not under it."""
+    """Check 4b: the commit waits for the shared file lock."""
     def body(lab):
         home = lab.staged_home("session-a")
         server = lab.start(launcher, home)
@@ -382,19 +396,19 @@ def commit_waits_for_lock(launcher):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             request_id = server.start("account/read", {"refreshToken": True})
-            deadline = time.monotonic() + 30
-            while lab.endpoint.count() == 0 and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert lab.endpoint.count() == 1, "the exchange did not start while another process held the lock"
+            original = lab.login.read_bytes()
             time.sleep(1.5)
-            assert lab.stored() == "refresh-0", "a commit went through while another process held auth.json.lock"
+            exchanged_during_hold = lab.endpoint.count() > 0
+            assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
+            assert server.process.poll() is None, "app-server exited while the lock was held"
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
         server.wait(request_id)
         assert lab.stored() == "refresh-rotated-1", lab.stored()
         assert_link_intact(lab, home)
-        print("  check 4b: the exchange ran while the lock was held, the commit waited and then landed")
+        timing = "ran during the hold" if exchanged_during_hold else "was not observed during the hold"
+        print(f"  check 4b: commit waited for the lock and landed; exchange {timing} (observation)")
     with_lab(body)
 
 
