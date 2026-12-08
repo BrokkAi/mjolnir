@@ -5,6 +5,8 @@
 package main
 
 import (
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"testing"
@@ -79,4 +81,17 @@ func waitUntil(t testing.TB, deadline time.Time, interval time.Duration, ready f
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// unusedLoopbackAddress is an address that refused connections a moment ago:
+// one a listener held and gave up.
+func unusedLoopbackAddress(t testing.TB) netip.AddrPort {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := listener.Addr().(*net.TCPAddr).AddrPort()
+	_ = listener.Close()
+	return netip.AddrPortFrom(bound.Addr().Unmap(), bound.Port())
 }
