@@ -4874,7 +4874,7 @@ func requireRequests(t *testing.T, want []core.SubagentToolRequest, got []core.S
 func memoryTransferResponse(request core.RelayRequestEnvelope, result core.ProjectMemoryTransferResult) core.RelayResponseEnvelope {
 	return core.RelayResponseEnvelope{
 		RequestID:       request.RequestID,
-		ProtocolVersion: core.RelayProtocolVersion,
+		ProtocolVersion: request.ProtocolVersion,
 		Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
 	}
 }
@@ -4911,6 +4911,8 @@ func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
 	}
 	controller, workerEnd := net.Pipe()
 	client := duplexRelayClient(controller, SessionID)
+	// A worker older than the delta protocol still takes the whole-tree path.
+	client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
 	peer := make(chan error, 1)
 	go func() {
 		defer workerEnd.Close()
@@ -4989,36 +4991,52 @@ func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
 
 // Hard-won: 0d930fcd3: a Busy reply does not retire the handout and cannot fence a delivery.
 func TestProjectMemoryFenceRefusesBusySnapshot(t *testing.T) {
-	controller, workerEnd := net.Pipe()
-	client := duplexRelayClient(controller, SessionID)
-	peer := make(chan error, 1)
-	go func() {
-		defer workerEnd.Close()
-		peer <- func() error {
-			request, err := readRequestFrame(bufio.NewReader(workerEnd))
-			if err != nil {
-				return err
-			}
-			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
-			if !ok {
-				return errors.New("unexpected request")
-			}
-			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
-				return fmt.Errorf("unexpected action: %#v", transfer.Action)
-			}
-			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+	for _, delta := range []bool{false, true} {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		if !delta {
+			client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
+		}
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				request, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+				if !ok {
+					return errors.New("unexpected request")
+				}
+				// A delta worker fences with a manifest, which skips serializing
+				// both whole trees only to discard them.
+				switch action := transfer.Action.(type) {
+				case core.ProjectMemoryTransferActionBeginTurnManifest:
+					if !delta {
+						return fmt.Errorf("unexpected action: %#v", action)
+					}
+				case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+					if delta {
+						return fmt.Errorf("unexpected action: %#v", action)
+					}
+				default:
+					return fmt.Errorf("unexpected action: %#v", action)
+				}
+				return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+			}()
 		}()
-	}()
-	absorbed := "absorbed"
-	empty := core.ProjectMemorySnapshot{}
-	err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
-	if err == nil || !strings.Contains(err.Error(), "busy") {
-		t.Fatalf("%v", err)
+		absorbed := "absorbed"
+		empty := core.ProjectMemorySnapshot{}
+		err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("%v", err)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
 	}
-	if err := <-peer; err != nil {
-		t.Fatal(err)
-	}
-	client.Close()
 }
 
 // Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
