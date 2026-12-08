@@ -150,6 +150,33 @@ fn snapshot(kind: HarnessKind, snap: Snap) -> CredentialSnapshot {
     })
 }
 
+type ReverseCache = std::collections::HashMap<(bool, String), Snap>;
+
+thread_local! {
+    static LOGINS: std::cell::RefCell<ReverseCache> = Default::default();
+}
+
+/// The login a snapshot is of, from what a worker's reply or `login_step`
+/// returns. The model's logins are few, so each is tried.
+fn login_of(kind: HarnessKind, snap: &CredentialSnapshot) -> Snap {
+    if !snap.present {
+        return None;
+    }
+    LOGINS.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry((kind == HarnessKind::Claude, snap.fingerprint.clone()))
+            .or_insert_with(|| {
+                (1..8)
+                    .flat_map(|g| [true, false].map(|refresh| Login { g, refresh }))
+                    .find(|login| snapshot(kind, Some(*login)) == *snap)
+                    .map(Some)
+                    .expect("a snapshot of a modelled login")
+            })
+            .to_owned()
+    })
+}
+
 /// What a worker keeps of a login: the pushed copy, as `desired_login` makes it.
 fn desired(kind: HarnessKind, canon: Snap) -> Snap {
     canon.map(|login| Login {
@@ -194,6 +221,9 @@ enum Mutant {
     /// c8d6236b7: a worker view that carries no login reads as "no
     /// publication".
     NoViewMeansNoPublication,
+    /// `login_step` returns the session snapshot the loop already had, not the
+    /// one it decided against.
+    StaleRereadSession,
     /// 7deb0633d: a publication under another profile does not count.
     OtherProfileViewIgnored,
     /// 3df2924ed: a pass delivers the reading it already has, not the newest
@@ -394,6 +424,8 @@ struct Job {
     req_fp: Option<u16>,
     evidence: Option<u8>,
     superseded: bool,
+    /// How many times `login_step` sent the job round again.
+    rereads: u8,
 }
 
 const IDLE_JOB: Job = Job {
@@ -410,6 +442,7 @@ const IDLE_JOB: Job = Job {
     req_fp: None,
     evidence: None,
     superseded: false,
+    rereads: 0,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -514,6 +547,7 @@ struct Events {
     refused_a_replaced_login: bool,
     retried_into_busy: bool,
     stale_wake: bool,
+    job_looped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1238,8 +1272,8 @@ impl Delivery {
     }
 
     /// Carry out what a step asks that needs no request, until it asks for one
-    /// or ends. `reread` is the snapshot a repeat decides against.
-    fn advance(&self, s: &mut State, i: usize, mut step: LoginStep, reread: Snap) {
+    /// or ends.
+    fn advance(&self, s: &mut State, i: usize, mut step: LoginStep) {
         loop {
             match step {
                 LoginStep::Push => {
@@ -1251,7 +1285,7 @@ impl Delivery {
                     return;
                 }
                 LoginStep::Adopt => unreachable!("an adoption follows a received copy"),
-                LoginStep::Reread { pulled, .. } => {
+                LoginStep::Reread { pulled, session } => {
                     // `ProfileLogin::for_target`: the newest published reading.
                     let Some(published) = s.daemon.published else {
                         self.finish(s, i, Finish::Failed);
@@ -1259,7 +1293,14 @@ impl Delivery {
                     };
                     let job = &mut s.daemon.jobs[i];
                     job.cur = published;
-                    job.sess = reread;
+                    // Decided against the snapshot `login_step` returned.
+                    if self.mutant != Mutant::StaleRereadSession {
+                        job.sess = login_of(self.kind, &session);
+                    }
+                    job.rereads = (job.rereads + 1).min(4);
+                    if job.rereads >= 4 {
+                        s.ev.job_looped = true;
+                    }
                     job.unchanged = false;
                     job.pulled |= pulled;
                     let job = *job;
@@ -1549,17 +1590,17 @@ impl Delivery {
                 s.daemon.jobs[i].sess = flight.snap;
                 let job = s.daemon.jobs[i];
                 let step = self.step(&job, |_| LoginStepInput::Observed);
-                self.advance(s, i, step, flight.snap);
+                self.advance(s, i, step);
             }
             Next::Push => {
                 let step = self.step(&job, |_| LoginStepInput::Installed(flight.snap));
-                self.advance(s, i, step, flight.snap);
+                self.advance(s, i, step);
             }
             Next::Pull => {
                 let received = flight.snap.expect("a refused read has no copy");
                 let step = self.step(&job, |_| LoginStepInput::Received(received));
                 if step != LoginStep::Adopt {
-                    self.advance(s, i, step, job.sess);
+                    self.advance(s, i, step);
                     return;
                 }
                 // The profile's owner adopts under its decision lock and the
@@ -1596,11 +1637,10 @@ impl Delivery {
                     installed,
                     retained,
                 });
-                let reread = if installed { job.sess } else { Some(received) };
                 if installed {
                     s.daemon.jobs[i].pulled = true;
                 }
-                self.advance(s, i, step, reread);
+                self.advance(s, i, step);
             }
         }
     }
@@ -1990,6 +2030,7 @@ impl Model for Delivery {
                     pulled: false,
                     req_fp: self.delivery_fp(&cur),
                     evidence,
+                    rereads: 0,
                     superseded: pinned.is_some_and(|pinned| {
                         published.login.map_or(0, |login| login.g)
                             > pinned.login.map_or(0, |login| login.g)
@@ -2279,6 +2320,9 @@ impl Model for Delivery {
             ),
             Property::always("a_refusal_is_never_of_a_replaced_login", |_, s: &State| {
                 !s.ev.refused_a_replaced_login
+            }),
+            Property::always("a_job_settles_without_looping", |_, s: &State| {
+                !s.ev.job_looped
             }),
             Property::always("a_retry_waits_for_the_gate", |_, s: &State| {
                 !s.ev.retried_into_busy
@@ -2734,6 +2778,7 @@ mod tests {
         login_delivery_machine_mutant_conclude_on_push: (Mutant::ConcludeOnPush, "renewal", "confirmation_comes_from_the_worker"),
         login_delivery_machine_mutant_registration_ignores_view: (Mutant::RegistrationIgnoresView, "renewal", "a_delivery_ends"),
         login_delivery_machine_mutant_no_view_means_no_publication: (Mutant::NoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"),
+        login_delivery_machine_mutant_stale_reread_session: (Mutant::StaleRereadSession, "race", "a_job_settles_without_looping"),
         login_delivery_machine_mutant_pinned_login_delivered: (Mutant::PinnedLoginDelivered, "overlap", "a_refusal_is_never_of_a_replaced_login"),
         login_delivery_machine_mutant_pass_reuses_stale_reading: (Mutant::PassReusesStaleReading, "renewal", "sessions_hold_the_newest_login_or_report_a_failure"),
         login_delivery_machine_mutant_worker_installs_unconditionally: (Mutant::WorkerInstallsUnconditionally, "race", "a_push_never_regresses_a_worker"),
