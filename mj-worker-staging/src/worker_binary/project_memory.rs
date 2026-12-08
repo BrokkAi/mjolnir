@@ -174,7 +174,11 @@ trap - EXIT HUP INT TERM"#
         ],
         "install project memory seed",
     )?;
-    let output = executor.execute_with_stdin(&command, &mut bytes.as_slice())?;
+    // The byte stream takes as long as the link needs, so the operation
+    // deadline excludes it. Cancellation still stops it, and the daemon's
+    // byte-progress stall bound covers a transfer that stops moving.
+    let output = targets::WithoutDeadline::new(executor)
+        .execute_with_stdin(&command, &mut bytes.as_slice())?;
     targets::checked_command_output(&command, output)?;
     Ok(())
 }
@@ -372,6 +376,102 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// Feeds the seed after a delay, as a slow link does, through a real
+    /// deadline-bearing executor.
+    struct SlowLink(targets::CancellableProcessExecutor);
+
+    struct DelayedRead<'a> {
+        input: &'a mut (dyn Read + Send),
+        delay: Option<Duration>,
+    }
+
+    impl Read for DelayedRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(delay) = self.delay.take() {
+                std::thread::sleep(delay);
+            }
+            self.input.read(buf)
+        }
+    }
+
+    impl SlowLink {
+        fn delayed(input: &mut (dyn Read + Send)) -> DelayedRead<'_> {
+            DelayedRead {
+                input,
+                delay: Some(Duration::from_millis(900)),
+            }
+        }
+    }
+
+    impl CommandExecutor for SlowLink {
+        fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
+            self.0.execute(command)
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &CommandSpec,
+        ) -> Result<targets::CommandOutput> {
+            self.0.execute_without_deadline(command)
+        }
+
+        fn execute_with_stdin(
+            &self,
+            command: &CommandSpec,
+            input: &mut (dyn Read + Send),
+        ) -> Result<targets::CommandOutput> {
+            self.0
+                .execute_with_stdin(command, &mut Self::delayed(input))
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            input: &mut (dyn Read + Send),
+        ) -> Result<targets::CommandOutput> {
+            self.0
+                .execute_with_stdin_without_deadline(command, &mut Self::delayed(input))
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.0.cancellation_requested_without_deadline()
+        }
+
+        fn pause_deadline(&self) -> targets::DeadlinePause {
+            self.0.pause_deadline()
+        }
+    }
+
+    // Hard-won: 3b3be86bf: an unpark's 600 s operation deadline cut off a progressing memory seed transfer, failing 13 sub-agent wakes on a slow link.
+    #[test]
+    fn install_memory_seed_outlives_and_does_not_spend_the_operation_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = temp.path().join("source");
+        let destination = temp
+            .path()
+            .join("profile/projects/replica/.hel-memory-seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("note.md"), vec![b'x'; 512 * 1024]).unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+        let executor = SlowLink(targets::CancellableProcessExecutor::with_timeout(
+            Duration::from_millis(400),
+        ));
+
+        install_memory_seed(&executor, &locator, "session-1", &seed, &destination)
+            .expect("a transfer slower than the operation deadline must finish");
+
+        assert_eq!(
+            std::fs::read(destination.join("note.md")).unwrap().len(),
+            512 * 1024
+        );
+        assert!(
+            !executor.0.is_cancelled(),
+            "the transfer's wall time must not spend the operation's deadline"
+        );
     }
 
     #[test]
