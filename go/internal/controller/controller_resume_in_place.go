@@ -273,13 +273,6 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 			return outcome{restartErr: InPlaceRestartErrorCancelled{Value: errors.New("restart cancelled before the worker reset")}}, nil
 		}
 
-		// Pending re-offers are safe if the restore later fails: workers dedupe keys.
-		if plan.mirrorMailbox != nil {
-			if err := store.ReofferMirrorMailboxEvents(sessionID, &plan.mirrorMailbox.V0, plan.mirrorMailbox.V1); err != nil {
-				return outcome{}, err
-			}
-		}
-
 		// One record transition, and the crash boundary of the whole swap:
 		// before it, recovery finishes the interrupted close; after it,
 		// recovery stops the partial worker and records a retryable error. The
@@ -379,6 +372,7 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 					MoveTransfer:         nil,
 					UtilityHandoff:       utilityHandoff,
 					ProjectionBuild:      projectionBuild,
+					MirrorMailbox:        plan.mirrorMailbox,
 					ResumeNotices:        plan.resumeNotices,
 					// Refresh the retained-child roster immediately before prompt context and
 					// the conversation notice are installed.

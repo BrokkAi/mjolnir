@@ -156,8 +156,17 @@ func TestManagedCloneCopiesLargeOriginRefSetsInOneCommand(t *testing.T) {
 	}
 	store.TestGit(checkout.WorktreeRoot, []string{"cat-file", "-e", cachedOnly + "^{commit}"})
 	copied := store.TestGit(checkout.WorktreeRoot, []string{"for-each-ref", "--format=update %(refname) %(objectname)", "refs/remotes/origin"})
-	if want := strings.TrimRight(refs.String(), " \t\r\n"); copied != want {
-		t.Fatalf("the clone's origin refs differ from the source's (%d vs %d bytes)", len(copied), len(want))
+	var comparable []string
+	for _, line := range strings.Split(copied, "\n") {
+		if !strings.HasPrefix(line, "update refs/remotes/origin/HEAD ") {
+			comparable = append(comparable, line)
+		}
+	}
+	if want, got := strings.TrimRight(refs.String(), " \t\r\n"), strings.Join(comparable, "\n"); got != want {
+		t.Fatalf("the clone's origin refs differ from the source's (%d vs %d bytes)", len(got), len(want))
+	}
+	if got := store.TestGit(checkout.WorktreeRoot, []string{"symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}); got != "refs/remotes/origin/branch-0000" {
+		t.Fatalf("origin HEAD = %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(checkout.WorktreeRoot, ".git/FETCH_HEAD")); err == nil {
 		t.Fatal("the clone wrote FETCH_HEAD")

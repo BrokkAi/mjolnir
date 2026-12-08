@@ -1,5 +1,5 @@
 // Port of the `#[cfg(test)]` modules of mj-session-runtime/src/worker_client/credential_sync.rs
-// (`retired_tests` and `host_bare_ownership_tests`).
+// (`retired_tests`, `host_bare_ownership_tests` and `delivery_registration_tests`).
 
 package sessionruntime
 
@@ -1129,5 +1129,156 @@ func TestSharedLoginInvalidatesAPreparedTargetThatWouldWriteLogin(t *testing.T) 
 	}
 	if !wakes.ProfileIsCurrent(&remote, &config, true) {
 		t.Fatal("a shared login is current for a target that skips login files")
+	}
+}
+
+func deliveryRegistrationTarget() core.CredentialSyncTarget {
+	return core.CredentialSyncTarget{
+		SessionID:    "child",
+		ProfileID:    "profile",
+		Harness:      core.HarnessKindClaude,
+		ProfileHome:  "home",
+		SkillSources: core.SkillSourcesForHome("home"),
+		Github:       core.DefaultGithubConfig(),
+		SkillsScope:  core.SkillsScopeLocalhost,
+		Spec:         core.NewCommandSpec("unused", []string{}),
+	}
+}
+
+// consumeTargets takes a publication of targets under the registry's lock.
+func consumeTargets(registry *DeliveryRegistry, targets ...core.CredentialSyncTarget) *core.TargetPublication {
+	registry.Mu.Lock()
+	defer registry.Mu.Unlock()
+	return registry.Logins.ConsumeTargets(targets)
+}
+
+// A session with a pending delivery is left out of a publication and returns
+// with the same target, at a new generation. If the profile's login cannot be
+// read on that pass, the pass registers first and the wait on the old entry
+// ends; it does not stay pending because the entry is not the pass's own.
+func TestAnUnreadableLoginSettlesTheEntryOfATargetThatLeftAndCameBack(t *testing.T) {
+	registry := &DeliveryRegistry{}
+	// Never read: the login is unreadable.
+	profile := NewProfileLogin(nil, registry)
+	target := deliveryRegistrationTarget()
+	pending := func() core.LoginDeliveryState {
+		registry.Mu.Lock()
+		defer registry.Mu.Unlock()
+		return registry.Logins.DeliveryState("profile", "child")
+	}
+	first := consumeTargets(registry, target)
+	registry.Mu.Lock()
+	registry.Logins.StartDelivery(first.PassTargetOf(&target), "renewed")
+	registry.Mu.Unlock()
+	if _, ok := pending().(core.LoginDeliveryStatePending); !ok {
+		t.Fatalf("delivery state: %#v", pending())
+	}
+	consumeTargets(registry)
+	returned := consumeTargets(registry, target)
+	profile.beginDelivery(nil, returned.PassTargetOf(&target))
+	if _, ok := pending().(core.LoginDeliveryStateConcluded); !ok {
+		t.Fatalf("delivery state: %#v", pending())
+	}
+}
+
+const codexRegistrationLogin = `{"auth_mode":"chatgpt","tokens":{"access_token":"access"},"last_refresh":"2026-09-25T21:00:00Z"}`
+
+const codexRegistrationKept = `{"auth_mode":"chatgpt","tokens":{"access_token":"kept"},"last_refresh":"2026-09-25T20:30:00Z"}`
+
+// A worker rejected an install, then the session was left out of a publication
+// and came back with the same target and the same profile login, at a new
+// generation. What the worker read back is still the evidence, so
+// reconciliation does not send the login again.
+func TestAReturningTargetKeepsWhatTheWorkerReadBack(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	login := []byte(codexRegistrationLogin)
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := deliveryRegistrationTarget()
+	target.Harness = core.HarnessKindCodex
+	target.ProfileHome = home
+	registry := &DeliveryRegistry{}
+	profile := NewProfileLogin(nil, registry)
+	profile.Refresh(ctx, nil, &target, false)
+	fingerprint := profile.fingerprint(&target)
+	if fingerprint == nil {
+		t.Fatal("a readable login")
+	}
+	observed := core.CredentialSnapshotOf(core.HarnessKindCodex, []byte(codexRegistrationKept))
+	first := consumeTargets(registry, target)
+	pass := first.PassTargetOf(&target)
+	profile.beginDelivery(nil, pass)
+	_ = loginInstallMismatch(profile, &target, pass.Generation, login, observed)
+	rejected := func() bool {
+		registry.Mu.Lock()
+		defer registry.Mu.Unlock()
+		return registry.Logins.DeliveryMismatch(&target, *fingerprint, &observed)
+	}
+	if !rejected() {
+		t.Fatal("the rejected install was forgotten")
+	}
+	consumeTargets(registry)
+	returned := consumeTargets(registry, target)
+	pass = returned.PassTargetOf(&target)
+	profile.beginDelivery(nil, pass)
+	if !rejected() {
+		t.Fatal("the returning pass forgot what the worker read back")
+	}
+	// A changed profile login ends it.
+	next := `{"auth_mode":"chatgpt","tokens":{"access_token":"next"},"last_refresh":"2026-09-26T21:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(next), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profile.Refresh(ctx, nil, &target, false)
+	profile.beginDelivery(nil, pass)
+	if rejected() {
+		t.Fatal("a changed profile login did not end the rejection")
+	}
+}
+
+// The same, with the session returning while an install is in flight: the
+// returning pass registers its new generation before the old install's reply
+// arrives. The reply is the old pass's, which no longer owns the entry, but
+// the evidence is about the login and the target, so the returning pass does
+// not send the login again.
+func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	login := []byte(codexRegistrationLogin)
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := deliveryRegistrationTarget()
+	target.Harness = core.HarnessKindCodex
+	target.ProfileHome = home
+	registry := &DeliveryRegistry{}
+	profile := NewProfileLogin(nil, registry)
+	profile.Refresh(ctx, nil, &target, false)
+	fingerprint := profile.fingerprint(&target)
+	if fingerprint == nil {
+		t.Fatal("a readable login")
+	}
+	observed := core.CredentialSnapshotOf(core.HarnessKindCodex, []byte(codexRegistrationKept))
+	first := consumeTargets(registry, target)
+	inFlight := first.PassTargetOf(&target)
+	profile.beginDelivery(nil, inFlight)
+	consumeTargets(registry)
+	returned := consumeTargets(registry, target)
+	returning := returned.PassTargetOf(&target)
+	if returning.Generation <= inFlight.Generation {
+		t.Fatalf("generations: %d, %d", returning.Generation, inFlight.Generation)
+	}
+	profile.beginDelivery(nil, returning)
+	// The old install's reply: the worker did not keep the login.
+	_ = loginInstallMismatch(profile, &target, inFlight.Generation, login, observed)
+	registry.Mu.Lock()
+	defer registry.Mu.Unlock()
+	if !registry.Logins.DeliveryMismatch(&target, *fingerprint, &observed) {
+		t.Fatal("the old install's reply was lost")
+	}
+	if _, ok := registry.Logins.DeliveryState("profile", "child").(core.LoginDeliveryStatePending); !ok {
+		t.Fatalf("the returning pass's entry stays its own: %#v", registry.Logins.DeliveryState("profile", "child"))
 	}
 }

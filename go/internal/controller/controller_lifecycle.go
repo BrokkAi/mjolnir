@@ -242,7 +242,7 @@ func readCloseRecoveryRelay(ctx context.Context, manager *sessionruntime.Session
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -671,7 +671,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				}
 			}
 			dropHeldRelay(heldRelay)
-			deferred, err := c.finishObservedSealedSuspend(ctx, sessionID, previous.Checkpoint, executor)
+			deferred, err := c.finishObservedSealedSuspend(ctx, sessionID, previous.Checkpoint, executor, settlement)
 			if err != nil {
 				return false, false, err
 			}
@@ -721,7 +721,7 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 	return errorArg
 }
 
-func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (finalCheckpointOutcome, error) {
+func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, exclusivity latchExclusivity, relaySealed *bool) (finalCheckpointOutcome, error) {
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
 		admission,
@@ -734,6 +734,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		beforeClose != nil,
 		harnessFailure,
 		owningSuspend,
+		settlement,
 		true,
 		exclusivity,
 		relaySealed,
@@ -1266,6 +1267,9 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	V0 string
 	V1 uint64
 }, error) {
+	if err := c.EnsureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
+		return core.SuspendPreflight{}, nil, err
+	}
 	moveKeep, acceptedOrigins := capture.V0, capture.V1
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -1708,6 +1712,9 @@ func (c *Controller) SuspendSession(ctx context.Context, admission *core.Session
 }
 
 func (c *Controller) SuspendSessionControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor) error {
+	if err := c.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+		return err
+	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
 		return errors.New("session has no environment binding")
@@ -1909,13 +1916,16 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 			heldReservation.Close()
 		}
 	}()
+	if err := c.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+		return false, err
+	}
 	if err := consent.Validate(); err != nil {
 		return false, err
 	}
 	if consent.WithoutCheckpoint {
 		return c.settleWithoutCheckpointAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
 	}
-	if settlement == SuspendSettlementSuspend {
+	if settlement.IsSuspendLike() {
 		if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
 			return false, err
 		}
@@ -2007,7 +2017,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 	// returns is dropped, as Rust drops its `mut held_relay` parameter.
 	heldRelay := heldRelayArg
 	defer func() { dropHeldRelay(&heldRelay) }()
-	owningSuspend := settlement == SuspendSettlementSuspend && moveIntent == nil && disposition == SourceTargetDispositionDestroy
+	owningSuspend := settlement.IsSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy
 	plainDirectory := false
 	if owningSuspend {
 		if session := c.State.Sessions.GetShared(sessionID); session != nil && session.Project != nil {
@@ -2164,6 +2174,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				beforeClose,
 				harnessFailure,
 				owningSuspend,
+				settlement,
 				exclusivity,
 				&relaySealed,
 			)
@@ -2659,7 +2670,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	if state != core.SessionStateClosing {
 		return false, fmt.Errorf("session %s has no relay close to recover", sessionID)
 	}
-	if settlement == SuspendSettlementSuspend {
+	if settlement.IsSuspendLike() {
 		if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
 			return false, err
 		}
@@ -2705,7 +2716,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		return policy, resumeOrigin, nil
 	}
 	policy, resumeOrigin, err := prepare()
-	if err != nil && settlement == SuspendSettlementSuspend {
+	if err != nil && settlement.IsSuspendLike() {
 		err = withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 	}
 	if err != nil {
@@ -2801,7 +2812,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			wait := waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(&relay))
 			closing.End()
 			if wait != nil {
-				if settlement == SuspendSettlementSuspend {
+				if settlement.IsSuspendLike() {
 					return false, withLifecycleFailureReason(wait, sessiontypes.LifecycleFailureReasonSuspendPending)
 				}
 				return false, wait
@@ -2830,8 +2841,8 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}
 		controllerRelayLeaseRelease(relay)
 		relay = nil
-		if settlement == SuspendSettlementSuspend {
-			return c.finishObservedSealedSuspend(ctx, sessionID, verified, executor)
+		if settlement.IsSuspendLike() {
+			return c.finishObservedSealedSuspend(ctx, sessionID, verified, executor, settlement)
 		}
 		if verified == nil {
 			return false, errors.New("closed relay has no verified checkpoint")
@@ -3178,7 +3189,7 @@ func (c *Controller) recordInterruptedClose(sessionID string, errorArg error) er
 
 // Execute cleanup only after the close state machine has installed a
 // verified checkpoint on the record.
-func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
 	// Close was accepted only after before_close had completed. Replaying
 	// that callback cannot change the seal's authority to finish cleanup.
 	var deferred bool
@@ -3187,9 +3198,9 @@ func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID 
 	case verified == nil:
 		err = errors.New("sealed relay has no verified checkpoint")
 	case executor.CancellationRequested() && !executor.ShutdownInterrupted():
-		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, core.NewShutdownOnly(executor), SuspendSettlementSuspend)
+		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, core.NewShutdownOnly(executor), settlement)
 	default:
-		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, SuspendSettlementSuspend)
+		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, settlement)
 	}
 	if err == nil {
 		return deferred, nil
@@ -4172,6 +4183,10 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
 	case core.TargetTemplateSshBare:
+		// A Windows session runs in the attached checkout and never wrote one.
+		if template.SSH.Os.IsWindows() {
+			return nil
+		}
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})
@@ -4340,13 +4355,34 @@ type SuspendSettlement int
 
 const (
 	SuspendSettlementSuspend SuspendSettlement = iota
+	SuspendSettlementPermanentClose
 	SuspendSettlementTemporaryStop
 )
 
+func (s SuspendSettlement) IsSuspendLike() bool {
+	switch s {
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return true
+	case SuspendSettlementTemporaryStop:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
+}
+
+func (s SuspendSettlement) CloseKind() core.CloseKind {
+	switch s {
+	case SuspendSettlementPermanentClose:
+		return core.CloseKindClose
+	case SuspendSettlementSuspend, SuspendSettlementTemporaryStop:
+		return core.CloseKindSuspend
+	}
+	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
+}
+
 func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 	switch s {
-	case SuspendSettlementSuspend:
-		return store.SaveSuspendedSession(record)
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return store.SaveSuspendedSessionWithCloseKind(record, s.CloseKind())
 	case SuspendSettlementTemporaryStop:
 		return store.SaveLifecycleSession(record)
 	}
@@ -4355,8 +4391,8 @@ func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
 	switch s {
-	case SuspendSettlementSuspend:
-		return store.SaveClosedSession(record)
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return store.SaveClosedSessionWithCloseKind(record, s.CloseKind())
 	case SuspendSettlementTemporaryStop:
 		return store.SaveTemporaryClose(record)
 	}
