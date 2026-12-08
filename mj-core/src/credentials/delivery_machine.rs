@@ -551,6 +551,7 @@ pub enum Deferral {
     ProfileMissing,
     OwnershipUnconfirmed,
     Unpublished,
+    NoOwner,
 }
 
 impl Deferral {
@@ -568,6 +569,7 @@ impl Deferral {
             Self::RecordsChanged => "the session's records or configuration changed",
             Self::ProfileMissing => "profile is missing",
             Self::OwnershipUnconfirmed => "the staged home's ownership is not confirmed",
+            Self::NoOwner => "no daemon owner says the session is current",
             Self::Unpublished => {
                 "no published credential target for this worker's staged home and route"
             }
@@ -604,6 +606,18 @@ pub fn session_admission(facts: &TargetFacts) -> TargetAdmission {
         RecordFacts::Present => return TargetAdmission::Admit,
     };
     TargetAdmission::Defer(deferral)
+}
+
+/// Whether a sync with no daemon owner to ask may use a session. It may not:
+/// nothing says the session is still the one the target describes, so nothing
+/// is minted or reconciled. Only an explicit test fixture, which says whether
+/// its sessions are current, is admitted.
+pub fn ownerless_admission(fixture_current: Option<bool>) -> TargetAdmission {
+    match fixture_current {
+        None => TargetAdmission::Defer(Deferral::NoOwner),
+        Some(true) => TargetAdmission::Admit,
+        Some(false) => TargetAdmission::Defer(Deferral::NotListed),
+    }
 }
 
 /// Whether a sync may use the session's connection now. A job that finds the

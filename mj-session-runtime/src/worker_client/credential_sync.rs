@@ -520,13 +520,15 @@ pub struct CredentialSyncCoordinator {
 }
 
 impl CredentialSyncCoordinator {
+    /// A coordinator with no daemon owner, for test fixtures only: it admits
+    /// the sessions a fixture says are current and nothing else.
     #[doc(hidden)]
     pub fn spawn() -> Self {
-        Self::spawn_inner(
+        Self::spawn_ownerless_with_registry(
             SessionRelays::Direct,
-            None,
             unknown_slopcop_login,
             SYNC_INTERVAL,
+            Default::default(),
         )
     }
 
@@ -534,7 +536,12 @@ impl CredentialSyncCoordinator {
     /// `retry` instead of after the sync interval.
     #[cfg(test)]
     pub fn spawn_with_renewal_retry(retry: Duration) -> Self {
-        Self::spawn_inner(SessionRelays::Direct, None, unknown_slopcop_login, retry)
+        Self::spawn_ownerless_with_registry(
+            SessionRelays::Direct,
+            unknown_slopcop_login,
+            retry,
+            Default::default(),
+        )
     }
 
     pub fn spawn_guarded(
@@ -544,29 +551,47 @@ impl CredentialSyncCoordinator {
     ) -> Self {
         Self::spawn_with_registry(
             SessionRelays::Actors(manager),
-            Some(runtime),
+            runtime,
             mj_core::slopcop::host_login,
             SYNC_INTERVAL,
             rejected,
         )
     }
 
-    fn spawn_inner(
+    /// A coordinator with no owner. Only a test fixture may make one: in
+    /// any other process it is refused, because with no owner to ask, no
+    /// target could be told from one a lifecycle has since parked or moved.
+    #[doc(hidden)]
+    pub fn spawn_ownerless_with_registry(
         relays: SessionRelays,
-        runtime: Option<Arc<dyn CredentialSyncRuntime>>,
         slopcop_login: SlopcopLoginSource,
         renewal_retry: Duration,
+        rejected: DeliveryRegistry,
     ) -> Self {
-        Self::spawn_with_registry(
-            relays,
-            runtime,
-            slopcop_login,
-            renewal_retry,
-            Default::default(),
-        )
+        assert!(
+            cfg!(test) || mj_core::test_hooks::test_fixtures_enabled(),
+            "a credential sync coordinator needs its daemon owner outside a test fixture"
+        );
+        Self::spawn_coordinator(relays, None, slopcop_login, renewal_retry, rejected)
     }
 
     pub fn spawn_with_registry(
+        relays: SessionRelays,
+        runtime: Arc<dyn CredentialSyncRuntime>,
+        slopcop_login: SlopcopLoginSource,
+        renewal_retry: Duration,
+        rejected: DeliveryRegistry,
+    ) -> Self {
+        Self::spawn_coordinator(
+            relays,
+            Some(runtime),
+            slopcop_login,
+            renewal_retry,
+            rejected,
+        )
+    }
+
+    fn spawn_coordinator(
         relays: SessionRelays,
         runtime: Option<Arc<dyn CredentialSyncRuntime>>,
         slopcop_login: SlopcopLoginSource,
@@ -1466,11 +1491,14 @@ fn joined_failures(failures: &[StepFailure]) -> Option<String> {
     (!unique.is_empty()).then(|| unique.join("; "))
 }
 
-// Only a test runs without a daemon. With none to say which sessions are
-// current, every session is current on the test's thread unless it sets this
-// to false.
+// With no daemon owner to say which sessions are current, nothing is admitted.
+// A test fixture says so for its thread: every session is current by default
+// in a test build, and a test sets `Some(false)` for a session that is not, or
+// `None` for the production shape.
 thread_local! {
-    pub(super) static SESSIONS_ARE_CURRENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(super) static SESSIONS_ARE_CURRENT: std::cell::Cell<Option<bool>> = std::cell::Cell::new(
+        (cfg!(test) || mj_core::test_hooks::test_fixtures_enabled()).then_some(true),
+    );
 }
 
 /// Whether the session is still the one this target describes. A lifecycle
@@ -1482,7 +1510,10 @@ async fn target_is_current(
 ) -> Result<bool> {
     match runtime {
         Some(runtime) => runtime.credential_target_is_current(target),
-        None => Ok(SESSIONS_ARE_CURRENT.with(std::cell::Cell::get)),
+        None => Ok(mj_core::credentials::ownerless_admission(
+            SESSIONS_ARE_CURRENT.with(std::cell::Cell::get),
+        )
+        .is_admitted()),
     }
 }
 
