@@ -91,16 +91,11 @@ pub(crate) enum PeerSubmitOutcome {
         ordinal: u64,
         mailbox_delivery: Option<MailboxDeliveryMode>,
     },
-    /// Nothing was accepted by the target. Either the attempt never reached
-    /// the target's relay (connect failure, incompatible protocol, or a frame
-    /// write failure), or the target explicitly refused it.
+    /// This attempt did not reach the relay or was explicitly refused.
     ///
     /// `target_refused` is true only for an explicit `RelayProtocolError`
-    /// answer to the `SubmitPeerMailbox` frame. That distinction matters after
-    /// a lost ACK: an explicit refusal proves the target never accepted the
-    /// event (its already-accepted bypass runs first), so it is safe to
-    /// withdraw; an unreachable target may have accepted the first attempt and
-    /// must be treated as an unknown outcome.
+    /// answer to the `SubmitPeerMailbox` frame. A refusal says nothing about
+    /// an earlier attempt whose acknowledgement was lost.
     ExplicitFallback { target_refused: bool },
     /// The `SubmitPeerMailbox` frame was written, but no valid reply arrived
     /// (read timeout, EOF, connection reset, or an unreadable reply). The
@@ -531,6 +526,8 @@ pub(crate) mod test_support {
         DropConnection,
         /// Run the real relay admission, then close without replying.
         AcceptThenDrop,
+        /// Explicitly refuse a submit after the route was committed.
+        Refuse,
         /// Wait for the test, then run the real relay admission and reply.
         Delay(oneshot::Receiver<()>),
         /// Refuse the hello negotiation as an older protocol would.
@@ -723,6 +720,14 @@ pub(crate) mod test_support {
                             let _ = relay.write(move |relay| relay.handle(envelope)).await;
                             return;
                         }
+                        PeerStep::Refuse => RelayResponseBody::Error {
+                            error: mj_core::relay::RelayProtocolError {
+                                code: mj_core::relay::RelayErrorCode::InvalidState,
+                                message: "test refusal".into(),
+                                retryable: false,
+                                detail: None,
+                            },
+                        },
                         PeerStep::Delay(release) => {
                             if release.await.is_err() {
                                 return;
