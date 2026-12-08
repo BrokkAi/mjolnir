@@ -213,8 +213,8 @@ const (
 	KimiVersion      = "2.6.3"
 	GrokVersion      = "1.0.89"
 	MuseACPPackage   = "@brokkai/muse-acp"
-	MuseACPVersion   = "0.27.0"
-	MuseVersion      = "1.4.25-R9361.1"
+	MuseACPVersion   = "0.28.0"
+	MuseVersion      = "1.4.28-R10562.1"
 	OpencodeVersion  = "2.2.7"
 	DshACPVersion    = "0.8.2"
 	DshACPPackage    = "@brokkai/dsh-acp"
@@ -827,9 +827,9 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindAntigravity:
 		return HarnessPin{InstallID: "antigravity-1.5.16", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
-		return HarnessPin{InstallID: "muse-acp-0.27.0_muse-1.4.25-R9361.1", DisplayVersion: "muse-acp 0.27.0 + Muse Code 1.4.25-R9361.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+		return HarnessPin{InstallID: "muse-acp-0.28.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.28.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindMuseNative:
-		return HarnessPin{InstallID: "muse-native-1.4.25-R9361.1", DisplayVersion: "Muse Code 1.4.25-R9361.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+		return HarnessPin{InstallID: "muse-native-1.4.28-R10562.1", DisplayVersion: "Muse Code 1.4.28-R10562.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
 		// pkg2: require a runnable CLI even when npm reports success.
 		return HarnessPin{InstallID: "brokkai-codex-acp-1.15.1_codex-0.170.0_pkg2", DisplayVersion: "@brokkai/codex-acp 1.15.1 + codex 0.170.0", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint}
