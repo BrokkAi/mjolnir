@@ -963,7 +963,7 @@ func TestCloseRefusesWorkerPromptWithoutHoldingBarrier(t *testing.T) {
 		t.Fatal("the suspend succeeded with a prompt queued")
 	}
 	message := errorChainText(err)
-	if !strings.Contains(message, "queued prompt") && !strings.Contains(message, "turn is running or starting") {
+	if !strings.Contains(message, "prompt is active") {
 		t.Fatalf("error = %s", message)
 	}
 	got, present, err := store.LoadSessionState(core.LatchRelaySession)
