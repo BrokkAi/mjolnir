@@ -4,6 +4,7 @@ package buildid
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -24,4 +25,49 @@ func TestTestStartupEnablesTheFallbackIdentityWithoutRuntimeHooks(t *testing.T) 
 	if core.TestHooksEnabled() {
 		t.Fatal("runtime test hooks are enabled without an opt-in")
 	}
+}
+
+func TestWorkerBuildStampRejectsMissingOrMismatchedLiteral(t *testing.T) {
+	configureWorkerBuildTestIdentity(t)
+	wantPanic := "this build carries no worker stamp for " + WorkerBuildID() + "; build it with go/scripts/build.sh"
+	cases := []struct {
+		name    string
+		literal string
+	}{
+		{name: "empty", literal: ""},
+		{name: "mismatched", literal: workerStampPrefix + "wrong\x00"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != wantPanic {
+					t.Fatalf("panic = %v, want %q", got, wantPanic)
+				}
+			}()
+			WorkerBuildStamp(tc.literal)
+		})
+	}
+}
+
+func TestWorkerBuildStampReturnsMatchingLiteral(t *testing.T) {
+	configureWorkerBuildTestIdentity(t)
+	want := workerStampPrefix + WorkerBuildID() + "\x00"
+	if got := WorkerBuildStamp(want); got != want {
+		t.Fatalf("WorkerBuildStamp() = %q, want %q", got, want)
+	}
+}
+
+func configureWorkerBuildTestIdentity(t *testing.T) {
+	t.Helper()
+	prevRevision := buildRevision
+	prevInputs := workerInputsID
+	prevResolved := resolved
+	t.Cleanup(func() {
+		buildRevision = prevRevision
+		workerInputsID = prevInputs
+		resolved = prevResolved
+	})
+	buildRevision = strings.Repeat("a", 40)
+	workerInputsID = strings.Repeat("b", 40)
+	resolved = sync.OnceValue(resolveIdentity)
 }

@@ -3,18 +3,18 @@
 // The identity of the build a Mjolnir program was compiled from: its commit,
 // that commit's time, and the digest of the worker's inputs.
 //
-// Only the programs (`mj` and the worker) import this package. A program
-// installs Identity first thing in `main` (core.Install) and library code
-// reads it from there, which is what keeps a commit from recompiling the
-// libraries.
+// The programs and internal/cli import this package. They install Identity
+// at startup (core.Install), which makes build identity available to library
+// code without making libraries depend on buildid.
 //
 // Rust computes these values in build.rs. Go records the commit and its time
 // itself (runtime/debug.ReadBuildInfo, `vcs.revision` and `vcs.time`); the
 // rest comes from go/scripts/build.sh with `-ldflags -X`: the worker input
 // digest, the release channel, and the MJ_BUILD_REVISION and
 // MJ_BUILD_COMMIT_TIME overrides of a source tree without Git. build.sh also
-// replaces stamp.go through `go build -overlay`, because `-X` cannot carry
-// the NUL bytes of the worker stamp.
+// overlays cmd/mj-worker/stamp.go, because `-X` cannot carry the NUL bytes of
+// the worker stamp. Keeping it in cmd/mj-worker avoids invalidating this
+// package and internal/cli on every commit.
 
 package buildid
 
@@ -165,16 +165,15 @@ func WorkerBuildID() string { return core.PackageVersion + "+" + resolved().work
 // `MJ_BUILD_COMMIT_TIME`.
 func BuildCommitTime() string { return resolved().commitTime }
 
-// WorkerBuildStamp is the bytes that mark a worker executable with
-// WorkerBuildID. The worker's entry point references this so the linker
-// cannot discard it. It panics in a build that carries no stamp (a plain
+// WorkerBuildStamp validates the bytes that mark a worker executable with
+// WorkerBuildID. It panics in a build that carries no stamp (a plain
 // `go build`, not go/scripts/build.sh) or whose stamp disagrees with
 // WorkerBuildID: such a binary must not run as a worker.
-func WorkerBuildStamp() string {
-	if workerBuildStampLiteral != workerStampPrefix+WorkerBuildID()+"\x00" {
+func WorkerBuildStamp(literal string) string {
+	if literal != workerStampPrefix+WorkerBuildID()+"\x00" {
 		panic("this build carries no worker stamp for " + WorkerBuildID() + "; build it with go/scripts/build.sh")
 	}
-	return workerBuildStampLiteral
+	return literal
 }
 
 // ReleaseImageCarriesWorker reports whether this is a release build whose
