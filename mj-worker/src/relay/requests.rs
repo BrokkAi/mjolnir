@@ -1218,13 +1218,19 @@ impl DurableRelay {
                 detail: Some(detail.into()),
             });
         }
-        let count = state.background_commands.len()
-            + state.native_agent_count
-            + state.active_agent_terminals.len()
-            + state.active_user_shells.len();
-        if count > 0 {
+        let active: Vec<String> = [
+            (state.background_commands.len(), "background command(s)"),
+            (state.native_agent_count, "native agent(s)"),
+            (state.active_agent_terminals.len(), "agent terminal(s)"),
+            (state.active_user_shells.len(), "open user shell(s)"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, kind)| format!("{count} {kind}"))
+        .collect();
+        if !active.is_empty() {
             return Some(R::BackgroundTask {
-                detail: format!("{count} active task(s)"),
+                detail: active.join(", "),
             });
         }
         if !no_live_harness {
