@@ -32,6 +32,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// mirrorBuild is a `(session id, build directory)` pair of the sweep's
+// referenced set.
+type mirrorBuild = struct {
+	V0 string
+	V1 string
+}
+
 func sweepSessionMirrors(root string, started time.Time, sessions map[string]struct{}, referenced map[struct {
 	V0 string
 	V1 string
@@ -437,14 +444,6 @@ func maintainDaemonLaunchSidecar(sidecar string, launchID *string, logFile *stri
 	}
 }
 
-func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) error {
-	panic("unported: mj-daemon/src/daemon/process.rs run_daemon_process")
-}
-
-func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPID *uint32, cancellation context.Context, launchID *string) error {
-	panic("unported: mj-daemon/src/daemon/process.rs run_daemon_runtime")
-}
-
 // Log a startup phase that took long enough to matter, so a slow start after
 // an upgrade records where its time went.
 // One line naming how many session relay actors the daemon starts at once and
@@ -803,10 +802,6 @@ func enqueueRemovedHosts(state *RuntimeState, tasks *sessionruntime.JoinSet[stri
 			return id
 		})
 	}
-}
-
-func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessiontypes.RelaySessionTarget], cancellation context.Context, state *RuntimeState) *core.JoinHandle[struct{}] {
-	panic("unported: mj-daemon/src/daemon/process.rs spawn_manager_target_refresher")
 }
 
 // Store compatibility is a mandatory guard, independent of optional profile,
