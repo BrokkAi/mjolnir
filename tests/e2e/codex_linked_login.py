@@ -46,6 +46,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import platform
 import queue
 import re
 import shutil
@@ -117,6 +118,55 @@ def pinned_codex(explicit):
         have = json.loads(manifest.read_text())["version"]
         assert have == version, f"{name} is {have} in {root}, pinned {version}"
     return launcher, root
+
+
+NODE_BIN = None  # directory prepended to PATH for every Codex launch, when Mjolnir's managed Node is used
+NODE_MINIMUM = (22, 0)  # NODE_MINIMUM_VERSION in mj-core/src/harness_runtime.rs, the Codex bridge's floor
+
+
+def node_version(node_dir):
+    """(major, minor) of the `node` in `node_dir` (or on PATH when None); None when it will not run."""
+    exe = str(Path(node_dir) / "node") if node_dir else shutil.which("node")
+    if not exe:
+        return None
+    result = subprocess.run([exe, "--version"], capture_output=True, text=True)
+    match = re.match(r"v(\d+)\.(\d+)", result.stdout.strip())
+    return (int(match.group(1)), int(match.group(2))) if result.returncode == 0 and match else None
+
+
+def resolve_node():
+    """Mjolnir's managed Node when installed (the launch puts it first on PATH), else a compatible system Node.
+
+    The managed install is `<cache>/mjolnir/node/node-v<NODE_VERSION>-<target>` (mj-core
+    harness_runtime.rs, mj-harness-install/assets/node/runtime.json); the codex launcher is a
+    `#!/usr/bin/env node` script, so hosts without a compatible system Node need it on PATH.
+    """
+    runtime = json.loads((REPO / "mj-harness-install/assets/node/runtime.json").read_text())
+    system = {"darwin": "macos"}.get(platform.system().lower(), platform.system().lower())
+    machine = {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine().lower(), platform.machine().lower())
+    target = runtime["platforms"].get(f"{system}-{machine}", {}).get("target")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    if target:
+        managed = cache / "mjolnir/node" / f"node-v{runtime['version']}-{target}" / "bin"
+        version = node_version(managed) if (managed / "node").exists() else None
+        if version and version >= NODE_MINIMUM:
+            print(f"node: Mjolnir's managed Node {runtime['version']} ({managed})")
+            return str(managed)
+    version = node_version(None)
+    if version and version >= NODE_MINIMUM:
+        print(f"node: no managed Node installed under {cache / 'mjolnir/node'}; using the system Node "
+              f"{shutil.which('node')} (v{version[0]}.{version[1]})")
+        return None
+    sys.exit(f"error: no usable Node.js: Mjolnir's managed Node is not installed under {cache / 'mjolnir/node'} and "
+             f"the system has {'no node on PATH' if version is None and not shutil.which('node') else 'no Node >= %d.%d' % NODE_MINIMUM}; "
+             "run an mj session or doctor with the Codex harness to install it")
+
+
+def child_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX", "OPENAI", "MJ_"))}
+    if NODE_BIN:
+        env["PATH"] = f"{NODE_BIN}{os.pathsep}{env.get('PATH', '')}"
+    return env
 
 
 def b64(data):
@@ -199,7 +249,15 @@ class TokenEndpoint:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class QuietServer(ThreadingHTTPServer):
+            # A Codex process killed at teardown can drop its connection
+            # mid-request; that is expected and not a test failure.
+            def handle_error(self, request, client_address):
+                if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+                    return
+                super().handle_error(request, client_address)
+
+        self.httpd = QuietServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     @property
@@ -237,7 +295,7 @@ class AppServer:
     """`codex app-server --stdio` on its own CODEX_HOME, speaking JSON-RPC lines."""
 
     def __init__(self, launcher, codex_home, scratch, endpoint):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX", "OPENAI", "MJ_"))}
+        env = child_env()
         env.update({"HOME": str(scratch), "CODEX_HOME": str(codex_home),
                     "CODEX_REFRESH_TOKEN_URL_OVERRIDE": endpoint.url})
         self.process = subprocess.Popen([str(launcher), "app-server", "--stdio"], cwd=scratch, env=env,
@@ -342,6 +400,14 @@ def linked_refresh_survives(launcher):
     def body(lab):
         first_home, second_home = lab.staged_home("session-a"), lab.staged_home("session-b")
         first, second = lab.start(launcher, first_home), lab.start(launcher, second_home)
+        # The second process must hold the original login before the first rotates the file: a Codex
+        # that loads auth lazily would otherwise read the rotated file and adopt it without a stale cache.
+        old_access = json.loads(lab.login.read_text())["tokens"]["access_token"]
+        second.request("account/read", {"refreshToken": False})
+        with lab.endpoint.lock:
+            warmup = [auth for path, auth in lab.endpoint.backend_requests if path.startswith("/session-b/")]
+        assert f"Bearer {old_access}" in warmup, (
+            f"second process sent no authenticated request with the original login before rotation: {warmup}")
         with lab.login.open("rb") as old_file:
             original = old_file.read()
             inode_before = os.fstat(old_file.fileno()).st_ino
@@ -372,7 +438,8 @@ def linked_refresh_survives(launcher):
         assert lab.endpoint.count() == before, f"stale process spent a token: {lab.endpoint.requests}"
         assert lab.stored() == "refresh-rotated-1"
         assert_link_intact(lab, second_home)
-        print("  check 2: second process used the rotated access token without spending a refresh token")
+        print("  check 2: second process held the original login (sent its bearer) before rotation, then used the rotated "
+              "access token without spending a refresh token")
     with_lab(body)
 
 
@@ -408,73 +475,73 @@ def commit_waits_for_lock(launcher):
          the profile file never changes. It is polled throughout the hold; any change fails.
       2. After this process releases the lock, a forced refresh commits: the profile file
          holds a rotated login and the staged link is intact.
-    The hold lasts until Codex replies to the refresh. A generous deadline fails the check
-    clearly if Codex never replies.
+    The hold never waits for Codex's reply, because a Codex that blocks on the commit lock
+    cannot reply until it is released. It ends at the earliest of: the stub has answered the
+    token exchange plus a short margin (Codex has reached its commit attempt), a reply from
+    Codex, or an overall bound (Codex takes the lock before the exchange, which is fine).
+    The held attempt's reply is awaited after release, bounded only to catch a hang.
 
-    Observed and printed, never required: whether the token stub received and answered an
-    exchange during the hold, and then whether Codex's attempt failed, how long after the
-    exchange, and with what reply. Codex polls the lock with a non-blocking try-lock for 5 s
-    (`storage_commit.rs`), so no process sits in a blocking flock and /proc/locks lists no
-    waiter. The line says "spent then dropped" only when an answered exchange was recorded
-    during the hold.
+    Observed and printed, never required: whether the stub answered an exchange during the
+    hold, and whether the held attempt then failed (today's non-blocking try-lock polled for
+    5 s in `storage_commit.rs`, so /proc/locks lists no waiter) or committed after the
+    release (a blocking implementation). The line says "spent then dropped" only when an
+    answered exchange was recorded during the hold and the held attempt then failed.
     """
     def body(lab):
-        hang_limit = 120  # only bounds a hang: Codex never replied while the lock was held
+        margin = 1.0  # lets Codex reach its commit attempt after the exchange is answered
+        hold_bound = 10.0  # no exchange answered by then: Codex takes the lock before the exchange
+        hang_limit = 60  # only bounds a hang after release
         home = lab.staged_home("session-a")
         server = lab.start(launcher, home)
         lock_path = lab.profile / "auth.json.lock"
         original = lab.login.read_bytes()
+        reply = None
+        replied_at = None
         with open(lock_path, "a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             request_id = server.start("account/read", {"refreshToken": True})
             requested = time.monotonic()
-            deadline = requested + hang_limit
-            exchange_seen_at = None
             answered_at = None
-            reply = None
-            replied_at = None
-            while reply is None:
+            hold_ends = requested + hold_bound
+            while time.monotonic() < hold_ends and reply is None:
                 assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
                 assert server.process.poll() is None, \
                     f"app-server exited while the lock was held: {''.join(server.stderr)[-800:]}"
-                assert time.monotonic() < deadline, (
-                    f"no reply within {hang_limit}s with the lock held (token requests "
-                    f"{lab.endpoint.requests}); Codex never answered while {lock_path.name} was held")
-                if exchange_seen_at is None and lab.endpoint.count() > 0:
-                    exchange_seen_at = time.monotonic()
                 if answered_at is None and lab.endpoint.answered_count() > 0:
                     answered_at = time.monotonic()
+                    hold_ends = min(hold_ends, answered_at + margin)
                 try:
                     message = server.lines.get(timeout=0.02)
                 except queue.Empty:
                     continue
                 if message.get("id") == request_id and "method" not in message:
-                    reply = message
-                    replied_at = time.monotonic()
-            # The stub counts an answer just after writing it; let that catch up while still holding the lock.
-            settle = time.monotonic() + 2
-            while lab.endpoint.answered_count() < lab.endpoint.count() and time.monotonic() < settle:
-                time.sleep(0.02)
+                    reply, replied_at = message, time.monotonic()
             assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
-            received, answered = lab.endpoint.count(), lab.endpoint.answered_count()
-            if answered:
-                after = replied_at - (answered_at if answered_at is not None else replied_at)
-                outcome = (f"exchange answered during the hold, then Codex's attempt "
-                           f"{'failed' if 'error' in reply else 'replied without error'} "
-                           f"{after:.1f}s after it with {reply.get('error', {}).get('message', reply)!r}")
-                if "error" in reply:
-                    outcome += " (token spent, file unchanged: spent then dropped)"
-            elif received:
-                outcome = (f"exchange received but not answered during the hold; reply came "
-                           f"{replied_at - requested:.1f}s after the request")
+            held_answered = lab.endpoint.answered_count()
+            released = time.monotonic()
+        # Lock released. The held attempt may commit now (blocking) or has already failed (try-lock).
+        if reply is None:
+            reply = server.wait(request_id, hang_limit)
+            replied_at = time.monotonic()
+        if held_answered:
+            when = "during the hold" if replied_at < released else f"{replied_at - released:.1f}s after the release"
+            if "error" in reply:
+                outcome = (f"exchange answered during the hold; the held attempt failed {when} with "
+                           f"{reply['error'].get('message', reply['error'])!r} (token spent, file unchanged: spent then dropped)")
             else:
-                outcome = (f"no exchange reached the stub during the hold; reply came "
-                           f"{replied_at - requested:.1f}s after the request, so the exchange may wait for the lock")
-        # Lock released. The stub accepts the file's token again so the same app server can commit.
+                outcome = f"exchange answered during the hold; the held attempt replied without error {when}"
+        elif "error" in reply:
+            outcome = (f"no exchange answered during the hold; the held attempt failed "
+                       f"{replied_at - requested:.1f}s after the request with {reply['error'].get('message', reply['error'])!r}")
+        else:
+            outcome = (f"no exchange answered during the hold; the held attempt replied without error "
+                       f"{replied_at - requested:.1f}s after the request")
+        # The stub accepts whatever token the file now holds, so the same app server can commit again.
+        before = lab.stored()
         with lab.endpoint.lock:
-            lab.endpoint.current = "refresh-0"
+            lab.endpoint.current = before
         server.force_refresh()
-        assert lab.stored() != "refresh-0", "no rotated login was committed after the lock was released"
+        assert lab.stored() != before, "no rotated login was committed after the lock was released"
         assert lab.stored() == f"refresh-rotated-{lab.endpoint.rotations}", (lab.stored(), lab.endpoint.rotations)
         assert_link_intact(lab, home)
         print(f"  check 4b: profile file unchanged for the whole hold; after release a forced refresh "
@@ -493,7 +560,11 @@ def main():
               "or doctor with the Codex harness to install it")
         return
     enter_private_network()
-    print(f"codex: {subprocess.run([str(launcher), '--version'], capture_output=True, text=True).stdout.strip()} ({root.name})")
+    global NODE_BIN
+    NODE_BIN = resolve_node()
+    probe = subprocess.run([str(launcher), "--version"], capture_output=True, text=True, env=child_env())
+    assert probe.returncode == 0, f"codex --version failed: {probe.stderr.strip()[-400:]}"
+    print(f"codex: {probe.stdout.strip()} ({root.name})")
     linked_refresh_survives(launcher)
     concurrent_refresh(launcher)
     commit_waits_for_lock(launcher)
