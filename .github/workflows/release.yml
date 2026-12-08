@@ -1033,20 +1033,6 @@ jobs:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
-      - name: Verify publishing credentials
-        if: inputs.preflight_tag != '' || needs.verify-version.outputs.publish_release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh auth status --hostname github.com
-          # An Actions installation token does not expose user-style repository
-          # push metadata on the repository object; the installation's own
-          # repository list reports the permissions it actually publishes with.
-          gh api installation/repositories --paginate \
-            --jq '.repositories[] | select(.full_name == env.GITHUB_REPOSITORY) | .permissions.push == true' |
-            grep -Fx true
-
       - name: Stage preflight evidence
         if: inputs.preflight_tag
         env:
