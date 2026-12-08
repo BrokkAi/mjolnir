@@ -18,12 +18,18 @@
 // naming them in the cases, and a `_` arm, `if let` or `matches!` with a
 // default case.
 //
-// Usage, from go/:
+// Usage, from go/ (and again from go/voice-worker, a separate module):
 //
 //	go -C scripts/sumcheck build -o "$tmp/sumcheck" . && go vet -vettool="$tmp/sumcheck" ./...
 //
 // To add missing //sumtype:decl markers, run the built binary from go/ with
 // `-exhaustive=false -sumtype=false -fix ./...`.
+//
+// baseline.txt lists the switches the port had when this check arrived; see
+// baseline.go. Remove a line when its switch is fixed. To regenerate it,
+// empty the file, run the built binary with `-baseline-write=<absolute path
+// of baseline.txt> ./...` from go/ and from go/voice-worker, then
+// `LC_ALL=C sort -u -o` the file.
 package main
 
 import (
@@ -39,5 +45,10 @@ func main() {
 	if err := exhaustive.Analyzer.Flags.Set("d", "true"); err != nil {
 		panic(err)
 	}
-	multichecker.Main(exhaustive.Analyzer, gochecksumtype.Analyzer, sealeddecl.Analyzer)
+	entries := baselineEntries()
+	multichecker.Main(
+		withBaseline(exhaustive.Analyzer, entries),
+		withBaseline(gochecksumtype.Analyzer, entries),
+		sealeddecl.Analyzer,
+	)
 }

@@ -78,6 +78,16 @@ jobs:
       env:
         CGO_ENABLED: "0"
       run: go vet ./...
+    # Rust's match is exhaustive at compile time; this checks the port's
+    # switches the same way (see go/scripts/sumcheck/main.go). Switches that
+    # predate the check are listed in its baseline.txt until they are fixed.
+    - name: exhaustiveness check
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        go -C scripts/sumcheck build -o "$RUNNER_TEMP/sumcheck" .
+        go vet -vettool="$RUNNER_TEMP/sumcheck" ./...
+        CGO_ENABLED=1 go -C voice-worker vet -vettool="$RUNNER_TEMP/sumcheck" ./...
     - name: cross-compile mj and mj-worker
       env:
         CGO_ENABLED: "0"

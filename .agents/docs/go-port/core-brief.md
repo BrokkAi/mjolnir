@@ -48,7 +48,13 @@ TOML accepted and produced, same error and output text, same decisions.
   `TypeVariant` (`HarnessKindClaude`). An enum with data becomes a sealed
   interface (an unexported marker method) with one struct per variant named
   `TypeVariant`, unless a single struct with a kind field is clearly simpler
-  and keeps the same serialization.
+  and keeps the same serialization. Mark the sealed interface
+  `//sumtype:decl`.
+- A Rust `match` that names every variant becomes a switch that names every
+  case, with no default; a `_` arm, `if let` or `matches!` becomes a switch
+  with a default case. CI's `go/scripts/sumcheck` vet tool enforces this as
+  rustc does; a switch it flags is a real gap, so fix it against the Rust
+  rather than adding a default to silence it.
 - `Option<T>` becomes `*T` or a `(T, bool)` pair, whichever keeps "absent"
   distinct from "empty" where Rust keeps them distinct.
 - Name collisions: package `core` is flat, so these top-level names exist in
