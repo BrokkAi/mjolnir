@@ -22,7 +22,8 @@ func disabledStyle() Style {
 	return Style{}.Foreground(ThemePalette().Muted).Background(ThemePalette().SurfaceRaised)
 }
 
-func controlStyle[K comparable](form *Form[K], id K, enabled bool) Style {
+//go:noinline
+func controlStyle(form *formCore, id any, enabled bool) Style {
 	switch {
 	case !enabled:
 		return disabledStyle()
@@ -49,22 +50,53 @@ type ButtonSpec[K comparable] struct {
 	Enabled bool
 }
 
+// buttonSpec is [ButtonSpec] with the id boxed, for the non-generic button
+// layouts.
+type buttonSpec struct {
+	ID      any
+	Label   string
+	Enabled bool
+}
+
+// buttonSpecs boxes the ids of buttons for the non-generic layouts.
+func buttonSpecs[K comparable](buttons []ButtonSpec[K]) []buttonSpec {
+	specs := make([]buttonSpec, len(buttons))
+	for i, button := range buttons {
+		specs[i] = buttonSpec{ID: button.ID, Label: button.Label, Enabled: button.Enabled}
+	}
+	return specs
+}
+
 // Button is a push button.
 type Button struct{}
 
-// ButtonRender draws and registers one button.
-func ButtonRender[K comparable](frame *Frame, area uv.Rectangle, label string, enabled bool, form *Form[K], id K) {
-	ButtonRenderAligned(frame, area, label, enabled, form, id, AlignmentCenter)
+// buttonRender is the non-generic body of [ButtonRender].
+//
+//go:noinline
+func buttonRender(frame *Frame, area uv.Rectangle, label string, enabled bool, form *formCore, id any) {
+	buttonRenderAligned(frame, area, label, enabled, form, id, AlignmentCenter)
 }
 
-// ButtonRenderAligned draws and registers one button with an explicit label
-// alignment.
-func ButtonRenderAligned[K comparable](frame *Frame, area uv.Rectangle, label string, enabled bool, form *Form[K], id K, alignment Alignment) {
+// ButtonRender draws and registers one button.
+func ButtonRender[K comparable](frame *Frame, area uv.Rectangle, label string, enabled bool, form *Form[K], id K) {
+	buttonRender(frame, area, label, enabled, &form.core, id)
+}
+
+// buttonRenderAligned is the non-generic body of [ButtonRenderAligned].
+//
+//go:noinline
+func buttonRenderAligned(frame *Frame, area uv.Rectangle, label string, enabled bool, form *formCore, id any, alignment Alignment) {
 	form.Register(id, ControlKindButton{}, area, enabled)
 	paragraph := NewParagraph(TextFrom(LineFrom(RawSpan("  " + label + "  ")))).
 		WithStyle(controlStyle(form, id, enabled)).
 		WithAlignment(alignment)
 	frame.RenderWidget(paragraph, area)
+}
+
+// ButtonRenderAligned draws and registers one button with an explicit label
+// alignment.
+func ButtonRenderAligned[K comparable](frame *Frame, area uv.Rectangle, label string, enabled bool, form *Form[K], id K, alignment Alignment) {
+	buttonRenderAligned(frame, area, label, enabled, &form.core, id, alignment)
 }
 
 // RowAlign is which edge of its area a [ButtonRow] packs against when it
@@ -86,14 +118,22 @@ func buttonWidth(label string) int {
 // ButtonRow is a row of equally aligned buttons with content-sized hitboxes.
 type ButtonRow struct{}
 
-// ButtonRowRender draws and registers buttons from left to right.
-func ButtonRowRender[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K]) {
-	ButtonRowRenderAligned(frame, area, buttons, form, RowAlignLeft)
+// buttonRowRender is the non-generic body of [ButtonRowRender].
+//
+//go:noinline
+func buttonRowRender(frame *Frame, area uv.Rectangle, buttons []buttonSpec, form *formCore) {
+	buttonRowRenderAligned(frame, area, buttons, form, RowAlignLeft)
 }
 
-// ButtonRowRenderAligned draws and registers buttons in order, packed
-// against align.
-func ButtonRowRenderAligned[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K], align RowAlign) {
+// ButtonRowRender draws and registers buttons from left to right.
+func ButtonRowRender[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K]) {
+	buttonRowRender(frame, area, buttonSpecs(buttons), &form.core)
+}
+
+// buttonRowRenderAligned is the non-generic body of [ButtonRowRenderAligned].
+//
+//go:noinline
+func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpec, form *formCore, align RowAlign) {
 	if len(buttons) == 0 {
 		return
 	}
@@ -136,9 +176,15 @@ func ButtonRowRenderAligned[K comparable](frame *Frame, area uv.Rectangle, butto
 		if visibleStart < visibleEnd {
 			rect = uv.Rect(area.Min.X+(visibleStart-scroll), area.Min.Y, visibleEnd-visibleStart, area.Dy())
 		}
-		ButtonRender(frame, rect, button.Label, button.Enabled, form, button.ID)
+		buttonRender(frame, rect, button.Label, button.Enabled, form, button.ID)
 		start = end + 1
 	}
+}
+
+// ButtonRowRenderAligned draws and registers buttons in order, packed
+// against align.
+func ButtonRowRenderAligned[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K], align RowAlign) {
+	buttonRowRenderAligned(frame, area, buttonSpecs(buttons), &form.core, align)
 }
 
 // ButtonRowRenderInert draws the row as inert text, registering no
@@ -198,9 +244,10 @@ type ColumnSplit struct {
 // body beside it.
 const ButtonColumnBodyGap = 2
 
-// ButtonColumnWidth is the width a column of buttons needs, including
-// button padding.
-func ButtonColumnWidth[K comparable](buttons []ButtonSpec[K]) int {
+// buttonColumnWidth is the non-generic body of [ButtonColumnWidth].
+//
+//go:noinline
+func buttonColumnWidth(buttons []buttonSpec) int {
 	width := 0
 	for _, button := range buttons {
 		width = max(width, buttonWidth(button.Label))
@@ -208,13 +255,17 @@ func ButtonColumnWidth[K comparable](buttons []ButtonSpec[K]) int {
 	return width
 }
 
-// ButtonColumnSplit splits area into the page body and the action column
-// beside it.
+// ButtonColumnWidth is the width a column of buttons needs, including
+// button padding.
+func ButtonColumnWidth[K comparable](buttons []ButtonSpec[K]) int {
+	return buttonColumnWidth(buttonSpecs(buttons))
+}
+
+// buttonColumnSplit is the non-generic body of [ButtonColumnSplit].
 //
-// The column is content-sized and packed against the right edge of area;
-// the body keeps what is left, minus [ButtonColumnBodyGap].
-func ButtonColumnSplit[K comparable](area uv.Rectangle, buttons []ButtonSpec[K]) ColumnSplit {
-	width := min(ButtonColumnWidth(buttons), area.Dx())
+//go:noinline
+func buttonColumnSplit(area uv.Rectangle, buttons []buttonSpec) ColumnSplit {
+	width := min(buttonColumnWidth(buttons), area.Dx())
 	return ColumnSplit{
 		Body: uv.Rect(
 			area.Min.X,
@@ -226,15 +277,32 @@ func ButtonColumnSplit[K comparable](area uv.Rectangle, buttons []ButtonSpec[K])
 	}
 }
 
+// ButtonColumnSplit splits area into the page body and the action column
+// beside it.
+//
+// The column is content-sized and packed against the right edge of area;
+// the body keeps what is left, minus [ButtonColumnBodyGap].
+func ButtonColumnSplit[K comparable](area uv.Rectangle, buttons []ButtonSpec[K]) ColumnSplit {
+	return buttonColumnSplit(area, buttonSpecs(buttons))
+}
+
+// buttonColumnRender is the non-generic body of [ButtonColumnRender].
+//
+//go:noinline
+func buttonColumnRender(frame *Frame, area uv.Rectangle, buttons []buttonSpec, form *formCore) {
+	buttonColumnRenderAligned(frame, area, buttons, form, ColumnAlignRight)
+}
+
 // ButtonColumnRender draws and registers buttons from top to bottom, packed
 // to the right.
 func ButtonColumnRender[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K]) {
-	ButtonColumnRenderAligned(frame, area, buttons, form, ColumnAlignRight)
+	buttonColumnRender(frame, area, buttonSpecs(buttons), &form.core)
 }
 
-// ButtonColumnRenderAligned draws and registers buttons in order, packed
-// against align.
-func ButtonColumnRenderAligned[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K], align ColumnAlign) {
+// buttonColumnRenderAligned is the non-generic body of [ButtonColumnRenderAligned].
+//
+//go:noinline
+func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpec, form *formCore, align ColumnAlign) {
 	if len(buttons) == 0 {
 		return
 	}
@@ -247,7 +315,7 @@ func ButtonColumnRenderAligned[K comparable](frame *Frame, area uv.Rectangle, bu
 	for _, button := range buttons {
 		form.DeclareWithEnabled(button.ID, ControlKindButton{}, button.Enabled)
 	}
-	width := min(ButtonColumnWidth(buttons), area.Dx())
+	width := min(buttonColumnWidth(buttons), area.Dx())
 	x := area.Min.X
 	if align == ColumnAlignRight {
 		x = area.Min.X + max(area.Dx()-width, 0)
@@ -265,8 +333,14 @@ func ButtonColumnRenderAligned[K comparable](frame *Frame, area uv.Rectangle, bu
 		}
 		// Every row shares one width, so labels line up on the left the way
 		// the rows of a table align.
-		ButtonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentLeft)
+		buttonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentLeft)
 	}
+}
+
+// ButtonColumnRenderAligned draws and registers buttons in order, packed
+// against align.
+func ButtonColumnRenderAligned[K comparable](frame *Frame, area uv.Rectangle, buttons []ButtonSpec[K], form *Form[K], align ColumnAlign) {
+	buttonColumnRenderAligned(frame, area, buttonSpecs(buttons), &form.core, align)
 }
 
 // ButtonColumnRenderInert draws the stack as inert text, registering no
@@ -303,31 +377,46 @@ func ButtonColumnRenderInert(frame *Frame, area uv.Rectangle, labels []string, a
 // editor.
 type TextField struct{}
 
+// textFieldRenderUnderlined is the non-generic body of [TextFieldRenderUnderlined].
+//
+//go:noinline
+func textFieldRenderUnderlined(frame *Frame, area uv.Rectangle, input *TextInput, form *formCore, id any) {
+	textFieldRender(frame, area, input, form, id)
+	BufferSetStyle(frame.Buffer(), area, Style{}.Add(ModifierUnderlined))
+}
+
 // TextFieldRenderUnderlined draws an editor whose whole field remains
 // underlined before focus.
 func TextFieldRenderUnderlined[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, form *Form[K], id K) {
-	TextFieldRender(frame, area, input, form, id)
-	BufferSetStyle(frame.Buffer(), area, Style{}.Add(ModifierUnderlined))
+	textFieldRenderUnderlined(frame, area, input, &form.core, id)
+}
+
+// textFieldRender is the non-generic body of [TextFieldRender].
+//
+//go:noinline
+func textFieldRender(frame *Frame, area uv.Rectangle, input *TextInput, form *formCore, id any) {
+	textFieldRenderWithKind(frame, area, input, ControlKindTextField{}, form, id)
 }
 
 // TextFieldRender draws a horizontally scrolling field and registers its
 // cursor map.
 func TextFieldRender[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, form *Form[K], id K) {
-	textFieldRenderWithKind(frame, area, input, ControlKindTextField{}, form, id)
+	textFieldRender(frame, area, input, &form.core, id)
 }
 
 // textFieldRenderWithKind draws the same field but registers it as another
 // kind of control, so a path field can carry its completion state without a
 // second editor.
-func textFieldRenderWithKind[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, kind ControlKind, form *Form[K], id K) {
+//
+//go:noinline
+func textFieldRenderWithKind(frame *Frame, area uv.Rectangle, input *TextInput, kind ControlKind, form *formCore, id any) {
 	textFieldRenderEditor(frame, area, input, false, false, true, kind, form, id)
 }
 
-// TextFieldRenderMultiline draws a vertically scrolling field and registers
-// its two-dimensional cursor map. The map is built from the same
-// grapheme-aware layout used by the composer, so mouse clicks follow
-// wrapped Unicode text.
-func TextFieldRenderMultiline[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, enabled bool, focused bool, form *Form[K], id K) {
+// textFieldRenderMultiline is the non-generic body of [TextFieldRenderMultiline].
+//
+//go:noinline
+func textFieldRenderMultiline(frame *Frame, area uv.Rectangle, input *TextInput, enabled bool, focused bool, form *formCore, id any) {
 	value := input.Value()
 	rows, cursorColumn, cursorRow := multilineRows(value, input.Cursor(), area.Dx())
 	scroll := max(cursorRow+1-area.Dy(), 0)
@@ -369,13 +458,29 @@ func TextFieldRenderMultiline[K comparable](frame *Frame, area uv.Rectangle, inp
 	}
 }
 
-// TextFieldRenderInline draws an inline editor owned by an existing
-// compound control.
-func TextFieldRenderInline[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, secret bool, focused bool, form *Form[K], id K) {
+// TextFieldRenderMultiline draws a vertically scrolling field and registers
+// its two-dimensional cursor map. The map is built from the same
+// grapheme-aware layout used by the composer, so mouse clicks follow
+// wrapped Unicode text.
+func TextFieldRenderMultiline[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, enabled bool, focused bool, form *Form[K], id K) {
+	textFieldRenderMultiline(frame, area, input, enabled, focused, &form.core, id)
+}
+
+// textFieldRenderInline is the non-generic body of [TextFieldRenderInline].
+//
+//go:noinline
+func textFieldRenderInline(frame *Frame, area uv.Rectangle, input *TextInput, secret bool, focused bool, form *formCore, id any) {
 	textFieldRenderEditor(frame, area, input, secret, true, focused, ControlKindTextField{}, form, id)
 }
 
-func textFieldRenderEditor[K comparable](
+// TextFieldRenderInline draws an inline editor owned by an existing
+// compound control.
+func TextFieldRenderInline[K comparable](frame *Frame, area uv.Rectangle, input *TextInput, secret bool, focused bool, form *Form[K], id K) {
+	textFieldRenderInline(frame, area, input, secret, focused, &form.core, id)
+}
+
+//go:noinline
+func textFieldRenderEditor(
 	frame *Frame,
 	area uv.Rectangle,
 	input *TextInput,
@@ -383,8 +488,8 @@ func textFieldRenderEditor[K comparable](
 	inline bool,
 	focused bool,
 	kind ControlKind,
-	form *Form[K],
-	id K,
+	form *formCore,
+	id any,
 ) {
 	graphemeWidth := func(text string) int {
 		if secret {
@@ -499,14 +604,21 @@ func CheckboxMarker(checked bool) string {
 	return glyphs.CheckboxUnchecked
 }
 
-// CheckboxRender draws and registers a checkbox.
-func CheckboxRender[K comparable](frame *Frame, area uv.Rectangle, label string, checked bool, enabled bool, form *Form[K], id K) {
+// checkboxRender is the non-generic body of [CheckboxRender].
+//
+//go:noinline
+func checkboxRender(frame *Frame, area uv.Rectangle, label string, checked bool, enabled bool, form *formCore, id any) {
 	form.Register(id, ControlKindCheckbox{}, area, enabled)
 	mark := CheckboxMarker(checked)
 	frame.RenderWidget(
 		NewParagraph(RawText(mark+" "+label)).WithStyle(controlStyle(form, id, enabled)),
 		area,
 	)
+}
+
+// CheckboxRender draws and registers a checkbox.
+func CheckboxRender[K comparable](frame *Frame, area uv.Rectangle, label string, checked bool, enabled bool, form *Form[K], id K) {
+	checkboxRender(frame, area, label, checked, enabled, &form.core, id)
 }
 
 // ComboBoxState is the state for one screen-local combobox interaction.
@@ -645,10 +757,10 @@ func ComboBoxDisplayValue(value string) string {
 	return value + " " + ComboBoxGlyph
 }
 
-// ComboBoxRender draws a combobox and, when expanded, its anchored popup.
-// maxVisibleRows caps how many options the popup shows at once. It returns
-// the popup's outer and inner regions when one was drawn.
-func ComboBoxRender[K comparable](
+// comboBoxRender is the non-generic body of [ComboBoxRender].
+//
+//go:noinline
+func comboBoxRender(
 	frame *Frame,
 	bounds uv.Rectangle,
 	area uv.Rectangle,
@@ -660,8 +772,8 @@ func ComboBoxRender[K comparable](
 	title string,
 	preferredSide PopupSide,
 	maxVisibleRows int,
-	form *Form[K],
-	id K,
+	form *formCore,
+	id any,
 ) (outer uv.Rectangle, inner uv.Rectangle, ok bool) {
 	selected = min(selected, max(len(options)-1, 0))
 	kind := ControlKindComboBox{Len: len(options), Selected: selected, Expanded: expanded}
@@ -719,6 +831,27 @@ func ComboBoxRender[K comparable](
 	return outer, inner, true
 }
 
+// ComboBoxRender draws a combobox and, when expanded, its anchored popup.
+// maxVisibleRows caps how many options the popup shows at once. It returns
+// the popup's outer and inner regions when one was drawn.
+func ComboBoxRender[K comparable](
+	frame *Frame,
+	bounds uv.Rectangle,
+	area uv.Rectangle,
+	value string,
+	options []Line,
+	selected int,
+	expanded bool,
+	enabled bool,
+	title string,
+	preferredSide PopupSide,
+	maxVisibleRows int,
+	form *Form[K],
+	id K,
+) (outer uv.Rectangle, inner uv.Rectangle, ok bool) {
+	return comboBoxRender(frame, bounds, area, value, options, selected, expanded, enabled, title, preferredSide, maxVisibleRows, &form.core, id)
+}
+
 // popupRowMap maps each row of a popup's frame to the option shown there:
 // rows inside the border show options from offset on, and the border rows
 // and rows past the last option show none.
@@ -773,10 +906,10 @@ func clippedDisplay(value string, width int) string {
 // ChoiceList is a vertically navigable list.
 type ChoiceList struct{}
 
-// ChoiceListRenderWindowed draws only the visible rows of a large, uniformly
-// enabled list: row formats the line of one index, and is asked only for
-// the rows in the viewport.
-func ChoiceListRenderWindowed[K comparable](frame *Frame, area uv.Rectangle, length int, selected int, row func(index int) Line, form *Form[K], id K) {
+// choiceListRenderWindowed is the non-generic body of [ChoiceListRenderWindowed].
+//
+//go:noinline
+func choiceListRenderWindowed(frame *Frame, area uv.Rectangle, length int, selected int, row func(index int) Line, form *formCore, id any) {
 	offset := CenteredUnitOffset(selected, length, area.Dy())
 	form.Register(id, ControlKindChoiceList{Len: length, Selected: selected}, area, true)
 	form.setListOffset(id, offset)
@@ -789,10 +922,24 @@ func ChoiceListRenderWindowed[K comparable](frame *Frame, area uv.Rectangle, len
 	RenderStatefulWidget(frame, NewList(items).WithHighlightStyle(Selection(form.IsFocused(id))), area, &state)
 }
 
+// ChoiceListRenderWindowed draws only the visible rows of a large, uniformly
+// enabled list: row formats the line of one index, and is asked only for
+// the rows in the viewport.
+func ChoiceListRenderWindowed[K comparable](frame *Frame, area uv.Rectangle, length int, selected int, row func(index int) Line, form *Form[K], id K) {
+	choiceListRenderWindowed(frame, area, length, selected, row, &form.core, id)
+}
+
+// choiceListRender is the non-generic body of [ChoiceListRender].
+//
+//go:noinline
+func choiceListRender(frame *Frame, area uv.Rectangle, rows []Line, selected int, form *formCore, id any) {
+	choiceListRenderWithRows(frame, area, rows, selected, nil, nil, form, id)
+}
+
 // ChoiceListRender draws and registers a list. The selected row remains
 // metadata in the form until the screen applies the emitted [Interaction].
 func ChoiceListRender[K comparable](frame *Frame, area uv.Rectangle, rows []Line, selected int, form *Form[K], id K) {
-	ChoiceListRenderWithRows(frame, area, rows, selected, nil, nil, form, id)
+	choiceListRender(frame, area, rows, selected, &form.core, id)
 }
 
 // lineContents is each line's text, the list contents a form compares to
@@ -805,17 +952,18 @@ func lineContents(rows []Line) []string {
 	return contents
 }
 
-// ChoiceListRenderWrapped draws wrapped descriptions and options with exact
-// option hitboxes.
-func ChoiceListRenderWrapped[K comparable](
+// choiceListRenderWrapped is the non-generic body of [ChoiceListRenderWrapped].
+//
+//go:noinline
+func choiceListRenderWrapped(
 	frame *Frame,
 	area uv.Rectangle,
 	rows []Line,
 	rowMap []*int,
 	selected int,
 	scroll int,
-	form *Form[K],
-	id K,
+	form *formCore,
+	id any,
 ) {
 	var mapped []*int
 	for index, line := range rows {
@@ -844,20 +992,33 @@ func ChoiceListRenderWrapped[K comparable](
 	)
 }
 
-// ChoiceListRenderWithRows draws a list with a display-to-option map and
-// per-row enabled state.
+// ChoiceListRenderWrapped draws wrapped descriptions and options with exact
+// option hitboxes.
+func ChoiceListRenderWrapped[K comparable](
+	frame *Frame,
+	area uv.Rectangle,
+	rows []Line,
+	rowMap []*int,
+	selected int,
+	scroll int,
+	form *Form[K],
+	id K,
+) {
+	choiceListRenderWrapped(frame, area, rows, rowMap, selected, scroll, &form.core, id)
+}
+
+// choiceListRenderWithRows is the non-generic body of [ChoiceListRenderWithRows].
 //
-// rowMap may contain nil for headings or separators. A missing entry in
-// rowEnabled is treated as enabled.
-func ChoiceListRenderWithRows[K comparable](
+//go:noinline
+func choiceListRenderWithRows(
 	frame *Frame,
 	area uv.Rectangle,
 	rows []Line,
 	selected int,
 	rowMap []*int,
 	rowEnabled []bool,
-	form *Form[K],
-	id K,
+	form *formCore,
+	id any,
 ) {
 	mapped := rowMap
 	if len(rowMap) != len(rows) {
@@ -921,16 +1082,43 @@ func ChoiceListRenderWithRows[K comparable](
 	form.setListOffset(id, state.Offset())
 }
 
+// ChoiceListRenderWithRows draws a list with a display-to-option map and
+// per-row enabled state.
+//
+// rowMap may contain nil for headings or separators. A missing entry in
+// rowEnabled is treated as enabled.
+func ChoiceListRenderWithRows[K comparable](
+	frame *Frame,
+	area uv.Rectangle,
+	rows []Line,
+	selected int,
+	rowMap []*int,
+	rowEnabled []bool,
+	form *Form[K],
+	id K,
+) {
+	choiceListRenderWithRows(frame, area, rows, selected, rowMap, rowEnabled, &form.core, id)
+}
+
 // TabStrip is a horizontally navigable tab strip.
 type TabStrip struct{}
 
-// TabStripRender draws and registers tabs.
-func TabStripRender[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, form *Form[K], id K) {
-	TabStripRenderEnabled(frame, area, tabs, selected, true, form, id)
+// tabStripRender is the non-generic body of [TabStripRender].
+//
+//go:noinline
+func tabStripRender(frame *Frame, area uv.Rectangle, tabs []string, selected int, form *formCore, id any) {
+	tabStripRenderEnabled(frame, area, tabs, selected, true, form, id)
 }
 
-// TabStripRenderEnabled draws a tab strip with explicit enabled state.
-func TabStripRenderEnabled[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, enabled bool, form *Form[K], id K) {
+// TabStripRender draws and registers tabs.
+func TabStripRender[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, form *Form[K], id K) {
+	tabStripRender(frame, area, tabs, selected, &form.core, id)
+}
+
+// tabStripRenderEnabled is the non-generic body of [TabStripRenderEnabled].
+//
+//go:noinline
+func tabStripRenderEnabled(frame *Frame, area uv.Rectangle, tabs []string, selected int, enabled bool, form *formCore, id any) {
 	form.DeclareWithEnabled(id, ControlKindTabs{Len: len(tabs), Selected: selected}, enabled)
 	starts := make([]int, 0, len(tabs))
 	x := 0
@@ -1002,4 +1190,9 @@ func TabStripRenderEnabled[K comparable](frame *Frame, area uv.Rectangle, tabs [
 		regions = append(regions, regionSpan{start: tabX, end: tabX + tabWidth, index: index})
 	}
 	form.registerWithRegions(id, ControlKindTabs{Len: len(tabs), Selected: selected}, area, enabled, regions)
+}
+
+// TabStripRenderEnabled draws a tab strip with explicit enabled state.
+func TabStripRenderEnabled[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, enabled bool, form *Form[K], id K) {
+	tabStripRenderEnabled(frame, area, tabs, selected, enabled, &form.core, id)
 }

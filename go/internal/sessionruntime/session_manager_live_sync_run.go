@@ -62,15 +62,12 @@ type relaySource struct {
 
 func (s *relaySource) Read(ctx context.Context, file string, offset uint64, length uint64) ([]byte, error) {
 	started := time.Now()
-	if ctx.Err() != nil {
-		return nil, errors.New("live sync cancelled")
+	if err := syncCancelled(ctx); err != nil {
+		return nil, err
 	}
 	response, err := s.client.Call(ctx, core.RelayRequestReadSyncRange{PrepareID: s.prepareID, File: file, Offset: offset, Len: length})
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
-		}
-		return nil, err
+		return nil, classifySyncCancel(ctx, err)
 	}
 	rangeResponse, ok := response.(core.RelayResponsePayloadSyncRange)
 	if !ok {
@@ -167,15 +164,12 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	if measurement != nil {
 		workerReadBefore = processReadBytes()
 	}
-	if ctx.Err() != nil {
-		return nil, errors.New("live sync cancelled")
+	if err := syncCancelled(ctx); err != nil {
+		return nil, err
 	}
 	client, err := ConnectRelayClient(ctx, &bulkSpec, sessionID)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
-		}
-		return nil, err
+		return nil, classifySyncCancel(ctx, err)
 	}
 	defer client.Close()
 	if client.ProtocolVersion() < core.RelayLiveSyncProtocol {
@@ -203,10 +197,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		ReportDirectories: &reportDirectories,
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
-		}
-		return nil, err
+		return nil, classifySyncCancel(ctx, err)
 	}
 	prepared, ok := response.(core.RelayResponsePayloadSyncPrepared)
 	if !ok {
@@ -285,22 +276,12 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			measurement.materializeElapsed = time.Since(materializeStarted)
 			measurement.Materialize = max(measurement.materializeElapsed-measurement.Transfer, 0)
 		}
-		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
+		if err := syncCancelled(ctx); err != nil {
+			return nil, err
 		}
 		if projection != nil {
-			reply, applied := NewOneshot[error]()
-			if err := projection.Send(ProjectionRequest{Ordinal: workerFieldsOrdinal, Reply: reply}); err != nil {
-				return nil, errors.New("session actor stopped before projection rendezvous")
-			}
-			result, err := applied.Recv(ctx)
-			switch {
-			case ctx.Err() != nil:
-				return nil, errors.New("live sync cancelled while waiting for projection")
-			case err != nil:
-				return nil, &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
-			case result != nil:
-				return nil, result
+			if err := awaitProjectionRendezvous(ctx, projection, workerFieldsOrdinal); err != nil {
+				return nil, err
 			}
 		}
 		buildName := filepath.Base(built.BuildDir)
@@ -363,7 +344,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return receipt, resultErr
 	}
 	released, releaseErr := client.Call(ctx, core.RelayRequestReleaseSync{PrepareID: prepareID})
-	if ctx.Err() != nil {
+	if isSyncCancelled(classifySyncCancel(ctx, releaseErr)) {
 		return receipt, resultErr
 	}
 	if releaseErr != nil {
@@ -382,6 +363,42 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	default:
 		return nil, &liveSyncContextError{context: fmt.Sprintf("also failed to release staging: %s", releaseErr), cause: resultErr}
 	}
+}
+
+func awaitProjectionRendezvous(ctx context.Context, projection *core.Unbounded[ProjectionRequest], ordinal uint64) error {
+	reply, applied := NewOneshot[error]()
+	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Reply: reply}); err != nil {
+		return errors.New("session actor stopped before projection rendezvous")
+	}
+	return recvProjectionRendezvous(ctx, applied)
+}
+
+func recvProjectionRendezvous(ctx context.Context, applied *OneshotReceiver[error]) error {
+	result, err := applied.Recv(ctx)
+	if err != nil {
+		if errors.Is(err, ErrChannelClosed) {
+			return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
+		}
+		// Cancellation ended the wait; if the actor already delivered a failure
+		// or dropped the reply, report that failure instead of a quiet preemption.
+		if delivered, pending, tryErr := applied.TryRecv(); !pending {
+			if tryErr != nil {
+				return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: tryErr}
+			}
+			if delivered != nil {
+				return delivered
+			}
+		}
+		return errSyncCancelled
+	}
+	if result != nil {
+		return result
+	}
+	// A successful catch-up must not enter PublishGeneration after preemption.
+	if err := syncCancelled(ctx); err != nil {
+		return err
+	}
+	return nil
 }
 
 // liveSyncMeasurement counts the bytes and time a test sync moved.

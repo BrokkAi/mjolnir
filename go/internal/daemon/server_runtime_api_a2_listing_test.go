@@ -152,6 +152,12 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 		return value
 	}
 	current := agent(0)
+	if _, found := current.Get("message_deliveries"); found {
+		t.Errorf("agent 0 message_deliveries = %#v, want absent without a history", field(0, "message_deliveries"))
+	}
+	if _, found := current.Get("input_deliveries"); found {
+		t.Errorf("agent 0 input_deliveries = %#v, want absent without a history", field(0, "input_deliveries"))
+	}
 	for key, want := range map[string]any{
 		"child_session_id": "child-1",
 		"task_name":        "audit deps",

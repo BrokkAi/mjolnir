@@ -75,12 +75,43 @@ func recordMaterializerWrite(ctx context.Context, kind core.SyncType, length int
 	}
 }
 
-// errSyncCancelled is Rust's `ensure!(!cancel.is_cancelled(), "sync cancelled")`.
+// syncCancelledError is Rust's `SyncCancelled`: the sync stopped because
+// its cancellation token fired, a preemption by a checkpoint or a lifecycle
+// operation, not a failure to report.
+type syncCancelledError struct{}
+
+func (syncCancelledError) Error() string { return "live sync cancelled" }
+
+// errSyncCancelled is the typed cancellation every cancellation point
+// raises, as Rust's `bail!(SyncCancelled)`.
+var errSyncCancelled error = syncCancelledError{}
+
+// isSyncCancelled reports whether err, or any cause behind it, is the typed
+// cancellation, as Rust's `error.is::<SyncCancelled>()`.
+func isSyncCancelled(err error) bool {
+	var cancelled syncCancelledError
+	return errors.As(err, &cancelled)
+}
+
+// syncCancelled is Rust's `ensure!(!cancel.is_cancelled(), SyncCancelled)`.
 func syncCancelled(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return errors.New("sync cancelled")
+		return errSyncCancelled
 	}
 	return nil
+}
+
+// classifySyncCancel turns an error that ended a wait because ctx was
+// cancelled into errSyncCancelled, while preserving any real failure that
+// raced with preemption.
+func classifySyncCancel(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return errSyncCancelled
+	}
+	return err
 }
 
 func openPublishedFile(ctx context.Context, sessionDir string, file *checkpoint.ManifestFile) (io.ReadCloser, error) {
@@ -99,10 +130,7 @@ func transfer(ctx context.Context, source SyncByteSource, path string, syncType 
 		n := min(length-done, chunk)
 		data, err := source.Read(ctx, path, start+done, n)
 		if err != nil {
-			if ctx.Err() != nil {
-				return "", errors.New("sync cancelled")
-			}
-			return "", err
+			return "", classifySyncCancel(ctx, err)
 		}
 		if uint64(len(data)) != n {
 			return "", fmt.Errorf("short sync read for %s", path)

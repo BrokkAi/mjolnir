@@ -238,23 +238,16 @@ while IFS= read -r request; do :; done
 		WithPurpose("refused relay fixture")
 }
 
-const globalLogChildEnvironment = "MJ_WORKER_CLIENT_GLOBAL_LOG_TEST_CHILD"
-
 // globalLogInIsolatedChild runs the named test alone in a child process with
 // a global log handler, so the log also has what other goroutines say, such as
 // the one that reaps a dropped relay proxy. Returns the log in the child, and
 // nil in the parent once the child has passed.
 func globalLogInIsolatedChild(t *testing.T, test string) *core.CapturedLog {
 	t.Helper()
-	if os.Getenv(globalLogChildEnvironment) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker_client::tests", test)).
-			Env(globalLogChildEnvironment, "1").
-			IsolatedStore(t.TempDir()).
-			Run()
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild("worker_client::tests", test, t.TempDir(), log) {
 		return nil
 	}
-	log := core.NewCapturedLog()
-	slog.SetDefault(slog.New(log))
 	return log
 }
 
@@ -306,10 +299,11 @@ func TestARelayProxyRefusedByMaxSessionsRetriesWithoutAWarning(t *testing.T) {
 	}
 }
 
-// A connection dropped before authentication can mean a master died, so its
-// retry stays a warning, and it still names what ssh said.
-func TestARelayProxyDroppedBeforeAuthenticationStillWarns(t *testing.T) {
-	log := globalLogInIsolatedChild(t, "TestARelayProxyDroppedBeforeAuthenticationStillWarns")
+// A connection dropped before authentication is answered by a later attempt,
+// so its retry is debug-level like a MaxSessions refusal. A drop that lasts
+// is reported once, as a warning, when the retries give up.
+func TestARelayProxyDroppedBeforeAuthenticationRetriesWithoutAWarning(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestARelayProxyDroppedBeforeAuthenticationRetriesWithoutAWarning")
 	if log == nil {
 		return
 	}
@@ -324,11 +318,20 @@ func TestARelayProxyDroppedBeforeAuthenticationStillWarns(t *testing.T) {
 	defer client.Close()
 
 	warnings := log.AtOrAbove(slog.LevelWarn)
-	if len(warnings) != 1 {
-		t.Fatalf("%#v", warnings)
+	if len(warnings) != 0 {
+		t.Fatalf("no warning expected: %#v", warnings)
 	}
-	if !strings.Contains(warnings[0], "before authentication; retrying") || !strings.Contains(warnings[0], "kex_exchange_identification") {
-		t.Fatalf("%s", warnings[0])
+	var retries []string
+	for _, text := range log.At(slog.LevelDebug) {
+		if strings.Contains(text, "before authentication; retrying") {
+			retries = append(retries, text)
+		}
+	}
+	if len(retries) != 1 {
+		t.Fatalf("%#v", log.Events())
+	}
+	if !strings.Contains(retries[0], "kex_exchange_identification") {
+		t.Fatalf("the retry keeps what ssh said: %s", retries[0])
 	}
 }
 
@@ -4416,6 +4419,51 @@ for line in sys.stdin:
 	requireEqual(t, []string{"claimed"}, claim.PeerAcceptedRequestIDs, "peer accepted")
 	if claim.PeerMayHaveDeliveredRequestIDs != nil || len(claim.PeerEventKeys) != 0 {
 		t.Fatalf("unexpected peer delivery detail: %v, %v", claim.PeerMayHaveDeliveredRequestIDs, claim.PeerEventKeys)
+	}
+}
+
+// Hard-won: 549a6571e4: oversized list answers could never leave the retry queue.
+// The Rust original drives this through the daemon's delivery path in
+// controller_tests/session_manager.rs, which is not ported; here the peer
+// checks the rewritten completion on the wire, which is what the guard
+// changes. Quotes also exercise the additional JSON escaping in the frame.
+func TestOversizedSubagentCompletionIsRewrittenToAFrameLimitError(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": 101, "relay_version": "oversized-fixture", "session_id": "oversized-session"}}
+    elif method == "complete_subagent_request":
+        result = req["request"]["params"]["result"]
+        assert result["request_id"] == "oversized-answer", result["request_id"]
+        assert result["is_error"] is True, result
+        assert "frame limit" in result["message"], result["message"][:200]
+        assert len(result["message"]) < 1000, len(result["message"])
+        payload = {"type": "subagent_request_completed_with_delivery", "data": {"delivered_to_waiter": True}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
+`
+	spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("oversized completion fixture")
+	client, err := connectWithTimeout(ctx, &spec, "oversized-session", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	delivered, err := client.CompleteSubagentRequest(ctx, core.SubagentToolResult{
+		RequestID:     "oversized-answer",
+		CompletedAtMs: 0,
+		IsError:       false,
+		Message:       strings.Repeat("\"", core.MaxFrameBytes),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !delivered {
+		t.Fatal("the rewritten completion was not delivered")
 	}
 }
 

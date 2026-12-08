@@ -150,20 +150,21 @@ func scheduleLiveSync(worker liveSyncWorker, slot *core.ProjectMemorySyncSlot, t
 		sessionID := target.SessionID
 		work := core.Spawn(func() struct{} {
 			err := run(ctx, target, guard, trigger)
-			if ctx.Err() == nil {
-				lastError.mu.Lock()
-				defer lastError.mu.Unlock()
-				if err == nil {
-					lastError.value = nil
-				} else {
-					detail := err.Error()
-					if lastError.value == nil || *lastError.value != detail {
-						slog.Warn("live sync failed", "session_id", target.SessionID, "error", detail)
-						lastError.value = &detail
-					}
+			lastError.mu.Lock()
+			defer lastError.mu.Unlock()
+			switch {
+			case err == nil:
+				lastError.value = nil
+			// Preemption is expected; only a typed cancellation is quiet,
+			// so a real failure that races with it still reports.
+			case isSyncCancelled(err):
+				slog.Debug("live sync preempted", "session_id", target.SessionID)
+			default:
+				detail := err.Error()
+				if lastError.value == nil || *lastError.value != detail {
+					slog.Warn("live sync failed", "session_id", target.SessionID, "error", detail)
+					lastError.value = &detail
 				}
-			} else if err != nil {
-				slog.Warn("cancelled live sync ended with an error", "session_id", target.SessionID, "error", err.Error())
 			}
 			return struct{}{}
 		})
@@ -637,7 +638,7 @@ func (a *sessionActor) beginPass() bool {
 				})
 				provided, err := providing.Join(ctx)
 				if err != nil {
-					return nil, err
+					return nil, classifySyncCancel(ctx, err)
 				}
 				if provided.Err != nil {
 					return nil, provided.Err
@@ -663,7 +664,15 @@ func (a *sessionActor) beginPass() bool {
 			if receipt == nil || !sent {
 				guard.Release()
 			}
-			return err
+			// The reply keeps the error; the logger gets a copy that keeps
+			// only whether it was the typed cancellation.
+			if isSyncCancelled(err) {
+				return errSyncCancelled
+			}
+			if err != nil {
+				return errors.New(err.Error())
+			}
+			return nil
 		})
 	if wasIdle && a.memory.task != nil {
 		a.liveResult = resultRx

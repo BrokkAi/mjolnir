@@ -25,18 +25,26 @@ func relaySeconds(duration time.Duration) string {
 // slowOperationWarningAfter: finished-warning samples in relay-slow-triage.md
 // (2026-12-04): memory p95 38s, hello 24s, acknowledge 18s. These samples
 // exclude calls faster than the old threshold.
-func slowOperationWarningAfter(request core.RelayRequest) time.Duration {
+//
+// Live-sync bulk calls have no threshold. A sync is a long transfer by design
+// (a 1 MiB range read took 8-12 s on an EC2 target, and Git capture 5-15 s on
+// loaded hosts, in daemon logs 2026-12-05..08), so a per-call warning only
+// repeats once per range. The sync reports its own failure once. The false
+// result is Rust's `None`.
+func slowOperationWarningAfter(request core.RelayRequest) (time.Duration, bool) {
 	switch request.(type) {
+	case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+		return 0, false
 	case core.RelayRequestProjectMemoryTransfer:
-		return 40 * time.Second
+		return 40 * time.Second, true
 	case core.RelayRequestHello:
-		return 25 * time.Second
+		return 25 * time.Second, true
 	case core.RelayRequestAcknowledge:
-		return 20 * time.Second
+		return 20 * time.Second, true
 	case core.RelayRequestWaitForChange:
-		return relaySlowOperationWarning + core.RelayChangeWaitBound
+		return relaySlowOperationWarning + core.RelayChangeWaitBound, true
 	default:
-		return relaySlowOperationWarning
+		return relaySlowOperationWarning, true
 	}
 }
 
@@ -353,6 +361,20 @@ func (c *RelayClient) callWithDeadline(ctx context.Context, request core.RelayRe
 		ProtocolVersion: c.protocolVersion,
 		Request:         request,
 	}
+	// Check the encoded envelope, including JSON escaping and relay
+	// metadata. Older stored answers can also exceed the relay's
+	// documented limit.
+	if complete, isComplete := envelope.Request.(core.RelayRequestCompleteSubagentRequest); isComplete {
+		encoded, err := core.SerdeJSON(envelope)
+		if err != nil {
+			return nil, err
+		}
+		if len(encoded) > core.MaxFrameBytes {
+			complete.Result.IsError = true
+			complete.Result.Message = "The tool completed, but its answer exceeded the relay frame limit. The operation may have taken effect; inspect its state before retrying."
+			envelope.Request = complete
+		}
+	}
 	line, err := c.exchange(ctx, &envelope, operation, timeout, ExchangeKindCall)
 	if err != nil {
 		logRelayClientFailure(c, operation, requestID, err)
@@ -417,7 +439,7 @@ func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestE
 	}
 	frame = append(frame, '\n')
 	sessionID := c.sessionID
-	warningAfter := slowOperationWarningAfter(envelope.Request)
+	warningAfter, hasWarning := slowOperationWarningAfter(envelope.Request)
 	action, hasAction := transferAction(envelope.Request)
 	started := time.Now()
 	progress := c.adoptionWaitProgress
@@ -432,7 +454,7 @@ func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestE
 	c.inflight.Add(1)
 	go func() {
 		defer c.inflight.Done()
-		line, err := runExchange(ctx, input, output, frame, envelope, operation, timeout, kind, sessionID, warningAfter, action, hasAction, started, progress)
+		line, err := runExchange(ctx, input, output, frame, envelope, operation, timeout, kind, sessionID, warningAfter, hasWarning, action, hasAction, started, progress)
 		outcome <- relayExchangeOutcome{line: line, err: err}
 	}()
 	var expired <-chan time.Time
@@ -465,7 +487,7 @@ func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestE
 
 // runExchange is the body of an exchange: write the frame, then read frames
 // until the reply that belongs to the request.
-func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, action string, hasAction bool, started time.Time, progress *WatchSender[*[]string]) (string, error) {
+func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *WatchSender[*[]string]) (string, error) {
 	if _, err := input.Write(frame); err != nil {
 		return "", fmt.Errorf("write relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
 	}
@@ -475,14 +497,17 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 		}
 	}
 	for {
-		warning := relayWarningAttributes(sessionID, operation, envelope.RequestID, action, hasAction, warningAfter, timeout)
 		warned := make(chan struct{})
-		timer := time.AfterFunc(warningAfter, func() {
-			defer close(warned)
-			slog.Warn("relay operation is still waiting for its response", warning...)
-		})
+		var timer *time.Timer
+		if hasWarning {
+			warning := relayWarningAttributes(sessionID, operation, envelope.RequestID, action, hasAction, warningAfter, timeout)
+			timer = time.AfterFunc(warningAfter, func() {
+				defer close(warned)
+				slog.Warn("relay operation is still waiting for its response", warning...)
+			})
+		}
 		line, ok, err := ReadBoundedFrame(ctx, output, kind)
-		if !timer.Stop() {
+		if timer != nil && !timer.Stop() {
 			<-warned
 			// The warning above says an operation is slow; this says for how
 			// long, so a stall can be sized per target.

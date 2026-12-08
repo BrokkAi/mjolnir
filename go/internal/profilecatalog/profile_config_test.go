@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -945,6 +946,9 @@ func TestResolveCachedDiscoveryReportsWhetherTheHarnessRan(t *testing.T) {
 	if served.Probed {
 		t.Fatal("a stale row served after a failed probe was not read now")
 	}
+	if served.Failure == nil || served.Failure.Error() != "provider offline" {
+		t.Fatalf("the hidden failure is %v, want provider offline", served.Failure)
+	}
 }
 
 // Muse models and efforts change server-side without a managed-pin bump, so
@@ -1158,5 +1162,46 @@ func TestDiscoveryFailureSummariesNeverCarryRawBridgeStderr(t *testing.T) {
 	}
 	if got := discoveryFailureSummary([]byte(raw), nil); got != "harness exited unexpectedly; check daemon logs" {
 		t.Fatalf("raw only: %q", got)
+	}
+	// Current workers print the cause on stdout; their stderr contains
+	// per-launch session IDs and timestamps, not the client-facing cause.
+	expired := "create ACP session (ACP auth_required): Authentication required: Your Claude session has expired. Sign in again to continue (claude auth login).: {\"startupFailureReason\":\"org_config_refused\"}"
+	stderr := "2026-12-06T20:27:40.129742Z WARN discovery cleanup failed\nACP bridge stderr:\n[session/create] sessionId=attempt-1"
+	if got := discoveryFailureSummary([]byte(expired), []byte(stderr)); got != expired {
+		t.Fatalf("expired login: %q", got)
+	}
+}
+
+func TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild("profile_config::tests", "TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce", t.TempDir(), log) {
+		return
+	}
+	failure := func() error {
+		return &probeFailure{message: "bridge stopped", diagnostics: "private bridge diagnostics"}
+	}
+	_, err := finishDirectDiscovery("direct", Discovery{}, failure())
+	if err == nil || strings.Contains(err.Error(), "private bridge diagnostics") {
+		t.Fatalf("the returned error is %v; it must be set and keep the diagnostics out", err)
+	}
+	choices := TestChoices("direct")
+	for _, hidden := range []error{failure(), errors.New("profile staging failed")} {
+		served, err := finishDirectDiscovery("direct", Discovery{Choices: choices, Failure: hidden}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(served, choices) {
+			t.Fatalf("served %+v, want %+v", served, choices)
+		}
+	}
+	events := strings.Join(log.AtOrAbove(slog.LevelDebug), "\n")
+	if !strings.Contains(events, "profile staging failed") {
+		t.Fatalf("the log lacks the staging failure:\n%s", events)
+	}
+	if got := strings.Count(events, " message=profile discovery failed profile=\"direct\""); got != 3 {
+		t.Fatalf("%d failure reports, want 3:\n%s", got, events)
+	}
+	if got := strings.Count(events, "private bridge diagnostics"); got != 2 {
+		t.Fatalf("%d diagnostics, want 2:\n%s", got, events)
 	}
 }

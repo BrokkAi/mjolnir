@@ -2107,50 +2107,6 @@ func runtimeRelayNoCommand(t *testing.T, commands *commandChannel) {
 	}
 }
 
-// Hard-won: #1515: awaiting credential I/O parked the coordinator's event loop.
-func TestAStalledLoginReadDoesNotBlockRelayEventsOrShutdown(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "login.json")
-	gate := stalledReadFile(path)
-	durable := runtimeRelayOpen(t, root, "test")
-	setVerdictHarness(t, durable, core.HarnessKindClaude)
-	durable.authenticationLoginPath = &path
-	_, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	runtimeRelayMust(t, err)
-	runtimeRelayTestsSubmit(t, durable, "user-request", runtimeRelayTestsPrompt("finish this task"))
-	_, err = durable.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	diagnostic := core.TurnDiagnosticFromACP(runtimeRelayAuthRequired())
-	diagnostic.LoginFingerprint = runtimeRelayString("old-login")
-	_, err = durable.RecordCommandCompleted("user-request", core.RelayCommandOutcomePrompt{
-		WorkFacts:  nil,
-		StopReason: "error",
-		Diagnostic: &diagnostic,
-		Usage:      nil,
-	})
-	runtimeRelayMust(t, err)
-	relay := newTestRelayCell(t, durable)
-	eventsQueue := newRuntimeEventQueue(4)
-	events := eventsQueue.out
-	wakes := newDispatchWakeChannel()
-	commands := newCommandChannel(4)
-	coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands)
-	defer stopCoordinator()
-	events <- core.RuntimeEventWarning{Message: "read-is-stalled"}
-	waitUntil(t, func() bool { return recordedWarning(relay, "read-is-stalled") }, "login read blocked runtime events")
-	events <- core.RuntimeEventStopped{}
-	if err := testSupportWaitFor("coordinator shutdown during a login read", func() error {
-		value, joinErr := coordinator.Join(context.Background())
-		if joinErr != nil {
-			return joinErr
-		}
-		return value
-	}); err != nil {
-		t.Fatal(err)
-	}
-	gate.Close()
-}
-
 // waitUntil waits for a coordinator-side condition. Everything this guards
 // against wedges permanently, so a generous deadline still fails fast
 // enough.

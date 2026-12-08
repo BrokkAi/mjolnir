@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -447,12 +446,15 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 		return nil
 	}
 	path := pathJoin(destination, harness.CredentialFileName())
-	login, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	fileKind, login, err := core.ReadRegularFile(path)
 	if err != nil {
 		return fmt.Errorf("read staged login %s: %w", path, rustIOError(err))
+	}
+	if fileKind == core.RegularFileAbsent {
+		return nil
+	}
+	if fileKind == core.RegularFileNotRegular {
+		return fmt.Errorf("staged login %s is not a regular file", path)
 	}
 	copied := core.CredentialCopyForHarness(harness, login)
 	if !bytes.Equal(copied, login) {

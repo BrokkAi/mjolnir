@@ -489,6 +489,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		entry.Set("model", selection.Model)
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
+		compactDeliveredEntries(entry)
 		if state == "error" && output != nil {
 			entry.Set("error", *output)
 			entry.Set("next_action", core.FailedChildCloseGuidance)

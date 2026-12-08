@@ -399,13 +399,6 @@ func superviseProbe[T any](lock *probeLock, cancellation context.Context, job fu
 	if joinErr != nil {
 		return zero, fmt.Errorf("profile discovery task panicked: %w", joinErr)
 	}
-	if outcome.err != nil {
-		if DiscoveryIsUnsupported(outcome.err) {
-			slog.Debug("profile discovery unsupported", "error", outcome.err.Error())
-		} else {
-			slog.Warn("profile discovery failed", "error", outcome.err.Error())
-		}
-	}
 	return outcome.value, outcome.err
 }
 
@@ -507,14 +500,35 @@ func fingerprint(profile *core.HarnessProfile) string {
 }
 
 func discoverBlocking(profileID string, model *string, refresh bool, cancelled *atomic.Bool) (core.ProfileConfig, error) {
-	if cancelled.Load() {
-		return core.ProfileConfig{}, errors.New("profile discovery cancelled")
-	}
-	config, err := core.ConfigLoad()
+	discovery, err := func() (Discovery, error) {
+		if cancelled.Load() {
+			return Discovery{}, errors.New("profile discovery cancelled")
+		}
+		config, err := core.ConfigLoad()
+		if err != nil {
+			return Discovery{}, err
+		}
+		return discoverWithProvenance(&config, profileID, model, refresh, cancelled)
+	}()
+	return finishDirectDiscovery(profileID, discovery, err)
+}
+
+// finishDirectDiscovery is the one place a direct discovery reports its
+// failure, whether it was returned or hidden by cached choices. The worker's
+// diagnostics go to the log here and never into the error a client sees.
+func finishDirectDiscovery(profileID string, discovery Discovery, err error) (core.ProfileConfig, error) {
+	failure := discovery.Failure
 	if err != nil {
-		return core.ProfileConfig{}, err
+		failure = err
 	}
-	discovery, err := discoverWithProvenance(&config, profileID, model, refresh, cancelled)
+	switch {
+	case failure == nil:
+	case DiscoveryIsUnsupported(failure):
+		// A permanent platform limitation, not a failure.
+		slog.Debug("profile discovery unsupported", "profile", profileID, "error", failure.Error())
+	default:
+		slog.Warn("profile discovery failed", "profile", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
+	}
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}
@@ -529,6 +543,10 @@ func discoverBlocking(profileID string, model *string, refresh bool, cancelled *
 type Discovery struct {
 	Choices core.ProfileConfig
 	Probed  bool
+	// Failure is the failed probe whose error out-of-date cached choices
+	// hide: the catalog and the direct boundary report it, and the choices
+	// are still served.
+	Failure error
 }
 
 func discoverWithProvenance(config *core.Config, profileID string, model *string, refresh bool, cancelled *atomic.Bool) (Discovery, error) {
@@ -629,10 +647,7 @@ func resolveCachedDiscovery(refresh bool, current func(choices *core.ProfileConf
 	if cached == nil {
 		return Discovery{}, err
 	}
-	if !DiscoveryIsUnsupported(err) {
-		slog.Warn("profile discovery failed; serving out-of-date cached choices", "error", err.Error())
-	}
-	return Discovery{Choices: *cached, Probed: false}, nil
+	return Discovery{Choices: *cached, Probed: false, Failure: err}, nil
 }
 
 // DiscoveryUnsupported is discovery that no retry can make succeed: this
@@ -643,6 +658,27 @@ type DiscoveryUnsupported struct{}
 
 func (DiscoveryUnsupported) Error() string {
 	return "this machine runs no local Mjolnir worker, so it cannot discover the profile's models and efforts before a session starts"
+}
+
+// probeFailure is a worker failure. It carries the worker's diagnostics
+// separately from its client-visible cause.
+type probeFailure struct {
+	message     string
+	diagnostics string
+}
+
+func (f *probeFailure) Error() string {
+	return "profile discovery failed: " + f.message
+}
+
+// probeDiagnostics is the diagnostics of a worker failure, or "" for any
+// other error.
+func probeDiagnostics(err error) string {
+	var failure *probeFailure
+	if errors.As(err, &failure) {
+		return failure.diagnostics
+	}
+	return ""
 }
 
 // DiscoveryIsUnsupported reports whether err is a discovery that no retry
@@ -734,8 +770,10 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 		// The worker's stderr is its log, which may hold raw harness output;
 		// it stays here. What reaches a client is the cause the worker
 		// printed on stdout.
-		slog.Warn("profile discovery worker failed", "harness", profile.Kind, "diagnostics", diagnostics)
-		return core.ProfileConfig{}, fmt.Errorf("profile discovery failed: %s", discoveryFailureSummary(output.Stdout, output.Stderr))
+		return core.ProfileConfig{}, &probeFailure{
+			message:     discoveryFailureSummary(output.Stdout, output.Stderr),
+			diagnostics: diagnostics,
+		}
 	}
 	var choices core.ProfileConfig
 	if err := json.Unmarshal(output.Stdout, &choices); err != nil {

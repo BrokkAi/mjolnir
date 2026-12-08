@@ -1503,6 +1503,60 @@ func (i *inputProgress) Annotate(child string, entry any) {
 	}
 }
 
+// compactDeliveredEntries is the `list_agents` compaction of api.rs: a model
+// reads this list and confirms its latest messages here, so the three most
+// recent final successes stay visible and older ones are omitted and
+// counted. Without a history there is nothing to compact, and the delivery
+// fields stay absent, as `Annotate` left them.
+func compactDeliveredEntries(entry *jsonvalue.Object) {
+	raw, found := entry.Get("message_deliveries")
+	if !found {
+		return
+	}
+	deliveries, isArray := raw.([]any)
+	if !isArray {
+		return
+	}
+	const recentSuccesses = 3
+	successes := 0
+	for _, delivery := range deliveries {
+		if deliveryIsFinalSuccess(delivery) {
+			successes++
+		}
+	}
+	omitted := successes - recentSuccesses
+	if omitted <= 0 {
+		return
+	}
+	remaining := omitted
+	kept := make([]any, 0, len(deliveries)-omitted)
+	for _, delivery := range deliveries {
+		if deliveryIsFinalSuccess(delivery) && remaining > 0 {
+			remaining--
+			continue
+		}
+		kept = append(kept, delivery)
+	}
+	entry.Set("message_deliveries", kept)
+	if _, found := entry.Get("input_deliveries"); found {
+		entry.Set("input_deliveries", slices.Clone(kept))
+	}
+	entry.Set("omitted_delivered_count", int64(omitted))
+}
+
+// deliveryIsFinalSuccess is `delivery["status"].as_str().is_some_and(
+// is_final_success_delivery_status)`: a missing or non-string status is no
+// success, as indexing a non-object reads null in Rust.
+func deliveryIsFinalSuccess(delivery any) bool {
+	object, ok := delivery.(jsonvalue.Object)
+	if !ok {
+		return false
+	}
+	status, _ := object.Get("status")
+	text, ok := status.(string)
+	return ok && core.IsFinalSuccessDeliveryStatus(text)
+}
+
 func (i *inputProgress) AnnotatePending(child string, entry any) {
 	if pending, found := i.pending[child]; found {
 		// Earlier parents already consume these field names.
