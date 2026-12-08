@@ -299,6 +299,8 @@ async fn query_with_runtime(
             (credentials, false)
         }
         Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
+        // Expired and nothing to renew it with: no request to the endpoint.
+        Found::Expired => return Err(ClaudeUsageError::LoginExpired),
         Found::Deferred => {
             return Err(ClaudeUsageError::Refresh(
                 "the login renewal waits for the daemon handoff".into(),
@@ -515,7 +517,7 @@ async fn refresh_and_retry(
         // Not due after all: another process replaced the login first.
         Found::Current { credentials, .. } => credentials,
         Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
-        Found::NotRefreshable { .. } => {
+        Found::NotRefreshable { .. } | Found::Expired => {
             return Err(ClaudeUsageError::Refresh(
                 "the login has no refresh token to renew".into(),
             ));
@@ -616,7 +618,9 @@ pub async fn refresh_grant_if_due(
     )
     .await?;
     Ok(match found {
-        Found::NotSignedIn | Found::NotRefreshable { .. } => GrantRefresh::NotRefreshable,
+        Found::NotSignedIn | Found::NotRefreshable { .. } | Found::Expired => {
+            GrantRefresh::NotRefreshable
+        }
         Found::Current { due_at_ms, .. } => GrantRefresh::Current { due_at_ms },
         Found::Deferred => GrantRefresh::Deferred,
         Found::Refused(kind) => GrantRefresh::Refused { kind },
@@ -648,10 +652,15 @@ enum Found {
     /// refusal record.
     NotSignedIn,
     /// This process cannot renew the login (no refresh token, or no expiry to
-    /// go by). It is the login as the owner read it.
+    /// go by) and its access token has not expired. It is the login as the
+    /// owner read it.
     NotRefreshable {
         credentials: Value,
     },
+    /// The login holds no refresh token and its access token has expired, by
+    /// the one expiry rule ([`oauth_access_token`]): nothing can renew it, and
+    /// it is no use to ask the endpoint.
+    Expired,
     Current {
         due_at_ms: i64,
         credentials: Value,
@@ -862,7 +871,7 @@ async fn renew_slot(
     let first = facts(&credentials, first_ms, refused());
     match refresh_decision(rule, &first, first_ms, Admission::Open, None) {
         RefreshDecision::Wait { due_at_ms: None } => {
-            return Ok(Found::NotRefreshable { credentials });
+            return Ok(unrenewable(credentials, first_ms));
         }
         RefreshDecision::Wait {
             due_at_ms: Some(due_at_ms),
@@ -915,11 +924,7 @@ async fn renew_slot(
     let locked_ms = clock.now();
     let locked = facts(&active, locked_ms, refused());
     match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
-        RefreshDecision::Wait { .. } => {
-            return Ok(Found::NotRefreshable {
-                credentials: active,
-            });
-        }
+        RefreshDecision::Wait { .. } => return Ok(unrenewable(active, locked_ms)),
         // Another daemon or Claude Code renewed it while this one waited.
         RefreshDecision::Reuse => {
             return Ok(Found::Renewed {
@@ -1172,6 +1177,20 @@ fn exchange_fingerprint(credentials: &Value) -> Option<u64> {
     ExchangeRequest::of(credentials)
         .ok()
         .map(|request| request.fingerprint())
+}
+
+/// The owner's answer for a login nothing can renew: expired, or not.
+fn unrenewable(credentials: Value, at_ms: i64) -> Found {
+    if oauth_has_refresh_token(&credentials)
+        || !matches!(
+            oauth_access_token(&credentials, at_ms),
+            Err(ClaudeUsageError::LoginExpired)
+        )
+    {
+        Found::NotRefreshable { credentials }
+    } else {
+        Found::Expired
+    }
 }
 
 /// What one login renewal holds from before its first lock until the child
@@ -2872,6 +2891,36 @@ Last 7d · 5966 requests · 78 sessions
         .unwrap_err();
         assert_eq!(error, ClaudeUsageError::LoginExpired);
         assert_eq!(commands.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    /// An expired login with no refresh token is reported as expired by the
+    /// owner, whatever the endpoint would say: the probe sends no request.
+    #[tokio::test]
+    async fn an_expired_login_without_a_refresh_token_asks_the_endpoint_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&credentials("expired", None, 1)).unwrap(),
+        )
+        .unwrap();
+        let (url, server_state, server) = spawn_usage_server(false).await;
+        let executor = RefreshExecutor {
+            home: home.path().to_path_buf(),
+            replacement: None,
+            status: 0,
+            commands: Arc::new(Mutex::new(Vec::new())),
+        };
+        let error = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            &url,
+            Arc::new(executor),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, ClaudeUsageError::LoginExpired);
+        assert!(server_state.authorizations.lock().unwrap().is_empty());
         server.abort();
     }
 
