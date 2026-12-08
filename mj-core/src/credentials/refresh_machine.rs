@@ -220,9 +220,10 @@ pub struct GrantFacts {
     pub refusal: Refusal,
     /// Whether the login holds an access token at all.
     pub access_present: bool,
-    /// [`refresh_token_fingerprint`] of the login's refresh token.
+    /// A fingerprint of what the exchange sends for this login: its refresh
+    /// token, and for Claude also the client ID and scopes.
     pub refresh_fingerprint: Option<u64>,
-    /// The refresh token the provider refused (HTTP 400, 401 or 403, or Claude
+    /// The exchange the provider refused (HTTP 400, 401 or 403, or Claude
     /// Code's warning that it was consumed), as the one refresher of this
     /// login slot has recorded it. Sending it again can only be refused again,
     /// until the stored login changes.
