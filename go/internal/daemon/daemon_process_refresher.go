@@ -1,0 +1,462 @@
+// Port of mj-daemon/src/daemon/process.rs: the manager target refresher.
+
+package daemon
+
+import (
+	"context"
+	"log/slog"
+	"maps"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// committedReceiver is a clone of the daemon's `watch::Receiver` of committed
+// store publications: it remembers the version it has seen, so `changed`
+// answers once for each publication.
+type committedReceiver struct {
+	watch *core.Watch[store.CommittedPublication]
+	seen  uint64
+}
+
+// newCommittedReceiver is `state.committed.as_ref().expect(..).clone()`: a
+// receiver that has seen what the watch holds now.
+func newCommittedReceiver(watch *core.Watch[store.CommittedPublication]) *committedReceiver {
+	_, version, _ := watch.Read()
+	return &committedReceiver{watch: watch, seen: version}
+}
+
+// ready is closed once `changed` would answer: a publication the receiver has
+// not seen arrived, or the sender is gone. Call stop when the wait ends.
+func (c *committedReceiver) ready() (changed <-chan struct{}, stop func()) {
+	subscribed, stopSubscription := c.watch.Subscribe()
+	if _, version, closed := c.watch.Read(); version != c.seen || closed {
+		stopSubscription()
+		return closedSignal, func() {}
+	}
+	return subscribed, stopSubscription
+}
+
+// take is `changed().await` after `ready` fired: whether a publication came
+// (and is now seen), and whether the sender is gone.
+func (c *committedReceiver) take() (changed bool, closed bool) {
+	_, version, senderGone := c.watch.Read()
+	if version != c.seen {
+		c.seen = version
+		return true, false
+	}
+	return false, senderGone
+}
+
+// awaitBlocking is `spawn_blocking(work).await` inside a future that a
+// `select!` drops when cancellation fires: it gives up waiting, and the work
+// finishes by itself, when cancellation comes first.
+func awaitBlocking[T any](cancellation context.Context, work func() T) (value T, joinErr error, cancelled bool) {
+	handle := core.SpawnBlocking(work)
+	select {
+	case <-handle.Done():
+		value, joinErr = handle.Join(context.Background())
+		return value, joinErr, false
+	case <-cancellation.Done():
+		var none T
+		return none, nil, true
+	}
+}
+
+// cloneProviderAuthCache is `ProviderAuthCache::clone`.
+func cloneProviderAuthCache(cache providerAuthCache) providerAuthCache {
+	return providerAuthCache{
+		files:   maps.Clone(cache.files),
+		schemes: maps.Clone(cache.schemes),
+		parses:  cache.parses,
+	}
+}
+
+func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessiontypes.RelaySessionTarget], cancellation context.Context, state *RuntimeState) *core.JoinHandle[struct{}] {
+	return core.Spawn(func() struct{} {
+		if state.committed == nil {
+			panic("daemon owns the writer")
+		}
+		committed := newCommittedReceiver(state.committed)
+		revisions := state.Revisions()
+		defer revisions.Close()
+		profileUpdates := state.sessionManager.CredentialWakes.SubscribeProfileUpdates()
+		defer profileUpdates.Close()
+		refresh, stopRefresh := startInterval(500 * time.Millisecond)
+		defer stopRefresh()
+		var installed *pollableWorkerInputs
+		type credentialKey struct {
+			inputs  *pollableWorkerInputs
+			schemes map[string]bool
+			closing map[string]struct{}
+			staged  sessionruntime.StagedCredentialSessions
+		}
+		var credentialInstalled *credentialKey
+		var auth providerAuthCache
+		var authProfiles *map[string]core.HarnessProfile
+		var staged *refresherStagedSources
+		removedTasks := sessionruntime.NewJoinSet[string]()
+		defer func() {
+			removedTasks.AbortAll()
+			for {
+				if _, joined := removedTasks.JoinNext(context.Background()); !joined {
+					return
+				}
+			}
+		}()
+		removedInflight := map[string]struct{}{}
+		// Startup recovery loaded the sessions before this refresher starts.
+		// Verify configuration is still readable before using it as evidence.
+		startupConfigMatches := func() bool {
+			loaded, joinErr := core.SpawnBlocking(func() sessionruntime.Result[core.Config] {
+				config, err := core.ConfigLoad()
+				return sessionruntime.Result[core.Config]{Value: config, Err: err}
+			}).Join(context.Background())
+			switch {
+			case joinErr != nil:
+				slog.Error("startup configuration reader panicked", "error", joinErr)
+				return false
+			case loaded.Err != nil:
+				slog.Warn("could not read configuration for startup removed-host observation", "error", loaded.Err)
+				return false
+			}
+			current := withOwner(state, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
+			return core.ValueEqual(current, loaded.Value)
+		}()
+		if startupConfigMatches {
+			enqueueRemovedHosts(state, removedTasks, removedInflight)
+		}
+		for {
+			if cancellation.Err() != nil {
+				return struct{}{}
+			}
+			type available struct {
+				inputs *pollableWorkerInputs
+				err    error
+			}
+			current := withOwner(state, func(owner *runtimeStateOwner) available {
+				if err := owner.ensureAvailable(); err != nil {
+					return available{err: err}
+				}
+				return available{inputs: owner.pollableWorkerInputs()}
+			})
+			if current.err != nil {
+				slog.Error("daemon durable state is unavailable; shutting down", "error", current.err)
+				cancelToken(cancellation)
+				return struct{}{}
+			}
+			inputs := current.inputs
+			workerController := inputs.controller()
+			state.sessionManager.UpdateModelPolicies(&workerController.Config, &workerController.State)
+			if installed != inputs {
+				refreshed, joinErr, cancelled := awaitBlocking(cancellation, inputs.prepare)
+				if cancelled {
+					return struct{}{}
+				}
+				if joinErr != nil {
+					slog.Error("worker target preparation failed", "error", joinErr)
+					cancelToken(cancellation)
+					return struct{}{}
+				}
+				retained := map[string]struct{}{}
+				for index := range refreshed {
+					retained[refreshed[index].SessionID] = struct{}{}
+				}
+				type installation struct {
+					viewsDropped bool
+					current      bool
+				}
+				outcome := withOwner(state, func(owner *runtimeStateOwner) installation {
+					// A lifecycle may have claimed a target while its commands
+					// were being prepared. Only the owner can authorize install.
+					if owner.pollableWorkerInputs() != inputs {
+						return installation{}
+					}
+					if installed == nil {
+						logRelayActorsLaunched(refreshed)
+					}
+					targetsArg.SendIfModified(func(held *[]sessiontypes.RelaySessionTarget) bool {
+						if core.ValueEqual(*held, refreshed) {
+							return false
+						}
+						*held = refreshed
+						return true
+					})
+					// Same lock as the install, so a view is published only
+					// while its actor is still wanted.
+					state.rejectedLogins.Mu.Lock()
+					state.rejectedLogins.Logins.RetainHeldLogins(func(id string) bool {
+						_, wanted := retained[id]
+						return wanted
+					})
+					state.rejectedLogins.Mu.Unlock()
+					return installation{viewsDropped: owner.installRelaySessions(maps.Clone(retained)), current: true}
+				})
+				if !outcome.current {
+					continue
+				}
+				if outcome.viewsDropped {
+					state.publishRevision()
+				}
+				state.ReviewHost().RetainSessions(retained)
+				installed = inputs
+			}
+			// Publish worker targets before probing profile homes for credential sync.
+			config := workerController.Config
+			if authProfiles == nil || !core.ValueEqual(*authProfiles, config.Profiles) {
+				cache := cloneProviderAuthCache(auth)
+				profiles := config.Profiles
+				refreshedCache, joinErr, cancelled := awaitBlocking(cancellation, func() providerAuthCache {
+					cache.refresh(&config)
+					return cache
+				})
+				if cancelled {
+					return struct{}{}
+				}
+				if joinErr != nil {
+					slog.Error("provider refresh task stopped", "error", joinErr)
+					cancelToken(cancellation)
+					return struct{}{}
+				}
+				auth = refreshedCache
+				authProfiles = &profiles
+			}
+			closing := withOwner(state, func(owner *runtimeStateOwner) map[string]struct{} {
+				return maps.Clone(owner.closeRequested)
+			})
+			if staged == nil || staged.inputs != inputs {
+				wakes := state.sessionManager.CredentialWakes
+				observed, joinErr, cancelled := awaitBlocking(cancellation, func() sessionruntime.StagedCredentialSessions {
+					return inputs.stagedCredentialsWithCache(wakes, cancellation, false)
+				})
+				if cancelled {
+					return struct{}{}
+				}
+				if joinErr != nil {
+					slog.Error("credential staging observation stopped", "error", joinErr)
+					cancelToken(cancellation)
+					return struct{}{}
+				}
+				staged = &refresherStagedSources{inputs: inputs, staged: observed}
+			}
+			stagedNow := staged.staged
+			credentialsKey := credentialKey{
+				inputs:  inputs,
+				schemes: maps.Clone(auth.schemes),
+				closing: maps.Clone(closing),
+				staged:  maps.Clone(stagedNow),
+			}
+			if credentialInstalled == nil ||
+				credentialInstalled.inputs != inputs ||
+				!maps.Equal(credentialInstalled.schemes, auth.schemes) ||
+				!maps.Equal(credentialInstalled.closing, closing) ||
+				!core.ValueEqual(credentialInstalled.staged, stagedNow) {
+				schemes := maps.Clone(auth.schemes)
+				stagedCopy := maps.Clone(stagedNow)
+				prepared, joinErr, cancelled := awaitBlocking(cancellation, func() []core.CredentialSyncTarget {
+					return inputs.prepareCredentials(schemes, stagedCopy)
+				})
+				if cancelled {
+					return struct{}{}
+				}
+				if joinErr != nil {
+					slog.Error("credential target preparation stopped", "error", joinErr)
+					cancelToken(cancellation)
+					return struct{}{}
+				}
+				installedNow := withOwner(state, func(owner *runtimeStateOwner) bool {
+					return owner.installCredentials(inputs, closing, prepared, state.credentialTargets, state.sessionManager.CredentialWakes)
+				})
+				if !installedNow {
+					continue
+				}
+				credentialInstalled = &credentialsKey
+			}
+			committedChanged, stopCommitted := committed.ready()
+			var removedReady <-chan struct{}
+			if !removedTasks.IsEmpty() {
+				removedReady = removedTasks.Ready()
+			}
+			stopped := func() bool {
+				defer stopCommitted()
+				select {
+				case <-cancellation.Done():
+					return true
+				case <-removedReady:
+					result, joined := removedTasks.TryJoinNext()
+					if !joined {
+						return false
+					}
+					if result.Err != nil {
+						slog.Error("removed-host observation stopped", "error", result.Err)
+						clear(removedInflight)
+					} else {
+						delete(removedInflight, result.Value)
+					}
+				case <-committedChanged:
+					changed, senderGone := committed.take()
+					if senderGone && !changed {
+						slog.Error("database publication feed stopped")
+						cancelToken(cancellation)
+						return true
+					}
+					if changed {
+						state.publishRevision()
+					}
+				case <-revisions.ChangedReady():
+					if err := revisions.Changed(cancellation); err != nil {
+						return true
+					}
+				case <-profileUpdates.ChangedReady():
+					if err := profileUpdates.Changed(cancellation); err != nil {
+						return true
+					}
+					staged = nil
+				case <-refresh:
+					return refreshDaemonConfiguration(cancellation, state, inputs, &auth, &authProfiles, &staged, removedTasks, removedInflight)
+				}
+				return false
+			}()
+			if stopped {
+				return struct{}{}
+			}
+		}
+	})
+}
+
+// refresherStagedSources is the credential sources the refresher observed for
+// one set of worker inputs.
+type refresherStagedSources struct {
+	inputs *pollableWorkerInputs
+	staged sessionruntime.StagedCredentialSessions
+}
+
+// refreshDaemonConfiguration is the `refresh.tick()` arm of the target
+// refresher: observe the staged credentials, re-read the configuration and the
+// recent launch, and install them. It reports whether the refresher stops.
+func refreshDaemonConfiguration(
+	cancellation context.Context,
+	state *RuntimeState,
+	inputs *pollableWorkerInputs,
+	auth *providerAuthCache,
+	authProfiles **map[string]core.HarnessProfile,
+	stagedSources **refresherStagedSources,
+	removedTasks *sessionruntime.JoinSet[string],
+	removedInflight map[string]struct{},
+) (stop bool) {
+	wakes := state.sessionManager.CredentialWakes
+	observed, joinErr, cancelled := awaitBlocking(cancellation, func() sessionruntime.StagedCredentialSessions {
+		return inputs.stagedCredentialsWithCache(wakes, cancellation, true)
+	})
+	if cancelled {
+		return true
+	}
+	if joinErr != nil {
+		slog.Error("credential staging observation stopped", "error", joinErr)
+		cancelToken(cancellation)
+		return true
+	}
+	inactivity := state.configMutation.Lock()
+	defer state.configMutation.Unlock()
+	cache := cloneProviderAuthCache(*auth)
+	type refreshedConfiguration struct {
+		config        core.Config
+		cache         providerAuthCache
+		recentChanged bool
+	}
+	refreshed, joinErr, cancelled := awaitBlocking(cancellation, func() sessionruntime.Result[refreshedConfiguration] {
+		config, err := core.ConfigLoad()
+		if err != nil {
+			return sessionruntime.Result[refreshedConfiguration]{Err: err}
+		}
+		recentChanged, err := func() (bool, error) {
+			// Serialize the cache refresh with create's persisted write so
+			// a refresh cannot reinstall an older file snapshot.
+			state.recentLaunchUpdate.Lock()
+			defer state.recentLaunchUpdate.Unlock()
+			preferences, err := core.GoPreferencesLoad(core.GoPreferencesPath())
+			if err != nil {
+				return false, err
+			}
+			recent := preferences.Recent
+			return state.recentLaunch.SendIfModified(func(held **core.RecentLaunch) bool {
+				if sharedValuesEqual(*held, recent) {
+					return false
+				}
+				*held = recent
+				return true
+			}), nil
+		}()
+		if err != nil {
+			return sessionruntime.Result[refreshedConfiguration]{Err: err}
+		}
+		cache.refresh(&config)
+		return sessionruntime.Result[refreshedConfiguration]{Value: refreshedConfiguration{config: config, cache: cache, recentChanged: recentChanged}}
+	})
+	if cancelled {
+		return true
+	}
+	switch {
+	case joinErr != nil:
+		slog.Error("daemon configuration reader failed", "error", joinErr)
+		cancelToken(cancellation)
+		return true
+	case refreshed.Err != nil:
+		slog.Warn("could not refresh daemon configuration", "error", alternateText(refreshed.Err))
+		return false
+	}
+	config, cache, recentChanged := refreshed.Value.config, refreshed.Value.cache, refreshed.Value.recentChanged
+	state.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
+	*stagedSources = &refresherStagedSources{inputs: inputs, staged: observed}
+	*auth = cache
+	profiles := config.Profiles
+	*authProfiles = &profiles
+	reviewConfig := state.reviewConfig.Lock()
+	*reviewConfig = core.DeepClone(config.Review)
+	state.reviewConfig.Unlock()
+	changed := withOwner(state, func(owner *runtimeStateOwner) bool {
+		changed := !core.ValueEqual(owner.controller().Config, config)
+		owner.installConfig(config)
+		return changed
+	})
+	if changed || recentChanged {
+		state.publishRevision()
+	}
+	enqueueRemovedHosts(state, removedTasks, removedInflight)
+	return false
+}
+
+// startInterval is `tokio::time::interval(period)` with
+// `MissedTickBehavior::Delay`: the first tick is ready at once, then one comes
+// every period, and a tick the loop was too slow to take is not repeated.
+// stop ends the interval.
+func startInterval(period time.Duration) (ticks <-chan struct{}, stop func()) {
+	out := make(chan struct{}, 1)
+	out <- struct{}{}
+	ticker := time.NewTicker(period)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-ticker.C:
+				select {
+				case out <- struct{}{}:
+				default:
+				}
+			case <-done:
+				ticker.Stop()
+				return
+			}
+		}
+	}()
+	var stopped bool
+	return out, func() {
+		if !stopped {
+			stopped = true
+			close(done)
+		}
+	}
+}

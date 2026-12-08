@@ -25,11 +25,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
-type mirrorBuild = struct {
-	V0 string
-	V1 string
-}
-
 func TestSessionMirrorSweepKeepsReferencedBuilds(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"keep", "old", core.SessionMirrorLiveDir} {
