@@ -7761,15 +7761,18 @@ impl SshContainerHost {
         use std::os::unix::fs::PermissionsExt;
 
         let root = tempfile::tempdir().unwrap();
-        let write_script = |path: &Path, body: &str| {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        // The fake `podman` is exec'd by the code under test, and its name is
+        // looked up on `PATH`. Never exec a file this multi-threaded test just
+        // wrote: a concurrent fork keeps it busy (ETXTBSY), and the shell then
+        // falls through to the real `podman`.
         let fake_bin = root.path().join("fake-bin");
-        write_script(&fake_bin.join("podman"), FAKE_PODMAN);
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        mj_core::test_hooks::install_script_only_fake(&fake_bin, "podman", FAKE_PODMAN);
+        // The host `mbx` is data: the code under test copies it.
         let host_mbx = root.path().join("host/bin/mbx");
-        write_script(&host_mbx, &format!("#!/bin/sh\necho 'mbx {mbx_version}'\n"));
+        std::fs::create_dir_all(host_mbx.parent().unwrap()).unwrap();
+        std::fs::write(&host_mbx, format!("#!/bin/sh\necho 'mbx {mbx_version}'\n")).unwrap();
+        std::fs::set_permissions(&host_mbx, std::fs::Permissions::from_mode(0o755)).unwrap();
         let worker_root = root
             .path()
             .join("hel/workers/0123456789abcdef0123456789abcdef");
