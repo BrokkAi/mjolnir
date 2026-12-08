@@ -14,6 +14,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -2025,35 +2026,387 @@ type activeChildSummary struct {
 }
 
 func orchestratorActiveChildrenSync(orchestratorID string) ([]activeChildSummary, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs orchestrator_active_children_sync")
+	children, err := store.ListSubagents(orchestratorID)
+	if err != nil {
+		return nil, err
+	}
+	pendingFinished, err := store.PendingSubagentFinishedChildren(orchestratorID)
+	if err != nil {
+		return nil, err
+	}
+	state, err := store.LoadState()
+	if err != nil {
+		return nil, err
+	}
+	var active []activeChildSummary
+	for _, child := range children {
+		if child.Kind != core.SubagentKindWorker {
+			continue
+		}
+		session, found := state.Sessions.Get(child.ChildSessionID)
+		hasLiveWorker := found && session.State.HasLiveWorker()
+		_, hasPendingFinish := pendingFinished[child.ChildSessionID]
+		if hasLiveWorker || hasPendingFinish {
+			active = append(active, activeChildSummary{ChildSessionID: child.ChildSessionID, TaskName: child.TaskName})
+		}
+	}
+	return active, nil
 }
 
 func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestratorID string) ([]activeChildSummary, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::orchestrator_active_children")
+	return apiBlocking(ctx, "load orchestrator active children", func() ([]activeChildSummary, error) {
+		return orchestratorActiveChildrenSync(orchestratorID)
+	})
 }
 
 func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (reconciled, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reconcile_children")
+	reconciledChildren := reconciled{children: map[string]childDisposition{}}
+	if a.exports.CloseIsRequested(parentID) {
+		reconciledChildren.parentClosing = true
+		return reconciledChildren, nil
+	}
+	inputs, children, err := a.notificationChildren(ctx, parentID)
+	if err != nil {
+		return reconciled{}, err
+	}
+	// Each child has one of a few ends here: not news (and why), not seen as
+	// finished, held for its facts, or its finish is reported (by an earlier
+	// reconcile or by this one). Whatever its finish, every message to a
+	// child that is news and failed is a notice of its own.
+	//
+	// A finish is decided without the parent's actor: its report waits in
+	// the durable outbox, and a child's park must not wait on the parent
+	// (3c8973b87). Failed deliveries are decided only from a parent queue
+	// that was read: an unread queue holds failures that are not absent.
+	var ready []notificationChildSnapshot
+	var failures []store.FailedDeliveryNotice
+	for index := range children {
+		child := &children[index]
+		id := child.relation.ChildSessionID
+		var disposition childDisposition
+		switch {
+		case child.relation.Kind == core.SubagentKindReviewer:
+			disposition = childDispositionNotNews{value: "a reviewer is reported by its review"}
+		case a.exports.CloseIsRequested(id):
+			disposition = childDispositionNotNews{value: "a close of the child was requested"}
+		case child.state == "stopping" || child.state == "stopped":
+			disposition = childDispositionNotNews{value: "the child is stopping or stopped"}
+		case a.exports.ChildReview(ctx, id).holds():
+			// A child whose review is open is still pending: it may end
+			// turns while it waits, and handback refuses until the verdict.
+			disposition = childDispositionNotNews{value: "the child awaits its review's verdict"}
+		default:
+			if child.relation.Orchestrator {
+				active, err := a.orchestratorActiveChildren(ctx, id)
+				if err != nil {
+					return reconciled{}, err
+				}
+				if len(active) != 0 {
+					reconciledChildren.children[id] = childDispositionNotNews{value: "the orchestrator awaits its sub-agents"}
+					continue
+				}
+			}
+			if inputs.QueueKnown() {
+				for failed := range inputs.FailedDeliveries(id) {
+					notice, err := failedDeliveryNotice(&inputs, child, &failed)
+					if err != nil {
+						return reconciled{}, err
+					}
+					failures = append(failures, notice)
+				}
+			}
+			// A queued handback holds only the finish, and only as "not
+			// finished yet": its report is still to come, so completion
+			// retries the park rather than settling the child, while failed
+			// messages to the child are reported as usual.
+			handbackPending := false
+			if child.identity != nil && !finishIdentityEqual(child.relation.ReportedFinish, child.identity) {
+				handbackPending, err = a.childHandbackPending(ctx, id)
+				if err != nil {
+					return reconciled{}, err
+				}
+			}
+			switch {
+			case handbackPending, child.identity == nil:
+				disposition = childDispositionNotFinished{}
+			case finishIdentityEqual(child.relation.ReportedFinish, child.identity):
+				disposition = childDispositionReported{}
+			default:
+				ready = append(ready, *child)
+				continue
+			}
+		}
+		reconciledChildren.children[id] = disposition
+	}
+	// A marker stored before #1459 can hold this very finish with a failed
+	// delivery folded into it. Its own report row says so, whatever the
+	// parent's queue shows now.
+	var folded []store.FoldedMarkerCandidate
+	for _, child := range ready {
+		reported := child.relation.ReportedFinish
+		if reported == nil || reported.Kind != core.SubagentFinishIdentityTerminal || reported.Detail == nil || child.identity == nil {
+			continue
+		}
+		folded = append(folded, store.FoldedMarkerCandidate{Child: child.relation.ChildSessionID, Reported: *reported, Finish: *child.identity})
+	}
+	if len(folded) != 0 {
+		told, err := apiBlocking(ctx, "recognize finishes told before #1459", func() (map[string]struct{}, error) {
+			return store.FinishesToldByFoldedMarkers(parentID, folded)
+		})
+		if err != nil {
+			return reconciled{}, err
+		}
+		ready = slices.DeleteFunc(ready, func(child notificationChildSnapshot) bool {
+			id := child.relation.ChildSessionID
+			_, alreadyTold := told[id]
+			if alreadyTold {
+				reconciledChildren.children[id] = childDispositionReported{}
+			}
+			return alreadyTold
+		})
+	}
+	// A child's worker may already have delivered a completed turn's
+	// report straight to a colocated parent. A confirmed clean finish is
+	// recorded as an already-accepted outbox row (nothing is re-sent); a
+	// finish whose unanswered messages the parent has not been told about
+	// gets a distinct correction key. A finish that may already have
+	// reached the parent over the peer socket before the daemon observed
+	// its receipt also gets the correction, never the plain key.
+	localFinishes := store.LocalFinishReconcile{Confirmed: map[string]uint64{}, PeerDeliveryPossible: map[string]struct{}{}}
+	for _, child := range ready {
+		identity := child.identity
+		if identity == nil {
+			continue
+		}
+		if child.state != "completed" || child.relation.Kind != core.SubagentKindWorker || child.relation.Orchestrator {
+			continue
+		}
+		if identity.Kind != core.SubagentFinishIdentityTurn {
+			continue
+		}
+		completedOrdinal := identity.CompletedOrdinal
+		id := child.relation.ChildSessionID
+		var operational *core.RelayOperationalState
+		handle, found, err := a.SessionHandle(ctx, id)
+		if err != nil {
+			return reconciled{}, err
+		}
+		if found {
+			if view := handle.View(); view.Snapshot != nil {
+				held := *view.Snapshot.Operational.Get()
+				operational = &held
+			}
+		}
+		peerDeliveryPossible := operational == nil || operational.RelayProtocolVersion == nil ||
+			*operational.RelayProtocolVersion >= core.RelayColocatedP2PProtocol
+		var confirmed *uint64
+		if operational != nil {
+			for _, receipt := range operational.LocallyReportedFinishes {
+				if receipt.CompletedOrdinal == completedOrdinal && finishIdentityEqual(&receipt.Identity, identity) &&
+					receipt.EventKey == core.SubagentReportKey(parentID, id, identity) && receipt.ParentAcceptedOrdinal != nil {
+					confirmed = receipt.ParentAcceptedOrdinal
+					break
+				}
+			}
+		}
+		if confirmed != nil {
+			// Requiring the parent's acceptance ordinal guarantees an
+			// incomplete receipt can neither bypass nor wedge the
+			// parent-turn parking gate.
+			localFinishes.Confirmed[id] = *confirmed
+		} else if peerDeliveryPossible && len(child.progress.unansweredEventKeys) != 0 {
+			localFinishes.PeerDeliveryPossible[id] = struct{}{}
+		}
+	}
+	// Told failures stay listed until they leave the delivery window, so
+	// the store, not this snapshot, says which are news.
+	if len(failures) != 0 {
+		pending := failures
+		failures, err = apiBlocking(ctx, "find untold failed child messages", func() ([]store.FailedDeliveryNotice, error) {
+			return store.UntoldFailedDeliveries(parentID, pending)
+		})
+		if err != nil {
+			return reconciled{}, err
+		}
+	}
+	if len(ready) == 0 && len(failures) == 0 {
+		return reconciledChildren, nil
+	}
+	spans := make([]store.ChildAnswerSpan, 0, len(ready))
+	for index := range ready {
+		child := &ready[index]
+		var span *[2]uint64
+		if start, end, found := child.progress.reportSpan(); found {
+			span = &[2]uint64{start, end}
+		}
+		spans = append(spans, store.ChildAnswerSpan{SessionID: child.relation.ChildSessionID, Span: span})
+	}
+	reports := map[string]*string{}
+	if len(spans) != 0 {
+		reports, err = apiBlocking(ctx, "load finished child reports", func() (map[string]*string, error) {
+			return store.LoadChildAnswerMessages(spans)
+		})
+		if err != nil {
+			return reconciled{}, err
+		}
+	}
+	notifications := make([]store.SubagentFinishReport, 0, len(ready))
+	enqueued := make([]string, 0, len(ready))
+	for index := range ready {
+		child := &ready[index]
+		id := child.relation.ChildSessionID
+		enqueued = append(enqueued, id)
+		var output *string
+		if child.state == "completed" {
+			if delivered, ok := child.progress.Report.(core.ReportStateDelivered); ok {
+				message := delivered.Message
+				output = &message
+			} else {
+				switch selection := child.progress.reportView.(type) {
+				case childReportSelectionSelected:
+					if selection.value != nil {
+						output = selection.value.FinalMessage
+					}
+				case childReportSelectionUnloaded:
+					output = reports[id]
+					if output == nil {
+						output = child.output
+					}
+				}
+			}
+		} else {
+			output = child.output
+		}
+		oracle := child.relation.Kind == core.SubagentKindOracle
+		// The builder is for a plain completed report; #1717's unanswered
+		// mailbox events must go through `wait_agent_entry` to be named.
+		var entry *jsonvalue.Object
+		if !oracle && child.finished && child.state == "completed" && len(child.progress.unansweredEventKeys) == 0 {
+			source, found := reportSource(child.state, child.progress.Report)
+			if !found {
+				panic("completed report has a source")
+			}
+			report := core.BuildCompletedWorkerReport(core.CompletedWorkerReportInput{
+				ChildSessionID: id,
+				TaskName:       child.relation.TaskName,
+				ReportDir:      child.progress.ReportDir,
+				Output:         output,
+				ReportSource:   source,
+				Facts:          finishFacts(&child.progress),
+			})
+			value, err := serdeValue(report)
+			if err != nil {
+				return reconciled{}, err
+			}
+			entry = apiValueObject(value)
+		} else {
+			entry = apiValueObject(waitAgentEntry(id, child.state, output, child.finished, &child.progress, oracle))
+		}
+		entry.Set("child_name", liveChildName(child.record, child.relation.TaskName))
+		entry.Set("task_name", child.relation.TaskName)
+		inputs.Annotate(id, entry)
+		markParked(entry, child.record)
+		markPromptable(entry, child.state, &child.progress, child.record)
+		reportHasFacts := child.finished && !oracle
+		encoded, err := jsonvalue.Marshal(*entry)
+		if err != nil {
+			return reconciled{}, err
+		}
+		var report core.SubagentFinishedReport
+		if err := json.Unmarshal(encoded, &report); err != nil {
+			return reconciled{}, err
+		}
+		// What the child's worker observed when the turn ended is part of the
+		// outcome that ended it, so the report reads it from the same snapshot
+		// as the finish, and nothing waits on it.
+		if reportHasFacts {
+			facts := finishFacts(&child.progress)
+			report.Facts = &facts
+		}
+		if child.identity == nil {
+			panic("ready report has a finish identity")
+		}
+		notifications = append(notifications, store.SubagentFinishReport{Identity: *child.identity, Report: report})
+	}
+	pendingFailures := failures
+	if _, err := apiBlocking(ctx, "enqueue finished child reports", func() (struct{}, error) {
+		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, notifications, pendingFailures, localFinishes)
+	}); err != nil {
+		return reconciled{}, err
+	}
+	for _, id := range enqueued {
+		reconciledChildren.children[id] = childDispositionReported{}
+	}
+	return reconciledChildren, nil
 }
 
 // What `reconcile_children` would have said about a child it skipped:
 // one that is cleanly stopped, or that is not this parent's child at all.
 // The checks keep `reconcile_children`'s order.
 func (a *ApiBackend) unreconciledChildReport(ctx context.Context, parentID string, childID string) (childReport, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::unreconciled_child_report")
+	relation, found, err := a.ownedRelation(ctx, parentID, childID)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !found:
+		return childReportNotNews{value: "the child is not a worker of this parent"}, nil
+	case relation.Kind == core.SubagentKindReviewer:
+		return childReportNotNews{value: "a reviewer is reported by its review"}, nil
+	case a.exports.CloseIsRequested(childID):
+		return childReportNotNews{value: "a close of the child was requested"}, nil
+	}
+	return childReportNotNews{value: "the child is stopping or stopped"}, nil
 }
 
 // The child's relation when it belongs to this parent.
 func (a *ApiBackend) ownedRelation(ctx context.Context, parentID string, childID string) (core.SubagentRecord, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::owned_relation")
+	relation, err := apiBlocking(ctx, "read the child's relation", func() (*core.SubagentRecord, error) {
+		return store.LoadSubagent(childID)
+	})
+	if err != nil {
+		return core.SubagentRecord{}, false, err
+	}
+	if relation == nil || relation.ParentSessionID != parentID {
+		return core.SubagentRecord{}, false, nil
+	}
+	return *relation, true, nil
 }
 
 func (a *ApiBackend) requireOwnedChild(ctx context.Context, parentID string, childID string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::require_owned_child")
+	relation, found, err := a.ownedRelation(ctx, parentID, childID)
+	if err != nil {
+		return err
+	}
+	if !found || relation.Kind != core.SubagentKindWorker {
+		return fmt.Errorf("session %s does not belong to parent %s", childID, parentID)
+	}
+	return nil
 }
 
 func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, requestedID string) (string, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::resolve_owned_child")
+	return apiBlocking(ctx, "resolve sub-agent close target", func() (string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return "", err
+		}
+		childID, err := resolveSessionTarget(&loaded.State, targetResolutionScopeAgentChild{owner: parentID}, requestedID)
+		if err != nil {
+			return "", err
+		}
+		// The state snapshot omits relations with an unavailable parent.
+		relation, err := store.LoadSubagent(childID)
+		if err != nil {
+			return "", err
+		}
+		if relation != nil && relation.Kind.IsHiddenFromAgents() {
+			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+		}
+		if owned, found := loaded.State.Subagents.Get(childID); !found || owned.ParentSessionID != parentID || owned.Kind != core.SubagentKindWorker {
+			return "", fmt.Errorf("session %s does not belong to parent %s", requestedID, parentID)
+		}
+		return childID, nil
+	})
 }
 
 // Decide what a child that ended its turn owes before its report can go
@@ -2068,20 +2421,176 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 // it, and deciding from an older turn could skip a prompt the parent
 // needs.
 func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionID string, handbackTool bool, lastTurn *core.MaterializedTurnOutcome, liveness *core.Liveness, inFlight []string, turnImminentUntilMs *int64) (ReportNudge, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::remind_subagent_to_hand_back")
+	// A prompt already queued or running is the child's next task; its
+	// report supersedes this turn's. A queued hold follow-up stays judged:
+	// if the queue drops it, the next observation sends it again.
+	if handbackTool {
+		for _, id := range inFlight {
+			if _, _, isFollowUp := core.HoldFollowUpOf(id); isFollowUp {
+				return ReportNudgeFollowUpSent{}, nil
+			}
+		}
+	}
+	if !handbackTool || len(inFlight) != 0 {
+		return ReportNudgeNotOwed{}, nil
+	}
+	report, err := apiBlocking(ctx, "load sub-agent report", func() (core.SubagentReport, error) {
+		return store.LoadSubagentReport(childSessionID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	nowMs := core.EpochMillis()
+	state := core.ReportStateOf(handbackTool, &report, lastTurn, liveness, nil, nowMs)
+	var commandID string
+	var command core.RelayCommand
+	var followUpKind *core.HoldFollowUpKind
+	switch state := state.(type) {
+	case core.ReportStatePending:
+		if !state.Remind {
+			return ReportNudgePending{}, nil
+		}
+		commandID = core.HandbackReminderCommandID(lastTurn.CompletedOrdinal)
+		command = core.RelayCommandHandbackReminder{
+			CompletedCommandID: lastTurn.CommandID,
+			CompletedOrdinal:   lastTurn.CompletedOrdinal,
+			// Only a worker that knows the field may be sent it.
+			Running: a.reminderRunningLines(ctx, childSessionID, lastTurn),
+		}
+	case core.ReportStateHeld:
+		if state.FollowUp == nil {
+			return ReportNudgeHolding{RecheckAtMs: state.GiveUpAtMs}, nil
+		}
+		kind := *state.FollowUp
+		// A background task settled and the harness may already be
+		// starting the turn it answers with. A prompt sent now would
+		// race that turn: Kimi answers one with an empty EndTurn and
+		// runs its text only after its own turn, so the child would be
+		// woken twice and late. Wait for the turn to open, or for the
+		// window to end if it never does; the next observation, or
+		// the recheck the caller schedules, judges the hold again.
+		if kind == core.HoldFollowUpKindProcessesExited && turnImminentUntilMs != nil && nowMs < *turnImminentUntilMs {
+			return ReportNudgeHolding{RecheckAtMs: *turnImminentUntilMs}, nil
+		}
+		running := []string{}
+		if kind == core.HoldFollowUpKindGiveUp {
+			running = state.WaitingOn
+		}
+		commandID = core.HoldFollowUpCommandID(kind, lastTurn.CompletedOrdinal)
+		command = core.RelayCommandHoldFollowUp{
+			CompletedCommandID: lastTurn.CommandID,
+			CompletedOrdinal:   lastTurn.CompletedOrdinal,
+			Kind:               kind,
+			Running:            running,
+		}
+		followUpKind = &kind
+	default:
+		return ReportNudgeNotOwed{}, nil
+	}
+	isFollowUp := followUpKind != nil
+	submit := func() error {
+		handle, err := a.sessions.Session(ctx, childSessionID)
+		if err != nil {
+			return fmt.Errorf("session %s is not running: %w", childSessionID, err)
+		}
+		_, err = handle.Submit(ctx, commandID, command)
+		return err
+	}
+	submitted := submit()
+	forCommandID := lastTurn.CommandID
+	if submitted == nil {
+		if isFollowUp {
+			return ReportNudgeFollowUpSent{}, nil
+		}
+		reminder := core.HandbackReminder{
+			CommandID:    commandID,
+			ForCommandID: forCommandID,
+			SentAtMs:     core.EpochMillis(),
+		}
+		if _, err := apiBlocking(ctx, "record handback reminder", func() (struct{}, error) {
+			return struct{}{}, store.RecordHandbackReminder(childSessionID, &reminder)
+		}); err != nil {
+			return nil, err
+		}
+		return ReportNudgePending{}, nil
+	}
+	// The worker rechecks a processes-exited wake against its own
+	// task inventory; the observation that decided the wake can
+	// predate the settle it answers. When the wake was refused as
+	// "not now" (unconfirmed, so not a definite stale refusal) and
+	// the worker's live view still expects its own turn, wait for
+	// the window to end instead of retrying on a failure timer.
+	var unconfirmed client.DeliveryUnconfirmed
+	if followUpKind != nil && *followUpKind == core.HoldFollowUpKindProcessesExited && errors.As(submitted, &unconfirmed) {
+		if recheckAtMs, found := a.liveTurnImminentUntilMs(ctx, childSessionID); found {
+			return ReportNudgeHolding{RecheckAtMs: recheckAtMs}, nil
+		}
+	}
+	if errors.As(submitted, &unconfirmed) {
+		// Retry the same guarded command and retained receipt. A lost
+		// acknowledgement does not prove the prompt was refused.
+		return nil, submitted
+	}
+	if isFollowUp {
+		// Only the worker's own refusal says the completion is no
+		// longer current. Anything else (a worker that cannot take
+		// a prompt right now, a session that is not running, a
+		// transport error) did not decide anything: the child stays
+		// held and the loop retries with backoff.
+		var refused client.Refused
+		if !errors.As(submitted, &refused) {
+			return nil, fmt.Errorf("could not prompt a held sub-agent: %w", submitted)
+		}
+		slog.Info("a held sub-agent moved on before its follow-up; its last turn is reported", "child_session_id", childSessionID, "error", errorChainText(submitted))
+		if _, err := apiBlocking(ctx, "record refused hold follow-up", func() (struct{}, error) {
+			return struct{}{}, store.RecordHandbackReminderFailed(childSessionID, forCommandID)
+		}); err != nil {
+			return nil, err
+		}
+		return ReportNudgeNotOwed{}, nil
+	}
+	slog.Warn("could not prompt a sub-agent to hand back its report", "child_session_id", childSessionID, "error", errorChainText(submitted))
+	// Its last message stands as its report when the reminder fails.
+	if _, err := apiBlocking(ctx, "record failed handback reminder", func() (struct{}, error) {
+		return struct{}{}, store.RecordHandbackReminderFailed(childSessionID, forCommandID)
+	}); err != nil {
+		return nil, err
+	}
+	return ReportNudgeNotOwed{}, nil
 }
 
 // The worker's own answer, read now, to whether a harness turn of its own
 // may be about to open. A submitted wake can be refused on that fact
 // before the observation that decided the wake caught up with it.
 func (a *ApiBackend) liveTurnImminentUntilMs(ctx context.Context, childSessionID string) (int64, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::live_turn_imminent_until_ms")
+	handle, found, err := a.SessionHandle(ctx, childSessionID)
+	if err != nil || !found {
+		return 0, false
+	}
+	view := handle.View()
+	if view.Snapshot == nil || !view.Connected {
+		return 0, false
+	}
+	return sessionruntime.TurnImminentUntilMs(view.Snapshot.Operational.Get(), core.EpochMillis())
 }
 
 // The processes a handback reminder names, for a child whose worker can
 // carry them (relay protocol 67 or later).
 func (a *ApiBackend) reminderRunningLines(ctx context.Context, childSessionID string, lastTurn *core.MaterializedTurnOutcome) []string {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reminder_running_lines")
+	if lastTurn.WorkFacts == nil {
+		return []string{}
+	}
+	supported := false
+	if handle, found, err := a.SessionHandle(ctx, childSessionID); err == nil && found {
+		if snapshot := handle.View().Snapshot; snapshot != nil {
+			version := snapshot.Operational.Get().RelayProtocolVersion
+			supported = version != nil && *version >= core.RelayWorkLivenessProtocol
+		}
+	}
+	if supported {
+		return core.RunningProcessLines(lastTurn.WorkFacts)
+	}
+	return []string{}
 }
 
 // Whether the park of a child that was just reported waits for its
@@ -2095,26 +2604,68 @@ func (a *ApiBackend) reminderRunningLines(ctx context.Context, childSessionID st
 // A parent that is not running, or a child whose processes are gone,
 // opens the gate.
 func (a *ApiBackend) ParkWaitsForParentTurn(ctx context.Context, parentSessionID string, childSessionID string, completedOrdinal uint64, liveness *core.WorkLiveness) (bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::park_waits_for_parent_turn")
+	if liveness == nil || liveness.CompletedOrdinal != completedOrdinal || liveness.Alive == 0 {
+		return false, nil
+	}
+	if record, found := a.exports.SessionRecord(parentSessionID); !found || record.State != core.SessionStateRunning {
+		return false, nil
+	}
+	mail, err := apiBlocking(ctx, "load child report mail", func() (*store.ReportMail, error) {
+		return store.LoadReportMail(parentSessionID, childSessionID)
+	})
+	if err != nil {
+		return false, err
+	}
+	if mail == nil {
+		return false, nil
+	}
+	handle, found, err := a.SessionHandle(ctx, parentSessionID)
+	if err != nil {
+		return false, err
+	}
+	var parent *core.ManagedSessionSnapshot
+	if found {
+		parent = handle.View().Snapshot
+	}
+	return !reportTurnEnded(mail.Key, mail.AcceptedOrdinal, parent), nil
 }
 
 // Return the worker's atomic idle reservation outcome. The coordinator
 // retains a busy park separately from the already delivered notice.
 func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string) (controller.ParkOutcome, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::park_subagent")
+	return a.exports.ParkSubagent(ctx, childSessionID)
 }
 
 // Refuse an export that needs the target when the session no longer has
 // one. The record drops its locator on stop, so this is the honest answer
 // rather than a command that cannot be addressed anywhere.
 func (a *ApiBackend) requireLiveTarget(sessionID string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::require_live_target")
+	record, found := a.exports.SessionRecord(sessionID)
+	if !found {
+		return server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+	}
+	if record.Target == nil {
+		return server.ExportErrorRefused{Message: fmt.Sprintf("session %s has no live target; resume it first", sessionID)}
+	}
+	return nil
 }
 
 // Refuse a push while the agent is still working. A push mid-turn would
 // publish a tree the agent is in the middle of changing.
 func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::require_idle_turn")
+	handle, err := a.sessions.Session(ctx, sessionID)
+	if err != nil {
+		return nil
+	}
+	snapshot := handle.View().Snapshot
+	if snapshot == nil {
+		return nil
+	}
+	_, running := snapshot.Materialized.Execution.(core.MaterializedExecutionStateRunning)
+	if running || snapshot.Materialized.ActiveTurn != nil {
+		return server.ExportErrorRefused{Message: "this session is running a turn; cancel or wait for it before pushing"}
+	}
+	return nil
 }
 
 // Whether a session in this state may have a worker running its turn.
