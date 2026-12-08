@@ -5068,6 +5068,23 @@ fn a_windows_session_runs_in_the_selected_checkout_and_says_what_that_lacks_once
     );
     drop(scripts);
 
+    // A starting branch or base needs a clone, so a session that carries one
+    // is refused, not run in the wrong revision.
+    for (branch, base) in [(Some("topic"), None), (None, Some("main"))] {
+        let record = controller.state.sessions.get_mut(&session.id).unwrap();
+        record.launch_branch = branch.map(str::to_owned);
+        record.launch_base = base.map(str::to_owned);
+        let error = controller
+            .plan_managed_raw_worktree(&session.id, &host)
+            .err()
+            .expect("a starting revision is refused")
+            .to_string();
+        assert!(error.contains("`branch` and `base`"), "{error}");
+    }
+    let record = controller.state.sessions.get_mut(&session.id).unwrap();
+    record.launch_branch = None;
+    record.launch_base = None;
+
     // An explicit managed clone is refused, naming the issue.
     controller
         .state

@@ -47,6 +47,43 @@ pub fn is_absolute_on_host_or_target(path: &Path) -> bool {
     path.is_absolute() || is_absolute(path)
 }
 
+/// The final name of a project path. A drive path splits on both `/` and `\`
+/// on every controller, where `Path::file_name` would not on a POSIX one;
+/// a drive root has none.
+pub fn project_file_name(path: &Path) -> Option<String> {
+    if !is_windows_absolute(path) {
+        return path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+    }
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    let name = &trimmed[trimmed.rfind(['/', '\\'])? + 1..];
+    (trimmed.len() > 2).then(|| name.to_owned())
+}
+
+/// The parent of a project path. A drive path is cut at its last `/` or `\`
+/// on every controller and keeps its root: the parent of `D:/.git` is `D:/`,
+/// and a drive root has no parent.
+pub fn project_parent(path: &Path) -> Option<PathBuf> {
+    if !is_windows_absolute(path) {
+        return path.parent().map(Path::to_path_buf);
+    }
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.len() <= 2 {
+        return None;
+    }
+    let cut = trimmed.rfind(['/', '\\'])?;
+    let prefix = &trimmed[..cut];
+    Some(PathBuf::from(if prefix.len() == 2 {
+        // `D:` alone is not a root: keep the separator.
+        &trimmed[..=cut]
+    } else {
+        prefix
+    }))
+}
+
 /// [`is_absolute_on_host_or_target`], or a Windows drive path: for the paths of
 /// a project, which may live on a Windows SSH target whatever this controller is.
 pub fn is_project_absolute(path: &Path) -> bool {
@@ -333,5 +370,40 @@ mod posix_controller_tests {
                 "{source}"
             );
         }
+    }
+}
+
+// A Windows host's Git prints drive paths with `/`, and a repository can sit at a
+// drive root; the helpers read them the same on every controller.
+#[cfg(test)]
+mod project_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_path_keeps_its_root_and_reads_both_separators() {
+        for (path, parent, name) in [
+            ("D:/repo/.git", Some("D:/repo"), Some(".git")),
+            (r"D:\repo\.git", Some(r"D:\repo"), Some(".git")),
+            ("D:/.git", Some("D:/"), Some(".git")),
+            (r"D:\.git", Some(r"D:\"), Some(".git")),
+            ("D:/repo/sub/", Some("D:/repo"), Some("sub")),
+            ("D:/repo", Some("D:/"), Some("repo")),
+            ("D:/", None, None),
+            (r"D:\", None, None),
+            ("D://", None, None),
+            ("/srv/repo/.git", Some("/srv/repo"), Some(".git")),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(
+                project_parent(path).as_deref(),
+                parent.map(Path::new),
+                "{path:?}"
+            );
+            assert_eq!(project_file_name(path).as_deref(), name, "{path:?}");
+        }
+        // A parent that is a drive root is still a project path.
+        assert!(is_project_absolute(
+            &project_parent(Path::new("D:/.git")).unwrap()
+        ));
     }
 }

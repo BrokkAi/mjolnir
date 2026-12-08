@@ -482,6 +482,12 @@ impl Controller {
                 )
                 .into());
             }
+            if session.launch_branch.is_some() || session.launch_base.is_some() {
+                return Err(mj_core::refusal::Refusal::unusable(
+                    "`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)",
+                )
+                .into());
+            }
             self.validate_existing_project_directory(
                 &session,
                 &session.target_template_id,
