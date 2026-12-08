@@ -13,7 +13,15 @@
 package controller
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"iter"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -36,21 +44,55 @@ type CheckpointExportErrorFailed struct {
 func (CheckpointExportErrorRefused) isCheckpointExportError() {}
 func (CheckpointExportErrorFailed) isCheckpointExportError()  {}
 
+// Both variants are `error`s in Go, so a function returns them as the error
+// it fails with and a caller finds the variant with errors.As. Rust's enum has
+// no Display; a refusal reads as its reason and a failure as its cause.
+func (e CheckpointExportErrorRefused) Error() string { return e.Value }
+func (e CheckpointExportErrorFailed) Error() string  { return e.Value.Error() }
+func (e CheckpointExportErrorFailed) Unwrap() error  { return e.Value }
+
 // Rust: `From::from` for `CheckpointExportError`.
 func CheckpointExportErrorFromError(errorArg error) CheckpointExportError {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs CheckpointExportError::from")
+	return CheckpointExportErrorFailed{Value: errorArg}
 }
 
 // Rust: `From::from` for `CheckpointExportError`.
 func CheckpointExportErrorFromSessionExportError(errorArg checkpoint.SessionExportError) CheckpointExportError {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs CheckpointExportError::from")
+	switch errorArg := errorArg.(type) {
+	case checkpoint.SessionExportErrorRefused:
+		return CheckpointExportErrorRefused{Value: string(errorArg)}
+	case checkpoint.SessionExportErrorFailed:
+		return CheckpointExportErrorFailed{Value: errorArg.Err}
+	}
+	panic(fmt.Sprintf("unknown session export error %T", errorArg))
+}
+
+// exportFailed is `CheckpointExportError::Failed(error)` as the error a
+// function returns.
+func exportFailed(err error) error {
+	return CheckpointExportErrorFailed{Value: err}
+}
+
+// exportRefused is `CheckpointExportError::Refused(reason)` as the error a
+// function returns.
+func exportRefused(reason string) error {
+	return CheckpointExportErrorRefused{Value: reason}
+}
+
+// sessionExportFailure is the `?` that turns a SessionExportError into a
+// CheckpointExportError, or nil when the export succeeded.
+func sessionExportFailure(err checkpoint.SessionExportError) error {
+	if err == nil {
+		return nil
+	}
+	return CheckpointExportErrorFromSessionExportError(err).(error)
 }
 
 // Whether an export must come from the stored checkpoint because the session
 // has no checkout to read. A stopped session can keep a locator while its
 // cleanup is deferred; its checkpoint is still the only copy of its work.
 func ExportReadsCheckpoint(record *core.SessionRecord) bool {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs export_reads_checkpoint")
+	return record.Target == nil || record.State == core.SessionStateStopped
 }
 
 // A session's primary repository rebuilt from its checkpoint in a temporary
@@ -66,6 +108,15 @@ type ScratchCheckout struct {
 	RecordedBase *string
 }
 
+// Close removes the scratch directory, as Rust drops its `TempDir`. The owner
+// of a checkout calls it once it is done with the checkout.
+func (s *ScratchCheckout) Close() error {
+	if s.directory == "" {
+		return nil
+	}
+	return os.RemoveAll(s.directory)
+}
+
 // Verify the session's stored checkpoint and restore its primary repository
 // into a scratch checkout.
 //
@@ -78,7 +129,11 @@ type ScratchCheckout struct {
 // verification, pack spooling and each Git command run through it. The
 // executor is cloned into the archive reader's cancellation probe.
 func MaterializeScratchCheckout(record *core.SessionRecord, executor core.CommandExecutor) (ScratchCheckout, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs materialize_scratch_checkout")
+	prepared, err := verifyCheckpoint(record, executor)
+	if err != nil {
+		return ScratchCheckout{}, err
+	}
+	return materializeVerified(record, executor, &prepared)
 }
 
 // A stored checkpoint whose archive has been read and checked, with its
@@ -91,11 +146,88 @@ type verifiedCheckpoint struct {
 }
 
 func verifyCheckpoint(record *core.SessionRecord, executor core.CommandExecutor) (verifiedCheckpoint, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs verify_checkpoint")
+	sessionID := record.ID
+	stored := record.Checkpoint
+	if stored == nil {
+		return verifiedCheckpoint{}, exportRefused(fmt.Sprintf("session %s has no checkpoint to export from", sessionID))
+	}
+	if info, err := os.Stat(stored.ArchivePath); err != nil || !info.Mode().IsRegular() {
+		return verifiedCheckpoint{}, exportRefused(fmt.Sprintf("the checkpoint archive for session %s is missing at %s", sessionID, stored.ArchivePath))
+	}
+	cancel := checkpoint.ArchivePurgeCancel(executor.CancellationRequested)
+	verified, err := verifyResumeCheckpointUnless(sessionID, stored, cancel)
+	if err != nil {
+		return verifiedCheckpoint{}, exportFailed(err)
+	}
+	primary, err := primaryRepository(&verified.Manifest)
+	if err != nil {
+		return verifiedCheckpoint{}, err
+	}
+	if primary.Metadata.PlainDirectory {
+		return verifiedCheckpoint{}, exportRefused("this session's project is a directory without a committed Git checkout, so its checkpoint holds no Git work to export")
+	}
+	return verifiedCheckpoint{verified: verified, primary: *primary, cancel: cancel}, nil
 }
 
 func materializeVerified(record *core.SessionRecord, executor core.CommandExecutor, checkpointArg *verifiedCheckpoint) (ScratchCheckout, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs materialize_verified")
+	verified := &checkpointArg.verified
+	primary := &checkpointArg.primary
+	originDelta := primary.Metadata.OriginDelta
+	switch {
+	case originDelta != nil && originDelta.HistoryCutoff:
+		return ScratchCheckout{}, exportRefused("this session's checkpoint covers a history-cutoff checkout, which cannot be rebuilt outside its workspace without fetching later history; resume the session and export from there")
+	case originDelta != nil && originDelta.OriginURL == nil:
+		return ScratchCheckout{}, exportRefused("this session's checkpoint has no Git origin to rebuild its work from: the raw checkout stayed in place on its original target, so resume the session there and export from it")
+	case originDelta == nil && len(verified.Manifest.Repositories) != 1:
+		return ScratchCheckout{}, exportRefused("this older checkpoint holds several repositories and cannot be rebuilt for export; resume the session and export from there")
+	}
+	// Restore reads one repository, so give it a manifest that names only the
+	// primary. The payload list stays whole; the restore looks payloads up by
+	// path and role.
+	manifest := verified.Manifest
+	manifest.Repositories = []core.RepositoryManifest{*primary}
+
+	directory, err := os.MkdirTemp("", "mj-export-")
+	if err != nil {
+		return ScratchCheckout{}, exportFailed(fmt.Errorf("create the scratch checkout directory: %w", err))
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			_ = os.RemoveAll(directory)
+		}
+	}()
+	topLevel := filepath.Join(directory, "checkout")
+	worktree := scratchWorktree(record, directory, topLevel, &primary.Metadata)
+	var restoreErr error
+	if originDelta != nil {
+		outcome, err := restoreManagedCloneOriginDelta(executor, &worktree, verified.ArchivePath, &manifest)
+		switch {
+		case err != nil:
+			restoreErr = err
+		default:
+			if _, restored := outcome.(managedCloneRestoreOutcomeRestoredLocally); !restored {
+				restoreErr = errors.New("the scratch checkout was seeded for a remote restore")
+			}
+		}
+	} else {
+		_, restoreErr = restoreLegacyWorktreeAsManagedClone(executor, &worktree, verified.ArchivePath, &manifest, checkpointArg.cancel)
+	}
+	if restoreErr != nil {
+		return ScratchCheckout{}, exportFailed(fmt.Errorf("rebuild the session's checkout from its checkpoint on this host; if its origin or source repository is not reachable from here, resume the session and export from there: %w", restoreErr))
+	}
+	var recordedBase *string
+	if record.ManagedWorktree != nil && record.ManagedWorktree.BaseCommit != nil {
+		base := *record.ManagedWorktree.BaseCommit
+		recordedBase = &base
+	}
+	kept = true
+	return ScratchCheckout{
+		directory:    directory,
+		TopLevel:     topLevel,
+		Metadata:     primary.Metadata,
+		RecordedBase: recordedBase,
+	}, nil
 }
 
 // A patch of the session's tracked work and what it is relative to.
@@ -114,17 +246,67 @@ type CheckpointPatch struct {
 // recorded neither is compared with its saved `HEAD`, and the notice says so
 // because commits the session made are then not in the patch.
 func ExportCheckpointPatch(record *core.SessionRecord, executor core.CommandExecutor) (CheckpointPatch, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs checkpoint_patch")
+	scratch, err := MaterializeScratchCheckout(record, executor)
+	if err != nil {
+		return CheckpointPatch{}, err
+	}
+	defer scratch.Close()
+	patch, err := patchFromScratch(&scratch, executor)
+	if err != nil {
+		return CheckpointPatch{}, exportFailed(err)
+	}
+	return patch, nil
 }
 
 // The launch bases a scratch checkout offers, best first: the one the session
 // record names, then the one the checkpoint recorded.
 func baseCandidates(scratch *ScratchCheckout) iter.Seq[string] {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs base_candidates")
+	return func(yield func(string) bool) {
+		if scratch.RecordedBase != nil && !yield(*scratch.RecordedBase) {
+			return
+		}
+		if scratch.Metadata.BaseCommit != "" {
+			yield(scratch.Metadata.BaseCommit)
+		}
+	}
 }
 
 func patchFromScratch(scratch *ScratchCheckout, executor core.CommandExecutor) (CheckpointPatch, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs patch_from_scratch")
+	git := executorGitLocal(executor)
+	var unavailable *string
+	for base := range baseCandidates(scratch) {
+		available, err := checkpoint.ManagedBaseIsAvailable(&git, scratch.TopLevel, base)
+		if err != nil {
+			return CheckpointPatch{}, err
+		}
+		if available {
+			candidate := base
+			patch, exportErr := checkpoint.SessionDiffPatchBytes(&git, scratch.TopLevel, &candidate, nil)
+			if exportErr != nil {
+				return CheckpointPatch{}, errors.New(exportErr.Error())
+			}
+			return CheckpointPatch{Bytes: patch, Notice: nil}, nil
+		}
+		if unavailable == nil {
+			missing := base
+			unavailable = &missing
+		}
+	}
+	head := "HEAD"
+	patch, exportErr := checkpoint.SessionDiffPatchBytes(&git, scratch.TopLevel, &head, nil)
+	if exportErr != nil {
+		return CheckpointPatch{}, errors.New(exportErr.Error())
+	}
+	reason := "this checkpoint records no launch base"
+	if unavailable != nil {
+		reason = fmt.Sprintf("the session's launch base %s is not in the restored repository", *unavailable)
+	}
+	savedHead := scratch.Metadata.HeadCommit
+	if savedHead == "" {
+		savedHead = "HEAD"
+	}
+	notice := fmt.Sprintf("%s, so the patch holds the uncommitted tracked changes relative to saved HEAD %s; unpushed commits are in `mj export --kind bundle`, and commits already pushed are on origin", reason, savedHead)
+	return CheckpointPatch{Bytes: patch, Notice: &notice}, nil
 }
 
 // A session's committed history as a native Git bundle.
@@ -147,16 +329,89 @@ const noCommitsRefusal = "no commits beyond the session base; use `mj export --k
 // not what the seed repository has gained since. A session with no commits
 // beyond that base is refused, pointing at the patch export for its edits.
 func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExecutor) (CheckpointBundle, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs checkpoint_bundle")
+	stored, err := verifyCheckpoint(record, executor)
+	if err != nil {
+		return CheckpointBundle{}, err
+	}
+	if stored.primary.Metadata.OriginDelta == nil {
+		return storedBundle(&stored, executor)
+	}
+	scratch, err := materializeVerified(record, executor, &stored)
+	if err != nil {
+		return CheckpointBundle{}, err
+	}
+	defer scratch.Close()
+	// The refs the session saved, in the name order of Rust's BTreeMap. An
+	// empty selection is still a selection: it bundles nothing but HEAD.
+	selectedRefs := []string{}
+	if delta := scratch.Metadata.OriginDelta; delta != nil {
+		for _, name := range slices.Sorted(maps.Keys(delta.Refs)) {
+			if strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/") {
+				selectedRefs = append(selectedRefs, name)
+			}
+		}
+	}
+	git := executorGitLocal(executor)
+	var base *string
+	for candidate := range baseCandidates(&scratch) {
+		available, err := checkpoint.ManagedBaseIsAvailable(&git, scratch.TopLevel, candidate)
+		if err != nil {
+			return CheckpointBundle{}, exportFailed(err)
+		}
+		if available {
+			chosen := candidate
+			base = &chosen
+			break
+		}
+	}
+	data, exportErr := checkpoint.SessionBundleBytes(&git, scratch.TopLevel, base, nil, base == nil, selectedRefs)
+	if exportErr != nil {
+		return CheckpointBundle{}, sessionExportFailure(exportErr)
+	}
+	return CheckpointBundle{Repository: scratch.Metadata.ID, Bytes: data}, nil
 }
 
 // The committed bundle an older checkpoint stored for its primary repository.
 func storedBundle(checkpointArg *verifiedCheckpoint, executor core.CommandExecutor) (CheckpointBundle, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs stored_bundle")
+	primary := &checkpointArg.primary
+	refusal := func() error { return exportRefused(noCommitsRefusal) }
+	if primary.CommittedBundlePath == "" {
+		return CheckpointBundle{}, refusal()
+	}
+	role := core.PayloadRole{Kind: core.PayloadRoleGitBundle, RepositoryID: primary.Metadata.ID}
+	var descriptor *core.PayloadDescriptor
+	for index := range checkpointArg.verified.Manifest.Payloads {
+		payload := &checkpointArg.verified.Manifest.Payloads[index]
+		if payload.Path == primary.CommittedBundlePath && payload.Role == role {
+			descriptor = payload
+			break
+		}
+	}
+	if descriptor == nil {
+		return CheckpointBundle{}, exportFailed(errors.New("the checkpoint's committed bundle payload is missing"))
+	}
+	reader, err := checkpoint.CheckpointPayloadReaderOpen(checkpointArg.verified.ArchivePath)
+	if err != nil {
+		return CheckpointBundle{}, exportFailed(err)
+	}
+	defer reader.Close()
+	var data bytes.Buffer
+	if err := reader.CopyPayloadUnless(descriptor, &data, executor.CancellationRequested); err != nil {
+		return CheckpointBundle{}, exportFailed(fmt.Errorf("read the checkpoint's committed bundle: %w", err))
+	}
+	if data.Len() == 0 {
+		return CheckpointBundle{}, refusal()
+	}
+	return CheckpointBundle{Repository: primary.Metadata.ID, Bytes: data.Bytes()}, nil
 }
 
 func primaryRepository(manifest *core.ArchiveManifest) (*core.RepositoryManifest, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs primary_repository")
+	for index := range manifest.Repositories {
+		if manifest.Repositories[index].Metadata.ID == manifest.Bundle.PrimaryRepository {
+			return &manifest.Repositories[index], nil
+		}
+	}
+	return nil, exportFailed(fmt.Errorf("the checkpoint has no repository %s", core.RustDebugString(manifest.Bundle.PrimaryRepository)))
 }
 
 // The checkout record the resume code restores into, placed in the scratch
@@ -165,5 +420,30 @@ func primaryRepository(manifest *core.ArchiveManifest) (*core.RepositoryManifest
 // nothing here, so it is replaced by one that does not exist and the origin
 // seeds the checkout.
 func scratchWorktree(record *core.SessionRecord, directory string, topLevel string, metadata *core.RepositoryMetadata) core.ManagedWorktree {
-	panic("unported: mj-controller/src/controller/checkpoint/export.rs scratch_worktree")
+	var recorded *core.ManagedWorktree
+	if record.ManagedWorktree != nil {
+		if _, local := record.ManagedWorktree.Target.(core.ManagedWorktreeTargetLocal); local {
+			recorded = record.ManagedWorktree
+		}
+	}
+	worktree := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: "",
+		SourceRepository:       filepath.Join(directory, "no-local-source"),
+		WorktreeRoot:           topLevel,
+		Branch:                 "",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	if recorded != nil {
+		worktree.SourceProjectDirectory = recorded.SourceProjectDirectory
+		worktree.SourceRepository = recorded.SourceRepository
+	}
+	if metadata.Branch != nil {
+		worktree.Branch = *metadata.Branch
+	}
+	if record.ManagedWorktree != nil && record.ManagedWorktree.BaseCommit != nil {
+		base := *record.ManagedWorktree.BaseCommit
+		worktree.BaseCommit = &base
+	}
+	return worktree
 }
