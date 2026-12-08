@@ -10,9 +10,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -118,11 +120,26 @@ func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *dae
 
 // runDashboardForWorkspace runs the dashboard over loaded until the person
 // quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice) (dashboardExit, error) {
+func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice) (exit dashboardExit, runErr error) {
+	// The loop's scheduler statistics are the OS thread's, and Rust's loop
+	// never leaves the main thread; see dashboard_loop_stalls.go.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	c, err := openDashboardContext(loaded, screen.terminal, screen.events, daemonPresence)
 	if err != nil {
+		// Rust moves the terminal guard into open, which drops it on failure.
+		screen.terminal.close()
 		return nil, err
 	}
+	// Rust drops the terminal guard with the context on every return. The
+	// normal exit hands the terminal back at the point Rust drops it, in
+	// finishDashboard; every other return restores it here, so an error is
+	// printed on the shell and not into raw mode.
+	closeTerminal := sync.OnceFunc(c.terminal.close)
+	defer closeTerminal()
+	// Dropping the context drops its startup prompts, which stops every
+	// mailbox and outcome poll and releases every held quit guard.
+	defer c.startupPrompts.release()
 	termination := screen.termination
 	c.splash = screen.splash
 	automaticSetup := resume == nil && goStart == nil && !openWorkspaceManager
@@ -291,6 +308,9 @@ loop:
 		// whether or not the chat is on screen, which is what keeps an
 		// off-screen chat current.
 		login, chats := c.login, c.chats
+		// armFailure is a wait that failed for a reason other than being
+		// cancelled; the pass reports it once every wait has ended.
+		var armFailure error
 		arms.start("conversation terminals", func(ctx context.Context) func() {
 			var update loginTerminalUpdate
 			var fromLogin bool
@@ -298,8 +318,14 @@ loop:
 			if _, err := paced(ctx, feedGate, func(ctx context.Context) struct{} {
 				update, fromLogin, pumpErr = loginTerminalPump(ctx, login, chats)
 				return struct{}{}
-			}); err != nil || pumpErr != nil {
+			}); err != nil {
 				return nil
+			}
+			if pumpErr != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return func() { armFailure = fmt.Errorf("pump the conversation terminals: %w", pumpErr) }
 			}
 			return func() {
 				pacer.mark()
@@ -378,7 +404,9 @@ loop:
 			criticalC = criticalChanged
 		}
 		const (
-			wokeTermination = iota
+			wokeNone = iota
+			wokeCancelled
+			wokeTermination
 			wokeInput
 			wokeAutoscroll
 			wokeDeferredFrame
@@ -394,51 +422,99 @@ loop:
 		var event terminalEvent
 		var eventOK bool
 		var autoAfkError string
+		var autoAfkOK bool
 		var winner loopArmResult
-		// biased: termination, then input, win over whatever else is ready.
-		select {
-		case <-terminationDone:
-			woke = wokeTermination
-		default:
+		// Rust's select! is biased: the first arm in source order that is
+		// ready wins. Termination, then input, then the timers and watches,
+		// then the feeds are tried in that order; only when none is ready
+		// does the loop block on all of them at once. The feeds' waits are
+		// functions, so they run as goroutines whose results arrive on
+		// arms.results; every feed is drained after any wakeup, so their
+		// order among themselves does not matter.
+		for {
+			woke = wokeNone
 			select {
-			case event, eventOK = <-c.events:
-				woke = wokeInput
+			case <-terminationDone:
+				woke = wokeTermination
 			default:
 				select {
-				case <-terminationDone:
-					woke = wokeTermination
 				case event, eventOK = <-c.events:
 					woke = wokeInput
-				case <-autoscrollC:
-					woke = wokeAutoscroll
-				case <-deferredC:
-					woke = wokeDeferredFrame
-				case <-splashC:
-					woke = wokeSplash
-				case <-clockTick.C:
-					woke = wokeClock
-				case <-animationC:
-					woke = wokeAnimation
-				case <-presenceChanged:
-					woke = wokePresence
-				case autoAfkError = <-autoAfkErrors:
-					woke = wokeAutoAfk
-				case <-criticalC:
-					woke = wokeCritical
-				case winner = <-arms.results:
-					woke = wokeArm
+				default:
+					select {
+					case <-autoscrollC:
+						woke = wokeAutoscroll
+					case <-deferredC:
+						woke = wokeDeferredFrame
+					case <-splashC:
+						woke = wokeSplash
+					case <-clockTick.C:
+						woke = wokeClock
+					case <-animationC:
+						woke = wokeAnimation
+					case <-presenceChanged:
+						woke = wokePresence
+					case autoAfkError, autoAfkOK = <-autoAfkErrors:
+						woke = wokeAutoAfk
+					case <-criticalC:
+						woke = wokeCritical
+					default:
+						select {
+						case <-ctx.Done():
+							woke = wokeCancelled
+						case <-terminationDone:
+							woke = wokeTermination
+						case event, eventOK = <-c.events:
+							woke = wokeInput
+						case <-autoscrollC:
+							woke = wokeAutoscroll
+						case <-deferredC:
+							woke = wokeDeferredFrame
+						case <-splashC:
+							woke = wokeSplash
+						case <-clockTick.C:
+							woke = wokeClock
+						case <-animationC:
+							woke = wokeAnimation
+						case <-presenceChanged:
+							woke = wokePresence
+						case autoAfkError, autoAfkOK = <-autoAfkErrors:
+							woke = wokeAutoAfk
+						case <-criticalC:
+							woke = wokeCritical
+						case winner = <-arms.results:
+							woke = wokeArm
+						}
+					}
 				}
 			}
+			if woke == wokeAutoAfk && !autoAfkOK {
+				// `Some(error) = errors.recv()`: a closed channel fails the
+				// pattern, which disables the arm for this select.
+				autoAfkErrors = nil
+				continue
+			}
+			break
 		}
 		if deferredTimer != nil {
 			deferredTimer.Stop()
 		}
 		cancelWaits()
 		losers := arms.finish()
-		if woke == wokeArm && winner.apply == nil {
-			// The winning wait ended without a message; nothing woke it but
-			// its cancellation, which cannot happen before this point.
-			woke = -1
+		// settleArms runs what the waits that lost had received and reports
+		// a wait that failed.
+		settleArms := func() error {
+			applyLoopArms(losers)
+			return armFailure
+		}
+		if woke == wokeCancelled || (woke == wokeArm && winner.apply == nil) {
+			// The caller ended the run. A wait that ended without a message
+			// did so only because its context was cancelled.
+			applyLoopArms(losers)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("a dashboard wait ended without a message while its context was live")
 		}
 		switch woke {
 		case wokeTermination:
@@ -450,7 +526,9 @@ loop:
 			input = true
 			pacer.markUrgent()
 			if !eventOK {
-				applyLoopArms(losers)
+				if err := settleArms(); err != nil {
+					return nil, err
+				}
 				break loop
 			}
 			if event.err != nil {
@@ -462,12 +540,16 @@ loop:
 			// Nothing behind the splash has been seen, so nothing there
 			// should act on input yet.
 			if c.shutdownRequestedAt != nil || c.splash != nil {
-				applyLoopArms(losers)
+				if err := settleArms(); err != nil {
+					return nil, err
+				}
 				continue loop
 			}
 			if c.login != nil {
 				c.loginEvent(event.msg)
-				applyLoopArms(losers)
+				if err := settleArms(); err != nil {
+					return nil, err
+				}
 				continue loop
 			}
 			if err := c.handleInputBatch(event.msg, &action, &chatOutcome); err != nil {
@@ -492,9 +574,6 @@ loop:
 			// Poll displayed time values without forcing a frame when none
 			// of the visible clocks or countdowns changed.
 			c.loopStalls.woke("clock")
-			// Resume search covers the moving "Last active" text, so the
-			// same clock that redraws the dialog rebuilds its rows.
-			c.dashboard.RebuildResumeRows()
 			redraw := c.clockTickRedraws()
 			presence := c.daemonPresence.Borrow()
 			redraw = reconcileDaemonFailure(c.dashboard, presence, &c.daemonRunningAgainSince, time.Now()) || redraw
@@ -556,7 +635,9 @@ loop:
 			c.loopStalls.woke(winner.name)
 			winner.apply()
 		}
-		applyLoopArms(losers)
+		if err := settleArms(); err != nil {
+			return nil, err
+		}
 		c.loopStalls.phase(loopStallsPhaseDrainFeeds)
 		if input {
 			// The frame that shows this input is drawn before any queued
@@ -595,6 +676,14 @@ loop:
 			c.refreshGitStatus()
 			c.usageReport.sync(c.dashboard, c.dashboardIoTx)
 		}
+		if build := c.dashboard.TakeResumeRowsBuild(); build != nil {
+			generation := tui.ResumeRowsBuildGeneration(build)
+			spawnIO("session search", c.dashboardIoTx,
+				func() (tui.ResumeRowsAnswer, error) { return build.Build(), nil },
+				func(answer tui.ResumeRowsAnswer, err error) dashboardIoUpdate {
+					return dashboardIoUpdateResumeRows{generation: generation, answer: answer, err: err}
+				})
+		}
 		if c.wikiSearchTask != nil {
 			if id, ok := c.dashboard.ResumeSearchRequestID(); !ok || id != c.wikiSearchTask.generation {
 				c.wikiSearchTask.cancel()
@@ -607,7 +696,7 @@ loop:
 			break
 		}
 	}
-	return c.finishDashboard(restartExecutable)
+	return c.finishDashboard(restartExecutable, closeTerminal)
 }
 
 // applyLoopArms runs what the waits that lost the select had received.
@@ -828,7 +917,7 @@ func (c *dashboardContext) runActions(ctx context.Context, chatOutcome chat.Chat
 // finishDashboard tears the run down once the loop has ended: it hands the
 // terminal back, saves what is left within one budget, shuts the session
 // manager down, and says how the run ended.
-func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget) (dashboardExit, error) {
+func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, closeTerminal func()) (dashboardExit, error) {
 	loopEndedAt := time.Now()
 	// Capture the feed-owned projection at the exit decision, before cleanup
 	// can close feeds or change the dashboard's state.
@@ -862,7 +951,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget) (da
 		captured := c.captureUpgrade()
 		resume = &captured
 	}
-	c.terminal.close()
+	closeTerminal()
 	for _, id := range sortedKeys(c.draftSaveFailures) {
 		fmt.Fprintln(os.Stderr, c.draftSaveFailures[id])
 	}
@@ -1055,7 +1144,13 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	sidebarSizePersistence := startSidebarSizePersistence(ctrl.Config.SidebarSize, notices)
 	paneSizePersistence := startPaneSizesPersistence(loaded.layouts, notices)
-	layoutPersistence := startLayoutsPersistence(loaded.conversationLayouts, notices)
+	// The layouts persistence takes its own copy (Rust passes a clone), so
+	// it and workspaceLayouts never share a map.
+	layoutsForPersistence := make(map[string]core.ConversationLayout, len(loaded.conversationLayouts))
+	for id, layout := range loaded.conversationLayouts {
+		layoutsForPersistence[id] = cloneConversationLayout(layout)
+	}
+	layoutPersistence := startLayoutsPersistence(layoutsForPersistence, notices)
 	autoAfkEnabled := ctrl.Config.Advanced.AutoAfkMinutes > 0
 	autoAfkAway := ctrl.State.OperatorPresence.Away
 
@@ -1079,6 +1174,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		questionTargetsSeen:             map[string]map[string]struct{}{},
 		composerDaemonRequests:          map[string]chat.ChatDaemonSender{},
 		draftSaveFailures:               map[string]string{},
+		pendingDraftRecoveries:          map[string][]pendingDraftRecovery{},
 		openingChatSessions:             map[tui.PaneId]string{},
 		attachments:                     map[string]*sessionAttachment{},
 		startup:                         idleStartupSession(),
