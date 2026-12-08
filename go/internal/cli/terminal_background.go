@@ -17,6 +17,8 @@ package cli
 import (
 	"log/slog"
 
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 )
 
@@ -24,8 +26,8 @@ import (
 // not report one. Call in raw mode, before anything else reads the
 // terminal's input. Bytes that arrive ahead of the replies, such as keys
 // typed while mj starts, are consumed with them.
-func queryTerminalBackground() *chat.Rgb {
-	background, err := askTerminalBackground()
+func queryTerminalBackground(console uv.Console) *chat.Rgb {
+	background, err := askTerminalBackground(console)
 	if err != nil {
 		slog.Warn("could not ask the terminal for its background color", "error", err)
 		return nil

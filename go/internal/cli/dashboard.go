@@ -47,6 +47,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/daemon"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -1287,18 +1288,23 @@ type dashboardScreen struct {
 	splash *splashPlayback
 }
 
-// enterDashboardScreen takes the terminal (DashboardScreen::enter).
+// enterDashboardScreen takes the terminal and starts reading its input
+// (DashboardScreen::enter).
 func enterDashboardScreen() (*dashboardScreen, error) {
 	terminal, err := terminalGuardEnter()
 	if err != nil {
 		return nil, err
 	}
-	// Rust opens crossterm's EventStream here. Its replacement, the Charm
-	// input reader, is owned by terminalGuard (main.go) and has no accessor
-	// yet. A screen without input would leave the loop waiting on nothing
-	// for ever, so refuse it visibly and give the terminal back.
-	terminal.close()
-	return nil, errTerminalNotPorted
+	events, err := terminal.startInput()
+	if err != nil {
+		terminal.close()
+		return nil, err
+	}
+	return &dashboardScreen{
+		terminal:    terminal,
+		events:      events,
+		termination: targets.CoordinatorInstall().Token(),
+	}, nil
 }
 
 // detachReadFrontier: background events in a warm, hidden chat have not

@@ -1,0 +1,608 @@
+//go:build unix
+
+// Tests of the terminal guard (mj-cli/src/main.rs's TerminalGuard and the
+// crossterm EventStream beside it) on a real pseudo-terminal. Rust covers
+// it through mj-cli/tests/termination_pty.rs, which needs a daemon; the guard
+// itself is checked here against what a terminal receives and what the
+// terminal's tty driver does.
+
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"image/color"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+	"github.com/charmbracelet/x/vt"
+	"github.com/charmbracelet/x/xpty"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+)
+
+// What the guard asks a terminal on entry, and what the fake terminal here
+// answers: a white background and device attributes, and the Kitty keyboard
+// flags before device attributes when it speaks that protocol.
+const (
+	fakeBackgroundQuery  = "\x1b]11;?\x1b\\\x1b[c"
+	fakeBackgroundAnswer = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?1;2c"
+	fakeKeyboardQuery    = "\x1b[?u\x1b[c"
+	fakeKeyboardAnswer   = "\x1b[?1u\x1b[?1;2c"
+	fakeDevicesAnswer    = "\x1b[?1;2c"
+)
+
+// fakeTerminal is a pseudo-terminal with a terminal emulator on its master
+// side: what the program writes to the slave is what an emulator shows, and
+// what the test writes to the master is what a person typed.
+type fakeTerminal struct {
+	t       *testing.T
+	pty     *xpty.UnixPty
+	console uv.Console
+	// speaksKeyboard is whether the terminal answers the Kitty keyboard
+	// query.
+	speaksKeyboard bool
+
+	mu       sync.Mutex
+	output   bytes.Buffer
+	answered int
+	screen   *vt.Emulator
+	events   []string
+}
+
+func newFakeTerminal(t *testing.T, columns, rows int, speaksKeyboard bool) *fakeTerminal {
+	t.Helper()
+	pty, err := xpty.NewUnixPty(columns, rows)
+	if err != nil {
+		t.Fatalf("open a pseudo-terminal: %v", err)
+	}
+	terminal := &fakeTerminal{
+		t:              t,
+		pty:            pty,
+		console:        uv.NewConsole(pty.Slave(), pty.Slave(), []string{"TERM=xterm-256color"}),
+		speaksKeyboard: speaksKeyboard,
+		screen:         vt.NewEmulator(columns, rows),
+	}
+	record := func(kind string) func(ansi.Mode) {
+		return func(mode ansi.Mode) {
+			switch mode := mode.(type) {
+			case ansi.DECMode:
+				terminal.events = append(terminal.events, fmt.Sprintf("%s ?%d", kind, int(mode)))
+			default:
+				terminal.events = append(terminal.events, fmt.Sprintf("%s %v", kind, mode))
+			}
+		}
+	}
+	terminal.screen.SetCallbacks(vt.Callbacks{
+		EnableMode:  record("set"),
+		DisableMode: record("reset"),
+		Title:       func(title string) { terminal.events = append(terminal.events, fmt.Sprintf("title %q", title)) },
+		Bell:        func() { terminal.events = append(terminal.events, "bell") },
+		AltScreen:   func(on bool) { terminal.events = append(terminal.events, fmt.Sprintf("altscreen %v", on)) },
+		CursorVisibility: func(visible bool) {
+			terminal.events = append(terminal.events, fmt.Sprintf("cursor visible %v", visible))
+		},
+	})
+	// The emulator answers queries on its own input pipe; the answers that
+	// matter are the fake terminal's.
+	go func() { _, _ = io.Copy(io.Discard, terminal.screen) }()
+	go terminal.serve()
+	t.Cleanup(func() {
+		_ = pty.Close()
+		_ = terminal.screen.Close()
+	})
+	return terminal
+}
+
+// serve reads what the program writes, shows it, and answers its queries.
+func (f *fakeTerminal) serve() {
+	chunk := make([]byte, 4096)
+	for {
+		n, err := f.pty.Master().Read(chunk)
+		if n > 0 {
+			f.mu.Lock()
+			f.output.Write(chunk[:n])
+			_, _ = f.screen.Write(chunk[:n])
+			var answers []string
+			for {
+				pending := f.output.Bytes()[f.answered:]
+				background := bytes.Index(pending, []byte(fakeBackgroundQuery))
+				keyboard := bytes.Index(pending, []byte(fakeKeyboardQuery))
+				switch {
+				case background >= 0 && (keyboard < 0 || background < keyboard):
+					f.answered += background + len(fakeBackgroundQuery)
+					answers = append(answers, fakeBackgroundAnswer)
+					continue
+				case keyboard >= 0:
+					f.answered += keyboard + len(fakeKeyboardQuery)
+					if f.speaksKeyboard {
+						answers = append(answers, fakeKeyboardAnswer)
+					} else {
+						answers = append(answers, fakeDevicesAnswer)
+					}
+					continue
+				}
+				break
+			}
+			f.mu.Unlock()
+			for _, answer := range answers {
+				if _, err := f.pty.Master().WriteString(answer); err != nil {
+					return
+				}
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// written is everything the program has written so far.
+func (f *fakeTerminal) written() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.output.String()
+}
+
+// waitWritten waits until what the program has written satisfies enough.
+func (f *fakeTerminal) waitWritten(what string, enough func(written string) bool) string {
+	f.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		written := f.written()
+		if enough(written) {
+			return written
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("waiting for %s; the program wrote %q", what, written)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// typed is what a person at this terminal types.
+func (f *fakeTerminal) typed(text string) {
+	f.t.Helper()
+	if _, err := f.pty.Master().WriteString(text); err != nil {
+		f.t.Fatalf("type %q: %v", text, err)
+	}
+}
+
+// resize is the person dragging the window to a new size.
+func (f *fakeTerminal) resize(columns, rows int) {
+	f.t.Helper()
+	if err := f.pty.Resize(columns, rows); err != nil {
+		f.t.Fatalf("resize the pseudo-terminal: %v", err)
+	}
+	f.mu.Lock()
+	f.screen.Resize(columns, rows)
+	f.mu.Unlock()
+}
+
+// modeEvents is what the emulator saw changing, in order.
+func (f *fakeTerminal) modeEvents() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.events...)
+}
+
+// state is the slave's termios, as text.
+func (f *fakeTerminal) state() string {
+	f.t.Helper()
+	state, err := term.GetState(f.pty.Slave().Fd())
+	if err != nil {
+		f.t.Fatalf("read the terminal's modes: %v", err)
+	}
+	return fmt.Sprintf("%+v", *state)
+}
+
+// enterGuard takes the terminal as the dashboard does, asking for the
+// background each time (the process-wide answer would skip the question after
+// the first test).
+func (f *fakeTerminal) enterGuard() *terminalGuard {
+	f.t.Helper()
+	guard, err := enterTerminalGuard(f.console, func(console uv.Console) { queryTerminalBackground(console) })
+	if err != nil {
+		f.t.Fatalf("enter the terminal: %v", err)
+	}
+	f.t.Cleanup(guard.close)
+	return guard
+}
+
+// nextEvent is the next event the loop would be given.
+func nextEvent(t *testing.T, events terminalEvents) terminalEvent {
+	t.Helper()
+	select {
+	case event, ok := <-events:
+		if !ok {
+			t.Fatal("the terminal input ended")
+		}
+		return event
+	case <-time.After(10 * time.Second):
+		t.Fatal("no terminal event arrived")
+	}
+	return terminalEvent{}
+}
+
+const (
+	// What crossterm writes for each command the guard executes, in the
+	// order the guard executes them.
+	wantEnterModes = "\x1b[?1049h" +
+		"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h" +
+		"\x1b[?2004h"
+	wantLeaveModes = "\x1b[?2004l" +
+		"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l" +
+		"\x1b[?1049l"
+)
+
+func TestTheGuardEntersAndLeavesAsCrosstermDoes(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	cooked := terminal.state()
+	guard := terminal.enterGuard()
+	if terminal.state() == cooked {
+		t.Fatal("the terminal is not in raw mode")
+	}
+	entered := fakeBackgroundQuery + fakeKeyboardQuery + "\x1b[>1u" + wantEnterModes
+	if written := terminal.waitWritten("the terminal modes", func(w string) bool { return len(w) >= len(entered) }); written != entered {
+		t.Fatalf("entering wrote %q, want %q", written, entered)
+	}
+	if err := guard.setTitle("Mjolnir"); err != nil {
+		t.Fatal(err)
+	}
+	guard.close()
+	left := entered + "\x1b]0;Mjolnir\x07" + "\x1b]0;\x07" + "\x1b[<1u" + wantLeaveModes + "\x1b[?25h"
+	if written := terminal.waitWritten("the restored modes", func(w string) bool { return len(w) >= len(left) }); written != left {
+		t.Fatalf("leaving wrote %q, want %q", written, left)
+	}
+	if got := terminal.state(); got != cooked {
+		t.Fatalf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+	}
+	// Closing again, as the dashboard's several exit paths do, writes
+	// nothing more.
+	guard.close()
+	time.Sleep(50 * time.Millisecond)
+	if written := terminal.written(); written != left {
+		t.Fatalf("a second close wrote %q", strings.TrimPrefix(written, left))
+	}
+	// Notices are the guard's while it holds the terminal, and stderr's
+	// again after.
+	claimTerminalNotices().Close()
+}
+
+func TestAnUnansweredKeyboardQueryLeavesKeyReportingAlone(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, false)
+	guard := terminal.enterGuard()
+	entered := fakeBackgroundQuery + fakeKeyboardQuery + wantEnterModes
+	terminal.waitWritten("the terminal modes", func(w string) bool { return len(w) >= len(entered) })
+	guard.close()
+	left := entered + "" + wantLeaveModes + "\x1b[?25h"
+	if written := terminal.waitWritten("the restored modes", func(w string) bool { return len(w) >= len(left) }); written != left {
+		t.Fatalf("the session wrote %q, want %q", written, left)
+	}
+}
+
+// A terminal that cannot be written to must not be left half taken.
+func TestAFailedEntryRestoresRawModeAndReleasesTheNotices(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	cooked := terminal.state()
+	// The program's output has nowhere to go.
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := readEnd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writeEnd.Close() })
+	console := uv.NewConsole(terminal.pty.Slave(), writeEnd, []string{"TERM=xterm-256color"})
+	if guard, err := enterTerminalGuard(console, func(uv.Console) {}); err == nil {
+		guard.close()
+		t.Fatal("entering a terminal that cannot be written to succeeded")
+	}
+	if got := terminal.state(); got != cooked {
+		t.Fatalf("the terminal was left in raw mode:\n got %s\nwant %s", got, cooked)
+	}
+	claimTerminalNotices().Close()
+}
+
+func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	guard := terminal.enterGuard()
+	events, err := guard.startInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPress := func(want string) {
+		t.Helper()
+		event := nextEvent(t, events)
+		if event.err != nil {
+			t.Fatalf("input failed: %v", event.err)
+		}
+		if got := fmt.Sprintf("%T %v", event.msg, event.msg); got != want {
+			t.Fatalf("event %s, want %s", got, want)
+		}
+	}
+	// Keys: text, Ctrl+C, Tab and, as the Kitty protocol reports them,
+	// Ctrl+I and Escape.
+	terminal.typed("a")
+	keyPress("tea.KeyPressMsg a")
+	terminal.typed("\x03")
+	keyPress("tea.KeyPressMsg ctrl+c")
+	terminal.typed("\t")
+	keyPress("tea.KeyPressMsg tab")
+	terminal.typed("\x1b[105;5u")
+	keyPress("tea.KeyPressMsg ctrl+i")
+	terminal.typed("\x1b[27u")
+	keyPress("tea.KeyPressMsg esc")
+	// The mouse, in the SGR encoding: columns and rows count from zero.
+	terminal.typed("\x1b[<0;10;5M")
+	click, ok := nextEvent(t, events).msg.(tea.MouseClickMsg)
+	if !ok || click.X != 9 || click.Y != 4 || click.Button != tea.MouseLeft {
+		t.Fatalf("click = %#v", click)
+	}
+	terminal.typed("\x1b[<32;11;5M")
+	drag, ok := nextEvent(t, events).msg.(tea.MouseMotionMsg)
+	if !ok || drag.X != 10 || drag.Y != 4 || drag.Button != tea.MouseLeft {
+		t.Fatalf("drag = %#v", drag)
+	}
+	terminal.typed("\x1b[<0;11;5m")
+	release, ok := nextEvent(t, events).msg.(tea.MouseReleaseMsg)
+	if !ok || release.X != 10 || release.Y != 4 {
+		t.Fatalf("release = %#v", release)
+	}
+	terminal.typed("\x1b[<64;1;1M")
+	wheel, ok := nextEvent(t, events).msg.(tea.MouseWheelMsg)
+	if !ok || wheel.Button != tea.MouseWheelUp {
+		t.Fatalf("wheel = %#v", wheel)
+	}
+	// Replies to queries are not input, and neither are the markers of a
+	// paste: a paste is one event, however long it is.
+	terminal.typed("\x1b[?62;c\x1b]11;rgb:0000/0000/0000\x07\x1b[?1u")
+	pasted := strings.Repeat("a line of pasted text\n", 6000)
+	if len(pasted) <= 64*1024 {
+		t.Fatalf("the paste is only %d bytes", len(pasted))
+	}
+	go terminal.typed("\x1b[200~" + pasted + "\x1b[201~")
+	paste, ok := nextEvent(t, events).msg.(tea.PasteMsg)
+	if !ok || paste.Content != pasted {
+		t.Fatalf("paste of %d bytes arrived as %#v", len(pasted), ok)
+	}
+	terminal.typed("z")
+	keyPress("tea.KeyPressMsg z")
+	// A window that changes size is reported with its new size.
+	terminal.resize(100, 30)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	size, ok := nextEvent(t, events).msg.(tea.WindowSizeMsg)
+	if !ok || size.Width != 100 || size.Height != 30 {
+		t.Fatalf("resize = %#v", size)
+	}
+	guard.close()
+	// Input ends with the guard.
+	select {
+	case event, ok := <-events:
+		if ok {
+			t.Fatalf("an event arrived after close: %#v", event)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the input did not end when the terminal was given back")
+	}
+}
+
+// The loop may not read for a long time; the terminal must still be given
+// back, and what is typed meanwhile must not be taken from the shell that
+// follows.
+func TestTheGuardIsGivenBackWhileTheLoopIsNotReading(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	cooked := terminal.state()
+	guard := terminal.enterGuard()
+	if _, err := guard.startInput(); err != nil {
+		t.Fatal(err)
+	}
+	flood := strings.Repeat("x", 256*1024)
+	flooded := make(chan struct{})
+	go func() {
+		defer close(flooded)
+		// Fails once the pseudo-terminal is closed at the end of the test.
+		_, _ = terminal.pty.Master().WriteString(flood)
+	}()
+	// The reader fills what it may hold and waits.
+	time.Sleep(200 * time.Millisecond)
+	started := time.Now()
+	guard.close()
+	if took := time.Since(started); took >= terminalInputStopWait {
+		t.Fatalf("closing took %v", took)
+	}
+	select {
+	case <-guard.input.done:
+	default:
+		t.Fatal("the input reader still runs after the terminal was given back")
+	}
+	if got := terminal.state(); got != cooked {
+		t.Fatalf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+	}
+}
+
+// cellsMatch reports where the emulator's screen differs from frame: the
+// content of every cell, and the style of the cells that hold anything.
+func cellsMatch(terminal *fakeTerminal, frame *uv.Buffer) []string {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	var differences []string
+	bounds := frame.Bounds()
+	if width, height := terminal.screen.Width(), terminal.screen.Height(); width != bounds.Dx() || height != bounds.Dy() {
+		return []string{fmt.Sprintf("the terminal is %dx%d and the frame %dx%d", width, height, bounds.Dx(), bounds.Dy())}
+	}
+	for y := range bounds.Dy() {
+		for x := range bounds.Dx() {
+			want := frame.CellAt(x, y)
+			if want == nil || want.Width == 0 {
+				continue
+			}
+			got := terminal.screen.CellAt(x, y)
+			gotContent := " "
+			var gotStyle uv.Style
+			if got != nil {
+				if got.Content != "" {
+					gotContent = got.Content
+				}
+				gotStyle = got.Style
+			}
+			if gotContent != want.Content {
+				differences = append(differences, fmt.Sprintf("(%d,%d) shows %q, want %q", x, y, gotContent, want.Content))
+				continue
+			}
+			if want.Content != " " && !gotStyle.Equal(&want.Style) {
+				differences = append(differences, fmt.Sprintf("(%d,%d) %q is styled %v, want %v", x, y, want.Content, gotStyle, want.Style))
+			}
+		}
+	}
+	return differences
+}
+
+// A frame is what the screens drew, whatever the terminal showed before:
+// frames that change a few cells, move the cursor, hold wide and styled
+// characters, and change size are all shown exactly.
+func TestFramesAreShownExactlyAsDrawn(t *testing.T) {
+	terminal := newFakeTerminal(t, 40, 10, true)
+	guard := terminal.enterGuard()
+	frames := 0
+	var last *uv.Buffer
+	drawFrame := func(render func(frame *chat.Frame)) {
+		t.Helper()
+		if err := guard.draw(func(frame *chat.Frame) {
+			render(frame)
+			last = frame.Buffer().Clone()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		frames++
+		terminal.waitWritten("the frame", func(w string) bool {
+			return strings.Count(w, ansi.ResetModeSynchronizedOutput) >= frames
+		})
+		if differences := cellsMatch(terminal, last); len(differences) > 0 {
+			t.Fatalf("frame %d: %s", frames, strings.Join(differences, "\n"))
+		}
+	}
+	put := func(frame *chat.Frame, x, y int, text string, style uv.Style) {
+		for _, r := range text {
+			cell := uv.NewCell(ansi.WcWidth, string(r))
+			cell.Style = style
+			frame.Buffer().SetCell(x, y, cell)
+			x += max(cell.Width, 1)
+		}
+	}
+	red := uv.Style{Fg: color.RGBA{R: 200, G: 30, B: 30, A: 255}, Attrs: uv.AttrBold}
+	reversed := uv.Style{Attrs: uv.AttrReverse}
+
+	// Between frames the terminal's own cursor visibility follows the frame.
+	drawFrame(func(frame *chat.Frame) {
+		put(frame, 0, 0, "Sessions  ─────────────", uv.Style{})
+		put(frame, 2, 2, "no live session", red)
+		put(frame, 2, 4, "日本語 wide text", reversed)
+		frame.SetCursorPosition(uv.Pos(5, 6))
+	})
+	terminal.mu.Lock()
+	position, hidden := terminal.screen.CursorPosition(), terminal.screen.CursorHidden()
+	terminal.mu.Unlock()
+	if hidden || position != uv.Pos(5, 6) {
+		t.Fatalf("the cursor is at %v, hidden %v; want (5, 6) shown", position, hidden)
+	}
+
+	// A frame with a few cells changed writes those and nothing of the rest.
+	before := len(terminal.written())
+	drawFrame(func(frame *chat.Frame) {
+		put(frame, 0, 0, "Sessions  ─────────────", uv.Style{})
+		put(frame, 2, 2, "no live session", red)
+		put(frame, 2, 4, "日本語 wide text", reversed)
+		put(frame, 30, 8, "NEW", uv.Style{})
+		frame.SetCursorPosition(uv.Pos(5, 6))
+	})
+	delta := terminal.written()[before:]
+	if !strings.Contains(delta, "NEW") || strings.Contains(delta, "Sessions") || strings.Contains(delta, "no live") {
+		t.Fatalf("a one-word change wrote %q", delta)
+	}
+	if !strings.HasPrefix(delta, ansi.SetModeSynchronizedOutput) || !strings.HasSuffix(delta, ansi.ResetModeSynchronizedOutput) {
+		t.Fatalf("the frame was not written as a synchronized update: %q", delta)
+	}
+
+	// A frame that shows no cursor hides it, and one cell erased is erased.
+	drawFrame(func(frame *chat.Frame) {
+		put(frame, 0, 0, "Sessions  ─────────────", uv.Style{})
+		put(frame, 2, 4, "日本語 wide text", reversed)
+		put(frame, 30, 8, "NEW", uv.Style{})
+	})
+	terminal.mu.Lock()
+	hidden = terminal.screen.CursorHidden()
+	terminal.mu.Unlock()
+	if !hidden {
+		t.Fatal("the cursor is still shown by a frame that has none")
+	}
+
+	// A terminal that changed size is repainted whole at its new size.
+	terminal.resize(60, 14)
+	drawFrame(func(frame *chat.Frame) {
+		put(frame, 0, 0, "Sessions  ─────────────", uv.Style{})
+		put(frame, 50, 12, "corner", red)
+	})
+	terminal.resize(30, 6)
+	drawFrame(func(frame *chat.Frame) {
+		put(frame, 0, 0, "Sessions", uv.Style{})
+		put(frame, 24, 5, "end", uv.Style{})
+	})
+}
+
+func TestTitleBellAndClipboardAreWrittenAsCrosstermWritesThem(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, false)
+	guard := terminal.enterGuard()
+	base := len(terminal.waitWritten("entry", func(w string) bool { return strings.HasSuffix(w, "\x1b[?2004h") }))
+	for _, title := range []string{"one", "one", "two"} {
+		if err := guard.setTitle(title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := guard.ringBell(); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.copyToTerminalClipboard("copied ✓"); err != nil {
+		t.Fatal(err)
+	}
+	want := "\x1b]0;one\x07" + "\x1b]0;two\x07" + "\x07" + "\x1b]52;c;Y29waWVkIOKckw==\x1b\\"
+	got := terminal.waitWritten("the writes", func(w string) bool { return len(w)-base >= len(want) })[base:]
+	if got != want {
+		t.Fatalf("wrote %q, want %q", got, want)
+	}
+}
+
+func TestTheTerminalModesAreSetAndResetInPairs(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	guard := terminal.enterGuard()
+	guard.close()
+	terminal.waitWritten("the restored modes", func(w string) bool { return strings.HasSuffix(w, "\x1b[?25h") })
+	// The emulator parsed what was written, so the pairs are the terminal's
+	// own reading of it.
+	var set, reset []string
+	for _, event := range terminal.modeEvents() {
+		switch {
+		case strings.HasPrefix(event, "set "):
+			set = append(set, strings.TrimPrefix(event, "set "))
+		case strings.HasPrefix(event, "reset "):
+			reset = append(reset, strings.TrimPrefix(event, "reset "))
+		}
+	}
+	wantSet := []string{"?1049", "?1000", "?1002", "?1003", "?1015", "?1006", "?2004", "?25"}
+	wantReset := []string{"?2004", "?1006", "?1015", "?1003", "?1002", "?1000", "?1049"}
+	if strings.Join(set, " ") != strings.Join(wantSet, " ") || strings.Join(reset, " ") != strings.Join(wantReset, " ") {
+		t.Fatalf("modes set %v and reset %v; want %v and %v", set, reset, wantSet, wantReset)
+	}
+}
