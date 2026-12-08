@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -341,12 +342,6 @@ func (r *RuntimeState) TerminalTranscriptionAvailable(ctx context.Context, prefe
 }
 
 // Rust: `TerminalOperations::terminal_transcribe_audio`.
-//
-// Blocked on the anvilclient package: it has no `transcribe` module
-// (`CodexClient::with_auth_path(..).transcribe(TranscribeRequest::new(bytes,
-// "audio.wav", "audio/wav"))`), and the brokk-anvil-client source is not
-// available offline to port it from. The credential lookup is done here; the
-// request is the one stub left in this file.
 func (r *RuntimeState) TerminalTranscribeAudio(ctx context.Context, preferredProfile string, bytesArg []byte) (string, error) {
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	type found struct {
@@ -376,9 +371,16 @@ func (r *RuntimeState) TerminalTranscribeAudio(ctx context.Context, preferredPro
 
 // transcribeCapturedAudio is `anvil_client::codex_client::CodexClient::
 // with_auth_path(auth).transcribe(TranscribeRequest::new(bytes, "audio.wav",
-// "audio/wav")).text`.
+// "audio/wav")).text`. ctx cancels the request, as dropping the Rust future
+// does.
 func transcribeCapturedAudio(ctx context.Context, authPath string, audio []byte) (string, error) {
-	panic("unported: brokk-anvil-client 0.28.6 src/transcribe.rs CodexClient::transcribe (go/internal/anvilclient has no transcribe module)")
+	request := anvilclient.NewTranscribeRequest(audio, "audio.wav", "audio/wav")
+	request.Cancel = ctx
+	response, err := anvilclient.NewCodexClientWithAuthPath(authPath).Transcribe(request)
+	if err != nil {
+		return "", err
+	}
+	return response.Text, nil
 }
 
 // Rust: `TerminalOperations::terminal_refresh_imported_session`.

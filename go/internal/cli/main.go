@@ -1264,7 +1264,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		if err != nil || forwarded {
 			return err
 		}
-		return fmt.Errorf("mj ec2: %w", errNotPorted)
+		return runEc2(ctx, parsed.args)
 	case commandDoctor:
 		if parsed.args.command != nil {
 			return printSetupInstructions(parsed.args.command)
