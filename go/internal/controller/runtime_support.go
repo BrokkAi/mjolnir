@@ -70,6 +70,15 @@ func (l *RwLock[T]) RLock() *T {
 // RUnlock releases a shared lock.
 func (l *RwLock[T]) RUnlock() { l.mu.RUnlock() }
 
+// TryRLock is `try_read`: nil, false when the exclusive lock is held. The
+// caller must RUnlock after a success.
+func (l *RwLock[T]) TryRLock() (*T, bool) {
+	if !l.mu.TryRLock() {
+		return nil, false
+	}
+	return &l.value, true
+}
+
 // Lock takes the exclusive lock and returns the guarded value.
 func (l *RwLock[T]) Lock() *T {
 	l.mu.Lock()
