@@ -341,6 +341,7 @@ fn preserve_discovery(
             CleanupResult::Runtime(Err(cause)) => {
                 // The bridge's raw stderr is for the log; the caller gets
                 // the cause alone.
+                mj_core::diagnostic_stderr!("{}", acp::worker_exit_reason(&cause));
                 let mut reason = acp::worker_exit_cause(&cause);
                 if !warning.is_empty() && !reason.contains(&warning) {
                     reason = format!("{warning}: {reason}");

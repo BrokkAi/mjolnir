@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::targets::{CancellableProcessExecutor, CommandExecutor, CommandSpec, TargetLocator};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use mj_core::config::{Config, HarnessProfile};
 use mj_core::worker_launch::{ProfileConfig, ProfileProbeSpec};
 use tokio_util::sync::CancellationToken;
@@ -427,7 +427,11 @@ fn discover_blocking(
         "profile discovery cancelled"
     );
     let config = Config::load()?;
-    Ok(discover_with_provenance(&config, profile_id, model, refresh, cancelled)?.choices)
+    let discovery = discover_with_provenance(&config, profile_id, model, refresh, cancelled)?;
+    if let Some(error) = &discovery.failure {
+        tracing::warn!(profile = %profile_id, error = %format!("{error:#}"), diagnostics = %probe_diagnostics(error), "profile discovery failed; serving out-of-date cached choices");
+    }
+    Ok(discovery.choices)
 }
 
 /// What discovery returned, and whether the harness actually ran: a
@@ -585,6 +589,26 @@ pub fn discovery_is_unsupported(error: &anyhow::Error) -> bool {
         .any(|cause| cause.is::<DiscoveryUnsupported>())
 }
 
+/// A worker failure carries diagnostics separately from its client-visible cause.
+#[derive(Debug)]
+pub(crate) struct ProbeFailure {
+    pub(crate) message: String,
+    pub(crate) diagnostics: String,
+}
+
+impl std::fmt::Display for ProbeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "profile discovery failed: {}", self.message)
+    }
+}
+impl std::error::Error for ProbeFailure {}
+
+pub(crate) fn probe_diagnostics(error: &anyhow::Error) -> &str {
+    error
+        .downcast_ref::<ProbeFailure>()
+        .map_or("", |failure| failure.diagnostics.as_str())
+}
+
 fn probe_profile(
     profile_id: &str,
     profile: &HarnessProfile,
@@ -668,10 +692,11 @@ fn probe_profile(
         // The worker's stderr is its log, which may hold raw harness output;
         // it stays here. What reaches a client is the cause the worker
         // printed on stdout.
-        bail!(
-            "profile discovery failed: {}",
-            discovery_failure_summary(&output.stdout, &output.stderr)
-        );
+        return Err(ProbeFailure {
+            message: discovery_failure_summary(&output.stdout, &output.stderr),
+            diagnostics: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        }
+        .into());
     }
     let choices: ProfileConfig =
         serde_json::from_slice(&output.stdout).context("decode discovered configuration")?;

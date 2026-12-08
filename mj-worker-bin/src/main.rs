@@ -756,7 +756,9 @@ fn main() -> Result<()> {
         record_worker_exit(owner, &result);
     }
     drop(runtime);
-    if discovery && result.is_err() {
+    if discovery && let Err(error) = &result {
+        mj_core::diagnostic_stdout!("{error:#}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         std::process::exit(1);
     }
     if let Err(error) = &result
@@ -906,19 +908,9 @@ async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Resul
         WorkerCommand::Proxy { root } => proxy(root).await,
         WorkerCommand::DiscoverConfig { spec } => {
             let spec = serde_json::from_slice(&std::fs::read(spec)?)?;
-            match mj_worker::worker_runtime::discover_profile_config(spec).await {
-                Ok(config) => {
-                    println!("{}", serde_json::to_string(&config)?);
-                    Ok(())
-                }
-                // The caller reads stdout for the reason it may show; the
-                // log on stderr stays diagnostics.
-                Err(error) => {
-                    mj_core::diagnostic_stdout!("{error:#}");
-                    let _ = std::io::Write::flush(&mut std::io::stdout());
-                    Err(error)
-                }
-            }
+            let config = mj_worker::worker_runtime::discover_profile_config(spec).await?;
+            println!("{}", serde_json::to_string(&config)?);
+            Ok(())
         }
         WorkerCommand::AcpSupervisor { spec } => {
             let result = run_acp_supervisor(AcpSupervisorSpec::read(&spec)?).await;

@@ -138,6 +138,7 @@ const RETRY_DELAYS: [Duration; 6] = [
 #[derive(Clone)]
 struct AttemptError {
     message: Arc<str>,
+    diagnostics: Arc<str>,
     /// The refusal the failure carries, kept so a reader serving the cached
     /// message still reports it as the person's to fix.
     refusal: Option<Refusal>,
@@ -148,6 +149,7 @@ impl AttemptError {
     fn new(error: &anyhow::Error, home_digest: Option<[u8; 32]>) -> Self {
         Self {
             message: format!("{error:#}").into(),
+            diagnostics: crate::profile_config::probe_diagnostics(error).into(),
             refusal: Refusal::of(error),
             retryable: !crate::profile_config::discovery_is_unsupported(error),
             home_digest,
@@ -250,11 +252,11 @@ impl Inner {
             Some(error) => {
                 let previous = self.reported_failures.insert(key.clone(), error.retryable);
                 if previous == Some(error.retryable) {
-                    tracing::debug!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery still failing");
+                    tracing::debug!(%profile, ?harness, model = ?key.1, error = %error.message, diagnostics = %error.diagnostics, "profile discovery still failing");
                 } else if error.retryable {
-                    tracing::warn!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery failed");
+                    tracing::warn!(%profile, ?harness, model = ?key.1, error = %error.message, diagnostics = %error.diagnostics, "profile discovery failed");
                 } else {
-                    tracing::info!(%profile, ?harness, model = ?key.1, error = %error.message, "profile capabilities stay unknown");
+                    tracing::info!(%profile, ?harness, model = ?key.1, error = %error.message, diagnostics = %error.diagnostics, "profile capabilities stay unknown");
                 }
             }
             None if self.reported_failures.remove(key).is_some() => {
@@ -1583,6 +1585,7 @@ impl ProfileCatalog {
                             refusal,
                             retryable,
                             home_digest,
+                            ..
                         }) => {
                             // The same delay the owner sleeps below, so a
                             // reader can say when the next attempt is due.
@@ -4145,7 +4148,11 @@ mod tests {
             let failing = probe_failing.load(Ordering::SeqCst);
             Box::pin(async move {
                 if failing {
-                    anyhow::bail!("probe failure for attempt {attempt}");
+                    return Err(crate::profile_config::ProbeFailure {
+                        message: format!("probe failure for attempt {attempt}"),
+                        diagnostics: format!("private bridge diagnostic {attempt}"),
+                    }
+                    .into());
                 }
                 Ok(test_choices(&profile))
             })
@@ -4153,12 +4160,11 @@ mod tests {
         let mut config = test_config(&[("parent", HarnessKind::Codex)]);
         config.profiles.get_mut("parent").unwrap().enabled = false;
         catalog.sync_now(&config).await;
-        assert!(
-            catalog
-                .fetch_settled(&config, "parent", None)
-                .await
-                .is_err()
-        );
+        let error = catalog
+            .fetch_settled(&config, "parent", None)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:#}").contains("private bridge diagnostic"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         tokio::time::advance(Duration::from_secs(600)).await;
         for _ in 0..10 {
@@ -4191,7 +4197,13 @@ mod tests {
         catalog.lock().report_probe(&key, Some(&next));
         catalog.lock().report_probe(&key, None);
         let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
-        assert_eq!(log.matches("profile discovery failed").count(), 2, "{log}");
+        assert!(log.contains("private bridge diagnostic 0"), "{log}");
+        assert!(log.contains("private bridge diagnostic 1"), "{log}");
+        assert_eq!(
+            log.matches(": profile discovery failed profile=").count(),
+            2,
+            "{log}"
+        );
         assert_eq!(
             log.matches("profile discovery still failing").count(),
             3,
