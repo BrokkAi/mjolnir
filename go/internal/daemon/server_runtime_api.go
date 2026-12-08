@@ -16,7 +16,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -56,7 +58,7 @@ type delegationQueueConnecting struct{}
 
 // Rust: `Display::fmt`.
 func (d *delegationQueueConnecting) Error() string {
-	panic("unported: mj-daemon/src/server_runtime/api.rs DelegationQueueConnecting::fmt")
+	return core.DelegationQueueConnecting
 }
 
 // Legacy constructor input. Startup state now comes from the durable owner;
@@ -725,7 +727,7 @@ type wakeNotReady struct {
 
 // Rust: `Display::fmt`.
 func (w *wakeNotReady) Error() string {
-	panic("unported: mj-daemon/src/server_runtime/api.rs WakeNotReady::fmt")
+	return w.value
 }
 
 // Clap's exit code for a usage failure, which is what a worker binary too old
@@ -794,7 +796,10 @@ type quotaWait struct {
 }
 
 func (q *quotaWait) wait(ctx context.Context) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs QuotaWait::wait")
+	if err := q.receiver.Changed(ctx); err != nil {
+		return fmt.Errorf("quota publication owner stopped before the profile was checked: %w", err)
+	}
+	return nil
 }
 
 // Partition `ids` into eligible profiles and those unavailable because
@@ -812,57 +817,272 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 	V0 string
 	V1 string
 }, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::filter_eligible_profiles")
+	type profileKind = struct {
+		V0 string
+		V1 core.HarnessKind
+	}
+	type profileReason = struct {
+		V0 string
+		V1 string
+	}
+	type pendingCheck struct {
+		profileID string
+		harness   core.HarnessKind
+		profile   *core.HarnessProfile
+	}
+	eligible := make([]profileKind, 0, len(ids))
+	var unavailable []profileReason
+	var toCheck []pendingCheck
+	func() {
+		rejected := a.rejectedLogins.Lock()
+		defer a.rejectedLogins.Unlock()
+		for _, id := range ids {
+			profileID, harness := id.V0, id.V1
+			if reason, found := rejected.Refusal(profileID); found {
+				unavailable = append(unavailable, profileReason{profileID, reason})
+				continue
+			}
+			var profile *core.HarnessProfile
+			if enabled, ok := config.EnabledProfile(profileID); ok {
+				profile = &enabled
+			}
+			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+		}
+	}()
+	type checkedProfile struct {
+		profileID string
+		harness   core.HarnessKind
+		missing   *string
+	}
+	checked, err := core.SpawnBlockingIn(ctx, func() []checkedProfile {
+		out := make([]checkedProfile, 0, len(toCheck))
+		for _, pending := range toCheck {
+			var missing *string
+			if pending.profile != nil {
+				if reason, found := pending.profile.MissingNativeLoginReason(pending.profileID); found {
+					missing = &reason
+				}
+			}
+			out = append(out, checkedProfile{pending.profileID, pending.harness, missing})
+		}
+		return out
+	}).Join(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("profile login check task failed: %w", err)
+	}
+	for _, profile := range checked {
+		if profile.missing != nil {
+			unavailable = append(unavailable, profileReason{profile.profileID, *profile.missing})
+		} else {
+			eligible = append(eligible, profileKind{profile.profileID, profile.harness})
+		}
+	}
+	return eligible, unavailable, nil
 }
 
 func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }, candidateKind string) (accounts.SubagentCandidates, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::discover_profile_candidates")
+	config, err := a.profileCatalogField.Live()
+	if err != nil {
+		return accounts.SubagentCandidates{}, err
+	}
+	// A profile whose login the provider has refused or whose required
+	// login file was removed would fail at launch, so exclude it before
+	// discovery or cached capability lookup.
+	eligible, unavailable, err := a.filterEligibleProfiles(ctx, ids, &config)
+	if err != nil {
+		return accounts.SubagentCandidates{}, err
+	}
+	candidates := accounts.SubagentCandidates{}
+	for _, entry := range unavailable {
+		candidates.Unavailable = append(candidates.Unavailable, [2]string{entry.V0, entry.V1})
+	}
+	// One discovery per profile, so a profile whose harness cannot be
+	// discovered drops out on its own instead of failing the whole answer.
+	type discovered struct {
+		choices []core.ProfileConfig
+		err     error
+	}
+	discoveries := make([]discovered, len(eligible))
+	var group sync.WaitGroup
+	for index, entry := range eligible {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			choices, err := a.profileCatalogField.Capabilities(ctx, []string{entry.V0})
+			discoveries[index] = discovered{choices, err}
+		}()
+	}
+	group.Wait()
+	reports := a.quotaReports.Lock()
+	defer a.quotaReports.Unlock()
+	health := accounts.ProfileHealthShared()
+	health.Lock()
+	defer health.Unlock()
+	now := time.Now()
+	nowSeconds := int64(core.EpochSeconds())
+	for index, entry := range eligible {
+		profileID, harness := entry.V0, entry.V1
+		discovery := discoveries[index]
+		if discovery.err == nil && len(discovery.choices) == 0 {
+			candidates.Unavailable = append(candidates.Unavailable, [2]string{profileID, "its discovery returned nothing"})
+			continue
+		}
+		if discovery.err != nil {
+			slog.Warn("profile left out of model selection", "profile_id", profileID, "error", discovery.err)
+			candidates.Unavailable = append(candidates.Unavailable, [2]string{profileID, errorChainText(discovery.err)})
+			continue
+		}
+		choices := discovery.choices[len(discovery.choices)-1]
+		var publication *accounts.QuotaReportPublication
+		if held, ok := (*reports)[profileID]; ok {
+			publication = &held
+		}
+		quota := accounts.CandidateQuotaFromPublication(publication, harness, nowSeconds)
+		unhealthy := map[string]accounts.Unhealthy{}
+		for _, model := range choices.Models {
+			if mark := health.Health.Unhealthy(profileID, model.Value, now); mark != nil {
+				unhealthy[model.Value] = *mark
+			}
+		}
+		mayConsumeCredits := false
+		if profile, ok := config.EnabledProfile(profileID); ok {
+			mayConsumeCredits = profile.LoadBalancingMayConsumeCredits
+		}
+		var cacheIdentity *string
+		if publication != nil {
+			identity := publication.CacheIdentity
+			cacheIdentity = &identity
+		}
+		candidates.Offered = append(candidates.Offered, accounts.SubagentCandidate{
+			ProfileID:         profileID,
+			Harness:           harness,
+			Choices:           choices,
+			Quota:             quota,
+			MayConsumeCredits: mayConsumeCredits,
+			Unhealthy:         unhealthy,
+			CacheIdentity:     cacheIdentity,
+		})
+	}
+	if len(candidates.Offered) == 0 && len(candidates.Unavailable) != 0 {
+		reasons := make([]struct {
+			V0 string
+			V1 string
+		}, 0, len(candidates.Unavailable))
+		for _, entry := range candidates.Unavailable {
+			reasons = append(reasons, struct {
+				V0 string
+				V1 string
+			}{entry[0], entry[1]})
+		}
+		return accounts.SubagentCandidates{}, fmt.Errorf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons))
+	}
+	return candidates, nil
 }
 
 func (a *ApiBackend) reviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reviewer_candidates")
+	candidates, err := a.profileCatalogField.Candidates()
+	if err != nil {
+		return accounts.SubagentCandidates{}, err
+	}
+	ids := make([]struct {
+		V0 string
+		V1 core.HarnessKind
+	}, 0, len(candidates))
+	for _, candidate := range candidates {
+		ids = append(ids, struct {
+			V0 string
+			V1 core.HarnessKind
+		}{candidate.ID, candidate.Kind})
+	}
+	return a.discoverProfileCandidates(ctx, ids, "reviewer")
 }
 
 func (a *ApiBackend) startFollowupWithID(ctx context.Context, sessionID string, followup store.StartFollowup, groupID string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::start_followup_with_id")
+	if followup.Model == nil && followup.Effort == nil && followup.Prompt == nil && !followup.FastMode {
+		return nil
+	}
+	return a.exports.QueueStartup(ctx, sessionID, groupID, followup)
 }
 
 // Rust: `ApiBackend::new`.
 func NewApiBackend(sessions client.SessionControl, sessionStates SessionStateSource, exports ExportRuntime) ApiBackend {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::new")
+	return ApiBackend{
+		sessions:       sessions,
+		bundleSlots:    controller.NewSemaphore(maxConcurrentBundleCreations),
+		preflightSlots: controller.NewSemaphore(maxConcurrentPreflights),
+		exports:        exports,
+		quotaReports:   controller.NewMutex(accounts.QuotaReportMap{}),
+		rejectedLogins: controller.NewMutex(core.RejectedLogins{}),
+		// Nothing is adopted until the daemon hands its configuration
+		// over, so a backend built without one — every test that does not
+		// care about profiles — reports that `list_profiles` has nothing
+		// to answer from instead of discovering on the call.
+		profileCatalogField: profilecatalog.NewProfileCatalog(context.Background()),
+	}
 }
 
 func (a *ApiBackend) withQuotaReports(quotaReports *controller.Mutex[accounts.QuotaReportMap]) ApiBackend {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_quota_reports")
+	a.quotaReports = quotaReports
+	return *a
 }
 
 func (a *ApiBackend) withQuotaPublications(publications *sessionruntime.WatchReceiver[accounts.QuotaReportMap]) ApiBackend {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_quota_publications")
+	a.quotaPublications = publications
+	return *a
 }
 
 func (a *ApiBackend) withQuotaRefresh(refresh *core.Unbounded[quotaRefreshIntent]) ApiBackend {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_quota_refresh")
+	a.quotaRefresh = refresh
+	return *a
 }
 
 // Full poller-owned report, including model-scoped allowances omitted
 // from user-facing quota projections.
 func (a *ApiBackend) quotaReport(profileID string, wantedIdentity string) (quotaRead, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::quota_report")
+	if a.quotaPublications == nil {
+		return nil, errors.New("quota publication source is unavailable")
+	}
+	receiver := a.quotaPublications.Clone()
+	// Inspect one versioned owner snapshot. A later publication wakes the
+	// returned waiter even if it arrived before the wait started.
+	current := receiver.BorrowAndUpdate()
+	config, err := a.profileCatalogField.Live()
+	if err != nil {
+		return nil, err
+	}
+	if _, enabled := config.EnabledProfile(profileID); !enabled {
+		return nil, fmt.Errorf("quota profile %s is missing or disabled", core.RustDebugString(profileID))
+	}
+	if publication, found := current[profileID]; found && publication.CacheIdentity == wantedIdentity {
+		if report := publication.EffectiveReport(profileID); report != nil {
+			return quotaReadReady{value: *report}, nil
+		}
+		return quotaReadPending{value: quotaWait{receiver: receiver}}, nil
+	}
+	if a.quotaRefresh == nil {
+		return nil, errors.New("quota source reconciliation is unavailable")
+	}
+	if err := a.quotaRefresh.Send(quotaRefreshIntentReconcileSources{}); err != nil {
+		return nil, errors.New("quota owner stopped before source reconciliation")
+	}
+	return quotaReadPending{value: quotaWait{receiver: receiver}}, nil
 }
 
 func (a *ApiBackend) WithRejectedLogins(rejectedLogins *controller.Mutex[core.RejectedLogins]) ApiBackend {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_rejected_logins")
+	a.rejectedLogins = rejectedLogins
+	return *a
 }
 
 func (a *ApiBackend) WithProfileCatalog(profileCatalog *profilecatalog.ProfileCatalog) ApiBackend {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_profile_catalog")
+	a.profileCatalogField = profileCatalog
+	return *a
 }
 
 func (a *ApiBackend) profileCatalog() *profilecatalog.ProfileCatalog {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::profile_catalog")
+	return a.profileCatalogField
 }
 
 // Durably claim a dispatched sub-agent request before any side effect.
@@ -872,7 +1092,11 @@ func (a *ApiBackend) profileCatalog() *profilecatalog.ProfileCatalog {
 // already withdrawn the request is reported as not claimed, and the
 // caller retires it without executing anything.
 func (a *ApiBackend) claimSubagentRequests(ctx context.Context, parent string, requestIDs []string) (client.SubagentRequestClaim, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::claim_subagent_requests")
+	handle, err := a.sessions.Session(ctx, parent)
+	if err != nil {
+		return client.SubagentRequestClaim{}, fmt.Errorf("session %s is not running: %w", parent, err)
+	}
+	return handle.ClaimSubagentRequests(ctx, requestIDs)
 }
 
 // Recover the immutable effect selection before doing any external work.
@@ -883,20 +1107,152 @@ func (a *ApiBackend) claimSubagentRequests(ctx context.Context, parent string, r
 // otherwise the catch-up would submit a second turn under another command
 // ID.
 func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, parent string, request core.SubagentToolRequest, peerAccepted bool) (delegationResult, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::execute_subagent_tool_durable_with_peer")
+	type loadedDelegation struct {
+		prepared *store.PreparedDelegation
+		result   *store.StoredDelegationResult
+	}
+	loaded, err := apiBlocking(ctx, "load delegation effect", func() (loadedDelegation, error) {
+		prepared, result, err := store.LoadDelegation(parent, request.RequestID)
+		return loadedDelegation{prepared, result}, err
+	})
+	if err != nil {
+		return delegationResult{}, err
+	}
+	if _, isListAgents := request.Action.(core.SubagentToolActionListAgents); loaded.prepared == nil && isListAgents {
+		result := a.executeSubagentToolPrepared(ctx, parent, request, nil, nil, peerAccepted)
+		return delegationResult{result: result, persisted: false}, nil
+	}
+	var prepared store.PreparedDelegation
+	if loaded.prepared != nil {
+		if loaded.result != nil {
+			switch loaded.prepared.Request.Action.(type) {
+			case core.SubagentToolActionLegacyWaitAgents, core.SubagentToolActionLegacyAwaitChildren:
+				retired, err := apiBlocking(ctx, "retire legacy wait", func() (*store.StoredDelegationResult, error) {
+					return store.RetireLegacyWait(parent, request.RequestID)
+				})
+				if err != nil {
+					return delegationResult{}, err
+				}
+				if retired == nil {
+					return delegationResult{}, errors.New("legacy wait result disappeared before conversion")
+				}
+				return delegationResultFromStoredDelegationResult(*retired), nil
+			}
+			return delegationResultFromStoredDelegationResult(*loaded.result), nil
+		}
+		prepared = *loaded.prepared
+	} else {
+		if err := a.canonicalizeSubagentTarget(ctx, parent, &request); err != nil {
+			return delegationResult{}, err
+		}
+		var turnTarget *string
+		if _, isHandback := request.Action.(core.SubagentToolActionHandback); isHandback {
+			turnTarget = request.OriginatingCommandID
+		}
+		prepared, err = apiBlocking(ctx, "prepare delegation effect", func() (store.PreparedDelegation, error) {
+			return store.PrepareDelegation(parent, store.PreparedDelegation{Request: request, TurnTarget: turnTarget, Spawn: nil})
+		})
+		if err != nil {
+			return delegationResult{}, err
+		}
+	}
+	// A child's handback is final only once the review host can say
+	// whether the child's review is open. The state is read once, here,
+	// and the handback is decided from that one answer. While the host
+	// restores reviews or the daemon stops, the request stays unanswered:
+	// this error is a task failure, which the dispatcher retries with
+	// backoff, and no refusal is stored for a child that may never read it.
+	review, hasReview, err := a.handbackReview(ctx, parent, &prepared.Request)
+	if err != nil {
+		return delegationResult{}, err
+	}
+	if hasReview && review == childReviewUnknown {
+		return delegationResult{}, errors.New("the review host cannot yet say whether this child's review is open; the handback will be retried")
+	}
+	requestID := prepared.Request.RequestID
+	if _, err := apiBlocking(ctx, "mark delegation delivering", func() (struct{}, error) {
+		return struct{}{}, store.DelegationDelivering(parent, requestID)
+	}); err != nil {
+		return delegationResult{}, err
+	}
+	var handbackReview *childReview
+	if hasReview {
+		handbackReview = &review
+	}
+	result := a.executeSubagentToolPrepared(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted)
+	storedResult := store.StoredDelegationResult{Result: result, ReportedFinishes: nil}
+	if _, err := apiBlocking(ctx, "persist delegation result", func() (struct{}, error) {
+		return struct{}{}, store.RecordStoredDelegationResult(parent, storedResult)
+	}); err != nil {
+		return delegationResult{}, err
+	}
+	return delegationResultFromStoredDelegationResult(storedResult), nil
 }
 
 // Store a resolved target in durable MCP requests so a replay does not
 // reinterpret a prefix after the session set changes.
 func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::canonicalize_subagent_target")
+	var requestedID string
+	switch action := request.Action.(type) {
+	case core.SubagentToolActionSendMessage:
+		requestedID = action.ChildSessionID
+	case core.SubagentToolActionCloseAgent:
+		requestedID = action.ChildSessionID
+	case core.SubagentToolActionFetch:
+		requestedID = action.SessionID
+	default:
+		return nil
+	}
+	_, childManagement := request.Action.(core.SubagentToolActionCloseAgent)
+	resolved, err := apiBlocking(ctx, "resolve durable sub-agent target", func() (string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return "", err
+		}
+		var scope targetResolutionScope = targetResolutionScopeAgentPeer{}
+		if childManagement {
+			scope = targetResolutionScopeAgentChild{owner: parentSessionID}
+		}
+		return resolveSessionTarget(&loaded.State, scope, requestedID)
+	})
+	if err != nil {
+		// Keep refused requests in their original form so the normal
+		// execution path can persist and return the same refusal.
+		if _, refused := core.RefusalOf(err); refused {
+			return nil
+		}
+		return err
+	}
+	switch action := request.Action.(type) {
+	case core.SubagentToolActionSendMessage:
+		action.ChildSessionID = resolved
+		request.Action = action
+	case core.SubagentToolActionCloseAgent:
+		action.ChildSessionID = resolved
+		request.Action = action
+	case core.SubagentToolActionFetch:
+		action.SessionID = resolved
+		request.Action = action
+	default:
+		panic("only target-bearing actions are canonicalized")
+	}
+	return nil
 }
 
 // Whether the child's worker still queues a handback the daemon has not
 // executed, by the rule child completion uses. A child that is not live
 // has published no queue, so nothing of its is pending here.
 func (a *ApiBackend) childHandbackPending(ctx context.Context, childID string) (bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::child_handback_pending")
+	handle, err := a.sessions.Session(ctx, childID)
+	if err != nil {
+		return false, nil
+	}
+	view := handle.View()
+	observation, found := sessionruntime.DelegationObservationFromView(&view)
+	if !found {
+		return false, nil
+	}
+	return handbackPending(ctx, childID, observation)
 }
 
 // For an ordinary worker child's handback, whether its review is open,
@@ -904,7 +1260,19 @@ func (a *ApiBackend) childHandbackPending(ctx context.Context, childID string) (
 // action and for reviewers and oracles, which have no review of their
 // own and so never wait for the review host.
 func (a *ApiBackend) handbackReview(ctx context.Context, requester string, request *core.SubagentToolRequest) (childReview, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::handback_review")
+	if _, isHandback := request.Action.(core.SubagentToolActionHandback); !isHandback {
+		return childReviewClosed, false, nil
+	}
+	relation, err := apiBlocking(ctx, "load sub-agent kind", func() (*core.SubagentRecord, error) {
+		return store.LoadSubagent(requester)
+	})
+	if err != nil {
+		return childReviewClosed, false, err
+	}
+	if relation == nil || relation.Kind != core.SubagentKindWorker {
+		return childReviewClosed, false, nil
+	}
+	return a.exports.ChildReview(ctx, requester), true, nil
 }
 
 func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted bool) core.SubagentToolResult {
