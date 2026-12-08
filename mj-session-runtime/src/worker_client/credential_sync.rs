@@ -3552,11 +3552,12 @@ async fn reconcile_credentials_observed(
                         .install_credentials(&desired_bytes)
                         .await
                         .context("push profile login")?;
-                    if installed.present && installed.fingerprint == desired.fingerprint {
+                    // What is reported comes from `login_step`'s answer alone.
+                    step = login_step(&view, LoginReply::Installed(&installed));
+                    if step == LoginStep::Done(LoginEnd::Pushed) {
                         log_credential_transfer("pushed", target, &session, &installed);
                         actions.push(CredentialSyncAction::Pushed);
                     }
-                    step = login_step(&view, LoginReply::Installed(&installed));
                     pushed = Some(installed);
                 }
                 LoginStep::Pull => {
