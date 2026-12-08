@@ -371,8 +371,7 @@ async fn real_muse_adapter_chat_selectors_images_permissions_questions_and_resum
         );
         let temp = tempfile::tempdir().unwrap();
         let log = temp.path().join("host.jsonl");
-        let mut environment = crate::login_environment::live_test_environment();
-        environment.extend(BTreeMap::from([
+        let environment = BTreeMap::from([
             ("MUSE_CLI".into(), host.to_string_lossy().into_owned()),
             (
                 "MJ_MUSE_TEST_LOG".into(),
@@ -384,7 +383,7 @@ async fn real_muse_adapter_chat_selectors_images_permissions_questions_and_resum
                 "MJ_MUSE_TEST_REVIEW".into(),
                 if choice == "deny" { "deny" } else { "allow" }.into(),
             ),
-        ]));
+        ]);
         let spec = LaunchSpec {
             operator_away: Default::default(),
             imported_logins: None,
