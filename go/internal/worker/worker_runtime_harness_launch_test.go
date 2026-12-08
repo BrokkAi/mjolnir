@@ -134,3 +134,49 @@ func TestAMissingMachinePolicyDoesNotRefuseTheHarness(t *testing.T) {
 		t.Fatal("no machine policy may be visible")
 	}
 }
+
+// Hard-won: #1849: a sibling test seeded the shared login environment from the session's process, prepending its tool-cache bin to PATH
+func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
+	workerCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.CreateTemp(workerCwd, "mj-bridge-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(other.Name())
+	defer other.Close()
+	name := filepath.Base(other.Name())
+	if err := os.Chmod(other.Name(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The launch resolves the command through the filesystem, so compare
+	// canonical paths: on macOS a tempdir's `/var` is `/private/var`.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := filepath.Join(root, name)
+	if err := os.WriteFile(expected, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := AcpSupervisorSpec{
+		Command:             name,
+		Args:                []string{},
+		Environment:         map[string]string{"PATH": ":/nonexistent"},
+		ExcludedEnvironment: []string{},
+		Cwd:                 root,
+	}
+	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Spec.Command != expected {
+		t.Fatalf("command %q, want %q", prepared.Spec.Command, expected)
+	}
+	entries := filepath.SplitList(prepared.environment["PATH"])
+	if len(entries) == 0 || filepath.Clean(entries[0]) != root {
+		t.Fatalf("PATH %q", prepared.environment["PATH"])
+	}
+}

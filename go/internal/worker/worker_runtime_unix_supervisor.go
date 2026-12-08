@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -320,41 +321,43 @@ func RunACPSupervisor(ctx context.Context, spec AcpSupervisorSpec) error {
 	return runACPSupervisorWithStreams(ctx, spec, os.Stdin, os.Stdout)
 }
 
-// supervisorCompletion is what ended the supervisor's forwarding.
-type supervisorCompletion int
-
-const (
-	supervisorInputEnded supervisorCompletion = iota
-	supervisorOutputEnded
-	supervisorChildExited
-)
-
-func runACPSupervisorWithStreams(ctx context.Context, spec AcpSupervisorSpec, parentStdin io.Reader, parentStdout io.Writer) error {
+// startSupervisedBridge launches the bridge in its own process group, under
+// the leases the spec names, in the account's login environment.
+func startSupervisedBridge(ctx context.Context, spec *AcpSupervisorSpec) (*supervisedBridge, error) {
+	var leases []func()
+	release := func() {
+		for _, drop := range slices.Backward(leases) {
+			drop()
+		}
+	}
 	if spec.HarnessLease != nil {
 		lease, err := harnessinstall.AcquireSupervisorLease(*spec.HarnessLease)
 		if err != nil {
-			return err
+			release()
+			return nil, err
 		}
-		defer lease.Drop()
+		leases = append(leases, lease.Drop)
 	}
 	if spec.NodeLease != nil {
 		lease, err := harnessinstall.AcquireSupervisorLease(*spec.NodeLease)
 		if err != nil {
-			return err
+			release()
+			return nil, err
 		}
-		defer lease.Drop()
+		leases = append(leases, lease.Drop)
 	}
-	inherited, err := harnessinstall.Resolve(ctx)
+	inherited, err := resolveLoginEnvironment(ctx)
 	if err != nil {
-		return err
+		release()
+		return nil, err
 	}
-	environment := supervisorEnvironment(&spec, inherited)
+	environment := supervisorEnvironment(spec, inherited)
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		removeEnvKey(environment, name)
+	}
 	command := exec.Command(spec.Command, spec.Args...)
 	command.Env = make([]string, 0, len(environment))
 	for name, value := range environment {
-		if name == "GH_TOKEN" || name == "GITHUB_TOKEN" {
-			continue
-		}
 		command.Env = append(command.Env, name+"="+value)
 	}
 	command.Dir = spec.Cwd
@@ -362,13 +365,15 @@ func runACPSupervisorWithStreams(ctx context.Context, spec AcpSupervisorSpec, pa
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdinRead, childStdin, err := os.Pipe()
 	if err != nil {
-		return fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
+		release()
+		return nil, fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
 	}
 	childStdout, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		_ = stdinRead.Close()
 		_ = childStdin.Close()
-		return fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
+		release()
+		return nil, fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
 	}
 	command.Stdin, command.Stdout = stdinRead, stdoutWrite
 	err = core.SpawnChild(command)
@@ -377,126 +382,33 @@ func runACPSupervisorWithStreams(ctx context.Context, spec AcpSupervisorSpec, pa
 	if err != nil {
 		_ = childStdin.Close()
 		_ = childStdout.Close()
-		return fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
+		release()
+		return nil, fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
 	}
 	pid := command.Process.Pid
 	group := core.NewProcessGroupGuard(pid)
-	defer group.Close()
-	defer childStdout.Close()
-	exited := make(chan supervisorWaitOutcome, 1)
-	go func() {
-		err := command.Wait()
-		exited <- supervisorWaitOutcome{state: command.ProcessState, err: err}
-	}()
-	var reaped *supervisorWaitOutcome
-	// Rust's kill_on_drop: a supervisor that returns early still reaps its
-	// child.
-	defer func() {
-		if reaped == nil {
-			_ = command.Process.Kill()
-			<-exited
-		}
-	}()
-
-	inputEnded := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(childStdin, parentStdin)
-		inputEnded <- err
-	}()
-	outputEnded := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(parentStdout, childStdout)
-		outputEnded <- err
-	}()
-	var completion supervisorCompletion
-	var forwardingErr error
-	var exitStatus *os.ProcessState
-	select {
-	case err := <-inputEnded:
-		completion = supervisorInputEnded
-		if err != nil {
-			forwardingErr = fmt.Errorf("forward ACP supervisor input: %w", err)
-		}
-	case err := <-outputEnded:
-		completion = supervisorOutputEnded
-		if err != nil {
-			// A broken parent pipe must still terminate the owned harness
-			// group.
-			completion = supervisorInputEnded
-			forwardingErr = fmt.Errorf("forward ACP supervisor output: %w", err)
-		}
-	case outcome := <-exited:
-		reaped = &outcome
-		completion = supervisorChildExited
-		if outcome.state == nil {
-			completion = supervisorInputEnded
-			forwardingErr = fmt.Errorf("wait for supervised ACP bridge: %w", outcome.err)
-		} else {
-			exitStatus = outcome.state
-		}
-	}
-	if completion != supervisorChildExited {
-		closed := make(chan error, 1)
-		go func() { closed <- childStdin.Close() }()
-		timer := time.NewTimer(time.Second)
-		select {
-		case err := <-closed:
-			timer.Stop()
-			if err != nil {
-				slog.Debug("could not close ACP bridge stdin before termination",
-					"operation", "acp_supervisor_shutdown", "error", err)
-			}
-		case <-timer.C:
-			slog.Warn("timed out closing ACP bridge stdin before termination",
-				"operation", "acp_supervisor_shutdown")
-		}
-	} else {
-		_ = childStdin.Close()
-	}
-	core.TerminateProcessGroup(pid, syscall.SIGTERM)
-	bridgeEnded := completion != supervisorInputEnded
-	// A wait that already failed has nothing left to reap.
-	if completion != supervisorChildExited && reaped == nil {
-		timer := time.NewTimer(2 * time.Second)
-		select {
-		case outcome := <-exited:
-			timer.Stop()
-			reaped = &outcome
-			if outcome.state == nil {
-				return fmt.Errorf("wait for supervised ACP bridge: %w", outcome.err)
-			}
-			exitStatus = outcome.state
-		case <-timer.C:
-			core.TerminateProcessGroup(pid, syscall.SIGKILL)
-			outcome := <-exited
-			reaped = &outcome
-			if outcome.state == nil {
-				return fmt.Errorf("reap supervised ACP bridge: %w", outcome.err)
-			}
-		}
-	}
-	// The leader can exit on TERM while a descendant ignores it.
-	core.TerminateProcessGroup(pid, syscall.SIGKILL)
-	if err := waitForBridgeGroupExit(pid); err != nil {
-		return err
-	}
-	if forwardingErr != nil {
-		return forwardingErr
-	}
-	if bridgeEnded && exitStatus != nil && !exitStatus.Success() {
-		return fmt.Errorf("supervised ACP bridge exited with %s", workFactsExitStatus(exitStatus))
-	}
-	return nil
+	return &supervisedBridge{
+		command:             command,
+		stdin:               childStdin,
+		stdout:              childStdout,
+		requestGracefulStop: func() { core.TerminateProcessGroup(pid, syscall.SIGTERM) },
+		forceTerminate:      func() { core.TerminateProcessGroup(pid, syscall.SIGKILL) },
+		waitTreeGone:        func() error { return waitForBridgeGroupExit(pid) },
+		reapsAfterForce:     true,
+		release: func() {
+			group.Close()
+			release()
+		},
+	}, nil
 }
 
 // waitForBridgeGroupExit: SIGKILL delivery is asynchronous. Only a vanished
 // group acknowledges that the retired bridge can no longer write into its
 // staged home.
 func waitForBridgeGroupExit(pid int) error {
-	// Leave room inside ACP's existing five-second supervisor wait. The
-	// leader already had its two-second TERM grace; this wait covers
-	// remaining KILLs.
-	deadline := time.Now().Add(2 * time.Second)
+	// The leader already had its grace period; this wait covers remaining
+	// KILLs.
+	deadline := time.Now().Add(bridgeCleanupWait)
 	for {
 		for {
 			// The negative pid selects only the bridge group we own. Its
@@ -525,12 +437,6 @@ func waitForBridgeGroupExit(pid int) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// supervisorWaitOutcome is a reaped child's state, or why waiting for it failed.
-type supervisorWaitOutcome struct {
-	state *os.ProcessState
-	err   error
 }
 
 // LeadProcessGroup makes this process lead its own session, so session

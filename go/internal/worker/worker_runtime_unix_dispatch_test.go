@@ -620,7 +620,19 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 				}
 				answers[axis] = map[string]any{"probabilities": scores}
 			}
-			encoded, err := json.Marshal(map[string]any{"answers": answers})
+			// The proxy's own error bodies: only `invalid_evidence` says the
+			// request itself is bad; a provider failure keeps the provider's
+			// status.
+			var replyBody any
+			switch status {
+			case 200:
+				replyBody = map[string]any{"answers": answers}
+			case 400:
+				replyBody = map[string]any{"error": "invalid_evidence"}
+			default:
+				replyBody = map[string]any{"error": "fastino_request_failed"}
+			}
+			encoded, err := json.Marshal(replyBody)
 			if err != nil {
 				return err
 			}
@@ -873,13 +885,23 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		waitUntilState("the new autonomous harness turn", func(state core.RelayOperationalState) bool { return state.HarnessTurn != nil })
 	case action == whileClassifyingKeepCurrent:
 		expected := core.StatusAssessed
-		if status != 200 {
+		if status != 200 && status != 400 {
 			expected = core.StatusFailed
 		}
 		waitUntilState("the classifier assessment result", func(state core.RelayOperationalState) bool {
 			return state.Assessment != nil && state.Assessment.Status == expected
 		})
 		current := state()
+		if status == 400 {
+			// A refusal a retry cannot fix finishes the assessment.
+			a := current.Assessment
+			if a.Reason != "classifier_rejected" {
+				t.Errorf("reason %q", a.Reason)
+			}
+			if a.Action != nil || a.Attention != nil {
+				t.Errorf("assessment %#v", a)
+			}
+		}
 		if kind := current.ActivityState().Kind; kind != core.ActivityStateBackground {
 			t.Errorf("activity %v", kind)
 		}
@@ -949,6 +971,14 @@ func TestUncertainVerdictsAreCachedAndTransportFailuresBackOff(t *testing.T) {
 	})
 	t.Run("unavailable", func(t *testing.T) {
 		completedTurnResponse(t, whileClassifyingKeepCurrent, "finished", 4, 0.95, 0.95, 503)
+	})
+	t.Run("provider rejection retries", func(t *testing.T) {
+		// A provider's 4xx can clear once its key is fixed, so it retries too.
+		completedTurnResponse(t, whileClassifyingKeepCurrent, "finished", 4, 0.95, 0.95, 401)
+	})
+	t.Run("final refusal", func(t *testing.T) {
+		// Hard-won: #1845: a 400 invalid_evidence was retried every five minutes, forever.
+		completedTurnResponse(t, whileClassifyingKeepCurrent, "finished", 4, 0.95, 0.95, 400)
 	})
 }
 

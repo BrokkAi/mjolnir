@@ -6,6 +6,7 @@ package worker
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,6 +120,9 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 	default:
 		t.Fatalf("unsupported live harness: %s", harness)
 	}
+	environment := liveTestEnvironment(t)
+	maps.Copy(environment, spec.Environment)
+	spec.Environment = environment
 	spec.Cwd = t.TempDir()
 	spec.Verdict = nil
 	requests := make(chan CommandRequest, 4)
