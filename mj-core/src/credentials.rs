@@ -1621,6 +1621,22 @@ impl RejectedLogins {
         self.retain_held_logins(exists);
     }
 
+    /// The pass could not read the profile's login. A pass for the session's
+    /// current target at its current generation registers first, readable or
+    /// not: it records that on its own entry, keeping what the entry saved (a
+    /// rejected install); and when the entry is not its own (the session left
+    /// the list and came back, at a new generation) it replaces it with a
+    /// concluded one, so a wait on the old entry ends.
+    pub fn unreadable_delivery(&mut self, pass: &PassTarget<'_>, reason: String) {
+        if self.may_change(DeliveryChange::Conclude, pass) {
+            if let Some(delivery) = self.deliveries.get_mut(&pass.target.session_id) {
+                delivery.state = LoginDeliveryState::Concluded { reason };
+            }
+        } else if self.may_change(DeliveryChange::Register, pass) {
+            self.put_delivery(pass, "", LoginDeliveryState::Concluded { reason }, None);
+        }
+    }
+
     /// A pass records on its own entry that its delivery ended, keeping what
     /// the entry saved (a rejected install). An entry that is no longer the
     /// pass's is left alone.

@@ -1372,6 +1372,28 @@ fn a_delivery_entry_changes_only_for_the_pass_that_owns_it() {
     // generation, so a pass in flight for it stays current.
     let again = rejected.consume_targets(vec![old.clone()]);
     assert_eq!(again.pass_target_of(&old).generation, back.generation);
+
+    // The session was left out of a publication and came back with the same
+    // target, at a new generation, while its entry is the old pass's and still
+    // pending. A pass that cannot read the login registers first, and the wait
+    // on the old entry ends.
+    let mut rejected = RejectedLogins::default();
+    let before = rejected.consume_targets(vec![old.clone()]);
+    let pass = before.pass_target_of(&old);
+    rejected.start_delivery(&pass, "renewed");
+    assert_eq!(current(&rejected), Some(LoginDeliveryState::Pending));
+    rejected.consume_targets(vec![]);
+    let returned = rejected.consume_targets(vec![old.clone()]);
+    let pass = returned.pass_target_of(&old);
+    rejected.end_delivery(&pass, None, "refused: not the pass's own entry".into());
+    assert_eq!(current(&rejected), Some(LoginDeliveryState::Pending));
+    rejected.unreadable_delivery(&pass, "profile has no current readable login".into());
+    assert_eq!(
+        current(&rejected),
+        Some(LoginDeliveryState::Concluded {
+            reason: "profile has no current readable login".into()
+        })
+    );
 }
 
 fn claude_login_with_token(token: &str) -> Vec<u8> {

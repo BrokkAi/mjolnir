@@ -235,6 +235,9 @@ enum Mutant {
     /// An unreadable profile login replaces the delivery entry and with it the
     /// saved rejected install.
     UnreadableClearsMismatch,
+    /// An unreadable login concludes only the pass's own entry: a session that
+    /// left the list and came back keeps its old pending entry.
+    UnreadableDoesNotRegister,
     /// A pass registers for a session it no longer holds when the registry has
     /// no entry for it.
     EmptyEntrySkipsTheRule,
@@ -852,6 +855,24 @@ impl Delivery {
         model
     }
 
+    /// A session with a pending delivery is left out of the target list (a
+    /// fence holds it), returns with the same target at a new generation, and a
+    /// pass cannot read the profile's login.
+    fn return_unreadable(mutant: Mutant) -> Self {
+        Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.ops = 1;
+                b.unreadable = 1;
+            },
+        )
+        .renewed()
+    }
+
     /// A session moves to another profile while a pass of this one, which
     /// took the session as a target, is still reading the login. The other
     /// profile has registered its own delivery by the time the pass registers.
@@ -1305,9 +1326,13 @@ impl Delivery {
             return;
         };
         if reading.error {
-            // The pass could not read the login. It records that on its own
-            // entry and keeps what the entry saved (a rejected install). The
-            // mutant replaces the entry, as a settlement does.
+            // The pass could not read the login. It has registered (the caller
+            // checked the rule): it records that on its own entry and keeps
+            // what the entry saved (a rejected install), or, when the entry is
+            // not its own (the session left and came back at a new
+            // generation), replaces it with a concluded one. One mutant
+            // replaces the entry always, as a settlement does; another never
+            // replaces a stale one.
             if self.mutant == Mutant::UnreadableClearsMismatch {
                 s.daemon.delivery[i] = Some(Deliv {
                     fp: 0,
@@ -1328,6 +1353,14 @@ impl Delivery {
                 s.daemon.delivery[i] = Some(Deliv {
                     state: DState::Concluded { confirmed: false },
                     ..delivery
+                });
+            } else if self.mutant != Mutant::UnreadableDoesNotRegister {
+                s.daemon.delivery[i] = Some(Deliv {
+                    fp: 0,
+                    owner: 0,
+                    stamp: pass_stamp,
+                    state: DState::Concluded { confirmed: false },
+                    mismatch: None,
                 });
             }
             return;
@@ -3211,6 +3244,11 @@ mod tests {
     }
 
     #[test]
+    fn login_delivery_machine_return_unreadable_scenario() {
+        check_scenario("return_unreadable", Delivery::return_unreadable);
+    }
+
+    #[test]
     fn login_delivery_machine_lagging_scenario() {
         check_scenario("lagging", Delivery::lagging);
     }
@@ -3329,6 +3367,7 @@ mod tests {
         login_delivery_machine_mutant_stale_reread_session: (Mutant::StaleRereadSession, "race", "a_job_settles_without_looping"),
         login_delivery_machine_mutant_desired_keeps_refresh_token: (Mutant::DesiredKeepsRefreshToken, "renewal", "no_claude_copy_carries_a_refresh_token"),
         login_delivery_machine_mutant_other_profile_view_ignored: (Mutant::OtherProfileViewIgnored, "profile_move", "a_moved_childs_wait_ends"),
+        login_delivery_machine_mutant_unreadable_does_not_register: (Mutant::UnreadableDoesNotRegister, "return_unreadable", "a_delivery_ends"),
         login_delivery_machine_mutant_pass_reads_newer_publication: (Mutant::PassReadsNewerPublication, "lagging", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_unreadable_clears_mismatch: (Mutant::UnreadableClearsMismatch, "mismatch", "a_rejected_install_is_not_sent_again"),
         login_delivery_machine_mutant_empty_entry_skips_the_rule: (Mutant::EmptyEntrySkipsTheRule, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
@@ -3361,6 +3400,7 @@ mod tests {
             "overlap" => Delivery::overlap,
             "stale_pass" => Delivery::stale_pass,
             "mismatch" => Delivery::mismatch,
+            "return_unreadable" => Delivery::return_unreadable,
             "lagging" => Delivery::lagging,
             "withdrawal" => Delivery::withdrawal,
             "configure" => Delivery::configure,

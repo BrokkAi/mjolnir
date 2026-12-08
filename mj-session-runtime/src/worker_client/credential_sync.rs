@@ -2738,7 +2738,7 @@ impl ProfileLogin {
             self.rejected
                 .lock()
                 .expect("rejected logins poisoned")
-                .end_delivery(pass, None, "profile has no current readable login".into());
+                .unreadable_delivery(pass, "profile has no current readable login".into());
             return;
         };
         self.rejected
@@ -5224,5 +5224,61 @@ mod host_bare_ownership_tests {
             .observed = Some((backend, OwnedSharedLogin));
         assert!(!wakes.profile_is_current(&remote, &config, false));
         assert!(wakes.profile_is_current(&remote, &config, true));
+    }
+}
+
+#[cfg(test)]
+mod delivery_registration_tests {
+    use super::*;
+
+    fn target() -> CredentialSyncTarget {
+        CredentialSyncTarget {
+            session_id: "child".into(),
+            profile_id: "profile".into(),
+            harness: mj_core::config::HarnessKind::Claude,
+            profile_home: "home".into(),
+            skill_sources: mj_core::skills::SkillSources::for_home("home"),
+            aws_credentials: None,
+            skips_login_file_sync: false,
+            sync_github_token: false,
+            github: Default::default(),
+            skills_scope: mj_core::skills::SkillsScope::Localhost,
+            spec: CommandSpec::new("unused", Vec::<String>::new()),
+        }
+    }
+
+    // A session with a pending delivery is left out of a publication and
+    // returns with the same target, at a new generation. If the profile's login
+    // cannot be read on that pass, the pass registers first and the wait on the
+    // old entry ends; it does not stay pending because the entry is not the
+    // pass's own.
+    #[test]
+    fn an_unreadable_login_settles_the_entry_of_a_target_that_left_and_came_back() {
+        let registry = DeliveryRegistry::default();
+        // Never read: the login is unreadable.
+        let profile = ProfileLogin::new(None, registry.clone());
+        let target = target();
+        let pending = |registry: &DeliveryRegistry| {
+            registry.lock().unwrap().delivery_state("profile", "child")
+        };
+        let first = registry
+            .lock()
+            .unwrap()
+            .consume_targets(vec![target.clone()]);
+        registry
+            .lock()
+            .unwrap()
+            .start_delivery(&first.pass_target_of(&target), "renewed");
+        assert_eq!(pending(&registry), Some(LoginDeliveryState::Pending));
+        registry.lock().unwrap().consume_targets(vec![]);
+        let returned = registry
+            .lock()
+            .unwrap()
+            .consume_targets(vec![target.clone()]);
+        profile.begin_delivery(None, &returned.pass_target_of(&target));
+        assert!(matches!(
+            pending(&registry),
+            Some(LoginDeliveryState::Concluded { .. })
+        ));
     }
 }
