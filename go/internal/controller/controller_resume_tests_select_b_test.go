@@ -131,6 +131,17 @@ func TestHistoryCutoffOriginDeltaArchivePassesResumePreflightWithoutOrigin(t *te
 		CreatedAt:     "2026-11-21T00:00:00Z",
 	}
 
+	// Resume publishes its acceptance into the stored session
+	// (accept_resumed_session reads the session's context row and fails
+	// without one), so the session has to be stored first, as the sibling
+	// Rust tests that resume past admission do (save_state, save_session).
+	// This Rust test saves nothing and installs no writer, and its child is
+	// started with concat!(module_path!(), ...), a name libtest's --exact
+	// filter rejects (test_name strips that crate prefix): the child runs no
+	// test, exits 0, and the Rust body has never executed. The Go body does
+	// run, so it needs the stored session.
+	requireNoError(t, store.SaveSession(&session))
+
 	emptyConfig := core.DefaultConfig()
 	selection, err := selectRestoreSource(&session, &emptyConfig, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
