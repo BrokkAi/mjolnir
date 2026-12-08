@@ -725,12 +725,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(prepared.spec.command, expected);
+        assert_eq!(prepared.spec.command, expected.canonicalize().unwrap());
         assert_eq!(
             std::env::split_paths(&prepared.environment["PATH"])
                 .next()
                 .unwrap(),
-            root.path().canonicalize().unwrap()
+            root.path()
         );
     }
 
