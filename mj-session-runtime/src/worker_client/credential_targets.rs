@@ -155,12 +155,12 @@ pub fn credential_sync_targets_from_sources(
                 profile_home: profile.home.clone(),
                 skill_sources: mj_core::skills::SkillSources::canonical(profile.kind),
                 aws_credentials,
-                skips_login_file_sync: *schemes.get(&session.last_profile)?
-                    || staged.get(&session.id) == Some(&StagedProfileOwnership::OwnedSharedLogin)
-                    || local_profile_homes::session_shares_profile_login(
-                        session,
-                        profile.kind,
-                    ),
+                skips_login_file_sync: sync_skips_login_file(
+                    profile,
+                    session,
+                    *schemes.get(&session.last_profile)?,
+                    staged.get(&session.id).copied(),
+                ),
                 github: config.github.clone(),
                 sync_github_token: !session.no_github_credentials
                     && target_syncs_github_token(session.target.as_deref()),
@@ -169,6 +169,37 @@ pub fn credential_sync_targets_from_sources(
             })
         })
         .collect()
+}
+
+/// Whether the sync leaves a session's login file alone: the profile signs in
+/// some other way, or the session's login is a link. One answer, from
+/// [`login_custody`], whether the link was seen by an earlier probe or is read
+/// now.
+fn sync_skips_login_file(
+    profile: &mj_core::config::HarnessProfile,
+    session: &mj_core::state::SessionRecord,
+    scheme_skips: bool,
+    ownership: Option<StagedProfileOwnership>,
+) -> bool {
+    use mj_core::credentials::custody_machine::{LoginScheme, TargetKind, login_custody};
+    let owning = local_profile_homes::profile_login_file(profile);
+    let linked_on_disk =
+        local_profile_homes::session_shares_profile_login(session, profile.kind, &owning);
+    let observation =
+        if linked_on_disk || ownership == Some(StagedProfileOwnership::OwnedSharedLogin) {
+            mj_core::credentials::custody_machine::LinkObservation::Link { points_at: None }
+        } else {
+            mj_core::credentials::custody_machine::LinkObservation::Regular
+        };
+    login_custody(
+        profile.kind,
+        mj_core::targets::HOST_RUNS_WORKERS,
+        TargetKind::LocalBare,
+        LoginScheme::from_cached_skip(profile.kind, scheme_skips),
+        &observation,
+        &owning,
+    )
+    .skips_login_file_sync()
 }
 
 pub fn target_syncs_github_token(target: Option<&mj_core::state::TargetLocator>) -> bool {

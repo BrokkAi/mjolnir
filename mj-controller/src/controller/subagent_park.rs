@@ -318,7 +318,10 @@ impl Controller {
     }
 
     /// Adopt a copied native login after its writer has stopped. Shared links
-    /// and push-only exports are excluded by the core login descriptor.
+    /// and push-only exports are excluded by the core login descriptor, and
+    /// every skip is [`harvest_decision`]'s.
+    ///
+    /// [`harvest_decision`]: mj_core::credentials::custody_machine::harvest_decision
     pub(in crate::controller) async fn harvest_stopped_login(
         &self,
         session_id: &str,
@@ -326,81 +329,98 @@ impl Controller {
         backend: &targets::TargetLocator,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<bool> {
+        use mj_core::credentials::custody_machine::{
+            CopyReading, Harvest, HarvestFacts, ProfileState, harvest_decision,
+            harvest_skip_before_read,
+        };
         #[derive(serde::Deserialize)]
         struct StagedOwnershipProfile {
             profile_id: String,
         }
 
-        if matches!(
-            session.target.as_deref(),
-            Some(mj_core::state::TargetLocator::SshHostBare { .. })
-        ) && !super::local_profile_homes::session_has_a_staged_home_on_target(
-            session,
-            &self.config,
-            executor,
-        ) {
-            return Ok(false);
-        }
         let kind = session.harness_kind;
-        let Some(relative_login) = mj_core::credentials::copied_login_relative_path(kind) else {
-            return Ok(false);
+        let profile = self.config.profiles.get(&session.last_profile);
+        let mut facts = HarvestFacts {
+            kind,
+            custody: profile.map_or(
+                mj_core::credentials::custody_machine::Custody::NotALogin,
+                |profile| {
+                    mj_core::credentials::custody_machine::copied_login_custody(
+                        profile.kind,
+                        (&profile.auth_scheme()).into(),
+                    )
+                },
+            ),
+            staged_home_owned: !matches!(
+                session.target.as_deref(),
+                Some(mj_core::state::TargetLocator::SshHostBare { .. })
+            ) || super::local_profile_homes::session_has_a_staged_home_on_target(
+                session,
+                &self.config,
+                executor,
+            ),
+            ownership_profile: None,
+            expected_profile: &session.last_profile,
+            profile: if profile.is_some() {
+                ProfileState::Present
+            } else {
+                ProfileState::Missing
+            },
+            staged_is_profile_file: false,
+            // The caller stopped the worker before it asks.
+            writer_gone: true,
+            // The park holds the worker at its barrier: no reload is pending.
+            reload_commit_pending: false,
+            copy: CopyReading::Absent,
         };
-        let Some(profile) = self.config.profiles.get(&session.last_profile) else {
-            return Ok(false);
-        };
-        if !profile.auth_scheme().uses_native_login_file() {
+        if harvest_skip_before_read(&facts).is_some() {
             return Ok(false);
         }
+        let Some(profile) = profile else {
+            return Ok(false);
+        };
+        let relative_login = mj_core::credentials::copied_login_relative_path(kind)
+            .expect("a harvestable harness has a copied login path");
         let launch = self
             .current_worker_launch_config(session_id, backend)
             .context("resolve launch config to pull staged native login")?;
         let worker_root = crate::targets::worker_root(backend, session_id)?;
         let canonical_marker = profile.authentication_marker();
-        let expected_profile = session.last_profile.clone();
-        let bytes = match backend {
+        let (ownership_profile, bytes) = match backend {
             targets::TargetLocator::LocalBare { .. } => {
                 let ownership_path = std::path::PathBuf::from(&worker_root).join("ownership.json");
                 let staged_path =
                     mj_core::config::harness_authentication_marker(kind, &launch.harness_home);
-                if staged_path == canonical_marker {
+                facts.staged_is_profile_file = staged_path == canonical_marker;
+                if harvest_skip_before_read(&facts).is_some() {
                     return Ok(false);
                 }
-                let expected = expected_profile.clone();
-                let maybe_bytes =
-                    mj_core::runtime::spawn_blocking(move || -> Result<Option<Vec<u8>>> {
-                        match std::fs::read(&ownership_path) {
+                mj_core::runtime::spawn_blocking(
+                    move || -> Result<(Option<String>, Option<Vec<u8>>)> {
+                        let ownership = match std::fs::read(&ownership_path) {
                             Ok(ownership_bytes) => {
-                                let ownership: StagedOwnershipProfile =
-                                    serde_json::from_slice(&ownership_bytes).with_context(|| {
-                                        format!(
-                                            "parse worker ownership {}",
-                                            ownership_path.display()
-                                        )
-                                    })?;
-                                if ownership.profile_id != expected {
-                                    tracing::warn!(
-                                        expected_profile = %expected,
-                                        staged_profile = %ownership.profile_id,
-                                        "skipping staged native login pull because ownership.json names another profile"
-                                    );
-                                    return Ok(None);
-                                }
+                                let ownership: StagedOwnershipProfile = serde_json::from_slice(
+                                    &ownership_bytes,
+                                )
+                                .with_context(|| {
+                                    format!("parse worker ownership {}", ownership_path.display())
+                                })?;
+                                Some(ownership.profile_id)
                             }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                             Err(error) => {
                                 return Err(error).with_context(|| {
                                     format!("read worker ownership {}", ownership_path.display())
                                 });
                             }
-                        }
-                        mj_core::credentials::read_harvestable_copied_login(kind, &launch.harness_home)
-                    })
-                    .await
-                    .context("staged native login read task failed")??;
-                match maybe_bytes {
-                    Some(bytes) => bytes,
-                    None => return Ok(false),
-                }
+                        };
+                        let copy =
+                            mj_core::credentials::read_copied_login(kind, &launch.harness_home)?;
+                        Ok((ownership, copy))
+                    },
+                )
+                .await
+                .context("staged native login read task failed")??
             }
             _ => {
                 let ownership_path =
@@ -440,29 +460,36 @@ impl Controller {
                 };
                 let ownership_bytes = &output.stdout[..sep];
                 let auth_bytes = &output.stdout[sep + 1..];
-                if !ownership_bytes.is_empty() {
+                let ownership = if ownership_bytes.is_empty() {
+                    None
+                } else {
                     let ownership: StagedOwnershipProfile = serde_json::from_slice(ownership_bytes)
                         .context("parse remote worker ownership.json")?;
-                    if ownership.profile_id != expected_profile {
-                        tracing::warn!(
-                            session_id,
-                            expected_profile = %expected_profile,
-                            staged_profile = %ownership.profile_id,
-                            "skipping staged native login pull because ownership.json names another profile"
-                        );
-                        return Ok(false);
-                    }
-                }
-                if auth_bytes.is_empty() {
-                    return Ok(false);
-                }
-                auth_bytes.to_vec()
+                    Some(ownership.profile_id)
+                };
+                (
+                    ownership,
+                    (!auth_bytes.is_empty()).then(|| auth_bytes.to_vec()),
+                )
             }
         };
-        if !mj_core::credentials::harvestable_login_bytes(kind, &bytes)? {
-            return Ok(false);
+        facts.ownership_profile = ownership_profile.as_deref();
+        facts.copy = match &bytes {
+            None => CopyReading::Absent,
+            Some(bytes) => CopyReading::Present {
+                harvestable: mj_core::credentials::harvestable_login_bytes(kind, bytes)?,
+            },
+        };
+        match harvest_decision(&facts) {
+            Harvest::Skip(reason) => {
+                tracing::debug!(session_id, ?reason, "no staged native login to pull");
+                Ok(false)
+            }
+            Harvest::Adopt => {
+                let bytes = bytes.expect("a decision to adopt follows a copy");
+                crate::worker_client::adopt_copied_login(profile, &bytes).await
+            }
         }
-        crate::worker_client::adopt_copied_login(profile, &bytes).await
     }
 
     /// Pull a refreshed native login from a stopped sub-agent's staged home back
