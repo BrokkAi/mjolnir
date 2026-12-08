@@ -1201,7 +1201,7 @@ func TestDeliveryRegistrationConsumesAMatchingHeldLoginInEitherOrder(t *testing.
 			// There is no second worker report to undo registration.
 			rejected.ObserveWorker(profile, session, publication(current))
 		}
-		rejected.StartDelivery(&target, current)
+		rejected.StartDelivery(PassTargetUnpublished(&target), current)
 		if !reportFirst {
 			if state := rejected.DeliveryState(profile, session); state != LoginDeliveryState(LoginDeliveryStatePending{}) {
 				t.Fatalf("state %#v", state)
@@ -1216,11 +1216,185 @@ func TestDeliveryRegistrationConsumesAMatchingHeldLoginInEitherOrder(t *testing.
 		}
 		// A later attempt after the actor retires needs fresh evidence.
 		rejected.RetainHeldLogins(func(string) bool { return false })
-		rejected.StartDelivery(&target, current)
+		rejected.StartDelivery(PassTargetUnpublished(&target), current)
 		if state := rejected.DeliveryState(profile, session); state != LoginDeliveryState(LoginDeliveryStatePending{}) {
 			t.Fatalf("state %#v", state)
 		}
 	}
+}
+
+func deliveryTarget(profile, home string, skipsLogin bool) CredentialSyncTarget {
+	return CredentialSyncTarget{
+		SessionID:          "child",
+		ProfileID:          profile,
+		Harness:            HarnessKindClaude,
+		ProfileHome:        home,
+		SkillSources:       SkillSourcesForHome(home),
+		AwsCredentials:     nil,
+		SkipsLoginFileSync: skipsLogin,
+		SyncGithubToken:    false,
+		SkillsScope:        SkillsScopeLocalhost,
+		Spec:               NewCommandSpec("unused", []string{}),
+	}
+}
+
+// A session's delivery entry belongs to the pass whose target and generation the
+// one consumed publication says are the session's. A pass of an older generation,
+// even for a target that has the same value again, changes nothing; a pass of the
+// current generation replaces an entry of a profile the session has left; and a
+// pass concludes only its own entry, keeping what the entry saved.
+func TestADeliveryEntryChangesOnlyForThePassThatOwnsIt(t *testing.T) {
+	old := deliveryTarget("old", "old-home", false)
+	newTarget := deliveryTarget("new", "new-home", true)
+	pending := LoginDeliveryState(LoginDeliveryStatePending{})
+	concluded := func(reason string) LoginDeliveryState {
+		return LoginDeliveryStateConcluded{Reason: reason}
+	}
+	expect := func(what string, got, want LoginDeliveryState) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("%s: got %#v, want %#v", what, got, want)
+		}
+	}
+	expectMismatch := func(rejected *RejectedLogins, target *CredentialSyncTarget, fingerprint string, held *CredentialSnapshot, want bool) {
+		t.Helper()
+		if got := rejected.DeliveryMismatch(target, fingerprint, held); got != want {
+			t.Fatalf("delivery mismatch for %q = %v, want %v", fingerprint, got, want)
+		}
+	}
+	var rejected RejectedLogins
+	first := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	stale := first.PassTargetOf(&first.Targets()[0])
+	rejected.StartDelivery(stale, "renewed")
+	current := func(rejected *RejectedLogins) LoginDeliveryState { return rejected.DeliveryState("old", "child") }
+	expect("registered", current(&rejected), pending)
+	// The worker rejects the install: the entry saves what it read back.
+	readBack := CredentialSnapshotOf(HarnessKindClaude, claudeLoginWithToken(t, "kept"))
+	rejected.ConcludeDelivery(stale, "renewed", concluded("rejected"), &readBack)
+	expectMismatch(&rejected, &old, "renewed", &readBack, true)
+	// An unreadable login ends the entry and keeps the mismatch.
+	staleEnd := "profile has no current readable login"
+	rejected.EndDelivery(stale, nil, staleEnd)
+	expectMismatch(&rejected, &old, "renewed", &readBack, true)
+
+	// The session moves to a profile that takes no login; the new profile's pass
+	// settles the entry. The old pass, now stale, can no longer touch it.
+	second := rejected.ConsumeTargets([]CredentialSyncTarget{newTarget})
+	fresh := second.PassTargetOf(&second.Targets()[0])
+	if fresh.Generation <= stale.Generation {
+		t.Fatalf("generation %d did not advance past %d", fresh.Generation, stale.Generation)
+	}
+	rejected.SettleDelivery(fresh, "not an eligible login target")
+	expect("the old profile's wait has no entry", current(&rejected), nil)
+	rejected.StartDelivery(stale, "renewed")
+	rejected.SettleDelivery(stale, "stale")
+	rejected.EndDelivery(stale, nil, "stale")
+	rejected.ConcludeDelivery(stale, "renewed", pending, nil)
+	expect("old entry", current(&rejected), nil)
+	expect("new entry", rejected.DeliveryState("new", "child"), concluded("not an eligible login target"))
+
+	// The session leaves and comes back to the old target: the same value, a
+	// newer generation. The first pass is still stale.
+	rejected.ConsumeTargets([]CredentialSyncTarget{})
+	third := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	back := third.PassTargetOf(&third.Targets()[0])
+	if back.Generation <= stale.Generation {
+		t.Fatalf("generation %d did not advance past %d", back.Generation, stale.Generation)
+	}
+	rejected.StartDelivery(stale, "renewed")
+	expect("stale start", current(&rejected), nil)
+	rejected.StartDelivery(back, "renewed")
+	expect("returned start", current(&rejected), pending)
+
+	// A publication that leaves a session's target unchanged keeps its
+	// generation, so a pass in flight for it stays current.
+	again := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	if got := again.PassTargetOf(&again.Targets()[0]).Generation; got != back.Generation {
+		t.Fatalf("generation %d, want %d", got, back.Generation)
+	}
+
+	// The session was left out of a publication and came back with the same
+	// target, at a new generation, while its entry is the old pass's and still
+	// pending. A pass that cannot read the login registers first, and the wait
+	// on the old entry ends.
+	rejected = RejectedLogins{}
+	before := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	pass := before.PassTargetOf(&before.Targets()[0])
+	rejected.StartDelivery(pass, "renewed")
+	expect("pending entry", current(&rejected), pending)
+	rejected.ConsumeTargets([]CredentialSyncTarget{})
+	returned := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	pass = returned.PassTargetOf(&returned.Targets()[0])
+	rejected.EndDelivery(pass, nil, "refused: not the pass's own entry")
+	expect("not the pass's own entry", current(&rejected), pending)
+	rejected.UnreadableDelivery(pass, "profile has no current readable login")
+	expect("unreadable", current(&rejected), concluded("profile has no current readable login"))
+
+	// A worker's rejection is a fact about one login on one target, not about
+	// the entry. It survives the session leaving the list and coming back at a
+	// new generation, and goes when the login changes.
+	rejected = RejectedLogins{}
+	before = rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	pass = before.PassTargetOf(&before.Targets()[0])
+	rejected.StartDelivery(pass, "renewed")
+	rejected.ConcludeDelivery(pass, "renewed", concluded("rejected"), &readBack)
+	rejected.ConsumeTargets([]CredentialSyncTarget{})
+	returned = rejected.ConsumeTargets([]CredentialSyncTarget{old})
+	back = returned.PassTargetOf(&returned.Targets()[0])
+	if back.Generation <= pass.Generation {
+		t.Fatalf("generation %d did not advance past %d", back.Generation, pass.Generation)
+	}
+	rejected.StartDelivery(back, "renewed")
+	expectMismatch(&rejected, &old, "renewed", &readBack, true)
+	expect("the entry follows the new generation and keeps its state", current(&rejected), concluded("rejected"))
+	// The returned pass owns the entry: it can conclude it.
+	rejected.EndDelivery(back, nil, "ended")
+	expect("ended", current(&rejected), concluded("ended"))
+	// A different login ends the rejection.
+	rejected.StartDelivery(back, "next login")
+	expectMismatch(&rejected, &old, "renewed", &readBack, false)
+	expectMismatch(&rejected, &old, "next login", &readBack, false)
+
+	// The worker's reply to an install in flight arrives after the session left
+	// and came back unchanged and the returning pass registered its new
+	// generation. The delivery status is the returning pass's, so the old pass
+	// does not write it; the rejection is about the login and the target, so it
+	// is kept. The same holds when the reply arrives while the session is out of
+	// the list, and a session that now has another target keeps nothing.
+	inFlight := func(returnsBeforeReply bool) *RejectedLogins {
+		rejected := &RejectedLogins{}
+		before := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+		pass := before.PassTargetOf(&before.Targets()[0])
+		rejected.StartDelivery(pass, "renewed")
+		rejected.ConsumeTargets([]CredentialSyncTarget{})
+		if returnsBeforeReply {
+			returned := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+			rejected.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed")
+		}
+		rejected.ConcludeDelivery(pass, "renewed", concluded("rejected"), &readBack)
+		if !returnsBeforeReply {
+			returned := rejected.ConsumeTargets([]CredentialSyncTarget{old})
+			rejected.StartDelivery(returned.PassTargetOf(&returned.Targets()[0]), "renewed")
+		}
+		return rejected
+	}
+	for _, returnsBeforeReply := range []bool{true, false} {
+		rejected := inFlight(returnsBeforeReply)
+		expectMismatch(rejected, &old, "renewed", &readBack, true)
+		want := concluded("rejected")
+		if returnsBeforeReply {
+			// The entry is the returning pass's, which the old pass cannot
+			// conclude.
+			want = pending
+		}
+		expect("in flight", rejected.DeliveryState("old", "child"), want)
+	}
+	var retargeted RejectedLogins
+	before = retargeted.ConsumeTargets([]CredentialSyncTarget{old})
+	pass = before.PassTargetOf(&before.Targets()[0])
+	retargeted.ConsumeTargets([]CredentialSyncTarget{newTarget})
+	retargeted.ConcludeDelivery(pass, "renewed", pending, &readBack)
+	expectMismatch(&retargeted, &old, "renewed", &readBack, false)
 }
 
 func claudeLoginWithToken(t *testing.T, token string) []byte {
