@@ -3216,7 +3216,39 @@ async fn a_session_that_is_no_longer_current_is_not_minted_for() {
     std::fs::create_dir(&root).unwrap();
     let target = aws_sync_session_named(home.path(), &root, &token, &cli, "gone-session", None);
     // No daemon says it is current, and nothing on disk lists it.
-    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(false));
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(false)));
+
+    let (_, result) = credential_sync::aws_cycle(
+        &access!(),
+        &target,
+        credential_sync::AwsCycleOptions::default(),
+    )
+    .await;
+    let outcomes = result;
+
+    assert!(
+        !scratch.path().join("mints").exists(),
+        "AssumeRole was called: {:?}",
+        outcomes.as_ref().map(|sync| sync.is_some())
+    );
+    assert!(!root.join("aws").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sync_with_no_owner_and_no_fixture_admits_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let token = scratch.path().join("token-source");
+    std::fs::write(&token, "pat").unwrap();
+    let cli = slow_counting_aws_cli(scratch.path(), 0);
+    let root = scratch.path().join("session");
+    std::fs::create_dir(&root).unwrap();
+    let target =
+        aws_sync_session_named(home.path(), &root, &token, &cli, "ownerless-session", None);
+    // The production shape: no daemon owner, and no fixture says the session is
+    // current. Nothing is minted or reconciled for a target nothing can vouch for.
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(None));
 
     let (_, result) = credential_sync::aws_cycle(
         &access!(),
@@ -3445,7 +3477,7 @@ async fn a_stopped_renewals_job_is_dropped_if_queued_and_finishes_if_running() {
     let session = target.session_id.clone();
     // The job, if it ran, would withdraw these.
     std::fs::write(root.join("aws"), "host credentials").unwrap();
-    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let steps = credential_sync::SessionSteps::default();
     let queue = || async {
         let work =
@@ -3625,7 +3657,7 @@ async fn obsolete_credentials_are_withdrawn_before_a_stuck_mint_and_the_step_say
     // role was configured.
     std::fs::write(root.join("aws"), br#"{"Version":1,"AccessKeyId":"AKIA"}"#).unwrap();
     let target = aws_sync_session_named(home.path(), &root, &token, &cli, "obsolete", None);
-    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let (results, mut results_rx) = mpsc::unbounded_channel();
     let env = credential_sync::RenewalEnv {
         relays: SessionRelays::Direct,
@@ -5430,7 +5462,7 @@ async fn a_login_deferred_by_an_actor_lease_is_pushed_when_the_lease_returns() {
     );
     let login = codex_login("2026-09-25T22:49:05.000Z");
     std::fs::write(home.path().join("auth.json"), &login).unwrap();
-    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let channels = crate::session_manager::spawn_session_manager().unwrap();
     channels
         .targets
@@ -5457,9 +5489,8 @@ async fn a_login_deferred_by_an_actor_lease_is_pushed_when_the_lease_returns() {
     let registry = Arc::new(std::sync::Mutex::new(
         mj_core::credentials::RejectedLogins::default(),
     ));
-    let sync = CredentialSyncCoordinator::spawn_with_registry(
+    let sync = CredentialSyncCoordinator::spawn_ownerless_with_registry(
         SessionRelays::Actors(channels.control.clone()),
-        None,
         credential_sync::unknown_slopcop_login,
         mj_core::credentials::SYNC_INTERVAL,
         registry.clone(),
@@ -5561,7 +5592,7 @@ async fn a_renewed_login_reaches_a_session_whatever_background_work_holds_it() {
     );
     let auth = home.path().join("auth.json");
     std::fs::write(&auth, codex_login("2026-09-25T21:00:00.000Z")).unwrap();
-    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let channels = crate::session_manager::spawn_session_manager().unwrap();
     channels
         .targets
@@ -5579,9 +5610,8 @@ async fn a_renewed_login_reaches_a_session_whatever_background_work_holds_it() {
         .unwrap();
     // The gate the session's own actor uses, so a holder is a real one.
     let gate = channels.control.session_gate.clone();
-    let sync = CredentialSyncCoordinator::spawn_with_registry(
+    let sync = CredentialSyncCoordinator::spawn_ownerless_with_registry(
         SessionRelays::Actors(channels.control.clone()),
-        None,
         credential_sync::unknown_slopcop_login,
         mj_core::credentials::SYNC_INTERVAL,
         Default::default(),
@@ -5844,9 +5874,8 @@ async fn credential_install_readback_mismatch_concludes_the_delivery() {
     let registry = Arc::new(std::sync::Mutex::new(
         mj_core::credentials::RejectedLogins::default(),
     ));
-    let mut coordinator = CredentialSyncCoordinator::spawn_with_registry(
+    let mut coordinator = CredentialSyncCoordinator::spawn_ownerless_with_registry(
         SessionRelays::Direct,
-        None,
         credential_sync::unknown_slopcop_login,
         SYNC_INTERVAL,
         registry.clone(),

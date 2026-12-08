@@ -55,16 +55,3 @@ pub fn credential_sync_targets_from_sources(
         staged,
     )
 }
-
-/// Revalidate a copied target while holding background admission: a lifecycle
-/// may have completed since the dashboard published its target list.
-pub fn credential_sync_target_is_current(
-    controller: Controller,
-    candidate: &CredentialSyncTarget,
-) -> bool {
-    worker_client::credential_sync_target_is_current(
-        &controller.config,
-        controller.state,
-        candidate,
-    )
-}

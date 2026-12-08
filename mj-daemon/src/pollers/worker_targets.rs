@@ -59,11 +59,9 @@ pub fn dashboard_worker_targets_excluding(
     targets
 }
 
+pub use mj_controller::controller::credential_targets::credential_sync_targets;
 #[cfg(test)]
 pub(crate) use mj_controller::controller::credential_targets::target_syncs_github_token;
-pub use mj_controller::controller::credential_targets::{
-    credential_sync_target_is_current, credential_sync_targets,
-};
 pub(crate) use mj_controller::controller::credential_targets::{
     credential_sync_targets_from_sources, staged_credential_sessions,
     staged_credential_sessions_with_cache,
