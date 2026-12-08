@@ -3311,10 +3311,11 @@ if owner == 'login':
             // outlives its login is the failure this test exists to catch.
             // List all of the user's processes: one can change parent or group
             // before this report runs, so any selection rule can miss the
-            // one that stalled.
+            // one that stalled. Names only: other programs' arguments can
+            // hold secrets, and this text lands in CI logs.
             let uid = unsafe { libc::geteuid() }.to_string();
             let ps = Command::new("ps")
-                .args(["-u", &uid, "-o", "pid=,ppid=,pgid=,stat=,wchan=,command="])
+                .args(["-u", &uid, "-o", "pid=,ppid=,pgid=,stat=,wchan=,comm="])
                 .output();
             let (listing, ps_problem) = match &ps {
                 Ok(output) => (
@@ -3326,7 +3327,7 @@ if owner == 'login':
                 Err(error) => (String::new(), format!("could not run ps: {error}")),
             };
             panic!(
-                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses owned by the test user (pid ppid pgid stat wchan command):\n{listing}\nps stderr: {ps_problem}",
+                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses owned by the test user (pid ppid pgid stat wchan name):\n{listing}\nps stderr: {ps_problem}",
                 progress.lock().unwrap(),
                 fs::read_to_string(&helper_trace).unwrap_or_default()
             )
