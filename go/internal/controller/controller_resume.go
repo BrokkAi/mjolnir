@@ -50,7 +50,7 @@ type selectedMirror struct {
 
 // Rust: `From::from` for `SelectedMirror`.
 func selectedMirrorFromSessionMirrorRecord(mirror *store.SessionMirrorRecord) selectedMirror {
-	panic("unported: mj-controller/src/controller/resume.rs SelectedMirror::from")
+	return newSelectedMirror(mirror)
 }
 
 type restoreSource interface{ isRestoreSource() }
@@ -71,42 +71,42 @@ func (restoreSourceNone) isRestoreSource()          {}
 
 // Rust: `RestoreSource::id`.
 func resumeRestoreSourceId(self restoreSource) restoreSourceId {
-	panic("unported: mj-controller/src/controller/resume.rs RestoreSource::id")
+	return restoreSourceIdOf(self)
 }
 
 // Rust: `RestoreSourceId::receipt_key`.
 func restoreSourceIdReceiptKey(self restoreSourceId) string {
-	panic("unported: mj-controller/src/controller/resume.rs RestoreSourceId::receipt_key")
+	return restoreSourceIdKey(self)
 }
 
 func mirrorMissingRepositories(session *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord) ([]string, error) {
-	panic("unported: mj-controller/src/controller/resume.rs mirror_missing_repositories")
+	return mirrorMissingRepositoriesOf(session, config, mirror)
 }
 
 func mirrorRestoreNotice(generation *selectedMirror) (string, bool) {
-	panic("unported: mj-controller/src/controller/resume.rs mirror_restore_notice")
+	return mirrorRestoreNoticeOf(generation)
 }
 
 func mirrorMissingRepositoriesNotice(missing []string) (string, bool) {
-	panic("unported: mj-controller/src/controller/resume.rs mirror_missing_repositories_notice")
+	return mirrorMissingRepositoriesNoticeOf(missing)
 }
 
 func ensureMirrorCheckoutOwned(source restoreSource, checkout core.Checkout) error {
-	panic("unported: mj-controller/src/controller/resume.rs ensure_mirror_checkout_owned")
+	return ensureMirrorCheckoutOwnedBy(source, checkout)
 }
 
 // Resolve inherited container-only settings once for both Move and Resume.
 func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *string) {
-	panic("unported: mj-controller/src/controller/resume.rs destination_settings")
+	return destinationSettingsOf(target, inheritedSize, inheritedMounts, requestedSize, requestedMounts)
 }
 
 // Decode a published mirror manifest and verify every file it names.
 func verifyPublishedMirror(sessionID string, generation *store.SessionMirrorRecord) (checkpoint.VerifiedPublishedMirror, error) {
-	panic("unported: mj-controller/src/controller/resume.rs verify_published_mirror")
+	return verifyPublishedMirrorOf(sessionID, generation)
 }
 
 func verifyPublishedMirrorScope(sessionID string, generation *store.SessionMirrorRecord, scope restoreScope) (checkpoint.VerifiedPublishedMirror, *core.SyncWorkerFields, error) {
-	panic("unported: mj-controller/src/controller/resume.rs verify_published_mirror_scope")
+	return verifyPublishedMirrorScopeOf(sessionID, generation, scope)
 }
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
@@ -120,7 +120,7 @@ type restoreSelection struct {
 }
 
 func (r *restoreSelection) intoSource() (restoreSource, error) {
-	panic("unported: mj-controller/src/controller/resume.rs RestoreSelection::into_source")
+	return r.intoSourceOf()
 }
 
 type restoreScope int
@@ -131,7 +131,7 @@ const (
 )
 
 func selectRestoreSource(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
-	panic("unported: mj-controller/src/controller/resume.rs select_restore_source")
+	return selectRestoreSourceOf(session, config, scope, exactGeneration)
 }
 
 // The exact recovery copy Resume would select for a gone source.
@@ -140,14 +140,14 @@ type MoveRecoverySource struct {
 }
 
 func ResumeMoveRecoverySource(controller *Controller, sessionID string) (MoveRecoverySource, error) {
-	panic("unported: mj-controller/src/controller/resume.rs move_recovery_source")
+	return moveRecoverySourceOf(controller, sessionID)
 }
 
 func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
 	V0 core.ManagedWorktreeTarget
 	V1 string
 }, ownerName string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/resume.rs validate_mirror_git_preflight")
+	return validateMirrorGitPreflightOf(sessionDir, manifest, worktree, destination, retainedOwner, ownerName, executor)
 }
 
 // Nested in `validate_mirror_git_preflight` in Rust.
@@ -156,7 +156,7 @@ type validateMirrorGitPreflightMirrorCheckout struct {
 }
 
 func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/resume.rs validate_mirror_restore_location")
+	return validateMirrorRestoreLocationOf(session, config, targetID, manifest, executor)
 }
 
 type snapshotOrigin interface{ isSnapshotOrigin() }
@@ -178,16 +178,16 @@ func (snapshotOriginConfigured) isSnapshotOrigin() {}
 func (snapshotOriginRetained) isSnapshotOrigin()   {}
 
 func validateSnapshotOrigin(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/resume.rs validate_snapshot_origin")
+	return validateSnapshotOriginOf(origin, prerequisites, worktree, destination, executor)
 }
 
 func (c *Controller) ensureMirrorSessionOwned(source restoreSource, sessionID string) error {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::ensure_mirror_session_owned")
+	return c.ensureMirrorSessionOwnedBy(source, sessionID)
 }
 
 // The Move record retains its source after destination settings are applied.
 func moveDestinationNotice(target core.TargetTemplate, operation *core.MoveOperation) (string, bool) {
-	panic("unported: mj-controller/src/controller/resume.rs move_destination_notice")
+	return moveDestinationNoticeOf(target, operation)
 }
 
 // A small timing scope for the expensive resume phases. Target commands
@@ -201,18 +201,18 @@ type resumePhaseTimer struct {
 
 // Rust: `ResumePhaseTimer::new`.
 func newResumePhaseTimer(sessionID string, phase string) resumePhaseTimer {
-	panic("unported: mj-controller/src/controller/resume.rs ResumePhaseTimer::new")
+	return resumePhaseTimer{sessionID: sessionID, phase: phase, started: time.Now()}
 }
 
 // Rust: `Drop::drop`.
 func (r *resumePhaseTimer) Drop() {
-	panic("unported: mj-controller/src/controller/resume.rs ResumePhaseTimer::drop")
+	r.logCompleted()
 }
 
 // Muse has one workspace root, and its native restore relocates its
 // metadata.
 func (c *Controller) validateMuseResumeDestination(source *core.SessionRecord, destinationHarness core.HarnessKind, targetID string) error {
-	panic("unported: mj-controller/src/controller/resume.rs Controller::validate_muse_resume_destination")
+	return c.validateMuseResumeDestinationOf(source, destinationHarness)
 }
 
 // Prove that each configured repository source still supplies the commit
@@ -1085,11 +1085,11 @@ type verifiedResumeArchive struct {
 // cannot load a thread it never wrote, so the restored harness opens a
 // new native session instead (#1618).
 func (v *verifiedResumeArchive) nativeSessionToLoad(nativeContinuity bool) (string, bool) {
-	panic("unported: mj-controller/src/controller/resume.rs VerifiedResumeArchive::native_session_to_load")
+	return v.nativeSessionToLoadOf(nativeContinuity)
 }
 
 func loadInPlaceSubagentPromptData(sessionID string) (*string, *string, error) {
-	panic("unported: mj-controller/src/controller/resume.rs load_in_place_subagent_prompt_data")
+	return loadInPlaceSubagentPromptDataOf(sessionID)
 }
 
 // Read and verify the archive a stopped session will be restored from.
@@ -1098,13 +1098,13 @@ func loadInPlaceSubagentPromptData(sessionID string) (*string, *string, error) {
 // digest and session id must both match the record, and a legacy host-bridge
 // archive is refused here rather than part way through a restore.
 func verifyResumeCheckpoint(sessionID string, checkpointArg *core.CheckpointMetadata) (verifiedResumeArchive, error) {
-	panic("unported: mj-controller/src/controller/resume.rs verify_resume_checkpoint")
+	return verifyResumeCheckpointUnless(sessionID, checkpointArg, nil)
 }
 
 // [`verify_resume_checkpoint`] that stops reading the archive once `cancel`
 // returns true, for work that runs for a client that can leave.
 func verifyResumeCheckpointUnless(sessionID string, checkpointArg *core.CheckpointMetadata, cancel checkpoint.ArchivePurgeCancel) (verifiedResumeArchive, error) {
-	panic("unported: mj-controller/src/controller/resume.rs verify_resume_checkpoint_unless")
+	return verifyResumeCheckpointUnlessOf(sessionID, checkpointArg, cancel)
 }
 
 func RawConversionPreviewFor(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.RawConversionPreview, error) {

@@ -329,12 +329,16 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		Targets:                map[string]client.AvailabilityVerdict{},
 		TargetNotes:            []client.AvailabilityNote{},
 		MachinesWithoutRuntime: map[string]string{},
-		Browser: client.BrowserAvailabilityReasons{
-			Profiles:    map[string]string{},
-			Targets:     map[string]string{},
-			TargetNotes: []client.AvailabilityNote{},
-		},
-		UninstalledEngines: map[string]struct{}{},
+		UninstalledEngines:     map[string]struct{}{},
+	}
+	// The browser's wording stays empty (nil) until a verdict needs it, as a
+	// value that crossed the wire without it is: Rust's empty maps are equal,
+	// and the in-process browser reasons are compared by their JSON.
+	browserReason := func(reasons *map[string]string, id string, reason string) {
+		if *reasons == nil {
+			*reasons = map[string]string{}
+		}
+		(*reasons)[id] = reason
 	}
 	machines := map[string]*setup.MachineProbe{}
 	if report != nil {
@@ -355,7 +359,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		verdict := client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
 		switch {
 		case checked != nil && checked.Missing != nil:
-			projection.Browser.Profiles[id] = checked.Missing.BrowserReason
+			browserReason(&projection.Browser.Profiles, id, checked.Missing.BrowserReason)
 			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: checked.Missing.Detail}
 		case checked != nil:
 			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}
@@ -392,7 +396,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 			finding = availabilityTargetFinding(config, id, target, report, machines)
 		}
 		verdict := availabilityTargetFindingVerdict(finding)
-		var browserReason *string
+		var browserText *string
 		if reason, missing := verdict.MissingReason(); missing {
 			var text string
 			_, enabled := config.EnabledTarget(id)
@@ -409,10 +413,10 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 					text = "This runtime failed its availability check. Verify it in Settings › Runtimes."
 				}
 			}
-			browserReason = &text
+			browserText = &text
 		}
-		if browserReason != nil {
-			projection.Browser.Targets[id] = *browserReason
+		if browserText != nil {
+			browserReason(&projection.Browser.Targets, id, *browserText)
 		}
 		if _, enabled := config.EnabledTarget(id); enabled && !(installedMissing && config.IsDefaultTarget(id)) {
 			switch finding := finding.(type) {
@@ -424,10 +428,10 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 				}
 				group.ids = append(group.ids, id)
 			case targetFindingVerdict:
-				if reason, missing := verdict.MissingReason(); missing && browserReason != nil {
+				if reason, missing := verdict.MissingReason(); missing && browserText != nil {
 					text := fmt.Sprintf("%s: %s", id, reason)
-					browserText := fmt.Sprintf("%s: %s", id, *browserReason)
-					projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{Full: browserText, Text: browserText, Routine: false})
+					noteText := fmt.Sprintf("%s: %s", id, *browserText)
+					projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{Full: noteText, Text: noteText, Routine: false})
 					projection.TargetNotes = append(projection.TargetNotes, client.AvailabilityNote{Full: text, Text: text, Routine: false})
 				}
 			}
