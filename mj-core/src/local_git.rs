@@ -276,7 +276,7 @@ pub fn main_worktree_root(root: &Path) -> Result<PathBuf> {
 /// against its working directory.
 pub fn resolve_git_path(directory: &Path, output: &str) -> Result<PathBuf> {
     anyhow::ensure!(
-        crate::target_path::is_absolute_on_host_or_target(directory),
+        crate::target_path::is_project_absolute(directory),
         "Git working directory must be absolute"
     );
     let mut lines = output.lines();
@@ -285,6 +285,11 @@ pub fn resolve_git_path(directory: &Path, output: &str) -> Result<PathBuf> {
         !value.is_empty() && !value.starts_with("--") && lines.next().is_none(),
         "Git returned an invalid path: {output:?}"
     );
+    // A Windows target's Git prints a drive path (`C:/repo/.git`); this
+    // controller's `Path` would read it as a relative name, so keep Git's text.
+    if crate::target_path::is_windows_absolute(Path::new(value)) {
+        return Ok(PathBuf::from(value));
+    }
     // Git separates its output with `/`. Parsed on its own rather than joined
     // as text: inside a verbatim `\\?\` directory `/` is a file name character.
     let value = Path::new(value);
@@ -304,7 +309,7 @@ pub fn resolve_git_path(directory: &Path, output: &str) -> Result<PathBuf> {
         }
     }
     anyhow::ensure!(
-        crate::target_path::is_absolute_on_host_or_target(&common),
+        crate::target_path::is_project_absolute(&common),
         "Git path must be absolute"
     );
     // `push` separates components with `\` on Windows; a path on a session
@@ -1507,5 +1512,16 @@ mod tests {
         assert_eq!(parse_git_version("not git"), None);
         assert!(parse_git_version("git version 2.34.1").unwrap() < MINIMUM_GIT_VERSION);
         assert!(parse_git_version("git version 2.39.5").unwrap() >= MINIMUM_GIT_VERSION);
+    }
+
+    // A Windows host's Git prints drive paths with `/`; they are kept as printed.
+    #[test]
+    fn a_windows_git_path_is_kept_as_git_printed_it() {
+        let directory = Path::new(r"C:\work\repo");
+        assert_eq!(
+            resolve_git_path(directory, "C:/work/repo/.git").unwrap(),
+            Path::new("C:/work/repo/.git")
+        );
+        assert!(resolve_git_path(Path::new("relative"), "C:/work/repo/.git").is_err());
     }
 }

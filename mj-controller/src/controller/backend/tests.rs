@@ -337,6 +337,7 @@ fn a_container_launch_gives_the_engine_only_literal_environment_entries() {
             user: None,
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         },
         container: container.clone(),
     };
@@ -454,6 +455,7 @@ fn the_image_refresh_plan_covers_every_configured_container_image_except_never()
                 user: Some("dev".into()),
                 identity_file: Some(PathBuf::from("/home/dev/.ssh/builder")),
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             container: ConfigContainer {
                 platform: Some("linux/amd64".into()),
@@ -491,6 +493,7 @@ fn the_image_refresh_plan_covers_every_configured_container_image_except_never()
                 user: Some("dev".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             container: container_target("ghcr.io/example/dev:latest", ImagePullPolicy::Auto),
         },
@@ -635,6 +638,7 @@ fn ssh_docker_image_refresh_runs_docker_on_the_configured_host() {
                 user: Some("dev".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             container: ConfigContainer {
                 gpus: None,
@@ -705,6 +709,7 @@ fn deployment_capacity_groups_local_and_same_host_targets() {
         user: Some("builder".into()),
         identity_file: None,
         extra_args: Vec::new(),
+        os: Default::default(),
     };
     let config = Config {
         images: Default::default(),
@@ -801,6 +806,7 @@ fn nitro_host_with_only_a_disabled_sibling_samples_its_sandbox_pool() {
         user: Some("ec2-user".into()),
         identity_file: None,
         extra_args: Vec::new(),
+        os: Default::default(),
     };
     let mut config = Config {
         targets: BTreeMap::from([
@@ -900,6 +906,7 @@ fn ssh_apple_container_launch_preflight_starts_the_service_after_connectivity() 
             user: None,
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         },
         container: container_target("ubuntu:24.04", Default::default()),
     };
@@ -967,6 +974,7 @@ fn ssh_podman_preflight_failures_name_the_destination_and_offer_retry() {
             user: Some("dev".into()),
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         },
         container: ConfigContainer {
             gpus: None,
@@ -1046,6 +1054,7 @@ fn launch_preflight_checks_only_reachability_for_ssh_container_targets() {
         user: Some("dev".into()),
         identity_file: None,
         extra_args: vec![],
+        os: Default::default(),
     };
     let container = ConfigContainer {
         gpus: None,
@@ -1193,6 +1202,7 @@ fn deployment_capacity_targets_ignore_bare_session_churn() {
                         user: None,
                         identity_file: None,
                         extra_args: Vec::new(),
+                        os: Default::default(),
                     },
                     permissions: mj_core::config::PermissionMode::Yolo,
                     workspace_prefix: prefix.into(),

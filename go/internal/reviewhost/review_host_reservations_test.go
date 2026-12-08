@@ -1,0 +1,161 @@
+// Tests of the quota placements reserved for reviewers while a review is
+// prepared. Rust gives a placement back when its reservation drops, which a
+// refused or abandoned preparation does; Go has no destructor, so the
+// preparation must release the placements of reviewers and brief writers that
+// never become children.
+
+package reviewhost
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+)
+
+// trackedReservation is a placement a test can count: how often it was
+// committed to a child and how often it was given back.
+type trackedReservation struct {
+	committed atomic.Int32
+	released  atomic.Int32
+}
+
+func (r *trackedReservation) Commit(string) { r.committed.Add(1) }
+func (r *trackedReservation) Release()      { r.released.Add(1) }
+
+// reservingEnvironment is the fake environment whose reviewers and writers
+// carry a tracked reservation, in the order they were resolved. A profile
+// named in failingCheck fails the check the host makes before it starts a
+// review on it.
+type reservingEnvironment struct {
+	*fakeEnvironment
+	failingCheck string
+
+	mu       sync.Mutex
+	reserved []*trackedReservation
+}
+
+func newReservingEnvironment(failingCheck string) *reservingEnvironment {
+	return &reservingEnvironment{fakeEnvironment: newFakeEnvironment(), failingCheck: failingCheck}
+}
+
+func (e *reservingEnvironment) track(settings core.ResolvedReviewSettings) core.ResolvedReviewSettings {
+	tracked := &trackedReservation{}
+	e.mu.Lock()
+	e.reserved = append(e.reserved, tracked)
+	e.mu.Unlock()
+	settings.Reservation = core.NewReviewReservation(tracked)
+	return settings
+}
+
+func (e *reservingEnvironment) Resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, config core.ReviewConfig) ([]core.ResolvedReviewSettings, error) {
+	resolved, err := e.fakeEnvironment.Resolve(ctx, handle, config)
+	for index := range resolved {
+		resolved[index] = e.track(resolved[index])
+	}
+	return resolved, err
+}
+
+func (e *reservingEnvironment) ResolveChoice(ctx context.Context, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
+	resolved, err := e.fakeEnvironment.ResolveChoice(ctx, choice)
+	if err != nil {
+		return resolved, err
+	}
+	return e.track(resolved), nil
+}
+
+func (e *reservingEnvironment) Check(session, profile string) error {
+	if profile == e.failingCheck {
+		return errors.New("profile " + profile + " is not signed in")
+	}
+	return e.fakeEnvironment.Check(session, profile)
+}
+
+// reservations is every placement resolved so far.
+func (e *reservingEnvironment) reservations() []*trackedReservation {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]*trackedReservation(nil), e.reserved...)
+}
+
+// requireOnlyReleased fails unless reservation was given back once and never
+// committed.
+func requireOnlyReleased(t *testing.T, what string, reservation *trackedReservation) {
+	t.Helper()
+	waitUntil(t, what+" gives its placement back", func() bool { return reservation.released.Load() == 1 })
+	if got := reservation.committed.Load(); got != 0 {
+		t.Errorf("%s was committed %d times", what, got)
+	}
+	if got := reservation.released.Load(); got != 1 {
+		t.Errorf("%s was released %d times, want once", what, got)
+	}
+}
+
+// requireHeld fails unless reservation was neither committed nor given back.
+func requireHeld(t *testing.T, what string, reservation *trackedReservation) {
+	t.Helper()
+	if committed, released := reservation.committed.Load(), reservation.released.Load(); committed != 0 || released != 0 {
+		t.Errorf("%s was committed %d and released %d times, want neither", what, committed, released)
+	}
+}
+
+// A reviewer resolved to a profile that then fails its check is never
+// registered, so the review that cannot start gives its placement back.
+func TestAReviewWhoseReviewerProfileFailsItsCheckReleasesThePlacement(t *testing.T) {
+	session := testSessionID("check-refused-reservation")
+	manager := newFakeManager(t, session)
+	environment := newReservingEnvironment("reviewer")
+	host := SpawnIn(manager.control, armed(), environment)
+	finishATurn(t, manager, host)
+	_, _, capture := manager.nextReviewer(gaIsCapture)
+	capture.Send(gaOneLineChange("base", "new"))
+
+	waitUntil(t, "the reviewer is resolved", func() bool { return len(environment.reservations()) == 1 })
+	requireOnlyReleased(t, "the reviewer that failed its check", environment.reservations()[0])
+	gaShutdown(t, host)
+}
+
+// A brief writer that fails its check does not stop the review, and it is
+// never registered: its placement goes back while the reviewer, which is
+// registered, keeps its own.
+func TestABriefWriterThatFailsItsCheckReleasesItsPlacementAndTheReviewRuns(t *testing.T) {
+	session := testSessionID("writer-check-reservation")
+	manager := newFakeManager(t, session)
+	environment := newReservingEnvironment("writer")
+	host := SpawnIn(manager.control, armedWithWriter(), environment)
+
+	openAReviewToItsFirstPoll(t, manager, host, environment.fakeEnvironment)
+
+	reserved := environment.reservations()
+	if len(reserved) != 2 {
+		t.Fatalf("%d placements were reserved, want the reviewer's and the writer's", len(reserved))
+	}
+	requireOnlyReleased(t, "the brief writer that failed its check", reserved[1])
+	requireHeld(t, "the reviewer that was registered", reserved[0])
+	gaShutdown(t, host)
+}
+
+// A review that is prepared but cannot open, because another review holds
+// the session's repositories, never registers its reviewers, so their
+// placements go back; the open review keeps its own.
+func TestAPreparedReviewThatCannotOpenReleasesItsReviewersPlacements(t *testing.T) {
+	session := testSessionID("refused-open-reservation")
+	manager := newFakeManager(t, session)
+	environment := newReservingEnvironment("")
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	openAReviewToItsFirstPoll(t, manager, host, environment.fakeEnvironment)
+
+	refusedOverlappingReview(t, manager, host, session, "/workspace/app")
+
+	reserved := environment.reservations()
+	if len(reserved) != 2 {
+		t.Fatalf("%d placements were reserved, want the open review's and the refused one's", len(reserved))
+	}
+	requireHeld(t, "the open review's reviewer", reserved[0])
+	requireOnlyReleased(t, "the refused review's reviewer", reserved[1])
+	gaShutdown(t, host)
+}

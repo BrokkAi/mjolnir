@@ -1,5 +1,31 @@
-// Port of mj-cli/src/acp.rs: the arguments of `mj acp`. The ACP adapter
-// itself is not ported yet.
+// Port of mj-cli/src/acp.rs: `mj acp`, an ACP agent whose turns run as
+// Mjolnir sessions.
+//
+// A program that speaks the Agent Client Protocol normally starts a coding
+// harness as a child process and talks to it over standard input and output.
+// This module makes Mjolnir look like one of those harnesses: the consumer
+// starts `mj acp` instead, and every session it creates is a Mjolnir session,
+// which means it runs on a configured target, appears in `mj sessions`, is
+// indexed for search, and can be watched, steered, and resumed like any other.
+//
+// Everything here is a client of the documented HTTP API rather than of the
+// daemon's internals. That is deliberate for two reasons: the adapter cannot
+// depend on behavior no other consumer can, and it stays an honest test of the
+// contract every other consumer sees.
+//
+// Standard output carries the protocol and nothing else. Mjolnir's diagnostic
+// logging goes to a file, and its failures to standard error.
+//
+// The protocol runs on github.com/BrokkAi/acp-go's agent runtime, which
+// answers every request in a goroutine of its own, so the Rust adapter's
+// spawned tasks (a prompt or a session creation outliving its handler so the
+// connection keeps reading) are the handlers themselves. What differs is the
+// end of the connection. Rust drops the tasks a closed pipe leaves behind
+// without running their cleanup, and the runtime here waits for its handlers,
+// so every handler that waits on the daemon waits on the adapter's consumer
+// context as well and leaves its bookkeeping untouched when that ends: a turn
+// stays in the active set for stopActiveTurns, and a creation, which the
+// tracker owns, still records the session it was admitted as.
 
 package cli
 

@@ -47,6 +47,10 @@ fn installed_worker_script(
 ) -> ControlScript {
     ControlScript::new(
         worker_root,
+        Some(WindowsControl {
+            subcommand: subcommand.to_owned(),
+            kill: args.contains("--kill"),
+        }),
         format!(
             r#"hel_root={root}
 if [ -e "$hel_root/hel" ]; then
@@ -127,24 +131,72 @@ pub fn run_staged_control_command(
 #[derive(Debug, Clone)]
 pub struct ControlScript {
     root: Option<PathBuf>,
+    /// What the same control command is on a Windows host, where it runs
+    /// `hel.exe worker <subcommand>` directly instead of this script. Lost by
+    /// composing the script with other shell, which has no Windows form.
+    windows: Option<WindowsControl>,
     script: String,
 }
 
+#[derive(Debug, Clone)]
+struct WindowsControl {
+    subcommand: String,
+    kill: bool,
+}
+
 impl ControlScript {
-    fn new(root: &str, script: String) -> Self {
+    fn new(root: &str, windows: Option<WindowsControl>, script: String) -> Self {
         Self {
             root: Some(PathBuf::from(root)),
+            windows,
             script,
         }
     }
 
     pub fn without_control(script: String) -> Self {
-        Self { root: None, script }
+        Self {
+            root: None,
+            windows: None,
+            script,
+        }
     }
 
     pub fn map_script(mut self, compose: impl FnOnce(String) -> String) -> Self {
         self.script = compose(self.script);
+        self.windows = None;
         self
+    }
+
+    /// This control command run at `locator`: the script under `sh -c`, or on
+    /// a Windows host `hel.exe worker <subcommand>` run directly (a Windows
+    /// root has no control worker to stage). A composed script has no Windows
+    /// form, so on a Windows host it becomes a command the executor refuses.
+    pub fn into_locator_command(
+        self,
+        class: SshTrafficClass,
+        locator: &TargetLocator,
+        purpose: &str,
+    ) -> ControlCommand {
+        if let (TargetLocator::SshBare { ssh, .. }, Some(windows), Some(root)) =
+            (locator, &self.windows, &self.root)
+            && ssh.os.is_windows()
+        {
+            let root = root.to_string_lossy();
+            // A retired root may never have received its worker (a failed
+            // create), so a kill runs `hel.exe` only where it exists.
+            let command = if windows.kill {
+                windows_cleanup_command(ssh, &root, &[], true)
+            } else {
+                windows_worker_control_command(ssh, &root, &windows.subcommand, false)
+            };
+            return ControlCommand {
+                root: None,
+                command: command.purpose(purpose),
+            };
+        }
+        self.into_command(|script| {
+            locator_command(class, locator, vec!["sh".into(), "-c".into(), script]).purpose(purpose)
+        })
     }
 
     pub fn into_command(self, wrap: impl FnOnce(String) -> CommandSpec) -> ControlCommand {
@@ -335,6 +387,7 @@ pub fn clear_relay_state_plan(
     session_id: &str,
 ) -> Result<Option<WorkerControlPlan>> {
     verify_locator(locator, session_id)?;
+    ensure_not_windows(locator, "clearing a worker's relay state")?;
     let session_worker_root = worker_root(locator, session_id)?;
     let staged_home = posix_quote(&format!("{session_worker_root}/profile"));
     let script = stop_worker_daemon_script(&session_worker_root).map_script(|stop| {
@@ -377,6 +430,16 @@ pub fn clear_relay_state_plan(
         .transpose()
 }
 
+/// Refuse an operation that has no form on a Windows host, before anything is
+/// built or run, naming it.
+pub fn ensure_not_windows(locator: &TargetLocator, operation: &str) -> Result<()> {
+    ensure!(
+        !locator.host_os().is_windows(),
+        "{operation} is not yet supported on Windows targets"
+    );
+    Ok(())
+}
+
 /// Stop the session's worker with the staged control worker. The plan stages it
 /// first when it runs.
 pub fn stop_worker_plan(
@@ -387,14 +450,7 @@ pub fn stop_worker_plan(
     let script = stop_worker_daemon_script(&worker_root(locator, session_id)?);
     WorkerControlPlan::new(
         purpose,
-        vec![script.into_command(|script| {
-            locator_command(
-                SshTrafficClass::Control,
-                locator,
-                vec!["sh".into(), "-c".into(), script],
-            )
-            .purpose(purpose)
-        })],
+        vec![script.into_locator_command(SshTrafficClass::Control, locator, purpose)],
         locator,
         session_id,
     )
@@ -434,6 +490,7 @@ fn worker_reset_plan(
     previous_profile_root: Option<&str>,
 ) -> Result<WorkerControlPlan> {
     verify_locator(locator, session_id)?;
+    ensure_not_windows(locator, "resetting a worker root")?;
     let session_worker_root = worker_root(locator, session_id)?;
     // A root that is a link left for a session an earlier release started
     // (`controller::local_profile_homes`) is unlinked, never followed: the path
@@ -498,6 +555,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "example.invalid".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             workspace: format!(".local/share/hel/workspaces/{SESSION}"),
         };

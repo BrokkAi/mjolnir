@@ -15,10 +15,7 @@ import (
 // `source_relay` is the connection a Move holds on its source. When it
 // holds none yet, this leases one and keeps it for the caller.
 func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay) error {
-	var retained *store.WorkerPermit
-	if permit, ok := sourceRelay.owner(); ok {
-		retained = &permit
-	}
+	retained := sourceRelay.owner()
 	_, err := store.RunWithOwner(ctx, admission, sessionID, "prepare move source checkpoint", executor, retained,
 		func(ctx context.Context) (struct{}, error) {
 			var snapshot core.ManagedSessionSnapshot

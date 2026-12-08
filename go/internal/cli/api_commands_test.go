@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
 )
 
 // mustParse parses argv as `mj` does, failing the test on a usage error.
@@ -1318,7 +1319,37 @@ func TestSessionDetailRendersLifecycleAndWorkerRelay(t *testing.T) {
 
 // Hard-won: #1529: refused unexpired logins were absent from session and doctor diagnostics.
 func TestGoldenRefusedProfileLoginDiagnostics(t *testing.T) {
-	t.Skip("needs mj-setup (not yet ported): doctor::login_checks and doctor::render_human produce half of the golden")
+	failure := client.RefusedLoginMessage("claude")
+	session := waitResponse(t, "error", map[string]any{
+		"diagnostic": map[string]any{"message": "Authentication required", "code": "-32000"},
+	}).Session
+	session.ProfileID = "claude"
+	session.ProfileLoginError = &failure
+	output := "mj sessions --session s1\n"
+	output += strings.Join(sessionReportLines(&session, 0), "\n")
+	output += "\n\nmj doctor\n"
+	checks := setup.LoginChecks(map[string]string{"claude": failure})
+	var doctor bytes.Buffer
+	if err := setup.RenderHuman(checks, &doctor); err != nil {
+		t.Fatal(err)
+	}
+	output += doctor.String()
+	output += "\nSession JSON login status: "
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	status, ok := fields["profile_login_error"]
+	if !ok {
+		t.Fatal("the session JSON has no profile_login_error")
+	}
+	output += string(status)
+	output += "\n"
+	core.AssertGolden(t, "testdata", "profile-login-refused", output)
 }
 
 // Launch finding R11-3: `mj sessions --session` printed `last turn

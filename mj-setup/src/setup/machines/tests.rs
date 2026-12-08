@@ -9,6 +9,7 @@ fn ssh_machine(host: &str) -> Machine {
             user: Some("dev".to_owned()),
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         },
         workspace_prefix: DEFAULT_WORKSPACE_PREFIX.into(),
         build_cache: None,
@@ -376,4 +377,54 @@ fn a_machine_whose_ssh_fails_is_unreachable_with_the_ssh_error() {
         assert!(detail.contains(expected_detail), "{detail}");
         assert_eq!(answered_nothing, expected_answered_nothing, "{detail}");
     }
+}
+
+/// A Windows machine is never probed for runtimes: the POSIX batch would only be
+/// refused, and it runs a bare harness alone.
+#[test]
+fn a_windows_machine_is_not_probed_for_runtimes() {
+    struct Forbidden;
+    impl CommandExecutor for Forbidden {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn execute_without_deadline(&self, _: &CommandSpec) -> Result<CommandOutput> {
+            panic!("a Windows machine runs no probe")
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            _: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            panic!("a Windows machine runs no probe")
+        }
+        fn execute(&self, _: &CommandSpec) -> Result<CommandOutput> {
+            panic!("a Windows machine runs no probe")
+        }
+    }
+    let Machine::Ssh {
+        mut ssh,
+        workspace_prefix,
+        build_cache,
+    } = ssh_machine("win.example.test")
+    else {
+        unreachable!()
+    };
+    ssh.os = mj_core::config::SshHostOs::Windows;
+    let machine = Machine::Ssh {
+        ssh,
+        workspace_prefix,
+        build_cache,
+    };
+    assert!(
+        probe_machine(
+            &mj_core::config::MachineId::new("win").unwrap(),
+            &machine,
+            &Forbidden
+        )
+        .is_none()
+    );
 }

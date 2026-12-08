@@ -1639,9 +1639,10 @@ pull_policy = "never"
         if any(preflight.get(key) for key in ("untracked", "nested_repositories", "untracked_stashes", "keep_dir_entries")):
             raise ScenarioFailure(f"expected clean suspend inventory: {preflight!r}")
         # A review's own turn can still be settling when start-review answers.
-        # Suspend refuses a running or starting turn with the documented
-        # "retry later" hint, so retry that transient refusal and fail on
-        # anything else or once the deadline passes.
+        # Suspend refuses a session that is still busy with the documented
+        # "retry later" hint (the reason before it names the busy fact), so
+        # retry that transient refusal and fail on anything else or once the
+        # deadline passes.
         # Hard-won: 356497937: checkpoint capture overflowed the daemon stack during suspend.
         deadline = time.monotonic() + TIMEOUT
         while True:
@@ -1652,7 +1653,7 @@ pull_policy = "never"
             )
             if status == 202:
                 break
-            if status != 409 or "a turn is running or starting" not in repr(value):
+            if status != 409 or "cannot suspend:" not in repr(value) or "retry later" not in repr(value):
                 raise ScenarioFailure(f"close action returned {status}: {value!r}")
             if time.monotonic() >= deadline:
                 raise ScenarioFailure(f"close action returned {status}: {value!r}")

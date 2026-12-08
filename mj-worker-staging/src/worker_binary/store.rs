@@ -26,8 +26,19 @@ pub fn prestage_host_container_worker(
 
 /// Beside the session roots, in their target filesystem (inside containers).
 pub fn store_root(locator: &targets::TargetLocator, session_id: &str) -> Result<PathBuf> {
-    store_directory(Path::new(&targets::worker_root(locator, session_id)?))
-        .context("worker root has no parent")
+    let root = targets::worker_root(locator, session_id)?;
+    if locator.host_os().is_windows() {
+        // A Windows root is `\`-separated text, which this host's `Path`
+        // would read as one component. Its store sits beside the `workers`
+        // directory: `.local\share\hel\worker-binaries`.
+        let mut parts = root.rsplitn(3, '\\');
+        let (_session, _workers, home) = (parts.next(), parts.next(), parts.next());
+        return Ok(PathBuf::from(format!(
+            "{}\\worker-binaries",
+            home.context("worker root has no parent")?
+        )));
+    }
+    store_directory(Path::new(&root)).context("worker root has no parent")
 }
 
 /// The worker store beside a worker root; the only place that interprets where
@@ -339,10 +350,17 @@ pub fn install_worker_binary(
     name: &str,
 ) -> Result<()> {
     let root = targets::worker_root(locator, session_id)?;
-    let destination = mj_core::target_path::text(&mj_core::target_path::join(
-        Path::new(&root),
-        Path::new(name),
-    ));
+    // A Windows host runs its worker as `hel.exe`.
+    let os = locator.host_os();
+    let name = if os.is_windows() && name == "hel" {
+        "hel.exe"
+    } else {
+        name
+    };
+    let destination = mj_core::target_path::text_for_ssh(
+        os,
+        &mj_core::target_path::join_for_ssh(os, Path::new(&root), Path::new(name)),
+    );
     install_worker_binary_at(
         executor,
         locator,
@@ -412,6 +430,18 @@ fn install_binary_at(
     destination: &str,
     session_root: Option<&str>,
 ) -> Result<()> {
+    if let (Some(ssh), Some(source)) = (super::windows::windows_host(locator), source) {
+        // A Windows host has its own store and link scripts, and no
+        // registry of pins to sweep.
+        return super::windows::install_windows_worker_binary(
+            executor,
+            ssh,
+            locator,
+            session_id,
+            source,
+            destination,
+        );
+    }
     let store = mj_core::target_path::text(&store_root(locator, session_id)?);
     // Register before any pin can be created. Registration and sweeping share
     // one session owner, so no sweep can use a snapshot predating a live pin.

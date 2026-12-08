@@ -388,7 +388,7 @@ func stopListener(ctx context.Context, address netip.AddrPort, expected client.W
 	})
 	select {
 	case <-task.Done():
-		if result, err := task.Join(stopped); err != nil {
+		if result, err := task.Join(context.Background()); err != nil {
 			return fmt.Errorf("listener stop task failed: %w", err)
 		} else if result != nil {
 			return result

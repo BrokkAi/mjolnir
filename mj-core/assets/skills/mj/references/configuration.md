@@ -979,6 +979,7 @@ workspace_prefix = ".local/share/hel/workspaces"
 | `user` | string | no | unset (SSH/config default) | Cannot be empty, contain whitespace, or contain `@`. |
 | `identity_file` | path string | no | unset (SSH/config default) | Private-key path passed to SSH; it is not required to be absolute. |
 | `extra_args` | array of strings | no | empty | Additional OpenSSH arguments, passed in order. |
+| `os` | string | no | `"posix"` | `"windows"` marks a Windows host whose OpenSSH default shell is `cmd.exe`. Only a bare runtime may run on it, directly in a selected checkout (no managed clone, review gate, git sandbox, or Mjolnir MCP tools); every other runtime kind on the machine is refused. Checkpoint, suspend, resume, and Move are not yet supported there. |
 | `workspace_prefix` | path string | no | `".local/share/hel/workspaces"` | Per-session lifecycle/cleanup path prefix for bare runtimes on this machine. It does not select or relocate the remote Git project. May be home-relative or safely absolute. |
 
 `host` and `user` are combined as `user@host`; put only the host or alias in

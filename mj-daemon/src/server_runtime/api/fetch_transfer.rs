@@ -382,6 +382,7 @@ mod tests {
                 ssh: SshTarget {
                     destination: "ubuntu@203.0.113.9".into(),
                     ssh_args: vec![],
+                    os: Default::default(),
                 },
                 workspace: format!(".local/share/hel/workspaces/{session}"),
                 worker_id: None,
@@ -404,6 +405,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "ubuntu@203.0.113.9".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             data_root: "/old".into(),
         };

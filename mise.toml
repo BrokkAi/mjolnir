@@ -16,7 +16,7 @@
 "cargo:cargo-llvm-cov" = "0.8.7"
 "cargo:flamegraph" = "0.6.14"
 "aqua:mstange/samply" = "0.13.1"
-go = "1.27.3"
+go = "1.27.4"
 java = "25"
 node = "24"
 python = "3"

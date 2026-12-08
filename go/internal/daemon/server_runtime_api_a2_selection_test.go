@@ -1,0 +1,419 @@
+// Tests of mj-daemon/src/server_runtime/api/tests.rs for the profile and
+// reviewer candidate methods of ApiBackend (subagent_candidates,
+// reviewer_candidates_for_model, reviewer_autoconfigure_candidates,
+// reviewer_ready_candidates), as of Rust 1087a9799.
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+)
+
+// recordingExports is `RecordingExports`: the parent's durable record, and the
+// registration a spawn asks for, which it keeps and then refuses so a test can
+// read what the spawn chose. Its other methods are the trait defaults.
+type recordingExports struct {
+	ExportRuntime
+	parent     core.SessionRecord
+	registered atomic.Pointer[sessiontypes.RegisterSubagentRequest]
+}
+
+func (e *recordingExports) SubagentConfig() core.SubagentConfig {
+	low, high := "low", "high"
+	return core.SubagentConfig{
+		Straightforward: []core.SubagentChoice{{Model: "luna", Effort: &low}},
+		Subtle:          []core.SubagentChoice{{Model: "nova", Effort: &high}},
+	}
+}
+
+func (e *recordingExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
+	if sessionID == e.parent.ID {
+		return e.parent, true
+	}
+	return core.SessionRecord{}, false
+}
+
+func (e *recordingExports) SpawnSubagent(_ context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	e.registered.Store(&request)
+	return core.SubagentRecord{}, errors.New("registration recorded")
+}
+
+// The trait defaults of the methods the selection path reads.
+func (e *recordingExports) QuotaTelemetry() accounts.QuotaTelemetrySnapshot {
+	return accounts.QuotaTelemetrySnapshot{}
+}
+
+func (e *recordingExports) QuotaTelemetryStore() *accounts.QuotaTelemetryStore {
+	return accounts.NewQuotaTelemetryStore()
+}
+
+func (e *recordingExports) PowerRanking() accounts.PowerRankingSnapshot {
+	return *accounts.PowerRankingSnapshotBaseline()
+}
+
+func (e *recordingExports) RecordPlacement(string, string) {}
+
+func (e *recordingExports) PublishedQuotaProjections() []core.ProfileQuotaProjection { return nil }
+
+func (e *recordingExports) registeredRequest(t *testing.T) sessiontypes.RegisterSubagentRequest {
+	t.Helper()
+	request := e.registered.Load()
+	if request == nil {
+		t.Fatal("the spawn reached registration")
+	}
+	return *request
+}
+
+// selectionConfig is `selection_config`, with the API key
+// `authenticated_test_config` gives synthetic Codex profiles so that
+// native-login-file eligibility treats them as authenticated without an
+// on-disk `auth.json`.
+func selectionConfig() core.Config {
+	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{
+		{ID: "parent", Kind: core.HarnessKindCodex},
+		{ID: "codex-high", Kind: core.HarnessKindCodex},
+		{ID: "deepseek", Kind: core.HarnessKindCodex},
+	})
+	for id, profile := range config.Profiles {
+		if profile.Kind == core.HarnessKindCodex {
+			profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{
+				"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"},
+			})
+			config.Profiles[id] = profile
+		}
+	}
+	return config
+}
+
+// selectionBackend is `selection_backend`: a backend whose parent session is
+// the `parent` profile, over a catalogue that discovers `offers`. `parent` is
+// out of its 5-hour window; `codex-high` offers the same models with plenty
+// left; `deepseek` is pay-per-use, so it ranks as full, but offers a
+// different model.
+func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *recordingExports) {
+	t.Helper()
+	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(offers))
+	config := selectionConfig()
+	catalog.SyncNow(t.Context(), &config)
+	// Spawns draw profiles weighted by quota left, so any quota at all would
+	// let `parent` win some draws; with none it always ranks behind `codex-high`.
+	reports := map[string]client.ProfileQuota{
+		"parent":     quotaReport("parent", core.HarnessKindCodex, 80, 0),
+		"codex-high": quotaReport("codex-high", core.HarnessKindCodex, 60, 55),
+		"deepseek":   usagePricedReport("deepseek"),
+	}
+	quotas := accounts.QuotaReportMap{}
+	for id := range reports {
+		report := reports[id]
+		quotas[id] = accounts.QuotaReportPublication{LoginError: nil, CacheIdentity: "test-identity", LastGood: nil, Report: &report}
+	}
+	_, updates := sessionruntime.NewWatch(quotas)
+	refreshes := core.NewUnbounded[quotaRefreshIntent]()
+	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.withQuotaReports(controller.NewMutex(quotas))
+	backend = backend.withQuotaPublications(updates)
+	backend = backend.withQuotaRefresh(refreshes)
+	backend = backend.WithRejectedLogins(&sessionruntime.DeliveryRegistry{})
+	return &backend, exports
+}
+
+// refillParent gives `parent` quota again, so load balancing may offer it once
+// `codex-high` is unavailable.
+func refillParent(backend *ApiBackend) {
+	reports := backend.quotaReports.Lock()
+	defer backend.quotaReports.Unlock()
+	publication := (*reports)["parent"]
+	report := *publication.Report
+	report.Windows = append([]client.QuotaWindow(nil), report.Windows...)
+	for i := range report.Windows {
+		fifty := uint8(50)
+		report.Windows[i].RemainingPercent = &fifty
+	}
+	publication.Report = &report
+	(*reports)["parent"] = publication
+}
+
+func spawnWith() core.SubagentToolRequest {
+	return core.SubagentToolRequest{
+		OriginatingCommandID: nil,
+		RequestID:            "request-1",
+		CreatedAtMs:          0,
+		Action: core.SubagentToolActionSpawn{
+			SpawnWorktree:       func() *core.SpawnWorktree { w := core.UnavailableSpawnWorktree("fixture capture"); return &w }(),
+			NoGithubCredentials: false,
+			TaskType:            core.SubagentTaskTypeStraightforward,
+			TaskName:            "audit deps",
+			Instructions:        "check the lockfile",
+			WorkingDirectory:    "",
+			Context:             nil,
+			Files:               nil,
+		},
+	}
+}
+
+// sameModels is `SAME_MODELS`: `parent` and `codex-high` offer the same models,
+// and `deepseek`, which is pay-per-use, offers another.
+var sameModels = map[string][]string{
+	"parent":     {"luna", "nova"},
+	"codex-high": {"luna", "nova"},
+	"deepseek":   {"flash"},
+}
+
+// Hard-won: 435b4ed9: model selection sent a child to a nearly exhausted profile despite an enabled profile with quota.
+func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := selectionBackend(t, sameModels)
+
+	request := spawnWith()
+	captured := *request.Action.(core.SubagentToolActionSpawn).SpawnWorktree
+	expectedCapture := &captured
+	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, false)
+
+	if !strings.Contains(result.Message, "registration recorded") {
+		t.Errorf("%s", result.Message)
+	}
+	registered := exports.registeredRequest(t)
+	if registered.ProfileID != "codex-high" {
+		t.Errorf("the spawn chose profile %q, want codex-high: the parent's own profile has no quota left and the pay-per-use one lacks the model", registered.ProfileID)
+	}
+	if !reflect.DeepEqual(registered.SpawnWorktree, expectedCapture) {
+		t.Errorf("the registration carries the capture %+v, want %+v", registered.SpawnWorktree, expectedCapture)
+	}
+	if registered.Model == nil || *registered.Model != "luna" {
+		t.Errorf("model = %v, want luna", registered.Model)
+	}
+	if registered.Effort == nil || *registered.Effort != "low" {
+		t.Errorf("effort = %v, want low", registered.Effort)
+	}
+
+	// The same MCP spawn must use published paid balances after every
+	// subscription is empty, without mistaking reset grants for paid funds.
+	func() {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		for id, publication := range *reports {
+			report := *publication.Report
+			report.Windows = append([]client.QuotaWindow(nil), report.Windows...)
+			for index := range report.Windows {
+				none := uint8(0)
+				report.Windows[index].RemainingPercent = &none
+			}
+			switch id {
+			case "parent":
+				banked := uint64(100)
+				report.BankedResets = &banked
+				report.PaidCredits = client.NewPaidCreditsLimited(0.0)
+			case "codex-high":
+				report.PaidCredits = client.NewPaidCreditsLimited(12.75)
+			}
+			publication.Report = &report
+			(*reports)[id] = publication
+		}
+	}()
+	// Spending a subscription's paid credits is the profile's own opt-in.
+	config := selectionConfig()
+	profile := config.Profiles["codex-high"]
+	profile.LoadBalancingMayConsumeCredits = true
+	config.Profiles["codex-high"] = profile
+	backend.profileCatalogField.SyncNow(t.Context(), &config)
+	result = backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, false)
+	if !strings.Contains(result.Message, "registration recorded") {
+		t.Errorf("%s", result.Message)
+	}
+	if got := exports.registeredRequest(t).ProfileID; got != "codex-high" {
+		t.Errorf("the spawn over paid balances chose profile %q, want codex-high", got)
+	}
+}
+
+// One login that cannot be discovered drops out on its own; it neither fails
+// the answer nor stops a spawn from using the others.
+func TestAProfileThatCannotBeDiscoveredIsLeftOutNotFatal(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := selectionBackend(t, map[string][]string{"parent": {"luna"}, "deepseek": {"flash"}})
+
+	candidates, err := backend.SubagentCandidates(t.Context(), "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates.Unavailable) == 0 || candidates.Unavailable[0][0] != "codex-high" {
+		t.Errorf("unavailable = %v", candidates.Unavailable)
+	}
+	if len(candidates.Offered) != 2 {
+		t.Errorf("offered %d profiles, want 2", len(candidates.Offered))
+	}
+
+	refillParent(backend)
+	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, false)
+	if !result.IsError || !strings.Contains(result.Message, "registration recorded") {
+		t.Errorf("%s", result.Message)
+	}
+	if got := exports.registeredRequest(t).ProfileID; got != "parent" {
+		t.Errorf("the spawn chose profile %q, want parent", got)
+	}
+}
+
+// Reviewer model selection reports why a profile could not be checked
+// instead of folding discovery failures into "no profile offers the model".
+func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+
+	// Every enabled profile fails discovery.
+	backend, _ := selectionBackend(t, map[string][]string{})
+	_, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil)
+	if err == nil {
+		t.Fatal("no profile could be discovered, and the model was offered")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "no reviewer profile is available") ||
+		!strings.Contains(message, "codex-high (") ||
+		!strings.Contains(message, "cannot be discovered") {
+		t.Errorf("%s", message)
+	}
+	if strings.Contains(message, "no further enabled") {
+		t.Errorf("%s", message)
+	}
+	_, err = backend.ReviewerAutoconfigureCandidates(t.Context())
+	if err == nil {
+		t.Fatal("no profile could be discovered, and reviewers were configured")
+	}
+	message = err.Error()
+	if !strings.Contains(message, "no reviewer profile is available") ||
+		!strings.Contains(message, "deepseek (") ||
+		!strings.Contains(message, "cannot be discovered") {
+		t.Errorf("%s", message)
+	}
+
+	// Two profiles answer without the model; one fails discovery.
+	backend, _ = selectionBackend(t, map[string][]string{"parent": {"flash"}, "deepseek": {"flash"}})
+	candidates, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates.Offered) != 0 {
+		t.Errorf("offered %d profiles, want none", len(candidates.Offered))
+	}
+	if len(candidates.Unavailable) != 1 || candidates.Unavailable[0][0] != "codex-high" {
+		t.Fatalf("unavailable = %v", candidates.Unavailable)
+	}
+	var subagentBackend server.SubagentBackend = backend
+	_, err = server.ResolveReviewerModelProfileSelection(t.Context(), subagentBackend, "luna", nil, "reviewer")
+	var failure *server.ApiFailure
+	if !errors.As(err, &failure) {
+		t.Fatalf("expected an API failure, got %v", err)
+	}
+	if !strings.Contains(failure.Message, "Could not check: codex-high (") || !strings.Contains(failure.Message, "cannot be discovered") {
+		t.Errorf("%s", failure.Message)
+	}
+}
+
+// Automatic reviewer selection that ends with no reviewers names the profiles
+// that could not be checked, not only the ones that answered.
+func TestAutoconfigureWithoutReviewersNamesProfilesThatFailedDiscovery(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	// `parent` answers but offers no model to configure a reviewer from; the
+	// others fail discovery.
+	backend, _ := selectionBackend(t, map[string][]string{"parent": {}})
+	var subagentBackend server.SubagentBackend = backend
+	settings := core.ReviewConfig{Legacy: &core.LegacyReview{}}
+	config := selectionConfig()
+
+	_, _, err := configuredChoices(t.Context(), settings, &config, subagentBackend)
+	if err == nil {
+		t.Fatal("autoconfigure should find no reviewers")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "No reviewers are configured") {
+		t.Errorf("%s", message)
+	}
+	if !strings.Contains(message, "Could not check:") ||
+		!strings.Contains(message, "codex-high (") ||
+		!strings.Contains(message, "cannot be discovered") {
+		t.Errorf("%s", message)
+	}
+}
+
+func TestReviewerReadyCandidatesDoNotTriggerStalledMuseRefresh(t *testing.T) {
+	var calls atomic.Int64
+	var stalled atomic.Bool
+	probe := func(string) profilecatalog.ProbeRun {
+		calls.Add(1)
+		stall := stalled.Load()
+		return func(ctx context.Context) (core.ProfileConfig, error) {
+			if stall {
+				<-ctx.Done()
+				return core.ProfileConfig{}, ctx.Err()
+			}
+			model := "muse-model"
+			return core.ProfileConfig{
+				Model:      &model,
+				Models:     []core.SessionConfigChoice{{Value: "muse-model", Name: "Muse", Description: nil}},
+				Efforts:    []core.SessionConfigChoice{},
+				ObservedAt: 1,
+			}, nil
+		}
+	}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(probe)
+	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "muse", Kind: core.HarnessKindMuse}})
+	catalog.SyncNow(t.Context(), &config)
+	key := config.Profiles["muse"].CapabilitiesKey("muse")
+	published := time.Now().Add(time.Second)
+	for {
+		entry, found := catalog.Snapshot().Get().Profiles[key]
+		if found && entry.Choices.Kind == core.CapabilityStateReady {
+			break
+		}
+		if time.Now().After(published) {
+			t.Fatal("Muse choices published")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ready, err := catalog.ReadyCandidates("muse-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ready) != 1 {
+		t.Errorf("ready candidates: %v", ready)
+	}
+	stalled.Store(true)
+	before := calls.Load()
+	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
+	backend = backend.WithProfileCatalog(catalog)
+	bounded, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	result, err := backend.ReviewerReadyCandidates(bounded, "muse-model")
+	if err != nil {
+		t.Fatalf("ready pass must not wait on the Muse refresh: %v", err)
+	}
+	if len(result.Offered) != 1 || result.Offered[0].ProfileID != "muse" {
+		t.Fatalf("offered = %+v", result.Offered)
+	}
+	if calls.Load() != before {
+		t.Errorf("the ready pass probed a profile: %d calls, was %d", calls.Load(), before)
+	}
+}

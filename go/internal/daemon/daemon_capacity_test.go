@@ -1,0 +1,957 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// capacityTestModule is `module_path!()` of the Rust test module.
+const capacityTestModule = "mj_daemon::daemon::capacity::tests"
+
+// capacityWithReservations is the Rust test helper `capacity_with_reservations`.
+func capacityWithReservations(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation) core.HostContainerCapacity {
+	return capacityWithReservationsAfter(input, sessions, reservations, map[string]struct{}{}, store.RetiredContainerAllocations{})
+}
+
+// reserveMoveCapacityLease is the Rust test helper `reserve_move_capacity_lease`.
+func (r *RuntimeState) reserveMoveCapacityLease(t *testing.T, sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, source *containerCapacityCommitment) containerCapacityLease {
+	t.Helper()
+	lease, joined, err := r.joinedContainerCapacityLease(sessionID, input, allocation, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined {
+		return lease
+	}
+	return r.reserveContainerCapacityWithSource(sessionID, input, allocation, source, false)
+}
+
+// reserveContainerCapacity is the Rust test helper `reserve_container_capacity`.
+func (r *RuntimeState) reserveContainerCapacity(t *testing.T, sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation) containerCapacityLease {
+	t.Helper()
+	return r.reserveMoveCapacityLease(t, sessionID, input, allocation, nil)
+}
+
+func container(cpus uint64, memoryBytes uint64) core.SessionResourceAllocation {
+	return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryBytes}
+}
+
+// podmanSource is the running Podman session the Move tests start from.
+func podmanSource(id string) core.SessionRecord {
+	source := store.CheckpointTestSession(id)
+	source.State = core.SessionStateRunning
+	source.TargetTemplateID = "podman"
+	source.Target = core.TargetLocatorLocalPodman{
+		ContainerID:      "container",
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	source.ResourceAllocation = container(8, 16<<30)
+	return source
+}
+
+func TestCapacityHistoryAggregatesSamplesAndExpiresWholeMinuteBuckets(t *testing.T) {
+	state := defaultCapacityReading()
+	record := func(at uint64, cpuPercent *uint8, memoryUsedBytes uint64) {
+		state.apply(core.DeploymentCapacityKindHost, sessionruntime.Result[*core.DeploymentCapacityUsage]{Value: &core.DeploymentCapacityUsage{
+			MemoryUsedBytes:  memoryUsedBytes,
+			CPUPercent:       cpuPercent,
+			MemoryTotalBytes: 100,
+			LogicalCores:     4,
+			Storage:          []core.HostStorageSample{},
+		}}, at, 0)
+	}
+	cpu := func(percent uint8) *uint8 { return &percent }
+	record(15, cpu(20), 10)
+	if summary, found := state.summary(); !found || summary.WindowSeconds != 1 {
+		t.Fatalf("one sample is a one second window: %+v", summary)
+	}
+	record(45, nil, 20)
+	record(315, cpu(50), 30)
+	average := 35.0
+	want := core.CapacityWindowSummary{
+		WindowSeconds:      301,
+		SampleCount:        3,
+		CPUPercentAvg:      &average,
+		CPUPercentMax:      cpu(50),
+		MemoryUsedBytesAvg: 20,
+		MemoryUsedBytesMax: 30,
+	}
+	if got, found := state.summary(); !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("summary = %+v, want %+v", got, want)
+	}
+	for minute := uint64(6); minute <= 65; minute++ {
+		record(minute*60, cpu(10), 9)
+	}
+	retained := 0
+	for _, bucket := range state.minutes {
+		if bucket != nil {
+			retained++
+		}
+	}
+	if retained != 60 {
+		t.Fatalf("retained %d minute buckets, want 60", retained)
+	}
+	average = 10.0
+	want = core.CapacityWindowSummary{
+		WindowSeconds:      3541,
+		SampleCount:        60,
+		CPUPercentAvg:      &average,
+		CPUPercentMax:      cpu(10),
+		MemoryUsedBytesAvg: 9,
+		MemoryUsedBytesMax: 9,
+	}
+	if got, found := state.summary(); !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("summary = %+v, want %+v", got, want)
+	}
+	state.apply(core.DeploymentCapacityKindHost, sessionruntime.Result[*core.DeploymentCapacityUsage]{Err: errors.New("probe failed")}, 125*60, 0)
+	if summary, found := state.summary(); found {
+		t.Fatalf("a failed probe two hours later left a summary: %+v", summary)
+	}
+	if usage := state.latest.Usage; usage == nil || usage.CPUPercent == nil || *usage.CPUPercent != 10 {
+		t.Fatalf("the failed probe lost the last good reading: %+v", usage)
+	}
+}
+
+func TestCapacityRefusalNamesRemainingRamAndNeverPromisesAutomaticStop(t *testing.T) {
+	capacity := core.HostContainerCapacity{
+		Total:     core.HostContainerSize{Cpus: 24, MemoryBytes: 64 << 30},
+		Reserved:  core.HostContainerSize{Cpus: 0, MemoryBytes: 12 << 30},
+		Committed: core.HostContainerSize{Cpus: 20, MemoryBytes: 44 << 30},
+		Remaining: core.HostContainerSize{Cpus: 4, MemoryBytes: (8 << 30) - 1},
+		Complete:  true,
+	}
+	allocation := container(4, 16<<30)
+
+	err := capacityRefusal(capacity, allocation, core.MemoryHardLimitReasonTargetSetting)
+	refusal, found := core.RefusalOf(err)
+	if !found {
+		t.Fatalf("not a user-facing refusal: %v", err)
+	}
+
+	if code, ok := refusal.Code(); !ok || code != "container-capacity-exceeded" {
+		t.Fatalf("code = %q", code)
+	}
+	if !strings.Contains(refusal.Message(), "7.9 GiB left") {
+		t.Fatalf("message %q does not name the RAM left", refusal.Message())
+	}
+	if !strings.Contains(refusal.Message(), "does not stop sessions automatically") {
+		t.Fatalf("message %q promises an automatic stop", refusal.Message())
+	}
+}
+
+// Hard-won: #1375: summed cgroup ceilings refused idle Podman hosts.
+// Hard-won: ea55df324: a queued Move reserved a conflicting launch before the owning Resume.
+func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.T) {
+	const child = "MJ_TEST_SHARED_CONTAINER_ADMISSION"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(capacityTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "shared-container-admission").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	skipWhenUnported(t, func() {
+		ctx := t.Context()
+		installIsolatedWriter(t)
+		config := core.DefaultConfig()
+		template := core.ContainerTemplate{Image: "unused-test-image"}
+		config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: template}
+		config.Targets["apple"] = core.TargetTemplateAppleContainer{ContainerTemplate: template}
+		hardLimit := template
+		enforced := true
+		hardLimit.MemoryHardLimit = &enforced
+		config.Targets["strict-podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: hardLimit}
+		config.Targets["strict-docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: hardLimit}
+		profile := core.NewHarnessProfile(core.HarnessKindCodex, core.CurrentDataLayout().Root()+"/unused-capacity-profile")
+		config.Profiles["codex"] = profile
+		if err := config.Save(); err != nil {
+			t.Fatal(err)
+		}
+		state := testRuntimeStateLoadingTheStore(t)
+		// Hard-won: 5e70f76a1: admission fixtures omitted the serving profile catalog.
+		state.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx))
+		targetIDs := []string{"podman", "apple", "strict-podman", "strict-docker"}
+		target := core.DeploymentCapacityTarget{
+			ID:        "local",
+			Host:      "local",
+			TargetIDs: targetIDs,
+			Kind:      core.DeploymentCapacityKindHost,
+			Local:     true,
+		}
+		usage := core.DeploymentCapacityUsage{
+			CPUPercent:       ptrTo(uint8(0)),
+			MemoryTotalBytes: 40 << 30,
+			LogicalCores:     4,
+			Storage:          []core.HostStorageSample{},
+		}
+		targetsTx, _ := sessionruntime.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+		reading := defaultCapacityReading()
+		reading.latest.Usage = &usage
+		_, states := sessionruntime.NewWatch(capacityReadings{"local": reading})
+		refresh, _ := sessionruntime.NewWatch(uint64(0))
+		if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+			t.Fatal("the capacity feed was already set")
+		}
+		allocation := func(memoryGiB uint64) core.SessionResourceAllocation {
+			return container(4, memoryGiB<<30)
+		}
+		initial, err := state.admitContainerLaunch(ctx, "apple", allocation(24), nil, map[string]struct{}{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, free := state.containerAdmission.TryLock(); free {
+			t.Fatal("create holds admission until registration")
+		}
+		workspace, err := store.CreateWorkspace("capacity")
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy := runtimeTestSession("busy", workspace.ID, core.SessionStateProvisioning)
+		busy.TargetTemplateID = "apple"
+		busy.Target = nil
+		busy.ResourceAllocation = allocation(24)
+		if err := store.SaveSession(&busy); err != nil {
+			t.Fatal(err)
+		}
+		initial.Drop()
+
+		for _, entry := range []struct {
+			target string
+			reason string
+		}{
+			{"apple", "Apple containers do not give freed memory back to macOS"},
+			{"strict-podman", "this target is configured to enforce RAM limits"},
+			{"strict-docker", "this target is configured to enforce RAM limits"},
+		} {
+			for _, sessionID := range []*string{nil, ptrTo("resume"), ptrTo("move")} {
+				replaced := map[string]struct{}{}
+				if sessionID != nil && *sessionID == "move" {
+					replaced["move"] = struct{}{}
+				}
+				admission, err := state.admitContainerLaunch(ctx, entry.target, allocation(16), sessionID, replaced, nil)
+				if err == nil {
+					admission.Drop()
+					t.Fatalf("RAM overcommit must refuse create, resume and move on %s", entry.target)
+				}
+				refusal, found := core.RefusalOf(err)
+				if !found {
+					t.Fatalf("not a user-facing refusal: %v", err)
+				}
+				if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+					t.Fatalf("code = %q", code)
+				}
+				if !strings.Contains(refusal.Message(), entry.reason) {
+					t.Fatalf("message %q does not say %q", refusal.Message(), entry.reason)
+				}
+				if strings.Contains(refusal.Message(), "macOS") != (entry.target == "apple") {
+					t.Fatalf("message %q names macOS wrongly for %s", refusal.Message(), entry.target)
+				}
+				if strings.Contains(refusal.Message(), "Nitro") {
+					t.Fatalf("message %q names Nitro", refusal.Message())
+				}
+			}
+		}
+		// Drive the actual daemon entry points too, so a caller cannot silently
+		// bypass the common admission function in a later refactor.
+		allocationJSON, err := json.Marshal(allocation(16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var create client.CreateSessionRequest
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+			"remember_launch_choices": false, "remember_container_size": false,
+			"create_managed_worktree": false, "subagents": {"mode": "none"},
+			"no_project_memory": false, "no_github_events": false,
+			"workspace_id": %q, "profile_id": "codex", "bundle_id": "",
+			"target_template_id": "apple", "title": "capacity refusal",
+			"additional_mounts": [], "resource_allocation": %s
+		}`, workspace.ID, allocationJSON)), &create); err != nil {
+			t.Fatal(err)
+		}
+		_, err = state.startCreateSession(ctx, create)
+		if err == nil {
+			t.Fatal("create must refuse Apple RAM overcommit")
+		}
+		if refusal, found := core.RefusalOf(err); !found {
+			t.Fatalf("create: not a refusal: %v", err)
+		} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+			t.Fatalf("create code = %q", code)
+		}
+		stopped := busy
+		stopped.ID = "resumable"
+		stopped.State = core.SessionStateStopped
+		stopped.TargetTemplateID = "podman"
+		stopped.LastProfile = "codex"
+		stopped.ResourceAllocation = allocation(16)
+		if err := store.SaveSession(&stopped); err != nil {
+			t.Fatal(err)
+		}
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+				sessions.Insert(stopped.ID, stopped)
+				return nil
+			})
+			return struct{}{}
+		})
+		err = state.ResumeSession(ctx, client.ResumeSessionRequest{
+			SessionID:        stopped.ID,
+			WorkspaceID:      workspace.ID,
+			ProfileID:        "codex",
+			TargetTemplateID: "apple",
+		})
+		if err == nil {
+			t.Fatal("resume must refuse Apple RAM overcommit")
+		}
+		if refusal, found := core.RefusalOf(err); !found {
+			t.Fatalf("resume: not a refusal: %v", err)
+		} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+			t.Fatalf("resume code = %q", code)
+		}
+		moveRequest := func(operationID string, selectionAllocation string) core.MoveSessionRequest {
+			var request core.MoveSessionRequest
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"preparation": {
+					"selection": {"session_id": %q, "target_template_id": "apple"%s},
+					"source_profile_id": "codex", "source_target_template_id": "podman",
+					"cross_harness": false, "active": false, "queued_commands": [],
+					"fingerprint": "prepared", "operation_id": %q
+				},
+				"queue": null, "acknowledge_interruption": true
+			}`, stopped.ID, selectionAllocation, operationID)), &request); err != nil {
+				t.Fatal(err)
+			}
+			return request
+		}
+		if _, err = state.MoveSession(ctx, moveRequest("capacity-move", "")); err == nil {
+			t.Fatal("move must refuse Apple RAM overcommit")
+		}
+		if refusal, found := core.RefusalOf(err); !found {
+			t.Fatalf("move: not a refusal: %v", err)
+		} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+			t.Fatalf("move code = %q", code)
+		}
+
+		// A later queued Move must not reserve capacity before the owning Resume.
+		reserveNow := make(chan struct{})
+		finish := make(chan struct{})
+		admitted := make(chan error, 1)
+		first, err := state.startOrJoinLifecycle(ctx, stopped.ID, lifecycleKindResume,
+			func(ctx context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				select {
+				case <-reserveNow:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				admission, err := state.admitContainerLaunch(ctx, "podman", allocation(16), &id, map[string]struct{}{}, nil)
+				if err != nil {
+					admitted <- fmt.Errorf("%s", errorChainText(err))
+					return nil, err
+				}
+				admitted <- nil
+				lease, _ := admission.intoLease()
+				defer lease.Drop()
+				select {
+				case <-finish:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return daemonLifecycleResultDone{}, nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		control := NewLifecycleControl()
+		type moveStarted struct{ err error }
+		pending := make(chan moveStarted, 1)
+		goLogged("the queued capacity Move", func() {
+			_, err := state.startMoveSession(ctx, moveRequest("queued-capacity-move", `, "resource_allocation": `+string(mustJSON(t, allocation(4)))), control)
+			pending <- moveStarted{err: err}
+		})
+		queuedBy := time.Now().Add(5 * time.Second)
+		for {
+			queued := withOwner(state, func(owner *runtimeStateOwner) bool {
+				_, queued := owner.lifecycleIntents[stopped.ID]
+				return queued
+			})
+			if queued {
+				break
+			}
+			if time.Now().After(queuedBy) {
+				t.Fatal("Move queues before the owning Resume reserves capacity")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		close(reserveNow)
+		capacityResult := <-admitted
+		// Always release the earlier lifecycle before asserting, so a failed
+		// regression cannot leave its executor waiting during test teardown.
+		control.RequestCancel("cancel queued Move after the owning capacity decision")
+		close(finish)
+		queuedResult := <-pending
+		_, firstErr := runtimeStateWaitLifecycleResult(ctx, first)
+		if capacityResult != nil {
+			t.Fatalf("the later Move must not preempt the owner's capacity reservation: %v", capacityResult)
+		}
+		if firstErr != nil {
+			t.Fatal(firstErr)
+		}
+		if queuedResult.err == nil {
+			t.Fatal("the cancelled queued Move does not run")
+		}
+		if len(state.containerCapacityReservations()) != 0 {
+			t.Fatal("a reservation outlived its lifecycle")
+		}
+
+		launch := "podman-launch"
+		held, err := state.admitContainerLaunch(ctx, "podman", allocation(16), &launch, map[string]struct{}{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held.warning == nil || strings.Contains(*held.warning, "CPU") || !strings.Contains(*held.warning, "more RAM") {
+			t.Fatalf("warning = %v", held.warning)
+		}
+		lastNotice := func() (string, int) {
+			notices := state.notices.Lock()
+			defer state.notices.Unlock()
+			return (*notices)[len(*notices)-1].notice.Text, len(*notices)
+		}
+		if text, _ := lastNotice(); text != *held.warning {
+			t.Fatalf("the launch warning was not noticed: %q", text)
+		}
+		_, noticeCount := lastNotice()
+		joined, err := state.admitContainerLaunch(ctx, "podman", allocation(16), &launch, map[string]struct{}{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, count := lastNotice(); count != noticeCount {
+			t.Fatal("joining must not duplicate launch warnings")
+		}
+		// A soft-budget launch must never lend its admission to an Apple
+		// request, even if both templates share the physical host.
+		if lent, err := state.admitContainerLaunch(ctx, "apple", allocation(16), &launch, map[string]struct{}{}, nil); err == nil {
+			lent.Drop()
+			t.Fatal("a Podman launch lent its admission to an Apple request")
+		}
+		if resized, err := state.admitContainerLaunch(ctx, "podman", allocation(4), &launch, map[string]struct{}{}, nil); err == nil {
+			resized.Drop()
+			t.Fatal("a launch with another size joined the reservation")
+		}
+		held.Drop()
+		if _, kept := state.containerCapacityReservations()["podman-launch"]; !kept {
+			t.Fatal("the joined holder lost the reservation when the first holder finished")
+		}
+		joined.Drop()
+		appleCPU := "apple-cpu"
+		admission, err := state.admitContainerLaunch(ctx, "apple", allocation(4), &appleCPU, map[string]struct{}{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if admission.warning != nil {
+			t.Fatalf("CPU overcommit does not warn: %q", *admission.warning)
+		}
+		admission.Drop()
+
+		// Missing owner sizing refuses strict targets and warns on the rest.
+		busy.ResourceAllocation = nil
+		if err := store.SaveSession(&busy); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{"apple", "strict-podman", "strict-docker"} {
+			refused, err := state.admitContainerLaunch(ctx, target, allocation(4), nil, map[string]struct{}{}, nil)
+			if err == nil {
+				refused.Drop()
+				t.Fatalf("an incomplete budget must refuse %s", target)
+			}
+			refusal, found := core.RefusalOf(err)
+			if !found {
+				t.Fatalf("not a user-facing refusal: %v", err)
+			}
+			if code, _ := refusal.Code(); code != "container-capacity-unknown" {
+				t.Fatalf("code = %q", code)
+			}
+			if !strings.Contains(refusal.Message(), "no recorded RAM size") {
+				t.Fatalf("message %q", refusal.Message())
+			}
+		}
+		warned, err := state.admitContainerLaunch(ctx, "podman", allocation(4), nil, map[string]struct{}{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if warned.warning == nil || !strings.Contains(*warned.warning, "no recorded size") {
+			t.Fatalf("warning = %v", warned.warning)
+		}
+		warned.Drop()
+		// No successful reading exists on this separate runtime.
+		unavailable := testRuntimeState(t)
+		if refused, err := unavailable.admitContainerLaunch(ctx, "apple", allocation(4), nil, map[string]struct{}{}, nil); err == nil {
+			refused.Drop()
+			t.Fatal("a hard-limit target without a reading must refuse")
+		}
+		allowed, err := unavailable.admitContainerLaunch(ctx, "podman", allocation(4), nil, map[string]struct{}{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed.Drop()
+	})
+}
+
+// installIsolatedWriter is `install_isolated_test_writer`: the child's database
+// writer, which goes when the test ends.
+func installIsolatedWriter(t *testing.T) {
+	t.Helper()
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Errorf("shut the isolated writer down: %v", err)
+		}
+	})
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func ptrTo[T any](value T) *T { return &value }
+
+func TestReservationReplacesTheSameSessionsActiveCommitment(t *testing.T) {
+	active := podmanSource("reserved-session")
+	active.ResourceAllocation = container(2, 4<<30)
+	reservations := map[string]containerCapacityReservation{
+		active.ID: {
+			leases:     1,
+			hardMemory: false,
+			targetIDs:  []string{"podman"},
+			allocation: container(4, 8<<30),
+		},
+	}
+	input := containerCapacityInput{
+		memoryIsPool: false,
+		targetIDs:    []string{"podman"},
+		total:        core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30},
+	}
+
+	capacity := capacityWithReservations(&input, []*core.SessionRecord{&active}, reservations)
+
+	if want := (core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30}); capacity.Committed != want {
+		t.Fatalf("committed = %+v, want %+v", capacity.Committed, want)
+	}
+	if !capacity.Refuses(reservations[active.ID].allocation, true) {
+		t.Fatal("the full reservation should refuse a second launch of its size")
+	}
+}
+
+// Hard-won: d27eb9f56: a same-host Move released its running source too early.
+// Hard-won: 03034132f: the reservation then kept charging it after it stopped.
+func TestSameHostMoveTracksTheSourceUntilItsDurableStop(t *testing.T) {
+	source := podmanSource("moving-session")
+	input := containerCapacityInput{
+		memoryIsPool: false,
+		targetIDs:    []string{"podman"},
+		total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
+	}
+	reservations := map[string]containerCapacityReservation{
+		source.ID: {
+			leases:     1,
+			hardMemory: false,
+			targetIDs:  []string{"podman"},
+			allocation: container(2, 4<<30),
+			source: &containerCapacityCommitment{
+				targetIDs:  []string{"podman"},
+				allocation: source.ResourceAllocation,
+			},
+		},
+	}
+
+	capacity := capacityWithReservations(&input, []*core.SessionRecord{&source}, reservations)
+
+	if capacity.Committed.Cpus != 8 {
+		t.Fatalf("committed cpus = %d, want 8", capacity.Committed.Cpus)
+	}
+	if capacity.Remaining.Cpus != 2 {
+		t.Fatalf("remaining cpus = %d, want 2", capacity.Remaining.Cpus)
+	}
+
+	stopped := source
+	stopped.State = core.SessionStateStopped
+	capacity = capacityWithReservations(&input, []*core.SessionRecord{&stopped}, reservations)
+	if capacity.Committed.Cpus != 2 {
+		t.Fatalf("committed cpus after the stop = %d, want 2", capacity.Committed.Cpus)
+	}
+	if capacity.Remaining.Cpus != 8 {
+		t.Fatalf("remaining cpus after the stop = %d, want 8", capacity.Remaining.Cpus)
+	}
+
+	destination := source
+	destination.State = core.SessionStateProvisioning
+	destination.Target = nil
+	destination.ResourceAllocation = container(2, 4<<30)
+	capacity = capacityWithReservations(&input, []*core.SessionRecord{&destination}, reservations)
+	if capacity.Committed.Cpus != 2 {
+		t.Fatalf("committed cpus at the destination = %d, want 2", capacity.Committed.Cpus)
+	}
+	if capacity.Remaining.Cpus != 8 {
+		t.Fatalf("remaining cpus at the destination = %d, want 8", capacity.Remaining.Cpus)
+	}
+}
+
+// Hard-won: d27eb9f56: a cross-host Move could release its source host early.
+func TestCrossHostMoveChargesEachDeploymentHostOnce(t *testing.T) {
+	source := podmanSource("moving-session")
+	reservations := map[string]containerCapacityReservation{
+		source.ID: {
+			leases:     1,
+			hardMemory: false,
+			targetIDs:  []string{"docker"},
+			allocation: container(4, 8<<30),
+			source: &containerCapacityCommitment{
+				targetIDs:  []string{"podman"},
+				allocation: source.ResourceAllocation,
+			},
+		},
+	}
+	input := func(targetID string) *containerCapacityInput {
+		return &containerCapacityInput{
+			memoryIsPool: false,
+			targetIDs:    []string{targetID},
+			total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
+		}
+	}
+
+	sourceCapacity := capacityWithReservations(input("podman"), []*core.SessionRecord{&source}, reservations)
+	destinationCapacity := capacityWithReservations(input("docker"), []*core.SessionRecord{&source}, reservations)
+
+	if sourceCapacity.Committed.Cpus != 8 {
+		t.Fatalf("source host committed %d cpus, want 8", sourceCapacity.Committed.Cpus)
+	}
+	if destinationCapacity.Committed.Cpus != 4 {
+		t.Fatalf("destination host committed %d cpus, want 4", destinationCapacity.Committed.Cpus)
+	}
+
+	stopped := source
+	stopped.State = core.SessionStateStopped
+	retiredSource := capacityWithReservations(input("podman"), []*core.SessionRecord{&stopped}, reservations)
+	if retiredSource.Committed.Cpus != 0 {
+		t.Fatalf("a stopped source still commits %d cpus", retiredSource.Committed.Cpus)
+	}
+}
+
+// Hard-won: d27eb9f56: destination admission counted a same-host source twice.
+func TestSameHostMoveAdmissionDoesNotDoubleCountTheSource(t *testing.T) {
+	source := podmanSource("moving-session")
+	input := containerCapacityInput{
+		memoryIsPool: false,
+		targetIDs:    []string{"podman"},
+		total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
+	}
+	replaced := map[string]struct{}{source.ID: {}}
+
+	capacity := capacityWithReservationsAfter(&input, []*core.SessionRecord{&source}, map[string]containerCapacityReservation{}, replaced, store.RetiredContainerAllocations{})
+
+	if capacity.Refuses(container(9, 18<<30), true) {
+		t.Fatalf("the replaced source still counts: %+v", capacity)
+	}
+}
+
+// Hard-won: d27eb9f56: a joined web Move lease deleted the owner's reservation.
+// Hard-won: #1375: the first holder could finish while a join still needed its reservation.
+func TestJoinedLeaseCannotRemoveTheOwningReservation(t *testing.T) {
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	input := containerCapacityInput{
+		memoryIsPool: false,
+		targetIDs:    []string{"podman"},
+		total:        core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
+	}
+	allocation := container(2, 4<<30)
+
+	for _, ownerFinishesFirst := range []bool{false, true} {
+		owner := state.reserveContainerCapacity(t, "session", &input, allocation)
+		joined := state.reserveContainerCapacity(t, "session", &input, allocation)
+		first, last := joined, owner
+		if ownerFinishesFirst {
+			first, last = owner, joined
+		}
+		first.Drop()
+		if _, kept := state.containerCapacityReservations()["session"]; !kept {
+			t.Fatalf("the reservation went with the first holder (owner first: %v)", ownerFinishesFirst)
+		}
+		last.Drop()
+		if _, kept := state.containerCapacityReservations()["session"]; kept {
+			t.Fatalf("the reservation outlived its last holder (owner first: %v)", ownerFinishesFirst)
+		}
+	}
+}
+
+// Hard-won: d27eb9f56: the terminal feed omitted daemon-only reservations.
+// Hard-won: 8c88175f7: every update scanned historical sessions for each host.
+// Hard-won: 2d2476348: retained revisions duplicated unchanged host rows.
+func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
+	const host = "runtime-capacity-sharing"
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	skipWhenUnported(t, func() {
+		target := core.DeploymentCapacityTarget{
+			ID:        "local",
+			Host:      host,
+			TargetIDs: []string{"podman"},
+			Kind:      core.DeploymentCapacityKindHost,
+			Local:     true,
+		}
+		usage := core.DeploymentCapacityUsage{
+			CPUPercent:       ptrTo(uint8(20)),
+			MemoryUsedBytes:  8 << 30,
+			MemoryTotalBytes: 40 << 30,
+			LogicalCores:     10,
+			Storage:          []core.HostStorageSample{},
+		}
+		probes, probesRx := sessionruntime.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+		defer probesRx.Close()
+		reading := defaultCapacityReading()
+		reading.latest.Usage = &usage
+		latest, latestRx := sessionruntime.NewWatch(capacityReadings{"local": reading})
+		refresh, refreshRx := sessionruntime.NewWatch(uint64(0))
+		defer refreshRx.Close()
+		if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: latestRx, refresh: refresh}) {
+			t.Fatal("the capacity feed was already set")
+		}
+		// Readers hold the published map, so an edit publishes a copy.
+		editReading := func(edit func(reading *capacityReading)) {
+			latest.SendModify(func(states *capacityReadings) {
+				next := make(capacityReadings, len(*states))
+				for id, held := range *states {
+					next[id] = held.clone()
+				}
+				held := next["local"]
+				edit(&held)
+				next["local"] = held
+				*states = next
+			})
+		}
+		// The same storage publication supplies the session warnings and the
+		// host rows. Retained revisions should share unchanged host rows.
+		storageSample := func(free uint64) core.HostStorageSample {
+			return targets.TestStorageSample(host, free, 30<<30)
+		}
+		targets.RecordSamples([]core.HostStorageSample{storageSample(20 << 30)}, 100)
+		publication := func() client.RuntimeMetadata {
+			projection, err := state.runtimePublication()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return projection.Metadata
+		}
+		before := publication()
+		state.publishRevision()
+		unchanged := publication()
+		if !before.HostCapacities.PtrEq(unchanged.HostCapacities) {
+			t.Fatal("an unrelated revision republished the host rows")
+		}
+		if got := (*before.HostCapacities.Get())[0].Reading.Filesystems[0].AvailableBytes; got != 20<<30 {
+			t.Fatalf("available = %d, want %d", got, uint64(20<<30))
+		}
+		targets.RecordSamples([]core.HostStorageSample{storageSample(0)}, 101)
+		changed := publication()
+		if before.HostCapacities.PtrEq(changed.HostCapacities) {
+			t.Fatal("a new storage sample kept the old host rows")
+		}
+		var storage *core.TargetStorageView
+		for index := range *changed.Storage.Get() {
+			if view := &(*changed.Storage.Get())[index]; view.Host == host {
+				storage = view
+			}
+		}
+		if storage == nil {
+			t.Fatal("the storage views omit the host")
+		}
+		row := (*changed.HostCapacities.Get())[0].Reading.Filesystems[0]
+		if row.AvailableBytes != 0 {
+			t.Fatalf("available = %d, want 0", row.AvailableBytes)
+		}
+		if row.Condition != storage.Filesystems[0].Condition {
+			t.Fatalf("row condition %v, storage condition %v", row.Condition, storage.Filesystems[0].Condition)
+		}
+		if got := (*before.HostCapacities.Get())[0].Reading.Filesystems[0].AvailableBytes; got != 20<<30 {
+			t.Fatalf("a held publication changed: available = %d", got)
+		}
+
+		probes.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 1 })
+		if pending := publication(); !(*pending.HostCapacities.Get())[0].Refreshing {
+			t.Fatal("a requested refresh is not pending")
+		}
+		editReading(func(reading *capacityReading) { reading.latest.AnsweredRefresh = 1 })
+		if finished := publication(); (*finished.HostCapacities.Get())[0].Refreshing {
+			t.Fatal("an answered refresh is still pending")
+		}
+
+		input := containerCapacityInput{
+			memoryIsPool: false,
+			targetIDs:    []string{"podman"},
+			total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
+		}
+		source := podmanSource("moving-session")
+		sessions := core.NewStateState()
+		sessions.Sessions.Insert(source.ID, source)
+		lease := state.reserveMoveCapacityLease(t, source.ID, &input, container(9, 18<<30), &containerCapacityCommitment{
+			targetIDs:  []string{"podman"},
+			allocation: source.ResourceAllocation,
+		})
+
+		for index := 0; index < 6_000; index++ {
+			stopped := source
+			stopped.ID = fmt.Sprintf("history-%06d", index)
+			stopped.State = core.SessionStateStopped
+			sessions.Sessions.Insert(stopped.ID, stopped)
+		}
+		var publisher containerCapacityProjection
+		retired := store.RetiredContainerAllocations{}
+		projection := publisher.project(state, &sessions.Sessions, retired)
+
+		if got, want := (*projection.Get())["local"].Capacity.Committed, (core.HostContainerSize{Cpus: 9, MemoryBytes: 18 << 30}); got != want {
+			t.Fatalf("committed = %+v, want %+v", got, want)
+		}
+		if got := (*projection.Get())["local"].Capacity.Remaining.Cpus; got != 1 {
+			t.Fatalf("remaining cpus = %d, want 1", got)
+		}
+		if got := publisher.owners.Len(); got != 1 {
+			t.Fatalf("the publisher tracks %d owners, want 1", got)
+		}
+		for index := 0; index < 20; index++ {
+			sessions.Sessions.GetMut("history-000001").Title = fmt.Sprintf("history %d", index)
+			sessions.Sessions.GetMut(source.ID).Title = fmt.Sprintf("live %d", index)
+			if !projection.PtrEq(publisher.project(state, &sessions.Sessions, retired)) {
+				t.Fatalf("title edit %d republished the capacity", index)
+			}
+		}
+		lease.Drop()
+		released := publisher.project(state, &sessions.Sessions, retired)
+		if got := (*released.Get())["local"].Capacity.Committed.Cpus; got != 8 {
+			t.Fatalf("committed cpus after the release = %d, want 8", got)
+		}
+		if got := (*projection.Get())["local"].Capacity.Committed.Cpus; got != 9 {
+			t.Fatalf("held publication stays immutable: committed cpus = %d, want 9", got)
+		}
+		sessions.Sessions.GetMut(source.ID).State = core.SessionStateStopped
+		stopped := publisher.project(state, &sessions.Sessions, retired)
+		if got := (*stopped.Get())["local"].Capacity.Committed.Cpus; got != 0 {
+			t.Fatalf("committed cpus after the stop = %d, want 0", got)
+		}
+		editReading(func(reading *capacityReading) {
+			resized := *reading.latest.Usage
+			resized.LogicalCores = 12
+			reading.latest.Usage = &resized
+		})
+		resized := publisher.project(state, &sessions.Sessions, retired)
+		if got := (*resized.Get())["local"].Capacity.Remaining.Cpus; got != 12 {
+			t.Fatalf("remaining cpus after the resize = %d, want 12", got)
+		}
+		probes.SendModify(func(inputs *capacityProbeSet) { inputs.targets = nil })
+		if got := *publisher.project(state, &sessions.Sessions, retired).Get(); len(got) != 0 {
+			t.Fatalf("a feed with no targets published %d hosts", len(got))
+		}
+	})
+}
+
+func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testing.T) {
+	const child = "MJ_TEST_RETIRED_HARNESS_CAPACITY"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(capacityTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "retired-harness-capacity").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	input := containerCapacityInput{
+		targetIDs:    []string{"docker", "podman"},
+		total:        core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
+		memoryIsPool: true,
+	}
+	capacity := func() core.HostContainerCapacity {
+		committed, err := store.WriterCommittedState()
+		if err != nil || committed == nil {
+			t.Fatalf("committed state: %v, %v", committed, err)
+		}
+		return capacityWithReservationsAfter(
+			&input,
+			slices.Collect(committed.State.Sessions.Values()),
+			map[string]containerCapacityReservation{},
+			map[string]struct{}{},
+			committed.RetiredContainerAllocations,
+		)
+	}
+
+	for _, entry := range []struct {
+		id         string
+		allocation core.SessionResourceAllocation
+	}{
+		{"retired-sized", container(2, 4<<30)},
+		{"retired-unknown", nil},
+	} {
+		session := store.CheckpointTestSession(entry.id)
+		session.State = core.SessionStateStopped
+		session.TargetTemplateID = "podman"
+		session.ResourceAllocation = entry.allocation
+		session.Target = core.TargetLocatorLocalPodman{
+			ContainerID:      "mj-" + entry.id,
+			WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+		}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RetireTestHarness(entry.id); err != nil {
+			t.Fatal(err)
+		}
+
+		active := capacity()
+		if active.Complete != (session.ResourceAllocation != nil) {
+			t.Fatalf("%s: complete = %v", entry.id, active.Complete)
+		}
+		if active.Complete {
+			if want := (core.HostContainerSize{Cpus: 2, MemoryBytes: 4 << 30}); active.Committed != want {
+				t.Fatalf("%s: committed = %+v, want %+v", entry.id, active.Committed, want)
+			}
+		} else if active.Remaining.MemoryBytes != 0 {
+			t.Fatalf("%s: an unknown size leaves %d bytes", entry.id, active.Remaining.MemoryBytes)
+		}
+		environment, err := store.SessionEnvironment(entry.id)
+		if err != nil || environment == nil {
+			t.Fatalf("%s: environment: %v, %v", entry.id, environment, err)
+		}
+		if _, _, err := store.BeginEnvironmentRetirement(environment.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := capacity(); got != active {
+			t.Fatalf("%s: a retirement in progress changed the capacity: %+v, want %+v", entry.id, got, active)
+		}
+		if err := store.FinishEnvironmentRetirement(environment.ID); err != nil {
+			t.Fatal(err)
+		}
+		reclaimed := capacity()
+		if !reclaimed.Complete {
+			t.Fatalf("%s: a reclaimed container leaves the budget incomplete", entry.id)
+		}
+		if reclaimed.Remaining != input.total {
+			t.Fatalf("%s: remaining = %+v, want %+v", entry.id, reclaimed.Remaining, input.total)
+		}
+	}
+}

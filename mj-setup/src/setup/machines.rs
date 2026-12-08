@@ -92,6 +92,9 @@ pub fn probe_machine(
         Machine::Local { .. } => return None,
         // Retired definitions never advertise a new runtime.
         Machine::AwsEc2 { .. } => return None,
+        // The probe is a POSIX script, and a Windows machine runs a bare
+        // harness only: there is nothing for it to find.
+        Machine::Ssh { ssh, .. } if ssh.os.is_windows() => return None,
         Machine::Ssh { ssh, .. } => probe_ssh_machine(ssh, executor),
     };
     Some(MachineProbe {
@@ -397,6 +400,7 @@ fn probe_ssh_machine(ssh: &SshConnection, executor: &impl CommandExecutor) -> Ma
                 match platform.os {
                     TargetOs::Linux => "Linux",
                     TargetOs::Darwin => "macOS",
+                    TargetOs::Windows => "Windows",
                 },
                 platform.architecture
             ),

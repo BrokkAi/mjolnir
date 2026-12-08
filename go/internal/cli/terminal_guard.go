@@ -1,0 +1,485 @@
+// Port of mj-cli/src/main.rs's TerminalGuard, and of the crossterm
+// EventStream that DashboardScreen::enter opens beside it.
+//
+// The guard owns the terminal while a dashboard runs: raw mode, the
+// alternate screen, mouse capture, bracketed paste, unambiguous key
+// reporting where the terminal supports it, and the window title. Rust draws
+// through ratatui over crossterm; here the cell buffer the screens draw into
+// (ultraviolet's) is diffed onto the terminal by ultraviolet's renderer, and
+// the input is read and decoded by the readers Bubble Tea v2 itself is made
+// of (ultraviolet's cancellable reader and terminal reader).
+//
+// Terminal modes are written as crossterm writes them (same sequences, same
+// order), so a terminal sees the same session from either build.
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+)
+
+// What crossterm writes for the commands the guard executes.
+const (
+	// PushKeyboardEnhancementFlags(DISAMBIGUATE_ESCAPE_CODES) and its pop.
+	keyboardEnhancementPush = "\x1b[>1u"
+	keyboardEnhancementPop  = "\x1b[<1u"
+	// EnterAlternateScreen and LeaveAlternateScreen.
+	enterAlternateScreen = ansi.SetModeAltScreenSaveCursor
+	leaveAlternateScreen = ansi.ResetModeAltScreenSaveCursor
+	// EnableMouseCapture and DisableMouseCapture: normal, button-event and
+	// any-event tracking with the urxvt and SGR encodings, turned off in the
+	// opposite order.
+	enableMouseCapture = ansi.SetModeMouseNormal + ansi.SetModeMouseButtonEvent +
+		ansi.SetModeMouseAnyEvent + ansi.SetModeMouseExtUrxvt + ansi.SetModeMouseExtSgr
+	disableMouseCapture = ansi.ResetModeMouseExtSgr + ansi.ResetModeMouseExtUrxvt +
+		ansi.ResetModeMouseAnyEvent + ansi.ResetModeMouseButtonEvent + ansi.ResetModeMouseNormal
+	// EnableBracketedPaste and DisableBracketedPaste.
+	enableBracketedPaste  = ansi.SetModeBracketedPaste
+	disableBracketedPaste = ansi.ResetModeBracketedPaste
+	// BeginSynchronizedUpdate and EndSynchronizedUpdate.
+	beginSynchronizedUpdate = ansi.SetModeSynchronizedOutput
+	endSynchronizedUpdate   = ansi.ResetModeSynchronizedOutput
+)
+
+// terminalEventBuffer is how many decoded events wait for the loop. A burst
+// that one read decodes (key repeat, a mouse sweep) is taken as one batch,
+// as crossterm's queue lets it be; when the buffer is full the reader waits,
+// and what the terminal sends meanwhile waits in the kernel's input queue.
+const terminalEventBuffer = 256
+
+// terminalInputStopWait is how long close waits for the input reader to
+// stop, as Bubble Tea waits for its read loop. The reader's cancellation
+// answers at once; the wait only bounds a cancellation that reported
+// success without taking effect.
+const terminalInputStopWait = 500 * time.Millisecond
+
+// terminalGuard owns the terminal while a dashboard runs.
+type terminalGuard struct {
+	// noticeOwnership keeps notices off stderr for the whole life of the
+	// guard: claimed before raw mode is enabled, released after the terminal
+	// is restored.
+	noticeOwnership     *terminalNoticeOwnership
+	keyboardEnhancement bool
+	// title is the window title last written, so it is only rewritten when
+	// it changes and cleared on exit only if it was ever set.
+	title *string
+
+	console uv.Console
+
+	// renderer diffs screen onto the terminal. Its output waits in pending
+	// until draw wraps it in a synchronized update and writes it at once.
+	renderer *uv.TerminalRenderer
+	pending  bytes.Buffer
+	// frame is what the screens draw into; screen is what the renderer
+	// diffs, so each frame is compared with the one before it.
+	frame           *uv.Buffer
+	screen          uv.ScreenBuffer
+	columns, rows   int
+	cursorKnown     bool
+	cursorIsVisible bool
+
+	input     *terminalInput
+	closeOnce sync.Once
+}
+
+// terminalGuardEnter takes the terminal (TerminalGuard::enter) on this
+// process's standard input and output. The first entry asks the terminal for
+// its background before anything reads input.
+func terminalGuardEnter() (*terminalGuard, error) {
+	return enterTerminalGuard(uv.NewConsole(os.Stdin, os.Stdout, os.Environ()), func(console uv.Console) {
+		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(console) })
+	})
+}
+
+// enterTerminalGuard is terminalGuardEnter on console. It calls
+// askBackground in raw mode, before the input is read, whatever theme is
+// configured.
+func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (guard *terminalGuard, err error) {
+	g := &terminalGuard{console: console}
+	g.noticeOwnership = claimTerminalNotices()
+	if _, err := console.MakeRaw(); err != nil {
+		g.noticeOwnership.Close()
+		return nil, fmt.Errorf("enable terminal raw mode: %w", err)
+	}
+	// Restore terminal modes on every error after raw mode is enabled, and
+	// when a panic unwinds through here.
+	entered, keyboardPushed := false, false
+	defer func() {
+		if entered {
+			return
+		}
+		if keyboardPushed {
+			if err := g.write(keyboardEnhancementPop); err != nil {
+				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
+			}
+		}
+		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
+			slog.Warn("could not restore terminal screen and input modes", "error", err)
+		}
+		if err := console.Restore(); err != nil {
+			slog.Warn("could not disable terminal raw mode", "error", err)
+		}
+		if err := g.write(ansi.ShowCursor); err != nil {
+			slog.Warn("could not show terminal cursor", "error", err)
+		}
+		g.noticeOwnership.Close()
+	}()
+	// Auto reads this answer whenever it resolves, including after a switch
+	// to Auto in Settings, when the input reader owns the input and the
+	// terminal can no longer be asked. So the first entry asks, before the
+	// reader reads anything, whatever theme is configured.
+	askBackground(console)
+	// Legacy terminal input encodes Ctrl+I as the same byte as Tab. Ask
+	// capable terminals to report them distinctly so both bindings work.
+	g.keyboardEnhancement = supportsKeyboardEnhancement(console)
+	if g.keyboardEnhancement {
+		if err := g.write(keyboardEnhancementPush); err != nil {
+			return nil, fmt.Errorf("enable unambiguous terminal key reporting: %w", err)
+		}
+		keyboardPushed = true
+	}
+	// Capture stays on for every surface: the app owns wheel scrolling
+	// because terminal scrollback repaints whole TUI frames and is unusably
+	// slow on long sessions, and pane-scoped selection needs the button and
+	// drag reports too. Shift+drag still reaches the terminal's own
+	// selection.
+	if err := g.write(enterAlternateScreen + enableMouseCapture + enableBracketedPaste); err != nil {
+		return nil, fmt.Errorf("enter alternate screen and enable terminal input modes: %w", err)
+	}
+	columns, rows, err := console.GetSize()
+	if err != nil {
+		return nil, fmt.Errorf("read the terminal size: %w", err)
+	}
+	g.renderer = uv.NewTerminalRenderer(&g.pending, console.Environ())
+	// The renderer owns the whole screen, positions the cursor absolutely
+	// and does not rely on the terminal's tab stops or on backspace, which
+	// raw mode leaves it no reason to trust. Colours go out as the screens
+	// set them; the theme decides what NO_COLOR leaves of them.
+	g.renderer.SetFullscreen(true)
+	g.renderer.SetRelativeCursor(false)
+	g.renderer.SetMapNewline(false)
+	g.renderer.SetTabStops(-1)
+	g.renderer.SetBackspace(false)
+	g.renderer.SetColorProfile(colorprofile.TrueColor)
+	g.renderer.Erase()
+	g.resize(columns, rows)
+	entered = true
+	return g, nil
+}
+
+// write sends s to the terminal in one write.
+func (g *terminalGuard) write(s string) error {
+	_, err := io.WriteString(g.console.Writer(), s)
+	return err
+}
+
+// resize makes the frame and the renderer the terminal's size, and has the
+// next frame repaint everything, as ratatui's resize clears the screen.
+func (g *terminalGuard) resize(columns, rows int) {
+	g.columns, g.rows = columns, rows
+	if g.frame == nil {
+		g.frame = uv.NewBuffer(columns, rows)
+		g.screen = uv.NewScreenBuffer(columns, rows)
+	} else {
+		g.frame.Resize(columns, rows)
+		g.screen.Resize(columns, rows)
+	}
+	g.renderer.Resize(columns, rows)
+	g.renderer.Erase()
+}
+
+// startInput starts reading the terminal's input (EventStream::new). Call it
+// once, after the guard has taken the terminal: the probes of the guard's
+// entry read their replies before anything else reads.
+func (g *terminalGuard) startInput() (terminalEvents, error) {
+	input, events, err := startTerminalInput(g.console)
+	if err != nil {
+		return nil, err
+	}
+	g.input = input
+	return events, nil
+}
+
+// draw draws one frame as a synchronized update (DEC mode 2026).
+//
+// ratatui writes a frame as many small writes, and only the cells that
+// changed. Under Windows Terminal with WSL, a frame applied piecemeal left
+// rows of the composer drawn at column 0 over the Sessions pane, and since
+// those cells never changed again they stayed there. Inside a synchronized
+// update the terminal applies the frame as a whole, and here it is also
+// written as a whole. Terminals without the mode ignore it.
+func (g *terminalGuard) draw(render func(*chat.Frame)) error {
+	columns, rows, err := g.console.GetSize()
+	if err != nil {
+		return fmt.Errorf("draw the terminal frame: read the terminal size: %w", err)
+	}
+	if columns != g.columns || rows != g.rows {
+		g.resize(columns, rows)
+	}
+	g.pending.Reset()
+	g.pending.WriteString(beginSynchronizedUpdate)
+	if columns > 0 && rows > 0 {
+		g.frame.Clear()
+		frame := chat.NewFrame(g.frame)
+		render(frame)
+		g.screen.Clear()
+		g.frame.Draw(g.screen, g.screen.Bounds())
+		g.renderer.Render(g.screen.RenderBuffer)
+		position, shown := frame.CursorPosition()
+		if shown {
+			g.renderer.MoveTo(position.X, position.Y)
+		}
+		if err := g.renderer.Flush(); err != nil {
+			return fmt.Errorf("draw the terminal frame: %w", err)
+		}
+		// Cursor visibility follows the frame, written when it changes.
+		if !g.cursorKnown || g.cursorIsVisible != shown {
+			if shown {
+				g.pending.WriteString(ansi.ShowCursor)
+			} else {
+				g.pending.WriteString(ansi.HideCursor)
+			}
+			g.cursorKnown, g.cursorIsVisible = true, shown
+		}
+	} else {
+		// Nothing to draw into: Rust draws an empty area.
+		render(chat.NewFrame(uv.NewBuffer(0, 0)))
+	}
+	// The update ends even when the frame failed, or a supporting terminal
+	// keeps showing the old screen until it times the update out.
+	g.pending.WriteString(endSynchronizedUpdate)
+	if _, err := g.console.Writer().Write(g.pending.Bytes()); err != nil {
+		return fmt.Errorf("draw the terminal frame: %w", err)
+	}
+	return nil
+}
+
+// ringBell rings the terminal bell. Terminals, multiplexers, and SSH clients
+// pass BEL through, which is what makes it the one signal that works
+// everywhere.
+func (g *terminalGuard) ringBell() error {
+	if err := g.write("\x07"); err != nil {
+		return fmt.Errorf("ring the terminal bell: %w", err)
+	}
+	return nil
+}
+
+// setTitle sets the terminal window title, writing only when it changed.
+func (g *terminalGuard) setTitle(title string) error {
+	if g.title != nil && *g.title == title {
+		return nil
+	}
+	if err := g.write(setTitleSequence(title)); err != nil {
+		return fmt.Errorf("set the terminal title: %w", err)
+	}
+	g.title = &title
+	return nil
+}
+
+// setTitleSequence is crossterm's SetTitle: OSC 0 ended by BEL.
+func setTitleSequence(title string) string {
+	return "\x1b]0;" + title + "\x07"
+}
+
+// copyToTerminalClipboard hands text to the terminal's own clipboard with
+// OSC 52, the path that works over SSH and inside multiplexers, where the
+// desktop clipboard the process can reach is the wrong machine's.
+func (g *terminalGuard) copyToTerminalClipboard(text string) error {
+	sequence := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x1b\\"
+	if err := g.write(sequence); err != nil {
+		return fmt.Errorf("copy selection to the terminal clipboard: %w", err)
+	}
+	return nil
+}
+
+// close restores the terminal (Rust's Drop), then lets notices reach stderr
+// again. Closing again does nothing, and a guard that never took the
+// terminal has nothing to restore.
+func (g *terminalGuard) close() {
+	g.closeOnce.Do(func() {
+		if g.console == nil {
+			if g.noticeOwnership != nil {
+				g.noticeOwnership.Close()
+			}
+			return
+		}
+		// Nothing may read the terminal while its modes change back.
+		g.input.stop()
+		// A title this process set would otherwise outlive it in the tab.
+		if g.title != nil {
+			if err := g.write(setTitleSequence("")); err != nil {
+				slog.Warn("could not clear the terminal title", "error", err)
+			}
+		}
+		if g.keyboardEnhancement {
+			if err := g.write(keyboardEnhancementPop); err != nil {
+				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
+			}
+		}
+		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
+			slog.Warn("could not restore terminal screen and input modes", "error", err)
+		}
+		if err := g.console.Restore(); err != nil {
+			slog.Warn("could not disable terminal raw mode", "error", err)
+		}
+		if err := g.write(ansi.ShowCursor); err != nil {
+			slog.Warn("could not show terminal cursor", "error", err)
+		}
+		if g.noticeOwnership != nil {
+			g.noticeOwnership.Close()
+		}
+	})
+}
+
+// terminalInput is what reads and decodes the terminal's input.
+type terminalInput struct {
+	reader interface {
+		Cancel() bool
+		Close() error
+	}
+	stopReading context.CancelFunc
+	// done is closed once every goroutine of the reader has ended.
+	done chan struct{}
+}
+
+// startTerminalInput reads console's input in goroutines of its own, so
+// nothing the loop does can wait on the terminal. Events arrive on the
+// returned channel, which closes when input ends: end of file, or stop.
+// Events crossterm does not report (the replies to queries, the start and
+// end of a paste) are not delivered.
+func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, error) {
+	reader, err := uv.NewCancelReader(console.Reader())
+	if err != nil {
+		return nil, nil, fmt.Errorf("read terminal input: %w", err)
+	}
+	ctx, stopReading := context.WithCancel(context.Background())
+	decoder := uv.NewTerminalReader(reader, console.Getenv("TERM"))
+	// The Windows console reports mouse events through its own interface.
+	mouse := uv.MouseModeMotion
+	decoder.MouseMode = &mouse
+
+	decoded := make(chan uv.Event)
+	streamed := make(chan error, 1)
+	go func() {
+		streamed <- decoder.StreamEvents(ctx, decoded)
+		close(decoded)
+	}()
+
+	events := make(chan terminalEvent, terminalEventBuffer)
+	// send delivers an event unless input was stopped meanwhile.
+	send := func(event terminalEvent) {
+		select {
+		case events <- event:
+		case <-ctx.Done():
+		}
+	}
+	// A window that changes size is reported as crossterm reports it.
+	resized := make(chan os.Signal, 1)
+	uv.NotifyWinch(resized)
+	resizeStopped := make(chan struct{})
+	resizeDone := make(chan struct{})
+	go func() {
+		defer close(resizeDone)
+		for {
+			select {
+			case <-resizeStopped:
+				return
+			case <-ctx.Done():
+				return
+			case <-resized:
+				width, height, err := console.GetSize()
+				if err != nil {
+					send(terminalEvent{err: fmt.Errorf("read the terminal size: %w", err)})
+					return
+				}
+				send(terminalEvent{msg: tea.WindowSizeMsg{Width: width, Height: height}})
+			}
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The decoder's sends do not watch ctx, so every event is taken
+		// until it has ended.
+		for event := range decoded {
+			if msg, ok := translateTerminalEvent(event); ok {
+				send(terminalEvent{msg: msg})
+			}
+		}
+		if err := <-streamed; err != nil && ctx.Err() == nil {
+			send(terminalEvent{err: fmt.Errorf("read terminal input: %w", err)})
+		}
+		signal.Stop(resized)
+		close(resizeStopped)
+		<-resizeDone
+		close(events)
+	}()
+	return &terminalInput{reader: reader, stopReading: stopReading, done: done}, events, nil
+}
+
+// stop ends the reading, and waits for it to end. Stopping again, or a guard
+// that never read, does nothing.
+func (i *terminalInput) stop() {
+	if i == nil {
+		return
+	}
+	i.stopReading()
+	i.reader.Cancel()
+	select {
+	case <-i.done:
+		if err := i.reader.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			slog.Warn("could not close the terminal input reader", "error", err)
+		}
+	case <-time.After(terminalInputStopWait):
+		// The read did not stop, so the reader is left open under it.
+		slog.Warn("the terminal input reader did not stop")
+	}
+}
+
+// translateTerminalEvent is the Bubble Tea message for a decoded input event
+// (what tea.Program does with each one), and false for the events crossterm
+// never reports: the replies to the terminal queries and the start and end
+// of a bracketed paste, whose text arrives as one paste.
+func translateTerminalEvent(event uv.Event) (tea.Msg, bool) {
+	switch event := event.(type) {
+	case uv.KeyPressEvent:
+		return tea.KeyPressMsg(event), true
+	case uv.KeyReleaseEvent:
+		return tea.KeyReleaseMsg(event), true
+	case uv.MouseClickEvent:
+		return tea.MouseClickMsg(event), true
+	case uv.MouseReleaseEvent:
+		return tea.MouseReleaseMsg(event), true
+	case uv.MouseWheelEvent:
+		return tea.MouseWheelMsg(event), true
+	case uv.MouseMotionEvent:
+		return tea.MouseMotionMsg(event), true
+	case uv.PasteEvent:
+		return tea.PasteMsg(event), true
+	case uv.FocusEvent:
+		return tea.FocusMsg(event), true
+	case uv.BlurEvent:
+		return tea.BlurMsg(event), true
+	case uv.WindowSizeEvent:
+		return tea.WindowSizeMsg(event), true
+	}
+	return nil, false
+}

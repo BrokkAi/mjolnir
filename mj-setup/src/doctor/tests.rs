@@ -111,6 +111,7 @@ fn golden_doctor_reports_external_aws_ssh_docker_and_podman_observations() {
     let ssh = RuntimeSshTarget {
         destination: "dev@docker.example.test".to_owned(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let docker = FakeExecutor::new([
         Ok(output(b"")),
@@ -158,6 +159,7 @@ fn golden_doctor_reports_external_aws_ssh_docker_and_podman_observations() {
     let nitro_ssh = RuntimeSshTarget {
         destination: "ec2-user@nitro.example.test".to_owned(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let nitro_report = |pool: u64| {
         format!(
@@ -191,6 +193,7 @@ fn golden_doctor_reports_external_aws_ssh_docker_and_podman_observations() {
                     user: Some("ec2-user".into()),
                     identity_file: None,
                     extra_args: vec![],
+                    os: Default::default(),
                 },
                 container: container(base),
             },
@@ -412,6 +415,7 @@ fn golden_doctor_reports_external_aws_ssh_docker_and_podman_observations() {
                     user: Some("dev".into()),
                     identity_file: None,
                     extra_args: vec![],
+                    os: Default::default(),
                 },
                 workspace_prefix: mj_core::config::DEFAULT_WORKSPACE_PREFIX.into(),
                 build_cache: None,
@@ -569,6 +573,7 @@ fn ssh_connection() -> mj_core::config::SshConnection {
         user: Some("dev".into()),
         identity_file: None,
         extra_args: vec![],
+        os: Default::default(),
     }
 }
 
@@ -1222,6 +1227,7 @@ fn ssh_bare_config() -> Config {
                 user: Some("dev".into()),
                 identity_file: Some(PathBuf::from("/home/dev/.ssh/id_ed25519")),
                 extra_args: vec![],
+                os: Default::default(),
             },
             permissions: mj_core::config::PermissionMode::Yolo,
             workspace_prefix: PathBuf::from(".local/share/hel/workspaces"),
@@ -2175,6 +2181,7 @@ fn remote_apple_container_check_reports_a_stopped_daemon_and_a_present_image() {
     let ssh = RuntimeSshTarget {
         destination: "dev@mac.example.test".to_owned(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let ready = FakeExecutor::new([
         Ok(output(b"")),
@@ -2259,6 +2266,7 @@ fn apple_container_doctor_smoke_starts_stopped_services_before_creating_a_contai
     let ssh = RuntimeSshTarget {
         destination: "dev@mac.example.test".into(),
         ssh_args: vec![],
+        os: Default::default(),
     };
     let platform = ApplePlatform::Macos {
         architecture: "arm64".into(),

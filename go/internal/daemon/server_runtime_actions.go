@@ -4,6 +4,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -11,14 +18,37 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func requestPhoneActionCancellation(sessionID string, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl) bool {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs request_phone_action_cancellation")
+	// Rust's maps are ordered by action id, and the first action that holds
+	// the session and has a control takes the cancel.
+	actionIDs := make([]uint64, 0, len(actionSessions))
+	for actionID := range actionSessions {
+		actionIDs = append(actionIDs, actionID)
+	}
+	slices.Sort(actionIDs)
+	for _, actionID := range actionIDs {
+		if actionSessions[actionID] != sessionID {
+			continue
+		}
+		control, found := actionCancellations[actionID]
+		if !found {
+			continue
+		}
+		return control.requestCancel("person cancel from phone action")
+	}
+	return false
 }
 
 func trackStartedPhoneSession(activeActions map[string]struct{}, actionSessions map[uint64]string, actionID uint64, sessionID string) error {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs track_started_phone_session")
+	if _, active := activeActions[sessionID]; active {
+		return errors.New("another operation is already running for the new session")
+	}
+	activeActions[sessionID] = struct{}{}
+	actionSessions[actionID] = sessionID
+	return nil
 }
 
 type phoneActionServices struct {
@@ -32,24 +62,411 @@ type phoneActionServices struct {
 // title the person typed is a rename: the derived one must not hide the name
 // the harness gives the session.
 func newSessionTitles(title *string, projectDirectory *string, bundleID string, profileID string) (string, *string) {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs new_session_titles")
+	var typed *string
+	if title != nil && strings.TrimSpace(*title) != "" {
+		kept := *title
+		typed = &kept
+	}
+	if typed == nil {
+		return core.DefaultSessionTitle(projectDirectory, bundleID, profileID), nil
+	}
+	return *typed, clonedPointer(typed)
 }
 
 // Record a prompt a person is sending through the web viewer or the HTTP
 // API, before it is submitted; see `mj_controller::database::record_user_prompt`.
 // A failure to record does not stop the prompt, so it is logged.
 func recordUserPrompt(ctx context.Context, sessionID string, commandID string, text string) {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs record_user_prompt")
+	recorded, joinErr := core.SpawnBlockingIn(ctx, func() error {
+		return store.RecordUserPrompt(sessionID, commandID, text)
+	}).Join(ctx)
+	var message string
+	switch {
+	case joinErr != nil:
+		message = fmt.Sprintf("the history task failed: %v", joinErr)
+	case recorded != nil:
+		message = errorChainText(recorded)
+	default:
+		return
+	}
+	slog.Warn("prompt history could not be stored", "error", message, "session_id", sessionID)
 }
 
 func preparePhonePrompt(text string, images []server.ViewerPromptImage, files []core.FileAttachmentRef) ([]schema.ContentBlock, string, error) {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs prepare_phone_prompt")
+	prompt := server.PhonePromptBlocks(text, images, files)
+	history := text
+	if text == "" {
+		encoded, err := json.Marshal(prompt)
+		if err != nil {
+			return nil, "", err
+		}
+		var blocks []json.RawMessage
+		if err := json.Unmarshal(encoded, &blocks); err != nil || blocks == nil {
+			return nil, "", errors.New("serialized prompt content is not an array")
+		}
+		history = core.MaterializedContentText(blocks)
+	}
+	return prompt, history, nil
 }
 
 func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller, services phoneActionServices, action server.ControllerAction, actionID uint64, started *core.Unbounded[phoneActionStarted], control *phoneActionControl) error {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs apply_phone_action")
+	switch action := action.(type) {
+	case server.ControllerActionPushSubscribe:
+		if _, err := store.Blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.PushSubscribe(action.Subscription)
+		}); err != nil {
+			return err
+		}
+		store.Wake()
+		return nil
+	case server.ControllerActionPushRenew:
+		if _, err := store.Blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.PushRenew(action.OldEndpoint, action.Subscription)
+		}); err != nil {
+			return err
+		}
+		store.Wake()
+		return nil
+	case server.ControllerActionPushUnsubscribe:
+		if _, err := store.Blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.PushUnsubscribe(action.Endpoint)
+		}); err != nil {
+			return err
+		}
+		store.Wake()
+		return nil
+	case server.ControllerActionPushTest:
+		if _, err := store.Blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.PushTest(action.Endpoint)
+		}); err != nil {
+			return err
+		}
+		store.Wake()
+		return nil
+	case server.ControllerActionRecordOperatorActivity:
+		services.daemonRuntime.RecordOperatorActivity(ctx)
+		return nil
+	case server.ControllerActionSetOperatorAway:
+		return services.daemonRuntime.SetOperatorAway(ctx, action.Away)
+	case server.ControllerActionNew:
+		workspaceID := action.WorkspaceID
+		if workspaceID == "" {
+			workspaces, err := store.ListWorkspaces()
+			if err != nil {
+				return err
+			}
+			switch len(workspaces) {
+			case 1:
+				workspaceID = workspaces[0].ID
+			// Both are preconditions the caller can fix, so each says
+			// so in its own words rather than becoming a generic 500.
+			case 0:
+				return core.RefusalPrecondition("this instance has no workspace yet; create one before starting a session")
+			default:
+				return core.RefusalPrecondition("this instance holds more than one workspace; name the one to start the session in")
+			}
+		}
+		title, sessionTitleOverride := newSessionTitles(action.Title, action.ProjectDirectory, action.BundleID, action.ProfileID)
+		published, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+		if control.lifecycle == nil {
+			panic("New action has a daemon create control")
+		}
+		request := client.CreateSessionRequest{
+			RememberLaunchChoices: action.RememberLaunchChoices,
+			RememberContainerSize: action.RememberContainerSize,
+			CreateManagedWorktree: action.CreateManagedWorktree,
+			At:                    action.At,
+			Branch:                action.Branch,
+			Base:                  action.Base,
+			NoLaterHistory:        action.NoLaterHistory,
+			Subagents:             action.Subagents,
+			Oracle:                action.Oracle,
+			OracleChoice:          action.OracleChoice,
+			Review:                action.Review,
+			NoProjectMemory:       action.NoProjectMemory,
+			NoGithubEvents:        action.NoGithubEvents,
+			NoGithubCredentials:   action.NoGithubCredentials,
+			NotificationsIgnored:  action.NotificationsIgnored,
+			InitialPrompt:         nil,
+			WorkspaceID:           workspaceID,
+			ProfileID:             action.ProfileID,
+			Provider:              nil,
+			BundleID:              action.BundleID,
+			ProjectDirectory:      action.ProjectDirectory,
+			TargetTemplateID:      action.TargetID,
+			AdditionalMounts:      action.AdditionalMounts,
+			Title:                 title,
+			SessionTitleOverride:  sessionTitleOverride,
+		}
+		if action.ResourceAllocation != nil {
+			request.ResourceAllocation = *action.ResourceAllocation
+		}
+		registered, reviewNotice, capacityWarning, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication)
+		if err != nil {
+			return err
+		}
+		// The next API call can be a wait that needs the registered
+		// record. Advance the history's view before acknowledging the ID,
+		// while this action is still off the phone control loop.
+		if _, err := services.daemonRuntime.browserViews(nil); err != nil {
+			return err
+		}
+		registeredSessionID := registered.Session.ID
+		if err := started.Send(phoneActionStarted{
+			actionID:        actionID,
+			sessionID:       registeredSessionID,
+			reviewNotice:    reviewNotice,
+			capacityWarning: capacityWarning,
+			published:       published,
+		}); err != nil {
+			return errors.New("phone server stopped before publishing session")
+		}
+		// The phone already has the published session. If the daemon stops
+		// under this wait the next daemon finishes the create and updates
+		// the record the phone shows, so that is no result, not a failure.
+		lifecycle := control.lifecycle
+		waiting, stopWaiting := context.WithCancel(ctx)
+		defer stopWaiting()
+		outcomes := make(chan createWait, 1)
+		goLogged("create outcome wait", func() {
+			outcomes <- services.daemonRuntime.waitCreateOutcome(waiting, registeredSessionID)
+		})
+		select {
+		case outcome := <-outcomes:
+			if failed, isFailed := outcome.(createWaitFailed); isFailed {
+				return failed.value
+			}
+			return nil
+		case <-lifecycle.shutdown.Done():
+			return nil
+		}
+	case server.ControllerActionPrompt:
+		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		commandID, err := phoneCommandID(action.CommandID, "phone-prompt")
+		if err != nil {
+			return err
+		}
+		prompt, history, err := preparePhonePrompt(action.Text, action.Images, action.Files)
+		if err != nil {
+			return err
+		}
+		handle := session.Client()
+		if _, err := services.daemonRuntime.submitHumanPrompt(ctx, action.SessionID, &handle, commandID, prompt, &history); err != nil {
+			return promptSubmissionError(err)
+		}
+		return nil
+	case server.ControllerActionRunShell:
+		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		commandID, err := phoneCommandID(action.CommandID, "phone-shell")
+		if err != nil {
+			return err
+		}
+		_, err = session.Submit(ctx, commandID, core.RelayCommandRunUserShell{Command: action.Command})
+		return err
+	case server.ControllerActionCancelShell:
+		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		commandID, err := core.NewCommandID("phone-cancel-shell")
+		if err != nil {
+			return err
+		}
+		_, err = session.Submit(ctx, commandID, core.RelayCommandCancelUserShell{ShellCommandID: action.ShellCommandID})
+		return err
+	case server.ControllerActionSuspend:
+		return services.daemonRuntime.SuspendSessionWithConsent(ctx, action.SessionID, core.SuspendConsent{
+			Interrupt:           action.Interrupt,
+			DiscardUntracked:    action.DiscardUntracked,
+			AbortOperations:     action.AbortOperations,
+			WithoutCheckpoint:   action.WithoutCheckpoint,
+			ConfirmNoCheckpoint: action.ConfirmNoCheckpoint,
+			HistoryOnly:         action.HistoryOnly,
+		})
+	case server.ControllerActionDestroy:
+		return services.daemonRuntime.ForceDestroySession(ctx, action.SessionID, controller.BranchDispositionKeep)
+	case server.ControllerActionResume:
+		panic("internal error: entered unreachable code: Resume is admitted by the phone control loop")
+	case server.ControllerActionMove:
+		outcome, err := services.daemonRuntime.MoveSession(ctx, *action.Request)
+		if err != nil {
+			return err
+		}
+		return finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: outcome})
+	case server.ControllerActionOpen:
+		return nil
+	case server.ControllerActionCancelContainerUpgrade:
+		return services.daemonRuntime.CancelContainerUpgrade(ctx, action.SessionID)
+	case server.ControllerActionCancel:
+		return errors.New("cancel actions must be handled by the phone control loop")
+	case server.ControllerActionRemoveQueuedPrompt:
+		session, err := services.sessions.Session(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		commandID, err := core.NewCommandID("phone-remove-prompt")
+		if err != nil {
+			return err
+		}
+		_, err = session.Submit(ctx, commandID, core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: action.QueueID})
+		return err
+	case server.ControllerActionRespondElicitation:
+		sessionID, elicitationID := action.SessionID, action.ElicitationID
+		if target, found := services.daemonRuntime.ReviewHost().QuestionTarget(ctx, sessionID, elicitationID); found {
+			sessionID, elicitationID = target.ChildSessionID, target.QuestionID
+		} else if _, _, reviewer := client.ParseReviewerQuestionID(elicitationID); reviewer {
+			return errors.New("that reviewer question is no longer active")
+		}
+		session, err := services.sessions.Session(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		return session.RespondElicitation(ctx, elicitationID, action.Response)
+	case server.ControllerActionRename:
+		_, err := controllerArg.RenameSession(action.SessionID, action.Title)
+		return err
+	case server.ControllerActionStartReview:
+		// The refusal is a sentence for the person holding the phone --
+		// "prompts are queued", "set [review] profile in config.toml" --
+		// so it travels as a refusal: the phone shows that sentence and
+		// the API answers 409 with it, not a 500 behind a log reference.
+		if err := services.daemonRuntime.ReviewHost().Start(ctx, action.SessionID); err != nil {
+			return core.RefusalPrecondition(err.Error())
+		}
+		return nil
+	case server.ControllerActionDismissNotification:
+		_, err := services.daemonRuntime.dismissNotification(ctx, action.SessionID, action.Target)
+		return err
+	case server.ControllerActionSetSessionNotificationsIgnored:
+		return controllerArg.SetSessionNotificationsIgnored(action.SessionID, action.Ignored)
+	case server.ControllerActionTurnControl:
+		if !server.IsTurnControlCommand(action.Command) {
+			return errors.New("unsupported turn-control command")
+		}
+		session, err := services.sessions.Session(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		commandID, err := core.NewCommandID("phone-turn-control")
+		if err != nil {
+			return err
+		}
+		_, err = session.Submit(ctx, commandID, action.Command)
+		return err
+	case server.ControllerActionInterruptTurn:
+		return services.daemonRuntime.interruptTurn(ctx, action.SessionID)
+	case server.ControllerActionSetConfig:
+		session, err := services.sessions.Session(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		commandID, err := core.NewCommandID("phone-set-config")
+		if err != nil {
+			return err
+		}
+		_, err = session.Submit(ctx, commandID, core.RelayCommandSetConfig{Key: action.Key, Value: action.Value})
+		return err
+	case server.ControllerActionSetPlanMode:
+		// Which call turns plan mode on is a fact about the harness, so it
+		// is asked of the shared decision rather than decided here or, far
+		// worse, in the browser.
+		record := controllerArg.State.Sessions.GetShared(action.SessionID)
+		if record == nil {
+			return fmt.Errorf("unknown session %s", action.SessionID)
+		}
+		harnessKind := record.HarnessKind
+		handle, err := services.sessions.Session(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		snapshot := handle.CurrentView().Snapshot
+		if snapshot == nil {
+			return errors.New("the session has not reported what it supports yet")
+		}
+		operational := snapshot.Operational.Get()
+		facts := core.AcpSessionFactsFromOperational(harnessKind, operational.Config, operational.ConfigOptions, operational.Modes)
+		planControl, err := facts.PlanControl(action.Active)
+		if err != nil {
+			return errors.New(err.Error())
+		}
+		commandID, err := core.NewCommandID("phone-plan-mode")
+		if err != nil {
+			return err
+		}
+		return handle.Client().ApplyPlanControl(ctx, commandID, planControl)
+	case server.ControllerActionChangeWorkspace:
+		_, err := controllerArg.SetSessionWorkspace(action.SessionID, action.WorkspaceID)
+		return err
+	case server.ControllerActionSetContainerSettings:
+		return errors.New("container settings requests use the settings confirmation handler")
+	case server.ControllerActionUpgradeContainer:
+		return services.daemonRuntime.UpgradeContainer(ctx, action.Request)
+	case server.ControllerActionRestart:
+		if controllerArg.State.Sessions.GetShared(action.SessionID) == nil {
+			return fmt.Errorf("unknown session %s", action.SessionID)
+		}
+		return services.daemonRuntime.RestartSessionControlled(ctx, action.SessionID, action.AcknowledgeContainerRecreation, control.lifecycle)
+	case server.ControllerActionInterruptAll:
+		result, err := services.daemonRuntime.interruptAll(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		failed := len(result.Failures)
+		// Report the number without exposing worker diagnostics. The
+		// successfully interrupted members are already settling.
+		if failed != 0 {
+			return core.RefusalPrecondition(fmt.Sprintf(
+				"Could not interrupt %d of the tree's sessions. Open the remaining sessions to use their turn or goal controls, answer their questions, or stop them.",
+				failed))
+		}
+		return nil
+	// Refreshes are handled by the phone control loop, which owns the
+	// pollers they nudge.
+	case server.ControllerActionCheckAvailability, server.ControllerActionRefreshQuota, server.ControllerActionRefreshCapacity:
+		return errors.New("refresh actions must be handled by the phone control loop")
+	}
+	// Rust's match is exhaustive. A variant added to the Go enum without a
+	// decision here must not be silently accepted.
+	panic(fmt.Sprintf("controller action %T has no phone action", action))
+}
+
+// phoneCommandID is the command id a phone supplied, or a new one with the
+// prefix (`command_id.map_or_else(|| new_command_id(prefix), Ok)`).
+func phoneCommandID(supplied *string, prefix string) (string, error) {
+	if supplied != nil {
+		return *supplied, nil
+	}
+	return core.NewCommandID(prefix)
 }
 
 func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
-	panic("unported: mj-daemon/src/server_runtime/actions.rs finish_phone_lifecycle")
+	switch reply := reply.(type) {
+	case client.LifecycleCompletionDone:
+		return nil
+	case client.LifecycleCompletionMoveOutcome:
+		outcome := reply.Outcome
+		switch outcome.Outcome {
+		case "completed", "unchanged", "interrupted":
+			return nil
+		case "cancelled", "failed":
+			// The daemon keeps detailed diagnostics in its durable
+			// operation record. Only its safe recovery guidance is
+			// copied into the phone action error, where the normal
+			// failed-action path records a visible session error.
+			recovery := "Inspect the session and retry Move or Resume with previous settings."
+			if outcome.Recovery != nil {
+				recovery = *outcome.Recovery
+			}
+			return fmt.Errorf("Move %s: %s", outcome.Outcome, recovery)
+		default:
+			return fmt.Errorf("Move returned an unknown outcome: %s", outcome.Outcome)
+		}
+	}
+	return errors.New("unexpected lifecycle outcome")
 }

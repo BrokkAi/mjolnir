@@ -88,6 +88,18 @@ fn relay_proxy_plan(
 ) -> Result<CommandPlan> {
     verify_locator(locator, session_id)?;
     let root = worker_root(locator, session_id)?;
+    if let TargetLocator::SshBare { ssh, .. } = locator
+        && ssh.os.is_windows()
+    {
+        return Ok(CommandPlan {
+            description: format!("reconnect Mjolnir session {session_id}"),
+            commands: vec![
+                windows_worker_proxy_command(class, ssh, &root)
+                    .purpose("connect to Mjolnir worker")
+                    .stage(ProvisionStage::Starting),
+            ],
+        });
+    }
     let binary = format!("{root}/hel");
     let command = locator_command(
         class,

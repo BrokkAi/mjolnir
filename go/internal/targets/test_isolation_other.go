@@ -27,3 +27,7 @@ func (t *IsolatedTest) Output() core.ProcessOutput {
 	}
 	return core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
 }
+
+// MakeTreeWritable does nothing off Unix: a read-only file is removed there
+// without changing its permissions first.
+func MakeTreeWritable(string) {}
