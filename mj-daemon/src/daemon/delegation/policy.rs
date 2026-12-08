@@ -609,6 +609,7 @@ impl Policy {
             QuotaUpdate::ClaudeGrant {
                 request,
                 check,
+                refusal,
                 login_changed,
                 rejected_logins,
             } => {
@@ -638,6 +639,7 @@ impl Policy {
                             publication.observe_claude_grant(
                                 &request.profile_id,
                                 check,
+                                refusal,
                                 !rejected_logins.is_empty(),
                             )
                         });

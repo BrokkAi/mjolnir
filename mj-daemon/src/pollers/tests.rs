@@ -1229,7 +1229,7 @@ async fn a_refused_claude_renewal_is_not_retried_until_the_login_changes() {
         .await
         .unwrap()
         .unwrap();
-    let QuotaUpdate::ClaudeGrant { check, .. } = update else {
+    let QuotaUpdate::ClaudeGrant { check, refusal, .. } = update else {
         panic!("{update:?}");
     };
     assert!(
@@ -1245,7 +1245,7 @@ async fn a_refused_claude_renewal_is_not_retried_until_the_login_changes() {
         report: None,
         login_error: None,
     };
-    assert!(publication.observe_claude_grant("claude1", check, false));
+    assert!(publication.observe_claude_grant("claude1", check, refusal, false));
     let error = publication
         .effective_report("claude1")
         .unwrap()
@@ -1283,6 +1283,71 @@ async fn a_refused_claude_renewal_is_not_retried_until_the_login_changes() {
         "{lines}"
     );
     drop(batches);
+}
+
+// #1832: the notice follows the slot's refusal record. Token A is refused, then
+// the person replaces it with B, which is already due; B's exchange meets a
+// server error. B was never refused, so A's notice is retired with the record,
+// whatever the next exchange does.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn a_replaced_login_retires_the_refusal_notice_even_when_its_exchange_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let (request, credentials) =
+        renewable_claude_profile(directory.path(), "claude1", EIGHT_HOURS_MS, ONE_HOUR_MS);
+    mj_core::test_hooks::install_fake_command(
+        &directory.path().join("bin"),
+        "claude",
+        "if [ \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" = refresh-1 ]; then\n\
+         echo \"Couldn't log in: Request failed with status code 400\" >&2\nelse\n\
+         echo \"Couldn't log in: Request failed with status code 503\" >&2\nfi\nexit 1\n",
+    );
+    let (_batches, receiver) = tokio::sync::watch::channel(QuotaRefreshBatch {
+        grants: vec![request.clone()],
+        ..Default::default()
+    });
+    let (sender, mut updates) = tokio::sync::mpsc::channel(32);
+    spawn_claude_grant_refresher(
+        receiver,
+        Duration::from_millis(100),
+        open_gate_renewal(directory.path()),
+        Some(sender),
+    );
+    let mut publication = mj_controller::quota::QuotaReportPublication {
+        cache_identity: request.cache_identity(),
+        last_good: None,
+        report: None,
+        login_error: None,
+    };
+    async fn next(
+        updates: &mut tokio::sync::mpsc::Receiver<QuotaUpdate>,
+    ) -> (
+        mj_controller::quota::ClaudeGrantCheck,
+        Option<mj_controller::claude_usage::RefusalKind>,
+    ) {
+        let update = tokio::time::timeout(Duration::from_secs(20), updates.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let QuotaUpdate::ClaudeGrant { check, refusal, .. } = update else {
+            panic!("{update:?}");
+        };
+        (check, refusal)
+    }
+    let (check, refusal) = next(&mut updates).await;
+    assert!(refusal.is_some(), "{check:?}");
+    assert!(publication.observe_claude_grant("claude1", check, refusal, false));
+    assert!(publication.login_error.is_some());
+    let replacement = std::fs::read_to_string(&credentials)
+        .unwrap()
+        .replace("refresh-1", "refresh-9");
+    std::fs::write(&credentials, replacement).unwrap();
+    // The next check meets the server error, and says the refusal is gone.
+    let (check, refusal) = next(&mut updates).await;
+    assert_eq!(check, mj_controller::quota::ClaudeGrantCheck::Failed);
+    assert_eq!(refusal, None);
+    assert!(publication.observe_claude_grant("claude1", check, refusal, false));
+    assert_eq!(publication.login_error, None);
 }
 
 // A server error is not the provider refusing the token: the renewal task sends
@@ -1356,7 +1421,7 @@ async fn a_refused_claude_login_reports_failed_renewal_then_delivers_a_replaceme
         .await
         .unwrap()
         .unwrap();
-    let QuotaUpdate::ClaudeGrant { check, .. } = update else {
+    let QuotaUpdate::ClaudeGrant { check, refusal, .. } = update else {
         panic!("{update:?}");
     };
     assert_eq!(check, mj_controller::quota::ClaudeGrantCheck::Failed);
@@ -1366,7 +1431,7 @@ async fn a_refused_claude_login_reports_failed_renewal_then_delivers_a_replaceme
         report: None,
         login_error: None,
     };
-    assert!(publication.observe_claude_grant("claude1", check, true));
+    assert!(publication.observe_claude_grant("claude1", check, refusal, true));
     assert!(
         publication
             .effective_report("claude1")
@@ -1417,14 +1482,14 @@ async fn a_refused_claude_login_reports_failed_renewal_then_delivers_a_replaceme
         .await
         .unwrap()
         .unwrap();
-    let QuotaUpdate::ClaudeGrant { check, .. } = update else {
+    let QuotaUpdate::ClaudeGrant { check, refusal, .. } = update else {
         panic!("{update:?}");
     };
     assert!(matches!(
         check,
         mj_controller::quota::ClaudeGrantCheck::Waiting { due_at_ms: Some(_) }
     ));
-    assert!(publication.observe_claude_grant("claude1", check, true));
+    assert!(publication.observe_claude_grant("claude1", check, refusal, true));
     assert!(
         publication
             .effective_report("claude1")
@@ -1567,6 +1632,7 @@ printf '{"claudeAiOauth":{"accessToken":"access-2","refreshToken":"refresh-2","e
             &Default::default(),
         )
         .await
+        .check
     });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while !started.exists() {

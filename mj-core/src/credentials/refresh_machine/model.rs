@@ -91,6 +91,9 @@ enum Mutant {
     RetriesRefusedToken,
     /// The usage query renews on its own, without the slot's refusal record.
     UsagePathBypassesOwner,
+    /// A transient failure leaves the notice of a login that has since been
+    /// replaced standing: the check that failed does not republish it.
+    TransientKeepsStaleNotice,
     /// A caller dropped while the exchange runs takes the record of its outcome
     /// with it: the exchange's own work does not record.
     CancellationDropsRecord,
@@ -468,6 +471,11 @@ struct World {
     reuse_skipped: bool,
     /// A refresher reused a login that was already due when it was read.
     reused_while_due: bool,
+    /// The notice daemon 0's quota publication shows: that the provider refused
+    /// the stored login's refresh token. It changes when a check ends.
+    notice: bool,
+    /// A check on daemon 0 has ended since the stored login last changed.
+    checked: bool,
     /// A usage query renewed the login.
     usage_renewed: bool,
     /// Per daemon, the refresh tokens it has seen the provider refuse since it
@@ -544,6 +552,8 @@ enum Action {
     WakeUsage,
     /// The caller of a renewal is dropped while its exchange runs.
     Cancel(usize),
+    /// A check finds nothing due and republishes the notice.
+    Check,
     /// The provider answers this exchange with a server error.
     DecideTransient(usize),
     /// A deferral reported as a login to redo (mutant only).
@@ -697,6 +707,17 @@ impl Login {
             b.usage = 2;
             b.server_errors = 1;
             b.cancels = 1;
+        })
+    }
+
+    /// A refused login is replaced by one that is already due, and its exchange
+    /// meets a server error.
+    fn replaced(kind: HarnessKind, mutant: Mutant) -> Self {
+        Self::scenario(kind, mutant, |b| {
+            b.spends = 3;
+            b.ticks = 2;
+            b.logins = 1;
+            b.server_errors = 1;
         })
     }
 
@@ -979,6 +1000,31 @@ impl Login {
         r == 0 || (r == 1 && self.second_daemon)
     }
 
+    /// The notice the publication should show: the refresh token the owner
+    /// recorded as refused is the one the stored login holds, and nothing else.
+    fn expected_notice(&self, w: &World) -> bool {
+        w.canon.is_some_and(|canon| {
+            w.owner_refused[0]
+                .is_some_and(|refused| refresh_fingerprint(refused) == refresh_fingerprint(canon))
+        })
+    }
+
+    /// A check on daemon `r` ended: its outcome, a failure too, carries the
+    /// slot's refusal, and the publication follows it.
+    fn publish(&self, w: &mut World, r: usize) {
+        if r == 0 {
+            w.checked = true;
+            w.notice = self.expected_notice(w);
+        }
+    }
+
+    /// A check ended and did not republish (the mutant's failure path).
+    fn ended_without_publishing(&self, w: &mut World, r: usize) {
+        if r == 0 {
+            w.checked = true;
+        }
+    }
+
     /// Whether `refresher` may start a refresh now.
     fn wants_refresh(&self, s: &State, r: usize) -> Option<(Grant, RefreshDecision)> {
         let w = &s.world;
@@ -1138,6 +1184,7 @@ impl Login {
             w.stripped_adopted = true;
         }
         w.canon = Some(new);
+        w.checked = false;
         // A new login is not the one that was refused.
         w.visible = false;
     }
@@ -1183,6 +1230,11 @@ impl Login {
         // What the task learned about refused tokens is in its memory only.
         w.refused_seen[d] = 0;
         w.owner_refused[d] = None;
+        if d == 0 {
+            // The publication lives in the daemon's memory too.
+            w.notice = false;
+            w.checked = false;
+        }
         if d == 0 {
             // The coordinator's pass dies with the daemon, and so do the
             // replies it was waiting for.
@@ -1254,6 +1306,8 @@ impl Model for Login {
                         lost_replies: 0,
                         reuse_skipped: false,
                         reused_while_due: false,
+                        notice: false,
+                        checked: false,
                         usage_renewed: false,
                         refused_seen: [0; REFRESHERS],
                         owner_refused: [None; 2],
@@ -1330,6 +1384,22 @@ impl Model for Login {
                         out.push(Action::Persist(r));
                     }
                 }
+            }
+            if r == 0
+                && rs.step == Step::Idle
+                && w.notice != self.expected_notice(w)
+                && w.canon.is_some_and(|canon| {
+                    self.decision(
+                        canon,
+                        Admission::Open,
+                        None,
+                        w.now,
+                        false,
+                        self.refused_for(w, 0, false),
+                    ) != RefreshDecision::Lock
+                })
+            {
+                out.push(Action::Check);
             }
             if r == 0 && self.wants_usage(s).is_some() {
                 out.push(Action::WakeUsage);
@@ -1442,6 +1512,9 @@ impl Model for Login {
                     usage: false,
                 };
             }
+            Action::Check => {
+                self.publish(w, 0);
+            }
             Action::Cancel(r) => {
                 if !matches!(w.refreshers[r].step, Step::Exchanging { .. }) {
                     return None;
@@ -1532,6 +1605,7 @@ impl Model for Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
+                        self.publish(w, r);
                     }
                 }
             }
@@ -1581,6 +1655,7 @@ impl Model for Login {
                 }
                 self.release(w, r);
                 w.refreshers[r].step = Step::Idle;
+                self.publish(w, r);
                 if r != CLI {
                     // The renewal task sleeps until the new login is due, and
                     // never more than one tick.
@@ -1782,6 +1857,7 @@ impl Model for Login {
                 w.revoked[1] = false;
                 w.canon = Some(grant);
                 w.canon_floor = grant.stamp;
+                w.checked = false;
                 w.signed_family = 1;
                 if self.mutant != Mutant::NoticeSurvivesLogin {
                     w.visible = false;
@@ -1877,6 +1953,11 @@ impl Login {
                     // the lock, and tries again at the next wake.
                     self.release(w, r);
                     w.refreshers[r].step = Step::Idle;
+                    if self.mutant == Mutant::TransientKeepsStaleNotice {
+                        self.ended_without_publishing(w, r);
+                    } else {
+                        self.publish(w, r);
+                    }
                     return;
                 }
                 match flight.outcome {
@@ -1899,6 +1980,7 @@ impl Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
+                        self.publish(w, r);
                     }
                     // A server error spent nothing: the next check tries the
                     // same token again.
@@ -1909,6 +1991,11 @@ impl Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
+                        if self.mutant == Mutant::TransientKeepsStaleNotice {
+                            self.ended_without_publishing(w, r);
+                        } else {
+                            self.publish(w, r);
+                        }
                     }
                 }
             }
@@ -2048,6 +2135,13 @@ fn properties() -> Vec<Property<Login>> {
         // login is one the provider refused, and not after the login changed.
         Property::always("sign_in_notice_matches_the_login", |_, s: &State| {
             !s.world.visible || s.world.canon.is_none_or(|canon| !valid(&s.world, canon))
+        }),
+        // The notice follows the slot's refusal record against the stored login,
+        // and nothing else: once a check has run since the stored login last
+        // changed, whatever it found, the notice is shown exactly while the
+        // stored login's refresh token is the one the provider refused.
+        Property::always("notice_follows_the_refusal_record", |m, s: &State| {
+            !s.world.checked || s.world.notice == m.expected_notice(&s.world)
         }),
         // A sign-in is asked for only after the provider refused the login.
         Property::always("sign_in_only_after_the_provider_refused", |_, s: &State| {
@@ -2347,6 +2441,24 @@ fn login_refresh_machine_refusal_scenario() {
 }
 
 #[test]
+fn login_refresh_machine_replaced_scenario() {
+    // A login made during a renewal is the known defect of the harnesses whose
+    // renewal writes without comparing it.
+    for kind in KINDS {
+        let known: &[&str] = if kind == HarnessKind::Codex {
+            &[]
+        } else {
+            &[
+                "canonical_never_regresses",
+                "canonical_stays_on_the_signed_in_account",
+                "live_grant_reaches_canonical",
+            ]
+        };
+        check_scenario("replaced", Login::replaced(kind, Mutant::None), known);
+    }
+}
+
+#[test]
 fn login_refresh_machine_usage_scenario() {
     for kind in KINDS {
         check_scenario("usage", Login::usage(kind, Mutant::None), &[]);
@@ -2503,6 +2615,11 @@ fn mutants() -> Vec<MutantCase> {
             Mutant::UsagePathBypassesOwner,
             "refused_refresh_token_is_not_retried",
             |m| Login::usage(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::TransientKeepsStaleNotice,
+            "notice_follows_the_refusal_record",
+            |m| Login::replaced(HarnessKind::Claude, m),
         ),
         (
             Mutant::CancellationDropsRecord,
@@ -2859,6 +2976,7 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::UsagePathBypassesOwner,
         Mutant::ServerErrorStopsRenewal,
         Mutant::CancellationDropsRecord,
+        Mutant::TransientKeepsStaleNotice,
         Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,
         Mutant::CommitLockBeforeQueue,

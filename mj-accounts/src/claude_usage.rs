@@ -484,7 +484,8 @@ async fn refresh_and_retry(
         &launcher,
         crate::upgrade::gate(),
     )
-    .await?;
+    .await
+    .0?;
     let credentials = match found {
         Found::Renewed { credentials, .. } => credentials,
         // Not due after all: another process replaced the login first.
@@ -556,6 +557,14 @@ pub enum GrantRefresh {
     },
 }
 
+/// What a scheduled check found, and the refusal the slot still holds against
+/// the stored login after it: whatever the outcome, a failed or deferred check
+/// included. The notice follows the second, and nothing else.
+pub struct GrantCheck {
+    pub result: Result<GrantRefresh, ClaudeUsageError>,
+    pub refusal: Option<RefusalKind>,
+}
+
 pub struct GrantRefreshTrigger<'a> {
     pub now_ms: i64,
     /// Identity of the access token used by the authentication-failed turn.
@@ -576,7 +585,21 @@ pub async fn refresh_grant_if_due(
     gate: &Arc<crate::upgrade::Gate>,
     trigger: GrantRefreshTrigger<'_>,
 ) -> Result<GrantRefresh, ClaudeUsageError> {
-    let found = renew_login(
+    check_grant(source, environment, executor, launcher, gate, trigger)
+        .await
+        .result
+}
+
+/// [`refresh_grant_if_due`], with the refusal the slot holds afterwards.
+pub async fn check_grant(
+    source: LoginSource,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    launcher: &ClaudeLauncher,
+    gate: &Arc<crate::upgrade::Gate>,
+    trigger: GrantRefreshTrigger<'_>,
+) -> GrantCheck {
+    let (found, refusal) = renew_login(
         &source,
         Reason::Scheduled {
             rejected_logins: trigger.rejected_logins,
@@ -587,8 +610,8 @@ pub async fn refresh_grant_if_due(
         launcher,
         gate,
     )
-    .await?;
-    Ok(match found {
+    .await;
+    let result = found.map(|found| match found {
         Found::NotRefreshable => GrantRefresh::NotRefreshable,
         Found::Current { due_at_ms } => GrantRefresh::Current { due_at_ms },
         Found::Deferred => GrantRefresh::Deferred,
@@ -600,7 +623,8 @@ pub async fn refresh_grant_if_due(
             by_this_call,
             expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
         },
-    })
+    });
+    GrantCheck { result, refusal }
 }
 
 /// Why a renewal is asked for: it sets the rule and the evidence of refusal.
@@ -704,9 +728,10 @@ async fn slot_record(source: &LoginSource) -> Result<Arc<Slot>, ClaudeUsageError
     Ok(slots.entry(key).or_default().clone())
 }
 
-/// The slot's only renewer. It takes the slot, then the native locks, rereads
-/// the login, asks [`refresh_decision`], exchanges, and records a refusal: all
-/// callers, the scheduled check and the usage query, go through here.
+/// The slot's only renewer: [`renew_slot`], and with its result the refusal the
+/// slot holds against the stored login when it is done. That refusal is what
+/// the person is told about, so every outcome carries it, a failure too: a
+/// login replaced since the refusal has none, whatever the next exchange does.
 async fn renew_login(
     source: &LoginSource,
     reason: Reason<'_>,
@@ -715,8 +740,40 @@ async fn renew_login(
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     launcher: &ClaudeLauncher,
     gate: &Arc<crate::upgrade::Gate>,
+) -> (Result<Found, ClaudeUsageError>, Option<RefusalKind>) {
+    let slot = match slot_record(source).await {
+        Ok(slot) => slot,
+        Err(error) => return (Err(error), None),
+    };
+    let found = renew_slot(
+        &slot,
+        source,
+        reason,
+        now_ms,
+        environment,
+        executor,
+        launcher,
+        gate,
+    )
+    .await;
+    let refusal = slot.refused().map(|(_, kind)| kind);
+    (found, refusal)
+}
+
+/// It takes the slot, then the native locks, rereads the login, asks
+/// [`refresh_decision`], exchanges, and records a refusal: all callers, the
+/// scheduled check and the usage query, go through here.
+#[allow(clippy::too_many_arguments)]
+async fn renew_slot(
+    slot: &Arc<Slot>,
+    source: &LoginSource,
+    reason: Reason<'_>,
+    now_ms: i64,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    launcher: &ClaudeLauncher,
+    gate: &Arc<crate::upgrade::Gate>,
 ) -> Result<Found, ClaudeUsageError> {
-    let slot = slot_record(source).await?;
     let ownership = slot.owner.clone().lock_owned().await;
     let rule = match reason {
         Reason::Scheduled { .. } => claude_refresh_rule(),
@@ -836,7 +893,7 @@ async fn renew_login(
         _locks: locks,
         _admission: admission,
         _ownership: ownership,
-        slot,
+        slot: Arc::clone(slot),
         spent,
         program,
     };
