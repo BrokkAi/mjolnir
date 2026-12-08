@@ -33,6 +33,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-08) Review round 6 was not clean; second design check with the user; the user chose the recommended option (Decision Log, first entry). Issue #1858 filed; the round-6 repository-scope finding was overridden with that reason.
 - [x] (2026-12-08) Milestone 8: merge `origin/master` (schema revision becomes 188), then take the cutoff from the feed cursor inside the insert transaction and remove the insert scan, the facets table, the reconciliation rewind, and `QueryEligibility`.
 - [x] (2026-12-08) Review rounds 7 and 8 fixes: `gh_unsubscribe` and the query form of `gh_subscribe` give their original outcome when the daemon replays the request (Decision Log).
+- [x] (2026-12-08) Review round 9 was not clean; third design check with the user, who chose to fix both findings: the subscription's identity uses the lowercase repository, and both forms of `gh_subscribe` refuse a request made before the session's last `/clear` (Decision Log).
 - [ ] Milestone 6: review; compile; push to `origin/master`.
 
 
@@ -92,6 +93,12 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 - Decision (2026-12-08, from review rounds 7 and 8): the query tools give their original outcome when the durable delegation dispatcher replays a request whose result was not recorded. The dispatcher records the result after the action commits, so a daemon crash or handoff in between runs the action again. `gh_subscribe(query)` records the delegation request id with the subscription id it returned, in the same transaction (`github_query_requests`), and a replay returns that id even if the subscription was cancelled or cleared since. `gh_unsubscribe` records each cancellation in the transaction that deletes the row (`github_query_cancellations`), so cancelling an id the session already cancelled succeeds, while an id the session never held is still an error. Both tables are removed with the session and kept across `/clear`; subscription ids come from AUTOINCREMENT and are never reused.
   Known limit: the scope and credential refusals run before the store looks up the request, so a replay after the session's repositories were replaced is refused with the scope message rather than returning the original id. The original subscription stays, and `gh_subscriptions` shows it; #1858 covers repository replacement.
+
+- Decision (2026-12-08, user, after the round-9 design check): both forms of `gh_subscribe` refuse a request whose durable request time is earlier than the session's last `/clear`, through one shared check (`request_clear_state` in `mj-github-watch/src/service.rs`); the store still re-checks the clear ordinal in its transaction, so a `/clear` after the check also refuses. For the query form, a request that already produced a subscription returns it first, so a replay after `/clear` reports its original outcome. The request time is never the query form's cutoff.
+  Rationale: a request queued before `/clear` and replayed afterwards by a replacement daemon would otherwise install a subscription from the cleared conversation. The item form had the same gap.
+
+- Decision (2026-12-08, from round 9 review): a query's normalized text, which is its identity, uses the lowercase repository; the user's spelling is not kept.
+  Rationale: GitHub repository names are case-insensitive, and the same query spelled two ways made two subscriptions and two notifications per item.
 
 - Decision: subscribing to the same query again (same session, repository, normalized query and `follow`) returns the existing subscription. `gh_unsubscribe` and `gh_subscriptions` take the default delegation admission; only the idempotent `SubscribeGithub` runs without it.
   Rationale: a request replayed after a daemon handoff must not create a second subscription.
