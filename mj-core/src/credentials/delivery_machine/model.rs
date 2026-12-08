@@ -202,6 +202,10 @@ enum Mutant {
     /// 3df2924ed: a pass delivers the reading it already has, not the newest
     /// stored login.
     PassReusesStaleReading,
+    /// 3df2924ed, de1ab8d83: the failed session is delivered, and judged
+    /// against, the reading its pass pinned, after another pass published a
+    /// newer one.
+    PinnedLoginDelivered,
     /// d8f21f06f: the worker installs what it is pushed, whatever it holds.
     WorkerInstallsUnconditionally,
     // G4: refused or only stale?
@@ -317,6 +321,8 @@ struct Outcome {
     pushed: bool,
     pulled: bool,
     failed: bool,
+    /// Another pass had published a newer login when the job started.
+    superseded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -382,16 +388,20 @@ enum JPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Job {
     phase: JPhase,
+    /// The pass whose job this is.
+    pass: u8,
     cur: Reading,
     sess: Snap,
     unchanged: bool,
     pulled: bool,
     req_fp: Option<u16>,
     evidence: Option<u8>,
+    superseded: bool,
 }
 
 const IDLE_JOB: Job = Job {
     phase: JPhase::Idle,
+    pass: 0,
     cur: Reading {
         login: None,
         locked: false,
@@ -402,6 +412,7 @@ const IDLE_JOB: Job = Job {
     pulled: false,
     req_fp: None,
     evidence: None,
+    superseded: false,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -415,7 +426,12 @@ enum Report {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Daemon {
     published: Option<Reading>,
-    pass: Option<Pass>,
+    /// Passes of the profile that run at once: the coordinator spawns each
+    /// queued pass as its own task.
+    passes: [Option<Pass>; 2],
+    /// A pass's job that waits for the session's previous job (the session's
+    /// deliveries run one at a time).
+    waiting: [Option<u8>; S],
     ticks: u8,
     owed: [bool; S],
     wake: [bool; S],
@@ -498,6 +514,7 @@ struct Events {
     regressed: bool,
     false_confirmation: bool,
     refused_without_evidence: bool,
+    refused_a_replaced_login: bool,
     retried_into_busy: bool,
     stale_wake: bool,
 }
@@ -558,8 +575,12 @@ struct Delivery {
     /// reach. The sessions of a scenario are identical, so a fault on the
     /// first stands for a fault on any; the daemon's own crash reaches all.
     faulty: usize,
+    /// The per-session faults reach the second session only.
+    faulty_second: bool,
     /// The oldest access token the provider still accepts at the start.
     valid_from: u8,
+    /// How many passes of the profile may run at once.
+    max_passes: usize,
     /// A renewal is already running at the start: the provider has rotated
     /// the token and the new login is not yet written.
     renewing: bool,
@@ -592,7 +613,9 @@ impl Delivery {
             kind,
             sessions,
             faulty: sessions,
+            faulty_second: false,
             valid_from: 1,
+            max_passes: 1,
             renewing: false,
             failed_at_start: false,
             cancelled_at_start: false,
@@ -617,6 +640,24 @@ impl Delivery {
     fn cancelled(mut self) -> Self {
         self.cancelled_at_start = true;
         self
+    }
+
+    fn overlapping(mut self) -> Self {
+        self.max_passes = 2;
+        self
+    }
+
+    fn only_second_faulty(mut self) -> Self {
+        self.faulty_second = true;
+        self
+    }
+
+    fn fault_on(&self, i: usize) -> bool {
+        if self.faulty_second {
+            i == 1
+        } else {
+            i < self.faulty
+        }
     }
 
     fn only_first_faulty(mut self) -> Self {
@@ -653,6 +694,28 @@ impl Delivery {
         )
     }
 
+    /// Two passes of the profile run at once: the periodic pass is still
+    /// delivering when a renewal's pass and a failure's pass start, so the
+    /// published reading changes under a pass.
+    fn overlap(mutant: Mutant) -> Self {
+        let mut model = Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.renew = 1;
+            },
+        )
+        .failed_turn()
+        .cancelled()
+        .overlapping();
+        // The provider refuses the profile's current login.
+        model.valid_from = 2;
+        model
+    }
+
     /// A renewal fans out to two sessions that are reconciled concurrently,
     /// each on its own connection.
     fn fanout(mutant: Mutant) -> Self {
@@ -667,6 +730,12 @@ impl Delivery {
             },
         )
         .only_first_faulty()
+    }
+
+    /// The same, with the faults on the second session: the first is healthy
+    /// and its delivery runs beside the second's failures.
+    fn fanout_second(mutant: Mutant) -> Self {
+        Self::fanout(mutant).only_second_faulty()
     }
 
     /// Lifecycle: a Move fence, close, park and wake around a renewal.
@@ -1205,7 +1274,7 @@ impl Delivery {
 
     fn finish(&self, s: &mut State, i: usize, how: Finish) {
         let job = s.daemon.jobs[i];
-        s.daemon.jobs[i] = IDLE_JOB;
+        self.release_job(s, i);
         let failed = matches!(
             how,
             Finish::Failed
@@ -1228,7 +1297,7 @@ impl Delivery {
             self.end_delivery(s, i, job.req_fp);
         }
         s.daemon.reported[i] = if failed { Report::Failed } else { Report::Done };
-        if let Some(pass) = s.daemon.pass.as_mut()
+        if let Some(pass) = s.daemon.passes[usize::from(job.pass)].as_mut()
             && pass.trigger == Trigger::Cause(u8::try_from(i).expect("a session index"))
         {
             let basis = if job.evidence.is_some() {
@@ -1243,23 +1312,48 @@ impl Delivery {
                 pushed,
                 pulled: job.pulled,
                 failed,
+                superseded: job.superseded,
             });
         }
         self.end_pass_if_done(s);
     }
 
-    fn end_pass_if_done(&self, s: &mut State) {
-        if s.daemon.pass.is_none() || s.daemon.jobs.iter().any(|job| job.phase != JPhase::Idle) {
-            return;
+    /// The session's job is over: the delivery waiting behind it, if any, is
+    /// next.
+    fn release_job(&self, s: &mut State, i: usize) {
+        s.daemon.jobs[i] = IDLE_JOB;
+        if let Some(slot) = s.daemon.waiting[i].take() {
+            s.daemon.jobs[i] = Job {
+                phase: JPhase::Queued,
+                pass: slot,
+                ..IDLE_JOB
+            };
         }
-        let pass = s.daemon.pass.take().expect("checked");
-        // What the reading was taken for matters only while its pass runs.
-        if let Some(published) = s.daemon.published.as_mut() {
+    }
+
+    fn end_pass_if_done(&self, s: &mut State) {
+        for slot in 0..s.daemon.passes.len() {
+            let slot_id = u8::try_from(slot).expect("slot");
+            let busy = s
+                .daemon
+                .jobs
+                .iter()
+                .any(|job| job.phase != JPhase::Idle && job.pass == slot_id)
+                || s.daemon.waiting.contains(&Some(slot_id));
+            if s.daemon.passes[slot].is_none() || busy {
+                continue;
+            }
+            let pass = s.daemon.passes[slot].take().expect("checked");
+            if let Trigger::Cause(i) = pass.trigger {
+                s.daemon.to_conclude[usize::from(i)] = Some(pass);
+            }
+        }
+        // What a reading was taken for matters only while a pass runs.
+        if s.daemon.passes.iter().all(Option::is_none)
+            && let Some(published) = s.daemon.published.as_mut()
+        {
             published.locked = false;
             published.cause = None;
-        }
-        if let Trigger::Cause(i) = pass.trigger {
-            s.daemon.to_conclude[usize::from(i)] = Some(pass);
         }
     }
 
@@ -1348,6 +1442,9 @@ impl Delivery {
                             });
                     if !evidenced {
                         s.ev.refused_without_evidence = true;
+                    }
+                    if pass.outcome.is_some_and(|outcome| outcome.superseded) {
+                        s.ev.refused_a_replaced_login = true;
                     }
                     s.daemon.refusal = Some(g);
                     Concl::Refused(g)
@@ -1576,7 +1673,8 @@ impl Model for Delivery {
             renewing: self.renewing,
             daemon: Daemon {
                 published: None,
-                pass: None,
+                passes: [None, None],
+                waiting: [None; S],
                 ticks: TICKS,
                 owed: [false; S],
                 wake: [false; S],
@@ -1604,8 +1702,9 @@ impl Model for Delivery {
         let d = &s.daemon;
         let b = &s.budget;
         // The coordinator starts a pass.
-        if d.pass.is_none() {
-            if d.ticks > 0 && self.needs_attention(s) {
+        let idle = d.passes.iter().all(Option::is_none);
+        if d.passes.iter().flatten().count() < self.max_passes {
+            if d.ticks > 0 && self.needs_attention(s) && idle {
                 out.push(Action::Start(Trigger::Tick, false));
             }
             for i in 0..self.sessions {
@@ -1615,11 +1714,15 @@ impl Model for Delivery {
                     // the lock in time, it reads plainly.
                     out.push(Action::Start(Trigger::Cause(index), !s.renewing));
                 }
-                if d.wake[i] {
+                // Scoped wakes and pulls start when no pass runs, and so
+                // does the periodic pass: the overlap that matters is a
+                // periodic pass still delivering when a renewal's pass and
+                // a failure's pass start.
+                if d.wake[i] && idle {
                     out.push(Action::Start(Trigger::Wake(index), false));
                 }
             }
-            if d.pulled {
+            if d.pulled && idle {
                 out.push(Action::Start(Trigger::Pulled, false));
             }
             if d.sync_now {
@@ -1633,7 +1736,7 @@ impl Model for Delivery {
                 JPhase::Queued => out.push(Action::JobStart(i)),
                 JPhase::Ready(_) => {
                     out.push(Action::Send(i, false));
-                    if b.refuse > 0 && i < self.faulty {
+                    if b.refuse > 0 && self.fault_on(i) {
                         out.push(Action::Send(i, true));
                     }
                 }
@@ -1644,7 +1747,7 @@ impl Model for Delivery {
                 if !(flight.next == Next::Pull && s.renewing) {
                     out.push(Action::Deliver(i));
                 }
-                if b.lost > 0 && i < self.faulty {
+                if b.lost > 0 && self.fault_on(i) {
                     out.push(Action::Lose(i));
                 }
             }
@@ -1677,7 +1780,7 @@ impl Model for Delivery {
                 if b.hold > 0 && !w.hold {
                     out.push(Action::HoldOn(i));
                 }
-                if b.refresh > 0 && i < self.faulty && w.held.is_some_and(|login| login.refresh) {
+                if b.refresh > 0 && self.fault_on(i) && w.held.is_some_and(|login| login.refresh) {
                     out.push(Action::WorkerRefresh(i));
                 }
             }
@@ -1695,14 +1798,14 @@ impl Model for Delivery {
                 || self.mutant == Mutant::LifecycleSkipsConnectionWait;
             let quiet = !Self::holds_connection(&d.jobs[i]);
             if w.alive && w.life == Life::Live && w.op == Op::None && !w.leased {
-                if b.leases > 0 && quiet && i < self.faulty {
+                if b.leases > 0 && quiet && self.fault_on(i) {
                     out.push(Action::LeaseBegin(i));
                 }
-                if b.ops > 0 && free && i < self.faulty {
+                if b.ops > 0 && free && self.fault_on(i) {
                     out.push(Action::OpBegin(i, Op::Fence));
                     out.push(Action::OpBegin(i, Op::Close));
                 }
-                if b.parks > 0 && quiet && w.turn == Turn::Idle && i < self.faulty {
+                if b.parks > 0 && quiet && w.turn == Turn::Idle && self.fault_on(i) {
                     out.push(Action::Park(i));
                 }
             }
@@ -1719,7 +1822,7 @@ impl Model for Delivery {
                 out.push(Action::Wake(i));
             }
             // Crashes and recoveries.
-            if w.alive && b.worker_crash > 0 && i < self.faulty {
+            if w.alive && b.worker_crash > 0 && self.fault_on(i) {
                 out.push(Action::WorkerCrash(i));
             }
             if !w.alive && matches!(w.life, Life::Live | Life::Moved) {
@@ -1772,12 +1875,19 @@ impl Model for Delivery {
                 if self.mutant == Mutant::SharedEvidenceSlot {
                     s.daemon.locked_slot = Some(reading);
                 }
-                s.daemon.pass = Some(Pass {
+                let slot = s
+                    .daemon
+                    .passes
+                    .iter()
+                    .position(Option::is_none)
+                    .expect("a free pass slot");
+                s.daemon.passes[slot] = Some(Pass {
                     trigger,
                     pinned: cause.map(|_| reading),
                     cause_ordinal: cause.map_or(0, |(_, ordinal)| ordinal),
                     outcome: None,
                 });
+                let slot = u8::try_from(slot).expect("slot");
                 for i in 0..self.sessions {
                     let wanted = match trigger {
                         Trigger::Wake(only) => usize::from(only) == i,
@@ -1785,10 +1895,16 @@ impl Model for Delivery {
                     };
                     if wanted && self.eligible(&s.workers[i]) {
                         self.begin_delivery(&mut s, i);
-                        s.daemon.jobs[i] = Job {
-                            phase: JPhase::Queued,
-                            ..IDLE_JOB
-                        };
+                        if s.daemon.jobs[i].phase == JPhase::Idle {
+                            s.daemon.jobs[i] = Job {
+                                phase: JPhase::Queued,
+                                pass: slot,
+                                ..IDLE_JOB
+                            };
+                        } else {
+                            // The session's earlier delivery finishes first.
+                            s.daemon.waiting[i] = Some(slot);
+                        }
                     }
                 }
                 self.end_pass_if_done(&mut s);
@@ -1798,7 +1914,7 @@ impl Model for Delivery {
                 if self.busy(&w) {
                     // The actor refuses the job and wakes the session when it
                     // can take one.
-                    s.daemon.jobs[i] = IDLE_JOB;
+                    self.release_job(&mut s, i);
                     s.daemon.reported[i] = Report::Deferred;
                     s.daemon.owed[i] = true;
                     self.end_pass_if_done(&mut s);
@@ -1818,28 +1934,33 @@ impl Model for Delivery {
                     facts.move_fenced = false;
                 }
                 if !target_admission(&facts).is_admitted() {
-                    s.daemon.jobs[i] = IDLE_JOB;
+                    self.release_job(&mut s, i);
                     s.daemon.reported[i] = Report::Deferred;
                     self.end_pass_if_done(&mut s);
                     return Some(s);
                 }
                 let Some(published) = s.daemon.published else {
-                    s.daemon.jobs[i] = Job {
-                        phase: JPhase::Ready(Next::State),
-                        ..IDLE_JOB
-                    };
+                    s.daemon.jobs[i].phase = JPhase::Ready(Next::State);
                     self.finish(&mut s, i, Finish::Failed);
                     return Some(s);
                 };
-                let pinned = s.daemon.pass.as_ref().and_then(|pass| {
-                    (pass.trigger == Trigger::Cause(u8::try_from(i).expect("index")))
-                        .then_some(pass.pinned)
-                        .flatten()
-                });
+                let job_pass = s.daemon.jobs[i].pass;
+                let pinned = s.daemon.passes[usize::from(job_pass)]
+                    .as_ref()
+                    .and_then(|pass| {
+                        (pass.trigger == Trigger::Cause(u8::try_from(i).expect("index")))
+                            .then_some(pass.pinned)
+                            .flatten()
+                    });
                 // The failed session is delivered the newest login; only its
                 // evidence comes from the pass's own reading.
-                let cur = published;
+                // (3df2924ed: the mutant delivers and judges the pinned one.)
+                let cur = match (self.mutant, pinned) {
+                    (Mutant::PinnedLoginDelivered, Some(pinned)) => pinned,
+                    _ => published,
+                };
                 let evidence = pinned.and_then(|pinned| {
+                    let published = cur;
                     let login_token = published.login.map(|login| tok(login.g));
                     let unlocked = self.mutant == Mutant::UnlockedEvidenceAccepted;
                     let token = locked_evidence(&RefusalEvidence {
@@ -1861,12 +1982,17 @@ impl Model for Delivery {
                 });
                 s.daemon.jobs[i] = Job {
                     phase: JPhase::Ready(Next::State),
+                    pass: job_pass,
                     cur,
                     sess: None,
                     unchanged: true,
                     pulled: false,
-                    req_fp: self.delivery_fp(&published),
+                    req_fp: self.delivery_fp(&cur),
                     evidence,
+                    superseded: pinned.is_some_and(|pinned| {
+                        published.login.map_or(0, |login| login.g)
+                            > pinned.login.map_or(0, |login| login.g)
+                    }),
                 };
             }
             Action::Send(i, refuse) => {
@@ -2110,7 +2236,8 @@ impl Model for Delivery {
                 let refusals = d.refusal;
                 *d = Daemon {
                     published: None,
-                    pass: None,
+                    passes: [None, None],
+                    waiting: [None; S],
                     ticks: TICKS,
                     owed: [false; S],
                     wake: [false; S],
@@ -2152,6 +2279,9 @@ impl Model for Delivery {
                 "a_refusal_has_locked_evidence_of_the_failed_token",
                 |_, s: &State| !s.ev.refused_without_evidence,
             ),
+            Property::always("a_refusal_is_never_of_a_replaced_login", |_, s: &State| {
+                !s.ev.refused_a_replaced_login
+            }),
             Property::always("a_retry_waits_for_the_gate", |_, s: &State| {
                 !s.ev.retried_into_busy
             }),
@@ -2339,6 +2469,9 @@ impl Model for Delivery {
                     })
                 },
             ),
+            Property::sometimes("two_passes_run_at_once", |_, s: &State| {
+                s.daemon.passes.iter().flatten().count() == 2
+            }),
             Property::sometimes("a_refusal_is_recorded", |_, s: &State| {
                 s.daemon.refusal.is_some()
             }),
@@ -2429,6 +2562,7 @@ mod tests {
             "profile_move" => &[],
             "pull" => &["a_pulled_login_is_adopted"],
             "race" => &[],
+            "overlap" => &["two_passes_run_at_once"],
             "configure" => &["a_worker_retries_its_failed_turn"],
             _ => &[],
         }
@@ -2486,6 +2620,11 @@ mod tests {
     }
 
     #[test]
+    fn login_delivery_machine_fanout_second_scenario() {
+        check_scenario("fanout_second", Delivery::fanout_second);
+    }
+
+    #[test]
     fn login_delivery_machine_withdrawal_scenario() {
         check_scenario("withdrawal", Delivery::withdrawal);
     }
@@ -2493,6 +2632,11 @@ mod tests {
     #[test]
     fn login_delivery_machine_race_scenario() {
         check_scenario("race", Delivery::race);
+    }
+
+    #[test]
+    fn login_delivery_machine_overlap_scenario() {
+        check_scenario("overlap", Delivery::overlap);
     }
 
     #[test]
@@ -2592,6 +2736,7 @@ mod tests {
         login_delivery_machine_mutant_no_view_means_no_publication: (Mutant::NoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"),
         login_delivery_machine_mutant_other_profile_view_ignored: (Mutant::OtherProfileViewIgnored, "profile_move", "a_moved_childs_wait_ends"),
         login_delivery_machine_mutant_skip_without_settling: (Mutant::SkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"),
+        login_delivery_machine_mutant_pinned_login_delivered: (Mutant::PinnedLoginDelivered, "overlap", "a_refusal_is_never_of_a_replaced_login"),
         login_delivery_machine_mutant_pass_reuses_stale_reading: (Mutant::PassReusesStaleReading, "renewal", "sessions_hold_the_newest_login_or_report_a_failure"),
         login_delivery_machine_mutant_worker_installs_unconditionally: (Mutant::WorkerInstallsUnconditionally, "race", "a_push_never_regresses_a_worker"),
         login_delivery_machine_mutant_failed_token_judged_current: (Mutant::FailedTokenJudgedCurrent, "failure", "a_refusal_has_locked_evidence_of_the_failed_token"),
@@ -2611,9 +2756,11 @@ mod tests {
         match name {
             "renewal" => Delivery::renewal,
             "fanout" => Delivery::fanout,
+            "fanout_second" => Delivery::fanout_second,
             "lifecycle" => Delivery::lifecycle,
             "failure" => Delivery::failure,
             "refusal" => Delivery::refusal,
+            "overlap" => Delivery::overlap,
             "withdrawal" => Delivery::withdrawal,
             "configure" => Delivery::configure,
             "pull" => Delivery::pull,
