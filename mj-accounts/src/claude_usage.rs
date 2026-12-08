@@ -941,18 +941,17 @@ async fn renew_slot(
         }
     }
     let spent = locked.refresh_fingerprint;
-    // The slot, the native locks and the admission move into the blocking work
-    // with the exchange: it records its own outcome before it lets go of them,
-    // so a caller dropped in the meantime changes nothing.
+    // The slot and the native locks move into the renewal task, which keeps
+    // them through the reread and the outcome; admission goes to the exchange
+    // subprocess alone and ends when it is reaped.
     let renewal = Renewal {
         _locks: locks,
-        _admission: admission,
         _ownership: ownership,
         slot: Arc::clone(slot),
         spent,
         program,
     };
-    match renew_locked(active, source, environment, executor, renewal).await {
+    match renew_locked(active, source, environment, executor, renewal, admission).await {
         Ok(credentials) => Ok(Found::Renewed {
             by_this_call: true,
             credentials,
@@ -1193,12 +1192,11 @@ fn unrenewable(credentials: Value, at_ms: i64) -> Found {
     }
 }
 
-/// What one login renewal holds from before its first lock until the child
-/// has exited: the native locks, the handoff admission, and the installation
-/// of the `claude` it runs.
+/// What one login renewal holds from before its first lock until its result is
+/// fixed: the native locks and the slot's ownership. The handoff admission is
+/// not here: it covers only the exchange subprocess (`run_claude_refresh`).
 struct Renewal {
     _locks: mj_core::credentials::CredentialWriteGuard,
-    _admission: crate::upgrade::Work,
     /// The slot's ownership, released last: after the outcome is recorded.
     _ownership: tokio::sync::OwnedMutexGuard<()>,
     slot: Arc<Slot>,
@@ -1222,10 +1220,11 @@ async fn renew_locked(
     environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     renewal: Renewal,
+    admission: crate::upgrade::Work,
 ) -> Result<Value, ClaudeUsageError> {
     let source = source.clone();
     mj_core::runtime::spawn(async move {
-        renew_under_lock(active, &source, environment, executor, renewal).await
+        renew_under_lock(active, &source, environment, executor, renewal, admission).await
     })
     .await
     .map_err(|error| ClaudeUsageError::Refresh(format!("worker failed: {error}")))?
@@ -1237,6 +1236,7 @@ async fn renew_under_lock(
     mut environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     renewal: Renewal,
+    admission: crate::upgrade::Work,
 ) -> Result<Value, ClaudeUsageError> {
     let before = active
         .pointer("/claudeAiOauth/accessToken")
@@ -1244,9 +1244,10 @@ async fn renew_under_lock(
         .map(str::to_owned);
     source.configure_environment(&mut environment);
     let renewal = Arc::new(renewal);
-    let refresh_error = run_claude_refresh(active, source, environment, executor, &renewal)
-        .await
-        .err();
+    let refresh_error =
+        run_claude_refresh(active, source, environment, executor, &renewal, admission)
+            .await
+            .err();
     // Still holding the slot and the locks: what the exchange produced is read
     // before anything else can replace it.
     let outcome = judge_renewed_login(source, before.as_deref(), refresh_error).await;
@@ -1310,6 +1311,7 @@ async fn run_claude_refresh(
     mut environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     renewal: &Arc<Renewal>,
+    admission: crate::upgrade::Work,
 ) -> Result<(), ClaudeUsageError> {
     let request = ExchangeRequest::of(&credentials)?;
     for (name, value) in request.environment() {
@@ -1332,13 +1334,20 @@ async fn run_claude_refresh(
     // (`CLAUDE_REFRESH_LOCK_WAIT`).
     let renewal = Arc::clone(renewal);
     let output = mj_core::runtime::spawn_blocking(move || {
-        // Keep the locks, the installation and the handoff admission until
-        // the executor has reaped its child, even if the async caller is
-        // cancelled while this thread is still running.
+        // Keep the locks and the installation until the executor has reaped its
+        // child, even if the async caller is cancelled while this thread is
+        // still running. The handoff admission covers this subprocess alone:
+        // it ends here, because the reread that follows (on macOS a `security`
+        // call that can wait on a Keychain prompt) is not bounded daemon work
+        // and the next daemon can repeat it. A handoff finishing then leaves
+        // the in-memory record behind with the old daemon; the new one starts
+        // with none and rereads the stored login.
+        let admission = admission;
         let output = executor.execute(&command);
         // Record the outcome here, still holding the locks and the slot, so it
         // is recorded whether or not anyone is still waiting for it.
         renewal.slot.record(&output, renewal.spent);
+        drop(admission);
         output
     })
     .await;
@@ -2467,6 +2476,114 @@ Last 7d · 5966 requests · 78 sessions
         );
         assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
         server.abort();
+    }
+
+    /// The Keychain, which parks the third read: the one after the exchange.
+    struct ParkedReread {
+        mac: Arc<FakeMac>,
+        reads: Mutex<u32>,
+        parked: std::sync::atomic::AtomicBool,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl CommandExecutor for ParkedReread {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            if command.program == "security" {
+                let read = {
+                    let mut reads = self.reads.lock().unwrap();
+                    *reads += 1;
+                    *reads
+                };
+                if read == 3 {
+                    self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let (open, signal) = &*self.released;
+                    let mut open = open.lock().unwrap();
+                    while !*open {
+                        open = signal.wait(open).unwrap();
+                    }
+                }
+            }
+            self.mac.execute(command)
+        }
+    }
+
+    /// Upgrade admission covers the exchange subprocess alone: while the
+    /// reread after it is parked (on macOS a `security` call that can wait on a
+    /// Keychain prompt), nothing holds the daemon's handoff.
+    #[tokio::test]
+    async fn admission_ends_when_the_exchange_is_reaped_not_after_the_reread() {
+        let directory = tempfile::tempdir().unwrap();
+        let mac = fake_mac(directory.path(), 0, ONE_HOUR_MS);
+        let parked = Arc::new(ParkedReread {
+            mac: mac.clone(),
+            reads: Mutex::new(0),
+            parked: std::sync::atomic::AtomicBool::new(false),
+            released: Arc::default(),
+        });
+        let release = Release(parked.released.clone());
+        let gate = Arc::new(crate::upgrade::Gate::default());
+        let renewal = {
+            let (gate, parked, mac) = (gate.clone(), parked.clone(), mac.clone());
+            let marker = directory.path().join(".credentials.json");
+            mj_core::runtime::spawn(async move {
+                refresh_grant_if_due(
+                    LoginSource::Keychain {
+                        lock_marker: marker,
+                        security: parked,
+                    },
+                    HashMap::new(),
+                    mac,
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &gate,
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            })
+        };
+        wait_until("the reread after the exchange never began", || {
+            parked.parked.load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
+        assert_eq!(mac.claude_runs.lock().unwrap().len(), 1, "exchanged");
+        assert!(
+            gate.active_labels().is_empty(),
+            "{:?}",
+            gate.active_labels()
+        );
+        drop(release);
+        assert!(matches!(
+            renewal.await.unwrap().unwrap(),
+            GrantRefresh::Renewed {
+                by_this_call: true,
+                ..
+            }
+        ));
     }
 
     /// A scheduled check of the slot at `home`.
