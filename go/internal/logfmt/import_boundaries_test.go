@@ -37,6 +37,37 @@ var forbiddenImports = []forbiddenImport{
 		from: "internal/setup", to: "internal/sessionruntime", direct: true,
 		why: "mj-setup does not depend on mj-session-runtime; setup has its own Result",
 	},
+	{
+		from: "internal/cli", to: "internal/daemon",
+		why: "cli must not import daemon; shared poller types live in internal/daemonfeed and daemon operations go behind cli.DaemonHooks",
+	},
+	{
+		from: "internal/daemonfeed", to: "internal/controller",
+		why: "daemonfeed must stay off controller so cli and controller do not couple through it",
+	},
+	{
+		from: "internal/daemonfeed", to: "internal/daemon",
+		why: "daemonfeed is shared by cli and daemon and must not depend back on daemon",
+	},
+	{
+		from: "internal/daemonfeed", to: "internal/cli",
+		why: "daemonfeed is imported by cli and must not depend back on cli",
+	},
+}
+
+// allowedDirectImports caps the direct workspace imports of narrow shared
+// packages so new edges (such as daemonfeed -> store) cannot creep in and
+// erode the build split.
+var allowedDirectImports = map[string][]string{
+	"internal/logfmt": {
+		"internal/core",
+	},
+	"internal/daemonfeed": {
+		"internal/client",
+		"internal/core",
+		"internal/sessionruntime",
+		"internal/targets",
+	},
 }
 
 const workspaceImportPrefix = "github.com/BrokkAi/mjolnir/go/"
@@ -120,8 +151,8 @@ func shortestImportChain(graph map[string][]string, from, to string) []string {
 
 func TestForbiddenImportBoundaries(t *testing.T) {
 	graph := workspaceImports(t)
-	if len(graph["internal/client"]) == 0 || len(graph["internal/setup"]) == 0 {
-		t.Fatalf("the import graph has no imports for client or setup; the walk is not reaching them")
+	if len(graph["internal/client"]) == 0 || len(graph["internal/setup"]) == 0 || len(graph["internal/cli"]) == 0 || len(graph["internal/daemonfeed"]) == 0 {
+		t.Fatalf("the import graph is missing expected packages; the walk is not reaching them")
 	}
 	for _, rule := range forbiddenImports {
 		if rule.direct {
@@ -132,6 +163,13 @@ func TestForbiddenImportBoundaries(t *testing.T) {
 		}
 		if chain := shortestImportChain(graph, rule.from, rule.to); chain != nil {
 			t.Errorf("%s reaches %s: %s\n\t%s", rule.from, rule.to, rule.why, strings.Join(chain, " -> "))
+		}
+	}
+	for pkg, allowed := range allowedDirectImports {
+		for _, dep := range graph[pkg] {
+			if !slices.Contains(allowed, dep) {
+				t.Errorf("%s directly imports %s, outside its allowed workspace imports %v", pkg, dep, allowed)
+			}
 		}
 	}
 }

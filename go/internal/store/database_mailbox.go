@@ -15,6 +15,112 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// MailboxSubmissionState is a mailbox event's delivery status as an actor's
+// submission check reports it.
+//
+//sumtype:decl
+type MailboxSubmissionState interface {
+	isMailboxSubmissionState()
+}
+
+type MailboxSubmissionStatePending struct{}
+
+type MailboxSubmissionStateAccepted struct{ Value uint64 }
+
+type MailboxSubmissionStateDiscarded struct{}
+
+type MailboxSubmissionStateFailed struct{ Value string }
+
+type MailboxSubmissionStateUncertain struct{ Value string }
+
+func (MailboxSubmissionStatePending) isMailboxSubmissionState()   {}
+func (MailboxSubmissionStateAccepted) isMailboxSubmissionState()  {}
+func (MailboxSubmissionStateDiscarded) isMailboxSubmissionState() {}
+func (MailboxSubmissionStateFailed) isMailboxSubmissionState()    {}
+func (MailboxSubmissionStateUncertain) isMailboxSubmissionState() {}
+
+// ActorSubmissionSnapshot is what one read transaction saw of a session and,
+// optionally, one of its mailbox events.
+type ActorSubmissionSnapshot struct {
+	State            *core.SessionState
+	CloseKind        *core.CloseKind
+	Archived         bool
+	IsSubagent       bool
+	ResumeWithParent bool
+	Mailbox          MailboxSubmissionState
+}
+
+// ActorSubmissionCheck reads the session and the optional mailbox event in
+// one transaction.
+func ActorSubmissionCheck(sessionID string, mailboxEventKey *string) (ActorSubmissionSnapshot, error) {
+	var snapshot ActorSubmissionSnapshot
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return snapshot, err
+	}
+	defer connection.Close()
+	tx, err := connection.Begin()
+	if err != nil {
+		return snapshot, err
+	}
+	defer tx.Rollback()
+	var storedState string
+	var storedKind *string
+	found, err := valuesOptional(tx.QueryRow("SELECT state, close_kind, archived FROM sessions WHERE session_id=?1", sessionID).
+		Scan(&storedState, &storedKind, &snapshot.Archived))
+	if err != nil {
+		return snapshot, err
+	}
+	if found {
+		state, ok := core.SessionStateFromStored(storedState)
+		if !ok {
+			return snapshot, errors.New("invalid session state")
+		}
+		snapshot.State = &state
+		if storedKind != nil {
+			kind, ok := core.CloseKindFromStored(*storedKind)
+			if !ok {
+				return snapshot, errors.New("invalid close kind")
+			}
+			snapshot.CloseKind = &kind
+		}
+	}
+	var resume bool
+	isSubagent, err := valuesOptional(tx.QueryRow("SELECT COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) FROM subagent_sessions WHERE child_session_id=?1", sessionID).Scan(&resume))
+	if err != nil {
+		return snapshot, err
+	}
+	if mailboxEventKey != nil {
+		key := *mailboxEventKey
+		row, err := mailboxDeliveryRowWith(tx, sessionID, key)
+		if err != nil {
+			return snapshot, err
+		}
+		if row == nil {
+			return snapshot, fmt.Errorf("read mailbox delivery %s for session %s: %w", key,
+				sessionID, sql.ErrNoRows)
+		}
+		switch {
+		case row.failure != nil && *row.failure == MailboxClearedReason:
+			snapshot.Mailbox = MailboxSubmissionStateDiscarded{}
+		case row.failure != nil:
+			snapshot.Mailbox = MailboxSubmissionStateFailed{Value: *row.failure}
+		case row.uncertainty != nil:
+			snapshot.Mailbox = MailboxSubmissionStateUncertain{Value: *row.uncertainty}
+		case row.accepted:
+			if row.ordinal == nil {
+				return snapshot, errors.New("accepted mailbox event has no relay ordinal")
+			}
+			snapshot.Mailbox = MailboxSubmissionStateAccepted{Value: *row.ordinal}
+		default:
+			snapshot.Mailbox = MailboxSubmissionStatePending{}
+		}
+	}
+	snapshot.IsSubagent = isSubagent
+	snapshot.ResumeWithParent = isSubagent && resume
+	return snapshot, nil
+}
+
 // SessionHasUndeliveredMailboxEvents is whether an event still needs
 // delivery or its acceptance is uncertain.
 func SessionHasUndeliveredMailboxEvents(sessionID string) (bool, error) {
@@ -83,19 +189,47 @@ func MailboxDeliveryStateAndUncertainty(sessionID, eventKey string) (MailboxDeli
 	return mailboxDeliveryStateAndUncertaintyWith(connection, sessionID, eventKey)
 }
 
-func mailboxDeliveryStateAndUncertaintyWith(conn Queryer, sessionID, eventKey string) (MailboxDeliveryState, *string, error) {
-	var accepted bool
-	var ordinal *uint64
-	var failure, uncertainty *string
-	if err := conn.QueryRow(`SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal,
-                    COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
-             FROM mailbox_outbox AS o
-             LEFT JOIN mailbox_delivery_state AS s
-               ON s.session_id=o.target_session_id AND s.event_key=o.event_key
-             LEFT JOIN mailbox_delivery_attempts AS a ON a.event_key=o.event_key
-             WHERE o.event_key=?1 AND o.target_session_id=?2`, eventKey, sessionID).Scan(&accepted, &ordinal, &failure, &uncertainty); err != nil {
-		return nil, nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, err)
+// mailboxDeliveryRow is MailboxDeliveryRow: accepted, accepted ordinal,
+// failure (or discarded reason) and uncertain reason.
+type mailboxDeliveryRow struct {
+	accepted    bool
+	ordinal     *uint64
+	failure     *string
+	uncertainty *string
+}
+
+func mailboxDeliveryRowWith(conn Queryer, sessionID, eventKey string) (*mailboxDeliveryRow, error) {
+	var row mailboxDeliveryRow
+	found, err := valuesOptional(conn.QueryRow(`SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal, COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
+         FROM mailbox_outbox o LEFT JOIN mailbox_delivery_state s ON s.session_id=o.target_session_id AND s.event_key=o.event_key
+         LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
+         WHERE o.event_key=?1 AND o.target_session_id=?2`, eventKey, sessionID).Scan(&row.accepted, &row.ordinal, &row.failure, &row.uncertainty))
+	if err != nil {
+		return nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, err)
 	}
+	if !found {
+		return nil, nil
+	}
+	return &row, nil
+}
+
+func mailboxDeliveryStateAndUncertaintyWith(conn Queryer, sessionID, eventKey string) (MailboxDeliveryState, *string, error) {
+	row, err := mailboxDeliveryRowWith(conn, sessionID, eventKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	if row == nil {
+		_, state, _, err := recipientDispositionWith(conn, sessionID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if state == nil || *state == core.SessionStateDestroyedWithDataLoss {
+			reason := core.DestroyedDeliveryUncertainty
+			return MailboxDeliveryStatePending{}, &reason, nil
+		}
+		return nil, nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, sql.ErrNoRows)
+	}
+	accepted, ordinal, failure, uncertainty := row.accepted, row.ordinal, row.failure, row.uncertainty
 	uncertainty = core.SettledUncertainty(accepted, uncertainty)
 	switch {
 	case failure != nil && *failure == MailboxClearedReason:
@@ -250,13 +384,23 @@ func (EnqueuedFailed) Inserted() bool        { return false }
 // target or payload is a producer error; silently treating it as the
 // original event could deliver the wrong message to the wrong session.
 func EnqueueMailboxEvent(eventKey, targetSessionID, eventJSON string, wake, unpark bool) (Enqueued, error) {
+	return enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON, wake, unpark, nil)
+}
+
+// EnqueuePeerMailboxEvent is EnqueueMailboxEvent for a peer request: the
+// request's attempt starts with the row.
+func EnqueuePeerMailboxEvent(eventKey, targetSessionID, eventJSON string, wake, unpark bool, requestID string) (Enqueued, error) {
+	return enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON, wake, unpark, &requestID)
+}
+
+func enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON string, wake, unpark bool, peerRequestID *string) (Enqueued, error) {
 	inserted, err := submitDatabaseWrite("enqueue_mailbox_event", func(connection *Connection) (Enqueued, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return nil, err
 		}
 		defer tx.Rollback()
-		result, err := EnqueueMailboxEventWith(tx, eventKey, targetSessionID, eventJSON, wake, unpark)
+		result, err := enqueueMailboxEventWithAttempt(tx, eventKey, targetSessionID, eventJSON, wake, unpark, peerRequestID)
 		if err != nil {
 			return nil, err
 		}
@@ -281,6 +425,10 @@ func EnqueueMailboxEvent(eventKey, targetSessionID, eventJSON string, wake, unpa
 }
 
 func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON string, wake, unpark bool) (Enqueued, error) {
+	return enqueueMailboxEventWithAttempt(conn, eventKey, targetSessionID, eventJSON, wake, unpark, nil)
+}
+
+func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eventJSON string, wake, unpark bool, peerRequestID *string) (Enqueued, error) {
 	var event core.MailboxEvent
 	if err := json.Unmarshal([]byte(eventJSON), &event); err != nil {
 		return nil, err
@@ -292,9 +440,8 @@ func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON 
 	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", eventKey).Scan(&exists); err != nil {
 		return nil, err
 	}
-	if !exists && isSessionOrParentMessage(event.Body) {
-		var storedState string
-		stateFound, err := valuesOptional(conn.QueryRow("SELECT state FROM sessions WHERE session_id=?1", targetSessionID).Scan(&storedState))
+	if peerRequestID == nil && !exists && isSessionOrParentMessage(event.Body) {
+		_, state, _, err := recipientDispositionWith(conn, targetSessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -304,25 +451,31 @@ func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON 
 		}
 		moving := operation != nil && operation.IsActive()
 		if !moving {
-			var state *core.SessionState
-			if stateFound {
-				if parsed, ok := core.SessionStateFromStored(storedState); ok {
-					state = &parsed
-				}
-			}
 			var reason string
-			switch event.Body.(type) {
-			case core.MailboxEventBodySessionMessage:
-				if state != nil && *state == core.SessionStateClosing {
-					reason = "target session is Closing and cannot receive messages. Wait for cleanup to finish (check list_agents) before replacing it."
-				} else if state != nil && *state == core.SessionStateStopped {
-					reason = "target session is stopped (suspended); resume it before sending a message"
+			_, isSession := event.Body.(core.MailboxEventBodySessionMessage)
+			if state != nil {
+				switch *state {
+				case core.SessionStateClosing:
+					if isSession {
+						reason = "target session is Closing and cannot receive messages. Wait for cleanup to finish (check list_agents) before replacing it."
+					} else {
+						reason = "child session is closing or stopped; queued message was not delivered"
+					}
+				case core.SessionStateStopped:
+					if isSession {
+						reason = "target session is stopped (suspended); resume it before sending a message"
+					} else {
+						reason = "child session is closing or stopped; queued message was not delivered"
+					}
+				case core.SessionStateDestroying, core.SessionStateDestroyedWithDataLoss, core.SessionStateLost:
+					reason = "target session cannot receive messages"
+				case core.SessionStateError, core.SessionStateStartupCleanup:
+					if isSession {
+						reason = "target session is unavailable and cannot receive messages"
+					}
+				case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected,
+					core.SessionStateCheckpointing, core.SessionStateParked:
 				}
-			case core.MailboxEventBodyParentMessage:
-				if state != nil && *state == core.SessionStateClosing {
-					reason = "child session is closing; queued message was not delivered"
-				}
-			default:
 			}
 			if reason != "" {
 				return nil, core.RefusalPrecondition(reason)
@@ -332,7 +485,7 @@ func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON 
 	// The producer holds the writer transaction: a sender with an older
 	// runtime view cannot enqueue pending work after the durable failure.
 	var failure *string
-	if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); parentMessage {
+	if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); peerRequestID == nil && parentMessage {
 		var state string
 		var lastError *string
 		var archived bool
@@ -383,8 +536,48 @@ func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON 
 		return nil, core.RefusalPrecondition(fmt.Sprintf(
 			"mailbox event key %s already names a different session, body, or wake value", core.RustDebugString(eventKey)))
 	}
-	if existingFailure != nil && *existingFailure != MailboxClearedReason {
-		return EnqueuedFailed{Value: *existingFailure}, nil
+	existingFail := existingFailure
+	if peerRequestID != nil {
+		reconciled, err := reconcileProjectedReceiptWith(conn, targetSessionID, eventKey)
+		if err != nil {
+			return nil, err
+		}
+		if reconciled {
+			row, err := readOutboxRow(conn, eventKey)
+			if err != nil {
+				return nil, err
+			}
+			existingFail = nil
+			if row != nil {
+				existingFail = row.Failure
+			}
+		} else {
+			row, err := readOutboxRow(conn, eventKey)
+			if err != nil {
+				return nil, err
+			}
+			if row != nil {
+				legacyFailed := row.Failure != nil && *row.Failure != MailboxClearedReason &&
+					row.AcceptedOrdinal == nil && row.AcceptedCommandID == nil && row.AttemptID == nil
+				if legacyFailed {
+					if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, failure=NULL WHERE event_key=?1", eventKey); err != nil {
+						return nil, err
+					}
+					existingFail = nil
+				}
+				if legacyFailed || (!row.Accepted && row.Failure == nil && row.AttemptID == nil) {
+					if _, err := beginMailboxAttemptWith(conn, eventKey, core.MailboxCommandID(eventKey), *peerRequestID); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if _, err := settleRecipientMailboxWith(conn, targetSessionID, "recipient closed before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if existingFail != nil && *existingFail != MailboxClearedReason {
+		return EnqueuedFailed{Value: *existingFail}, nil
 	}
 	// The durable row is authoritative on a retry. Timestamp, source, and
 	// unpark metadata from a later request do not rewrite the first event.
@@ -431,28 +624,57 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 // mailbox captured in the seed. NULL ordinals predate mirrors; terminal
 // failures must remain terminal.
 func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox, fieldsOrdinal uint64) error {
+	cut, err := buildMirrorMailboxCut(mailbox, fieldsOrdinal)
+	if err != nil {
+		return err
+	}
+	_, err = submitDatabaseWrite("re-offer mirror mailbox", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := reofferMirrorMailboxEventsInTx(tx, sessionID, &cut, true); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}
+
+// mirrorMailboxCut is the mailbox a mirror seed captured, as a re-offer
+// reads it.
+type mirrorMailboxCut struct {
+	retained      map[string]struct{}
+	delivered     map[string]uint64
+	fieldsOrdinal int64
+}
+
+func buildMirrorMailboxCut(mailbox *core.CanonicalMailbox, fieldsOrdinal uint64) (mirrorMailboxCut, error) {
 	if fieldsOrdinal > math.MaxInt64 {
-		return fmt.Errorf("mirror fields ordinal exceeds SQLite range: %w", errors.New("out of range integral type conversion attempted"))
+		return mirrorMailboxCut{}, fmt.Errorf("mirror fields ordinal exceeds SQLite range: %w", errors.New("out of range integral type conversion attempted"))
 	}
 	retained := map[string]struct{}{}
 	for index := range mailbox.PendingEvents {
 		retained[mailbox.PendingEvents[index].Key] = struct{}{}
 	}
-	for key := range mailbox.DeliveredEventKeys {
+	delivered := map[string]uint64{}
+	for key, ordinal := range mailbox.DeliveredEventKeys {
 		retained[key] = struct{}{}
+		delivered[key] = ordinal
 	}
-	_, err := submitDatabaseWrite("re-offer mirror mailbox", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, reofferMirrorMailboxEventsWith(connection, sessionID, retained, int64(fieldsOrdinal))
-	})
-	return err
+	return mirrorMailboxCut{retained: retained, delivered: delivered, fieldsOrdinal: int64(fieldsOrdinal)}, nil
 }
 
-func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}, fieldsOrdinal int64) error {
-	tx, err := connection.BeginWith(TransactionImmediate)
-	if err != nil {
-		return err
+func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirrorMailboxCut, advanceGeneration bool) error {
+	fieldsOrdinal := cut.fieldsOrdinal
+	retained := cut.retained
+	if advanceGeneration {
+		if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, 1)
+             ON CONFLICT(session_id) DO UPDATE SET projection_generation = projection_generation + 1`, sessionID); err != nil {
+			return err
+		}
 	}
-	defer tx.Rollback()
 	type candidate struct {
 		key       string
 		row       core.OutboxRow
@@ -484,16 +706,49 @@ func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, re
 	}
 	for _, row := range keys {
 		row := row
-		_, retained := retained[row.key]
+		_, isRetained := retained[row.key]
+		var delivered *core.RowDelivered
+		if ordinal, ok := cut.delivered[row.key]; ok {
+			commandID, quota := core.QuotaPromptID(sessionID, row.key)
+			if !quota {
+				commandID = core.MailboxCommandID(row.key)
+			}
+			delivered = &core.RowDelivered{CommandID: commandID, Ordinal: ordinal}
+		}
 		if err := writeRowDecision(tx, row.key, core.ApplyRow(&row.row, core.RowEventRestore{
 			CutOrdinal: uint64(fieldsOrdinal),
-			Retained:   retained,
+			Retained:   isRetained,
+			Delivered:  delivered,
 			Discarded:  row.discarded != nil,
 		})); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	rolledBackKeys, err := valuesQueryMap(tx, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL AND accepted_ordinal>?2",
+		[]any{sessionID, fieldsOrdinal}, func(rows *sql.Rows) (string, error) {
+			var key string
+			err := rows.Scan(&key)
+			return key, err
+		})
+	if err != nil {
+		return err
+	}
+	var rolledBack []string
+	for _, key := range rolledBackKeys {
+		if _, kept := retained[key]; !kept {
+			rolledBack = append(rolledBack, key)
+		}
+	}
+	if len(rolledBack) > 0 {
+		encoded, err := json.Marshal(rolledBack)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM mailbox_delivery_state WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?2))", sessionID, string(encoded)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func MailboxEventExists(eventKey string) (bool, error) {
@@ -589,45 +844,133 @@ func terminalParentMessageFailure(state core.SessionState, err *string, archived
 	return &reason
 }
 
-// settleFailedParentMessagesWith reads finality from the committed columns in
-// this owner's transaction.
-func settleFailedParentMessagesWith(conn Queryer, session *core.SessionRecord) error {
+// recipientDispositionWith reads whether a message recipient can still
+// receive, with its state and last error. A missing session is closed for
+// good, with no state.
+func recipientDispositionWith(conn Queryer, sessionID string) (core.RecipientDisposition, *core.SessionState, *string, error) {
 	var state string
-	var lastError *string
-	var archived bool
-	if err := conn.QueryRow("SELECT state,last_error,archived FROM sessions WHERE session_id=?1", session.ID).
-		Scan(&state, &lastError, &archived); err != nil {
-		return err
+	var kind, lastError *string
+	var archived, child, resume bool
+	found, err := valuesOptional(conn.QueryRow("SELECT state,close_kind,archived,last_error,EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=sessions.session_id),COALESCE((SELECT json_extract(record_json,'$.resume_with_parent') FROM subagent_sessions WHERE child_session_id=sessions.session_id),0) FROM sessions WHERE session_id=?1", sessionID).
+		Scan(&state, &kind, &archived, &lastError, &child, &resume))
+	if err != nil {
+		return 0, nil, nil, err
 	}
-	stored, ok := core.SessionStateFromStored(state)
+	if !found {
+		return core.RecipientDispositionOf(nil, nil, nil, false, false, false), nil, nil, nil
+	}
+	parsed, ok := core.SessionStateFromStored(state)
 	if !ok {
-		return nil
+		return 0, nil, nil, errors.New("invalid recipient state")
 	}
-	if reason := terminalParentMessageFailure(stored, lastError, archived); reason != nil {
-		type candidate struct {
-			key string
-			row core.OutboxRow
+	var closeKind *core.CloseKind
+	if kind != nil {
+		value, ok := core.CloseKindFromStored(*kind)
+		if !ok {
+			return 0, nil, nil, errors.New("invalid stored close kind")
 		}
-		candidates, err := valuesQueryMap(conn, "SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type')='parent_message', 0) ELSE 0 END",
-			[]any{session.ID}, func(rows *sql.Rows) (candidate, error) {
-				var row candidate
-				err := rows.Scan(append([]any{&row.key}, outboxRowDests(&row.row)...)...)
-				return row, err
-			})
+		closeKind = &value
+	}
+	return core.RecipientDispositionOf(&parsed, closeKind, nil, archived, child, resume), &parsed, lastError, nil
+}
+
+// settleRecipientMailboxWith settles the recipient's undelivered rows when
+// it is closed for good. It returns how many rows were pruned.
+func settleRecipientMailboxWith(conn Queryer, sessionID, reason string, unattempted core.UnattemptedDisposition) (int, error) {
+	disposition, state, lastError, err := recipientDispositionWith(conn, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if disposition != core.RecipientDispositionClosedForGood {
+		return 0, nil
+	}
+	type candidate struct {
+		key string
+		row core.OutboxRow
+	}
+	flag := func(want core.UnattemptedDisposition) int {
+		if unattempted == want {
+			return 1
+		}
+		return 0
+	}
+	rows, err := valuesQueryMap(conn, "SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND (?4=0 OR a.attempt_id IS NOT NULL) AND (?2=0 OR a.attempt_id IS NOT NULL OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR a.attempt_id IS NOT NULL OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)",
+		[]any{sessionID, flag(core.UnattemptedDispositionPrune), flag(core.UnattemptedDispositionFail), flag(core.UnattemptedDispositionKeep)},
+		func(rows *sql.Rows) (candidate, error) {
+			var row candidate
+			err := rows.Scan(append([]any{&row.key}, outboxRowDests(&row.row)...)...)
+			return row, err
+		})
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, row := range rows {
+		row := row
+		reconciled, err := reconcileProjectedReceiptWith(conn, sessionID, row.key)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		for _, row := range candidates {
-			row := row
-			if err := writeRowDecision(conn, row.key, core.ApplyRow(&row.row, core.RowEventStartupCleanup{
-				Reason:        *reason,
-				ParentMessage: true,
-			})); err != nil {
-				return err
+		if reconciled {
+			continue
+		}
+		decision := settleRecipientRow(&row.row, disposition, state, lastError, unattempted, reason)
+		if _, pruned := decision.(core.RowDecisionPruned); pruned {
+			removed++
+		}
+		if err := writeRowDecision(conn, row.key, decision); err != nil {
+			return 0, err
+		}
+	}
+	return removed, nil
+}
+
+func settleRecipientRow(row *core.OutboxRow, disposition core.RecipientDisposition, state *core.SessionState, lastError *string, unattempted core.UnattemptedDisposition, reason string) core.RowDecision {
+	if row.AttemptID != nil {
+		reason = "recipient closed before delivery was confirmed"
+		if state != nil && (*state == core.SessionStateError || *state == core.SessionStateStartupCleanup) && lastError != nil {
+			reason = "child startup failed: " + *lastError
+		}
+	}
+	return core.SettleForRecipient(row, disposition, unattempted, reason)
+}
+
+// SettleMailboxEventIfClosed settles one sweep refusal only if the recipient
+// is still permanently closed.
+func SettleMailboxEventIfClosed(sessionID, eventKey, reason string) (bool, error) {
+	return submitDatabaseWrite("settle mailbox event if closed", func(connection *Connection) (bool, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		disposition, state, lastError, err := recipientDispositionWith(tx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if disposition != core.RecipientDispositionClosedForGood {
+			return false, tx.Commit()
+		}
+		reconciled, err := reconcileProjectedReceiptWith(tx, sessionID, eventKey)
+		if err != nil {
+			return false, err
+		}
+		if !reconciled {
+			var row core.OutboxRow
+			found, err := valuesOptional(tx.QueryRow("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", eventKey, sessionID).
+				Scan(outboxRowDests(&row)...))
+			if err != nil {
+				return false, err
+			}
+			if found {
+				decision := settleRecipientRow(&row, disposition, state, lastError, core.UnattemptedDispositionFail, reason)
+				if err := writeRowDecision(tx, eventKey, decision); err != nil {
+					return false, err
+				}
 			}
 		}
-	}
-	return nil
+		return true, tx.Commit()
+	})
 }
 
 // MarkMailboxEventFailed permanently stops retrying a mailbox event that the
@@ -675,6 +1018,24 @@ func BeginMailboxAttempt(eventKey, commandID, attemptID string) (bool, error) {
 			return false, err
 		}
 		defer tx.Rollback()
+		var target string
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, nil
+		}
+		disposition, _, _, err := recipientDispositionWith(tx, target)
+		if err != nil {
+			return false, err
+		}
+		if disposition == core.RecipientDispositionClosedForGood {
+			if _, err := settleRecipientMailboxWith(tx, target, "recipient closed before delivery was confirmed", core.UnattemptedDispositionFail); err != nil {
+				return false, err
+			}
+			return false, tx.Commit()
+		}
 		started, err := beginMailboxAttemptWith(tx, eventKey, commandID, attemptID)
 		if err != nil {
 			return false, err
@@ -734,6 +1095,51 @@ func readOutboxRow(conn Queryer, key string) (*core.OutboxRow, error) {
 		return nil, err
 	}
 	return &row, nil
+}
+
+// reconcileProjectedReceiptWith applies a mirror projection's receipt for
+// one event to its outbox row. It is whether the projection holds one.
+func reconcileProjectedReceiptWith(conn Queryer, sessionID, eventKey string) (bool, error) {
+	var accepted *int64
+	var discarded *string
+	found, err := valuesOptional(conn.QueryRow("SELECT accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", sessionID, eventKey).Scan(&accepted, &discarded))
+	if err != nil || !found {
+		return false, err
+	}
+	var row core.OutboxRow
+	found, err = valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", eventKey, sessionID).
+		Scan(outboxRowDests(&row)...))
+	if err != nil || !found {
+		return false, err
+	}
+	if discarded != nil {
+		if !row.Accepted || row.UncertainReason != nil ||
+			(row.Failure != nil && *row.Failure != MailboxClearedReason &&
+				row.AcceptedOrdinal == nil && row.AcceptedCommandID == nil) {
+			if err := writeRowDecision(conn, eventKey, core.RowDecisionDiscarded{}); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	if accepted != nil && *accepted >= 0 {
+		if row.AcceptedOrdinal == nil && row.AcceptedCommandID == nil &&
+			(row.Failure == nil || *row.Failure != MailboxClearedReason) {
+			var commandID string
+			if row.AttemptCommandID != nil {
+				commandID = *row.AttemptCommandID
+			} else if quota, ok := core.QuotaPromptID(sessionID, eventKey); ok {
+				commandID = quota
+			} else {
+				commandID = core.MailboxCommandID(eventKey)
+			}
+			if err := writeRowDecision(conn, eventKey, core.RowDecisionAccepted{CommandID: commandID, Ordinal: uint64(*accepted)}); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func writeRowDecision(conn Queryer, key string, decision core.RowDecision) error {
@@ -809,36 +1215,26 @@ func PrunePendingMessagesForStoppedChildren() (int, error) {
 }
 
 func pruneStoppedChildrenWith(tx Queryer) (int, error) {
-	type candidate struct {
-		key string
-		row core.OutboxRow
-	}
-	rows, err := valuesQueryMap(tx, "SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.accepted_at IS NULL AND o.unpark=1 AND o.event_key LIKE 'subagent-message-%' AND o.target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')",
-		nil, func(rows *sql.Rows) (candidate, error) {
-			var row candidate
-			err := rows.Scan(append([]any{&row.key}, outboxRowDests(&row.row)...)...)
-			return row, err
+	ids, err := valuesQueryMap(tx, "SELECT DISTINCT target_session_id FROM mailbox_outbox WHERE accepted_at IS NULL AND unpark=1 AND event_key LIKE 'subagent-message-%' AND target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')",
+		nil, func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
 		})
 	if err != nil {
 		return 0, err
 	}
 	removed := 0
-	for _, row := range rows {
-		row := row
-		decision := core.ApplyRow(&row.row, core.RowEventPrune{Reason: "recipient stopped before delivery was confirmed"})
-		if _, pruned := decision.(core.RowDecisionPruned); pruned {
-			removed++
-		}
-		if err := writeRowDecision(tx, row.key, decision); err != nil {
+	for _, id := range ids {
+		count, err := settleRecipientMailboxWith(tx, id, "recipient stopped before delivery was confirmed", core.UnattemptedDispositionPrune)
+		if err != nil {
 			return 0, err
 		}
+		removed += count
 	}
 	return removed, nil
 }
 
-// PruneStaleSubagentQuestions removes forwarded questions whose asking child
-// can no longer receive a send_message answer; the pending invitation can
-// only fail. Accepted history stays.
 func PruneStaleSubagentQuestions() (int, error) {
 	return submitDatabaseWrite("prune stale subagent questions", func(connection *Connection) (int, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)

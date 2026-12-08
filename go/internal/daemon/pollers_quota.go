@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -856,37 +856,6 @@ func (p *profileChecks) drain(ctx context.Context) {
 	}
 }
 
-// What the daemon wants to tell the user about a background image download.
-//
-// The refresher logs every detail; these are the few moments worth a notice
-// in the dashboard, because the person's first session waits on them.
-//
-//sumtype:decl
-type ImageRefreshReport interface{ isImageRefreshReport() }
-
-// A download has just begun.
-type ImageRefreshReportStarted struct {
-	Host  string
-	Image string
-}
-
-// A download finished and left the host with the image.
-type ImageRefreshReportPulled struct {
-	Host  string
-	Image string
-}
-
-// A download failed. Reported once per distinct error, not once an hour.
-type ImageRefreshReportFailed struct {
-	Host  string
-	Image string
-	Error string
-}
-
-func (ImageRefreshReportStarted) isImageRefreshReport() {}
-func (ImageRefreshReportPulled) isImageRefreshReport()  {}
-func (ImageRefreshReportFailed) isImageRefreshReport()  {}
-
 // Download every configured container image the host lacks, and keep the
 // ones that track a moving tag current, away from any session launch.
 //
@@ -898,7 +867,7 @@ func (ImageRefreshReportFailed) isImageRefreshReport()  {}
 //
 // `report` is how the daemon speaks: it is called from the blocking download
 // threads as well as from this task, so it must be cheap and must not block.
-func SpawnImageRefresher(config func() core.Config, report func(ImageRefreshReport), appleContainerSettled context.Context, cancellation context.Context) *core.JoinHandle[struct{}] {
+func SpawnImageRefresher(config func() core.Config, report func(daemonfeed.ImageRefreshReport), appleContainerSettled context.Context, cancellation context.Context) *core.JoinHandle[struct{}] {
 	return core.Spawn(func() struct{} {
 		// A refresh slower than the interval collapses the ticks it missed
 		// instead of stacking a second pull behind the first: the ticker
@@ -948,7 +917,7 @@ func refreshKey(host string, image string) string {
 // A host that is simply offline fails identically every hour, and a notice
 // an hour would be noise. A different error is new information, and so is a
 // failure after a success, which is why success clears the record.
-func recordRefreshResult(lastFailures map[string]string, host string, image string, errorArg *string, report func(ImageRefreshReport)) {
+func recordRefreshResult(lastFailures map[string]string, host string, image string, errorArg *string, report func(daemonfeed.ImageRefreshReport)) {
 	key := refreshKey(host, image)
 	if errorArg == nil {
 		delete(lastFailures, key)
@@ -958,7 +927,7 @@ func recordRefreshResult(lastFailures map[string]string, host string, image stri
 		return
 	}
 	lastFailures[key] = *errorArg
-	report(ImageRefreshReportFailed{Host: host, Image: image, Error: *errorArg})
+	report(daemonfeed.ImageRefreshReportFailed{Host: host, Image: image, Error: *errorArg})
 }
 
 // Whether a local image host's engine can be run at all.
@@ -1003,12 +972,12 @@ func hostIsRunning(host *core.ImageHost, executor core.CommandExecutor) (bool, e
 
 // One host's turn in a refresh tick. Answers `None` when there is nothing to
 // record: the host is stopped, or the daemon is leaving.
-func refreshOneHost(refresh core.ImageRefresh, executor core.CommandExecutor, report func(ImageRefreshReport)) (string, string, *string, bool) {
+func refreshOneHost(refresh core.ImageRefresh, executor core.CommandExecutor, report func(daemonfeed.ImageRefreshReport)) (string, string, *string, bool) {
 	host := refresh.Host.Label()
 	// A stopped container engine has nothing to refresh.
 	running, err := hostIsRunning(&refresh.Host, executor)
 	if err == nil && running {
-		_, err = RefreshPreparedHostImage(&refresh, executor, report)
+		_, err = daemonfeed.RefreshPreparedHostImage(&refresh, executor, report)
 	}
 	var failure *string
 	switch {
@@ -1030,7 +999,7 @@ func refreshOneHost(refresh core.ImageRefresh, executor core.CommandExecutor, re
 }
 
 // Finish the host's pull batch before reconciling the Nitro tag store.
-func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, executor core.CommandExecutor, report func(ImageRefreshReport)) []struct {
+func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, executor core.CommandExecutor, report func(daemonfeed.ImageRefreshReport)) []struct {
 	V0 string
 	V1 string
 	V2 *string
@@ -1068,7 +1037,7 @@ func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, exec
 			args = append(args, "--mbx-cache-budget="+*plan.MbxCacheBudget)
 		}
 		command := host.Command(args, "reconcile Nitro sandbox images")
-		if err := runRefreshCommand(&command, executor); err != nil && !executor.CancellationRequested() {
+		if err := daemonfeed.RunRefreshCommand(&command, executor); err != nil && !executor.CancellationRequested() {
 			slog.Warn("could not reconcile Nitro sandbox images", "host", host.Label(), "error", errorChainText(err))
 		}
 	}
@@ -1081,7 +1050,7 @@ type imageHostGroup struct {
 	targets []string
 }
 
-func refreshImages(ctx context.Context, config core.Config, report func(ImageRefreshReport), lastFailures map[string]string, appleContainerSettled context.Context, cancellation context.Context) {
+func refreshImages(ctx context.Context, config core.Config, report func(daemonfeed.ImageRefreshReport), lastFailures map[string]string, appleContainerSettled context.Context, cancellation context.Context) {
 	// Pulls are restartable preparation. Shutdown cancels their subprocesses;
 	// the next daemon discovers any image still missing or out of date.
 	cancelled := new(atomic.Bool)
@@ -1232,27 +1201,6 @@ func refreshHostAfterStartup[T any](ctx context.Context, waitsForApple bool, app
 	return result, true
 }
 
-// What one host's refresh of one image did.
-//
-//sumtype:decl
-type ImageRefreshOutcome interface{ isImageRefreshOutcome() }
-
-// The host already had the image and this target only wants it present,
-// so nothing was downloaded.
-type ImageRefreshOutcomePresent struct{}
-
-// A pull ran and the host's copy did not change.
-type ImageRefreshOutcomeUnchanged struct{}
-
-// A pull ran and left the host with a different image.
-type ImageRefreshOutcomePulled struct {
-	ID string
-}
-
-func (ImageRefreshOutcomePresent) isImageRefreshOutcome()   {}
-func (ImageRefreshOutcomeUnchanged) isImageRefreshOutcome() {}
-func (ImageRefreshOutcomePulled) isImageRefreshOutcome()    {}
-
 // Pull one image on one host, then drop whatever that unlinked.
 //
 // The image id before and after says whether the pull actually changed
@@ -1267,89 +1215,11 @@ func (ImageRefreshOutcomePulled) isImageRefreshOutcome()    {}
 //
 // A Nitro host's engine is the worker binary. Explicit preloads install it
 // here, while the poller installs it once for the whole host.
-func RefreshHostImage(refresh *core.ImageRefresh, executor core.CommandExecutor, report func(ImageRefreshReport)) (ImageRefreshOutcome, error) {
+func RefreshHostImage(refresh *core.ImageRefresh, executor core.CommandExecutor, report func(daemonfeed.ImageRefreshReport)) (daemonfeed.ImageRefreshOutcome, error) {
 	if refresh.Host.Kind == core.ImageHostSshNitro {
 		if err := workerstaging.EnsureMicrovmEngine(refresh.Host.SSH, executor); err != nil {
 			return nil, err
 		}
 	}
-	return RefreshPreparedHostImage(refresh, executor, report)
-}
-
-func RefreshPreparedHostImage(refresh *core.ImageRefresh, executor core.CommandExecutor, report func(ImageRefreshReport)) (ImageRefreshOutcome, error) {
-	lock := targets.ImagePullMutex(&refresh.Host, refresh.Image)
-	guard, err := targets.HoldImagePull(lock, executor.CancellationRequested, func() {})
-	if err != nil {
-		return nil, err
-	}
-	defer guard.Release()
-	host := refresh.Host.Label()
-	cached, hasCached := imageID(&refresh.ImageID, executor)
-	if refresh.When == core.RefreshWhenWhenAbsent && hasCached {
-		slog.Debug("the host already has this container image", "host", host, "image", refresh.Image)
-		return ImageRefreshOutcomePresent{}, nil
-	}
-	// Only a host with no copy is about to download for real. An hourly
-	// refresh of a moving tag usually finds nothing newer, and announcing it
-	// every hour would be noise.
-	if !hasCached {
-		report(ImageRefreshReportStarted{Host: host, Image: refresh.Image})
-	}
-	if err := runRefreshCommand(&refresh.Pull, executor); err != nil {
-		return nil, err
-	}
-	pulled, hasPulled := imageID(&refresh.ImageID, executor)
-	var outcome ImageRefreshOutcome
-	if hasPulled && (!hasCached || pulled != cached) {
-		slog.Info("pulled a newer container image", "host", host, "image", refresh.Image, "id", pulled)
-		report(ImageRefreshReportPulled{Host: host, Image: refresh.Image})
-		outcome = ImageRefreshOutcomePulled{ID: pulled}
-	} else {
-		slog.Debug("container image is already current", "host", host, "image", refresh.Image)
-		outcome = ImageRefreshOutcomeUnchanged{}
-	}
-	if hasCached && refresh.Host.Kind != core.ImageHostSshNitro {
-		if err := runRefreshCommand(&refresh.Prune, executor); err != nil {
-			return nil, err
-		}
-	}
-	return outcome, nil
-}
-
-// The host's id for an image, or `None` when it has no copy of it yet. A
-// missing image is the ordinary first-pull case, not a fault.
-func imageID(command *core.CommandSpec, executor core.CommandExecutor) (string, bool) {
-	output, err := executor.Execute(command)
-	if err != nil || output.Status != 0 {
-		return "", false
-	}
-	id := strings.TrimSpace(core.LossyUTF8(output.Stdout))
-	return id, id != ""
-}
-
-func runRefreshCommand(command *core.CommandSpec, executor core.CommandExecutor) error {
-	output, err := executor.Execute(command)
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
-	return nil
-}
-
-// Whether a refresh the person asked for is over. `pending_cycles` is the
-// daemon's finished-cycle count at the moment of the request, and
-// `finished_cycles` is its count now. A cycle that began before the request
-// can end first and complete the notice early; the report itself is what the
-// row shows, so that is harmless.
-//
-// pendingCycles is Rust's `&mut Option<u64>`: nil is None, and a completed
-// refresh sets it to None.
-func CompleteManualQuotaRefresh(pendingCycles **uint64, finishedCycles uint64) bool {
-	if *pendingCycles == nil || finishedCycles <= **pendingCycles {
-		return false
-	}
-	*pendingCycles = nil
-	return true
+	return daemonfeed.RefreshPreparedHostImage(refresh, executor, report)
 }

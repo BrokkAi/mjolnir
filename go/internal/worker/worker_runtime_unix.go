@@ -1756,8 +1756,41 @@ func acceptStopped(result error, joinErr error) error {
 	return errors.New("worker proxy accept task stopped")
 }
 
+// clientsSlot holds the accept task's cancellation until the daemon's
+// wrapper closes it (Rust: AbortSlotOnDrop).
+type clientsSlot struct {
+	abort context.CancelFunc
+	done  <-chan struct{}
+}
+
+func (c *clientsSlot) set(abort context.CancelFunc, done <-chan struct{}) {
+	c.abort, c.done = abort, done
+}
+
+// close aborts the accept task and waits for it, so the control socket is
+// gone before the daemon's caller sees the result.
+func (c *clientsSlot) close() {
+	if c.abort != nil {
+		abortTaskOnDrop{abort: c.abort, done: c.done}.Close()
+	}
+}
+
 // RunDaemonOwned runs the worker daemon in a root it owns.
 func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) error {
+	// Clients watch their connection for the worker's death and then read its
+	// exit record, so the record is written before they are disconnected. The
+	// body never disconnects them on a failure; closing the slot does, after
+	// recording on an ordinary error.
+	var clients clientsSlot
+	defer clients.close()
+	err := runDaemonBody(ctx, owner, config, &clients)
+	if err != nil {
+		owner.RecordExitError(err)
+	}
+	return err
+}
+
+func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
@@ -2163,7 +2196,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	})
 	// Every return below removes control.sock before the daemon's caller
 	// sees the result: the accept loop's socket guard ends with it.
-	defer abortTaskOnDrop{abort: abortClients, done: clientTask.Done()}.Close()
+	clients.set(abortClients, clientTask.Done())
 	clientStopped := func() error {
 		result, joinErr := clientTask.Join(context.Background())
 		return acceptStopped(result, joinErr)
@@ -2232,14 +2265,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
 				return finishAcceptedSuspend(*accepted)
 			}
-			abortClients()
 			return fmt.Errorf("harness preparation task stopped: %s", joinErr)
 		}
 	case report := <-fatal:
 		stopSuspendWait()
 		relay.quiesceShutdown.close()
 		stopPreparation(ctx, preparationCancel, prepTask)
-		abortClients()
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
 		stopSuspendWait()
@@ -2276,7 +2307,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		})
 		// The exit record carries the typed failure, so the daemon stops
 		// restarting this harness and reports why it could not start.
-		abortClients()
 		return outcome.Value
 	case preparationOutcomeCancelled:
 		// A Close sealed the relay before the bridge started. Serve it
@@ -2297,7 +2327,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return finishAcceptedSuspend(suspended.request)
 		case report := <-fatal:
 			relay.quiesceShutdown.close()
-			abortClients()
 			return relayFatal(report)
 		case <-clientTask.Done():
 			return clientStopped()
@@ -2422,16 +2451,34 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// Includes a harness that did not open its session: the
 		// coordinator's typed startup failure ends the worker and reaches
 		// the exit record.
+		// Flush before disconnecting clients so either an ACP failure or a
+		// shutdown-flush failure is written to `worker-exit.json` before any
+		// client observes EOF. After clients are gone, flush once more to
+		// settle any deferred acknowledgement that raced the disconnect.
+		flush := flushRelay()
+		var result error
+		switch {
+		case acpResult != nil && flush != nil:
+			slog.Warn("clean-shutdown relay flush failed after ACP error", "flush_error", flush)
+			result = acpResult
+		case acpResult != nil:
+			result = acpResult
+		default:
+			result = flush
+		}
+		if result != nil {
+			owner.RecordExitError(result)
+		}
 		abortClients()
 		<-clientTask.Done()
-		flush := flushRelay()
-		if acpResult == nil {
-			return flush
+		finalFlush := flushRelay()
+		if result == nil {
+			return finalFlush
 		}
-		if flush != nil {
-			slog.Warn("clean-shutdown relay flush failed after ACP error", "error", flush)
+		if finalFlush != nil {
+			slog.Warn("clean-shutdown relay flush failed after client disconnect", "error", finalFlush)
 		}
-		return acpResult
+		return result
 	}
 	if acpResult != nil {
 		slog.Warn("ACP stopped with an error after the relay closed", "error", acpResult)
@@ -2441,7 +2488,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	select {
 	case report := <-fatal:
 		relay.quiesceShutdown.close()
-		abortClients()
 		return relayFatal(report)
 	case <-clientTask.Done():
 		return clientStopped()

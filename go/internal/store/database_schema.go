@@ -766,12 +766,20 @@ func migrateOriginDeltaArchives(connection *Connection) error {
 	return err
 }
 
-const baselineSchemaVersion int64 = 33
+// baselineSchemaVersion is the revision a fresh store is created at directly
+// from baseline.sql. Existing stores keep the complete forward migration path
+// below it.
+const baselineSchemaVersion int64 = 185
 
-// baselineMinimumCompatibleVersion is the compatibility floor a baseline
-// store records. Migration 32 (ZCode) was the last breaking change before the
-// baseline.
-const baselineMinimumCompatibleVersion int64 = 32
+// baselineMinimumCompatibleVersion is the compatibility floor a fresh
+// baseline store records. Revision 185 was a breaking change, so a store
+// created from this baseline rejects older builds.
+const baselineMinimumCompatibleVersion int64 = 185
+
+// legacyBaselineSchemaVersion is the historical revision-33 baseline that
+// stores written by Mjolnir 2.7.2 and older migrate through before the
+// current ladder continues.
+const legacyBaselineSchemaVersion int64 = 33
 
 // accountingMigrationSQL is the data changes from the original accounting
 // revision 67, also needed when upgrading the independently published
@@ -1715,13 +1723,16 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
 		defer tuning.release()
 	}
 	if version == 0 {
-		if err := createBaselineSchema(connection); err != nil {
+		// A fresh store is already at every revision its baseline contains;
+		// only migrations newer than the baseline apply to it.
+		if version, err = createBaselineSchema(connection); err != nil {
 			return err
 		}
-	} else if version < baselineSchemaVersion {
+	} else if version < legacyBaselineSchemaVersion {
 		if err := migrateToBaseline(connection); err != nil {
 			return fmt.Errorf("upgrade historical database schema: %w", err)
 		}
+		version = legacyBaselineSchemaVersion
 	}
 	// Compatible: adds one table. Older readers ignore it and treat read-write
 	// mounts as copy-on-write, a behaviour difference rather than lost data.
@@ -5406,12 +5417,82 @@ PRAGMA user_version=171;`); err != nil {
 		}
 	}
 
-	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
-	///
-	/// A watch the session created keeps going with no creator while another live
-	/// session is interested in the item, and a creator-less watch the session was
-	/// following is deleted with its last follower. The classification rows are
-	/// deleted last because the follower tests read them.
+	// Breaking: older writers cannot preserve close intent through lifecycle changes.
+	if version < closeKindRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`ALTER TABLE sessions ADD COLUMN close_kind TEXT;
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND (EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id) OR (EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id) AND NOT EXISTS(SELECT 1 FROM environments WHERE owner_session_id = sessions.session_id AND phase = 'retiring')) OR session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 1));
+            UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL;
+            UPDATE sessions SET close_kind = 'close' WHERE state = 'stopped' AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'stopped' AND close_kind IS NULL;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;`, closeKindRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking, O(1): a Windows SSH host's `os` lives in the serialized
+	// runtime settings (`environment_workers.runtime_json`), which an older
+	// daemon rewrites without it, so the session would then run POSIX commands
+	// on a Windows host. No stored row changes.
+	if version < windowsSSHTargetRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(
+				`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, windowsSSHTargetRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking, O(1): an older writer's `/clear` and session removal would not
+	// delete query subscriptions.
+	if version < githubQueryRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`
+            CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, query TEXT NOT NULL) STRICT;
+            CREATE INDEX github_query_subscriptions_session ON github_query_subscriptions(session_id);
+            CREATE TABLE github_query_requests(session_id TEXT NOT NULL, request_id TEXT NOT NULL, subscription_id INTEGER NOT NULL, PRIMARY KEY(session_id, request_id)) STRICT;
+            CREATE TABLE github_query_cancellations(session_id TEXT NOT NULL, subscription_id INTEGER NOT NULL, PRIMARY KEY(session_id, subscription_id)) STRICT;
+            CREATE INDEX github_query_subscriptions_repo ON github_query_subscriptions(owner, repo);
+            DROP TRIGGER IF EXISTS session_rows_deleted;
+            DROP TRIGGER IF EXISTS session_rows_destroyed;
+            CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN %[2]s END;
+            CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN %[3]s END;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+        `, githubQueryRevision, goneSessionRowsV188SQL("OLD"), goneSessionRowsV188SQL("NEW"))); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -5470,6 +5551,15 @@ func goneSessionRowsV167SQL(gone string) string {
         DELETE FROM github_watch_self_actions WHERE session_id = ` + id + `;
         DELETE FROM github_watch_tool_cursors WHERE session_id = ` + id + `;
         DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number);`
+}
+
+// goneSessionRowsV188SQL adds the session's GitHub query subscriptions, their
+// requests and cancellation records to the rows a gone session leaves behind
+// (revision 188).
+func goneSessionRowsV188SQL(gone string) string {
+	return goneSessionRowsV167SQL(gone) + ` DELETE FROM github_query_subscriptions WHERE session_id = ` + gone + `.session_id;
+         DELETE FROM github_query_cancellations WHERE session_id = ` + gone + `.session_id;
+         DELETE FROM github_query_requests WHERE session_id = ` + gone + `.session_id;`
 }
 
 // migrateGithubWatchFollowers is migration 130: a PR watch may have no
@@ -6169,48 +6259,57 @@ func migrateTurnOutcomeSchema(connection *Connection) error {
 	return tx.Commit()
 }
 
-// createBaselineSchema creates an empty store at the baseline revision in
-// one immediate transaction. The revision is read again under the write
-// lock, so a second process that raced to create the same store finds it
-// already created.
-func createBaselineSchema(connection *Connection) error {
+// createBaselineSchema creates an empty store at baselineSchemaVersion in one
+// immediate transaction, returning the revision the store now has. The
+// revision is read again under the write lock, so a second process that
+// raced to create the same store finds it already created and reports the
+// version it observes.
+func createBaselineSchema(connection *Connection) (int64, error) {
 	if _, err := connection.Exec("BEGIN IMMEDIATE;"); err != nil {
-		return err
+		return 0, err
 	}
-	created := func() error {
+	var created int64
+	err := func() error {
 		var version int64
 		if err := connection.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
 		if version != 0 {
+			created = version
 			return nil
 		}
 		if _, err := connection.Exec(baselineSQL); err != nil {
 			return err
 		}
-		// Reconstruct the historical revision before traversing its migrations.
-		if _, err := connection.Exec(`ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
-            ALTER TABLE sessions ADD COLUMN container_memory TEXT;`); err != nil {
-			return err
-		}
 		if _, err := connection.Exec(`INSERT INTO schema_compatibility(singleton, minimum_compatible_version) VALUES (1, ?1)`, baselineMinimumCompatibleVersion); err != nil {
 			return err
 		}
-		if _, err := connection.Exec(`INSERT INTO schema_migrations(version, applied_at)
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`, baselineSchemaVersion); err != nil {
+		// Record the revisions the baseline contains, matching the ledger a
+		// store that traversed the ladder has. Diagnostics, downgrade fixtures,
+		// and the migration tests all read this history.
+		if _, err := connection.Exec(`WITH RECURSIVE revisions(version) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT version + 1 FROM revisions WHERE version < ?2
+             )
+             INSERT INTO schema_migrations(version, applied_at)
+             SELECT version, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM revisions`, legacyBaselineSchemaVersion, baselineSchemaVersion); err != nil {
 			return err
 		}
-		_, err := connection.Exec(fmt.Sprintf("PRAGMA user_version = %d", baselineSchemaVersion))
-		return err
-	}()
-	if created == nil {
-		if _, err := connection.Exec("COMMIT;"); err != nil {
-			return fmt.Errorf("commit baseline database schema: %w", err)
+		if _, err := connection.Exec(fmt.Sprintf("PRAGMA user_version = %d", baselineSchemaVersion)); err != nil {
+			return err
 		}
+		created = baselineSchemaVersion
 		return nil
+	}()
+	if err == nil {
+		if _, err := connection.Exec("COMMIT;"); err != nil {
+			return 0, fmt.Errorf("commit baseline database schema: %w", err)
+		}
+		return created, nil
 	}
 	if _, rollback := connection.Exec("ROLLBACK;"); rollback != nil {
 		slog.Warn("could not roll back a failed baseline schema", "rollback", rollback)
 	}
-	return fmt.Errorf("create baseline database schema: %w", created)
+	return 0, fmt.Errorf("create baseline database schema: %w", err)
 }

@@ -30,7 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -2157,7 +2157,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	if operation != nil && operation.kind == tui.SessionOperationKindMoving {
 		var completed *string
-		if moved, ok := update.success.(daemon.LifecycleSuccessMoved); ok && update.failure == nil &&
+		if moved, ok := update.success.(daemonfeed.LifecycleSuccessMoved); ok && update.failure == nil &&
 			moved.Outcome.Outcome != "failed" && moved.Outcome.Outcome != "cancelled" {
 			operationID := moved.Outcome.OperationID
 			completed = &operationID
@@ -2200,12 +2200,12 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		return
 	}
 	switch success := update.success.(type) {
-	case daemon.LifecycleSuccessCreated:
+	case daemonfeed.LifecycleSuccessCreated:
 		c.dashboard.SetNotice(fmt.Sprintf("Session %s is ready", name))
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.
-	case daemon.LifecycleSuccessResumed:
+	case daemonfeed.LifecycleSuccessResumed:
 		// Seed the conversation from the tail rather than from a transcript
 		// shipped back through the daemon reply. The view keeps
 		// chat.TailSeedItems and discards everything before it, so reading
@@ -2215,7 +2215,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			c.requestTranscriptTailSeed(sessionID)
 		}
 		c.dashboard.SetNotice(fmt.Sprintf("Resumed %s with %s on %s", name, success.ProfileID, success.TargetID))
-	case daemon.LifecycleSuccessMoved:
+	case daemonfeed.LifecycleSuccessMoved:
 		if _, shown := c.dashboard.PaneForSession(sessionID); shown {
 			c.requestTranscriptTailSeed(sessionID)
 		}
@@ -2226,11 +2226,11 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		} else {
 			c.dashboard.SetNotice(fmt.Sprintf("Moved %s to %s; ready and idle (operation %s)", name, destination, outcome.OperationID))
 		}
-	case daemon.LifecycleSuccessClosed:
+	case daemonfeed.LifecycleSuccessClosed:
 		c.dashboard.SetNotice(fmt.Sprintf("Suspended %s", name))
-	case daemon.LifecycleSuccessDestroyedStopped:
+	case daemonfeed.LifecycleSuccessDestroyedStopped:
 		c.dashboard.SetNotice(fmt.Sprintf("Permanently destroyed suspended session %s", name))
-	case daemon.LifecycleSuccessForceDestroyed:
+	case daemonfeed.LifecycleSuccessForceDestroyed:
 		c.dashboard.SetNotice(fmt.Sprintf("Permanently destroyed session %s", name))
 	}
 }

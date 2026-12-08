@@ -536,19 +536,32 @@ func PrepareContainerUpgrade(sessionID, operationID string, plan targets.Retaine
 	return err
 }
 
-// ensureContainerParentAvailable refuses while member's environment is being
-// replaced. Child startup and replacement share the database writer's
-// decision. A parked child's stale target cannot be woken after replacement
-// commits.
-func ensureContainerParentAvailable(conn Queryer, member string) error {
+// containerParentUpgrading is whether a member of the parent's environment is
+// recreating its container. Child startup and replacement share the database
+// writer's decision: a parked child's stale target cannot be woken after
+// replacement commits.
+func containerParentUpgrading(conn Queryer, member string) (bool, error) {
 	peers, err := environmentPeers(conn, member)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, peer := range peers {
 		if peer.upgradePhase != nil && *peer.upgradePhase == "recreating_container" {
-			return errors.New("the parent container is being upgraded; retry after it reconnects")
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+// ensureContainerParentAvailable refuses while member's environment is being
+// replaced.
+func ensureContainerParentAvailable(conn Queryer, member string) error {
+	upgrading, err := containerParentUpgrading(conn, member)
+	if err != nil {
+		return err
+	}
+	if upgrading {
+		return core.BorrowRefusalContainerUpgrading{}
 	}
 	return nil
 }

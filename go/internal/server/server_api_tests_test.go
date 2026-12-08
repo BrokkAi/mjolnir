@@ -5,6 +5,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -280,6 +281,56 @@ func TestProfileConfigWithDisabledDiscoversProfilesTheSnapshotOmits(t *testing.T
 	}
 	if got := valueMember(mustParse(t, answered.Body.String()), "model"); got != "kimi-code/k3" {
 		t.Fatalf("model = %v, want kimi-code/k3", got)
+	}
+}
+
+// A discovery failure the person can fix keeps its refusal status and reason;
+// any other discovery failure is the harness being unavailable.
+// Hard-won: #1801: every discovery failure, refusals included, was answered 503.
+func TestProfileDiscoveryRefusalsKeepTheirStatusAndOtherFailuresAreUnavailable(t *testing.T) {
+	refusal := func() error {
+		return core.RefusalPrecondition(
+			"profile \"dsh\": DSH profile patch /home/a/cordis.patch.yml is not valid YAML at line 2, column 8",
+		)
+	}
+	internal := func() error { return errors.New("ACP bridge exited with exit status: 3") }
+	for _, tc := range []struct {
+		failure  func() error
+		status   int
+		expected string
+	}{
+		{refusal, http.StatusConflict, "is not valid YAML at line 2"},
+		{internal, http.StatusServiceUnavailable, "profile discovery failed: ACP bridge exited"},
+	} {
+		backend := &FakeBackend{profileDiscoveryFailure: tc.failure}
+		app, server := apiApp(t, backend, nil)
+		config := getWith(app, "/api/v1/profiles/codex-1/config?with_disabled=true", apiBearer)
+		if config.Code != tc.status {
+			t.Fatalf("status = %d, want %d: %s", config.Code, tc.status, config.Body.String())
+		}
+		body, _ := jsonBody(t, config)["error"].(string)
+		if !strings.Contains(body, tc.expected) {
+			t.Fatal(body)
+		}
+		wantCount := 0
+		if tc.status == http.StatusServiceUnavailable {
+			wantCount = 1
+		}
+		if got := strings.Count(body, "profile discovery failed"); got != wantCount {
+			t.Fatalf("%d x discovery prefix in %s", got, body)
+		}
+
+		start := startRequest(app, startBody(`,"model":"luna","effort":"high"`))
+		if start.Code != tc.status {
+			t.Fatalf("start status = %d, want %d", start.Code, tc.status)
+		}
+		body, _ = jsonBody(t, start)["error"].(string)
+		if !strings.Contains(body, tc.expected) {
+			t.Fatal(body)
+		}
+		if !noAction(server.actions) {
+			t.Fatal("nothing was launched")
+		}
 	}
 }
 

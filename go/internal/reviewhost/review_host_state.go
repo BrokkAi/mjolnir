@@ -184,7 +184,9 @@ func cloneDeclined(entries []core.DeclinedFinding) []core.DeclinedFinding {
 
 // clonePushFindingsRecord is Rust's `PushFindingsRecord::clone`.
 func clonePushFindingsRecord(record core.PushFindingsRecord) core.PushFindingsRecord {
+	record.BaseCommits = maps.Clone(record.BaseCommits)
 	record.Trees = maps.Clone(record.Trees)
+	record.Stacked = maps.Clone(record.Stacked)
 	return record
 }
 
