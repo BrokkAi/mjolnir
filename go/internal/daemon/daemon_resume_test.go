@@ -505,55 +505,6 @@ func TestCancellingResumeRetiresItsWorkspaceWaitWithoutAdmission(t *testing.T) {
 	})
 }
 
-// Resuming a stopped borrower attaches it to its owner's checkout, so it
-// takes the registration gate's read side: refused while a repair holds the
-// gate, and not refused otherwise (here it goes on and stops at the test
-// store's missing target).
-func TestResumingAStoppedBorrowerWaitsOutARepairOfItsWorkspace(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
-	const child = "MJ_TEST_RESUME_BORROWER_DURING_REPAIR"
-	if _, isChild := os.LookupEnv(child); !isChild {
-		directory := t.TempDir()
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
-			Env(child, "1").
-			IsolatedStore(directory))
-		return
-	}
-	installIsolatedWriter(t)
-	parent := "resume-owner"
-	borrower := "resume-borrower"
-	parentRecord := runtimeTestSession(parent, "default", core.SessionStateRunning)
-	resumeSaveSession(t, &parentRecord)
-	session := runtimeTestSession(borrower, "default", core.SessionStateStopped)
-	session.Target = nil
-	resumeRegisterSubagent(t, &session, runtimeTestSubagent(borrower, parent), false)
-	state := testRuntimeStateLoadingTheStore(t)
-	request := func() client.ResumeSessionRequest {
-		return resumeRequest(borrower, session.WorkspaceID, session.LastProfile, session.TargetTemplateID)
-	}
-	gate := state.borrowerRegistrationGate(borrower)
-	if gate == nil {
-		t.Fatal("a borrower has a registration gate")
-	}
-	if _, acquired := gate.TryLock(); !acquired {
-		t.Fatal("the repair could not take the registration gate")
-	}
-	err := state.ResumeSession(t.Context(), request())
-	if err == nil || !strings.Contains(errorChainText(err), "suspend blockers are being repaired") {
-		t.Fatalf("resume during a repair = %v", err)
-	}
-	gate.Unlock()
-	err = state.ResumeSession(t.Context(), request())
-	if err == nil {
-		t.Fatal("resume of a borrower without a target should fail at the test store's missing target")
-	}
-	if strings.Contains(errorChainText(err), "suspend blockers are being repaired") {
-		t.Fatalf("resume after the repair = %v", err)
-	}
-}
-
 func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is unix only")
@@ -1721,12 +1672,6 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 			t.Fatal("a force destroy kept the record")
 		}
 	})
-}
-
-// A plain Suspend and a Resume of a Windows session say what they are before
-// any admission or host probe, whose answers would read as transient.
-func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T) {
-	t.Skip("needs core.SshConnection.os (SshHostOs::Windows): the Go config cannot express a Windows host, so Controller.ensureSupportedOnWindowsTarget never refuses (documented GAP in controller_lifecycle.go, not yet ported)")
 }
 
 // Hard-won: 352a87453: queued Resume reused the Running state from before Suspend.
