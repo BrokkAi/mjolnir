@@ -8,13 +8,14 @@
 #   go/scripts/rust-replay.py lists them (see "How to work" rule 6 in
 #   .agents/plans/go-port.md and .agents/docs/go-port/replay-brief.md).
 # already-applied: later Rust commits whose go/ changes landed early. The
-#   replay skips them. 1f2e72944 (stale daemon_startup fixture and close
-#   refusal assertions, after 2097d8203) landed with the 2026-12-08 sync. Earlier: 0fc96c573, b1200383e and
+#   replay skips them. None is listed now; 1f2e72944 (stale daemon_startup
+#   fixture and close refusal assertions, after 2097d8203) is now behind
+#   replayed-through. Earlier: 0fc96c573, b1200383e and
 #   e14e4a6fe were taken off on 2026-12-02 because overwriting a copy from a
 #   step's tip can undo an early change, so the replay visits them and
 #   applies the brief's "already there" rule instead; e818721b6 and
 #   8a8ea94d0, behind replayed-through, were checked and completed on
 #   2026-12-02.
-target 2097d8203ae26bbe9018a6db948626cd3781ef47
-replayed-through 2097d8203ae26bbe9018a6db948626cd3781ef47
-already-applied 1f2e729440b2bead70b3eb7a0340f7120d924bee
+target 3f3033e24e3b75a5778e48f0e6d160171ae35362
+replayed-through 3f3033e24e3b75a5778e48f0e6d160171ae35362
+already-applied
