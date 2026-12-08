@@ -216,12 +216,15 @@ func ProvisionLocalBundlePlan(bundle *core.ProjectBundleSpec, workerRoot string,
 // Worker state is installed later under the dedicated worker and profile
 // roots, not under a cloned workspace.
 func ProvisionBareProjectPlan(template *core.TargetsTargetTemplate, sessionID string, projectDirectory string) (core.CommandPlan, error) {
-	if err := core.ValidateBareProjectPath(projectDirectory); err != nil {
-		return core.CommandPlan{}, err
-	}
 	switch template.Kind {
 	case core.TargetsTargetTemplateLocalBare:
+		if err := core.ValidateBareProjectPath(core.SshHostOsPosix, projectDirectory); err != nil {
+			return core.CommandPlan{}, err
+		}
 	case core.TargetsTargetTemplateSshBare:
+		if err := core.ValidateBareProjectPath(template.SSH.Os, projectDirectory); err != nil {
+			return core.CommandPlan{}, err
+		}
 		if err := core.ValidateSSH(template.SSH); err != nil {
 			return core.CommandPlan{}, err
 		}
@@ -229,6 +232,9 @@ func ProvisionBareProjectPlan(template *core.TargetsTargetTemplate, sessionID st
 			return core.CommandPlan{}, err
 		}
 	default:
+		if err := core.ValidateBareProjectPath(core.SshHostOsPosix, projectDirectory); err != nil {
+			return core.CommandPlan{}, err
+		}
 		return core.CommandPlan{}, errors.New("raw project directories require a bare target")
 	}
 	return core.CommandPlan{

@@ -1132,7 +1132,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")
 	}
 	if options.ProjectDirectory != nil {
-		if err := core.ValidateBareProjectPath(*options.ProjectDirectory); err != nil {
+		if err := core.ValidateBareProjectPath(template.SSHHostOS(), *options.ProjectDirectory); err != nil {
 			return SessionRegistration{}, err
 		}
 	}

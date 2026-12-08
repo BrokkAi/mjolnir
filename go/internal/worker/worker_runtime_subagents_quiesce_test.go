@@ -106,7 +106,7 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 	}
 	pending := make(chan outcome, 1)
 	go func() {
-		result, err := caller.execute(context.Background(), core.SubagentToolActionSubscribeGithub{Target: "#42"})
+		result, err := caller.execute(context.Background(), core.SubagentToolActionSubscribeGithub{Target: subscribeTarget("#42")})
 		pending <- outcome{result, err}
 	}()
 	select {

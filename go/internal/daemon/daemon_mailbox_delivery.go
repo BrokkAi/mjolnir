@@ -542,10 +542,17 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); parentMessage {
 		detail = fmt.Sprintf("%s. %s", cause, core.FailedChildCloseGuidance)
 	}
+	// A failed child that must be unparked is refused, as it was before the
+	// readiness event carried the recipient's disposition.
+	disposition := core.RecipientDispositionOf(&record.State, nil, nil, record.Archived, false, false)
+	if record.State == core.SessionStateError && unparkParked {
+		disposition = core.RecipientDispositionClosedForGood
+	}
 	readiness := core.DeliveryStep(machine, core.DeliveryEventRecipientReady{
-		State:   record.State,
-		Unpark:  unparkParked,
-		Failure: detail,
+		State:        record.State,
+		Disposition:  disposition,
+		RefuseClosed: unparkParked,
+		Failure:      detail,
 	})
 	if len(readiness) == 1 {
 		if refuse, ok := readiness[0].(core.DeliveryEffectRefuse); ok {
