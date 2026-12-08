@@ -590,6 +590,21 @@ pub fn read_credential_file(
 /// permissions. Refuses a symlinked destination so a compromised session home
 /// cannot redirect the write.
 pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Result<()> {
+    let staged = stage_credential_file(kind, path, bytes)?;
+    let parent = staged.commit()?;
+    crate::config::sync_directory(&parent)
+}
+
+/// The slow half of [`write_credential_file`]: validate, create the owner-only
+/// directory, then write and flush the new login beside the old one. Nothing
+/// is replaced until [`crate::config::StagedWrite::commit`], which is a
+/// rename, so a caller can hold a lock around the rename alone and flush the
+/// directory after it lets go.
+pub fn stage_credential_file(
+    kind: HarnessKind,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<crate::config::StagedWrite> {
     validate_credential_payload(kind, bytes)?;
     refuse_symlinked_token("credential", path)?;
     if let Some(parent) = path
@@ -604,9 +619,9 @@ pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Re
                 .with_context(|| format!("restrict permissions on {}", parent.display()))?;
         }
     }
-    // `atomic_write` creates the temporary file with mode 0600 and renames it
-    // over the destination, so the installed file is never world-readable.
-    crate::config::atomic_write(path, bytes)
+    // The temporary file is created with mode 0600, so the installed file is
+    // never world-readable.
+    crate::config::stage_atomic_write(path, bytes)
 }
 
 /// Full-phrase markers that a harness rejected the session's credentials.

@@ -88,6 +88,9 @@ enum Mutant {
     StaleClock,
     /// The proposed `auth.json.lock` hold spans the read from the worker.
     CommitLockAcrossIo,
+    /// The install flushes its replacement file and the directory while it
+    /// holds `auth.json.lock`.
+    FlushInsideCommitLock,
     /// The install takes `auth.json.lock` before it is queued for the blocking
     /// thread that does the write.
     CommitLockBeforeQueue,
@@ -329,10 +332,20 @@ enum Sync {
         incoming: Grant,
         seen: Option<Grant>,
     },
-    /// Decided to replace the profile's login; the write is next.
+    /// The install runs on its blocking thread and writes and flushes the
+    /// replacement beside the file. Slow, and outside the commit lock.
+    Staging {
+        incoming: Grant,
+        seen: Option<Grant>,
+    },
+    /// Decided to replace the profile's login; the rename is next.
     Adopting {
         incoming: Grant,
     },
+    /// The rename is done and the commit lock released; the directory flush
+    /// that makes it durable is in progress. A crash before it may lose the
+    /// rename, which keeps the old login.
+    Syncing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -492,6 +505,10 @@ enum Action {
     Adopt,
     /// The queued install runs: it reads, compares, and decides.
     AdoptRun,
+    /// The replacement is staged: the install takes the commit lock.
+    AdoptStage,
+    /// The directory flush ends.
+    AdoptSync,
     AdoptWrite,
     HarnessWake,
     HarnessPersist,
@@ -803,12 +820,31 @@ impl Login {
             CommitLock::NotTaken => false,
             CommitLock::Local => match self.mutant {
                 Mutant::CommitLockAcrossIo => !matches!(w.sync, Sync::Idle),
-                Mutant::CommitLockBeforeQueue => {
-                    matches!(w.sync, Sync::Queued { .. } | Sync::Adopting { .. })
-                }
+                Mutant::CommitLockBeforeQueue => matches!(
+                    w.sync,
+                    Sync::Queued { .. } | Sync::Staging { .. } | Sync::Adopting { .. }
+                ),
+                Mutant::FlushInsideCommitLock => matches!(
+                    w.sync,
+                    Sync::Staging { .. } | Sync::Adopting { .. } | Sync::Syncing
+                ),
                 _ => matches!(w.sync, Sync::Adopting { .. }),
             },
         }
+    }
+
+    /// The pass waits on something that can take arbitrarily long: another
+    /// process, a queue for a blocking thread, or the disk.
+    fn waits_on_others(sync: Sync) -> bool {
+        matches!(
+            sync,
+            Sync::Asked { .. }
+                | Sync::Pushing
+                | Sync::Reading { .. }
+                | Sync::Queued { .. }
+                | Sync::Staging { .. }
+                | Sync::Syncing
+        )
     }
 
     /// Nothing the processes themselves can do is left: the run has settled
@@ -1142,13 +1178,7 @@ impl Model for Login {
                         // The commit lock is held by an adopt that waits on
                         // another process or a queue; past its bound the
                         // commit fails.
-                        if matches!(
-                            w.sync,
-                            Sync::Asked { .. }
-                                | Sync::Pushing
-                                | Sync::Reading { .. }
-                                | Sync::Queued { .. }
-                        ) {
+                        if Self::waits_on_others(w.sync) {
                             out.push(Action::CommitTimedOut(r));
                         }
                     } else {
@@ -1192,7 +1222,9 @@ impl Model for Login {
                     out.push(Action::Adopt);
                 }
             }
-            Sync::Queued { .. } => out.push(Action::AdoptRun),
+            Sync::Queued { .. } => out.push(Action::AdoptStage),
+            Sync::Staging { .. } => out.push(Action::AdoptRun),
+            Sync::Syncing => out.push(Action::AdoptSync),
             Sync::Adopting { .. } => out.push(Action::AdoptWrite),
             Sync::Asked { .. } | Sync::Pushing | Sync::Reading { .. } => {}
         }
@@ -1475,8 +1507,14 @@ impl Model for Login {
                 w.locks[index] = Lock::Held(0);
                 w.sync = Sync::Queued { incoming, seen };
             }
-            Action::AdoptRun => {
+            Action::AdoptStage => {
                 let Sync::Queued { incoming, seen } = w.sync else {
+                    return None;
+                };
+                w.sync = Sync::Staging { incoming, seen };
+            }
+            Action::AdoptRun => {
+                let Sync::Staging { incoming, seen } = w.sync else {
                     return None;
                 };
                 let current = if self.mutant == Mutant::InstallWithoutReread {
@@ -1498,6 +1536,12 @@ impl Model for Login {
                 };
                 self.write_canon(w, incoming, true);
                 w.adopted = true;
+                w.sync = Sync::Syncing;
+            }
+            Action::AdoptSync => {
+                let Sync::Syncing = w.sync else {
+                    return None;
+                };
                 let index = self.lock_index(0);
                 if w.locks[index] == Lock::Held(0) {
                     w.locks[index] = Lock::Free;
@@ -1811,14 +1855,10 @@ fn properties() -> Vec<Property<Login>> {
                     .is_none_or(|canon| canon.family == s.world.signed_family)
             },
         ),
-        // The commit-lock hold covers one read-compare-write: no I/O to another
-        // process, and no wait in a queue.
+        // The commit-lock hold covers one read, comparison and rename: no I/O to
+        // another process, no wait in a queue, no flush to disk.
         Property::always("commit_lock_is_never_held_across_io", |m, s: &State| {
-            !(m.commit_held(&s.world)
-                && matches!(
-                    s.world.sync,
-                    Sync::Asked { .. } | Sync::Pushing | Sync::Reading { .. } | Sync::Queued { .. }
-                ))
+            !(m.commit_held(&s.world) && Login::waits_on_others(s.world.sync))
         }),
         // Witnesses.
         Property::sometimes("daemon_crash_fired", |_, s: &State| {
@@ -2243,6 +2283,11 @@ fn mutants() -> Vec<MutantCase> {
             "commit_lock_is_never_held_across_io",
             |m| Login::switch(HarnessKind::Codex, m),
         ),
+        (
+            Mutant::FlushInsideCommitLock,
+            "commit_lock_is_never_held_across_io",
+            |m| Login::switch(HarnessKind::Codex, m),
+        ),
     ]
 }
 
@@ -2554,6 +2599,7 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,
         Mutant::CommitLockBeforeQueue,
+        Mutant::FlushInsideCommitLock,
     ] {
         assert!(tested.contains(&mutant), "{mutant:?} has no mutant test");
     }

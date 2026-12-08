@@ -13,8 +13,8 @@ use super::refresh_machine::{
 #[cfg(test)]
 use super::refresh_machine::{KIMI_LOCK_STALE_AFTER, KIMI_LOCK_WAIT};
 use super::{
-    CredentialSnapshot, read_credential_file, refuse_symlinked_token, validate_credential_payload,
-    write_credential_file,
+    CredentialSnapshot, read_credential_file, refuse_symlinked_token, stage_credential_file,
+    validate_credential_payload,
 };
 use crate::config::HarnessKind;
 use crate::file_lock::FileLock;
@@ -185,30 +185,48 @@ async fn install_credentials(
         // Blocking writes cannot be cancelled: ownership follows the write.
         let _guard = guard;
         refuse_symlinked_token("credential", &path)?;
-        // Taken here, after this work left its queue, and dropped with the
-        // write: the harness's own commit never waits on Mjolnir's queue.
-        let _commit_lock = commit_lock
-            .map(|(lock, wait)| acquire_commit_lock(&lock, wait))
-            .transpose()?;
-        let (current, current_bytes) = read_credential_file(kind, &path)?;
+        // The slow part comes first, outside the lock: write and flush the
+        // replacement beside the file. A stalled disk must not hold the
+        // harness's commit lock past its bound.
+        let staged = stage_credential_file(kind, &path, &bytes)?;
         let incoming = CredentialSnapshot::of(kind, &bytes);
-        if install_outcome(
-            policy,
-            kind,
-            (&current, &current_bytes),
-            (&incoming, &bytes),
-        ) == InstallOutcome::Replace
-        {
-            write_credential_file(kind, &path, &bytes)?;
-            Ok(CredentialInstall {
-                snapshot: incoming,
-                installed: true,
-            })
-        } else {
-            Ok(CredentialInstall {
+        let outcome: Result<PathBuf, CredentialSnapshot> = {
+            // Taken here, after this work left its queue, and held for the
+            // read, the comparison and the rename only: the harness's own
+            // commit never waits on Mjolnir's queue or its disk.
+            let _commit_lock = commit_lock
+                .map(|(lock, wait)| acquire_commit_lock(&lock, wait))
+                .transpose()?;
+            let (current, current_bytes) = read_credential_file(kind, &path)?;
+            if install_outcome(
+                policy,
+                kind,
+                (&current, &current_bytes),
+                (&incoming, &bytes),
+            ) == InstallOutcome::Replace
+            {
+                Ok(staged.commit()?)
+            } else {
+                // Dropping the staged file removes it.
+                drop(staged);
+                Err(current)
+            }
+        };
+        match outcome {
+            Ok(parent) => {
+                // Flushing the rename is the other slow part: after the lock.
+                // A crash before it may lose the rename, which keeps the old
+                // login, and the next pass installs again.
+                crate::config::sync_directory(&parent)?;
+                Ok(CredentialInstall {
+                    snapshot: incoming,
+                    installed: true,
+                })
+            }
+            Err(current) => Ok(CredentialInstall {
                 snapshot: current,
                 installed: false,
-            })
+            }),
         }
     })
     .await
@@ -660,12 +678,27 @@ mod tests {
             !marker.exists(),
             "nothing is written under a held commit lock"
         );
+        // The replacement was written and flushed before the lock: what waits
+        // for the lock is the rename.
+        let staged = |directory: &Path| {
+            std::fs::read_dir(directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+                .count()
+        };
+        assert_eq!(
+            staged(home.path()),
+            1,
+            "the replacement is staged outside the lock"
+        );
         held.unlock().unwrap();
         let result = tokio::time::timeout(Duration::from_secs(5), install)
             .await
             .unwrap()
             .unwrap();
         assert!(result.installed);
+        assert_eq!(staged(home.path()), 0, "no staged file is left behind");
         let after = std::fs::OpenOptions::new()
             .write(true)
             .open(&commit_lock)
