@@ -80,7 +80,12 @@ pub enum GithubSubscription {
     /// One issue or pull request.
     Item { target: String },
     /// Every new item that matches a GitHub search.
-    Query { query: String, follow: bool },
+    Query {
+        query: String,
+        follow: bool,
+        /// The delegation request, which a replay repeats.
+        request_id: String,
+    },
 }
 
 /// What the export operations need from the daemon beyond a session's live
@@ -612,9 +617,17 @@ impl ExportRuntime for RuntimeState {
                     )
                     .await?,
                 )?,
-                GithubSubscription::Query { query, follow } => serde_json::to_value(
+                GithubSubscription::Query {
+                    query,
+                    follow,
+                    request_id,
+                } => serde_json::to_value(
                     mj_github_watch::service::subscribe_session_query(
-                        &self, &session, &query, follow,
+                        &self,
+                        &session,
+                        &query,
+                        follow,
+                        &request_id,
                     )
                     .await?,
                 )?,
@@ -1892,6 +1905,7 @@ impl ApiBackend {
                     (None, Some(query)) => GithubSubscription::Query {
                         query: query.clone(),
                         follow: *follow,
+                        request_id: request.request_id.clone(),
                     },
                     _ => anyhow::bail!("gh_subscribe needs exactly one of target or query"),
                 };

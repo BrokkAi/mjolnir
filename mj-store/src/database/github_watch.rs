@@ -93,6 +93,8 @@ pub struct NewGithubQuerySubscription {
     pub repo: String,
     pub follow: bool,
     pub clear_ordinal: u64,
+    /// The delegation request that asked, so a replay of it finds its outcome.
+    pub request_id: String,
     pub query: String,
 }
 
@@ -362,7 +364,10 @@ fn deliver_query_match(
 }
 
 /// Save a query subscription for a session that has not been cleared or closed,
-/// or return the id of the session's identical one.
+/// or return the id of the session's identical one. The request's id is
+/// recorded with the id it produced, in the same transaction, so a replay of
+/// the request returns that outcome, even if the subscription was cancelled
+/// since, instead of acting twice.
 ///
 /// The store decides the cutoff, in this transaction: the later of the current
 /// time and the repository's feed cursor, which the insert creates at the
@@ -373,6 +378,16 @@ fn deliver_query_match(
 pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Result<Option<i64>> {
     submit_database_write("insert_github_query_subscription", move |connection| {
         let tx = connection.transaction()?;
+        let replayed: Option<i64> = tx
+            .query_row(
+                "SELECT subscription_id FROM github_query_requests WHERE session_id=?1 AND request_id=?2",
+                params![new.session_id, new.request_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if replayed.is_some() {
+            return Ok(replayed);
+        }
         if github_clear_frontier_with(&tx, &new.session_id)? != Some(new.clear_ordinal) {
             return Ok(None);
         }
@@ -384,8 +399,6 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
         if !live {
             return Ok(None);
         }
-        // The same request again, such as a replay after a daemon handoff,
-        // finds the subscription it made.
         let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM github_query_subscriptions
@@ -394,8 +407,10 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
                 |row| row.get(0),
             )
             .optional()?;
-        if existing.is_some() {
-            return Ok(existing);
+        if let Some(id) = existing {
+            record_request(&tx, &new, id)?;
+            tx.commit()?;
+            return Ok(Some(id));
         }
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         tx.execute(
@@ -437,9 +452,22 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
             ],
         )?;
         let id = tx.last_insert_rowid();
+        record_request(&tx, &new, id)?;
         tx.commit()?;
         Ok(Some(id))
     })
+}
+
+fn record_request(
+    tx: &Connection,
+    new: &NewGithubQuerySubscription,
+    subscription_id: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO github_query_requests(session_id, request_id, subscription_id) VALUES (?1, ?2, ?3)",
+        params![new.session_id, new.request_id, subscription_id],
+    )?;
+    Ok(())
 }
 
 pub fn list_github_query_subscriptions(session_id: &str) -> Result<Vec<GithubQuerySubscription>> {

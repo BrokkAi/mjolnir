@@ -4380,6 +4380,7 @@ PRAGMA user_version=171;"#)?;
         transaction.execute_batch(&format!(r#"
             CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, query TEXT NOT NULL) STRICT;
             CREATE INDEX github_query_subscriptions_session ON github_query_subscriptions(session_id);
+            CREATE TABLE github_query_requests(session_id TEXT NOT NULL, request_id TEXT NOT NULL, subscription_id INTEGER NOT NULL, PRIMARY KEY(session_id, request_id)) STRICT;
             CREATE TABLE github_query_cancellations(session_id TEXT NOT NULL, subscription_id INTEGER NOT NULL, PRIMARY KEY(session_id, subscription_id)) STRICT;
             CREATE INDEX github_query_subscriptions_repo ON github_query_subscriptions(owner, repo);
             DROP TRIGGER IF EXISTS session_rows_deleted;
@@ -4451,12 +4452,13 @@ fn gone_session_rows_v167_sql(gone: &str) -> String {
         DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number);")
 }
 
-/// Revision 188 adds the session's GitHub query subscriptions and cancellation
-/// records to the rows a gone session leaves behind.
+/// Revision 188 adds the session's GitHub query subscriptions, their requests
+/// and cancellation records to the rows a gone session leaves behind.
 fn gone_session_rows_v188_sql(gone: &str) -> String {
     format!(
         "{} DELETE FROM github_query_subscriptions WHERE session_id = {gone}.session_id;
-         DELETE FROM github_query_cancellations WHERE session_id = {gone}.session_id;",
+         DELETE FROM github_query_cancellations WHERE session_id = {gone}.session_id;
+         DELETE FROM github_query_requests WHERE session_id = {gone}.session_id;",
         gone_session_rows_v167_sql(gone)
     )
 }
@@ -5398,7 +5400,8 @@ pub(super) fn restore_pre188_github_query(connection: &Connection) {
             "DROP TRIGGER IF EXISTS session_rows_deleted;
              DROP TRIGGER IF EXISTS session_rows_destroyed;
              DROP TABLE github_query_subscriptions;
-             DROP TABLE IF EXISTS github_query_cancellations;",
+             DROP TABLE IF EXISTS github_query_cancellations;
+             DROP TABLE IF EXISTS github_query_requests;",
         )
         .unwrap();
     if table_exists("github_watch_subscriptions") {
@@ -7986,9 +7989,19 @@ mod reader_tests {
             )
             .unwrap();
         connection
+            .execute(
+                "INSERT INTO github_query_requests(session_id, request_id, subscription_id) VALUES ('owner', 'r', 9)",
+                [],
+            )
+            .unwrap();
+        connection
             .execute("DELETE FROM sessions WHERE session_id = 'owner'", [])
             .unwrap();
-        for table in ["github_query_subscriptions", "github_query_cancellations"] {
+        for table in [
+            "github_query_subscriptions",
+            "github_query_cancellations",
+            "github_query_requests",
+        ] {
             let rows: i64 = connection
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                     row.get(0)

@@ -260,12 +260,14 @@ fn checked_subscription_owner<'a>(
 /// repositories. `query` is search text or a github.com search URL; `follow`
 /// also follows each reported item's comments. Nothing is requested from
 /// GitHub: the repositories the session lists are already polled with its
-/// credentials.
+/// credentials. `request_id` is the delegation request's, which a replay of the
+/// request repeats.
 pub async fn subscribe_session_query(
     host: &Arc<impl GithubWatchHost>,
     session_id: &str,
     query: &str,
     follow: bool,
+    request_id: &str,
 ) -> Result<GithubQuerySubscribeResult> {
     let snapshot = host.github_watch_snapshot();
     let session = checked_subscription_owner(&snapshot, session_id)?;
@@ -304,6 +306,7 @@ pub async fn subscribe_session_query(
         repo: repo.clone(),
         follow,
         clear_ordinal: clear.clear_ordinal,
+        request_id: request_id.to_owned(),
         query: normalized.clone(),
     };
     let id = blocking_db(move || database::insert_github_query_subscription(new))
@@ -4719,8 +4722,22 @@ mod tests {
             change(item);
         }
 
+        /// A subscribe request of its own, as each tool call is.
         async fn subscribe(&self, query: &str, follow: bool) -> GithubQuerySubscribeResult {
-            subscribe_session_query(&self.host, &self.session.id, query, follow)
+            static REQUESTS: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let request_id = format!("request-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
+            self.subscribe_as(&request_id, query, follow).await
+        }
+
+        /// The delegation request `request_id`, which a replay repeats.
+        async fn subscribe_as(
+            &self,
+            request_id: &str,
+            query: &str,
+            follow: bool,
+        ) -> GithubQuerySubscribeResult {
+            subscribe_session_query(&self.host, &self.session.id, query, follow, request_id)
                 .await
                 .unwrap()
         }
@@ -4860,9 +4877,15 @@ mod tests {
             "repo:other/repo is:issue",
             "https://github.com/other/repo/issues?q=is%3Aissue",
         ] {
-            let error = subscribe_session_query(&fixture.host, &fixture.session.id, query, false)
-                .await
-                .unwrap_err();
+            let error = subscribe_session_query(
+                &fixture.host,
+                &fixture.session.id,
+                query,
+                false,
+                "refused",
+            )
+            .await
+            .unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "query subscriptions cover this session's GitHub repositories (acme/repo); other/repo is not one of them. Start a session on other/repo to watch it."
@@ -4881,9 +4904,10 @@ mod tests {
             config: fixture.host.config.clone(),
             enabled: true,
         });
-        let error = subscribe_session_query(&host, &fixture.session.id, "is:issue", false)
-            .await
-            .unwrap_err();
+        let error =
+            subscribe_session_query(&host, &fixture.session.id, "is:issue", false, "refused")
+                .await
+                .unwrap_err();
         assert!(
             error.to_string().starts_with(
                 "this session was started with --no-github-credentials, so it cannot subscribe to GitHub queries:"
@@ -5070,8 +5094,10 @@ mod tests {
         }
         let _writer = database::install_isolated_test_writer();
         let fixture = QueryFixture::start("query-cancel").await;
-        let first = fixture.subscribe("is:issue label:bug", false).await;
-        // Asking again, as a replay after a daemon handoff does, finds the same one.
+        let first = fixture
+            .subscribe_as("request-first", "is:issue label:bug", false)
+            .await;
+        // Asking again in another request finds the same one.
         let again = fixture.subscribe("is:issue label:bug", false).await;
         assert_eq!(again.subscription_id, first.subscription_id);
         let listed = list_session_queries(&fixture.session.id).await.unwrap();
@@ -5121,8 +5147,29 @@ mod tests {
             .await;
         fixture.poll().await;
         assert!(fixture.reported().is_empty());
-        // The id of a cancelled subscription is not reused.
-        let second = fixture.subscribe("is:issue", false).await;
+        // A replay of the first request, after the daemon handed off before its
+        // reply was recorded and the subscription was cancelled, returns the
+        // original outcome and creates nothing.
+        let replayed = fixture
+            .subscribe_as("request-first", "is:issue label:bug", false)
+            .await;
+        assert_eq!(replayed.subscription_id, first.subscription_id);
+        assert!(
+            list_session_queries(&fixture.session.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        fixture
+            .add(query_item(31, &["bug"], AFTER, AFTER, false))
+            .await;
+        fixture.poll().await;
+        assert!(fixture.reported().is_empty());
+        // The id of a cancelled subscription is not reused, and a request of its
+        // own for the same query is a new subscription.
+        let second = fixture
+            .subscribe_as("request-second", "is:issue label:bug", false)
+            .await;
         assert_eq!(second.subscription_id, "ghq-2");
         fixture.server.abort();
     }
