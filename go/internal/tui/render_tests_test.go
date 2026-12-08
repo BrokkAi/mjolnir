@@ -368,7 +368,13 @@ func TestPaneSizeControlsAreStyledRegisteredAndClickableWithoutMovingFocus(t *te
 	terminal := newRenderTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) { renderRender(frame, dashboard) })
 
-	panes := []SupportPane{SupportPaneSessions, SupportPaneTargets, SupportPaneQuota, SupportPaneNotifications}
+	// With no cards Notifications is minimized and offers no size controls.
+	for _, control := range dashboard.paneSizeControlAreas {
+		if control.pane == SupportPaneNotifications {
+			t.Fatalf("Notifications registered a size control %+v with no cards", control)
+		}
+	}
+	panes := []SupportPane{SupportPaneSessions, SupportPaneTargets, SupportPaneQuota}
 	expectedControlCount := 0
 	for _, pane := range panes {
 		if dashboard.paneMaximizeEnabled(pane) {

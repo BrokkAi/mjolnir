@@ -703,6 +703,46 @@ func notificationsPaneDashboard() *DashboardState {
 	return dashboard
 }
 
+func TestThePaneIsDrawnHiddenWithoutCardsAndReturnsWithTheNext(t *testing.T) {
+	dashboard := publishedDashboard()
+	cards := *dashboard.notificationCards
+	frame := func(dashboard *DashboardState) {
+		dashboard.syncNotificationVisibility(len(dashboard.notificationEntries()))
+	}
+	assertSize := func(want core.PaneSize) {
+		t.Helper()
+		if got := dashboard.notificationsSize(); got != want {
+			t.Fatalf("notifications size %v, want %v", got, want)
+		}
+	}
+	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
+	frame(dashboard)
+	assertSize(core.PaneSizeMaximized)
+
+	// No card: drawn minimized, while the user's choice is kept.
+	empty := core.NewSnapshotMap[string, client.NotificationCard]()
+	dashboard.SetNotificationCards(&empty)
+	frame(dashboard)
+	assertSize(core.PaneSizeMinimized)
+	published := cards
+	dashboard.SetNotificationCards(&published)
+	frame(dashboard)
+	assertSize(core.PaneSizeMaximized)
+
+	// A pane the user minimized shows the next card once the last one
+	// has been resolved, but not while cards remain.
+	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMinimized)
+	frame(dashboard)
+	assertSize(core.PaneSizeMinimized)
+	empty = core.NewSnapshotMap[string, client.NotificationCard]()
+	dashboard.SetNotificationCards(&empty)
+	frame(dashboard)
+	published = cards
+	dashboard.SetNotificationCards(&published)
+	frame(dashboard)
+	assertSize(core.PaneSizeStandard)
+}
+
 // publishedDashboard is notificationsPaneDashboard with the daemon's
 // published cards: q1's question stack with a held form for q2, and i1's
 // important update.

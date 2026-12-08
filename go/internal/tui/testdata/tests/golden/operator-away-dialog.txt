@@ -65,27 +65,27 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === AFK waiting requests cleared (100x32) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│         ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+│ default                            ≡ ││                                                          │
+╰───────                                                                                           │
+╭ Sessio                                                                                           │
+│ Create  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│hel ───  │                                                                              │         │
+│  ○ Exp  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│  Idle   │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
+│  │ I n  │                       ║     ██████  █████   █████     ╱━━                    │         │
+│  │      │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
+│         │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│  ○ Cla  │                                                                              │         │
+│  Idle   │   While you are away, an agent that asks a question or needs permission is   │         │
+│  │ I n  │  told that you are away and asked to do other useful work first. If it asks  │         │
+│  │      │               the same thing again, the request waits for you.               │         │
 │         │                                                                              │         │
-│         │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
-╰───────  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
-╭ Worksp  │                       ║     ██████  █████   █████     ╱━━                    │     ⋯───╮
-│ defaul  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-╰───────  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
-╭ Sessio  │                                                                              │         │
-│ Create  │   While you are away, an agent that asks a question or needs permission is   │         │
-│hel ───  │  told that you are away and asked to do other useful work first. If it asks  │         │
-│  ○ Exp  │               the same thing again, the request waits for you.               │         │
-│  Idle   │                                                                              │         │
-│  │ I n  │                       No sessions are waiting for you.                       │  ───────╯
-│  │      │                                                                              │  ───────╮
-│         │                        Close this window to come back.                       │         │
-│  ○ Cla  │                                                                              │  en.    │
+│  ○ Ord  │                       No sessions are waiting for you.                       │  ───────╯
+│  Idle   │                                                                              │  ───────╮
+│  │ I n  │                        Close this window to come back.                       │         │
+│  │      │                                                                              │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │                                                                              │   ▁   ▄ ╮
 │  Host   │                                                                              │         │

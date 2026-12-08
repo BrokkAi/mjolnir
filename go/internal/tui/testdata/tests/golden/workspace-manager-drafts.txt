@@ -2,22 +2,22 @@ action: None
 action: SelectWorkspace { workspace_id: "alpha" }
 
 === dashboard after selecting the next workspace (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Echo  Foxtrot             ≡ ││                                                                    │
-╰──────────────────────────────────────╯│                          ✦  M J O L N I R                          │
+╰──────────────────────────────────────╯│                                                                    │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                    │
-│ Create   Open   Filter: _____________││                 Create a session to start building.                │
+│ Create   Open   Filter: _____________││                                                                    │
 │No sessions yet                       ││                                                                    │
-│Create new work or open a session.    ││                                                                    │
+│Create new work or open a session.    ││                          ✦  M J O L N I R                          │
+│                                      ││                                                                    │
+│                                      ││                 Create a session to start building.                │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
 │                                      ││                                                                    │
 │                                      │╰────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No live session ───────────────────────────────────────────────────╮
@@ -37,22 +37,22 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: SelectWorkspace { workspace_id: "beta" }
 
 === dashboard after selecting a numbered workspace (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Echo  Foxtrot             ≡ ││                                                                    │
-╰──────────────────────────────────────╯│                          ✦  M J O L N I R                          │
+╰──────────────────────────────────────╯│                                                                    │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                    │
-│ Create   Open   Filter: _____________││                 Create a session to start building.                │
+│ Create   Open   Filter: _____________││                                                                    │
 │No sessions yet                       ││                                                                    │
-│Create new work or open a session.    ││                                                                    │
+│Create new work or open a session.    ││                          ✦  M J O L N I R                          │
+│                                      ││                                                                    │
+│                                      ││                 Create a session to start building.                │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
 │                                      ││                                                                    │
 │                                      │╰────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No live session ───────────────────────────────────────────────────╮
@@ -72,22 +72,22 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: LoadWorkspaceManagement { generation: 1 }
 
 === workspace manager list (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│              ╭ × Workspaces ───────────────────────────────────────────────────────────────╮               │
-│              │Enter opens the selected workspace · Tab moves between controls              │               │
-│              │Alpha  1 session                                              New workspace  │               │
-│              │Beta  Current  2 sessions  2 drafts                           Rename         │               │
-╰────────────  │Default  0 sessions                                           Delete…        │  ─────────────╯
-╭ Workspaces   │                                                              Drafts         │  ──── ◇   ⋯───╮
-│ Default  Ec  │                                                              Open           │               │
-╰────────────  │                                                                             │               │
-╭ Sessions ──  │                                                                             │               │
-│ Create   Op  │                                                                             │               │
-│No sessions   │                                                                             │               │
-│Create new w  │                                                                             │               │
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
+│ Default  Ec                                                                                                │
+╰────────────                                                                                                │
+╭ Sessions ──  ╭ × Workspaces ───────────────────────────────────────────────────────────────╮               │
+│ Create   Op  │Enter opens the selected workspace · Tab moves between controls              │               │
+│No sessions   │Alpha  1 session                                              New workspace  │               │
+│Create new w  │Beta  Current  2 sessions  2 drafts                           Rename         │               │
+│              │Default  0 sessions                                           Delete…        │               │
+│              │                                                              Drafts         │               │
+│              │                                                              Open           │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
 │              │                                                                             │               │
 │              │                                                                             │  ─────────────╯
 │              │                                                                             │  ─────────────╮
@@ -107,22 +107,22 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: None
 
 === drafts for the selected workspace (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│              ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
-│              │Select a draft to recover or discard · Esc returns to the list               │               │
-│              │Draft session · 2026-10-01 12:00 · Detached draft preview       Back         │               │
-│              │unattached · 2026-10-02 09:30 · Unattached draft preview        Discard      │               │
-╰────────────  │                                                                Discard all  │  ─────────────╯
-╭ Workspaces   │                                                                Recover      │  ──── ◇   ⋯───╮
-│ Default  Ec  │                                                                             │               │
-╰────────────  │                                                                             │               │
-╭ Sessions ──  │                                                                             │               │
-│ Create   Op  │                                                                             │               │
-│No sessions   │                                                                             │               │
-│Create new w  │                                                                             │               │
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
+│ Default  Ec                                                                                                │
+╰────────────                                                                                                │
+╭ Sessions ──  ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
+│ Create   Op  │Select a draft to recover or discard · Esc returns to the list               │               │
+│No sessions   │Draft session · 2026-10-01 12:00 · Detached draft preview       Back         │               │
+│Create new w  │unattached · 2026-10-02 09:30 · Unattached draft preview        Discard      │               │
+│              │                                                                Discard all  │               │
+│              │                                                                Recover      │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
 │              │                                                                             │               │
 │              │                                                                             │  ─────────────╯
 │              │                                                                             │  ─────────────╮
@@ -142,22 +142,22 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: None
 
 === second draft selected (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│              ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
-│              │Select a draft to recover or discard · Esc returns to the list               │               │
-│              │Draft session · 2026-10-01 12:00 · Detached draft preview       Back         │               │
-│              │unattached · 2026-10-02 09:30 · Unattached draft preview        Discard      │               │
-╰────────────  │                                                                Discard all  │  ─────────────╯
-╭ Workspaces   │                                                                Recover      │  ──── ◇   ⋯───╮
-│ Default  Ec  │                                                                             │               │
-╰────────────  │                                                                             │               │
-╭ Sessions ──  │                                                                             │               │
-│ Create   Op  │                                                                             │               │
-│No sessions   │                                                                             │               │
-│Create new w  │                                                                             │               │
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
+│ Default  Ec                                                                                                │
+╰────────────                                                                                                │
+╭ Sessions ──  ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
+│ Create   Op  │Select a draft to recover or discard · Esc returns to the list               │               │
+│No sessions   │Draft session · 2026-10-01 12:00 · Detached draft preview       Back         │               │
+│Create new w  │unattached · 2026-10-02 09:30 · Unattached draft preview        Discard      │               │
+│              │                                                                Discard all  │               │
+│              │                                                                Recover      │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
 │              │                                                                             │               │
 │              │                                                                             │  ─────────────╯
 │              │                                                                             │  ─────────────╮
@@ -178,22 +178,22 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: Some("draft-terminal") }
 
 === draft discard completed (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│              ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
-│              │Draft discarded.                                                             │               │
-│              │No detached drafts.                                                 Back     │               │
-│              │                                                                    Discard  │               │
-╰────────────  │                                                                    Recover  │  ─────────────╯
-╭ Workspaces   │                                                                             │  ──── ◇   ⋯───╮
-│ Default  Ec  │                                                                             │               │
-╰────────────  │                                                                             │               │
-╭ Sessions ──  │                                                                             │               │
-│ Create   Op  │                                                                             │               │
-│No sessions   │                                                                             │               │
-│Create new w  │                                                                             │               │
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
+│ Default  Ec                                                                                                │
+╰────────────                                                                                                │
+╭ Sessions ──  ╭ × Workspaces · Drafts ──────────────────────────────────────────────────────╮               │
+│ Create   Op  │Draft discarded.                                                             │               │
+│No sessions   │No detached drafts.                                                 Back     │               │
+│Create new w  │                                                                    Discard  │               │
+│              │                                                                    Recover  │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
 │              │                                                                             │               │
 │              │                                                                             │  ─────────────╯
 │              │                                                                             │  ─────────────╮
@@ -212,27 +212,27 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === seven workspace rows in Standard sidebar (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Project 00 界   Project 01 界      ▐ ≡ ││                                                                    │
-│ Project 02 界   Project 03 界      ▐   ││                          ✦  M J O L N I R                          │
+│ Project 02 界   Project 03 界      ▐   ││                                                                    │
 │ Project 04 界   Project 05 界      ▐   ││                                                                    │
-│ Project 06 界   Project 07 界      ▐   ││                 Create a session to start building.                │
+│ Project 06 界   Project 07 界      ▐   ││                                                                    │
 │ Project 08 界   Project 09 界      │   ││                                                                    │
-│ Project 10 界   Project 11 界      │   ││                                                                    │
+│ Project 10 界   Project 11 界      │   ││                          ✦  M J O L N I R                          │
 │ Project 12 界   Project 13 界      │   ││                                                                    │
-╰──────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
-╭ Sessions ───────────────── ▁   ▄   □ ╮╭ No live session ───────────────────────────────────────────────────╮
-│ Create   Open   Filter: _____________││No live session in this workspace.                                  │
-│No sessions yet                       ││Press ctrl+b c to create a session or ctrl+b g to find one.         │
+╰──────────────────────────────────────╯│                 Create a session to start building.                │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                    │
+│ Create   Open   Filter: _____________││                                                                    │
+│No sessions yet                       ││                                                                    │
+│Create new work or open a session.    ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      ││                                                                    │
+│                                      │╰────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No live session ───────────────────────────────────────────────────╮
+│                                      ││No live session in this workspace.                                  │
+│                                      ││Press ctrl+b c to create a session or ctrl+b g to find one.         │
 ╰──────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                           │
@@ -246,27 +246,27 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === seven workspace rows in Maximized sidebar (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 00 界   Project 01 界   Project 02 界      ▐ ≡ ││                                                     │
-│ Project 03 界   Project 04 界   Project 05 界      ▐   ││                  ✦  M J O L N I R                   │
+│ Project 03 界   Project 04 界   Project 05 界      ▐   ││                                                     │
 │ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
-│ Project 09 界   Project 10 界   Project 11 界      ▐   ││         Create a session to start building.         │
+│ Project 09 界   Project 10 界   Project 11 界      ▐   ││                                                     │
 │ Project 12 界   Project 13 界   Project 14 界      ▐   ││                                                     │
-│ Project 15 界   Project 16 界   Project 17 界      ▐   ││                                                     │
+│ Project 15 界   Project 16 界   Project 17 界      ▐   ││                  ✦  M J O L N I R                   │
 │ Project 18 界   Project 19 界   Project 20 界      │   ││                                                     │
-╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
-╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮╭ No live session ────────────────────────────────────╮
-│ Create   Open   Filter: ________________________    ││No live session in this workspace.                   │
-│No sessions yet                                      ││Press ctrl+b c to create a session or ctrl+b g to    │
+╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
+╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
+│ Create   Open   Filter: ________________________    ││                                                     │
+│No sessions yet                                      ││                                                     │
+│Create new work or open a session.                   ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     │╰─────────────────────────────────────────────────────╯
+│                                                     │╭ No live session ────────────────────────────────────╮
+│                                                     ││No live session in this workspace.                   │
+│                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                           │
@@ -280,27 +280,27 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === wheel scrolls without switching workspaces (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 03 界   Project 04 界   Project 05 界      │ ≡ ││                                                     │
-│ Project 06 界   Project 07 界   Project 08 界      ▐   ││                  ✦  M J O L N I R                   │
+│ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
 │ Project 09 界   Project 10 界   Project 11 界      ▐   ││                                                     │
-│ Project 12 界   Project 13 界   Project 14 界      ▐   ││         Create a session to start building.         │
+│ Project 12 界   Project 13 界   Project 14 界      ▐   ││                                                     │
 │ Project 15 界   Project 16 界   Project 17 界      ▐   ││                                                     │
-│ Project 18 界   Project 19 界   Project 20 界      ▐   ││                                                     │
+│ Project 18 界   Project 19 界   Project 20 界      ▐   ││                  ✦  M J O L N I R                   │
 │ Project 21 界   Project 22 界   Project 23 界      ▐   ││                                                     │
-╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
-╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮╭ No live session ────────────────────────────────────╮
-│ Create   Open   Filter: ________________________    ││No live session in this workspace.                   │
-│No sessions yet                                      ││Press ctrl+b c to create a session or ctrl+b g to    │
+╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
+╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
+│ Create   Open   Filter: ________________________    ││                                                     │
+│No sessions yet                                      ││                                                     │
+│Create new work or open a session.                   ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     │╰─────────────────────────────────────────────────────╯
+│                                                     │╭ No live session ────────────────────────────────────╮
+│                                                     ││No live session in this workspace.                   │
+│                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                           │
@@ -314,27 +314,27 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === scrollbar seeks to the final workspace rows (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 03 界   Project 04 界   Project 05 界      │ ≡ ││                                                     │
-│ Project 06 界   Project 07 界   Project 08 界      ▐   ││                  ✦  M J O L N I R                   │
+│ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
 │ Project 09 界   Project 10 界   Project 11 界      ▐   ││                                                     │
-│ Project 12 界   Project 13 界   Project 14 界      ▐   ││         Create a session to start building.         │
+│ Project 12 界   Project 13 界   Project 14 界      ▐   ││                                                     │
 │ Project 15 界   Project 16 界   Project 17 界      ▐   ││                                                     │
-│ Project 18 界   Project 19 界   Project 20 界      ▐   ││                                                     │
+│ Project 18 界   Project 19 界   Project 20 界      ▐   ││                  ✦  M J O L N I R                   │
 │ Project 21 界   Project 22 界   Project 23 界      ▐   ││                                                     │
-╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
-╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮╭ No live session ────────────────────────────────────╮
-│ Create   Open   Filter: ________________________    ││No live session in this workspace.                   │
-│No sessions yet                                      ││Press ctrl+b c to create a session or ctrl+b g to    │
+╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
+╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
+│ Create   Open   Filter: ________________________    ││                                                     │
+│No sessions yet                                      ││                                                     │
+│Create new work or open a session.                   ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     │╰─────────────────────────────────────────────────────╯
+│                                                     │╭ No live session ────────────────────────────────────╮
+│                                                     ││No live session in this workspace.                   │
+│                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                           │
@@ -348,27 +348,27 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === selecting the final workspace reveals it (110x32) ===
-╭ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                           │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-│                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 03 界   Project 04 界   Project 05 界      │ ≡ ││                                                     │
-│ Project 06 界   Project 07 界   Project 08 界      ▐   ││                  ✦  M J O L N I R                   │
+│ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
 │ Project 09 界   Project 10 界   Project 11 界      ▐   ││                                                     │
-│ Project 12 界   Project 13 界   Project 14 界      ▐   ││         Create a session to start building.         │
+│ Project 12 界   Project 13 界   Project 14 界      ▐   ││                                                     │
 │ Project 15 界   Project 16 界   Project 17 界      ▐   ││                                                     │
-│ Project 18 界   Project 19 界   Project 20 界      ▐   ││                                                     │
+│ Project 18 界   Project 19 界   Project 20 界      ▐   ││                  ✦  M J O L N I R                   │
 │ Project 21 界   Project 22 界   Project 23 界      ▐   ││                                                     │
-╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
-╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮╭ No live session ────────────────────────────────────╮
-│ Create   Open   Filter: ________________________    ││No live session in this workspace.                   │
-│No sessions yet                                      ││Press ctrl+b c to create a session or ctrl+b g to    │
+╰─────────────────────────────────────────────────────╯│         Create a session to start building.         │
+╭ Sessions ──────────────────────────────── ▁   ▄   □ ╮│                                                     │
+│ Create   Open   Filter: ________________________    ││                                                     │
+│No sessions yet                                      ││                                                     │
+│Create new work or open a session.                   ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     ││                                                     │
+│                                                     │╰─────────────────────────────────────────────────────╯
+│                                                     │╭ No live session ────────────────────────────────────╮
+│                                                     ││No live session in this workspace.                   │
+│                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                           │
@@ -382,20 +382,20 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === tiny workspace selector (110x32) ===
-╭ Workspaces ──────╮╭ Notifications (0) ────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ Project 23… ▾  ≡ ││Nothing needs you                                                                       │
+╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────
+│ Project 23… ▾  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                        │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
 │ Create   Open    ││                                                                                        │
 │No sessions yet   ││                                                                                        │
 │Create new work or││                                                                                        │
-│open a session.   ││                                                                                        │
-│                  │╰────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
-│                  ││                                                                                        │
-│                  ││                                    ✦  M J O L N I R                                    │
+│open a session.   ││                                    ✦  M J O L N I R                                    │
 │                  ││                                                                                        │
 │                  ││                           Create a session to start building.                          │
+│                  ││                                                                                        │
+│                  ││                                                                                        │
+│                  ││                                                                                        │
+│                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
@@ -416,20 +416,20 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === tiny selector opens the workspace dropdown (110x32) ===
-╭ Workspaces ──────╮╭ Notifications (0) ────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ Project 23… ▾  ≡ ││Nothing needs you                                                                       │
+╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────
+│ Project 23… ▾  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰╭Workspaces───────────────╮                                                                                 │
 ╭│Project 00 界             │                                                                                 │
 ││Project 01 界             │                                                                                 │
 ││Project 02 界             │                                                                                 │
 ││Project 03 界             │                                                                                 │
-││Project 04 界             │                                                                                 │
-││Project 05 界             │─────────────────────────────────────────────────────────────────────────────────╯
-││Project 06 界             │ | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
+││Project 04 界             │                             ✦  M J O L N I R                                    │
+││Project 05 界             │                                                                                 │
+││Project 06 界             │                    Create a session to start building.                          │
 ││Project 07 界             │                                                                                 │
-││Project 08 界             │                             ✦  M J O L N I R                                    │
+││Project 08 界             │                                                                                 │
 ││Project 09 界             │                                                                                 │
-││Project 10 界             │                    Create a session to start building.                          │
+││Project 10 界             │                                                                                 │
 ││Project 11 界             │                                                                                 │
 ││Project 12 界             │                                                                                 │
 ││Project 13 界             │                                                                                 │
@@ -451,20 +451,20 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 dropdown action: SelectWorkspace { workspace_id: "workspace-0" }
 
 === tiny selector after choosing a workspace (110x32) ===
-╭ Workspaces ──────╮╭ Notifications (0) ────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ Project 00… ▾  ≡ ││Nothing needs you                                                                       │
+╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────
+│ Project 00… ▾  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                        │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
 │ Create   Open    ││                                                                                        │
 │No sessions yet   ││                                                                                        │
 │Create new work or││                                                                                        │
-│open a session.   ││                                                                                        │
-│                  │╰────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
-│                  ││                                                                                        │
-│                  ││                                    ✦  M J O L N I R                                    │
+│open a session.   ││                                    ✦  M J O L N I R                                    │
 │                  ││                                                                                        │
 │                  ││                           Create a session to start building.                          │
+│                  ││                                                                                        │
+│                  ││                                                                                        │
+│                  ││                                                                                        │
+│                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
