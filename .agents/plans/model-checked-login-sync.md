@@ -21,7 +21,7 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
 - [ ] Milestone L1: refresh and canonical replacement (single refresher, newest-wins install, lock slots).
 - [ ] Milestone L2: delivery, refusal and retry (each worker holds the current login; a refusal needs evidence; who retries an auth-failed turn).
 - [ ] Milestone L3: custody and harvest (copy or link, harvest on every stop path, retired-login receipts, reload recovery for the login).
-- [ ] Milestone L4 (integration, not a model): verify the pinned Codex's `auth.json` write and reload behaviour that linked sharing relies on.
+- [x] (2026-12-08) Milestone L4: Codex 0.170.0 source read (`.agents/docs/login-model/codex-auth-behaviour.md`) and end-to-end check `tests/e2e/codex_linked_login.py` landed at `438099514` after seven review rounds; remaining test-fidelity findings recorded in #1827 under the user's approval. Linked sharing is still safe: Codex saves by temp file and rename after resolving the symlink, rereads before a forced refresh, and takes a cross-process `auth.json.lock` (a 5 s polled try-lock) for the commit only, never the exchange.
 - [ ] Parent integration: review, land each milestone, check CI.
 
 
@@ -35,6 +35,9 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
   Evidence: `harness-logins-map.md` section 5.
 - Observation: a Claude renewal spends the refresh token at the provider before the new login is persisted, so a crash or lost reply between the two cannot be recovered by any lock; the only honest outcome is a visible "sign in again".
   Evidence: `renew_locked` (`mj-accounts/src/claude_usage.rs` around line 710); `.agents/docs/login-model/claude-login-map.md`, "Renewal and provider races".
+- Observation: Codex 0.170.0's commit lock `auth.json.lock` is a try-lock polled for 5 s. A refresh that has spent the refresh token and cannot commit within that time drops the new tokens, leaving the spent grant in the profile; Mjolnir's sidecar `.mj-auth.lock` is a different file, so Mjolnir writes are not serialized with Codex commits.
+  Evidence: `.agents/docs/login-model/codex-auth-behaviour.md` section 3; `storage_commit.rs` at `rust-v0.170.0`.
+- Observation: the end-to-end check drew review findings for seven rounds, all about asserting precise timing inside a third-party binary while staying correct for later versions; reducing check 4b to safety facts (the profile file does not change while the lock is held; a refresh commits after release) was the user's call.
 - Observation: several facts have more than one owner: custody of a login (copy or link) has six; "does this profile sync a login" has seven spellings; "is this sync target current" has two predicates, one only used in tests; "is this login signed in" has at least three implementations; `ProfileLogin` serializes per profile id while the file lock serializes per canonical home, so two profile ids on one home are two owners.
   Evidence: `harness-logins-map.md` section 4.
 
@@ -160,3 +163,4 @@ Extractions are refactors and can be redone from `master`. No schema or protocol
 ## Interfaces and Dependencies
 
 Use `stateright` 0.31 and `mj-core/src/model_check.rs`. Reuse existing types (`HarnessKind`, `InstallPolicy`, `AuthScheme`, `LoginFingerprint`, `RejectedLogins`, relay credential requests) rather than copies; where a type lives in a crate `mj-core` cannot depend on, define the smallest input struct in `mj-core` and convert at the call site. At the end of the milestones the modules above export at least `refresh_decision`, `install_outcome`, `lock_slot` (L1); `login_step`, `refusal_verdict`, `retry_owner`, `target_admission` (L2); `login_custody`, `harvest_decision`, `retired_login_plan` (L3). Names may be refined; record changes in the Decision Log.
+Revision note (2026-12-08): recorded L4's landing, the Codex try-lock finding and the end-to-end check's known limits (#1827).
