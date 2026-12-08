@@ -105,7 +105,9 @@ enum Mutant {
     /// A new login leaves the sign-in notice of the old one standing.
     NoticeSurvivesLogin,
     /// The decision under the lock is judged at the time the refresher
-    /// decided to wait for it, not at the time it read the login.
+    /// decided to wait for it, not at the time it read the login. The wait is
+    /// the slot's and the lock's together: the model has one `Wanting` step
+    /// for both.
     StaleClock,
     /// The proposed `auth.json.lock` hold spans the read from the worker.
     CommitLockAcrossIo,

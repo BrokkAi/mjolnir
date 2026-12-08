@@ -742,6 +742,9 @@ async fn renew_login(
     launcher: &ClaudeLauncher,
     gate: &Arc<crate::upgrade::Gate>,
 ) -> (Result<Found, ClaudeUsageError>, Option<RefusalKind>) {
+    // `now_ms` was sampled by the caller just before this call: the time since
+    // is counted from here, so a wait for the slot is counted too.
+    let started = std::time::Instant::now();
     let slot = match slot_record(source).await {
         Ok(slot) => slot,
         Err(error) => return (Err(error), None),
@@ -750,7 +753,7 @@ async fn renew_login(
         &slot,
         source,
         reason,
-        now_ms,
+        Clock { now_ms, started },
         environment,
         executor,
         launcher,
@@ -761,6 +764,21 @@ async fn renew_login(
     (found, refusal)
 }
 
+/// The caller's reading of the clock, and how long ago it was taken.
+#[derive(Clone, Copy)]
+struct Clock {
+    now_ms: i64,
+    started: std::time::Instant,
+}
+
+impl Clock {
+    /// Now, by the caller's clock plus the time since it was read.
+    fn now(&self) -> i64 {
+        self.now_ms
+            .saturating_add(i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX))
+    }
+}
+
 /// It takes the slot, then the native locks, rereads the login, asks
 /// [`refresh_decision`], exchanges, and records a refusal: all callers, the
 /// scheduled check and the usage query, go through here.
@@ -769,7 +787,7 @@ async fn renew_slot(
     slot: &Arc<Slot>,
     source: &LoginSource,
     reason: Reason<'_>,
-    now_ms: i64,
+    clock: Clock,
     environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     launcher: &ClaudeLauncher,
@@ -780,7 +798,6 @@ async fn renew_slot(
         Reason::Scheduled { .. } => claude_refresh_rule(),
         Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
     };
-    let started = std::time::Instant::now();
     // Whether this process could spend the login, and when it is due. A
     // refresh token the login lacks, or (for the scheduled check) an expiry it
     // does not name, leaves nothing to renew.
@@ -822,8 +839,11 @@ async fn renew_slot(
         Err(ClaudeUsageError::NotSignedIn) => return Ok(Found::NotRefreshable),
         Err(error) => return Err(error),
     };
+    // Every decision is judged at the moment of the read it uses, after the
+    // wait for the slot and for the locks.
+    let first_ms = clock.now();
     // A changed login is not the one that was refused: the record ends.
-    let current = facts(&credentials, now_ms, None).refresh_fingerprint;
+    let current = facts(&credentials, first_ms, None).refresh_fingerprint;
     if slot
         .refused()
         .is_some_and(|(refused, _)| Some(refused) != current)
@@ -836,8 +856,8 @@ async fn renew_slot(
             .map(|(_, kind)| kind)
             .unwrap_or(RefusalKind::Http(0))
     };
-    let first = facts(&credentials, now_ms, refused());
-    match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
+    let first = facts(&credentials, first_ms, refused());
+    match refresh_decision(rule, &first, first_ms, Admission::Open, None) {
         RefreshDecision::Wait { due_at_ms: None } => return Ok(Found::NotRefreshable),
         RefreshDecision::Wait {
             due_at_ms: Some(due_at_ms),
@@ -861,7 +881,7 @@ async fn renew_slot(
         Err(error) => {
             tracing::debug!(%error, "deferring the Claude login renewal until after the daemon handoff");
             // The gate refused: the decision names the deferral.
-            return match refresh_decision(rule, &first, now_ms, Admission::Draining, None) {
+            return match refresh_decision(rule, &first, clock.now(), Admission::Draining, None) {
                 RefreshDecision::Defer(_) => Ok(Found::Deferred),
                 _ => Err(error),
             };
@@ -869,9 +889,9 @@ async fn renew_slot(
     };
     let locks = source.lock().await?;
     let active = source.read().await?;
-    // The wait for the lock took time: the reread login is judged at the moment
-    // it was read, not at the moment the check began.
-    let locked_ms = now_ms.saturating_add(started.elapsed().as_millis() as i64);
+    // The waits for the slot and for the lock took time: the reread login is
+    // judged at the moment it was read, not at the moment the check began.
+    let locked_ms = clock.now();
     let locked = facts(&active, locked_ms, refused());
     match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
         RefreshDecision::Wait { .. } => return Ok(Found::NotRefreshable),
@@ -2100,6 +2120,139 @@ Last 7d · 5966 requests · 78 sessions
             }
         );
         assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1"]);
+    }
+
+    /// A `claude auth login` that writes a login which expires soon, waits to
+    /// be released, and on later starts writes a login good for an hour.
+    #[derive(Clone)]
+    struct ExpiringLogin {
+        home: PathBuf,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        starts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CommandExecutor for ExpiringLogin {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            let first = {
+                let mut starts = self.starts.lock().unwrap();
+                starts.push(command.env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"].clone());
+                starts.len() == 1
+            };
+            let now = mj_core::clock::epoch_millis();
+            let login = if first {
+                credentials("second", Some("refresh-2"), now + 150)
+            } else {
+                credentials("third", Some("refresh-3"), now + 3_600_000)
+            };
+            std::fs::write(
+                self.home.join(".credentials.json"),
+                serde_json::to_vec(&login)?,
+            )?;
+            if first {
+                let (open, signal) = &*self.released;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = signal.wait(open).unwrap();
+                }
+            }
+            Ok(CommandOutput {
+                status: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// A usage request that waited for the slot while another renewal held it
+    /// judges the login it then reads by the clock after the wait. The renewal
+    /// left a login that expired during the wait: a clock read before the wait
+    /// would call it current and send an expired token.
+    #[tokio::test]
+    async fn a_usage_request_judges_the_login_by_the_clock_after_waiting_for_the_slot() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&credentials("old", Some("refresh-1"), 1)).unwrap(),
+        )
+        .unwrap();
+        let executor = ExpiringLogin {
+            home: home.path().to_path_buf(),
+            released: Arc::default(),
+            starts: Arc::default(),
+        };
+        let holder = {
+            let home = home.path().to_path_buf();
+            let executor = executor.clone();
+            mj_core::runtime::spawn(async move {
+                refresh_grant_if_due(
+                    LoginSource::File { home },
+                    HashMap::new(),
+                    Arc::new(executor),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            })
+        };
+        while executor.starts.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (usage_url, server_state, server) = spawn_usage_server(false).await;
+        let client = reqwest::Client::new();
+        let request = refresh_and_retry(
+            &client,
+            &usage_url,
+            home.path().to_path_buf(),
+            HashMap::new(),
+            Arc::new(executor.clone()),
+            Some("old".into()),
+            ClaudeLauncher::Program(PathBuf::from("claude")),
+        );
+        tokio::pin!(request);
+        // The request waits for the slot long enough for the login to expire.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), &mut request)
+                .await
+                .is_err()
+        );
+        *executor.released.0.lock().unwrap() = true;
+        executor.released.1.notify_all();
+        request.await.unwrap();
+        // The holder's own check fails: the login it wrote expired meanwhile.
+        assert!(holder.await.unwrap().is_err());
+        assert_eq!(
+            server_state.authorizations.lock().unwrap().as_slice(),
+            ["Bearer third"]
+        );
+        assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
+        server.abort();
     }
 
     /// A server error, a DNS failure or a refused connection is not the
