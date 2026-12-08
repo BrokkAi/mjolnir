@@ -47,7 +47,7 @@ pub struct GithubQuery {
     no_assignee: bool,
     in_title: bool,
     in_body: bool,
-    /// Each term is the lowercase words of one bare word or quoted phrase.
+    /// Each term is the words of one bare word or quoted phrase, as written.
     text: Vec<Vec<String>>,
     sort_ignored: Vec<String>,
 }
@@ -238,12 +238,19 @@ fn valid_repository_part(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Lowercase words of `text`, split on anything that is not a letter or digit.
+/// The words of `text`, split on anything that is not a letter or digit, in the
+/// spelling given. Case is folded only when words are compared: lowercasing
+/// first can create characters, such as the combining mark in `İ`, that split
+/// the word when the text is tokenized again.
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
+        .map(str::to_owned)
         .collect()
+}
+
+fn folded(words: &[String]) -> Vec<String> {
+    words.iter().map(|word| word.to_lowercase()).collect()
 }
 
 fn contains_run(haystack: &[String], needle: &[String]) -> bool {
@@ -512,18 +519,19 @@ impl GithubQuery {
             return true;
         }
         let title = if self.in_title {
-            words(&item.title)
+            folded(&words(&item.title))
         } else {
             Vec::new()
         };
         let body = if self.in_body {
-            words(&item.body)
+            folded(&words(&item.body))
         } else {
             Vec::new()
         };
         self.text
             .iter()
-            .all(|term| contains_run(&title, term) || contains_run(&body, term))
+            .map(|term| folded(term))
+            .all(|term| contains_run(&title, &term) || contains_run(&body, &term))
     }
 
     /// A canonical query text that parses back to an equal query.
@@ -565,11 +573,14 @@ impl GithubQuery {
             (false, false) => terms.push("in:".into()),
         }
         for term in &self.text {
-            terms.push(if term.len() == 1 {
-                term[0].clone()
-            } else {
-                format!("\"{}\"", term.join(" "))
-            });
+            // A lone operator word would read as an operator, so it is quoted.
+            terms.push(
+                if term.len() == 1 && !matches!(term[0].as_str(), "OR" | "AND" | "NOT") {
+                    term[0].clone()
+                } else {
+                    format!("\"{}\"", term.join(" "))
+                },
+            );
         }
         terms.join(" ")
     }
@@ -731,6 +742,8 @@ mod tests {
             "assignee:a_b",
             "label:\"a,b\" label:\"x:y\" label:\"-neg\" -label:\"w z\"",
             "\"foo:bar\"",
+            "İstanbul",
+            "Crash-Report in:title",
             "\"-x\"",
             "\"(paren)\" label:\"(x)\"",
             "repo:\"a b/c\"",
@@ -800,6 +813,10 @@ mod tests {
                 ),
             ),
             (
+                "unicode case",
+                state(Issue, true, "dave", &[], &[], "İstanbul trip", ""),
+            ),
+            (
                 "split phrase",
                 state(
                     PullRequest,
@@ -837,6 +854,8 @@ mod tests {
             "crash in:body",
             "\"naïve café\"",
             "NAÏVE",
+            "İstanbul",
+            "İSTANBUL",
             "panic layout",
             "is:issue is:open label:bug crash",
             "stack",

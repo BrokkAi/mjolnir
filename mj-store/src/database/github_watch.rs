@@ -675,6 +675,23 @@ pub fn delete_github_query_subscription(session_id: String, id: i64) -> Result<b
     })
 }
 
+/// The repositories whose history read was asked for and is not finished, with
+/// the sessions that hold a query subscription there.
+pub fn load_github_history_pending() -> Result<Vec<(String, String, String)>> {
+    let connection = open_reader(&database_path())?;
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT s.owner, s.repo, s.session_id
+         FROM github_query_subscriptions s
+         JOIN github_watch_cursors c ON c.owner=s.owner AND c.repo=s.repo
+         WHERE c.history_until IS NOT NULL AND c.history_complete = 0
+         ORDER BY s.owner, s.repo, s.session_id",
+    )?;
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .map(|row| row.map_err(Into::into))
+        .collect()
+}
+
 /// Every repository with a query subscription and the sessions that hold one.
 pub fn load_github_query_subscribers() -> Result<Vec<(String, String, String)>> {
     let connection = open_reader(&database_path())?;

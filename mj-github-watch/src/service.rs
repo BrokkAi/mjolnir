@@ -296,16 +296,17 @@ pub async fn subscribe_session_query_at(
     } else {
         host.github_token_for_session(&session.id).await?
     };
-    let api =
-        GithubApi::new_with_control(&snapshot.config.api_base, token.clone(), control.clone())?;
-    let mut repository = api.get_json(&format!("repos/{owner}/{repo}"), &[]).await;
-    if token.is_some() && repository.as_ref().is_err_and(is_access_denied) {
-        let public_api = GithubApi::new_with_control(&snapshot.config.api_base, None, control)?;
-        repository = public_api
-            .get_json(&format!("repos/{owner}/{repo}"), &[])
-            .await;
-    }
-    match repository {
+    let api = GithubApi::new_with_control(&snapshot.config.api_base, token, control)?
+        .with_public_fallback(&snapshot.config.api_base)?;
+    // The feed the watcher will read, not the repository's metadata: a
+    // credential can see a repository without being allowed to read its issues.
+    let probe = api
+        .get_json_or_public(
+            &format!("repos/{owner}/{repo}/issues"),
+            &[("state", "all".into()), ("per_page", "1".into())],
+        )
+        .await;
+    match probe {
         Ok(_) => {}
         Err(error) if is_access_denied(&error) => bail!(
             "GitHub repository {owner}/{repo} was not found or is not accessible with this session's GitHub credentials"
@@ -398,7 +399,19 @@ fn is_subscription_owner(state: &State, session: &SessionRecord) -> bool {
 
 /// Cancellable periodic poller. Poll progress lives only in the database; a
 /// replacement daemon can resume from the same repo cursors and event keys.
+///
+/// The one-time history reads of query subscriptions run in their own loop, so
+/// a long backfill, rate-limit waits included, never delays the notifications
+/// the poll loop delivers.
 pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Result<()> {
+    let (polled, read) = tokio::join!(
+        poll_loop(host.clone(), stop.clone()),
+        history_loop(host, stop)
+    );
+    polled.and(read)
+}
+
+async fn poll_loop(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Result<()> {
     let mut failures = HashMap::new();
     loop {
         let snapshot = host.github_watch_snapshot();
@@ -424,6 +437,127 @@ pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Re
             tracing::warn!(error=%format!("{error:#}"), "GitHub poll failed; retrying");
         }
     }
+}
+
+async fn history_loop(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Result<()> {
+    let mut failures = HashMap::new();
+    loop {
+        let snapshot = host.github_watch_snapshot();
+        let delay = if snapshot.enabled {
+            Duration::from_secs(snapshot.config.interval_seconds).clamp(MIN_INTERVAL, MAX_INTERVAL)
+        } else {
+            failures.clear();
+            CONFIG_RECHECK_INTERVAL
+        };
+        tokio::select! { _ = stop.cancelled() => return Ok(()), _ = tokio::time::sleep(delay) => {} }
+        let snapshot = host.github_watch_snapshot();
+        if !snapshot.enabled {
+            failures.clear();
+            continue;
+        }
+        let result = tokio::select! {
+            _ = stop.cancelled() => return Ok(()),
+            result = history_pass(host.clone(), snapshot, &stop, &mut failures) => result,
+        };
+        if let Err(error) = result
+            && !is_github_events_disabled(&error)
+        {
+            tracing::warn!(error=%format!("{error:#}"), "GitHub history pass failed; retrying");
+        }
+    }
+}
+
+/// Read the history of every repository whose query subscription waits for it
+/// and that a live session subscribed, resuming from the stored progress.
+async fn history_pass(
+    host: Arc<impl GithubWatchHost>,
+    snapshot: GithubWatchSnapshot,
+    stop: &CancellationToken,
+    failures: &mut HashMap<(String, String), FeedFailure>,
+) -> Result<()> {
+    let GithubWatchSnapshot { config, state, .. } = snapshot;
+    let mut sessions = BTreeMap::<(String, String), String>::new();
+    for (owner, repo, session_id) in blocking_db(database::load_github_history_pending).await? {
+        if state
+            .sessions
+            .get(&session_id)
+            .is_some_and(|session| is_live_github_session(&state, session))
+        {
+            sessions.entry((owner, repo)).or_insert(session_id);
+        }
+    }
+    failures.retain(|key, failure| sessions.contains_key(key) && failure.config == config);
+    let control_host = host.clone();
+    let control = PollControl::new(move || control_host.github_events_enabled());
+    let eligible = sessions
+        .into_iter()
+        .filter(|(key, _)| {
+            failures
+                .get(key)
+                .is_none_or(|failure| failure.deadline <= Instant::now())
+        })
+        .collect::<Vec<_>>();
+    let results = stream::iter(eligible)
+        .map(|((owner, repo), session)| {
+            let host = host.clone();
+            let control = control.clone();
+            let config = config.clone();
+            let stop = stop.clone();
+            let previous = failures.get(&(owner.clone(), repo.clone())).cloned();
+            async move {
+                let result: Result<()> = async {
+                    let token = host
+                        .github_token_for_repository(&owner, &repo, &session)
+                        .await?;
+                    let api = GithubApi::new_with_control(&config.api_base, token, control)?
+                        .with_public_fallback(&config.api_base)?;
+                    read_repository_history(&owner, &repo, &api, &stop).await
+                }
+                .await;
+                ((owner, repo), previous, result)
+            }
+        })
+        .buffer_unordered(REPOSITORY_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    for (key, previous, result) in results {
+        match result {
+            Ok(()) => {
+                failures.remove(&key);
+            }
+            Err(e) if is_github_events_disabled(&e) => return Err(e),
+            Err(e) => {
+                let retry = back_off_feed(failures, &key, previous, &config);
+                tracing::warn!(owner=%key.0, repo=%key.1, error=%format!("{e:#}"), retry_seconds=retry.as_secs(), "GitHub history read failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Record a failed read of `key` and return how long to leave it alone.
+fn back_off_feed(
+    failures: &mut HashMap<(String, String), FeedFailure>,
+    key: &(String, String),
+    previous: Option<FeedFailure>,
+    config: &GithubWatchConfig,
+) -> Duration {
+    let count = previous.map_or(0, |f| f.count).saturating_add(1);
+    // A quarter-hour ceiling limits post-recovery staleness while cutting
+    // failing requests about 15x relative to the default polling interval.
+    let delay = Duration::from_secs(config.interval_seconds)
+        .clamp(MIN_INTERVAL, MAX_INTERVAL)
+        .saturating_mul(count)
+        .min(Duration::from_secs(15 * 60));
+    failures.insert(
+        key.clone(),
+        FeedFailure {
+            count,
+            deadline: Instant::now() + delay,
+            config: config.clone(),
+        },
+    );
+    delay
 }
 
 #[cfg(test)]
@@ -509,7 +643,8 @@ async fn poll_cycle_with_backoff(
                     let token = host
                         .github_token_for_repository(&owner, &repo, &sessions[0].id)
                         .await?;
-                    let api = GithubApi::new_with_control(&config.api_base, token, control)?;
+                    let api = GithubApi::new_with_control(&config.api_base, token, control)?
+                        .with_public_fallback(&config.api_base)?;
                     let o = owner.clone();
                     let r = repo.clone();
                     let cursor = blocking_db(move || database::github_repo_cursor(&o, &r)).await?;
@@ -521,12 +656,6 @@ async fn poll_cycle_with_backoff(
                             return Err(e);
                         }
                         tracing::warn!(error=%format!("{e:#}"), "GitHub reconciliation failed");
-                    }
-                    if let Err(e) = read_repository_history(&owner, &repo, &api, &stop).await {
-                        if is_github_events_disabled(&e) {
-                            return Err(e);
-                        }
-                        tracing::warn!(error=%format!("{e:#}"), "GitHub history read failed");
                     }
                     Ok(())
                 }
@@ -544,21 +673,7 @@ async fn poll_cycle_with_backoff(
             }
             Err(e) if is_github_events_disabled(&e) => return Err(e),
             Err(e) => {
-                let count = previous.map_or(0, |f| f.count).saturating_add(1);
-                // A quarter-hour ceiling limits post-recovery staleness while cutting
-                // failing requests about 15x relative to the default polling interval.
-                let delay = Duration::from_secs(config.interval_seconds)
-                    .clamp(MIN_INTERVAL, MAX_INTERVAL)
-                    .saturating_mul(count)
-                    .min(Duration::from_secs(15 * 60));
-                failures.insert(
-                    key.clone(),
-                    FeedFailure {
-                        count,
-                        deadline: Instant::now() + delay,
-                        config: config.clone(),
-                    },
-                );
+                let delay = back_off_feed(failures, &key, previous, &config);
                 tracing::warn!(owner=%key.0, repo=%key.1, error=%format!("{e:#}"), retry_seconds=delay.as_secs(), "GitHub feed failed");
             }
         }
@@ -1163,7 +1278,7 @@ async fn acquire_repository(
             return Ok(());
         }
         let response = api
-            .get_json(
+            .get_json_or_public(
                 &format!("repos/{owner}/{repo}/issues"),
                 &[
                     ("state", "all".into()),
@@ -1862,6 +1977,13 @@ struct GithubApi {
     client: reqwest::Client,
     credential: Arc<GithubCredentialState>,
     control: PollControl,
+    /// Whether requests carry a credential.
+    authenticated: bool,
+    /// Anonymous access for data the credential cannot read but anyone can.
+    public: Option<Box<GithubApi>>,
+    /// Set once the credential was denied and the anonymous read succeeded, so
+    /// the rest of this API's reads skip the request that is known to fail.
+    public_only: std::sync::atomic::AtomicBool,
 }
 
 impl GithubApi {
@@ -1880,6 +2002,7 @@ impl GithubApi {
             "GitHub API base URL must use HTTPS except for loopback HTTP hosts"
         );
         let credential = credential_state(token.as_deref());
+        let authenticated = token.is_some();
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
@@ -1930,7 +2053,44 @@ impl GithubApi {
             client: builder.build()?,
             credential,
             control,
+            authenticated,
+            public: None,
+            public_only: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Let [`GithubApi::get_json_or_public`] retry anonymously. Nothing to add
+    /// when this API is anonymous already.
+    fn with_public_fallback(mut self, base: &str) -> Result<Self> {
+        if self.authenticated {
+            self.public = Some(Box::new(Self::new_with_control(
+                base,
+                None,
+                self.control.clone(),
+            )?));
+        }
+        Ok(self)
+    }
+
+    /// Read with the credential first and, when it is denied, anonymously: the
+    /// one rule for whether data can be read.
+    async fn get_json_or_public(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        use std::sync::atomic::Ordering;
+        let Some(public) = &self.public else {
+            return self.get_json(path, query).await;
+        };
+        if self.public_only.load(Ordering::Relaxed) {
+            return public.get_json(path, query).await;
+        }
+        let first = self.get_json(path, query).await;
+        if first.as_ref().is_err_and(is_access_denied) {
+            let retry = public.get_json(path, query).await;
+            if retry.is_ok() {
+                self.public_only.store(true, Ordering::Relaxed);
+            }
+            return retry;
+        }
+        first
     }
 
     async fn array_pages(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<Value>> {
@@ -2260,6 +2420,12 @@ mod tests {
         timeline_after_read: Option<(u64, Value)>,
         bulk_moves_after_feed: Vec<(usize, Vec<usize>, String)>,
         fail_feed_request: Option<usize>,
+        /// Answer 404 to requests that carry a credential, as GitHub does for a
+        /// public repository when the token lacks access.
+        reject_credentials: bool,
+        /// Holds every history-range feed request until it has a permit.
+        history_gate: Option<Arc<tokio::sync::Semaphore>>,
+        held_history_requests: usize,
         pulls: BTreeMap<u64, Value>,
         pull_requests: Vec<u64>,
     }
@@ -2267,8 +2433,30 @@ mod tests {
     async fn fake_issues(
         State(fake): State<FakeGithub>,
         Query(query): Query<HashMap<String, String>>,
+        headers: HeaderMap,
     ) -> Response {
+        let gate = {
+            let mut data = fake.data.lock().await;
+            let history = query
+                .get("since")
+                .is_some_and(|since| since.as_str() < "2008");
+            let gate = data.history_gate.clone().filter(|_| history);
+            if gate.is_some() {
+                data.held_history_requests += 1;
+            }
+            gate
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
         let mut data = fake.data.lock().await;
+        if data.reject_credentials && headers.contains_key(header::AUTHORIZATION) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        // A request without `since` is the registration probe, not a feed read.
+        if !query.contains_key("since") {
+            return Json(Vec::<Value>::new()).into_response();
+        }
         data.feed_queries.push(query.clone());
         if data.fail_feed_request == Some(data.feed_queries.len()) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -2416,12 +2604,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
-            .route(
-                "/repos/{owner}/{repo}",
-                get(|Path((owner, repo)): Path<(String, String)>| async move {
-                    Json(json!({"full_name": format!("{owner}/{repo}")}))
-                }),
-            )
             .route("/repos/{owner}/{repo}/issues", get(fake_issues))
             .route("/repos/{owner}/{repo}/issues/{number}", get(fake_item))
             .route(
@@ -4837,7 +5019,20 @@ mod tests {
                 .unwrap()
         }
 
+        /// One poll cycle, then one history pass, as the two loops would run.
         async fn poll(&self) {
+            self.poll_only().await;
+            history_pass(
+                self.host.clone(),
+                self.host.github_watch_snapshot(),
+                &CancellationToken::new(),
+                &mut HashMap::new(),
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn poll_only(&self) {
             poll_cycle(
                 self.host.clone(),
                 self.host.github_watch_snapshot(),
@@ -5248,6 +5443,122 @@ mod tests {
         assert_eq!(
             list_session_queries(&fixture.session_id).await.unwrap()[0].status,
             "active"
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn public_repository_is_read_anonymously_when_the_credential_is_denied() {
+        if !run_isolated_child(
+            "public_repository_is_read_anonymously_when_the_credential_is_denied",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-public").await;
+        fixture.fake.data.lock().await.reject_credentials = true;
+        fixture
+            .add(query_item(
+                1,
+                "open",
+                &["bug"],
+                HISTORY_AT,
+                HISTORY_AT,
+                false,
+            ))
+            .await;
+        // The registration probe and every feed read fall back to anonymous.
+        let result = fixture.subscribe("is:issue label:bug", false).await;
+        assert_eq!(result.status, "pending");
+        let at = "2090-01-01T00:00:00Z";
+        fixture
+            .add(query_item(2, "open", &["bug"], at, at, false))
+            .await;
+        fixture.poll().await;
+        assert_eq!(
+            list_session_queries(&fixture.session_id).await.unwrap()[0].status,
+            "active",
+            "the history read finished through the anonymous fallback"
+        );
+        assert_eq!(
+            fixture
+                .matches()
+                .iter()
+                .map(|(_, body)| matched(body))
+                .collect::<Vec<_>>(),
+            [(2, GithubQueryChange::New)]
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_held_up_history_read_does_not_delay_timeline_notifications() {
+        if !run_isolated_child("a_held_up_history_read_does_not_delay_timeline_notifications") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let fixture = QueryFixture::start("query-held").await;
+        // Another watched item with a comment waiting.
+        let updated = "2090-01-01T00:00:05Z";
+        let watched = query_item(50, "open", &[], HISTORY_AT, updated, false);
+        let item = parse_github_item(&watched).unwrap();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        let session = fixture.host.state.sessions[&fixture.session_id].clone();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &session,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Participant,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        fixture.add(watched).await;
+        fixture.fake.data.lock().await.timelines.insert(
+            50,
+            vec![json!({"event":"commented","id":7,"created_at":updated,"user":{"login":"other"},"body":"hello"})],
+        );
+        fixture.subscribe("is:issue", false).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        fixture.fake.data.lock().await.history_gate = Some(gate.clone());
+        let history = {
+            let host = fixture.host.clone();
+            mj_core::runtime::spawn(async move {
+                history_pass(
+                    host.clone(),
+                    host.github_watch_snapshot(),
+                    &CancellationToken::new(),
+                    &mut HashMap::new(),
+                )
+                .await
+            })
+        };
+        while fixture.fake.data.lock().await.held_history_requests == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The history read is held up in the middle of its first request.
+        tokio::time::timeout(Duration::from_secs(10), fixture.poll_only())
+            .await
+            .expect("a poll cycle does not wait for the history read");
+        assert!(
+            database::pending_mailbox_events(100)
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    entry.target_session_id == fixture.session_id
+                        && entry.event_key.starts_with("github:acme/repo#50:comment:7")
+                }),
+            "the timeline event was delivered while history was held"
+        );
+        assert!(!history.is_finished());
+        gate.add_permits(100);
+        history.await.unwrap().unwrap();
+        assert!(
+            database::github_repo_cursor("acme", "repo")
+                .unwrap()
+                .history_complete
         );
         fixture.server.abort();
     }

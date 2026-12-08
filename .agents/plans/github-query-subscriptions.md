@@ -30,6 +30,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) Milestone 4: mailbox event type, rendering, relay protocol 110 and the older-worker text path. Landed before Milestones 2 and 3 because the store builds the event.
 - [x] (2026-12-07) Milestone 5: tool surface (`gh_subscribe` query form, `gh_unsubscribe`, `gh_subscriptions`) and daemon wiring; user documentation in `docs/src/content/docs/github-watch.md`.
 - [x] (2026-12-07) Review fixes: pending/active redesign (no activation step; `change` new/entered/unconfirmed), query normalization round trip and login validation, history completion with ties (`history_complete`), revision 187 classified breaking.
+- [x] (2026-12-07) Review round 2 fixes: issues-feed registration probe, anonymous fallback for all feed reads, separate history loop, Unicode-safe free text.
 - [ ] Milestone 6: validation in an isolated instance; review; commit and push.
 
 
@@ -52,6 +53,22 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 
 ## Decision Log
+
+- Decision (review round 2): registration probes the feed the watcher will read (`GET repos/{o}/{r}/issues?state=all&per_page=1`) under the session credential, with the public fallback, not the repository metadata.
+  Rationale: a credential can read repository metadata without being allowed to read issues, while the poller then reads the feed with a repository credential and delivers titles and bodies.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+
+- Decision (review round 2): `GithubApi::get_json_or_public` is the one rule for reading feed pages: the credential first, then anonymously when it is denied (403/404/410), remembered for the rest of that API's reads. Main feed, reconciliation, history and the registration probe use it. Item timeline polling keeps its existing per-item fallback.
+  Rationale: a public repository accepted at registration through the public fallback could otherwise stay pending forever when the repository credential is denied.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+
+- Decision (review round 2): history reads run in their own `history_loop` started by `run` beside the poll loop, sharing the stop token. Each pass takes repositories whose history was requested and is incomplete and that a live session subscribed, resolves credentials as the feed does, runs them `REPOSITORY_CONCURRENCY` at a time, resumes from stored progress, and backs off failures with the feed's schedule (`back_off_feed`). The poll cycle no longer reads history.
+  Rationale: the poll stage waits for every repository before timelines run, so a long backfill (rate-limit waits included) delayed unrelated comment and review notifications. Page commits from both loops serialize in the store and advance separate cursor fields. Test: `a_held_up_history_read_does_not_delay_timeline_notifications`.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
+
+- Decision (review round 2): free-text terms are tokenized first and lowercased per token, only when compared. `normalized()` and `interpretation()` keep the user's spelling, and a lone `OR`/`AND`/`NOT` term is quoted.
+  Rationale: `İstanbul` lowercases to a string with a combining mark, which re-tokenizing splits, so the stored query changed meaning.
+  Date/Author: 2026-12-07, Claude (implementer), from the parent's review ruling.
 
 - Decision (review revision, supersedes the activation rules in the earlier decisions on the history read and on the last history page): a subscription has no activation step. Every query subscription of a repository is evaluated on every stored write, pending or not. `active` versus `pending` is read only from the repository cursor's `history_complete`, which is the one owner of that fact. A write reports a match when the item's `updated_at` is not before the subscription's `created_at` and its new state matches, as `entered` (the stored earlier state is known and did not match), `new` (earlier state unknown and the item was created at or after the cutoff) or `unconfirmed` (earlier state unknown, item created before the cutoff). Inserting a subscription scans the repository's stored items updated since the cutoff in the same transaction. `GithubQueryMatch.created` became `change`.
   Rationale: the review found that entries during the history read were lost (activation reported only created items) and that matches committed between the cutoff and the insert were lost. Reporting unknown earlier state as `unconfirmed` makes the remaining uncertainty visible instead of dropping it, and removing the activation step removes a second owner of "is this subscription on".

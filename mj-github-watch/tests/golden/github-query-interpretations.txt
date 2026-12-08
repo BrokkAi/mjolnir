@@ -120,8 +120,8 @@ input: "repo:acme"
 input: "repo:acme/widgets/extra"
   error: the term `repo:acme/widgets/extra` must name a repository as repo:owner/name
 input: "is:issue \"OR\" label:\"OR\""
-  normalized: repo:BrokkAi/mjolnir is:issue label:"OR" or
-  interpretation: issues in BrokkAi/mjolnir with label "OR", containing "or" in the title or body
+  normalized: repo:BrokkAi/mjolnir is:issue label:"OR" "OR"
+  interpretation: issues in BrokkAi/mjolnir with label "OR", containing "OR" in the title or body
 input: "-author:\"alice bob\""
   error: the term `-author:"alice bob"` needs a GitHub login: letters, digits and hyphens, optionally ending in [bot], or app/<name>
 input: "author:alice bob"
@@ -140,6 +140,12 @@ input: "label:\"a,b\" label:\"x:y\" label:\"-neg\" -label:\"w z\""
 input: "\"foo:bar\""
   normalized: repo:BrokkAi/mjolnir "foo bar"
   interpretation: issues and pull requests in BrokkAi/mjolnir, containing "foo bar" in the title or body
+input: "İstanbul"
+  normalized: repo:BrokkAi/mjolnir İstanbul
+  interpretation: issues and pull requests in BrokkAi/mjolnir, containing "İstanbul" in the title or body
+input: "Crash-Report in:title"
+  normalized: repo:BrokkAi/mjolnir in:title "Crash Report"
+  interpretation: issues and pull requests in BrokkAi/mjolnir, containing "Crash Report" in the title
 input: "\"-x\""
   normalized: repo:BrokkAi/mjolnir x
   interpretation: issues and pull requests in BrokkAi/mjolnir, containing "x" in the title or body
