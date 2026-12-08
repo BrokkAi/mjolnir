@@ -20,7 +20,7 @@ against the real pinned binary so a pin bump that changes one fails here
 
 Also checked: Codex's commit lock `auth.json.lock` lives next to the resolved
 target (so every linked session and the daemon's probe share it), and a commit
-waits while another process holds it.
+while another process holds it polls for 5 s, then gives up with the file untouched.
 
 No credentials and no network: logins are synthetic (unsigned JWT-shaped
 tokens), the token endpoint is a local stub reached through
@@ -34,8 +34,8 @@ quota probe forces them: `codex app-server --stdio`, `account/read` with
 
 The bundle defaults to the managed harness cache entry for the pin in
 mj-core/src/harness_runtime.rs; any mj session or doctor run with the Codex
-harness installs it. When it is absent the script prints a skip message and
-exits 0. It refuses a bundle whose package versions differ from
+harness installs it. When that default is absent the script prints a skip
+message and exits 0; an explicit --bundle that is unusable is an error. It refuses a bundle whose package versions differ from
 mj-harness-install/assets/harnesses/codex/package.json.
 """
 
@@ -106,9 +106,14 @@ def pinned_codex(explicit):
     modules = root / "node_modules"
     launcher = modules / ".bin/codex"
     if not launcher.exists():
+        if explicit:
+            sys.exit(f"error: --bundle {root} is not a usable Codex install: no {launcher.relative_to(root)}")
         return None, root
     for name, version in expected.items():
-        have = json.loads((modules / name / "package.json").read_text())["version"]
+        manifest = modules / name / "package.json"
+        if not manifest.exists():
+            sys.exit(f"error: {root} is incomplete: {manifest.relative_to(root)} is missing")
+        have = json.loads(manifest.read_text())["version"]
         assert have == version, f"{name} is {have} in {root}, pinned {version}"
     return launcher, root
 
@@ -146,6 +151,7 @@ class TokenEndpoint:
     def __init__(self, current, delay=0.0):
         self.lock = threading.Lock()
         self.requests = []  # (refresh token sent, verdict)
+        self.answered = 0  # token requests whose reply has been written
         self.backend_requests = []
         self.current = current
         self.rotations = 0
@@ -181,6 +187,8 @@ class TokenEndpoint:
                     self.reply(200, reply)
                 else:
                     self.reply(401, {"error": {"code": "refresh_token_reused", "message": "synthetic reuse"}})
+                with endpoint.lock:
+                    endpoint.answered += 1
 
             def reply(self, status, obj):
                 data = json.dumps(obj).encode()
@@ -200,6 +208,10 @@ class TokenEndpoint:
     def count(self):
         with self.lock:
             return len(self.requests)
+
+    def answered_count(self):
+        with self.lock:
+            return self.answered
 
     def close(self):
         self.httpd.shutdown()
@@ -388,27 +400,70 @@ def concurrent_refresh(launcher):
 
 
 def commit_waits_for_lock(launcher):
-    """Check 4b: the commit waits for the shared file lock."""
+    """Check 4b: a commit blocked by another holder of auth.json.lock fails after the lock's
+    documented timeout and leaves the file alone; once the lock is free the commit lands.
+
+    Codex polls `auth.json.lock` with a non-blocking try-lock every 10 ms for 5 s
+    (`storage_commit.rs`), so no process ever sits in a blocking flock and /proc/locks never
+    lists a waiter; the only observable is the commit's outcome. This process therefore holds
+    the lock until the app server's reply arrives, never for a fixed time, and reads the
+    outcome from events: the stub endpoint answered the exchange, the reply came no sooner
+    than the lock's timeout, the profile file never changed, and nothing was committed.
+    """
+    lock_timeout = 5.0  # poll limit in codex-rs/login/src/auth/storage_commit.rs at the pin (see codex-auth-behaviour.md)
+    margin = 0.5  # scheduling slack: the reply may not come earlier than timeout - margin
+
     def body(lab):
+        wait_limit = 60  # generous; only bounds a hang
         home = lab.staged_home("session-a")
         server = lab.start(launcher, home)
-        lock = open(lab.profile / "auth.json.lock", "a+")
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
+        lock_path = lab.profile / "auth.json.lock"
+        original = lab.login.read_bytes()
+        with open(lock_path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             request_id = server.start("account/read", {"refreshToken": True})
-            original = lab.login.read_bytes()
-            time.sleep(1.5)
-            exchanged_during_hold = lab.endpoint.count() > 0
+            requested = time.monotonic()
+            answered_at = None
+            replied_at = None
+            deadline = requested + wait_limit
+            reply = None
+            while reply is None:
+                assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
+                assert server.process.poll() is None, \
+                    f"app-server exited while the lock was held: {''.join(server.stderr)[-800:]}"
+                assert time.monotonic() < deadline, (
+                    f"no reply within {wait_limit}s with the lock held (token requests "
+                    f"{lab.endpoint.requests}); Codex neither committed nor gave up on {lock_path.name}")
+                if answered_at is None and lab.endpoint.answered_count() > 0:
+                    answered_at = time.monotonic()
+                try:
+                    message = server.lines.get(timeout=0.02)
+                except queue.Empty:
+                    continue
+                if message.get("id") == request_id and "method" not in message:
+                    reply = message
+                    replied_at = time.monotonic()
+            if answered_at is None and lab.endpoint.answered_count() > 0:
+                answered_at = requested  # answered, but only noticed at the reply: no better bound
             assert lab.login.read_bytes() == original, "profile file changed while the lock was held"
-            assert server.process.poll() is None, "app-server exited while the lock was held"
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            lock.close()
-        server.wait(request_id)
-        assert lab.stored() == "refresh-rotated-1", lab.stored()
+            assert lab.stored() == "refresh-0", lab.stored()
+            waited = replied_at - (answered_at if answered_at is not None else requested)
+            assert waited >= lock_timeout - margin, (
+                f"reply came {waited:.2f}s after the exchange with the lock held, before the {lock_timeout}s "
+                f"commit lock timeout: Codex does not wait on {lock_path.name}; reply {reply}")
+            assert "error" in reply, f"commit succeeded while the lock was held: {reply}"
+            exchanged = answered_at is not None
+            blocked = (f"commit blocked {waited:.1f}s after the exchange" if exchanged
+                       else f"exchange itself blocked {waited:.1f}s (no token request reached the endpoint)")
+        # Lock released. The same app server, offered a refresh token the endpoint accepts again, commits.
+        with lab.endpoint.lock:
+            lab.endpoint.current = "refresh-0"
+        server.force_refresh()
+        assert lab.stored() == f"refresh-rotated-{lab.endpoint.rotations}" and lab.endpoint.rotations >= 1, lab.stored()
+        assert lab.stored() != "refresh-0", "commit did not land after the lock was released"
         assert_link_intact(lab, home)
-        timing = "ran during the hold" if exchanged_during_hold else "was not observed during the hold"
-        print(f"  check 4b: commit waited for the lock and landed; exchange {timing} (observation)")
+        print(f"  check 4b: lock held until Codex gave up: {blocked}, then reply {reply['error']['message']!r}; "
+              f"file unchanged; after release the commit landed ({lab.stored()})")
     with_lab(body)
 
 
