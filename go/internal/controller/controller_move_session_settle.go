@@ -613,6 +613,13 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 	if conversion != nil {
 		conversionIdentity = []any{conversion.FetchURL, conversion.PushURLs, conversion.Branch, conversion.Destination}
 	}
+	// `additional_mounts` is a `Vec` in Rust, which serializes an empty list
+	// as `[]`. A record loaded from the store holds a nil slice where a
+	// freshly built one holds an empty slice, so both must hash alike.
+	additionalMounts := source.AdditionalMounts
+	if additionalMounts == nil {
+		additionalMounts = []core.AdditionalMount{}
+	}
 	fingerprint, err := digest([]any{
 		source.LastProfile,
 		source.TargetTemplateID,
@@ -620,7 +627,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		source.TargetRuntime,
 		source.NativeSessionID,
 		source.ResourceAllocation,
-		source.AdditionalMounts,
+		additionalMounts,
 		selection,
 		configurationFingerprint,
 		queued,
