@@ -9915,7 +9915,6 @@ mod preparation_tests {
     }
 
     async fn exercise_git_setup_restart(reject_opt_out: bool) {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let mut launch = super::super::relay_tests::launch_config(root.to_str().unwrap());
@@ -10116,7 +10115,6 @@ mod preparation_tests {
 
     #[tokio::test]
     async fn restart_refuses_while_a_timed_out_preparation_writer_is_live() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let relay = test_relay(root);
@@ -10377,7 +10375,6 @@ mod preparation_tests {
     // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
     #[tokio::test]
     async fn restart_harness_in_place_lazily_starts_subagent_socket() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         let root = tempfile::tempdir().unwrap();
         let relay = Arc::new(RelayCell::new(
             DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap(),
@@ -10545,7 +10542,6 @@ mod preparation_tests {
     // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
     #[tokio::test]
     async fn restart_harness_in_place_does_not_overwrite_supervisor_spec_when_rejected() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         let root = tempfile::tempdir().unwrap();
         let supervisor_path = root.path().join("acp-supervisor.json");
         let launch_path = root.path().join("launch.json");

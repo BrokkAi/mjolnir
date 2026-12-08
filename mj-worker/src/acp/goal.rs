@@ -546,7 +546,6 @@ mod tests {
     // Hard-won: 5c9e20e: guarded Codex identity rejection uses invalidRequest.
     #[tokio::test]
     async fn stored_goals_pause_on_reopen_and_only_resume_on_explicit_intent() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         enum Reopen {
             QueuedWork(&'static str, &'static str),
             Running,
@@ -1041,7 +1040,6 @@ for line in sys.stdin:
     }
     #[tokio::test]
     async fn goal_controls_work_during_prompts_and_pending_resume_with_large_output() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         use mj_core::goal::GoalControlAction;
         for harness in [HarnessKind::Codex, HarnessKind::Claude] {
             for foreground in [false, true] {

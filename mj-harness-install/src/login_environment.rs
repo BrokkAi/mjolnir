@@ -16,6 +16,8 @@ static ENVIRONMENT: tokio::sync::OnceCell<Environment> = tokio::sync::OnceCell::
 
 /// The worker's internal re-exec passes a resolved environment explicitly.
 /// Seed the cache before starting its runtime, without another shell startup.
+/// Only that re-exec may call this: a process environment is not a login
+/// environment, so tests resolve through `resolve()` like every other launch.
 pub fn initialize_from_parent() -> Result<()> {
     let environment = std::env::vars_os()
         .map(|(name, value)| {

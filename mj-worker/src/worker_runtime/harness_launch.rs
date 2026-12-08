@@ -716,11 +716,7 @@ mod tests {
             command: name.into(),
             args: vec![],
             environment: BTreeMap::from([("PATH".into(), ":/nonexistent".into())]),
-            // The process-wide login environment is seeded by whichever test
-            // runs first. A seed copied from a Mjolnir session's own process
-            // carries MJ_TOOL_CACHE_DIR, which puts the tool cache's bin
-            // directory first on PATH. This test checks only the bridge's PATH.
-            excluded_environment: vec!["MJ_TOOL_CACHE_DIR".into()],
+            excluded_environment: Vec::new(),
             cwd: root.clone(),
             harness_lease: None,
             node_lease: None,

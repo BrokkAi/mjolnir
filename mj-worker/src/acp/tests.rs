@@ -10051,7 +10051,6 @@ fn session_instructions_stalled_read_does_not_hold_runtime_shutdown() {
 #[cfg(unix)]
 #[tokio::test]
 async fn reload_launch_config_propagates_replacement_bridge_startup_failure() {
-    let _ = mj_harness_install::login_environment::initialize_from_parent();
     let temp = tempfile::tempdir().unwrap();
     let mut spec = silent_bridge_spec(mj_core::activity::StallPolicy {
         silence: None,
@@ -10146,7 +10145,6 @@ async fn reload_launch_config_spawns_updated_command_args_and_writes_supervisor_
 
 #[cfg(unix)]
 async fn exercise_planned_reload_continuity(resume: Option<&str>, fail_retirement: bool) {
-    let _ = mj_harness_install::login_environment::initialize_from_parent();
     let temp = tempfile::tempdir().unwrap();
     if fail_retirement {
         std::fs::write(temp.path().join("fail-retirement"), "").unwrap();
@@ -10390,7 +10388,6 @@ if "{session_id}" == "ses-initial":
 // Hard-won: d796c7d91: harness reload retained profile registration and omitted ACP tools.
 #[tokio::test]
 async fn reload_launch_config_refreshes_subagent_mcp_registration() {
-    let _ = mj_harness_install::login_environment::initialize_from_parent();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("agy");
     let project = home.join("config/projects/default-cli-project.json");
