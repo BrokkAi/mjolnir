@@ -1472,12 +1472,15 @@ pub async fn ensure_fresh_kimi_token(
     let rule = HarnessKind::Kimi
         .refresh_rule()
         .context("Kimi logins are refreshed ahead of expiry")?;
-    // Kimi counts seconds.
-    let now_ms = (SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64)
-        .saturating_mul(1000);
+    // Kimi counts seconds. Each decision is judged at the moment its login was
+    // read: the wait for the lock can outlast the margin.
+    let now_ms = || {
+        (SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64)
+            .saturating_mul(1000)
+    };
     let initial = read_kimi_credentials(&runtime.credentials_path).await?;
     let first = initial.grant_facts(if force {
         Refusal::Refused
@@ -1485,7 +1488,7 @@ pub async fn ensure_fresh_kimi_token(
         Refusal::None
     });
     if matches!(
-        refresh_decision(rule, &first, now_ms, Admission::Open, None),
+        refresh_decision(rule, &first, now_ms(), Admission::Open, None),
         RefreshDecision::Wait { .. }
     ) {
         return Ok(initial.access_token);
@@ -1498,6 +1501,7 @@ pub async fn ensure_fresh_kimi_token(
     )
     .await?;
     let active = read_kimi_credentials(&runtime.credentials_path).await?;
+    let locked_ms = now_ms();
     let changed_while_waiting = active.differs_from(&initial);
     // A refusal names the token the server rejected; a login that has changed
     // since is another process's renewal.
@@ -1513,7 +1517,7 @@ pub async fn ensure_fresh_kimi_token(
     if refresh_decision(
         rule,
         &first,
-        now_ms,
+        locked_ms,
         Admission::Open,
         Some(&active.grant_facts(refusal)),
     ) != RefreshDecision::Exchange
