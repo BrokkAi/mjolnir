@@ -32,6 +32,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) Review rounds 4 and 5 fixes: follow registers once, first-poll cursor and reconciliation boundary, credential-less sessions, eligibility for sessions newer than the snapshot.
 - [x] (2026-12-08) Review round 6 was not clean; second design check with the user; the user chose the recommended option (Decision Log, first entry). Issue #1858 filed; the round-6 repository-scope finding was overridden with that reason.
 - [x] (2026-12-08) Milestone 8: merge `origin/master` (schema revision becomes 188), then take the cutoff from the feed cursor inside the insert transaction and remove the insert scan, the facets table, the reconciliation rewind, and `QueryEligibility`.
+- [x] (2026-12-08) Review rounds 7 and 8 fixes: `gh_unsubscribe` and the query form of `gh_subscribe` give their original outcome when the daemon replays the request (Decision Log).
 - [ ] Milestone 6: review; compile; push to `origin/master`.
 
 
@@ -89,6 +90,9 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
   Rationale: a worker never runs a newer protocol than its daemon. An older worker's `{"target": ...}` still decodes, and the item form serializes exactly as before (test `subscribe_github_keeps_the_item_encoding_and_adds_the_query_form`).
   Date/Author: 2026-12-07, Claude (implementer).
 
+- Decision (2026-12-08, from review rounds 7 and 8): the query tools give their original outcome when the durable delegation dispatcher replays a request whose result was not recorded. The dispatcher records the result after the action commits, so a daemon crash or handoff in between runs the action again. `gh_subscribe(query)` records the delegation request id with the subscription id it returned, in the same transaction (`github_query_requests`), and a replay returns that id even if the subscription was cancelled or cleared since. `gh_unsubscribe` records each cancellation in the transaction that deletes the row (`github_query_cancellations`), so cancelling an id the session already cancelled succeeds, while an id the session never held is still an error. Both tables are removed with the session and kept across `/clear`; subscription ids come from AUTOINCREMENT and are never reused.
+  Known limit: the scope and credential refusals run before the store looks up the request, so a replay after the session's repositories were replaced is refused with the scope message rather than returning the original id. The original subscription stays, and `gh_subscriptions` shows it; #1858 covers repository replacement.
+
 - Decision: subscribing to the same query again (same session, repository, normalized query and `follow`) returns the existing subscription. `gh_unsubscribe` and `gh_subscriptions` take the default delegation admission; only the idempotent `SubscribeGithub` runs without it.
   Rationale: a request replayed after a daemon handoff must not create a second subscription.
   Date/Author: 2026-12-07, Claude (implementer).
@@ -105,7 +109,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 ## Outcomes & Retrospective
 
-Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removed both groups of findings by design. Three more rounds then found the remaining defects at the two places where a second copy of a fact existed: the cutoff (a clock time beside the feed cursor) and eligibility (a snapshot beside the session's project). Milestone 8 removes both copies. To be completed after Milestone 8.
+Three review rounds showed that "enters the result set" for existing items, built on a stored copy of each item's earlier state, kept producing new edge cases, and so did cross-repository credentials. Narrowing the feature to what the user needs most (new items in the session's own repositories) removed both groups of findings by design. Three more rounds then found the remaining defects at the two places where a second copy of a fact existed: the cutoff (a clock time beside the feed cursor) and eligibility (a snapshot beside the session's project). Milestone 8 removes both copies. Rounds 7 and 8 found that the two mutating query tools could act twice when the daemon replays a request; both now record their outcome with the action. To be completed after the push.
 
 
 ## Context and Orientation
