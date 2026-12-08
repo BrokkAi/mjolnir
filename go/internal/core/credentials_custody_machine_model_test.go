@@ -484,8 +484,9 @@ func (a cuAction) String() string {
 		return fmt.Sprintf("%s(%v)", cuActionNames[a.kind], a.conn)
 	case cuActStopBegin:
 		return fmt.Sprintf("StopBegin(%d)", a.path)
+	default:
+		return cuActionNames[a.kind]
 	}
-	return cuActionNames[a.kind]
 }
 
 // cuWrite says whether a harness that refreshes through a link keeps it.
