@@ -87,7 +87,9 @@ impl From<PurgeUntrackedFailure> for ApiFailure {
                 message,
                 handoff: false,
             } => ApiFailure::unavailable(message),
-            PurgeUntrackedFailure::Internal(message) => ApiFailure::internal(message),
+            PurgeUntrackedFailure::Internal(message) => {
+                ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, message)
+            }
         }
     }
 }

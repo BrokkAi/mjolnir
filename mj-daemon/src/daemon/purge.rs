@@ -109,7 +109,7 @@ impl RuntimeState {
                     if single {
                         return Err(PurgeUntrackedFailure::Internal(reason));
                     }
-                    // Batch failures become report rows; single failures are logged by the API.
+                    // Batch failures become report rows; the spawned purge task logs single failures.
                     tracing::warn!(session_id, error = %reason, "purge untracked failed");
                     sessions.push(failed(session_id, &reason));
                     continue;
