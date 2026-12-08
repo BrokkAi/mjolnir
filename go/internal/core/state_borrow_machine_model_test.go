@@ -1228,6 +1228,7 @@ func (m *bmBorrow) NextState(s bmState, action bmAction) (bmState, bool) {
 			w.refusedOracle = true
 		case BorrowRefusalContainerUpgrading:
 			w.refusedUpgrade = true
+		default:
 		}
 		durable := m.durable(store)
 		if m.mutant == bmMutantCapCheckedBeforeWrite {
