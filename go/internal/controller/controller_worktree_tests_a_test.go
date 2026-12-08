@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -869,4 +871,200 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 	if len(result.fetches) != 1 {
 		t.Fatalf("%d fetches, want 1", len(result.fetches))
 	}
+}
+
+func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
+	directory := t.TempDir()
+	record := RawSessionOn("localhost", directory)
+	record.LaunchBase = ctlStr("HEAD")
+	id := record.ID
+	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
+	_, err := controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
+	requireErrorContains(t, err, "requires a Git project")
+}
+
+func TestLocalBareValidationAcceptsProjectsAndPlainDirectoriesButRejectsMissingPaths(t *testing.T) {
+	project := CommittedRepository(t)
+	plain := t.TempDir()
+	unborn := t.TempDir()
+	if output, err := exec.Command("git", "init", "-q", unborn).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	controller := &Controller{Config: worktreeTestsLocalBareConfig(), State: core.NewStateState()}
+	requireNoError(t, controller.ValidateProjectDirectory("localhost", project, core.ProcessExecutor{}))
+	requireNoError(t, controller.ValidateProjectDirectory("localhost", plain, core.ProcessExecutor{}))
+	requireNoError(t, controller.ValidateProjectDirectory("localhost", unborn, core.ProcessExecutor{}))
+	if err := controller.ValidateProjectDirectory("localhost", filepath.Join(plain, "missing"), core.ProcessExecutor{}); err == nil {
+		t.Fatal("a missing directory was accepted")
+	}
+}
+
+func TestAPlainLocalDirectoryStartsWithoutCreatingAGitWorktree(t *testing.T) {
+	plain := t.TempDir()
+	session := RawSessionOn("localhost", plain)
+	sessionID := session.ID
+	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), session)
+	prepared, err := controller.prepareManagedRawWorktree(sessionID, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if prepared {
+		t.Fatal("a plain directory got a managed worktree")
+	}
+	recorded := worktreeTestsSession(t, controller, sessionID)
+	if recorded.ProjectDirectory == nil || *recorded.ProjectDirectory != plain {
+		t.Fatalf("project directory = %v, want %q", recorded.ProjectDirectory, plain)
+	}
+	if recorded.ManagedWorktree != nil {
+		t.Fatal("a managed worktree was recorded")
+	}
+	if _, err := os.Stat(filepath.Join(plain, ".git")); err == nil {
+		t.Fatal("the plain directory became a repository")
+	}
+}
+
+func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
+	plain := t.TempDir()
+	resolved, err := core.ResolveLocalDirectory(plain, core.ProcessExecutor{})
+	requireNoError(t, err)
+	project := mjimport.DirectorySnapshot(&resolved)
+	if len(project.PlainDirectories) == 0 {
+		t.Fatal("the snapshot records no plain directory")
+	}
+	session := RawSessionOn("localhost", plain)
+	session.TargetTemplateID = "local-bare"
+	session.Project = &project
+	config := ResumeCompatibilityConfig()
+
+	_, err = client.ResumeCompatibility(&session, &config, "podman")
+	if err == nil {
+		t.Fatal("a plain directory resumed on a container")
+	}
+	detail := err.Error()
+	if !strings.Contains(detail, "without a committed Git checkout") {
+		t.Fatalf("%s", detail)
+	}
+	if !strings.Contains(detail, "resume it on a local bare target") {
+		t.Fatalf("%s", detail)
+	}
+
+	checkout := session.RecordCheckout()
+	_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
+	if err == nil {
+		t.Fatal("a plain directory was planned into a workspace")
+	}
+	detail = err.Error()
+	if !strings.Contains(detail, "without a committed Git checkout") {
+		t.Fatalf("%s", detail)
+	}
+	if !strings.Contains(detail, "cannot move into a target") {
+		t.Fatalf("%s", detail)
+	}
+}
+
+func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
+	executor := &ctlTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		want := []string{"-C", "/home/dev/project", "config", "--get", "remote.origin.url"}
+		if !slices.Equal(command.Args, want) {
+			t.Errorf("args = %q, want %q", command.Args, want)
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte("git@github.com:example/project.git\n"), Stderr: []byte{}}, nil
+	}
+	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+	sessionID := session.ID
+	controller := worktreeTestsController(core.DefaultConfig(), session)
+
+	source, err := controller.ResolveSessionProjectSource(sessionID, executor)
+	requireNoError(t, err)
+
+	if source.Key != "github:example/project" {
+		t.Fatalf("key = %q", source.Key)
+	}
+}
+
+func TestRawNoOriginUsesTheCanonicalMainRepositoryRoot(t *testing.T) {
+	// A local root is made canonical, so the directories Git names exist.
+	directory := t.TempDir()
+	side := filepath.Join(directory, "worktrees", "project-side")
+	main := filepath.Join(directory, "projects", "project")
+	requireNoError(t, os.MkdirAll(side, 0o777))
+	requireNoError(t, os.MkdirAll(filepath.Join(main, ".git"), 0o777))
+	main = worktreeTestsCanonical(t, main)
+	session := RawSessionOn("localhost", side)
+	sessionID := session.ID
+	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), session)
+	executor := &ctlTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if slices.Contains(command.Args, "config") {
+			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+		}
+		var stdout string
+		switch {
+		case slices.Contains(command.Args, "--show-toplevel"):
+			stdout = side + "\n"
+		case slices.Contains(command.Args, "--git-common-dir"):
+			stdout = filepath.Join(main, ".git") + "\n"
+		default:
+			panic(fmt.Sprintf("unexpected command %q", command.Args))
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+	}
+
+	source, err := controller.ResolveSessionProjectSource(sessionID, executor)
+	requireNoError(t, err)
+
+	if want := "path:" + main; source.Key != want {
+		t.Fatalf("key = %q, want %q", source.Key, want)
+	}
+	if source.Short != "project" {
+		t.Fatalf("short = %q", source.Short)
+	}
+	if source.Full != main {
+		t.Fatalf("full = %q, want %q", source.Full, main)
+	}
+}
+
+func TestRawNonGitDirectoryKeepsItsLocalPathSource(t *testing.T) {
+	session := RawSessionOn("localhost", "/scratch/project")
+	sessionID := session.ID
+	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), session)
+	var mu sync.Mutex
+	var commands []core.CommandSpec
+	executor := &ctlTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		mu.Lock()
+		commands = append(commands, command.Clone())
+		mu.Unlock()
+		status := 1
+		if !slices.Contains(command.Args, "config") {
+			if !slices.Contains(command.Args, "--show-toplevel") {
+				t.Errorf("unexpected command %q", command.Args)
+			}
+			status = 128
+		}
+		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: []byte("fatal: not a git repository\n")}, nil
+	}
+
+	source, err := controller.ResolveSessionProjectSource(sessionID, executor)
+	requireNoError(t, err)
+
+	if source.Key != "path:/scratch/project" {
+		t.Fatalf("key = %q", source.Key)
+	}
+	if source.Full != "/scratch/project" {
+		t.Fatalf("full = %q", source.Full)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(commands) != 2 {
+		t.Fatalf("%d commands ran, want 2", len(commands))
+	}
+}
+
+func TestProjectRootLookupReportsGitFailuresInsteadOfTreatingThemAsNonGit(t *testing.T) {
+	executor := &ctlTestExecutor{}
+	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte("fatal: detected dubious ownership in repository")}, nil
+	}
+	_, _, err := resolveGitRoot(core.ManagedWorktreeTargetLocal{}, "/project", executor)
+	requireErrorContains(t, err, "dubious ownership")
 }
