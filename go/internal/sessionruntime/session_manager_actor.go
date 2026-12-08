@@ -638,10 +638,7 @@ func (a *sessionActor) beginPass() bool {
 				})
 				provided, err := providing.Join(ctx)
 				if err != nil {
-					if ctx.Err() != nil {
-						return nil, errSyncCancelled
-					}
-					return nil, err
+					return nil, classifySyncCancel(ctx, err)
 				}
 				if provided.Err != nil {
 					return nil, provided.Err

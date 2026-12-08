@@ -101,6 +101,19 @@ func syncCancelled(ctx context.Context) error {
 	return nil
 }
 
+// classifySyncCancel turns an error that ended a wait because ctx was
+// cancelled into errSyncCancelled, while preserving any real failure that
+// raced with preemption.
+func classifySyncCancel(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return errSyncCancelled
+	}
+	return err
+}
+
 func openPublishedFile(ctx context.Context, sessionDir string, file *checkpoint.ManifestFile) (io.ReadCloser, error) {
 	return checkpoint.OpenPublishedFile(sessionDir, file)
 }
@@ -117,10 +130,7 @@ func transfer(ctx context.Context, source SyncByteSource, path string, syncType 
 		n := min(length-done, chunk)
 		data, err := source.Read(ctx, path, start+done, n)
 		if err != nil {
-			if ctx.Err() != nil {
-				return "", errSyncCancelled
-			}
-			return "", err
+			return "", classifySyncCancel(ctx, err)
 		}
 		if uint64(len(data)) != n {
 			return "", fmt.Errorf("short sync read for %s", path)

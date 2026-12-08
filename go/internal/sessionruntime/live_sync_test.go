@@ -3,6 +3,7 @@
 package sessionruntime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -710,4 +712,191 @@ func TestLiveSyncMaterializeSqlitePages(t *testing.T) {
 			t.Fatalf("generation %d value %q, want %q", number, value, c.expected)
 		}
 	}
+}
+
+type failingSyncSource struct {
+	read func(ctx context.Context) ([]byte, error)
+}
+
+func (s failingSyncSource) Read(ctx context.Context, _ string, _ uint64, _ uint64) ([]byte, error) {
+	return s.read(ctx)
+}
+
+func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
+	t.Run("transfer preserves real source error when ctx cancels before Read returns", func(t *testing.T) {
+		dir := liveSyncMirrorDir(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		boom := errors.New("range read exploded")
+		_, err := materializeGeneration(ctx, dir, nil, liveSyncAnswer(
+			core.SyncFileDeltaWhole{Len: 4, Sha256: liveSyncDigest([]byte("data"))},
+			core.SyncTypeWholeFile,
+		), "test", failingSyncSource{
+			read: func(context.Context) ([]byte, error) {
+				cancel()
+				return nil, boom
+			},
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("error = %v, want %v", err, boom)
+		}
+		if isSyncCancelled(err) {
+			t.Fatalf("real read error was misclassified as SyncCancelled: %v", err)
+		}
+	})
+
+	t.Run("transfer maps context cancellation from Read to SyncCancelled", func(t *testing.T) {
+		dir := liveSyncMirrorDir(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		_, err := materializeGeneration(ctx, dir, nil, liveSyncAnswer(
+			core.SyncFileDeltaWhole{Len: 4, Sha256: liveSyncDigest([]byte("data"))},
+			core.SyncTypeWholeFile,
+		), "test", failingSyncSource{
+			read: func(ctx context.Context) ([]byte, error) {
+				cancel()
+				return nil, ctx.Err()
+			},
+		})
+		if !isSyncCancelled(err) {
+			t.Fatalf("error = %v, want SyncCancelled", err)
+		}
+	})
+
+	t.Run("projection rendezvous preserves failure and dropped reply separately from cancel", func(t *testing.T) {
+		// Real catch-up failure stays reported as that failure.
+		projection := core.NewUnbounded[ProjectionRequest]()
+		projErr := errors.New("projection replay failed")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if req, ok := projection.Recv(context.Background()); ok {
+				req.Reply.Send(projErr)
+			}
+		}()
+		err := awaitProjectionRendezvous(context.Background(), projection, 7)
+		<-done
+		if !errors.Is(err, projErr) || isSyncCancelled(err) {
+			t.Fatalf("projection error = %v, want %v", err, projErr)
+		}
+
+		// Dropped reply stays reported as ErrChannelClosed.
+		projectionDrop := core.NewUnbounded[ProjectionRequest]()
+		doneDrop := make(chan struct{})
+		go func() {
+			defer close(doneDrop)
+			if req, ok := projectionDrop.Recv(context.Background()); ok {
+				req.Reply.Drop()
+			}
+		}()
+		err = awaitProjectionRendezvous(context.Background(), projectionDrop, 8)
+		<-doneDrop
+		if !errors.Is(err, ErrChannelClosed) || isSyncCancelled(err) {
+			t.Fatalf("dropped rendezvous error = %v, want ErrChannelClosed", err)
+		}
+
+		// Cancelled wait while the actor has not answered returns SyncCancelled.
+		projectionCancel := core.NewUnbounded[ProjectionRequest]()
+		ctx, cancel := context.WithCancel(context.Background())
+		received := make(chan struct{})
+		release := make(chan struct{})
+		doneCancel := make(chan struct{})
+		go func() {
+			defer close(doneCancel)
+			if req, ok := projectionCancel.Recv(context.Background()); ok {
+				close(received)
+				<-release
+				req.Reply.Drop()
+			}
+		}()
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- awaitProjectionRendezvous(ctx, projectionCancel, 9)
+		}()
+		<-received
+		cancel()
+		select {
+		case err = <-errCh:
+		case <-time.After(5 * time.Second):
+			close(release)
+			<-doneCancel
+			t.Fatal("awaitProjectionRendezvous did not return after cancel")
+		}
+		close(release)
+		<-doneCancel
+		if !isSyncCancelled(err) {
+			t.Fatalf("cancelled rendezvous error = %v, want SyncCancelled", err)
+		}
+	})
+
+	t.Run("relaySource Read distinguishes cancellation from relay rejection", func(t *testing.T) {
+		// Preempted in-flight ReadSyncRange returns SyncCancelled.
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, "session-live-sync-cancel")
+		requestSeen := make(chan struct{})
+		peerDone := make(chan struct{})
+		go func() {
+			defer close(peerDone)
+			defer workerEnd.Close()
+			_, _ = bufio.NewReader(workerEnd).ReadBytes('\n')
+			close(requestSeen)
+			_, _ = io.Copy(io.Discard, workerEnd)
+		}()
+		source := &relaySource{client: client, prepareID: "prep-1"}
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := source.Read(ctx, "fields.json", 0, 4)
+			errCh <- err
+		}()
+		<-requestSeen
+		cancel()
+		var err error
+		select {
+		case err = <-errCh:
+		case <-time.After(5 * time.Second):
+			client.Close()
+			<-peerDone
+			t.Fatal("relaySource.Read did not return after cancel")
+		}
+		client.Close()
+		<-peerDone
+		if !isSyncCancelled(err) {
+			t.Fatalf("cancelled relaySource.Read error = %v, want SyncCancelled", err)
+		}
+
+		// A peer rejection stays a relay error rather than SyncCancelled.
+		controller2, workerEnd2 := net.Pipe()
+		client2 := duplexRelayClient(controller2, "session-live-sync-reject")
+		peerDone2 := make(chan struct{})
+		go func() {
+			defer close(peerDone2)
+			defer workerEnd2.Close()
+			line, readErr := bufio.NewReader(workerEnd2).ReadBytes('\n')
+			if readErr != nil {
+				return
+			}
+			var req core.RelayRequestEnvelope
+			if err := req.UnmarshalJSON(line); err != nil {
+				return
+			}
+			reply := core.RelayResponseEnvelope{
+				RequestID:       req.RequestID,
+				ProtocolVersion: req.ProtocolVersion,
+				Body: core.RelayResponseBodyError{
+					Error: core.NewRelayProtocolError(core.RelayErrorCodeInvalidRequest, "missing staging", false, nil),
+				},
+			}
+			encoded, err := core.SerdeJSON(reply)
+			if err != nil {
+				return
+			}
+			_, _ = workerEnd2.Write(append(encoded, '\n'))
+		}()
+		source2 := &relaySource{client: client2, prepareID: "prep-2"}
+		_, err = source2.Read(context.Background(), "fields.json", 0, 4)
+		client2.Close()
+		<-peerDone2
+		if err == nil || isSyncCancelled(err) || !strings.Contains(err.Error(), "missing staging") {
+			t.Fatalf("rejected relaySource.Read error = %v, want missing staging", err)
+		}
+	})
 }
