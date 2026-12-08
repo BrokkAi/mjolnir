@@ -229,6 +229,20 @@ enum Mutant {
     /// A step that failed (a refused install, a request that never reached the
     /// worker) leaves the delivery pending instead of ending it.
     FailedDeliveryStaysPending,
+    /// A pass takes its targets from the channel, ahead of the publication the
+    /// registry judges its registration against (round 3 of the review).
+    PassReadsNewerPublication,
+    /// An unreadable profile login replaces the delivery entry and with it the
+    /// saved rejected install.
+    UnreadableClearsMismatch,
+    /// A pass registers for a session it no longer holds when the registry has
+    /// no entry for it.
+    EmptyEntrySkipsTheRule,
+    /// A pass changes a session's delivery entry whoever it belongs to.
+    SettleUnconditionally,
+    /// #1837: a pass skips a session that takes no login from its profile
+    /// without settling the delivery entry it holds for another profile.
+    SkipWithoutSettling,
     /// 7deb0633d: a publication under another profile does not count.
     OtherProfileViewIgnored,
     /// 3df2924ed: a pass delivers the reading it already has, not the newest
@@ -278,8 +292,8 @@ enum Life {
     Live,
     Parked,
     /// Now under another profile, one that syncs no login file: nothing of
-    /// this profile's pass reaches it, and the other profile's registers
-    /// nothing for it.
+    /// this profile's pass reaches it, and the other profile's pass settles
+    /// its delivery entry.
     Moved,
     Closed,
 }
@@ -325,6 +339,8 @@ struct Worker {
     installed_since_failure: bool,
     /// The worker restarted since it last accepted a prompt.
     restarted: bool,
+    /// The next install does not take.
+    alter_next: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -333,6 +349,8 @@ struct Reading {
     locked: bool,
     /// The failure whose pass took it.
     cause: Option<(u8, u8)>,
+    /// The profile's login could not be read.
+    error: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -363,6 +381,13 @@ struct Pass {
     pinned: Option<Reading>,
     cause_ordinal: u8,
     outcome: Option<Outcome>,
+    /// The sessions the pass took from the published list when it started.
+    targets: [bool; S],
+    /// Each target's generation, as the publication the pass took it from
+    /// says.
+    stamps: [u8; S],
+    /// The pass has read the login and registered its deliveries.
+    registered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -374,7 +399,14 @@ enum DState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Deliv {
     fp: u16,
+    /// The profile whose pass registered it: 0 is this one, 1 the one the
+    /// session moved to.
+    owner: u8,
+    /// The generation of the target the pass registered it for.
+    stamp: u8,
     state: DState,
+    /// What the worker read back from a rejected install of this login.
+    mismatch: Option<Snap>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -440,6 +472,7 @@ const IDLE_JOB: Job = Job {
         login: None,
         locked: false,
         cause: None,
+        error: false,
     },
     sess: None,
     unchanged: true,
@@ -464,6 +497,15 @@ struct Daemon {
     /// Passes of the profile that run at once: the coordinator spawns each
     /// queued pass as its own task.
     passes: [Option<Pass>; 2],
+    /// Each session's target generation in the consumed publication, the one
+    /// copy the registry judges every change against.
+    stamp: [u8; S],
+    /// The newest publication changed this session's target in place, rather
+    /// than dropping the session from the list or adding it back.
+    retargeted: [bool; S],
+    /// The newest published generation: the channel, ahead of the consumed one
+    /// while the coordinator has not yet consumed it.
+    channel: [u8; S],
     /// A pass's job that waits for the session's previous job (the session's
     /// deliveries run one at a time).
     waiting: [Option<u8>; S],
@@ -510,6 +552,9 @@ struct Budget {
     moves: u8,
     parks: u8,
     refresh: u8,
+    alter: u8,
+    unreadable: u8,
+    retarget: u8,
     failures: u8,
 }
 
@@ -534,6 +579,9 @@ impl Budget {
             moves: 0,
             parks: 0,
             refresh: 0,
+            alter: 0,
+            unreadable: 0,
+            retarget: 0,
             failures: 0,
         }
     }
@@ -553,6 +601,12 @@ struct Events {
     retried_into_busy: bool,
     stale_wake: bool,
     job_looped: bool,
+    registered_for_a_departed_target: bool,
+    repeated_rejected_install: bool,
+    /// The login a worker rejected, as it read back, and the generation of the
+    /// session's target when it did, while the daemon that
+    /// learned of it still runs.
+    rejected: Option<(u16, Snap, u8)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -560,6 +614,8 @@ struct State {
     canon: Snap,
     valid_from: u8,
     renewing: bool,
+    /// The profile's login cannot be read.
+    unreadable: bool,
     daemon: Daemon,
     workers: [Worker; S],
     flights: [Option<Flight>; S],
@@ -571,6 +627,10 @@ struct State {
 enum Action {
     /// A pass starts. The flag says the read took the native login lock.
     Start(Trigger, bool),
+    /// A pass reads the login and registers its deliveries.
+    Register(usize),
+    /// The profile a session moved to registers a delivery for it.
+    QRegister(usize),
     JobStart(usize),
     /// The job sends its next request; the flag says the worker refuses it.
     Send(usize, bool),
@@ -588,6 +648,16 @@ enum Action {
     HoldOn(usize),
     HoldOff(usize),
     WorkerRefresh(usize),
+    /// The worker's next install does not take.
+    AlterInstall(usize),
+    /// The session's target changes within the profile (its configuration or
+    /// route is published anew).
+    Retarget(usize),
+    /// The coordinator consumes the newest publication of a session's target.
+    Consume(usize),
+    /// The profile's login cannot be read, or can be again.
+    LoginUnreadable,
+    LoginReadable,
     LeaseBegin(usize),
     LeaseEnd(usize),
     OpBegin(usize, Op),
@@ -615,11 +685,18 @@ struct Delivery {
     faulty_second: bool,
     /// The oldest access token the provider still accepts at the start.
     valid_from: u8,
-    /// The proposed fix for the pending delivery a Move leaves behind: leaving
-    /// the profile ends the session's delivery entry.
-    move_clears_delivery: bool,
+    /// Periodic passes after a renewal or a daemon start.
+    ticks: u8,
+    /// The coordinator consumes a publication after it appears: a pass can
+    /// take its targets while the channel is ahead of the consumed copy.
+    lagging: bool,
     /// How many passes of the profile may run at once.
     max_passes: usize,
+    /// A pass takes its targets when it starts and registers its deliveries
+    /// after reading the login: a separate step, in which the session can move.
+    split_start: bool,
+    /// The profile a session moves to registers a pending delivery for it.
+    q_registers: bool,
     /// A renewal is already running at the start: the provider has rotated
     /// the token and the new login is not yet written.
     renewing: bool,
@@ -654,8 +731,11 @@ impl Delivery {
             faulty: sessions,
             faulty_second: false,
             valid_from: 1,
-            move_clears_delivery: false,
+            lagging: false,
             max_passes: 1,
+            ticks: TICKS,
+            split_start: false,
+            q_registers: false,
             renewing: false,
             failed_at_start: false,
             cancelled_at_start: false,
@@ -679,6 +759,22 @@ impl Delivery {
     /// The person cancelled after the failure, so the worker owes no retry.
     fn cancelled(mut self) -> Self {
         self.cancelled_at_start = true;
+        self
+    }
+
+    fn split_registration(mut self) -> Self {
+        self.split_start = true;
+        self.q_registers = true;
+        self
+    }
+
+    fn lagging_consume(mut self) -> Self {
+        self.lagging = true;
+        self
+    }
+
+    fn ticks(mut self, ticks: u8) -> Self {
+        self.ticks = ticks;
         self
     }
 
@@ -754,6 +850,63 @@ impl Delivery {
         // The provider refuses the profile's current login.
         model.valid_from = 2;
         model
+    }
+
+    /// A session moves to another profile while a pass of this one, which
+    /// took the session as a target, is still reading the login. The other
+    /// profile has registered its own delivery by the time the pass registers.
+    fn stale_pass(mutant: Mutant) -> Self {
+        Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.ops = 1;
+                b.moves = 1;
+            },
+        )
+        .renewed()
+        .split_registration()
+    }
+
+    /// The worker's install does not take, and a pass cannot
+    /// read the profile's login before the next one can.
+    fn mismatch(mutant: Mutant) -> Self {
+        Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.alter = 1;
+                b.unreadable = 1;
+            },
+        )
+        .renewed()
+        .ticks(3)
+    }
+
+    /// A session's target is published anew while the worker's install does not
+    /// take and the coordinator has not yet consumed the publication: passes
+    /// that start in the gap register and record against the consumed copy.
+    fn lagging(mutant: Mutant) -> Self {
+        Self::scenario(
+            mutant,
+            HarnessKind::Claude,
+            1,
+            Some(full(1)),
+            [Self::stripped(1), None],
+            |b| {
+                b.alter = 1;
+                b.retarget = 1;
+            },
+        )
+        .renewed()
+        .lagging_consume()
+        .ticks(3)
     }
 
     /// A renewal fans out to two sessions that are reconciled concurrently,
@@ -964,6 +1117,7 @@ impl Delivery {
             retried: 0,
             installed_since_failure: false,
             restarted: false,
+            alter_next: false,
         }
     }
 
@@ -1121,7 +1275,7 @@ impl Delivery {
         });
     }
 
-    fn end_delivery(&self, s: &mut State, i: usize, requested: Option<u16>) {
+    fn end_delivery(&self, s: &mut State, i: usize, requested: Option<u16>, pass_stamp: u8) {
         let now = s
             .daemon
             .published
@@ -1130,6 +1284,13 @@ impl Delivery {
             && now == requested
             && let Some(delivery) = s.daemon.delivery[i]
             && delivery.fp == requested.expect("checked")
+            && self.entry_update(
+                s,
+                i,
+                DeliveryChange::Conclude,
+                Some((delivery.owner, delivery.stamp)),
+                pass_stamp,
+            ) == EntryUpdate::Replace
         {
             s.daemon.delivery[i] = Some(Deliv {
                 state: DState::Concluded { confirmed: false },
@@ -1139,24 +1300,189 @@ impl Delivery {
     }
 
     /// `RejectedLogins::start_delivery`, for the pass's reading.
-    fn begin_delivery(&self, s: &mut State, i: usize) {
+    fn begin_delivery(&self, s: &mut State, i: usize, pass_stamp: u8) {
         let Some(reading) = s.daemon.published else {
             return;
         };
+        if reading.error {
+            // The pass could not read the login. It records that on its own
+            // entry and keeps what the entry saved (a rejected install). The
+            // mutant replaces the entry, as a settlement does.
+            if self.mutant == Mutant::UnreadableClearsMismatch {
+                s.daemon.delivery[i] = Some(Deliv {
+                    fp: 0,
+                    owner: 0,
+                    stamp: pass_stamp,
+                    state: DState::Concluded { confirmed: false },
+                    mismatch: None,
+                });
+            } else if let Some(delivery) = s.daemon.delivery[i]
+                && self.entry_update(
+                    s,
+                    i,
+                    DeliveryChange::Conclude,
+                    Some((delivery.owner, delivery.stamp)),
+                    pass_stamp,
+                ) == EntryUpdate::Replace
+            {
+                s.daemon.delivery[i] = Some(Deliv {
+                    state: DState::Concluded { confirmed: false },
+                    ..delivery
+                });
+            }
+            return;
+        }
         let Some(fingerprint) = self.delivery_fp(&reading) else {
             return;
         };
         let held = s.daemon.view[i].and_then(|view| view.held);
         let confirmed = self.mutant != Mutant::RegistrationIgnoresView
             && held == reading.login.map(|login| login.g);
+        // A login the worker rejected is not sent again while the worker's
+        // copy is what it read back: the entry is kept.
+        if !confirmed
+            && s.daemon.delivery[i].is_some_and(|delivery| {
+                delivery.owner == 0
+                    && delivery.stamp == pass_stamp
+                    && delivery.fp == fingerprint
+                    && delivery.mismatch.is_some()
+            })
+        {
+            return;
+        }
         s.daemon.delivery[i] = Some(Deliv {
             fp: fingerprint,
+            owner: 0,
+            stamp: pass_stamp,
+            mismatch: None,
             state: if confirmed {
                 DState::Concluded { confirmed: true }
             } else {
                 DState::Pending
             },
         });
+    }
+
+    /// `delivery_entry_update` for a pass of this profile (0) at generation
+    /// `pass_stamp` and the entry the session has, `(owner, stamp)`, with the
+    /// consumed publication as the model has it: a Live session is this
+    /// profile's, a Moved one the other's, any other is not a target, each at
+    /// the consumed generation.
+    fn entry_update(
+        &self,
+        s: &State,
+        i: usize,
+        change: DeliveryChange,
+        entry: Option<(u8, u8)>,
+        pass_stamp: u8,
+    ) -> EntryUpdate {
+        let (zero, one) = (0u8, 1u8);
+        let consumed = u64::from(s.daemon.stamp[i]);
+        let current = match s.workers[i].life {
+            Life::Live => CurrentTarget::Target(Stamped {
+                target: &zero,
+                generation: consumed,
+            }),
+            Life::Moved => CurrentTarget::Target(Stamped {
+                target: &one,
+                generation: consumed,
+            }),
+            Life::Parked | Life::Closed => CurrentTarget::NotTarget,
+        };
+        let pass = Stamped {
+            target: &zero,
+            generation: u64::from(pass_stamp),
+        };
+        if self.mutant == Mutant::SettleUnconditionally {
+            return delivery_entry_update(change, Some(pass), CurrentTarget::Unknown, pass);
+        }
+        let owner = entry.map(|(owner, _)| owner);
+        let entry = entry
+            .zip(owner.as_ref())
+            .map(|((_, stamp), owner)| Stamped {
+                target: owner,
+                generation: u64::from(stamp),
+            });
+        delivery_entry_update(change, entry, current, pass)
+    }
+
+    /// The pass's generation of a session's target.
+    fn pass_stamp(&self, s: &State, pass: u8, i: usize) -> u8 {
+        s.daemon.passes[usize::from(pass)]
+            .as_ref()
+            .map_or(0, |pass| pass.stamps[i])
+    }
+
+    /// The session's target changed in the published list.
+    fn target_changed(&self, s: &mut State, i: usize) {
+        s.daemon.channel[i] += 1;
+        if !self.lagging {
+            self.consume(s, i);
+        }
+    }
+
+    /// The coordinator consumes the newest publication of a session's target:
+    /// the one copy moves on, and the entry of the target that left ends.
+    fn consume(&self, s: &mut State, i: usize) {
+        let old = s.daemon.stamp[i];
+        s.daemon.stamp[i] = s.daemon.channel[i];
+        // The coordinator concludes the old target's entry only when the
+        // session's target changed in place: a session that dropped out of the
+        // list (a Move holds it) and came back is not compared with the target
+        // it had.
+        let in_place = std::mem::take(&mut s.daemon.retargeted[i]);
+        if in_place
+            && let Some(delivery) = s.daemon.delivery[i]
+            && delivery.owner == 0
+            && delivery.stamp == old
+        {
+            s.daemon.delivery[i] = Some(Deliv {
+                state: DState::Concluded { confirmed: false },
+                ..delivery
+            });
+        }
+    }
+
+    /// The pass registers its deliveries and queues its jobs.
+    fn register_pass(&self, s: &mut State, slot: usize) {
+        let Some(pass) = s.daemon.passes[slot].as_mut() else {
+            return;
+        };
+        pass.registered = true;
+        let targets = pass.targets;
+        let stamps = pass.stamps;
+        let slot = u8::try_from(slot).expect("slot");
+        for (i, taken) in targets.iter().enumerate().take(self.sessions) {
+            if !taken {
+                continue;
+            }
+            let entry = s.daemon.delivery[i].map(|delivery| (delivery.owner, delivery.stamp));
+            // The rule decides with no entry as well: a target that is no
+            // longer the session's current one registers nothing. The mutant
+            // skips it when the registry is empty.
+            let allowed = (entry.is_none() && self.mutant == Mutant::EmptyEntrySkipsTheRule)
+                || self.entry_update(s, i, DeliveryChange::Register, entry, stamps[i])
+                    == EntryUpdate::Replace;
+            if allowed {
+                // A registration for a target that is no longer the
+                // session's current one is stale.
+                if s.workers[i].life != Life::Live {
+                    s.ev.registered_for_a_departed_target = true;
+                }
+                self.begin_delivery(s, i, stamps[i]);
+            }
+            if s.daemon.jobs[i].phase == JPhase::Idle {
+                s.daemon.jobs[i] = Job {
+                    phase: JPhase::Queued,
+                    pass: slot,
+                    ..IDLE_JOB
+                };
+            } else {
+                // The session's earlier delivery finishes first.
+                s.daemon.waiting[i] = Some(slot);
+            }
+        }
+        self.end_pass_if_done(s);
     }
 
     /// The login the pass's readings were taken of, as the daemon's registry
@@ -1179,12 +1505,14 @@ impl Delivery {
             Concl::Renewed => LoginConclusion::Renewed,
             Concl::Unrefused => LoginConclusion::Unrefused(String::new()),
         });
-        let delivery = d.delivery[i].map(|delivery| match delivery.state {
-            DState::Pending => LoginDeliveryState::Pending,
-            DState::Concluded { .. } => LoginDeliveryState::Concluded {
-                reason: String::new(),
-            },
-        });
+        let delivery = d.delivery[i]
+            .filter(|delivery| delivery.owner == 0)
+            .map(|delivery| match delivery.state {
+                DState::Pending => LoginDeliveryState::Pending,
+                DState::Concluded { .. } => LoginDeliveryState::Concluded {
+                    reason: String::new(),
+                },
+            });
         let view = d.view[i]
             .filter(|view| !(self.mutant == Mutant::OtherProfileViewIgnored && view.moved));
         let held = view.and_then(|view| view.held).map(tok_ref);
@@ -1351,7 +1679,8 @@ impl Delivery {
                 self.mark_confirmed(s, i);
             }
         } else if !(failed && self.mutant == Mutant::FailedDeliveryStaysPending) {
-            self.end_delivery(s, i, job.req_fp);
+            let pass_stamp = self.pass_stamp(s, job.pass, i);
+            self.end_delivery(s, i, job.req_fp, pass_stamp);
         }
         s.daemon.reported[i] = if failed { Report::Failed } else { Report::Done };
         if let Some(pass) = s.daemon.passes[usize::from(job.pass)].as_mut()
@@ -1397,7 +1726,10 @@ impl Delivery {
                 .iter()
                 .any(|job| job.phase != JPhase::Idle && job.pass == slot_id)
                 || s.daemon.waiting.contains(&Some(slot_id));
-            if s.daemon.passes[slot].is_none() || busy {
+            let unregistered = s.daemon.passes[slot]
+                .as_ref()
+                .is_some_and(|pass| !pass.registered);
+            if s.daemon.passes[slot].is_none() || busy || unregistered {
                 continue;
             }
             let pass = s.daemon.passes[slot].take().expect("checked");
@@ -1572,6 +1904,14 @@ impl Delivery {
                     incoming_snap
                 };
                 let incoming = login_of(kind, &incoming_snap);
+                // A login the worker rejected is not sent again while the session's
+                // target is the generation it was rejected at, and the worker's
+                // copy is what it read back.
+                if s.ev.rejected.is_some_and(|(fp, read_back, generation)| {
+                    Some(fp) == job.req_fp && read_back == held && generation == s.daemon.stamp[i]
+                }) {
+                    s.ev.repeated_rejected_install = true;
+                }
                 let current = (
                     snapshot(kind, held),
                     held.map(|l| bytes(kind, l)).unwrap_or_default().to_vec(),
@@ -1589,6 +1929,15 @@ impl Delivery {
                         s.ev.regressed = true;
                     }
                     s.workers[i].held = incoming;
+                    if s.workers[i].alter_next {
+                        // The install did not take: it reads back as the
+                        // previous generation.
+                        s.workers[i].alter_next = false;
+                        s.workers[i].held = incoming.map(|login| Login {
+                            g: login.g.saturating_sub(1).max(1),
+                            ..login
+                        });
+                    }
                     if s.workers[i].failed.is_some() && self.mutant == Mutant::RetryOnlyOnInstall {
                         s.workers[i].installed_since_failure = true;
                     }
@@ -1612,6 +1961,16 @@ impl Delivery {
         let job = s.daemon.jobs[i];
         match flight.next {
             Next::State => {
+                // The worker's copy is the one a rejected install read back
+                // as: the same login is not sent again.
+                if s.daemon.delivery[i].is_some_and(|delivery| {
+                    delivery.owner == 0
+                        && Some(delivery.fp) == job.req_fp
+                        && delivery.mismatch == Some(flight.snap)
+                }) {
+                    self.finish(s, i, Finish::Failed);
+                    return;
+                }
                 s.daemon.jobs[i].sess = flight.snap;
                 let job = s.daemon.jobs[i];
                 let step = self.step(&job, |_| LoginStepInput::Observed);
@@ -1619,6 +1978,28 @@ impl Delivery {
             }
             Next::Push => {
                 let step = self.step(&job, |_| LoginStepInput::Installed(flight.snap));
+                if step == LoginStep::Done(LoginEnd::PushMismatch)
+                    && let Some(fp) = job.req_fp
+                {
+                    s.ev.rejected = Some((fp, flight.snap, self.pass_stamp(s, job.pass, i)));
+                }
+                if step == LoginStep::Done(LoginEnd::PushMismatch)
+                    && let Some(delivery) = s.daemon.delivery[i]
+                    && Some(delivery.fp) == job.req_fp
+                    && self.entry_update(
+                        s,
+                        i,
+                        DeliveryChange::Conclude,
+                        Some((delivery.owner, delivery.stamp)),
+                        self.pass_stamp(s, job.pass, i),
+                    ) == EntryUpdate::Replace
+                {
+                    s.daemon.delivery[i] = Some(Deliv {
+                        state: DState::Concluded { confirmed: false },
+                        mismatch: Some(flight.snap),
+                        ..delivery
+                    });
+                }
                 self.advance(s, i, step);
             }
             Next::Pull => {
@@ -1653,6 +2034,7 @@ impl Delivery {
                         login: s.canon,
                         locked: false,
                         cause: None,
+                        error: false,
                     });
                     s.daemon.pulled = true;
                 }
@@ -1737,11 +2119,15 @@ impl Model for Delivery {
             canon: self.canon,
             valid_from: self.valid_from,
             renewing: self.renewing,
+            unreadable: false,
             daemon: Daemon {
                 published: None,
                 passes: [None, None],
                 waiting: [None; S],
-                ticks: TICKS,
+                stamp: [0; S],
+                channel: [0; S],
+                retargeted: [false; S],
+                ticks: self.ticks,
                 owed: [false; S],
                 wake: [false; S],
                 pulled: false,
@@ -1795,8 +2181,19 @@ impl Model for Delivery {
                 out.push(Action::Start(Trigger::Renewed, false));
             }
         }
+        for (slot, pass) in d.passes.iter().enumerate() {
+            if pass.as_ref().is_some_and(|pass| !pass.registered) {
+                out.push(Action::Register(slot));
+            }
+        }
         for i in 0..self.sessions {
             let w = &s.workers[i];
+            if self.q_registers
+                && w.life == Life::Moved
+                && d.delivery[i].is_none_or(|delivery| delivery.owner != 1)
+            {
+                out.push(Action::QRegister(i));
+            }
             // Jobs and their requests.
             match d.jobs[i].phase {
                 JPhase::Queued => out.push(Action::JobStart(i)),
@@ -1850,6 +2247,15 @@ impl Model for Delivery {
                     out.push(Action::WorkerRefresh(i));
                 }
             }
+            if b.retarget > 0 && self.fault_on(i) && w.alive && w.life == Life::Live {
+                out.push(Action::Retarget(i));
+            }
+            if d.channel[i] != d.stamp[i] {
+                out.push(Action::Consume(i));
+            }
+            if b.alter > 0 && self.fault_on(i) && w.alive && w.life == Life::Live && !w.alter_next {
+                out.push(Action::AlterInstall(i));
+            }
             if w.hold {
                 out.push(Action::HoldOff(i));
             }
@@ -1895,6 +2301,12 @@ impl Model for Delivery {
                 out.push(Action::WorkerRecover(i));
             }
         }
+        if b.unreadable > 0 && !s.unreadable {
+            out.push(Action::LoginUnreadable);
+        }
+        if s.unreadable {
+            out.push(Action::LoginReadable);
+        }
         if !s.renewing && s.canon.is_some() {
             if b.renew > 0 {
                 out.push(Action::RenewBegin);
@@ -1931,9 +2343,10 @@ impl Model for Delivery {
                     _ => None,
                 };
                 let reading = Reading {
-                    login: s.canon,
+                    login: if s.unreadable { None } else { s.canon },
                     locked,
                     cause,
+                    error: s.unreadable,
                 };
                 if self.mutant != Mutant::PassReusesStaleReading || s.daemon.published.is_none() {
                     s.daemon.published = Some(reading);
@@ -1947,33 +2360,52 @@ impl Model for Delivery {
                     .iter()
                     .position(Option::is_none)
                     .expect("a free pass slot");
+                let mut targets = [false; S];
+                for (i, target) in targets.iter_mut().enumerate().take(self.sessions) {
+                    let wanted = match trigger {
+                        Trigger::Wake(only) => usize::from(only) == i,
+                        _ => true,
+                    };
+                    *target = wanted && self.eligible(&s.workers[i]);
+                }
+                // The pass takes its targets, and their generations, from the
+                // publication the registry holds; the mutant reads the channel,
+                // which can be ahead of it.
+                let stamps = if self.mutant == Mutant::PassReadsNewerPublication {
+                    s.daemon.channel
+                } else {
+                    s.daemon.stamp
+                };
                 s.daemon.passes[slot] = Some(Pass {
                     trigger,
                     pinned: cause.map(|_| reading),
                     cause_ordinal: cause.map_or(0, |(_, ordinal)| ordinal),
                     outcome: None,
+                    targets,
+                    stamps,
+                    registered: false,
                 });
-                let slot = u8::try_from(slot).expect("slot");
-                for i in 0..self.sessions {
-                    let wanted = match trigger {
-                        Trigger::Wake(only) => usize::from(only) == i,
-                        _ => true,
-                    };
-                    if wanted && self.eligible(&s.workers[i]) {
-                        self.begin_delivery(&mut s, i);
-                        if s.daemon.jobs[i].phase == JPhase::Idle {
-                            s.daemon.jobs[i] = Job {
-                                phase: JPhase::Queued,
-                                pass: slot,
-                                ..IDLE_JOB
-                            };
-                        } else {
-                            // The session's earlier delivery finishes first.
-                            s.daemon.waiting[i] = Some(slot);
-                        }
-                    }
+                if !self.split_start {
+                    self.register_pass(&mut s, slot);
                 }
-                self.end_pass_if_done(&mut s);
+            }
+            Action::QRegister(i) => {
+                s.daemon.delivery[i] = Some(Deliv {
+                    fp: 0,
+                    owner: 1,
+                    stamp: s.daemon.stamp[i],
+                    state: DState::Pending,
+                    mismatch: None,
+                });
+            }
+            Action::Register(slot) => {
+                if s.daemon.passes[slot]
+                    .as_ref()
+                    .is_none_or(|pass| pass.registered)
+                {
+                    return None;
+                }
+                self.register_pass(&mut s, slot);
             }
             Action::JobStart(i) => {
                 let w = s.workers[i].clone();
@@ -2005,7 +2437,7 @@ impl Model for Delivery {
                     self.end_pass_if_done(&mut s);
                     return Some(s);
                 }
-                let Some(published) = s.daemon.published else {
+                let Some(published) = s.daemon.published.filter(|reading| !reading.error) else {
                     s.daemon.jobs[i].phase = JPhase::Ready(Next::State);
                     self.finish(&mut s, i, Finish::Failed);
                     return Some(s);
@@ -2192,8 +2624,23 @@ impl Model for Delivery {
                 let g = held.g.max(s.canon.map_or(0, |login| login.g)) + 1;
                 s.workers[i].held = Some(full(g));
                 s.valid_from = g;
-                s.daemon.ticks = TICKS;
+                s.daemon.ticks = self.ticks;
             }
+            Action::Retarget(i) => {
+                s.budget.retarget -= 1;
+                s.daemon.retargeted[i] = true;
+                self.target_changed(&mut s, i);
+            }
+            Action::Consume(i) => self.consume(&mut s, i),
+            Action::AlterInstall(i) => {
+                s.budget.alter -= 1;
+                s.workers[i].alter_next = true;
+            }
+            Action::LoginUnreadable => {
+                s.budget.unreadable -= 1;
+                s.unreadable = true;
+            }
+            Action::LoginReadable => s.unreadable = false,
             Action::LeaseBegin(i) => {
                 s.budget.leases -= 1;
                 s.workers[i].leased = true;
@@ -2214,6 +2661,7 @@ impl Model for Delivery {
                         w.life = Life::Closed;
                         w.alive = false;
                         w.held = None;
+                        self.target_changed(&mut s, i);
                         // The registry forgets a session that no longer exists.
                         Self::drop_view(&mut s, i);
                         s.daemon.owed[i] = false;
@@ -2229,13 +2677,18 @@ impl Model for Delivery {
                             s.budget.moves -= 1;
                             w.life = Life::Moved;
                             s.daemon.owed[i] = false;
-                            if self.move_clears_delivery {
+                            self.target_changed(&mut s, i);
+                            // The other profile's pass settles the session's
+                            // delivery entry (`settle_delivery`); the mutant
+                            // skips the session without settling it.
+                            if self.mutant != Mutant::SkipWithoutSettling {
                                 s.daemon.delivery[i] = None;
                             }
                         } else {
                             // The target list changes: the session is wanted
                             // again.
                             s.daemon.wake[i] = true;
+                            self.target_changed(&mut s, i);
                         }
                     }
                     Op::None => return None,
@@ -2247,6 +2700,7 @@ impl Model for Delivery {
                 w.life = Life::Parked;
                 w.alive = false;
                 Self::drop_view(&mut s, i);
+                self.target_changed(&mut s, i);
             }
             Action::Wake(i) => {
                 let canon = s.canon;
@@ -2264,6 +2718,7 @@ impl Model for Delivery {
                 }
                 s.daemon.wake[i] = true;
                 self.release(&mut s, i);
+                self.target_changed(&mut s, i);
             }
             Action::RenewBegin => {
                 s.budget.renew -= 1;
@@ -2274,7 +2729,7 @@ impl Model for Delivery {
                 s.renewing = false;
                 s.canon = Some(full(s.valid_from));
                 s.daemon.sync_now = true;
-                s.daemon.ticks = TICKS;
+                s.daemon.ticks = self.ticks;
             }
             Action::Revoke => {
                 s.budget.revoke -= 1;
@@ -2299,13 +2754,20 @@ impl Model for Delivery {
             }
             Action::DaemonCrash => {
                 s.budget.crash -= 1;
+                s.ev.rejected = None;
+                let channel = s.daemon.channel;
                 let d = &mut s.daemon;
                 let refusals = d.refusal;
                 *d = Daemon {
                     published: None,
                     passes: [None, None],
                     waiting: [None; S],
-                    ticks: TICKS,
+                    // The new coordinator consumes the publication as it
+                    // stands.
+                    stamp: channel,
+                    channel,
+                    retargeted: [false; S],
+                    ticks: self.ticks,
                     owed: [false; S],
                     wake: [false; S],
                     pulled: false,
@@ -2360,6 +2822,13 @@ impl Model for Delivery {
             ),
             Property::always("a_job_settles_without_looping", |_, s: &State| {
                 !s.ev.job_looped
+            }),
+            Property::always(
+                "a_pass_registers_nothing_for_a_target_the_session_has_left",
+                |_, s: &State| !s.ev.registered_for_a_departed_target,
+            ),
+            Property::always("a_rejected_install_is_not_sent_again", |_, s: &State| {
+                !s.ev.repeated_rejected_install
             }),
             Property::always("a_retry_waits_for_the_gate", |_, s: &State| {
                 !s.ev.retried_into_busy
@@ -2485,7 +2954,7 @@ impl Model for Delivery {
                 }) || !crate::model_check::is_terminal(m, s)
             }),
             // The same, for a child whose session moved to another profile
-            // after its turn failed (a known defect, #1837).
+            // after its turn failed (#1837).
             Property::always("a_moved_childs_wait_ends", |m: &Delivery, s: &State| {
                 (0..m.sessions).all(|i| {
                     s.workers[i].life != Life::Moved
@@ -2550,6 +3019,26 @@ impl Model for Delivery {
                     })
                 },
             ),
+            Property::sometimes(
+                "a_pass_outlives_its_sessions_profile",
+                |m: &Delivery, s: &State| {
+                    s.daemon.passes.iter().flatten().any(|pass| {
+                        !pass.registered
+                            && (0..m.sessions)
+                                .any(|i| pass.targets[i] && s.workers[i].life == Life::Moved)
+                    })
+                },
+            ),
+            Property::sometimes(
+                "a_rejected_install_is_remembered",
+                |m: &Delivery, s: &State| {
+                    (0..m.sessions)
+                        .any(|i| s.daemon.delivery[i].is_some_and(|d| d.mismatch.is_some()))
+                },
+            ),
+            Property::sometimes("an_unreadable_login_is_read", |_, s: &State| {
+                s.daemon.published.is_some_and(|reading| reading.error)
+            }),
             Property::sometimes("two_passes_run_at_once", |_, s: &State| {
                 s.daemon.passes.iter().flatten().count() == 2
             }),
@@ -2622,10 +3111,8 @@ mod tests {
 
     /// Properties that production does not satisfy yet; each has a known-defect
     /// test below.
-    const KNOWN_DEFECTS: &[&str] = &[
-        "a_moved_childs_wait_ends",
-        "a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view",
-    ];
+    const KNOWN_DEFECTS: &[&str] =
+        &["a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view"];
 
     /// The reachability witnesses a scenario must reach, besides its faults.
     fn required_witnesses(name: &str) -> &'static [&'static str] {
@@ -2646,7 +3133,13 @@ mod tests {
             "pull" => &["a_pulled_login_is_adopted"],
             "race" => &[],
             "overlap" => &["two_passes_run_at_once"],
+            "stale_pass" => &["a_pass_outlives_its_sessions_profile"],
+            "mismatch" => &[
+                "a_rejected_install_is_remembered",
+                "an_unreadable_login_is_read",
+            ],
             "configure" => &["a_worker_retries_its_failed_turn"],
+            "lagging" => &["a_rejected_install_is_remembered"],
             _ => &[],
         }
     }
@@ -2715,6 +3208,21 @@ mod tests {
     #[test]
     fn login_delivery_machine_race_scenario() {
         check_scenario("race", Delivery::race);
+    }
+
+    #[test]
+    fn login_delivery_machine_lagging_scenario() {
+        check_scenario("lagging", Delivery::lagging);
+    }
+
+    #[test]
+    fn login_delivery_machine_mismatch_scenario() {
+        check_scenario("mismatch", Delivery::mismatch);
+    }
+
+    #[test]
+    fn login_delivery_machine_stale_pass_scenario() {
+        check_scenario("stale_pass", Delivery::stale_pass);
     }
 
     #[test]
@@ -2820,6 +3328,12 @@ mod tests {
         login_delivery_machine_mutant_no_view_means_no_publication: (Mutant::NoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"),
         login_delivery_machine_mutant_stale_reread_session: (Mutant::StaleRereadSession, "race", "a_job_settles_without_looping"),
         login_delivery_machine_mutant_desired_keeps_refresh_token: (Mutant::DesiredKeepsRefreshToken, "renewal", "no_claude_copy_carries_a_refresh_token"),
+        login_delivery_machine_mutant_other_profile_view_ignored: (Mutant::OtherProfileViewIgnored, "profile_move", "a_moved_childs_wait_ends"),
+        login_delivery_machine_mutant_pass_reads_newer_publication: (Mutant::PassReadsNewerPublication, "lagging", "a_rejected_install_is_not_sent_again"),
+        login_delivery_machine_mutant_unreadable_clears_mismatch: (Mutant::UnreadableClearsMismatch, "mismatch", "a_rejected_install_is_not_sent_again"),
+        login_delivery_machine_mutant_empty_entry_skips_the_rule: (Mutant::EmptyEntrySkipsTheRule, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
+        login_delivery_machine_mutant_settle_unconditionally: (Mutant::SettleUnconditionally, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"),
+        login_delivery_machine_mutant_skip_without_settling: (Mutant::SkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"),
         login_delivery_machine_mutant_pinned_login_delivered: (Mutant::PinnedLoginDelivered, "overlap", "a_refusal_is_never_of_a_replaced_login"),
         login_delivery_machine_mutant_pass_reuses_stale_reading: (Mutant::PassReusesStaleReading, "renewal", "sessions_hold_the_newest_login_or_report_a_failure"),
         login_delivery_machine_mutant_worker_installs_unconditionally: (Mutant::WorkerInstallsUnconditionally, "race", "a_push_never_regresses_a_worker"),
@@ -2845,6 +3359,9 @@ mod tests {
             "failure" => Delivery::failure,
             "refusal" => Delivery::refusal,
             "overlap" => Delivery::overlap,
+            "stale_pass" => Delivery::stale_pass,
+            "mismatch" => Delivery::mismatch,
+            "lagging" => Delivery::lagging,
             "withdrawal" => Delivery::withdrawal,
             "configure" => Delivery::configure,
             "pull" => Delivery::pull,
@@ -2870,21 +3387,6 @@ mod tests {
         );
     }
 
-    /// 7deb0633d: a publication under another profile is a publication. Run
-    /// on the variant that ends a moved session's delivery, which the known
-    /// defect below leaves open.
-    #[test]
-    fn login_delivery_machine_other_profile_view_mutant() {
-        let mut model = Delivery::profile_move(Mutant::OtherProfileViewIgnored);
-        model.move_clears_delivery = true;
-        println!(
-            "OtherProfileViewIgnored: {:?}",
-            run(model)
-                .assert_any_discovery("a_moved_childs_wait_ends")
-                .into_actions()
-        );
-    }
-
     /// 1b0779596: with no refusal ever concluded, the registry never records
     /// one. The property is a reachability witness, so the mutant makes it
     /// unreachable.
@@ -2899,14 +3401,10 @@ mod tests {
     /// reason.
     const NO_MUTANT: &[(&str, &str)] = &[];
 
-    /// Mutants listed above, by the property each breaks (the moved child's
-    /// wait is covered by `OtherProfileViewIgnored`).
+    /// Mutants listed above, by the property each breaks.
     #[test]
     fn login_delivery_machine_every_property_has_a_mutant_a_known_defect_or_a_reason() {
-        let covered = |name: &str| {
-            MUTANTS.iter().any(|(_, _, property)| *property == name)
-                || name == "a_moved_childs_wait_ends"
-        };
+        let covered = |name: &str| MUTANTS.iter().any(|(_, _, property)| *property == name);
         for property in Delivery::renewal(Mutant::None).properties() {
             if matches!(property.expectation, stateright::Expectation::Sometimes) {
                 continue;
@@ -2921,27 +3419,7 @@ mod tests {
         }
     }
 
-    // #1837, found by the model: a child's session that moves to another profile
-    // while a delivery for its old profile is pending keeps that delivery
-    // entry, because only a sync pass of the new profile replaces it
-    // (`RejectedLogins::begin_delivery`, which skips a profile that syncs no
-    // login file), and `failure_verdict` reads the entry for the failed turn's
-    // profile, so the parent's wait on the child never ends.
-    #[test]
-    fn login_delivery_machine_known_defect_a_pending_delivery_outlives_a_move() {
-        let model = Delivery::profile_move(Mutant::None);
-        println!(
-            "pending delivery outlives a move: {:?}",
-            run(model.clone())
-                .assert_any_discovery("a_moved_childs_wait_ends")
-                .into_actions()
-        );
-        let mut fixed = model;
-        fixed.move_clears_delivery = true;
-        run(fixed).assert_no_discovery("a_moved_childs_wait_ends");
-    }
-
-    // Found by the model: any failed step of a delivery (a lost or refused
+    // #1838, a known limit: any failed step of a delivery (a lost or refused
     // reply, a dead connection) concludes the delivery as "not delivered", but
     // the worker may already hold the renewed login, and its view lags until
     // its next publication. In that window the parent reads `Unrefused` for a
