@@ -1040,7 +1040,12 @@ jobs:
         run: |
           set -euo pipefail
           gh auth status --hostname github.com
-          gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true' | grep -Fx true
+          # An Actions installation token does not expose user-style repository
+          # push metadata on the repository object; the installation's own
+          # repository list reports the permissions it actually publishes with.
+          gh api installation/repositories --paginate \
+            --jq '.repositories[] | select(.full_name == env.GITHUB_REPOSITORY) | .permissions.push == true' |
+            grep -Fx true
 
       - name: Stage preflight evidence
         if: inputs.preflight_tag
