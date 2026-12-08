@@ -157,6 +157,10 @@ func (m hbFinishWhen[S, A]) Properties() []ModelProperty[S] {
 	return modelKeepNamed(m.Model.Properties(), m.names...)
 }
 
+// AllProperties is the properties of the model the search ran on, before the
+// filter, as Rust's checker.model().properties() lists them.
+func (m hbFinishWhen[S, A]) AllProperties() []ModelProperty[S] { return m.Model.Properties() }
+
 func (m hbFinishWhen[S, A]) ValueKey(state S) any { return modelIdentity(m.Model, state) }
 
 func (m hbFinishWhen[S, A]) WithinBoundary(state S) bool { return withinBoundary(m.Model, state) }
@@ -172,7 +176,11 @@ func hbCheckUntil[S, A any](model Model[S, A], names []string) *ModelChecker[S, 
 // assert_fault_witnesses).
 func hbAssertFaultWitnesses[S, A any](t *testing.T, checker *ModelChecker[S, A]) {
 	t.Helper()
-	for _, property := range checker.model.Properties() {
+	properties := checker.model.Properties()
+	if all, ok := checker.model.(interface{ AllProperties() []ModelProperty[S] }); ok {
+		properties = all.AllProperties()
+	}
+	for _, property := range properties {
 		if property.Expectation != ModelSometimes {
 			continue
 		}
