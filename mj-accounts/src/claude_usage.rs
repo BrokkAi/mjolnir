@@ -272,7 +272,39 @@ async fn query_with_runtime(
         .timeout(USAGE_TIMEOUT)
         .build()
         .map_err(|error| ClaudeUsageError::Query(error.to_string()))?;
-    let credentials = read_credentials(&home).await?;
+    // The slot's owner reads the stored login: it alone classifies it, so a
+    // sign-out seen here ends the refusal record, and a read that fails keeps
+    // it. It also renews a login that expired, so the probe acts only on what
+    // the owner returned.
+    let found = renew_login(
+        &LoginSource::File { home: home.clone() },
+        Reason::Usage {
+            rejected_token: None,
+        },
+        mj_core::clock::epoch_millis(),
+        environment.clone(),
+        executor.clone(),
+        &launcher,
+        crate::upgrade::gate(),
+    )
+    .await?;
+    let credentials = match found {
+        Found::Renewed { credentials, .. }
+        | Found::Current { credentials, .. }
+        | Found::NotRefreshable { credentials } => credentials,
+        Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
+        Found::Deferred => {
+            return Err(ClaudeUsageError::Refresh(
+                "the login renewal waits for the daemon handoff".into(),
+            ));
+        }
+        Found::Refused(kind) => {
+            return Err(ClaudeUsageError::RefreshRefused(
+                kind,
+                kind.describe().to_owned(),
+            ));
+        }
+    };
     match oauth_access_token(&credentials, mj_core::clock::epoch_millis()) {
         Ok(token) => match query_api(&client, usage_url, token, &credentials).await {
             Err(ClaudeUsageError::LoginExpired) if oauth_has_refresh_token(&credentials) => {
@@ -289,27 +321,8 @@ async fn query_with_runtime(
             }
             result => result,
         },
-        Err(ClaudeUsageError::LoginExpired) if oauth_has_refresh_token(&credentials) => {
-            refresh_and_retry(
-                &client,
-                usage_url,
-                home,
-                environment,
-                executor,
-                None,
-                launcher,
-            )
-            .await
-        }
         Err(error) => Err(error),
     }
-}
-
-async fn read_credentials(home: &std::path::Path) -> Result<Value, ClaudeUsageError> {
-    let credentials = tokio::fs::read(home.join(".credentials.json"))
-        .await
-        .map_err(|_| ClaudeUsageError::NotSignedIn)?;
-    serde_json::from_slice(&credentials).map_err(|_| ClaudeUsageError::NotSignedIn)
 }
 
 async fn query_api(
@@ -491,8 +504,9 @@ async fn refresh_and_retry(
     let credentials = match found {
         Found::Renewed { credentials, .. } => credentials,
         // Not due after all: another process replaced the login first.
-        Found::Current { .. } => read_credentials(&home).await?,
-        Found::NotRefreshable => {
+        Found::Current { credentials, .. } => credentials,
+        Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
+        Found::NotRefreshable { .. } => {
             return Err(ClaudeUsageError::Refresh(
                 "the login has no refresh token to renew".into(),
             ));
@@ -593,8 +607,8 @@ pub async fn refresh_grant_if_due(
     )
     .await?;
     Ok(match found {
-        Found::NotRefreshable => GrantRefresh::NotRefreshable,
-        Found::Current { due_at_ms } => GrantRefresh::Current { due_at_ms },
+        Found::NotSignedIn | Found::NotRefreshable { .. } => GrantRefresh::NotRefreshable,
+        Found::Current { due_at_ms, .. } => GrantRefresh::Current { due_at_ms },
         Found::Deferred => GrantRefresh::Deferred,
         Found::Refused(kind) => GrantRefresh::Refused { kind },
         Found::Renewed {
@@ -621,9 +635,17 @@ enum Reason<'a> {
 
 /// What the renewal owner found.
 enum Found {
-    NotRefreshable,
+    /// The login is confirmed missing: a sign-out, which ends the slot's
+    /// refusal record.
+    NotSignedIn,
+    /// This process cannot renew the login (no refresh token, or no expiry to
+    /// go by). It is the login as the owner read it.
+    NotRefreshable {
+        credentials: Value,
+    },
     Current {
         due_at_ms: i64,
+        credentials: Value,
     },
     Deferred,
     Renewed {
@@ -808,7 +830,7 @@ async fn renew_slot(
         Some(credentials) => credentials,
         None => {
             slot.set_refused(None);
-            return Ok(Found::NotRefreshable);
+            return Ok(Found::NotSignedIn);
         }
     };
     // Every decision is judged at the moment of the read it uses, after the
@@ -830,10 +852,17 @@ async fn renew_slot(
     };
     let first = facts(&credentials, first_ms, refused());
     match refresh_decision(rule, &first, first_ms, Admission::Open, None) {
-        RefreshDecision::Wait { due_at_ms: None } => return Ok(Found::NotRefreshable),
+        RefreshDecision::Wait { due_at_ms: None } => {
+            return Ok(Found::NotRefreshable { credentials });
+        }
         RefreshDecision::Wait {
             due_at_ms: Some(due_at_ms),
-        } => return Ok(Found::Current { due_at_ms }),
+        } => {
+            return Ok(Found::Current {
+                due_at_ms,
+                credentials,
+            });
+        }
         RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind())),
         // A usage request takes a login it can use as it finds it.
         RefreshDecision::Reuse => {
@@ -870,14 +899,18 @@ async fn renew_slot(
     let Some(active) = source.read_stored().await? else {
         // Signed out while this check waited for the lock.
         slot.set_refused(None);
-        return Ok(Found::NotRefreshable);
+        return Ok(Found::NotSignedIn);
     };
     // The waits for the slot and for the lock took time: the reread login is
     // judged at the moment it was read, not at the moment the check began.
     let locked_ms = clock.now();
     let locked = facts(&active, locked_ms, refused());
     match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
-        RefreshDecision::Wait { .. } => return Ok(Found::NotRefreshable),
+        RefreshDecision::Wait { .. } => {
+            return Ok(Found::NotRefreshable {
+                credentials: active,
+            });
+        }
         // Another daemon or Claude Code renewed it while this one waited.
         RefreshDecision::Reuse => {
             return Ok(Found::Renewed {
@@ -2492,6 +2525,24 @@ Last 7d · 5966 requests · 78 sessions
         std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
         assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
         assert_eq!(executor.starts.lock().unwrap().len(), 4);
+        // The usage probe is the only one to see a sign-out between scheduled
+        // checks: it reads the login through the same owner, which ends the
+        // record, so the restored grant is tried once.
+        std::fs::remove_file(&marker).unwrap();
+        let probed = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            "http://127.0.0.1:1/unused",
+            Arc::new(executor.clone()),
+        )
+        .await;
+        assert!(
+            matches!(probed, Err(ClaudeUsageError::NotSignedIn)),
+            "{probed:?}"
+        );
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 5);
     }
 
     /// A server error, a DNS failure or a refused connection is not the
