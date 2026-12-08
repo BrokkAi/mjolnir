@@ -30,6 +30,10 @@ func (b *terminalRecorder) note(format string, args ...any) {
 	b.calls.Add(fmt.Sprintf(format, args...))
 }
 
+func (b *terminalRecorder) TerminalRefreshImportedSession(ctx context.Context) {
+	b.note("refresh_imported_session")
+}
+
 func (b *terminalRecorder) TerminalInterruptAll(ctx context.Context, sessionID string) (client.InterruptAllResult, error) {
 	b.note("interrupt_all(%s)", sessionID)
 	return client.InterruptAllResult{Requested: 2}, nil
