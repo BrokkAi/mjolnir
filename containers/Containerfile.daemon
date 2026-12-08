@@ -85,10 +85,6 @@ RUN set -eu \
     && rm -rf target
 
 FROM ${BASE_IMAGE}
-# jq and ripgrep are not daemon dependencies, but sessions on localhost run
-# inside this image and agents assume both exist: the bundled mj skill pipes
-# `mj --json` output through jq, and shell habits reach for rg. Keep them out of
-# the build stage above, which only needs musl-tools.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         awscli \
@@ -99,14 +95,12 @@ RUN apt-get update \
         gh \
         git \
         gzip \
-        jq \
         libatomic1 \
         libgcc-s1 \
         libstdc++6 \
         openssh-client \
         podman-remote \
         procps \
-        ripgrep \
         rsync \
         tar \
         tmux \
