@@ -71,6 +71,28 @@ func optionalValue(value *string) any {
 	return *value
 }
 
+// loadedTurnProfile is what `load_session_turn_profile_model` answers: the
+// profile a turn ran on and its model, when the turn stored a selection.
+type loadedTurnProfile struct {
+	profile string
+	model   *string
+	found   bool
+}
+
+// reportCoversRecovery is whether the child's report already answers the turn
+// a quota recovery waits on, so the recovery is not what the parent sees.
+func reportCoversRecovery(progress *childProgress, recovery *core.QuotaRecovery) bool {
+	switch selection := progress.reportView.(type) {
+	case childReportSelectionSelected:
+		return selection.value != nil && selection.value.Handback != nil &&
+			selection.value.Turn.CommandID == recovery.CompletedCommandID
+	case childReportSelectionUnloaded:
+		_, delivered := progress.Report.(core.ReportStateDelivered)
+		return delivered
+	}
+	return false
+}
+
 // stringsValue is a `Vec<String>` as `json!` holds it.
 func stringsValue(values []string) []any {
 	items := make([]any, 0, len(values))
