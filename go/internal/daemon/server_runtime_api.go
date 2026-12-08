@@ -310,7 +310,7 @@ func (r *RuntimeState) TryFetchSameHost(ctx context.Context, parent string, sess
 
 // Rust: `ExportRuntime::dashboard_backend`.
 func (r *RuntimeState) DashboardBackend() (server.DashboardBackend, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::dashboard_backend")
+	return r.asDashboardBackend(), true
 }
 
 // Rust: `ExportRuntime::stop_viewer_background_task`.
