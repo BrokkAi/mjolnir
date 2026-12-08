@@ -2138,6 +2138,30 @@ Last 7d · 5966 requests · 78 sessions
         assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
     }
 
+    /// Wait for something another thread does, for at most 10 s, and fail
+    /// naming it: a regression then fails the test instead of hanging it.
+    async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    /// Releases a parked fake renewal on every exit, a failed assertion
+    /// included: a blocking worker left waiting would hang runtime shutdown
+    /// instead of letting the test fail.
+    struct Release(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            *self.0.0.lock().unwrap_or_else(|error| error.into_inner()) = true;
+            self.0.1.notify_all();
+        }
+    }
+
     /// A `claude auth login` that waits to be released before it fails.
     #[derive(Clone)]
     struct GatedLogin {
@@ -2221,16 +2245,17 @@ Last 7d · 5966 requests · 78 sessions
                 .await
             }
         };
+        let release = Release(executor.released.clone());
         let caller = mj_core::runtime::spawn(renew(executor.clone()));
-        while executor.starts.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_until("the fake renewal never started", || {
+            !executor.starts.lock().unwrap().is_empty()
+        })
+        .await;
         // The caller is dropped while the exchange runs.
         caller.abort();
         assert!(caller.await.unwrap_err().is_cancelled());
         // The exchange still runs, then meets the refusal.
-        *executor.released.0.lock().unwrap() = true;
-        executor.released.1.notify_all();
+        drop(release);
         // The next check waits for the slot, finds the refusal recorded, and
         // sends nothing.
         let found = tokio::time::timeout(Duration::from_secs(10), renew(executor.clone()))
@@ -2327,16 +2352,6 @@ Last 7d · 5966 requests · 78 sessions
             released: Arc::default(),
             starts: Arc::default(),
         };
-        // Releases the parked renewal on every exit, a failed assertion
-        // included: a blocking worker left waiting would hang runtime shutdown
-        // instead of letting the test fail.
-        struct Release(Arc<(Mutex<bool>, std::sync::Condvar)>);
-        impl Drop for Release {
-            fn drop(&mut self) {
-                *self.0.0.lock().unwrap_or_else(|error| error.into_inner()) = true;
-                self.0.1.notify_all();
-            }
-        }
         let release = Release(executor.released.clone());
         let holder = {
             let home = home.path().to_path_buf();
@@ -2356,9 +2371,10 @@ Last 7d · 5966 requests · 78 sessions
                 .await
             })
         };
-        while executor.starts.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_until("the fake renewal never started", || {
+            !executor.starts.lock().unwrap().is_empty()
+        })
+        .await;
         let (usage_url, server_state, server) = spawn_usage_server(false).await;
         let client = reqwest::Client::new();
         let request = refresh_and_retry(
@@ -2927,7 +2943,10 @@ Last 7d · 5966 requests · 78 sessions
         let first = mj_core::runtime::spawn(async move {
             query_with(first_home, HashMap::new(), &first_url, first_executor).await
         });
-        started_rx.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), started_rx)
+            .await
+            .expect("the fake renewal never started")
+            .unwrap();
         let second = query_with(
             home.path().to_path_buf(),
             HashMap::new(),
@@ -3082,7 +3101,10 @@ Last 7d · 5966 requests · 78 sessions
         let task = mj_core::runtime::spawn(async move {
             query_with(path, HashMap::new(), "http://127.0.0.1:1/unused", executor).await
         });
-        started_rx.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), started_rx)
+            .await
+            .expect("the fake renewal never started")
+            .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let lock = home.path().join(".oauth_refresh.lock");
