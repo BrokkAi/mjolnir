@@ -155,7 +155,18 @@ func (c *OnceCell[T]) GetOrInit(ctx context.Context, init func(ctx context.Conte
 		running := make(chan struct{})
 		c.running = running
 		c.mu.Unlock()
-		result, completed := init(ctx)
+		return c.initialize(ctx, running, init)
+	}
+}
+
+// initialize runs init as the cell's one initializer, whose claim is running.
+// The cell is released and the waiters woken on every exit, a panic in init
+// included: tokio drops the abandoned initializer's permit, so the cell stays
+// empty for the next caller rather than blocking everyone.
+func (c *OnceCell[T]) initialize(ctx context.Context, running chan struct{}, init func(ctx context.Context) (value T, completed bool)) (T, bool) {
+	var result T
+	completed := false
+	defer func() {
 		c.mu.Lock()
 		c.running = nil
 		if completed {
@@ -163,6 +174,7 @@ func (c *OnceCell[T]) GetOrInit(ctx context.Context, init func(ctx context.Conte
 		}
 		close(running)
 		c.mu.Unlock()
-		return result, completed
-	}
+	}()
+	result, completed = init(ctx)
+	return result, completed
 }

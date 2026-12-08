@@ -400,6 +400,8 @@ type ResumeDialog struct {
 }
 
 // HistoryLoad is the dialog's request for stopped sessions.
+//
+//sumtype:decl
 type HistoryLoad interface {
 	isHistoryLoad()
 }
@@ -462,6 +464,8 @@ func resumeHistoryFrom(answer client.ResumeCandidates) ResumeHistory {
 
 // WikiSearchState keeps prior rows while visibly refreshing the same query
 // after a sync.
+//
+//sumtype:decl
 type WikiSearchState interface {
 	isWikiSearchState()
 }
@@ -489,6 +493,8 @@ func wikiSearchStateStatus(state WikiSearchState) (client.WikiStatus, bool) {
 
 // LiveSearchState is the live conversation search for the dialog's query.
 // The sets hold matching session ids (Rust's BTreeSet<String>).
+//
+//sumtype:decl
 type LiveSearchState interface {
 	isLiveSearchState()
 }

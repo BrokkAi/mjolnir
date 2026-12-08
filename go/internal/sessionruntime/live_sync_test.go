@@ -25,7 +25,7 @@ import (
 // liveSyncMirrorDir is a session mirror directory under a session-mirrors root.
 func liveSyncMirrorDir(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "session-mirrors", "session")
+	path := filepath.Join(writableTempDir(t), "session-mirrors", "session")
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestLiveSyncPublishesNativeOnlyGeneration(t *testing.T) {
 }
 
 func TestLiveSyncFirstGenerationSyncsAncestorEntries(t *testing.T) {
-	data := t.TempDir()
+	data := writableTempDir(t)
 	root := filepath.Join(data, "session-mirrors")
 	session := filepath.Join(root, "session")
 	var synced []string

@@ -91,6 +91,8 @@ func (s *indexSet) UnmarshalJSON(data []byte) error {
 
 // fieldValue is the local answer to one field. Each variant is held by
 // pointer so it can be edited in place.
+//
+//sumtype:decl
 type fieldValue interface{ isFieldValue() }
 
 // fieldValueText carries user-authored form text; across a binary upgrade

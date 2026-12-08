@@ -4,12 +4,26 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+//sumtype:decl
 type plan interface{ isPlan() }
 
 type planObsolete struct{}
@@ -36,10 +50,28 @@ func (planPending) isPlan()  {}
 func (planWait) isPlan()     {}
 func (planMove) isPlan()     {}
 
+// startMove starts the Move of a quota stop and takes ownership of the
+// admission it is given: it releases it when the Move no longer needs it.
 type startMove = func(context.Context, core.MoveSessionRequest, string, core.QuotaMoveContinuation, *core.UpgradeWork) (core.MoveOutcome, error)
 
 func eligibleDestinations(config *core.Config, source string, harness core.HarnessKind, model string, candidates []accounts.SubagentCandidate, now int64) []accounts.SubagentCandidate {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs eligible_destinations")
+	return slices.DeleteFunc(candidates, func(c accounts.SubagentCandidate) bool {
+		if c.ProfileID == source || c.Harness != harness {
+			return true
+		}
+		continuity, err := config.NativeContinuity(harness, source, c.ProfileID)
+		if err != nil || !continuity {
+			return true
+		}
+		if !slices.ContainsFunc(c.Choices.Models, func(choice core.SessionConfigChoice) bool { return choice.Value == model }) {
+			return true
+		}
+		if _, unhealthy := c.Unhealthy[model]; unhealthy {
+			return true
+		}
+		_, ineligible := accounts.Ineligibility(&c, model, now)
+		return ineligible
+	})
 }
 
 type destinationCandidate struct {
@@ -48,16 +80,64 @@ type destinationCandidate struct {
 }
 
 // Rust: `AsRef::as_ref`.
-func (d *destinationCandidate) AsRef() *accounts.ScheduledCandidate {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs DestinationCandidate::as_ref")
+func (d *destinationCandidate) AsScheduledCandidate() *accounts.ScheduledCandidate {
+	return &d.scheduled
 }
 
-func wrapDestinations(candidates []accounts.SubagentCandidate, model string) []destinationCandidate {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs wrap_destinations")
+func wrapDestinations(candidates []accounts.SubagentCandidate, model string) []*destinationCandidate {
+	wrapped := make([]*destinationCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		scheduled := accounts.ScheduledCandidate{
+			ProfileID:         candidate.ProfileID,
+			Harness:           candidate.Harness,
+			Model:             model,
+			Effort:            nil,
+			Quota:             candidate.Quota,
+			MayConsumeCredits: candidate.MayConsumeCredits,
+			CacheIdentity:     candidate.CacheIdentity,
+		}
+		wrapped = append(wrapped, &destinationCandidate{candidate: candidate, scheduled: scheduled})
+	}
+	return wrapped
+}
+
+// chronoMinMs and chronoMaxMs bound the instants chrono's
+// `DateTime::from_timestamp_millis` accepts: its dates run from -262143-01-01
+// to 262143-12-31.
+const (
+	chronoMinMs int64 = -8334601315200000
+	chronoMaxMs int64 = 8210298412799999
+)
+
+// chronoOffset is chrono's `FixedOffset` Display: `+hh:mm`, with `:ss` only
+// when the offset has seconds. `%Z` of a `DateTime<Local>` prints it.
+func chronoOffset(offsetSeconds int) string {
+	sign := '+'
+	if offsetSeconds < 0 {
+		sign, offsetSeconds = '-', -offsetSeconds
+	}
+	seconds := offsetSeconds % 60
+	minutes := offsetSeconds / 60
+	text := fmt.Sprintf("%c%02d:%02d", sign, minutes/60, minutes%60)
+	if seconds != 0 {
+		text += fmt.Sprintf(":%02d", seconds)
+	}
+	return text
 }
 
 func localReset(ms int64) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs local_reset")
+	if ms < chronoMinMs || ms > chronoMaxMs {
+		return "", false
+	}
+	local := time.UnixMilli(ms).In(time.Local)
+	_, offsetSeconds := local.Zone()
+	offset := chronoOffset(offsetSeconds)
+	// `%:z` is the same `+hh:mm` (a chrono offset with seconds drops them).
+	colon := offset
+	if len(colon) > 6 {
+		colon = colon[:6]
+	}
+	return fmt.Sprintf("%s %s (%s)", local.Format("2006-01-02 15:04:05"), offset, colon), true
 }
 
 type resolver = func(context.Context, string, client.ManagedSessionView) (plan, error)
@@ -65,30 +145,442 @@ type resolver = func(context.Context, string, client.ManagedSessionView) (plan, 
 // How far ahead a quota reset may be and still earn an automatic resume.
 const autoresumeHorizonMs int64 = 16 * 60 * 60 * 1000
 
+// saturatingSubInt64 is i64::saturating_sub.
+func saturatingSubInt64(a, b int64) int64 {
+	if b < 0 && a > math.MaxInt64+b {
+		return math.MaxInt64
+	}
+	if b > 0 && a < math.MinInt64+b {
+		return math.MinInt64
+	}
+	return a - b
+}
+
+// checkedMulInt64 is i64::checked_mul.
+func checkedMulInt64(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	product := a * b
+	if product/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
+		return 0, false
+	}
+	return product, true
+}
+
+// checkedAddInt64 is i64::checked_add.
+func checkedAddInt64(a, b int64) (int64, bool) {
+	sum := a + b
+	if (b > 0 && sum < a) || (b < 0 && sum > a) {
+		return 0, false
+	}
+	return sum, true
+}
+
 // Decide the stored deadline and the notice that explains it. A reset beyond
 // the horizon would resume the session against a world that has moved on, so
 // it records the wait rather than scheduling a continuation.
 func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, string) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs deadline")
+	var distant *int64
+	if resetAtMs != nil && saturatingSubInt64(*resetAtMs, nowMs) > autoresumeHorizonMs {
+		distant = resetAtMs
+	}
+	if distant != nil {
+		resetAtMs = nil
+	}
+	var retryAtMs *int64
+	if resetAtMs != nil {
+		if sum, ok := checkedAddInt64(*resetAtMs, 60_000); ok {
+			retryAtMs = &sum
+		}
+	}
+	retryTime, hasRetryTime := "", false
+	if retryAtMs != nil {
+		retryTime, hasRetryTime = localReset(*retryAtMs)
+	}
+	distantTime, hasDistantTime := "", false
+	if distant != nil {
+		distantTime, hasDistantTime = localReset(*distant)
+	}
+	var notice string
+	switch {
+	case hasRetryTime:
+		cached := ""
+		if usedCache {
+			cached = "; using last-known quota reset times"
+		}
+		notice = fmt.Sprintf("Subscription quota reached. Automatically continuing at %s (one minute after reset)%s.", retryTime, cached)
+	case hasDistantTime:
+		notice = fmt.Sprintf("Subscription quota reached. Quota resets at %s, more than %d hours away; no automatic continuation was scheduled because the pending work would likely be stale by then. Resume the session yourself if the work still applies.",
+			distantTime, autoresumeHorizonMs/3_600_000)
+	default:
+		notice = "Subscription quota reached. No reliable reset time is available from the provider, saved quota data, or this message; automatic continuation was not scheduled."
+	}
+	return resetAtMs, retryAtMs, notice
 }
 
 func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs message")
+	turn, found := continuationEndedTurn(snapshot)
+	if !found {
+		return "", false
+	}
+	reply := ""
+	transcript := snapshot.Materialized.Transcript
+	for i := len(transcript) - 1; i >= 0; i-- {
+		item := transcript[i]
+		if item.Position >= turn.CompletedOrdinal {
+			continue
+		}
+		if turn.StartPosition != nil && item.Position < *turn.StartPosition {
+			break
+		}
+		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !agent.Streaming {
+			reply = core.MaterializedChunksText(agent.Chunks)
+			break
+		}
+	}
+	text := reply
+	if turn.Diagnostic != nil {
+		text = fmt.Sprintf("%s\nProvider error: %s", reply, turn.Diagnostic.Message)
+	}
+	// Preserve the whole current message; clipping could turn a quotation into
+	// an apparent provider failure.
+	if strings.TrimSpace(text) != "" && len(text) <= core.AssistantBytes {
+		return text, true
+	}
+	return "", false
 }
 
 // The accounting category recorded when a child was registered (`subtle` vs
 // `straightforward`). Read off the event loop; a child registered by an older
 // writer falls back to its latest recorded turn selection.
 func storedChildCategory(ctx context.Context, id string) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs stored_child_category")
+	type loaded struct {
+		category *string
+		err      error
+	}
+	read, err := core.SpawnBlockingIn(ctx, func() loaded {
+		category, err := store.LoadSubagentCategory(id)
+		return loaded{category, err}
+	}).Join(ctx)
+	if err != nil {
+		slog.Warn("quota Move category lookup task failed", "session", id, "error", err.Error())
+		return "", false
+	}
+	if read.err != nil {
+		slog.Warn("quota Move category lookup failed", "session", id, "error", read.err.Error())
+		return "", false
+	}
+	if read.category == nil {
+		return "", false
+	}
+	return *read.category, true
+}
+
+// spawnBlockingJoin runs work on a blocking task. A task that fails to join
+// is reported under the Rust `.context(...)` text; the work's own error comes
+// back as it is.
+func spawnBlockingJoin[T any](ctx context.Context, joinContext string, work func() (T, error)) (T, error) {
+	type finished struct {
+		value T
+		err   error
+	}
+	joined, err := core.SpawnBlockingIn(ctx, func() finished {
+		value, err := work()
+		return finished{value, err}
+	}).Join(ctx)
+	if err != nil {
+		var zero T
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return zero, err
+		}
+		return zero, fmt.Errorf("%s: %w", joinContext, err)
+	}
+	return joined.value, joined.err
 }
 
 func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView) (plan, error) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs prepare")
+	snapshot := view.Snapshot
+	if snapshot == nil {
+		return nil, errors.New("missing quota snapshot")
+	}
+	turn, found := continuationEndedTurn(snapshot)
+	if !found {
+		return nil, errors.New("missing quota completion")
+	}
+	type sessionFacts struct {
+		profileID  string
+		profile    core.HarnessProfile
+		child      bool
+		ownedChild bool
+		handedBack bool
+	}
+	facts, err := func() (sessionFacts, error) {
+		owner := state.owner()
+		defer state.ownerField.Unlock()
+		current := owner.controller()
+		session, found := current.State.Sessions.Get(id)
+		if !found {
+			return sessionFacts{}, errors.New("session was removed")
+		}
+		profile, found := current.Config.Profiles[session.LastProfile]
+		if !found {
+			return sessionFacts{}, errors.New("profile was removed")
+		}
+		_, child := current.State.Subagents.Get(id)
+		owns, known := current.State.OwnsEnvironment(id)
+		handedBack := false
+		if committed := owner.committed(); committed != nil {
+			if report, reported := committed.SubagentReports.Get(id); reported && report.Handback != nil {
+				handedBack = report.Handback.Answers(turn.Key)
+			}
+		}
+		handedBack = handedBack || slices.ContainsFunc(snapshot.Operational.Get().RecordedHandbacks, func(handback core.SubagentHandback) bool {
+			return handback.Answers(turn.Key)
+		})
+		return sessionFacts{
+			profileID:  session.LastProfile,
+			profile:    profile,
+			child:      child,
+			ownedChild: known && owns && child,
+			handedBack: handedBack,
+		}, nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+	profileID, profile, child, ownedChild, handedBack := facts.profileID, facts.profile, facts.child, facts.ownedChild, facts.handedBack
+	{
+		type provenance struct {
+			turnProfile    string
+			currentProfile string
+			found          bool
+		}
+		read, err := spawnBlockingJoin(ctx, "load quota turn profile", func() (provenance, error) {
+			turnProfile, currentProfile, found, err := store.LoadSessionTurnProfileCurrent(id, turn.Key)
+			return provenance{turnProfile, currentProfile, found}, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if read.found && read.turnProfile != read.currentProfile {
+			slog.Info("quota recovery assessment is obsolete after profile change", "session", id,
+				"turn_profile", read.turnProfile, "current_profile", read.currentProfile)
+			return planObsolete{}, nil
+		}
+	}
+	harness := profile.Kind
+	request, err := spawnBlockingJoin(ctx, "prepare quota request", func() (accounts.QuotaRefreshRequest, error) {
+		directory, err := os.Getwd()
+		if err != nil {
+			directory = "."
+		}
+		return accounts.QuotaRefreshRequestForProfile(profileID, &profile, directory), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	identity := request.CacheIdentity()
+	var observedRead quotaRead
+	var observedErr error
+	if backend := state.quotaReportBackend(); backend == nil {
+		observedErr = errors.New("quota report service is unavailable")
+	} else {
+		observedRead, observedErr = backend.quotaReport(profileID, identity)
+	}
+	// A task that fails to join ends the preparation; a failed read is only
+	// logged and leaves no cached report.
+	type cacheRead struct {
+		quota *client.ProfileQuota
+		err   error
+	}
+	cacheLoaded, err := spawnBlockingJoin(ctx, "read cached quota resets", func() (cacheRead, error) {
+		quota, err := store.LoadQuotaCache(identity)
+		return cacheRead{quota, err}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var observed *client.ProfileQuota
+	var wait *quotaWait
+	if observedErr != nil {
+		slog.Warn("quota report unavailable; consulting last known resets", "session", id, "error", observedErr.Error())
+	} else {
+		switch read := observedRead.(type) {
+		case quotaReadReady:
+			report := read.value
+			if report.Error == nil {
+				observed = &report
+			}
+		case quotaReadPending:
+			pendingWait := read.value
+			wait = &pendingWait
+		}
+	}
+	cached := cacheLoaded.quota
+	if cacheLoaded.err != nil {
+		slog.Warn("quota reset cache unavailable", "session", id, "error", cacheLoaded.err.Error())
+		cached = nil
+	}
+	var windows []client.QuotaWindow
+	if observed != nil {
+		windows = slices.Clone(observed.Windows)
+	}
+	if (observed == nil || !observed.IsUsagePriced()) && cached != nil {
+		accounts.MergeResetWindows(&windows, cached.Windows)
+	}
+	if turn.CompletedAtMs < chronoMinMs || turn.CompletedAtMs > chronoMaxMs {
+		return nil, errors.New("invalid completion timestamp")
+	}
+	now := time.UnixMilli(turn.CompletedAtMs).In(time.Local)
+	var stated *accounts.StatedReset
+	if turn.Diagnostic != nil && turn.Diagnostic.ResetAt != nil {
+		if normalized, ok := accounts.NormalizeResetAt(*turn.Diagnostic.ResetAt, now); ok {
+			stated = &accounts.StatedReset{At: normalized.Unix(), Relative: false}
+		}
+	}
+	if stated == nil {
+		if text, ok := message(snapshot); ok {
+			stated = accounts.MessageReset(text, turn.CompletedAtMs)
+		}
+	}
+	operational := snapshot.Operational.Get()
+	c := &operational.Continuation
+	var consumed *int64
+	if c.QuotaRecovery != nil && c.QuotaRecovery.Submitted && c.QuotaRecovery.ResetAtMs != nil {
+		seconds := *c.QuotaRecovery.ResetAtMs / 1000
+		consumed = &seconds
+	}
+	model := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions).Model
+	windows = slices.DeleteFunc(windows, func(window client.QuotaWindow) bool {
+		return model != nil && !accounts.WindowApplies(&window, *model)
+	})
+	nowMs := core.EpochMillis()
+	reset := accounts.RetryDeadline(windows, stated, nowMs/1000, consumed)
+	if reset == nil && !handedBack && wait != nil {
+		return planPending{value: *wait}, nil
+	}
+	// These are retained poller observations, not a provider query made for
+	// this recovery. Attribute the selected reset after model filtering.
+	usedCache := reset != nil && slices.ContainsFunc(windows, func(window client.QuotaWindow) bool {
+		return window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds == *reset
+	})
+	resetMs, hasResetMs := scaleSeconds(reset)
+	var resetMsPointer *int64
+	if hasResetMs {
+		resetMsPointer = &resetMs
+	}
+	resetAtMs, retryAtMs, notice := deadline(resetMsPointer, nowMs, usedCache)
+	if c.UserCommandID == nil {
+		return nil, errors.New("missing user request")
+	}
+	fallback := core.QuotaRecovery{
+		UserCommandID:      *c.UserCommandID,
+		CompletedCommandID: turn.Key,
+		ProfileID:          profileID,
+		ResetAtMs:          resetAtMs,
+		RetryAtMs:          retryAtMs,
+		Notice:             notice,
+		Submitted:          false,
+	}
+	if child {
+		fallback.ResetAtMs = nil
+		fallback.RetryAtMs = nil
+		if text, ok := localResetOptional(resetMsPointer); ok {
+			fallback.Notice = fmt.Sprintf("Profile %s is out of quota until %s.", fallback.ProfileID, text)
+		} else {
+			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
+		}
+	}
+	var statedAt *int64
+	if stated != nil {
+		statedAt = &stated.At
+	}
+	modelName := ""
+	if model != nil {
+		modelName = *model
+	}
+	if !handedBack && accounts.LongWindowStop(windows, modelName, statedAt, reset, nowMs/1000) {
+		type committedMove struct {
+			operation *core.MoveOperation
+			present   bool
+		}
+		committed := withOwner(state, func(owner *runtimeStateOwner) committedMove {
+			if committed := owner.committed(); committed != nil {
+				return committedMove{operation: committed.Moves.GetShared(id), present: true}
+			}
+			return committedMove{}
+		})
+		operation := committed.operation
+		if !committed.present {
+			operation, err = spawnBlockingJoin(ctx, "load quota Move", func() (*core.MoveOperation, error) {
+				return store.LoadMoveOperation(id)
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		if operation != nil && operation.QuotaStopReason != nil &&
+			operation.SourceProfileID == fallback.ProfileID &&
+			operation.QuotaCompletedCommandID != nil && *operation.QuotaCompletedCommandID == fallback.CompletedCommandID {
+			if operation.IsActive() || operation.AwaitsWorkerReload() {
+				return nil, fmt.Errorf("quota Move %s is still awaiting recovery", operation.OperationID)
+			}
+			if operation.Phase == core.MovePhaseFailed || operation.Phase == core.MovePhaseCancelled {
+				destination := "unknown"
+				if operation.Selection.ProfileID != nil {
+					destination = *operation.Selection.ProfileID
+				}
+				moveError := "Move was cancelled"
+				if operation.Error != nil {
+					moveError = *operation.Error
+				}
+				failure := fmt.Sprintf(" The automatic switch to profile %s after the quota stop failed: %s.",
+					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID))
+				appendBounded(&fallback.Notice, failure)
+				return planWait{value: fallback}, nil
+			}
+		}
+		protocol := uint32(0)
+		if operational.RelayProtocolVersion != nil {
+			protocol = *operational.RelayProtocolVersion
+		}
+		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, true); err != nil {
+			appendBounded(&fallback.Notice, " "+err.Error())
+			return planWait{value: fallback}, nil
+		}
+		if model != nil {
+			moved, err := prepareQuotaMovePlan(ctx, state, id, turn, harness, *model, &fallback, quotaMoveShape{
+				child: child, ownedChild: ownedChild,
+			}, reset, nowMs)
+			if err != nil {
+				return nil, err
+			}
+			if moved != nil {
+				return moved, nil
+			}
+		} else {
+			slog.Warn("quota Move skipped: session model is unknown", "session", id)
+			appendBounded(&fallback.Notice, " Automatic Move was skipped because the session's current model is unknown.")
+		}
+	}
+	if child {
+		appendBounded(&fallback.Notice, " Start a new sub-agent or send again after quota resets.")
+	}
+	return planWait{value: fallback}, nil
+}
+
+// localResetOptional is `reset_ms.and_then(local_reset)`.
+func localResetOptional(resetMs *int64) (string, bool) {
+	if resetMs == nil {
+		return "", false
+	}
+	return localReset(*resetMs)
 }
 
 func preparationRefused(notice *string, session string, profile string, errorArg error, reference string) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs preparation_refused")
+	slog.Info("quota Move preparation refused", "session", session, "profile", profile, "reference", reference, "error", errorArg.Error())
+	appendBounded(notice, fmt.Sprintf(" Automatic Move to profile %s was refused: %s.", profile, publicQuotaFailure(errorArg, reference)))
 }
 
 // The longest notice the worker accepts in a `SetQuotaRecovery` (checked in
@@ -98,14 +590,38 @@ const noticeBytes int = 4096
 // Appends `suffix` to `notice`, cutting the suffix on a character boundary and
 // ending it with an ellipsis when the whole would pass the worker's limit.
 func appendBounded(notice *string, suffix string) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs append_bounded")
+	room := max(noticeBytes-len(*notice), 0)
+	if len(suffix) <= room {
+		*notice += suffix
+		return
+	}
+	keep := floorCharBoundary(suffix, max(room-len(appendBoundedEllipsis), 0))
+	*notice += suffix[:keep]
+	if room >= len(appendBoundedEllipsis) {
+		*notice += appendBoundedEllipsis
+	}
 }
 
 // Nested in `append_bounded` in Rust.
 const appendBoundedEllipsis = "…"
 
+// floorCharBoundary is `str::floor_char_boundary`.
+func floorCharBoundary(text string, index int) int {
+	if index >= len(text) {
+		return len(text)
+	}
+	for index > 0 && !utf8.RuneStart(text[index]) {
+		index--
+	}
+	return index
+}
+
 func cursor(view *client.ManagedSessionView) (core.RelayCursor, error) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs cursor")
+	if view.Snapshot == nil {
+		return core.RelayCursor{}, errors.New("missing relay snapshot")
+	}
+	operational := view.Snapshot.Operational.Get()
+	return core.RelayCursor{Ordinal: operational.LatestOrdinal, Digest: operational.LatestDigest}, nil
 }
 
 type schedule struct {
@@ -123,37 +639,464 @@ const (
 )
 
 func unanswered(env *environment, id string) bool {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs unanswered")
+	schedules := env.schedules.Lock()
+	defer env.schedules.Unlock()
+	saved, found := (*schedules)[id]
+	return found && saved.state != scheduleStateFinished
 }
 
 func finished(env *environment, id string, view *client.ManagedSessionView) bool {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs finished")
+	idForTurn, ok := waitCommandID(view)
+	if !ok {
+		return false
+	}
+	schedules := env.schedules.Lock()
+	defer env.schedules.Unlock()
+	saved, found := (*schedules)[id]
+	return found && saved.state == scheduleStateFinished && saved.commandID == idForTurn
 }
 
 func waitCommandID(view *client.ManagedSessionView) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs wait_command_id")
+	if view.Snapshot == nil {
+		return "", false
+	}
+	turn, ok := continuationEndedTurn(view.Snapshot)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("quota-schedule-%d", turn.CompletedOrdinal), true
 }
 
 func admit(env *environment, id string) (*core.RecoveryAttempt, error) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs admit")
+	attempt, refusal := env.sessionGate.TryStart(id, core.BackgroundWorkQuotaScheduling)
+	if refusal != nil {
+		slog.Info("quota scheduling deferred", "session", id, "holders", debugStringList(refusal.Holders))
+		return nil, fmt.Errorf("quota scheduling deferred by %s", strings.Join(refusal.Holders, ", "))
+	}
+	return attempt, nil
+}
+
+// debugStringList is `{:?}` of a `Vec<String>`.
+func debugStringList(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = core.RustDebugString(value)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 func invalidRequest(errorArg error) bool {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs invalid_request")
+	var refusal sessionruntime.SubmitRefusalCode
+	return errors.As(errorArg, &refusal) && refusal.Code == core.RelayErrorCodeInvalidRequest
 }
 
 func sameWaitFrontier(env *environment, id string, view *client.ManagedSessionView, current *client.ManagedSessionView, recovery *core.QuotaRecovery) bool {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs same_wait_frontier")
+	if !quotaSchedulable(current) {
+		return false
+	}
+	if profile, ok := env.profile(id); !ok || profile != recovery.ProfileID {
+		return false
+	}
+	continuation := current.Snapshot.Operational.Get().Continuation
+	return equalOptions(continuation.UserCommandID, &recovery.UserCommandID) &&
+		equalOptions(continuation.CompletedCommandID, &recovery.CompletedCommandID) &&
+		equalOptions(optionalEvidenceOrdinal(current), optionalEvidenceOrdinal(view))
 }
 
 func wait(ctx context.Context, env *environment, id string, view *client.ManagedSessionView, recovery *core.QuotaRecovery) (*client.ManagedSessionView, error) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs wait")
+	admission, err := admit(env, id)
+	if err != nil {
+		return nil, err
+	}
+	defer admission.Release()
+	handle, err := env.control.WaitForSession(ctx, id, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	current := handle.CurrentView()
+	var scheduled schedule
+	schedules := env.schedules.Lock()
+	previous, hasPrevious := (*schedules)[id]
+	env.schedules.Unlock()
+	if hasPrevious && previous.state != scheduleStateFinished {
+		scheduled = previous
+	} else {
+		if recovery == nil {
+			return nil, errors.New("no unanswered quota Wait")
+		}
+		if finished(env, id, view) {
+			return &current, nil
+		}
+		if current.Snapshot == nil {
+			return nil, errors.New("missing quota snapshot")
+		}
+		c := &current.Snapshot.Operational.Get().Continuation
+		if c.QuotaRecovery != nil && c.QuotaRecovery.CompletedCommandID == recovery.CompletedCommandID {
+			return &current, nil
+		}
+		if !(env.claim(id) == claimAllowed && sameWaitFrontier(env, id, view, &current, recovery)) {
+			return nil, errors.New("quota evidence changed during refresh")
+		}
+		commandID, ok := waitCommandID(view)
+		if !ok {
+			return nil, errors.New("missing quota completion")
+		}
+		expected, err := cursor(&current)
+		if err != nil {
+			return nil, err
+		}
+		recorded := *recovery
+		scheduled = schedule{
+			commandID: commandID,
+			command:   core.RelayCommandSetQuotaRecovery{Expected: expected, Recovery: &recorded},
+			state:     scheduleStateUnconfirmed,
+		}
+	}
+	remember := func() {
+		held := env.schedules.Lock()
+		(*held)[id] = scheduled
+		env.schedules.Unlock()
+	}
+	if admission.Cancelled() {
+		return nil, errors.New("quota scheduling preempted")
+	}
+	if scheduled.state == scheduleStateUnconfirmed {
+		// Keep the exact request until the worker acknowledges or refuses it.
+		remember()
+		_, err := handle.Submit(ctx, scheduled.commandID, scheduled.command)
+		var refused client.Refused
+		switch {
+		case err == nil:
+			scheduled.state = scheduleStateAccepted
+			remember()
+		case invalidRequest(err):
+			slog.Warn("quota command ID explicitly refused; completion will not be resubmitted",
+				"session", id, "command_id", scheduled.commandID, "error", fmt.Sprintf("%+v", err))
+			scheduled.state = scheduleStateFinished
+			remember()
+		case errors.As(err, &refused):
+			slog.Info("quota Wait refused by worker", "session", id, "command_id", scheduled.commandID, "error", err.Error())
+			held := env.schedules.Lock()
+			delete(*held, id)
+			env.schedules.Unlock()
+			currentView := handle.CurrentView()
+			if commandID, ok := waitCommandID(&currentView); !ok || commandID != scheduled.commandID {
+				return &currentView, nil
+			}
+			return nil, err
+		default:
+			return nil, err
+		}
+	}
+	if scheduled.state == scheduleStateAccepted {
+		if err := handle.SyncNow(ctx); err != nil {
+			return nil, err
+		}
+		scheduled.state = scheduleStateFinished
+		remember()
+	}
+	if admission.Cancelled() {
+		return nil, errors.New("quota scheduling preempted")
+	}
+	latest := handle.CurrentView()
+	return &latest, nil
 }
 
+// quotaSchedule takes ownership of work and releases it when it is done with
+// it: at the end of a Wait, or by handing it to the Move that needs it.
 func quotaSchedule(ctx context.Context, env *environment, id string, view client.ManagedSessionView, plan plan, gate *core.Gate, work *core.UpgradeWork) (*client.ManagedSessionView, error) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs schedule")
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			work.Release()
+		}
+	}()
+	var fallback core.QuotaRecovery
+	switch planned := plan.(type) {
+	case planWait:
+		fallback = planned.value
+	case planMove:
+		fallback = planned.fallback
+		destination, reason, reservation := planned.destination, planned.reason, planned.reservation
+		handle, err := env.control.FindSession(ctx, id)
+		if err != nil {
+			reservation.Release()
+			return nil, err
+		}
+		if handle != nil {
+			current := handle.CurrentView()
+			if current.Connected && current.Snapshot != nil &&
+				slices.ContainsFunc(current.Snapshot.Operational.Get().RecordedHandbacks, func(handback core.SubagentHandback) bool {
+					return handback.Answers(fallback.CompletedCommandID)
+				}) {
+				reservation.Release()
+				fallback.ResetAtMs = nil
+				fallback.RetryAtMs = nil
+				return wait(ctx, env, id, &current, &fallback)
+			}
+		}
+		continuation := core.QuotaMoveContinuationPrompt
+		if view.Snapshot != nil && goalResumesAfterQuota(view.Snapshot.Operational.Get()) {
+			continuation = core.QuotaMoveContinuationResumeGoal
+		}
+		reference := planned.request.Preparation.OperationID
+		if work == nil {
+			reservation.Release()
+			return nil, errors.New("missing quota admission")
+		}
+		handedOver = true
+		result, moveErr := env.startQuotaMove(ctx, *planned.request, reason, continuation, work)
+		var recovery *string
+		var failure error
+		switch {
+		case moveErr == nil && result.Outcome == "completed":
+			if reservation != nil {
+				session := id
+				reservation.Commit(&session)
+			}
+			return nil, nil
+		case moveErr == nil && result.Outcome == "interrupted":
+			reservation.Release()
+			slog.Info("quota Move source stop is awaiting recovery", "session", id, "reference", reference)
+			return nil, fmt.Errorf("quota Move %s is awaiting recovery", reference)
+		case moveErr == nil:
+			failure = fmt.Errorf("Move %s: %s", result.Outcome, debugOptionalString(result.Error))
+			recovery = result.Recovery
+		default:
+			failure = moveErr
+		}
+		reservation.Release()
+		slog.Warn("quota Move did not complete", "session", id, "profile", destination, "reference", reference, "error", failure.Error())
+		text := fmt.Sprintf("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
+		if recovery != nil {
+			text += " " + *recovery
+		}
+		if env.childSwitchRuntime != nil {
+			env.childSwitchRuntime.pushNotice(id, text)
+		}
+		appendBounded(&fallback.Notice, " "+text)
+		waited, waitErr := func() (*client.ManagedSessionView, error) {
+			admission, err := gate.EnterUnlessDraining("quota Wait")
+			if err != nil {
+				return nil, err
+			}
+			defer admission.Release()
+			recorded := fallback
+			return wait(ctx, env, id, &view, &recorded)
+		}()
+		// Retry an unanswered exchange, transient refusal/draining, or
+		// temporary worker disconnect; stop only once the session leaves
+		// the source profile or a connected snapshot shows the turn changed.
+		if waitErr != nil && !unanswered(env, id) {
+			sourceMovedOn := false
+			if profile, ok := env.profile(id); !ok || profile != fallback.ProfileID {
+				sourceMovedOn = true
+			} else if found, err := env.control.FindSession(ctx, id); err == nil && found != nil {
+				current := found.CurrentView()
+				sourceMovedOn = current.Connected && !sameWaitFrontier(env, id, &view, &current, &fallback)
+			}
+			if sourceMovedOn {
+				slog.Info("could not record quota Wait after Move", "session", id, "reference", reference, "error", waitErr.Error())
+				return nil, nil
+			}
+		}
+		return waited, waitErr
+	default:
+		panic("quota plan is not ready for submission")
+	}
+	return wait(ctx, env, id, &view, &fallback)
+}
+
+// debugOptionalString is `{:?}` of an `Option<String>`.
+func debugOptionalString(value *string) string {
+	if value == nil {
+		return "None"
+	}
+	return "Some(" + core.RustDebugString(*value) + ")"
 }
 
 func resume(ctx context.Context, env *environment, id string, view *client.ManagedSessionView, clearArg bool) (*client.ManagedSessionView, error) {
-	panic("unported: mj-daemon/src/daemon/continuation/quota.rs resume")
+	admission, err := admit(env, id)
+	if err != nil {
+		return nil, err
+	}
+	defer admission.Release()
+	handle, err := env.control.WaitForSession(ctx, id, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	current := handle.CurrentView()
+	var recovery *core.QuotaRecovery
+	if current.Snapshot != nil {
+		recovery = current.Snapshot.Operational.Get().Continuation.QuotaRecovery
+	}
+	if recovery == nil {
+		return nil, errors.New("quota recovery was cancelled")
+	}
+	var viewRecovery *core.QuotaRecovery
+	if view.Snapshot != nil {
+		viewRecovery = view.Snapshot.Operational.Get().Continuation.QuotaRecovery
+	}
+	if viewRecovery == nil || !reflect.DeepEqual(*viewRecovery, *recovery) {
+		return nil, errors.New("quota recovery changed")
+	}
+	turn, found := continuationEndedTurn(current.Snapshot)
+	if !found {
+		return nil, errors.New("missing blocked turn")
+	}
+	ordinal := turn.CompletedOrdinal
+	var commandID string
+	var command core.RelayCommand
+	if clearArg {
+		expected, err := cursor(&current)
+		if err != nil {
+			return nil, err
+		}
+		commandID = fmt.Sprintf("quota-cancel-%d", ordinal)
+		command = core.RelayCommandSetQuotaRecovery{Expected: expected}
+	} else {
+		profile, hasProfile := env.profile(id)
+		if !(env.claim(id) == claimAllowed && quotaResumable(&current) && hasProfile && profile == recovery.ProfileID) {
+			return nil, errors.New("quota recovery no longer allowed")
+		}
+		// Older workers would take the command for a user's plain resume.
+		if goalResumesAfterQuota(current.Snapshot.Operational.Get()) {
+			// Restarting the goal restarts its own loop; a continuation
+			// prompt would get one turn and leave the goal stopped.
+			commandID = fmt.Sprintf("%s%d", core.QuotaGoalResumePrefix, ordinal)
+			command = core.RelayCommandGoalControl{Action: core.GoalControlActionResume}
+		} else {
+			expected, err := cursor(&current)
+			if err != nil {
+				return nil, err
+			}
+			commandID = core.GeneratedPromptQuotaRetry.CommandID(ordinal)
+			command = core.RelayCommandResumeAfterQuota{Expected: expected, CompletedCommandID: recovery.CompletedCommandID}
+		}
+	}
+	if admission.Cancelled() {
+		return nil, errors.New("quota continuation preempted")
+	}
+	if _, err := handle.Submit(ctx, commandID, command); err != nil {
+		return nil, err
+	}
+	if err := handle.SyncNow(ctx); err != nil {
+		return nil, err
+	}
+	latest := handle.CurrentView()
+	return &latest, nil
+}
+
+// quotaMoveShape is what kind of session a quota Move is for.
+type quotaMoveShape struct {
+	child      bool
+	ownedChild bool
+}
+
+// prepareQuotaMovePlan is the last stage of `prepare`: it looks for another
+// profile of the harness that can take the session over, and returns the
+// Move plan for the first one that agrees. A nil plan means none did and
+// `fallback`'s notice says why.
+func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, turn endedTurn, harness core.HarnessKind, model string, fallback *core.QuotaRecovery, shape quotaMoveShape, reset *int64, nowMs int64) (plan, error) {
+	var candidates []accounts.SubagentCandidate
+	var haveCandidates bool
+	if backend := state.quotaReportBackend(); backend != nil {
+		offered, err := backend.SessionProfileCandidates(ctx)
+		if err != nil {
+			slog.Warn("quota Move candidates unavailable", "session", id, "error", err.Error())
+		} else {
+			candidates, haveCandidates = offered.Offered, true
+		}
+	}
+	if !haveCandidates {
+		return nil, nil
+	}
+	config := withOwner(state, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
+	source := fallback.ProfileID
+	// The reason reads after "because" in the destination's notice.
+	reason := fmt.Sprintf("the quota for profile %s has no known reset time", source)
+	if resetMs, ok := scaleSeconds(reset); ok {
+		if text, ok := localReset(resetMs); ok {
+			reason = fmt.Sprintf("the quota for profile %s resets at %s, more than five hours away", source, text)
+		}
+	}
+	placement := accounts.PlacementTopLevel
+	switch {
+	case shape.ownedChild:
+		placement = accounts.PlacementOrchestrator
+	case shape.child:
+		placement = accounts.PlacementChild
+	}
+	var childKind *core.SubagentKind
+	if shape.child {
+		childKind = withOwner(state, func(owner *runtimeStateOwner) *core.SubagentKind {
+			if record, found := owner.controller().State.Subagents.Get(id); found {
+				return &record.Kind
+			}
+			return nil
+		})
+	}
+	var category string
+	switch {
+	case shape.ownedChild:
+		category = "orchestrator"
+	case shape.child:
+		switch {
+		case childKind != nil && *childKind == core.SubagentKindOracle:
+			category = "oracle"
+		case childKind != nil && *childKind == core.SubagentKindReviewer:
+			category = "reviewer"
+		default:
+			// Preserve the child's registered accounting category
+			// (`subtle` vs `straightforward`) so the reserve check
+			// classifies this Move correctly.
+			category = "straightforward"
+			if stored, ok := storedChildCategory(ctx, id); ok {
+				if trimmed := strings.TrimSpace(stored); trimmed != "" {
+					category = trimmed
+				}
+			}
+		}
+	default:
+		category = "primary"
+	}
+	powerRanking := state.powerRanking.Snapshot()
+	refused := false
+	remaining := wrapDestinations(eligibleDestinations(&config, source, harness, model, candidates, nowMs/1000), model)
+	for len(remaining) > 0 {
+		reservation, err := accounts.DrawAndReserveForSession(state.quotaTelemetry, &remaining, placement, &category, nil, &powerRanking, nowMs/1000, id)
+		if err != nil {
+			return nil, err
+		}
+		if reservation == nil {
+			break
+		}
+		candidate := remaining[0].candidate
+		remaining = remaining[1:]
+		request, err := state.prepareQuotaMove(ctx, id, candidate.ProfileID, fallback)
+		if err == nil {
+			return planMove{
+				request:     &request,
+				destination: candidate.ProfileID,
+				reservation: reservation,
+				reason:      reason,
+				fallback:    *fallback,
+			}, nil
+		}
+		reservation.Release()
+		refused = true
+		preparationRefused(&fallback.Notice, id, candidate.ProfileID, err, fmt.Sprintf("quota-move-prepare-%s-%d", id, turn.CompletedOrdinal))
+	}
+	if !refused {
+		appendBounded(&fallback.Notice, fmt.Sprintf(" No other enabled profile of this harness with quota or paid credits left can take over this session with model %s.", model))
+	}
+	return nil, nil
+}
+
+// scaleSeconds is `reset.and_then(|s| s.checked_mul(1000))`.
+func scaleSeconds(reset *int64) (int64, bool) {
+	if reset == nil {
+		return 0, false
+	}
+	return checkedMulInt64(*reset, 1000)
 }

@@ -198,6 +198,9 @@ pub async fn spawn_session_proxy(
     for name in &spec.env_remove {
         command.env_remove(name);
     }
+    if let Some(socket) = mj_core::targets::ssh_agent::ssh_child_socket(spec) {
+        command.env("SSH_AUTH_SOCK", socket);
+    }
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }

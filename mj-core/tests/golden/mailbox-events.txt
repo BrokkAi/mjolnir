@@ -142,6 +142,16 @@ Your PR #4624 "PR without a known merger" was merged.
 
 Your PR #4625 "Legacy PR without a known merger" was merged.
 
+New issue #1840 matches your GitHub query ghq-1: "Crash when resizing ‹window›"
+You subscribed with gh_subscribe(query: "repo:BrokkAi/mjolnir is:issue label:bug"). Cancel with gh_unsubscribe("ghq-1").
+  > Opened by alice.
+  > The window crashes on resize.
+  > Steps: ‹resize it›.
+
+New PR acme/widgets#77 matches your GitHub query ghq-2: "Speed up the parser"
+You subscribed with gh_subscribe(query: "repo:acme/widgets is:pr label:\"needs review\""). Cancel with gh_unsubscribe("ghq-2").
+  > Opened by bob.
+
 External event:
   > A plain event.
 </untrusted-mailbox-events>

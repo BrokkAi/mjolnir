@@ -938,6 +938,8 @@ func (o *ReplicaReplaceOutcome) UnmarshalJSON(data []byte) error {
 
 // RepositoryMemoryIdentity is internally tagged by "kind" (snake_case variant
 // names). Decode one with UnmarshalRepositoryMemoryIdentity.
+//
+//sumtype:decl
 type RepositoryMemoryIdentity interface {
 	isRepositoryMemoryIdentity()
 }
@@ -1086,6 +1088,8 @@ func RepositoryMemoryIdentityFromRepository(identity RepositoryIdentity) Reposit
 
 // ProjectMemoryIdentity is internally tagged by "kind" (snake_case variant
 // names). Decode one with UnmarshalProjectMemoryIdentity.
+//
+//sumtype:decl
 type ProjectMemoryIdentity interface {
 	isProjectMemoryIdentity()
 }

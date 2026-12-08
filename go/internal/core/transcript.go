@@ -521,6 +521,8 @@ func ToolCallTerminalIDs(call json.RawMessage) []string {
 // item identity and lifecycle remain controller-owned and stable.
 //
 // Serialized internally tagged by "kind". Decode with DecodeTranscriptBody.
+//
+//sumtype:decl
 type TranscriptBody interface {
 	isTranscriptBody()
 }
@@ -663,6 +665,8 @@ func TranscriptBodyRole(body TranscriptBody) TranscriptRole {
 
 // ToolCallDetailResult is the full stored detail of one tool row, or why it
 // is unavailable. Tagged by "status".
+//
+//sumtype:decl
 type ToolCallDetailResult interface {
 	json.Marshaler
 	isToolCallDetailResult()

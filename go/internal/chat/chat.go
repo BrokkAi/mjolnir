@@ -51,6 +51,8 @@ const (
 // BackgroundTaskControl is a control owned by the background-task dialog.
 // The index is only a frame-local form identity; the task's opaque id is
 // what crosses the remote boundary and is retained in pending state.
+//
+//sumtype:decl
 type BackgroundTaskControl interface {
 	isBackgroundTaskControl()
 }
@@ -242,6 +244,8 @@ func (d *ChatElicitationDraft) ReviewerRole() (string, bool) {
 // the caller keep draining a paste burst before it redraws. Every exit
 // reports the ordinal the user has now seen, which becomes the session's read
 // receipt.
+//
+//sumtype:decl
 type ChatEventOutcome interface {
 	isChatEventOutcome()
 }
@@ -292,6 +296,8 @@ func (ChatEventOutcomeQuitDetach) isChatEventOutcome()         {}
 
 // ChatAction is the work one key or pointer event asks the active chat to
 // dispatch.
+//
+//sumtype:decl
 type ChatAction interface {
 	isChatAction()
 }

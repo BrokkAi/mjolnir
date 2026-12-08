@@ -17,6 +17,8 @@ import (
 )
 
 // BoundedFrame is the outcome of reading one frame.
+//
+//sumtype:decl
 type BoundedFrame interface {
 	isBoundedFrame()
 }
@@ -40,6 +42,8 @@ func (BoundedFrameEnd) isBoundedFrame()       {}
 func (BoundedFrameTruncated) isBoundedFrame() {}
 
 // BoundedFrameError is why a frame could not be read.
+//
+//sumtype:decl
 type BoundedFrameError interface {
 	error
 	isBoundedFrameError()

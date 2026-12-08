@@ -19,8 +19,7 @@ pub async fn discover_profile_config(spec: ProfileProbeSpec) -> Result<ProfileCo
     // the account's login environment first so nvm/Homebrew Node installations
     // and the cache root (`HOME` or `XDG_CACHE_HOME`) are visible to the
     // system-or-managed Node decision.
-    let mut environment =
-        mj_harness_install::login_environment::with_overrides(&spec.environment).await?;
+    let mut environment = crate::login_environment::with_overrides(&spec.environment).await?;
     let managed_node = if spec.harness_runtime.may_install()
         && super::harness_launch::needs_node_runtime(spec.harness, &environment).await?
     {
@@ -517,8 +516,10 @@ mod tests {
         // Raw bridge stderr is for the log, never the returned error.
         assert!(!text.contains("ACP bridge stderr"), "{text}");
         assert!(!text.contains("sk-secret-diagnostic"), "{text}");
+        // The runtime may observe the exit itself or see the stream end first;
+        // both reports carry the exit status and must name the bridge.
         assert!(
-            text.contains("ACP bridge exited with exit status: 3"),
+            text.contains("ACP bridge exited") && text.contains("exit status: 3"),
             "{text}"
         );
     }

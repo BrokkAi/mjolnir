@@ -24,6 +24,8 @@ import (
 // including an in-flight tool call: a sealed interface over
 // ProjectMemoryTurnSnapshotBusy, ProjectMemoryTurnSnapshotInSync and
 // ProjectMemoryTurnSnapshotTaken.
+//
+//sumtype:decl
 type ProjectMemoryTurnSnapshotResult interface{ isProjectMemoryTurnSnapshotResult() }
 
 // ProjectMemoryTurnSnapshotBusy: the worker is busy; try later.

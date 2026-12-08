@@ -31,6 +31,8 @@ var RootGroups = []struct {
 // PageRow is a row of a settings page. The first page puts a heading above
 // each group and a blank line between them; every page below it is a plain
 // list.
+//
+//sumtype:decl
 type PageRow interface {
 	isPageRow()
 }
@@ -337,6 +339,8 @@ func ContentsSummary(path []string, value any) (string, bool) {
 }
 
 // RowKind is how a row of a settings page is edited.
+//
+//sumtype:decl
 type RowKind interface {
 	isRowKind()
 }

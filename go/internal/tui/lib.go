@@ -93,6 +93,8 @@ type (
 )
 
 // SessionsRow is one drawn row of the Sessions pane.
+//
+//sumtype:decl
 type SessionsRow interface {
 	isSessionsRow()
 }
@@ -254,6 +256,8 @@ type NotificationCard struct {
 }
 
 // DashboardAction is the work one input asks the controller to run.
+//
+//sumtype:decl
 type DashboardAction interface {
 	isDashboardAction()
 }
@@ -1199,6 +1203,8 @@ var focusOrder = [7]Focus{
 // ModeDashboard when none does. Every variant but ModeDashboard embeds a
 // pointer to its dialog, so `if m, ok := d.mode.(ModeNew); ok {
 // m.NewWizard... }` edits the open dialog in place.
+//
+//sumtype:decl
 type Mode interface {
 	isMode()
 }

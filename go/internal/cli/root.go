@@ -35,6 +35,8 @@ type cli struct {
 
 // command is one `mj` subcommand and its arguments (Rust's Command enum).
 // The variants are the command* types below; plain `mj` has none.
+//
+//sumtype:decl
 type command interface{ isCommand() }
 
 // commandImage is `mj image`: build and inspect project session images
@@ -705,7 +707,7 @@ func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func()
 			value := func(option, name string) (string, bool, error) {
 				if argument == option {
 					if index+1 >= len(raw) {
-						return "", false, &UsageError{Message: fmt.Sprintf("a value is required for '%s <%s>' but none was supplied", option, name), Command: c, noUsage: true}
+						return "", false, &UsageError{Kind: ErrorKindInvalidValue, Message: fmt.Sprintf("a value is required for '%s <%s>' but none was supplied", option, name), Command: c, noUsage: true}
 					}
 					index++
 					return raw[index], true, nil
@@ -719,7 +721,7 @@ func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func()
 				return err
 			} else if ok {
 				if args.launchID != nil {
-					return &UsageError{Message: "the argument '--launch-id <LAUNCH_ID>' cannot be used multiple times", Command: c, noUsage: true}
+					return &UsageError{Kind: ErrorKindArgumentConflict, Message: "the argument '--launch-id <LAUNCH_ID>' cannot be used multiple times", Command: c, noUsage: true}
 				}
 				args.launchID = &text
 				continue
@@ -732,7 +734,7 @@ func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func()
 			}
 			if argument == "--clean-environment" {
 				if args.cleanEnvironment {
-					return &UsageError{Message: "the argument '--clean-environment' cannot be used multiple times", Command: c, noUsage: true}
+					return &UsageError{Kind: ErrorKindArgumentConflict, Message: "the argument '--clean-environment' cannot be used multiple times", Command: c, noUsage: true}
 				}
 				args.cleanEnvironment = true
 				continue
@@ -740,7 +742,7 @@ func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func()
 			switch {
 			case argument == "--exit-dir":
 				if index+1 >= len(raw) {
-					return &UsageError{Message: "a value is required for '--exit-dir <EXIT_DIR>' but none was supplied", Command: c, noUsage: true}
+					return &UsageError{Kind: ErrorKindInvalidValue, Message: "a value is required for '--exit-dir <EXIT_DIR>' but none was supplied", Command: c, noUsage: true}
 				}
 				index++
 				exitDir, seen = raw[index], true
@@ -762,7 +764,7 @@ func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func()
 			missing = append(missing, "<COMMAND>...")
 		}
 		if len(missing) > 0 {
-			return &UsageError{Message: "the following required arguments were not provided:\n  " + strings.Join(missing, "\n  "), Command: c}
+			return &UsageError{Kind: ErrorKindMissingRequiredArgument, Message: "the following required arguments were not provided:\n  " + strings.Join(missing, "\n  "), Command: c}
 		}
 		args.exitDir = exitDir
 		return run()
@@ -785,8 +787,13 @@ func parseCommandLine(args []string) (cli, error) {
 		return cli{}, asUsageError(root, err)
 	}
 	if !ran {
-		// --help or --version answered instead of a command.
-		return cli{}, &UsageError{Message: "the command line asked for help or the version", Command: root, noUsage: true}
+		// --help or --version answered instead of a command; only the root
+		// has a version flag.
+		kind := ErrorKindDisplayHelp
+		if version := root.Flags().Lookup("version"); version != nil && version.Changed {
+			kind = ErrorKindDisplayVersion
+		}
+		return cli{}, &UsageError{Kind: kind, Message: "the command line asked for help or the version", Command: root, noUsage: true}
 	}
 	// A removed command is refused with its replacement; the error names a
 	// command that does not run, so a parse that reached it is still a parse.

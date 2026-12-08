@@ -23292,7 +23292,9 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                                     description: Some("fixture monitor".into()),
                                 })
                             } else if spoiled.load(Ordering::SeqCst) {
-                                Some(SuspendBusyReason::RunningOrStartingTurn)
+                                Some(SuspendBusyReason::RunningOrStartingTurn {
+                                    detail: Some("relay state changed while suspend was checking the session".into())
+                                })
                             } else {
                                 None
                             };
@@ -23777,7 +23779,9 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             .unwrap();
         resume.notify_one();
     }
-    let error = tokio::time::timeout(Duration::from_secs(10), pending)
+    // The refusal runs a full suspend preflight, including an untracked
+    // inventory; on the macOS nightly lane that took longer than ten seconds.
+    let error = tokio::time::timeout(Duration::from_secs(30), pending)
         .await
         .unwrap()
         .unwrap()

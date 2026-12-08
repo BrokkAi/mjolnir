@@ -269,6 +269,8 @@ func (r *SubagentFinishedReport) DisplayName() string {
 // "type" with unknown fields denied. GitHub bodies contain no URL; the
 // project already identifies the repository unless Repo is present for an
 // ambiguous multi-repository session. Decode with DecodeMailboxEventBody.
+//
+//sumtype:decl
 type MailboxEventBody interface {
 	isMailboxEventBody()
 	// MinimumRelayProtocol is the earliest relay protocol that understands

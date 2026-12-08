@@ -545,98 +545,94 @@ func TestAReturnToLocalRejectsARetainedBranchCheckedOutElsewhere(t *testing.T) {
 }
 
 func TestAFailedDepartureReturnsTheSessionToItsBundle(t *testing.T) {
-	skipWhenUnported(t, func() {
-		sessionID := wtcSessionID
-		repository := "/home/dev/project"
-		previous := store.CheckpointTestSession(sessionID)
-		previous.State = core.SessionStateStopped
-		previous.BundleID = "project"
-		converted := previous
-		converted.State = core.SessionStateProvisioning
-		applyWorkspaceToRaw(&converted, &workspaceToRawConversion{
-			worktree: core.ManagedWorktree{
-				Kind:                   core.ManagedCheckoutKindWorktree,
-				SourceProjectDirectory: repository,
-				SourceRepository:       repository,
-				WorktreeRoot:           filepath.Join(repository, ".mj/worktrees", sessionID),
-				Branch:                 "mj/" + sessionID,
-				Target:                 core.ManagedWorktreeTargetLocal{},
-				BaseCommit:             nil,
-			},
-			reuseExistingBranch: false,
-		})
-
-		_ = wtcApplyFailedResumeRollback(&converted, &previous, "podman is unavailable", nil)
-
-		if converted.ProjectDirectory != nil {
-			t.Fatalf("project directory = %q, want none", *converted.ProjectDirectory)
-		}
-		if converted.ManagedWorktree != nil {
-			t.Fatalf("managed worktree = %+v, want none", converted.ManagedWorktree)
-		}
-		if converted.BundleID != "project" {
-			t.Fatalf("bundle id = %q, want project", converted.BundleID)
-		}
+	sessionID := wtcSessionID
+	repository := "/home/dev/project"
+	previous := store.CheckpointTestSession(sessionID)
+	previous.State = core.SessionStateStopped
+	previous.BundleID = "project"
+	converted := previous
+	converted.State = core.SessionStateProvisioning
+	applyWorkspaceToRaw(&converted, &workspaceToRawConversion{
+		worktree: core.ManagedWorktree{
+			Kind:                   core.ManagedCheckoutKindWorktree,
+			SourceProjectDirectory: repository,
+			SourceRepository:       repository,
+			WorktreeRoot:           filepath.Join(repository, ".mj/worktrees", sessionID),
+			Branch:                 "mj/" + sessionID,
+			Target:                 core.ManagedWorktreeTargetLocal{},
+			BaseCommit:             nil,
+		},
+		reuseExistingBranch: false,
 	})
+
+	_ = wtcApplyFailedResumeRollback(&converted, &previous, "podman is unavailable", nil)
+
+	if converted.ProjectDirectory != nil {
+		t.Fatalf("project directory = %q, want none", *converted.ProjectDirectory)
+	}
+	if converted.ManagedWorktree != nil {
+		t.Fatalf("managed worktree = %+v, want none", converted.ManagedWorktree)
+	}
+	if converted.BundleID != "project" {
+		t.Fatalf("bundle id = %q, want project", converted.BundleID)
+	}
 }
 
 func TestAFailedConversionReturnsTheSessionToItsCheckout(t *testing.T) {
-	skipWhenUnported(t, func() {
-		previous := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
-		converted := previous
-		converted.State = core.SessionStateProvisioning
-		converted.TargetTemplateID = "podman"
-		var retire *core.ManagedWorktree
-		if previous.ManagedWorktree != nil {
-			copied := *previous.ManagedWorktree
-			retire = &copied
-		}
-		requireNoError(t, applyRawToWorkspace(&converted, &rawToWorkspaceConversion{
-			checkout:     *previous.ProjectDirectory,
-			repositoryID: "project",
-			destination:  "project",
-			project: core.ProjectBundleSnapshot{
-				Bundle: store.LocalBundle("/home/dev/project"),
-				Identities: map[string]core.RepositoryIdentity{
-					"project": core.RepositoryIdentityLocal{Root: "/home/dev/project"},
-				},
-				NetworkSources:   map[string]core.NetworkGitSource{},
-				PlainDirectories: nil,
+	previous := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+	converted := previous
+	converted.State = core.SessionStateProvisioning
+	converted.TargetTemplateID = "podman"
+	var retire *core.ManagedWorktree
+	if previous.ManagedWorktree != nil {
+		copied := *previous.ManagedWorktree
+		retire = &copied
+	}
+	requireNoError(t, applyRawToWorkspace(&converted, &rawToWorkspaceConversion{
+		checkout:     *previous.ProjectDirectory,
+		repositoryID: "project",
+		destination:  "project",
+		project: core.ProjectBundleSnapshot{
+			Bundle: store.LocalBundle("/home/dev/project"),
+			Identities: map[string]core.RepositoryIdentity{
+				"project": core.RepositoryIdentityLocal{Root: "/home/dev/project"},
 			},
-			source: fixtureNetworkSource(),
-			retire: retire,
-		}))
+			NetworkSources:   map[string]core.NetworkGitSource{},
+			PlainDirectories: nil,
+		},
+		source: fixtureNetworkSource(),
+		retire: retire,
+	}))
 
-		requireRestored := func(label string, record *core.SessionRecord) {
-			t.Helper()
-			if !reflect.DeepEqual(record.ProjectDirectory, previous.ProjectDirectory) {
-				t.Fatalf("%s: project directory = %v, want %v", label, record.ProjectDirectory, previous.ProjectDirectory)
-			}
-			if !reflect.DeepEqual(record.ManagedWorktree, previous.ManagedWorktree) {
-				t.Fatalf("%s: managed worktree = %+v, want %+v", label, record.ManagedWorktree, previous.ManagedWorktree)
-			}
-			if record.BundleID != previous.BundleID {
-				t.Fatalf("%s: bundle id = %q, want %q", label, record.BundleID, previous.BundleID)
-			}
-			if !reflect.DeepEqual(record.Project, previous.Project) {
-				t.Fatalf("%s: project = %+v, want %+v", label, record.Project, previous.Project)
-			}
+	requireRestored := func(label string, record *core.SessionRecord) {
+		t.Helper()
+		if !reflect.DeepEqual(record.ProjectDirectory, previous.ProjectDirectory) {
+			t.Fatalf("%s: project directory = %v, want %v", label, record.ProjectDirectory, previous.ProjectDirectory)
 		}
-
-		cleaned := converted
-		_ = wtcApplyFailedResumeRollback(&cleaned, &previous, "podman is unavailable", nil)
-		requireRestored("cleaned", &cleaned)
-
-		// Even when the leftover target could not be removed, the record must
-		// describe the checkout it still owns.
-		stranded := converted
-		cleanupError := "podman rm failed"
-		_ = wtcApplyFailedResumeRollback(&stranded, &previous, "podman is unavailable", &cleanupError)
-		if stranded.State != core.SessionStateError {
-			t.Fatalf("state = %q, want error", stranded.State)
+		if !reflect.DeepEqual(record.ManagedWorktree, previous.ManagedWorktree) {
+			t.Fatalf("%s: managed worktree = %+v, want %+v", label, record.ManagedWorktree, previous.ManagedWorktree)
 		}
-		requireRestored("stranded", &stranded)
-	})
+		if record.BundleID != previous.BundleID {
+			t.Fatalf("%s: bundle id = %q, want %q", label, record.BundleID, previous.BundleID)
+		}
+		if !reflect.DeepEqual(record.Project, previous.Project) {
+			t.Fatalf("%s: project = %+v, want %+v", label, record.Project, previous.Project)
+		}
+	}
+
+	cleaned := converted
+	_ = wtcApplyFailedResumeRollback(&cleaned, &previous, "podman is unavailable", nil)
+	requireRestored("cleaned", &cleaned)
+
+	// Even when the leftover target could not be removed, the record must
+	// describe the checkout it still owns.
+	stranded := converted
+	cleanupError := "podman rm failed"
+	_ = wtcApplyFailedResumeRollback(&stranded, &previous, "podman is unavailable", &cleanupError)
+	if stranded.State != core.SessionStateError {
+		t.Fatalf("state = %q, want error", stranded.State)
+	}
+	requireRestored("stranded", &stranded)
 }
 
 func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T) {

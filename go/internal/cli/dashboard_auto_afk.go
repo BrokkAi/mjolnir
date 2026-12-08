@@ -6,12 +6,16 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 const (
@@ -32,6 +36,8 @@ type activitySignal struct {
 // activityTransport reports one input generation to the daemon. ctx carries
 // the report's deadline; when it ends the report is abandoned, as Rust drops
 // the future.
+//
+//sumtype:decl
 type activityTransport interface {
 	report(ctx context.Context, generation uint64) error
 }
@@ -40,8 +46,24 @@ type daemonActivityTransport struct {
 	client *client.HttpDaemonClient
 }
 
+// report: the client is taken out of the transport while the request is in
+// flight and put back only once the daemon acknowledged it. If the deadline
+// ends the report, the connection, which may be half consumed, is dropped
+// with it.
 func (t *daemonActivityTransport) report(ctx context.Context, generation uint64) error {
-	panic("unported: mj-cli/src/dashboard/auto_afk.rs DaemonActivityTransport::report")
+	api := t.client
+	t.client = nil
+	if api == nil {
+		var err error
+		if api, err = connectExistingHTTP(ctx); err != nil {
+			return err
+		}
+	}
+	if err := api.RecordOperatorActivity(ctx); err != nil {
+		return fmt.Errorf("record operator activity: %w", err)
+	}
+	t.client = api
+	return nil
 }
 
 // autoAfkReporter is one supervised sender for the dashboard lifetime. The
@@ -49,10 +71,7 @@ func (t *daemonActivityTransport) report(ctx context.Context, generation uint64)
 // produces one trailing report rather than a queue of per-event tasks.
 type autoAfkReporter struct {
 	// signal is the watch sender; nil once shutdown dropped it.
-	signal *core.Watch[activitySignal]
-	// signalDropped is closed when shutdown drops the sender, which the
-	// reporter reads as the watch closing (core.Watch has no close).
-	signalDropped chan struct{}
+	signal *sessionruntime.WatchSender[activitySignal]
 	// errors is the receiving end of Rust's mpsc::channel(1).
 	errors chan string
 	task   *core.JoinHandle[struct{}]
@@ -62,7 +81,22 @@ type autoAfkReporter struct {
 }
 
 func newAutoAfkReporter(enabled bool, away bool) *autoAfkReporter {
-	panic("unported: mj-cli/src/dashboard/auto_afk.rs AutoAfkReporter::new")
+	state := activitySignal{enabled: enabled, away: away}
+	signal, receiver := sessionruntime.NewWatch(state)
+	errs := make(chan string, 1)
+	ctx, abort := context.WithCancel(context.Background())
+	task := core.Spawn(func() struct{} {
+		defer abort()
+		runReporter(ctx, receiver, errs, &daemonActivityTransport{}, minReportInterval, reportTimeout)
+		return struct{}{}
+	})
+	return &autoAfkReporter{
+		signal: signal,
+		errors: errs,
+		task:   task,
+		abort:  abort,
+		state:  state,
+	}
 }
 
 func (r *autoAfkReporter) configure(enabled bool, away bool) {
@@ -94,7 +128,26 @@ func (r *autoAfkReporter) input() {
 // shutdown drops the sender, lets the reporter finish for up to two
 // seconds, then aborts it.
 func (r *autoAfkReporter) shutdown() {
-	panic("unported: mj-cli/src/dashboard/auto_afk.rs AutoAfkReporter::shutdown")
+	if r.signal != nil {
+		// Dropping the sender is what lets the reporter return.
+		r.signal.Close()
+		r.signal = nil
+	}
+	task := r.task
+	if task == nil {
+		return
+	}
+	r.task = nil
+	grace := time.NewTimer(2 * time.Second)
+	defer grace.Stop()
+	select {
+	case <-task.Done():
+		if _, err := task.Join(context.Background()); err != nil {
+			slog.Warn("auto-AFK reporter task failed during shutdown", "error", err.Error())
+		}
+	case <-grace.C:
+		r.abort()
+	}
 }
 
 // drop is Rust's Drop: abort a reporter shutdown did not take.
@@ -118,11 +171,63 @@ func isOperatorInput(event tea.Msg) bool {
 }
 
 // runReporter reports each eligible generation the signal watch publishes,
-// at most one per interval, each bounded by timeout. It returns once
-// signalDropped closes with nothing unseen, or when ctx ends (abort).
-// Reports that fail send one message per distinct error to failures.
-func runReporter(ctx context.Context, signal *core.Watch[activitySignal], signalDropped <-chan struct{}, failures chan<- string, transport activityTransport, interval time.Duration, timeout time.Duration) {
-	panic("unported: mj-cli/src/dashboard/auto_afk.rs run_reporter")
+// at most one per interval, each bounded by timeout. It returns once the
+// sender is dropped with nothing unseen, or when ctx ends (abort). Reports
+// that fail send one message per distinct error to failures, without
+// waiting for room (Rust's try_send on a channel of one).
+func runReporter(ctx context.Context, signal *sessionruntime.WatchReceiver[activitySignal], failures chan<- string, transport activityTransport, interval time.Duration, timeout time.Duration) {
+	var reportedGeneration uint64
+	var lastReport *time.Time
+	var lastError *string
+	for {
+		if signal.Changed(ctx) != nil {
+			return
+		}
+		current := signal.BorrowAndUpdate()
+		if !eligibleGeneration(current, reportedGeneration) {
+			continue
+		}
+		if lastReport != nil {
+			if sleepContext(ctx, time.Until(lastReport.Add(interval))) != nil {
+				return
+			}
+		}
+		current = signal.BorrowAndUpdate()
+		if !eligibleGeneration(current, reportedGeneration) {
+			continue
+		}
+		// Mark the generation before sending. A newer signal arriving
+		// during the request remains visible in the watch for one trailing
+		// report once this request completes.
+		reportedGeneration = current.generation
+		now := time.Now()
+		lastReport = &now
+		reportCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := transport.report(reportCtx, current.generation)
+		expired := errors.Is(reportCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if ctx.Err() != nil {
+			// Aborted: the future is dropped before it reports anything.
+			return
+		}
+		if err != nil && expired {
+			// tokio::time::timeout's Elapsed, with the context the caller
+			// adds, as anyhow's alternate format writes the chain.
+			err = errors.New("daemon did not acknowledge operator activity before its deadline: deadline has elapsed")
+		}
+		if err == nil {
+			lastError = nil
+			continue
+		}
+		message := fmt.Sprintf("Could not report dashboard input: %v", err)
+		if lastError == nil || *lastError != message {
+			select {
+			case failures <- message:
+			default:
+			}
+			lastError = &message
+		}
+	}
 }
 
 func eligibleGeneration(current activitySignal, reported uint64) bool {

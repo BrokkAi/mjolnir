@@ -54,6 +54,8 @@ type StashUntrackedNote struct {
 // destination. One of ArchiveUntrackedPurgeKindAlreadyNewFormat,
 // ArchiveUntrackedPurgeKindAlreadyClean, ArchiveUntrackedPurgeKindDryRun and
 // ArchiveUntrackedPurgeKindRewritten.
+//
+//sumtype:decl
 type ArchiveUntrackedPurgeKind interface {
 	isArchiveUntrackedPurgeKind()
 }
@@ -104,6 +106,8 @@ type ArchiveUntrackedPurgeReport struct {
 // PreparedUntrackedPurge is a purge that stopped before installing a
 // destination. One of PreparedUntrackedPurgeFinished,
 // PreparedUntrackedPurgeStaged and PreparedUntrackedPurgeCancelled.
+//
+//sumtype:decl
 type PreparedUntrackedPurge interface {
 	isPreparedUntrackedPurge()
 }

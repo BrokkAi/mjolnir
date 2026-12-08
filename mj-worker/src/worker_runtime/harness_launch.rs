@@ -53,7 +53,7 @@ pub(crate) fn supervisor_environment(
 async fn launch_environment(
     overrides: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
-    mj_harness_install::login_environment::with_overrides(overrides).await
+    crate::login_environment::with_overrides(overrides).await
 }
 #[cfg(windows)]
 async fn launch_environment(_: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
@@ -689,6 +689,7 @@ mod tests {
         }
     }
 
+    // Hard-won: #1849: a sibling test seeded the shared login environment from the session's process, prepending its tool-cache bin to PATH
     #[tokio::test]
     async fn harness_launch_resolves_empty_path_entry_in_bridge_cwd() {
         use std::os::unix::fs::PermissionsExt;
@@ -704,16 +705,19 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let expected = root.path().join(&name);
+        let temp = tempfile::tempdir().unwrap();
+        // The launch resolves the command through the filesystem, so compare
+        // canonical paths: on macOS a tempdir's `/var` is `/private/var`.
+        let root = temp.path().canonicalize().unwrap();
+        let expected = root.join(&name);
         std::fs::write(&expected, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&expected, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = AcpSupervisorSpec {
             command: name.into(),
             args: vec![],
             environment: BTreeMap::from([("PATH".into(), ":/nonexistent".into())]),
-            excluded_environment: vec![],
-            cwd: root.path().to_owned(),
+            excluded_environment: Vec::new(),
+            cwd: root.clone(),
             harness_lease: None,
             node_lease: None,
         };
@@ -730,7 +734,7 @@ mod tests {
             std::env::split_paths(&prepared.environment["PATH"])
                 .next()
                 .unwrap(),
-            root.path()
+            root
         );
     }
 

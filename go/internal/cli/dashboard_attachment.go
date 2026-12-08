@@ -10,6 +10,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -383,6 +384,11 @@ func (a *sessionAttachment) accepts(generation uint64, selection *string) bool {
 // sessionAttachmentSpawn is SessionAttachment::spawn, a package function
 // because Go methods take no type parameters. work's error is the failure
 // text Rust carries as `Err(String)`.
+//
+// work runs under a context that ends when the attachment is cancelled or
+// the timeout passes, which is how Rust's AbortOnDropHandle drops the
+// future. A cancelled attachment reports nothing; a timed-out or panicking
+// one reports its failure, so the spinner never runs forever.
 func sessionAttachmentSpawn[T any](
 	a *sessionAttachment,
 	session string,
@@ -390,7 +396,28 @@ func sessionAttachmentSpawn[T any](
 	work func(ctx context.Context) (T, error),
 	report func(generation uint64, value T, err error),
 ) {
-	panic("unported: mj-cli/src/dashboard/attachment.rs SessionAttachment::spawn")
+	a.cancel()
+	a.selectSession(session)
+	generation := a.generation
+	a.task = spawnDashboardTask(func(ctx context.Context) {
+		outcome := awaitTask(ctx, &timeout, work)
+		var (
+			value T
+			err   error
+		)
+		switch {
+		case outcome.status == taskAborted:
+			// The attachment moved on and wants no answer.
+			return
+		case outcome.status == taskTimedOut:
+			err = fmt.Errorf("Session opening did not respond within %d seconds", int64(timeout/time.Second))
+		case outcome.joinErr != nil:
+			err = fmt.Errorf("session opening task failed: %w", outcome.joinErr)
+		default:
+			value, err = outcome.value, outcome.err
+		}
+		report(generation, value, err)
+	})
 }
 
 // drop is Rust's `Drop for SessionAttachment`: it cancels the attachment.

@@ -21,6 +21,8 @@ import (
 // struct per Rust variant, named HostEvent plus the variant. Events that hold
 // a oneshot sender are dropped through dropHostEvent when the host stops
 // without processing them.
+//
+//sumtype:decl
 type HostEvent interface{ isHostEvent() }
 
 // HostEventRecordSupervisorCheckin records a supervisor check-in.
@@ -374,6 +376,8 @@ func sendHostEvent(events *core.Unbounded[HostEvent], event HostEvent) error {
 // StandingRead is why a reviewer's standing is being read, which decides what
 // happens once a read answers after failing. Sealed: StandingReadRestored and
 // StandingReadEnded.
+//
+//sumtype:decl
 type StandingRead interface {
 	isStandingRead()
 	// String is Rust's Debug (`Restored`, `Ended { child_session_id: "..",
@@ -403,6 +407,8 @@ func (r StandingReadEnded) String() string {
 // PersistenceCompletion is what the host does when a save finishes. Each names
 // the review it is about (PersistenceCompletionReviewID), because a session can
 // have several open at once. Sealed: one struct per variant.
+//
+//sumtype:decl
 type PersistenceCompletion interface{ isPersistenceCompletion() }
 
 // PersistenceCompletionOpen: the review's durable marker was written.
@@ -445,6 +451,8 @@ func PersistenceCompletionReviewID(completion PersistenceCompletion) string {
 
 // OperationRequest is what an operation's task asks the host to decide.
 // Sealed: one struct per variant.
+//
+//sumtype:decl
 type OperationRequest interface{ isOperationRequest() }
 
 // OperationRequestReserveOverride selects the findings verdict an override
@@ -495,6 +503,8 @@ func (OperationRequestFinishOverride) isOperationRequest()  {}
 func (OperationRequestFinishBase) isOperationRequest()      {}
 
 // OperationAnswer is the host's answer to an OperationRequest. Sealed.
+//
+//sumtype:decl
 type OperationAnswer interface{ isOperationAnswer() }
 
 // OperationAnswerReserved: the roots are reserved. For an override, Findings
@@ -518,6 +528,8 @@ func (OperationAnswerDone) isOperationAnswer()     {}
 
 // PersistenceRequest is one request of the ordered persistence lane. Sealed:
 // one struct per variant.
+//
+//sumtype:decl
 type PersistenceRequest interface{ isPersistenceRequest() }
 
 // PersistenceRequestSweepInterrupted is the restart sweep, the first request
@@ -597,6 +609,8 @@ type DeliveryCommit struct {
 
 // ReviewStep is one asynchronous step's result, belonging to exactly one
 // review. Sealed: one struct per variant.
+//
+//sumtype:decl
 type ReviewStep interface{ isReviewStep() }
 
 // ReviewStepDelta is the capture of the review's change.
@@ -664,11 +678,19 @@ type Prepared struct {
 }
 
 // release is Rust dropping a Prepared that never became a review: its
-// background hold is released.
+// background hold is released, and so are the placements reserved for its
+// reviewers and brief writer, whose children were never registered. Nothing
+// else holds those reviewers yet, so no registration can be committing one.
 func (p *Prepared) release() {
 	if p.Background != nil {
 		p.Background.Release()
 		p.Background = nil
+	}
+	for index := range p.Reviewers {
+		p.Reviewers[index].Reservation.Release()
+	}
+	if p.BriefWriter != nil {
+		p.BriefWriter.Reservation.Release()
 	}
 }
 
@@ -722,6 +744,8 @@ type ReviewerIdentity = core.ResolvedReviewSettings
 // sessions both arrive as reports, so HostState.ReviewerFinished decides
 // every reviewer outcome and failure one at a time, behind a saving outcome.
 // Sealed.
+//
+//sumtype:decl
 type ReviewerReport interface{ isReviewerReport() }
 
 // ReviewerReportAnswer is the text of its handback.
@@ -1021,6 +1045,8 @@ type Reservation struct {
 }
 
 // ReservedRoots is what a reservation holds. Sealed.
+//
+//sumtype:decl
 type ReservedRoots interface{ isReservedRoots() }
 
 // ReservedRootsRoots holds these repositories only.

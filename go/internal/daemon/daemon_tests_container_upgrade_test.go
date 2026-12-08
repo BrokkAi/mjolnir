@@ -1,0 +1,647 @@
+// Port of mj-daemon/src/daemon/tests.rs, lines 5636 to 6470 (dmn-t2): the
+// relay turn that retires a recorded lifecycle failure, and the container
+// upgrade and replacement tests that hold durable authority over a session's
+// environment.
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+)
+
+// Hard-won: 89a44ed8c: a failed Move remained visible after turns started outside phone actions.
+func TestRelayTurnStartRetiresOnlyTheRecordedPublicLifecycleFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	observe := func(view *client.ManagedSessionView, observation core.RelayObservation) {
+		t.Helper()
+		snapshot := view.Snapshot
+		materialized := &snapshot.Materialized
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV1,
+			Ordinal:        materialized.AppliedEventOrdinal + 1,
+			PreviousDigest: materialized.AppliedEventDigest,
+			Digest:         "",
+			RecordedAtMs:   100,
+			CommandID:      nil,
+			Observation:    observation,
+		}
+		digest, err := core.RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Digest = digest
+		projected, err := transcript.ProjectRelayEvent(materialized, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := transcript.ApplyCommittedProjectionEvent(materialized, &event, projected.Mutation); err != nil {
+			t.Fatal(err)
+		}
+		snapshot.Window = core.ProjectionWindowOf(materialized)
+	}
+	settled := core.RelayObservationHarnessTurnSettled{Autonomous: nil, Origin: nil, PromptInFlight: false}
+	ctx := t.Context()
+
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	failure := core.MoveFailurePrefix + " while checkpointing"
+	session.LastError = &failure
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	committed, err := store.SubscribeCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.committed = committed
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.installRelaySessions(map[string]struct{}{session.ID: {}})
+		return struct{}{}
+	})
+
+	// Reattachment to a turn already running when the failure was recorded
+	// establishes a frontier. Neither replay nor its completion is recovery.
+	view := readyStartupView()
+	observe(&view, core.RelayObservationHarnessTurnStarted{StartedAtMs: 100})
+	if err := state.publishSession(ctx, session.ID, cloneStartupView(view)); err != nil {
+		t.Fatal(err)
+	}
+	observe(&view, settled)
+	if err := state.publishSession(ctx, session.ID, cloneStartupView(view)); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := state.SessionRecord(session.ID); !reflect.DeepEqual(record.LastError, session.LastError) {
+		t.Fatalf("last error = %v, want %v", record.LastError, session.LastError)
+	}
+
+	// A mailbox/event wake has no ControllerAction. Coalesce its whole turn
+	// to ensure recovery is based on the start, even if it already ended.
+	observe(&view, core.RelayObservationHarnessTurnStarted{StartedAtMs: 200})
+	observe(&view, settled)
+	if err := state.publishSession(ctx, session.ID, cloneStartupView(view)); err != nil {
+		t.Fatal(err)
+	}
+	startupTestWaitUntil(t, 10*time.Second, "the new relay turn to clear the public failure", func() bool {
+		record, _ := state.SessionRecord(session.ID)
+		return record.LastError == nil
+	})
+	if saved, err := store.LoadSessionRecord(session.ID); err != nil || saved == nil || saved.LastError != nil {
+		t.Fatalf("saved record = %+v (%v), want one without a last error", saved, err)
+	}
+
+	rawError := "ssh host private-worker: connection refused"
+	session.LastError = &rawError
+	session.UpdatedAt = "2026-10-26T12:00:00Z"
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	observe(&view, core.RelayObservationHarnessTurnStarted{StartedAtMs: 300})
+	if err := state.publishSession(ctx, session.ID, cloneStartupView(view)); err != nil {
+		t.Fatal(err)
+	}
+	state.ClearRecordedLifecycleFailure(ctx, session.ID, rawError)
+	if saved, err := store.LoadSessionRecord(session.ID); err != nil || saved == nil || saved.LastError == nil || *saved.LastError != rawError {
+		t.Fatalf("saved record = %+v (%v), want the raw error kept", saved, err)
+	}
+
+	// A background clear may run after another lifecycle failure was written.
+	again := core.MoveFailurePrefix + " again"
+	session.LastError = &again
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	observedError := *session.LastError
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different failure must survive even when the timestamp is unchanged.
+	later := core.MoveFailurePrefix + " a later operation"
+	session.LastError = &later
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state.ClearRecordedLifecycleFailure(ctx, session.ID, observedError)
+	if saved, err := store.LoadSessionRecord(session.ID); err != nil || saved == nil || !reflect.DeepEqual(saved.LastError, session.LastError) {
+		t.Fatalf("saved record = %+v (%v), want the later failure kept", saved, err)
+	}
+	if cleared, err := loaded.ClearRecordedLifecycleFailure(session.ID, observedError); err != nil || cleared {
+		t.Fatalf("a stale controller cleared a different failure: %v, %v", cleared, err)
+	}
+
+	// Unrelated writes can bump updated_at while a clear waits to run.
+	// Exercise both the daemon entry and a controller loaded before the write.
+	observedError = *session.LastError
+	loaded, err = controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.UpdatedAt = "2026-10-26T12:00:01Z"
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := loaded.ClearRecordedLifecycleFailure(session.ID, observedError); err != nil || !cleared {
+		t.Fatalf("a controller loaded before an unrelated write did not clear the failure: %v, %v", cleared, err)
+	}
+	session.UpdatedAt = "2026-10-26T12:00:02Z"
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state.ClearRecordedLifecycleFailure(ctx, session.ID, observedError)
+	if saved, err := store.LoadSessionRecord(session.ID); err != nil || saved == nil || saved.LastError != nil {
+		t.Fatalf("saved record = %+v (%v), want the failure cleared", saved, err)
+	}
+}
+
+// cloneStartupView is `view.clone()`: the snapshot is shared by pointer, so a
+// view published earlier must not change when the test observes the next event.
+func cloneStartupView(view client.ManagedSessionView) client.ManagedSessionView {
+	if view.Snapshot != nil {
+		snapshot := *view.Snapshot
+		snapshot.Materialized = core.DeepClone(snapshot.Materialized)
+		view.Snapshot = &snapshot
+	}
+	return view
+}
+
+// containerUpgradeTestSession is the session of the container upgrade tests:
+// running, in the default workspace, with the given target.
+func containerUpgradeTestSession(target core.TargetLocator, template string) core.SessionRecord {
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.TargetTemplateID = template
+	session.Target = target
+	return session
+}
+
+// Hard-won: #1326: image maintenance recreated an otherwise current session container.
+func TestACurrentWorkerInAnOlderContainerKeepsItsEnvironment(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	resource, err := core.ResourceName("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := containerUpgradeTestSession(core.TargetLocatorLocalDocker{ContainerID: resource}, "docker")
+	template := core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{}}
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(template)
+	requested := core.ContainerSettingsRequested(&session)
+	if requested.AdditionalMounts == nil {
+		// Rust's empty Vec; the store reads it back as an empty slice.
+		requested.AdditionalMounts = []core.AdditionalMount{}
+	}
+	runtimeSettings.ContainerSettings = &requested
+	session.TargetRuntime = &runtimeSettings
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	durable, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := controller.Controller{Config: core.DefaultConfig(), State: durable}
+	build := core.WorkerBuildID()
+	admission := store.SessionAdmission("session-1")
+	outcome, err := loaded.UpgradeSessionWorker(t.Context(), &admission, "session-1", core.ProcessExecutor{}, &state.sessionManager, &build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, current := outcome.(controller.WorkerUpgradeOutcomeAlreadyCurrent); !current {
+		t.Fatalf("outcome = %#v, want AlreadyCurrent", outcome)
+	}
+	saved, err := store.LoadSessionRecord("session-1")
+	if err != nil || saved == nil || !reflect.DeepEqual(*saved, session) {
+		t.Fatalf("saved record = %+v (%v), want %+v", saved, err, session)
+	}
+	restarts, err := store.LoadSessionRestarts()
+	if err != nil || len(restarts) != 0 {
+		t.Fatalf("restarts = %+v (%v), want none", restarts, err)
+	}
+}
+
+// A completed preparation failure must retain a cancellable owner, rather than
+// leaving an invisible durable intent that prevents every later lifecycle.
+func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	result, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer,
+		func(_ context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			intent, err := store.BeginContainerUpgrade(id, "upgrade-test", control.Cancelled, targets.ContainerUpgradeTestPlan(id), nil)
+			if err != nil {
+				return nil, err
+			}
+			if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("fixture image preparation failure before stopping the worker")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil {
+		t.Fatal("the failed preparation reported success")
+	}
+	state.removeCompletedLifecycle(result)
+	cancellable := false
+	for _, view := range state.ActiveLifecycles() {
+		cancellable = cancellable || (view.SessionID == "session-1" && view.Cancellable)
+	}
+	if !cancellable {
+		t.Fatalf("no cancellable lifecycle remains for session-1: %+v", state.ActiveLifecycles())
+	}
+	if err := state.CancelContainerUpgrade(ctx, "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if restarts, err := store.LoadSessionRestarts(); err != nil || len(restarts) != 0 {
+		t.Fatalf("restarts = %+v (%v), want none", restarts, err)
+	}
+	if active := state.ActiveLifecycles(); len(active) != 0 {
+		t.Fatalf("active lifecycles = %+v, want none", active)
+	}
+	saved, err := store.LoadSessionRecord("session-1")
+	if err != nil || saved == nil {
+		t.Fatalf("saved record = %+v (%v)", saved, err)
+	}
+	if message, public := saved.PublicError(); !public || !strings.HasPrefix(message, core.ContainerUpgradeFailurePrefix) {
+		t.Fatalf("public error = %q (%v), want the container upgrade failure", message, public)
+	}
+	restored := *saved
+	restored.LastError = nil
+	restored.UpdatedAt = session.UpdatedAt
+	// Recording the failure advanced the database-owned generation.
+	restored.FailureGeneration = session.FailureGeneration
+	if !reflect.DeepEqual(restored, session) {
+		t.Fatalf("saved record = %+v, want %+v", restored, session)
+	}
+
+	// A late upgrade Cancel must not cancel the next ordinary operation.
+	release := make(chan struct{}, 1)
+	suspend, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindSuspend,
+		func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			<-release
+			return daemonLifecycleResultDone{}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CancelContainerUpgrade(ctx, "session-1"); err == nil {
+		t.Fatal("a late upgrade Cancel was accepted by an ordinary operation")
+	}
+	accepted := withOwner(state, func(owner *runtimeStateOwner) bool {
+		return owner.lifecycle["session-1"].control.cancelAccepted()
+	})
+	if accepted {
+		t.Fatal("the late upgrade Cancel cancelled the next ordinary operation")
+	}
+	notifyPermit(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, suspend); err != nil {
+		t.Fatalf("the ordinary operation failed: %v", err)
+	}
+}
+
+func TestAPendingContainerUpgradeCancelsWithoutRecordingASessionFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	ready := make(chan struct{}, 1)
+	result, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer,
+		func(_ context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			cancelled := control.Cancelled
+			if _, err := store.BeginContainerUpgrade(id, "upgrade-test", cancelled, targets.ContainerUpgradeTestPlan(id), nil); err != nil {
+				return nil, err
+			}
+			if err := state.bindRestartIntent(id, "upgrade-test"); err != nil {
+				return nil, err
+			}
+			notifyPermit(ready)
+			for !cancelled.Load() {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return nil, errors.New("pending container upgrade cancelled; environment retained")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the upgrade never recorded its intent")
+	}
+	if err := state.CancelContainerUpgrade(ctx, "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err != nil {
+		t.Fatalf("the cancelled upgrade reported a failure: %v", err)
+	}
+	if restarts, err := store.LoadSessionRestarts(); err != nil || len(restarts) != 0 {
+		t.Fatalf("restarts = %+v (%v), want none", restarts, err)
+	}
+	saved, err := store.LoadSessionRecord("session-1")
+	if err != nil || saved == nil || !reflect.DeepEqual(*saved, record) {
+		t.Fatalf("saved record = %+v (%v), want %+v", saved, err, record)
+	}
+}
+
+// A recovered committed request must keep the same cancellation boundary even
+// when inspection fails before the replacement helper can be entered again.
+func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	resource, err := core.ResourceName("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: resource, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || !commit.IsCommitted() {
+		t.Fatalf("commit = %#v (%v), want committed", commit, err)
+	}
+	state := testRuntimeState(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	requestKey := "recovered"
+	result, err := state.admitLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer,
+		lifecycleStart{
+			origin:              core.LifecycleOriginAutomatic,
+			resumeWorkspaceID:   nil,
+			requestKey:          &requestKey,
+			control:             nil,
+			phase:               lifecyclePhaseRetiringContainer{},
+			moveOperationID:     nil,
+			deferrableAdmission: nil,
+			holdsThroughDrain:   false,
+		},
+		func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			if err := state.bindRestartIntent(id, "upgrade-test"); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("fixture engine unavailable before committed recovery")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil {
+		t.Fatal("the failed recovery reported success")
+	}
+	state.removeCompletedLifecycle(result)
+	if err := state.CancelLifecycleWithIntent(ctx, "session-1"); err == nil {
+		t.Fatal("a committed replacement was cancelled")
+	}
+	if _, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindSuspend,
+		func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			return daemonLifecycleResultDone{}, nil
+		}); err == nil {
+		t.Fatal("a Suspend was admitted over a committed replacement")
+	}
+	restarts, err := store.LoadSessionRestarts()
+	if err != nil || len(restarts) == 0 || restarts[0].Phase != store.SessionRestartPhaseRecreatingContainer {
+		t.Fatalf("restarts = %+v (%v), want one recreating the container", restarts, err)
+	}
+	committed, accepted := withOwner2(state, func(owner *runtimeStateOwner) (bool, bool) {
+		active := owner.lifecycle["session-1"]
+		return active.control.isCommitted(), active.control.cancelAccepted()
+	})
+	if !committed {
+		t.Fatal("the recovered lifecycle lost its commit")
+	}
+	if accepted {
+		t.Fatal("the recovered lifecycle accepted a cancel")
+	}
+
+	missing := client.ManagedSessionView{
+		Connected:            false,
+		ConnectionGeneration: 0,
+		Error:                &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "retained source was renamed"},
+	}
+	if _, _, found := state.missingTargetRecord("session-1", &missing); found {
+		t.Fatal("a retained upgrade source was recorded as a missing target")
+	}
+	if _, changed, err := store.MarkSessionTargetMissing("session-1", "stale missing-target observation", "later"); err != nil || changed {
+		t.Fatalf("a stale missing-target write changed the session: %v, %v", changed, err)
+	}
+	saved, err := store.LoadSessionRecord("session-1")
+	if err != nil || saved == nil {
+		t.Fatalf("saved record = %+v (%v)", saved, err)
+	}
+	if !reflect.DeepEqual(saved.Target, record.Target) {
+		t.Fatalf("target = %+v, want %+v", saved.Target, record.Target)
+	}
+	if saved.State != core.SessionStateRunning {
+		t.Fatalf("state = %v, want Running", saved.State)
+	}
+	if background, err := store.CurrentBackgroundSession(saved); err != nil || background != nil {
+		t.Fatalf("current background session = %+v (%v), want none", background, err)
+	}
+	executor := &controller.RefusingExecutor{Value: "background recovery accessed retained upgrade storage"}
+	recovery := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  saved.Target,
+		Target:        nil,
+		Workspace:     nil,
+		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("must-not-run", nil)),
+		ExitRecord:    nil,
+		BinaryRefresh: nil,
+		LaunchRefresh: nil,
+		Restart:       targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{Description: "background recovery must stay suppressed", Commands: nil}),
+	}
+	sessionID := "session-1"
+	outcome, err := sessionruntime.RecoverWorkerControlled(ctx, recovery, true, &sessionID, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Kind != sessionruntime.WorkerRecoveryOutcomeKindSuppressed {
+		t.Fatalf("recovery outcome = %#v, want Suppressed", outcome)
+	}
+	durable, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := controller.Controller{Config: core.DefaultConfig(), State: durable}
+	admission := store.SessionAdmission("session-1")
+	older := "older-build"
+	upgrade, err := loaded.UpgradeSessionWorker(ctx, &admission, "session-1", executor, &state.sessionManager, &older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, deferred := upgrade.(controller.WorkerUpgradeOutcomeDeferred); !deferred {
+		t.Fatalf("upgrade outcome = %#v, want Deferred", upgrade)
+	}
+}
+
+// Child wake/creation and container replacement must choose under the same
+// database writer, even if the parent's previous idle observation is stale.
+func TestContainerReplacementSerializesWithChildWakeAndRegistration(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	parent := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("child-1", core.DefaultWorkspaceID, core.SessionStateParked)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: "/isolated/child-1"}
+	childRecord := runtimeTestSubagent("child-1", "session-1")
+	if err := store.SaveSubagentSession(&child, &childRecord); err != nil {
+		t.Fatal(err)
+	}
+	plan := targets.ContainerUpgradeTestPlan("session-1")
+	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	wake := store.WorkerRestartIntent{OperationID: "wake-1", Target: child.Target, DesiredBuild: "fixture"}
+	owner, err := store.WorkerTestPermit(ctx, "child-1", "test child wake")
+	if err != nil || owner == nil {
+		t.Fatalf("worker permit = %v (%v), want one", owner, err)
+	}
+	defer owner.Release()
+	scoped := owner.Scope(ctx)
+	commit := func() store.ContainerUpgradeCommit {
+		t.Helper()
+		commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return commit
+	}
+	if err := store.BeginSubagentUnpark(scoped, "child-1", &wake, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if commit().IsCommitted() {
+		t.Fatal("a replacement committed over a child that is waking")
+	}
+	if err := store.FinishWorkerRestart(scoped, "child-1", "wake-1"); err != nil {
+		t.Fatal(err)
+	}
+	child.State = core.SessionStateParked
+	if err := store.SaveSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	preparing := runtimeTestSession("preparing-child", core.DefaultWorkspaceID, core.SessionStateProvisioning)
+	preparingRecord := runtimeTestSubagent("preparing-child", "session-1")
+	if err := store.SaveSubagentSession(&preparing, &preparingRecord); err != nil {
+		t.Fatal(err)
+	}
+	if commit().IsCommitted() {
+		t.Fatal("a registered child owns startup before its target is assigned")
+	}
+	preparing.State = core.SessionStateStopped
+	if err := store.SaveSession(&preparing); err != nil {
+		t.Fatal(err)
+	}
+	if !commit().IsCommitted() {
+		t.Fatal("the replacement did not commit once no child could start")
+	}
+	if err := store.BeginSubagentUnpark(scoped, "child-1", &wake, nil, nil); err == nil {
+		t.Fatal("a child woke over a committed replacement")
+	}
+	newChild := runtimeTestSession("child-2", core.DefaultWorkspaceID, core.SessionStateProvisioning)
+	newChildRecord := runtimeTestSubagent("child-2", "session-1")
+	if err := store.SaveSubagentSession(&newChild, &newChildRecord); err == nil {
+		t.Fatal("a child registered over a committed replacement")
+	}
+	if loaded, err := store.LoadSessionRecord("child-2"); err != nil || loaded != nil {
+		t.Fatalf("child-2 = %+v (%v), want none", loaded, err)
+	}
+	if restart, err := store.LoadWorkerRestart("child-1"); err != nil || restart != nil {
+		t.Fatalf("worker restart = %+v (%v), want none", restart, err)
+	}
+	if err := store.RequestSessionRestartCancel("session-1", "upgrade-test"); err == nil {
+		t.Fatal("a committed replacement accepted a cancel")
+	}
+	restarts, err := store.LoadSessionRestarts()
+	if err != nil || len(restarts) == 0 || !reflect.DeepEqual(restarts[0].ContainerUpgrade, &plan) {
+		t.Fatalf("restarts = %+v (%v), want the plan %+v", restarts, err, plan)
+	}
+}
+
+// Hard-won: 955f4204: Restart admission must serialize settings edits without granting replacement authority.
+func TestRestartComparesPersistedAppliedSettingsAndSerializesMountEdits(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	resource, err := core.ResourceName("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: resource, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/srv/reference", Destination: "/reference", Access: core.MountAccessRo}}
+	template := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{}}
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(template)
+	applied := core.ContainerSettingsRequested(&session)
+	runtimeSettings.ContainerSettings = &applied
+	session.TargetRuntime = &runtimeSettings
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.BeginSessionRestart("session-1", "restart-settings", new(atomic.Bool), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.ContainerRecreationAcknowledged {
+		t.Fatal("a Restart that changes nothing acknowledged a container recreation")
+	}
+	if intent.ContainerUpgrade != nil {
+		t.Fatalf("a Restart carries a container upgrade: %+v", intent.ContainerUpgrade)
+	}
+	refused := store.SetSessionContainerSettings("session-1", nil, nil, "later")
+	if refused == nil {
+		t.Fatal("a settings edit was accepted while a Restart owned the session")
+	}
+	if _, isRefusal := core.RefusalOf(refused); !isRefusal {
+		t.Fatalf("the settings edit failed with %v, want a refusal", refused)
+	}
+
+	if err := store.AdvanceSessionRestart("session-1", "restart-settings", store.SessionRestartPhaseRecreatingContainer); err == nil {
+		t.Fatal("a Restart advanced to recreating the container without authority")
+	}
+	restarts, err := store.LoadSessionRestarts()
+	if err != nil || len(restarts) == 0 || restarts[0].Phase != store.SessionRestartPhaseStopping {
+		t.Fatalf("restarts = %+v (%v), want one still stopping", restarts, err)
+	}
+	if err := store.CancelSessionRestart("session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetSessionContainerSettings("session-1", nil, nil, "later"); err != nil {
+		t.Fatal(err)
+	}
+}

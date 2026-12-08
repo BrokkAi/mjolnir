@@ -1,0 +1,720 @@
+// Port of mj-controller/src/controller/move_session.rs: in-place settlement, source cleanup and destination validation.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, error) {
+	if preparation := operation.AcceptedPreparation; preparation != nil {
+		return !preparation.CrossHarness, nil
+	}
+	// Rust's `unwrap_or` evaluates the session lookup, and its `?`, whether
+	// or not the source profile is still configured.
+	session := c.State.Sessions.GetShared(operation.Selection.SessionID)
+	if session == nil {
+		return false, errors.New("Move session missing")
+	}
+	sourceKind := session.HarnessKind
+	if profile, err := c.Config.NamedProfile(operation.SourceProfileID); err == nil {
+		sourceKind = profile.Kind
+	}
+	destinationProfileID := operation.SourceProfileID
+	if operation.Selection.ProfileID != nil {
+		destinationProfileID = *operation.Selection.ProfileID
+	}
+	return c.Config.NativeContinuity(sourceKind, operation.SourceProfileID, destinationProfileID)
+}
+
+func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) error {
+	nativeContinuity, err := c.moveNativeContinuity(operation)
+	if err != nil {
+		return err
+	}
+	profileID := operation.SourceProfileID
+	if operation.Selection.ProfileID != nil {
+		profileID = *operation.Selection.ProfileID
+	}
+	profile, err := c.Config.NamedProfile(profileID)
+	if err != nil {
+		return err
+	}
+	session := c.State.Sessions.GetMut(operation.Selection.SessionID)
+	if session == nil {
+		return errors.New("Move session missing")
+	}
+	session.LastProfile = profileID
+	session.HarnessKind = profile.Kind
+	if operation.Selection.TargetTemplateID != nil {
+		session.TargetTemplateID = *operation.Selection.TargetTemplateID
+	} else {
+		session.TargetTemplateID = operation.SourceTargetTemplateID
+	}
+	if policy := operation.Selection.Subagents; policy != nil {
+		cloned := *policy
+		session.Subagents = &cloned
+	}
+	if oracle := operation.Selection.Oracle; oracle != nil {
+		session.Oracle = *oracle
+	}
+	if choice := operation.Selection.OracleChoice; choice != nil {
+		cloned := *choice
+		session.OracleChoice = &cloned
+	}
+	if !nativeContinuity {
+		session.NativeSessionID = nil
+	}
+	session.UpdatedAt = now()
+	return nil
+}
+
+func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, failure committedReloadFailure) error {
+	sessionID := operation.Selection.SessionID
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return errors.New("Move session missing")
+	}
+	previous := *current
+	if err := c.applyInPlaceDestination(operation); err != nil {
+		return err
+	}
+	session := c.State.Sessions.GetMut(sessionID)
+	if session == nil {
+		return errors.New("Move session missing")
+	}
+	session.State = core.SessionStateError
+	lastError := failure.message
+	session.LastError = &lastError
+	session.StagedAwsProfile = failure.awsProfile
+	if err := store.SaveResumedSession(session, nil); err != nil {
+		c.State.Sessions.Insert(sessionID, previous)
+		return err
+	}
+	// Unfence only after the row names the same account as committed disk.
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
+	message := failure.message
+	operation.Error = &message
+	operation.UpdatedAt = now()
+	return store.SaveMoveOperation(operation)
+}
+
+func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
+	id := operation.Selection.SessionID
+	session := c.State.Sessions.GetShared(id)
+	if session == nil {
+		return core.WorkerLaunchConfig{}, false, errors.New("Move session missing")
+	}
+	if session.Target == nil {
+		return core.WorkerLaunchConfig{}, false, errors.New("Move target missing")
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, false, err
+	}
+	root, err := core.WorkerRoot(&backend, id)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, false, err
+	}
+	pending, found, err := readWire[core.PendingInPlaceReload](&backend, id, root, core.PendingReloadFile, executor)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, false, err
+	}
+	if found && pending.OperationID == operation.OperationID {
+		if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
+			return core.WorkerLaunchConfig{}, false, err
+		}
+		return readWire[core.WorkerLaunchConfig](
+			&backend,
+			id,
+			root,
+			fmt.Sprintf("%s/%s/launch.json", core.ReloadCandidatesDir, pending.CandidateID),
+			executor,
+		)
+	}
+	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, "launch.json", executor)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, false, err
+	}
+	if found && launch.AcceptedReloadOperationID != nil && *launch.AcceptedReloadOperationID == operation.OperationID {
+		return launch, true, nil
+	}
+	return core.WorkerLaunchConfig{}, false, nil
+}
+
+func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, executor core.CommandExecutor) (committedReloadFailure, bool, error) {
+	id := operation.Selection.SessionID
+	session := c.State.Sessions.GetShared(id)
+	if session == nil {
+		return committedReloadFailure{}, false, errors.New("Move session missing")
+	}
+	if session.Target == nil {
+		return committedReloadFailure{}, false, errors.New("Move target missing")
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	root, err := core.WorkerRoot(&backend, id)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	exit, found, err := readWire[workerstaging.WorkerExitRecord](&backend, id, root, core.WorkerExitFile, executor)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	if !found || exit.HarnessStartupFailure == nil {
+		return committedReloadFailure{}, false, nil
+	}
+	failure := exit.HarnessStartupFailure
+	liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, id, root)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	if liveness.Status != 0 {
+		return committedReloadFailure{}, false, errors.New("cannot determine failed reload worker liveness")
+	}
+	if strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) != "dead" {
+		return committedReloadFailure{}, false, nil
+	}
+	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	if !found {
+		return committedReloadFailure{}, false, nil
+	}
+	var awsProfile *string
+	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
+		awsProfile = &profile
+	}
+	return committedReloadFailure{message: failure.Message, awsProfile: awsProfile}, true, nil
+}
+
+// Close takes over only after the Move owner has actually stopped. A
+// placement published during cloning is not a destination worker.
+//
+// Changed from the generated declaration: it takes the context that carries
+// the caller's worker permit, which Rust's `run_blocking` finds in the thread.
+func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID string, operationID string, executor core.CommandExecutor) error {
+	_, err := store.RunBlocking(ctx, sessionID, "cleanup retained move source", executor, func(ctx context.Context) (struct{}, error) {
+		sources, err := store.RetainedMoveSources(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		var retained *core.RetainedMoveSource
+		for i := range sources {
+			if sources[i].OperationID == operationID {
+				retained = &sources[i]
+				break
+			}
+		}
+		if retained == nil {
+			return struct{}{}, errors.New("retained Move source is missing")
+		}
+		source := &retained.Source
+		for session := range c.State.Sessions.Values() {
+			if session.Target != nil && source.Target != nil && reflect.DeepEqual(session.Target, source.Target) {
+				return struct{}{}, errors.New("retained source is still referenced by an active session")
+			}
+		}
+		if checkout, ok := source.RecordCheckout().(core.CheckoutManagedWorktree); ok {
+			for otherID := range c.State.Sessions.Keys() {
+				other, err := c.State.Checkout(otherID)
+				if err != nil {
+					continue
+				}
+				if managed, ok := other.(core.CheckoutManagedWorktree); ok &&
+					reflect.DeepEqual(managed.Worktree, checkout.Worktree) {
+					return struct{}{}, errors.New("retained checkout is still referenced by a session")
+				}
+			}
+		}
+		environment, err := store.RetainedMoveEnvironment(operationID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if environment == nil {
+			return struct{}{}, errors.New("retained Move source has no recorded environment owner")
+		}
+		if _, _, err := retireOwnedEnvironment(ctx, *environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, store.ForgetRetainedMoveSource(operationID)
+	})
+	return err
+}
+
+// settleSupersededMoveSource persists the settled source and releases the
+// Move's restore authority in one commit.
+//
+// Rust at 1087a9799: `settle_superseded_move_source(record, environment,
+// operation_id, settlement == SuspendSettlement::Suspend)`.
+func settleSupersededMoveSource(record *core.SessionRecord, environmentID *string, operationID string, settlement SuspendSettlement) error {
+	return store.SettleSupersededMoveSource(record, environmentID, operationID, settlement == SuspendSettlementSuspend)
+}
+
+func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil {
+		return false, err
+	}
+	if operation == nil {
+		return false, nil
+	}
+	if operation.Phase != core.MovePhaseCancelled || operation.IsResolved() || operation.QueueAdmissionStarted {
+		return false, nil
+	}
+	if operation.RecoverySession == nil {
+		if operation.InPlace {
+			reconciled, err := c.ReconcileCancelledInPlaceMove(ctx, sessionAdmission, operation, executor, manager, true)
+			if err != nil {
+				return false, err
+			}
+			switch reconciled := reconciled.(type) {
+			case InPlaceMoveReconciliationResolved, InPlaceMoveReconciliationFailedAfterCommit:
+				return false, nil
+			case InPlaceMoveReconciliationNeedsRepair:
+				return false, reconciled.Value
+			}
+			return false, fmt.Errorf("unknown in-place Move reconciliation %T", reconciled)
+		}
+		// An archive written before sealing cannot authorize teardown;
+		// even a Closed source might contain work newer than its checkpoint.
+		return false, sessiontypes.LifecycleFailureReasonUnsealedMoveSource
+	}
+	source := *operation.RecoverySession
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return false, errors.New("Move session disappeared")
+	}
+	// Restore publishes a boot owner before launching the harness. It
+	// may already accept work before Running or StartingQueue is saved.
+	if core.DestinationBlocksSupersedingClose(current, operation, nil) {
+		return false, nil
+	}
+	boot, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return false, err
+	}
+	var bootTarget core.TargetLocator
+	if boot != nil {
+		bootTarget = boot.Target
+	}
+	if core.DestinationBlocksSupersedingClose(current, operation, bootTarget) {
+		return false, nil
+	}
+	retainedSource := operation.RetainsSourceEnvironment() && source.Target != nil
+	clonePrerequisite := cloneRetirementPrerequisiteNone
+	if !retainedSource {
+		verified := operation.Checkpoint
+		if verified == nil {
+			return false, errors.New("superseded Move has no full source checkpoint")
+		}
+		if err := verifyInstalledCheckpointGate(sessionID, verified); err != nil {
+			return false, err
+		}
+		clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(verified)
+	}
+	if beforeClose != nil {
+		if err := beforeClose(ctx); err != nil {
+			return false, err
+		}
+	}
+	// Created/CleanupPending destinations may not have a target locator
+	// yet. Their durable owner must still retire them before resolution.
+	if err := c.CleanupPreparedMoveDestination(ctx, operation, executor); err != nil {
+		return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+	}
+	if retainedSource {
+		if operation.InPlace {
+			reason := error(sessiontypes.LifecycleFailureReasonRetainedMoveSource)
+			if _, err := c.retainFailedInPlaceMoveWithPersist(ctx, sessionID, &source, reason, func(record *core.SessionRecord) error {
+				return settleSupersededMoveSource(record, nil, operation.OperationID, settlement)
+			}); err != nil {
+				return false, err
+			}
+		} else {
+			sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
+			if err != nil {
+				return false, err
+			}
+			if sourceEnvironment == nil {
+				return false, errors.New("superseded Move has no durable source environment")
+			}
+			sourceTarget := source.Target
+			if sourceTarget == nil {
+				return false, errors.New("Move source has no target")
+			}
+			if !(sourceEnvironment.OwnerSessionID == sessionID &&
+				sourceEnvironment.Phase == store.EnvironmentPhaseActive &&
+				sourceEnvironment.Placement.Target != nil &&
+				sourceEnvironment.Placement.Target.SameResource(sourceTarget)) {
+				return false, errors.New("superseded Move no longer owns its retained source")
+			}
+			var currentDestination core.TargetLocator
+			if current.Target != nil && !current.Target.SameResource(sourceTarget) {
+				currentDestination = current.Target
+			}
+			// A crash after creating a destination checkout (even before
+			// runtime provisioning sets `current.target`) leaves the
+			// session bound to a distinct provisional environment in the
+			// ledger. Retire it before rebinding the session to the
+			// retained source.
+			var provisionalDestination *store.EnvironmentRecord
+			destination, err := store.SessionEnvironment(sessionID)
+			if err != nil {
+				return false, err
+			}
+			if destination != nil && destination.ID != sourceEnvironment.ID {
+				if destination.OwnerSessionID != sessionID {
+					return false, errors.New("superseded Move no longer owns its provisional destination")
+				}
+				if currentDestination != nil {
+					if destination.Placement.Target == nil || !destination.Placement.Target.SameResource(currentDestination) {
+						return false, errors.New("superseded Move no longer owns its provisional destination")
+					}
+				} else if destination.Placement.Target != nil && destination.Placement.Target.SameResource(sourceTarget) {
+					return false, errors.New("provisional Move destination still names the retained source")
+				}
+				provisionalDestination = destination
+			} else if currentDestination != nil {
+				return false, errors.New("superseded Move has no durable destination environment")
+			}
+			if provisionalDestination != nil {
+				sourceWorktree := sourceEnvironment.Placement.ManagedWorktree
+				destinationWorktree := provisionalDestination.Placement.ManagedWorktree
+				if sourceWorktree != nil && destinationWorktree != nil &&
+					!(sourceWorktree.WorktreeRoot != destinationWorktree.WorktreeRoot ||
+						!sourceWorktree.Target.SameLocation(destinationWorktree.Target)) {
+					return false, errors.New("provisional Move destination still names the source checkout")
+				}
+				if _, _, err := retireOwnedEnvironment(ctx, *provisionalDestination, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
+					return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+				}
+			}
+			backend, err := targets.BackendLocator(sourceTarget, &source, &c.Config)
+			if err != nil {
+				return false, err
+			}
+			// Stop any surviving or sealed source worker before resolving
+			// the Move so a failed stop keeps the operation retryable and
+			// Resume cannot reattach to a sealed relay.
+			if err := stopRetainedSourceWorker(&backend, sessionID, executor); err != nil {
+				return false, err
+			}
+			// Clear any OriginDelta quiescence wire files left by the
+			// abandoned Move so a later Suspend on the resumed source
+			// cannot adopt the Move's old request or receipt.
+			if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
+				return false, fmt.Errorf("clear retained Move source suspend records before retry: %w", err)
+			}
+			retained := source
+			retained.ResourceAllocation = current.ResourceAllocation
+			retained.AdditionalMounts = current.AdditionalMounts
+			retained.State = core.SessionStateError
+			lastError := sessiontypes.LifecycleFailureReasonRetainedMoveSource.String()
+			retained.LastError = &lastError
+			retained.UpdatedAt = now()
+			if err := settleSupersededMoveSource(&retained, &sourceEnvironment.ID, operation.OperationID, settlement); err != nil {
+				return false, err
+			}
+			c.State.Sessions.Insert(sessionID, retained)
+		}
+	} else {
+		// The environment ledger owns both identities, even when the
+		// failed provisioning left only a partial destination checkout.
+		sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
+		if err != nil {
+			return false, err
+		}
+		currentRecord := *current
+		destinationEnvironment, err := store.SessionEnvironment(sessionID)
+		if err != nil {
+			return false, err
+		}
+		hasProvisionalDestination := destinationEnvironment != nil &&
+			(sourceEnvironment == nil || destinationEnvironment.ID != sourceEnvironment.ID)
+		if currentRecord.Target != nil || hasProvisionalDestination {
+			prerequisite := clonePrerequisite
+			if hasProvisionalDestination {
+				prerequisite = cloneRetirementPrerequisiteNone
+			}
+			if err := retireSessionEnvironmentWithClonePrerequisite(ctx, &currentRecord, &c.Config, executor, BranchDispositionKeep, prerequisite); err != nil {
+				return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+			}
+		}
+		if source.Target != nil && sourceEnvironment != nil {
+			if _, _, err := retireOwnedEnvironmentWithClonePrerequisite(ctx, *sourceEnvironment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove, clonePrerequisite); err != nil {
+				return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+			}
+		}
+		stopped := source
+		stopped.State = core.SessionStateStopped
+		stopped.Target = nil
+		if operation.Checkpoint != nil {
+			checkpointCopy := *operation.Checkpoint
+			stopped.Checkpoint = &checkpointCopy
+		} else {
+			stopped.Checkpoint = nil
+		}
+		stopped.LastError = nil
+		stopped.UpdatedAt = now()
+		var sourceEnvironmentID *string
+		if sourceEnvironment != nil {
+			sourceEnvironmentID = &sourceEnvironment.ID
+		}
+		if err := settleSupersededMoveSource(&stopped, sourceEnvironmentID, operation.OperationID, settlement); err != nil {
+			return false, err
+		}
+		c.State.Sessions.Insert(sessionID, stopped)
+	}
+	// Source ownership and the Move's resolution became durable together.
+	sessionruntime.ReleaseMoveQueueHold(sessionID)
+	if retainedSource {
+		return false, sessiontypes.LifecycleFailureReasonRetainedMoveSource
+	}
+	return true, nil
+}
+
+// Returns the planned conversion when this move turns a local checkout
+// into an isolated workspace, so the caller can describe it without
+// reading Git a second time.
+func (c *Controller) validateMoveDestinationPaths(source *core.SessionRecord, targetID string, executor core.CommandExecutor) (rawToWorkspaceConversion, bool, error) {
+	checkout, err := c.State.Checkout(source.ID)
+	if err != nil {
+		return rawToWorkspaceConversion{}, false, err
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID)
+	if err != nil {
+		return rawToWorkspaceConversion{}, false, err
+	}
+	switch plan {
+	case client.ResumePlanRawToWorkspace:
+		conversion, err := planRawToWorkspaceForSession(source, checkout, &c.Config, executor)
+		if err != nil {
+			return rawToWorkspaceConversion{}, false, err
+		}
+		return conversion, true, nil
+	case client.ResumePlanNeedsDaemonDecision:
+		return rawToWorkspaceConversion{}, false, errors.New(remoteRawRecoveryRefusal(
+			source,
+			checkout,
+			"the host is not confirmed lost; move it from there",
+		))
+	case client.ResumePlanWorkspaceToRaw:
+		if _, err := c.planWorkspaceToRaw(source, targetID, false, executor); err != nil {
+			return rawToWorkspaceConversion{}, false, err
+		}
+	case client.ResumePlanInPlace:
+		if _, attached := checkout.(core.CheckoutAttached); attached {
+			if path, ok := checkout.ProjectDirectory(); ok {
+				if err := c.ValidateProjectDirectory(targetID, path, executor); err != nil {
+					return rawToWorkspaceConversion{}, false, err
+				}
+			}
+		}
+	}
+	return rawToWorkspaceConversion{}, false, nil
+}
+
+// moveSelectionSerializesEqual is Rust's derived PartialEq on MoveSelection:
+// two selections are equal when they serialize the same (core keeps the same
+// comparison unexported).
+func moveSelectionSerializesEqual(a *core.MoveSelection, b *core.MoveSelection) bool {
+	left, leftErr := core.SerdeJSON(a)
+	right, rightErr := core.SerdeJSON(b)
+	return leftErr == nil && rightErr == nil && string(left) == string(right)
+}
+
+func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion *core.RawConversionPreview) (bool, []core.MaterializedQueuedPrompt, string, error) {
+	source := c.State.Sessions.GetShared(selection.SessionID)
+	if source == nil {
+		return false, nil, "", errors.New("unknown move session")
+	}
+	active, queued, err := store.MovePendingWork(source.ID)
+	if err != nil {
+		return false, nil, "", err
+	}
+	operation, err := store.LoadMoveOperation(source.ID)
+	if err != nil {
+		return false, nil, "", err
+	}
+	if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+		if !moveSelectionSerializesEqual(&operation.Selection, selection) {
+			return false, nil, "", errors.New("queue admission is incomplete on the live destination; retry that move before selecting another destination")
+		}
+		var capturedPrompts []core.CanonicalQueuedPrompt
+		if snapshot := operation.SourceSnapshot; snapshot != nil {
+			capturedPrompts = snapshot.QueuedPrompts
+		} else if retained := operation.RestoreArtifact(); retained != nil {
+			verified, err := checkpoint.VerifyArchiveStreaming(retained.ArchivePath)
+			if err != nil {
+				return false, nil, "", err
+			}
+			if !(verified.ArchiveSha256 == retained.Sha256 && verified.Manifest.Session.ID == source.ID) {
+				return false, nil, "", errors.New("retained move checkpoint verification failed")
+			}
+			capturedPrompts = verified.CanonicalSession.QueuedPrompts
+		} else {
+			prompts, _, err := c.moveMirrorQueue(operation)
+			if err != nil {
+				return false, nil, "", err
+			}
+			capturedPrompts = prompts
+		}
+		queued = make([]core.MaterializedQueuedPrompt, 0, len(capturedPrompts))
+		for _, entry := range capturedPrompts {
+			var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
+			if entry.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+				kind = core.QueuedCommandKindSetConfig{Key: entry.Kind.Key, Value: entry.Kind.Value}
+			}
+			content := make([]any, 0, len(entry.Content))
+			for _, block := range entry.Content {
+				var value any
+				if err := json.Unmarshal(block, &value); err != nil {
+					return false, nil, "", err
+				}
+				content = append(content, value)
+			}
+			queued = append(queued, core.MaterializedQueuedPrompt{
+				AcceptedOrdinal: nil,
+				CommandID:       entry.CommandID,
+				Kind:            kind,
+				Content:         content,
+				QueuedAtMs:      entry.QueuedAtMs,
+			})
+		}
+		active = false
+	}
+	configurationFingerprint, err := c.moveConfigurationFingerprint(selection)
+	if err != nil {
+		return false, nil, "", err
+	}
+	// Only what the destination is built from. The dirty counts move
+	// with every keystroke of a live agent, and hashing them would
+	// invalidate the confirmation the person is reading.
+	var conversionIdentity any
+	if conversion != nil {
+		conversionIdentity = []any{conversion.FetchURL, conversion.PushURLs, conversion.Branch, conversion.Destination}
+	}
+	// `additional_mounts` is a `Vec` in Rust, which serializes an empty list
+	// as `[]`. A record loaded from the store holds a nil slice where a
+	// freshly built one holds an empty slice, so both must hash alike.
+	additionalMounts := source.AdditionalMounts
+	if additionalMounts == nil {
+		additionalMounts = []core.AdditionalMount{}
+	}
+	fingerprint, err := digest([]any{
+		source.LastProfile,
+		source.TargetTemplateID,
+		source.Target,
+		source.TargetRuntime,
+		source.NativeSessionID,
+		source.ResourceAllocation,
+		additionalMounts,
+		selection,
+		configurationFingerprint,
+		queued,
+		conversionIdentity,
+	})
+	if err != nil {
+		return false, nil, "", err
+	}
+	return active, queued, fingerprint, nil
+}
+
+func (c *Controller) moveConfigurationFingerprint(selection *core.MoveSelection) (string, error) {
+	if selection.ProfileID == nil {
+		return "", errors.New("move profile is unresolved")
+	}
+	profile, ok := c.Config.Profiles[*selection.ProfileID]
+	if !ok {
+		return "", errors.New("move profile no longer exists")
+	}
+	if selection.TargetTemplateID == nil {
+		return "", errors.New("move target is unresolved")
+	}
+	target, ok := c.Config.Targets[*selection.TargetTemplateID]
+	if !ok {
+		return "", errors.New("move target no longer exists")
+	}
+	// Only a digest crosses IPC or enters the move record. Configuration
+	// may contain credential-bearing values and must never be copied there.
+	source := c.State.Sessions.GetShared(selection.SessionID)
+	if source == nil {
+		return "", errors.New("unknown move session")
+	}
+	var sourceTarget any
+	if template, ok := c.Config.Targets[source.TargetTemplateID]; ok {
+		sourceTarget = template
+	}
+	var sourceProfile any
+	if recorded, ok := c.Config.Profiles[source.LastProfile]; ok {
+		sourceProfile = &recorded
+	}
+	return digest([]any{
+		&profile,
+		target,
+		c.Config.Bundles,
+		sourceTarget,
+		sourceProfile,
+	})
+}
+
+func (c *Controller) validateMoveDestinationConfiguration(ctx context.Context, selection *core.MoveSelection, sourceHarness core.HarnessKind, operational *core.RelayOperationalState) error {
+	if selection.ProfileID == nil {
+		return errors.New("move profile is unresolved")
+	}
+	profileID := *selection.ProfileID
+	if _, ok := c.Config.Profiles[profileID]; !ok {
+		return errors.New("move profile no longer exists")
+	}
+	source := c.State.Sessions.GetShared(selection.SessionID)
+	if source == nil {
+		return errors.New("unknown move session")
+	}
+	// A destination that cannot continue the native conversation starts a
+	// fresh one on its own default model, so there is no model to keep.
+	if profileID == source.LastProfile {
+		return nil
+	}
+	continuity, err := c.Config.NativeContinuity(sourceHarness, source.LastProfile, profileID)
+	if err != nil {
+		return err
+	}
+	if !continuity {
+		return nil
+	}
+	accepted := core.AcceptedSessionConfigFromConfiguration(operational.Config, operational.ConfigOptions)
+	if accepted.Model == nil && accepted.Effort == nil {
+		return nil
+	}
+	// A fresh probe prevents a stale local catalogue from approving a
+	// move that the destination profile will immediately reset.
+	var model *string
+	if accepted.Model != nil {
+		cloned := *accepted.Model
+		model = &cloned
+	}
+	choices, err := profilecatalog.Discover(ctx, profileID, model, true)
+	if err != nil {
+		return fmt.Errorf("discover destination profile %s configuration: %w", core.RustDebugString(profileID), err)
+	}
+	return validatePreservedConfiguration(profileID, &accepted, &choices)
+}

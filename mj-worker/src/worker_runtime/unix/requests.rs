@@ -884,7 +884,7 @@ pub(super) async fn project_memory_response(
 pub(super) struct ConnectionProjectMemoryTransfer {
     next_transfer_id: u64,
     active: ActiveProjectMemoryTransfer,
-    /// The turn snapshot a protocol-110 manifest described, kept so the
+    /// The turn snapshot a protocol-111 manifest described, kept so the
     /// daemon can read its file contents and the delivered tree can reuse
     /// them. It lives only on this connection; the worker's durable record
     /// stays the one authority across a reconnect.

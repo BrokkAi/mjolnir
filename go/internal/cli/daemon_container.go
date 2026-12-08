@@ -87,6 +87,8 @@ type containerLaunch struct {
 // replaces a running daemon: containerPlacementContainer or
 // containerPlacementHost (no image carries this build; the daemon runs on
 // the host).
+//
+//sumtype:decl
 type containerPlacement interface{ isContainerPlacement() }
 
 type containerPlacementContainer struct{ spec *containerSpec }

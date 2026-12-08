@@ -1,0 +1,169 @@
+name: Go
+
+# Checks for the Go build of Mjolnir under go/. It runs only when something the
+# Go build contains changes: go/ itself, this workflow, or the Rust-side asset
+# directories that go/scripts/sync-assets.sh copies into go/ (the asset tests
+# fail while the copies differ). Rust-only commits do not start it, and it is
+# not part of ci.yml, so release.yml never waits on it.
+#
+# Linux only, like the other check-in lanes. The main go/ module is pure Go
+# (CGO_ENABLED=0): tree-sitter-bash was replaced by mvdan.cc/sh/v3/syntax and
+# the cgo voice-worker moved into its own module, go/voice-worker. That lets
+# the static job cross-compile mj and mj-worker for macOS, Windows and Linux
+# arm64; a native runner is still the only way to run them there. The end-to-end scenario suite (tests/e2e/go_port_scenarios.py)
+# and the TUI scripts spend model credits or need a signed-in harness; they run
+# by hand and stay out of every workflow. Everything here replays recorded
+# frames or uses fakes and makes no model calls.
+
+on:
+  push:
+    branches: [ 'master', 'ci/**' ]
+    paths:
+    - 'go/**'
+    - '.github/workflows/go.yml'
+    - 'mj-core/assets/**'
+    - 'mj-harness-install/assets/**'
+    - 'mj-accounts/assets/**'
+    - 'mj-server/src/web/dist/**'
+  pull_request:
+    paths:
+    - 'go/**'
+    - '.github/workflows/go.yml'
+    - 'mj-core/assets/**'
+    - 'mj-harness-install/assets/**'
+    - 'mj-accounts/assets/**'
+    - 'mj-server/src/web/dist/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# A pull request keeps only the run for its newest commit; every pushed commit
+# runs to completion (see the same note in ci.yml).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: go
+
+jobs:
+  static:
+    name: Go build, vet and format
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+    - name: gofmt
+      run: |
+        unformatted="$(gofmt -l .)"
+        if [ -n "$unformatted" ]; then
+          echo "These files are not gofmt-formatted:" >&2
+          echo "$unformatted" >&2
+          exit 1
+        fi
+    # CGO_ENABLED=0 keeps cgo from creeping back into the main module.
+    - name: go build
+      env:
+        CGO_ENABLED: "0"
+      run: go build ./...
+    - name: go vet
+      env:
+        CGO_ENABLED: "0"
+      run: go vet ./...
+    # Rust's match is exhaustive at compile time; this checks the port's
+    # switches the same way (see go/scripts/sumcheck/main.go). Switches that
+    # predate the check are listed in its baseline.txt until they are fixed.
+    - name: exhaustiveness check
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        go -C scripts/sumcheck build -o "$RUNNER_TEMP/sumcheck" .
+        go vet -vettool="$RUNNER_TEMP/sumcheck" ./...
+        CGO_ENABLED=1 go -C voice-worker vet -vettool="$RUNNER_TEMP/sumcheck" ./...
+    - name: cross-compile mj and mj-worker
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        out="$(mktemp -d)"
+        trap 'rm -rf "$out"' EXIT
+        for target in darwin/arm64 darwin/amd64 windows/amd64 linux/arm64; do
+          echo "building for $target"
+          GOOS="${target%/*}" GOARCH="${target#*/}" go build -o "$out/" ./cmd/mj ./cmd/mj-worker
+        done
+    # The optional voice sidecar is a separate module that needs cgo (malgo).
+    - name: voice-worker build, vet and test
+      run: |
+        go -C voice-worker build -o /dev/null .
+        go -C voice-worker vet ./...
+        go -C voice-worker test -count=1 ./...
+        go -C voice-worker mod tidy -diff
+    # Rust rounds a product before adding to it; Go may fuse the two on arm64
+    # and on amd64 at GOAMD64=v3. The checker prints every place that could
+    # differ and nothing when there is none (run it with `-fix` to repair).
+    - name: fused multiply-add check
+      run: |
+        findings="$(go -C scripts/fmacheck run . ../..)"
+        if [ -n "$findings" ]; then
+          echo "$findings" >&2
+          exit 1
+        fi
+    - name: go.mod and go.sum are tidy
+      run: go mod tidy -diff
+
+  test:
+    name: Go tests (${{ matrix.leg }})
+    runs-on: ubuntu-latest
+    # internal/worker alone takes about ten minutes, which is Go's default test
+    # timeout, so every leg sets a longer one.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - leg: worker
+          packages: ./internal/worker
+        - leg: store
+          packages: ./internal/store
+        - leg: tui
+          packages: ./internal/tui
+        # Builds the real mj and mj-worker and runs daemons in isolated
+        # instances (cmd/mj, cmd/mj-worker), plus the helper binaries.
+        - leg: binaries
+          packages: ./cmd/... ./scripts/...
+        # Every other package; computed below so a new package is covered
+        # without editing this file.
+        - leg: rest
+          packages: ''
+    env:
+      # The main module is pure Go. CGO_ENABLED=0 also keeps tests off cgo.
+      CGO_ENABLED: "0"
+      # TZ: the chat and tui goldens render local times. LC_ALL and LANGUAGE:
+      # tests compare English tool output.
+      TZ: UTC
+      LC_ALL: C.UTF-8
+      LANGUAGE: en
+      PACKAGES: ${{ matrix.packages }}
+      LEG: ${{ matrix.leg }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+    - name: go test
+      run: |
+        if [ "$LEG" = rest ]; then
+          PACKAGES="$(go list ./... | grep -v -E '/(cmd|scripts)(/|$)|/internal/(worker|store|tui)$')"
+        fi
+        # shellcheck disable=SC2086 # PACKAGES is a list of package paths
+        go test -count=1 -timeout 45m $PACKAGES

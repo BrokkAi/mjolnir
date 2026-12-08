@@ -218,7 +218,7 @@ pub struct ProjectMemoryTurnSnapshot {
     pub tree: ProjectMemoryWireTree,
 }
 
-/// The manifests of a turn snapshot (protocol 110). `tree` is `None` when the
+/// The manifests of a turn snapshot (protocol 111). `tree` is `None` when the
 /// replica equals `base`, so a worker that made no edits sends one manifest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,13 +293,13 @@ pub enum ProjectMemoryTransferAction {
         absorbed: Option<String>,
         head_version: TreeVersion,
     },
-    /// Protocol 110: [`BeginTurnSnapshot`](Self::BeginTurnSnapshot) answered
+    /// Protocol 111: [`BeginTurnSnapshot`](Self::BeginTurnSnapshot) answered
     /// with a [`ProjectMemoryTurnManifest`] instead of both trees.
     BeginTurnManifest {
         absorbed: Option<String>,
         head_version: TreeVersion,
     },
-    /// Protocol 110: contents of the frozen turn snapshot, by digest.
+    /// Protocol 111: contents of the frozen turn snapshot, by digest.
     ReadTurnBlobs {
         id: String,
         digests: Vec<String>,
@@ -342,7 +342,7 @@ pub enum ProjectMemoryUploadKind {
         id: String,
         version: TreeVersion,
     },
-    /// Protocol 110: the upload is a [`ProjectMemoryDeliverDelta`].
+    /// Protocol 111: the upload is a [`ProjectMemoryDeliverDelta`].
     DeliverDelta {
         id: String,
         version: TreeVersion,
@@ -459,7 +459,7 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
     Ok(capacity)
 }
 
-/// Most digests a protocol-110 `ReadTurnBlobs` request can carry, from the
+/// Most digests a protocol-111 `ReadTurnBlobs` request can carry, from the
 /// exact serialized envelope overhead and the frame budget. Each digest adds
 /// 64 characters, two quotes and a comma.
 pub fn project_memory_read_blobs_max_digests(
@@ -2189,6 +2189,8 @@ mod response_wire_tests {
     }
 }
 
+/// An optional `detail` replaces the variant's fixed text when displayed, so it
+/// must read on its own as the reason. Only workers that predate it send `None`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SuspendBusyReason {
@@ -2199,16 +2201,32 @@ pub enum SuspendBusyReason {
     BackgroundTask {
         detail: String,
     },
-    UnknownBackgroundWork,
-    RunningOrStartingTurn,
+    UnknownBackgroundWork {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    RunningOrStartingTurn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     QueuedPrompts {
         count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     UndeliveredMailbox {
         count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
-    ReviewInProgress,
-    ActiveCheckpointBarrier,
+    ReviewInProgress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    ActiveCheckpointBarrier {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
 }
 impl std::fmt::Display for SuspendBusyReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2222,12 +2240,44 @@ impl std::fmt::Display for SuspendBusyReason {
                     .unwrap_or_default()
             ),
             Self::BackgroundTask { detail } => write!(f, "background work: {detail}"),
-            Self::UnknownBackgroundWork => write!(f, "background work inventory is unknown"),
-            Self::RunningOrStartingTurn => write!(f, "a turn is running or starting"),
-            Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
-            Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
-            Self::ReviewInProgress => write!(f, "a review is in progress"),
-            Self::ActiveCheckpointBarrier => write!(f, "a checkpoint barrier is active"),
+            Self::UnknownBackgroundWork { detail: None } => {
+                write!(f, "background work inventory is unknown")
+            }
+            Self::UnknownBackgroundWork {
+                detail: Some(detail),
+            } => f.write_str(detail),
+            Self::RunningOrStartingTurn { detail: None } => {
+                write!(f, "a turn is running or starting")
+            }
+            Self::RunningOrStartingTurn {
+                detail: Some(detail),
+            } => f.write_str(detail),
+            Self::QueuedPrompts {
+                detail: Some(detail),
+                ..
+            }
+            | Self::UndeliveredMailbox {
+                detail: Some(detail),
+                ..
+            }
+            | Self::ReviewInProgress {
+                detail: Some(detail),
+            }
+            | Self::ActiveCheckpointBarrier {
+                detail: Some(detail),
+            } => f.write_str(detail),
+            Self::QueuedPrompts {
+                count,
+                detail: None,
+            } => write!(f, "{count} queued prompt(s)"),
+            Self::UndeliveredMailbox {
+                count,
+                detail: None,
+            } => write!(f, "{count} undelivered mailbox event(s)"),
+            Self::ReviewInProgress { detail: None } => write!(f, "a review is in progress"),
+            Self::ActiveCheckpointBarrier { detail: None } => {
+                write!(f, "a checkpoint barrier is active")
+            }
         }
     }
 }
@@ -2321,7 +2371,7 @@ mod project_memory_delta_tests {
     use super::*;
 
     #[test]
-    fn delta_transfer_requests_need_protocol_110_and_blob_requests_fill_exactly_one_frame() {
+    fn delta_transfer_requests_need_protocol_111_and_blob_requests_fill_exactly_one_frame() {
         use super::super::{
             RELAY_PROJECT_MEMORY_DELTA_PROTOCOL as DELTA, RELAY_PROJECT_MEMORY_TURN_SYNC_PROTOCOL,
         };
@@ -2411,5 +2461,126 @@ mod project_memory_delta_tests {
             .expect_err("a truncated stream must not decode");
         decode_gzip_json::<ProjectMemoryDeliverDelta>(&bytes)
             .expect_err("a different shape must not decode");
+    }
+}
+
+#[cfg(test)]
+mod suspend_busy_reason_tests {
+    use super::*;
+
+    /// The enum as a worker that predates `detail` shipped it.
+    #[derive(Deserialize, Debug, PartialEq)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum OldSuspendBusyReason {
+        RunningOrStartingTurn,
+        UnknownBackgroundWork,
+        QueuedPrompts { count: usize },
+        UndeliveredMailbox { count: usize },
+        ReviewInProgress,
+        ActiveCheckpointBarrier,
+    }
+
+    #[test]
+    fn busy_reason_details_are_compatible_both_ways() {
+        let old: SuspendBusyReason =
+            serde_json::from_str(r#"{"kind":"running_or_starting_turn"}"#).unwrap();
+        assert_eq!(
+            old,
+            SuspendBusyReason::RunningOrStartingTurn { detail: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"running_or_starting_turn"}"#
+        );
+        let new = SuspendBusyReason::RunningOrStartingTurn {
+            detail: Some("tool call in flight".into()),
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+            OldSuspendBusyReason::RunningOrStartingTurn
+        );
+        assert_eq!(
+            serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+            new
+        );
+        assert_eq!(new.to_string(), "tool call in flight");
+        assert_eq!(old.to_string(), "a turn is running or starting");
+
+        let old: SuspendBusyReason =
+            serde_json::from_str(r#"{"kind":"unknown_background_work"}"#).unwrap();
+        assert_eq!(
+            old,
+            SuspendBusyReason::UnknownBackgroundWork { detail: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"unknown_background_work"}"#
+        );
+        assert_eq!(old.to_string(), "background work inventory is unknown");
+        let new = SuspendBusyReason::UnknownBackgroundWork {
+            detail: Some("goal state not reported".into()),
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+            OldSuspendBusyReason::UnknownBackgroundWork
+        );
+        assert_eq!(
+            serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+            new
+        );
+        assert_eq!(new.to_string(), "goal state not reported");
+
+        for (json, old_reason, new, fixed) in [
+            (
+                r#"{"kind":"queued_prompts","count":2}"#,
+                OldSuspendBusyReason::QueuedPrompts { count: 2 },
+                SuspendBusyReason::QueuedPrompts {
+                    count: 2,
+                    detail: Some("two prompts waiting".into()),
+                },
+                "2 queued prompt(s)",
+            ),
+            (
+                r#"{"kind":"undelivered_mailbox","count":2}"#,
+                OldSuspendBusyReason::UndeliveredMailbox { count: 2 },
+                SuspendBusyReason::UndeliveredMailbox {
+                    count: 2,
+                    detail: Some("two events waiting".into()),
+                },
+                "2 undelivered mailbox event(s)",
+            ),
+            (
+                r#"{"kind":"review_in_progress"}"#,
+                OldSuspendBusyReason::ReviewInProgress,
+                SuspendBusyReason::ReviewInProgress {
+                    detail: Some("review running".into()),
+                },
+                "a review is in progress",
+            ),
+            (
+                r#"{"kind":"active_checkpoint_barrier"}"#,
+                OldSuspendBusyReason::ActiveCheckpointBarrier,
+                SuspendBusyReason::ActiveCheckpointBarrier {
+                    detail: Some("reservation cancelled".into()),
+                },
+                "a checkpoint barrier is active",
+            ),
+        ] {
+            let old: SuspendBusyReason = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&old).unwrap(), json);
+            assert_eq!(old.to_string(), fixed);
+            let text = serde_json::to_string(&new).unwrap();
+            assert_eq!(
+                serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+                old_reason
+            );
+            assert_eq!(
+                serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+                new
+            );
+            assert_ne!(new.to_string(), fixed);
+        }
     }
 }

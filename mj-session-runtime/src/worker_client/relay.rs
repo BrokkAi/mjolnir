@@ -15,7 +15,7 @@ pub enum ProjectMemoryTurnSnapshotResult {
     },
 }
 
-/// The worker's protocol-110 turn Snapshot outcome: manifests, not trees.
+/// The worker's protocol-111 turn Snapshot outcome: manifests, not trees.
 #[derive(Debug)]
 pub enum ProjectMemoryTurnManifestResult {
     Busy,

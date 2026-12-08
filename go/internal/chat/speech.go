@@ -43,6 +43,8 @@ const (
 
 // voiceWorkerEvent is one JSON line on the worker's stdout. Internally
 // tagged by "event" in snake_case.
+//
+//sumtype:decl
 type voiceWorkerEvent interface {
 	json.Marshaler
 	isVoiceWorkerEvent()

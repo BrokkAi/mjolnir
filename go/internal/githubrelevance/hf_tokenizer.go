@@ -32,6 +32,8 @@ import (
 
 // hfTokenizer is a loaded tokenizer.json with padding disabled (Rust's
 // tokenizers::Tokenizer after with_padding(None)).
+//
+//sumtype:decl
 type hfTokenizer interface {
 	// encode is Tokenizer::encode of first, or of the pair (first, second)
 	// when second is not nil, with or without the post-processor's special
@@ -371,6 +373,8 @@ func hfStartsWithWord(text string) bool {
 }
 
 // hfNormalizer is a NormalizerWrapper.
+//
+//sumtype:decl
 type hfNormalizer interface {
 	normalize(text string) string
 }
@@ -468,6 +472,8 @@ func parseHFNormalizer(data json.RawMessage) (hfNormalizer, error) {
 // hfPreTokenizer is a PreTokenizerWrapper over one unmatched piece: the
 // words the model tokenizes. atStart says the piece begins the original
 // input.
+//
+//sumtype:decl
 type hfPreTokenizer interface {
 	preTokenize(text string, atStart bool) []string
 }

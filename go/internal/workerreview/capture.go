@@ -36,6 +36,8 @@ type PushCapture struct {
 // PushBase is where a push review's coverage starts. One of
 // PushBaseReviewPoint, PushBaseMergeBase, PushBaseMergedReviewPoint,
 // PushBaseSessionStart, PushBaseRoot. Variants are comparable values.
+//
+//sumtype:decl
 type PushBase interface {
 	isPushBase()
 	// BaseCommit is Rust's PushBase::commit: the commit coverage starts
@@ -81,6 +83,8 @@ func (PushBaseRoot) BaseCommit() *string                { return nil }
 // PushCaptureRefusal is why committed work cannot be captured for push
 // review. One of PushCaptureRefusalDirtyTracked, PushCaptureRefusalNoHead,
 // PushCaptureRefusalGit. CapturePushableCommits returns it as its error.
+//
+//sumtype:decl
 type PushCaptureRefusal interface {
 	error
 	isPushCaptureRefusal()

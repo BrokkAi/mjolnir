@@ -59,25 +59,36 @@ func sampleCapacityTarget(ctx context.Context, target core.DeploymentCapacityTar
 	}
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan collected, 1)
-	go func() {
+	// The probe runs as a task whose panic the join reports.
+	probe := core.Spawn(func() collected {
 		usage, found, err := collectCapacity(probeCtx, &target)
-		done <- collected{usage: usage, found: found, err: err}
-	}()
+		return collected{usage: usage, found: found, err: err}
+	})
 	timeout := time.NewTimer(resourcePollTimeout)
 	defer timeout.Stop()
-	select {
-	case result := <-done:
+	finished := func() (core.DeploymentCapacityUsage, bool, error) {
+		result, err := probe.Join(context.Background())
+		if err != nil {
+			return core.DeploymentCapacityUsage{}, false, err
+		}
 		return result.usage, result.found, result.err
+	}
+	select {
+	case <-probe.Done():
+		return finished()
 	case <-timeout.C:
 		// The probe is abandoned and told to stop; it is awaited so nothing
 		// outlives this call.
 		cancel()
-		<-done
+		if _, _, err := finished(); err != nil {
+			slog.Debug("an abandoned capacity probe ended", "target_id", target.ID, "error", err)
+		}
 		return core.DeploymentCapacityUsage{}, false, errors.New("capacity probe timed out: deadline has elapsed")
 	case <-ctx.Done():
 		cancel()
-		<-done
+		if _, _, err := finished(); err != nil {
+			slog.Debug("an abandoned capacity probe ended", "target_id", target.ID, "error", err)
+		}
 		return core.DeploymentCapacityUsage{}, false, ctx.Err()
 	}
 }

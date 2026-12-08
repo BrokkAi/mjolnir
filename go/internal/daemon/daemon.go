@@ -221,6 +221,7 @@ type quotaBoard struct {
 	refresh *core.Unbounded[quotaRefreshIntent]
 }
 
+//sumtype:decl
 type quotaRefreshIntent interface{ isQuotaRefreshIntent() }
 
 type quotaRefreshIntentForce struct{}
@@ -269,7 +270,7 @@ type RuntimeState struct {
 	// Rebuilt by the delegation service when the API server starts; weak so
 	// the backend's ExportRuntime reference does not form an Arc cycle.
 	reportBackend         controller.Mutex[*ApiBackend]
-	rejectedLogins        *controller.Mutex[core.RejectedLogins]
+	rejectedLogins        *sessionruntime.DeliveryRegistry
 	credentialTargets     *core.Watch[[]core.CredentialSyncTarget]
 	feed                  controller.Mutex[runtimeHistory]
 	browser               controller.Mutex[browserState]
@@ -662,6 +663,7 @@ type activeLifecycle struct {
 	acceptance        lifecycleAcceptance
 }
 
+//sumtype:decl
 type lifecyclePhase interface{ isLifecyclePhase() }
 
 type lifecyclePhaseExecuting struct{}
@@ -839,6 +841,7 @@ func (a *activeLifecycle) interruptForShutdown() bool {
 	return interruptible
 }
 
+//sumtype:decl
 type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
 
 type daemonLifecycleResultDone struct{}

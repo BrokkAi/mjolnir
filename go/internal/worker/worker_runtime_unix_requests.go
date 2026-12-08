@@ -919,6 +919,8 @@ type connectionProjectMemoryTransfer struct {
 // activeProjectMemoryTransfer is a connection's transfer in progress; nil is
 // Rust's None variant, the default. Variants are held as pointers, so a page
 // read or an appended chunk updates the active transfer in place.
+//
+//sumtype:decl
 type activeProjectMemoryTransfer interface{ isActiveProjectMemoryTransfer() }
 
 type activeProjectMemoryTransferDownload struct {

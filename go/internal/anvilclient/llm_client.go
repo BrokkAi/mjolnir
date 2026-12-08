@@ -132,6 +132,8 @@ func saturatingAdd(left, right uint64) uint64 {
 // LlmResponse is what the LLM returned: either final text
 // (LlmResponseText) or tool calls to execute (LlmResponseToolCalls), plus
 // the provider-reported token usage for the call.
+//
+//sumtype:decl
 type LlmResponse interface {
 	isLlmResponse()
 }
@@ -367,6 +369,8 @@ type CodexReasoningItem struct {
 }
 
 // ChatContentPart is ChatContentPartText or ChatContentPartImage.
+//
+//sumtype:decl
 type ChatContentPart interface {
 	isChatContentPart()
 }

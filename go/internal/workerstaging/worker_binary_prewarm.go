@@ -17,6 +17,8 @@ import (
 // PrewarmOutcome is what one prewarm did for one host and profile:
 // PrewarmOutcomeWarm or PrewarmOutcomeNotApplicable. Rust enum; the
 // variants are comparable with ==.
+//
+//sumtype:decl
 type PrewarmOutcome interface {
 	isPrewarmOutcome()
 }

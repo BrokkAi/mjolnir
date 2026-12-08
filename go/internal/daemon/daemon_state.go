@@ -101,6 +101,12 @@ func (r *RuntimeState) shutdownRoleSync(ctx context.Context) error {
 	return nil
 }
 
+// spawnWikiIndexer starts the SessionWiki indexer of a runtime state. Its
+// sync loop has no stop, as Rust's task ends with the process, so a test that
+// runs a runtime state in a `testing/synctest` bubble, which waits for every
+// goroutine in it, replaces this with `sessionwiki.InertWikiIndexer`.
+var spawnWikiIndexer = sessionwiki.SpawnWikiIndexer
+
 // Rust: `RuntimeState::new_with_controller_loader`.
 func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord, controllerLoader func() (controller.Controller, error)) *RuntimeState {
 	// Revisions are opaque cursors, so give every daemon incarnation a
@@ -163,7 +169,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		workspacesTx:          workspacesTx,
 		sessionManager:        sessionManager,
 		ownerField:            owner,
-		rejectedLogins:        controller.NewMutex(core.RejectedLogins{}),
+		rejectedLogins:        &sessionruntime.DeliveryRegistry{},
 		credentialTargets:     core.NewWatch([]core.CredentialSyncTarget{}),
 		availabilityRequested: controller.NewNotify(),
 		recentLaunch:          recentLaunch,
@@ -176,7 +182,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		reviewConfig:          reviewConfig,
 		reviewHost:            reviewHost,
 		reviewerRuntime:       reviewerRuntime,
-		wiki:                  sessionwiki.SpawnWikiIndexer(),
+		wiki:                  spawnWikiIndexer(),
 		powerRanking:          accounts.PowerRankingStoreOpen(core.CurrentDataLayout().Root(), core.EpochSeconds()),
 		quotaTelemetry:        accounts.NewQuotaTelemetryStore(),
 		quotaReserveRefresh:   quotaReserveRefresh,

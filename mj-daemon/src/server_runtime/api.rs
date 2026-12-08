@@ -74,6 +74,20 @@ use mj_client::daemon::{WikiHitTranscript, WikiRestoreRequest, WikiSearchPage, W
 /// retain the argument so existing backend callers do not need a second path.
 pub type SessionStateSource = Arc<dyn Fn(&str) -> Option<SessionState> + Send + Sync>;
 
+/// What a `gh_subscribe` call asks to follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GithubSubscription {
+    /// One issue or pull request.
+    Item { target: String },
+    /// Every new item that matches a GitHub search.
+    Query {
+        query: String,
+        follow: bool,
+        /// The delegation request, which a replay repeats.
+        request_id: String,
+    },
+}
+
 /// What the export operations need from the daemon beyond a session's live
 /// actor: the durable record, and a checkpoint on demand.
 ///
@@ -113,8 +127,21 @@ pub trait ExportRuntime: Send + Sync {
     fn subscribe_github(
         self: Arc<Self>,
         _session: String,
-        _target: String,
+        _subscription: GithubSubscription,
         _requested_at_ms: i64,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async { anyhow::bail!("GitHub Watch is unavailable") })
+    }
+    fn unsubscribe_github(
+        self: Arc<Self>,
+        _session: String,
+        _subscription_id: String,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async { anyhow::bail!("GitHub Watch is unavailable") })
+    }
+    fn list_github_subscriptions(
+        self: Arc<Self>,
+        _session: String,
     ) -> BoxFuture<'static, Result<serde_json::Value>> {
         Box::pin(async { anyhow::bail!("GitHub Watch is unavailable") })
     }
@@ -575,19 +602,57 @@ impl ExportRuntime for RuntimeState {
     fn subscribe_github(
         self: Arc<Self>,
         session: String,
-        target: String,
+        subscription: GithubSubscription,
         requested_at_ms: i64,
     ) -> BoxFuture<'static, Result<serde_json::Value>> {
         Box::pin(async move {
-            Ok(serde_json::to_value(
-                mj_github_watch::service::subscribe_session_at(
-                    &self,
-                    &session,
-                    &target,
-                    (requested_at_ms > 0).then_some(requested_at_ms),
-                )
-                .await?,
-            )?)
+            let requested_at_ms = (requested_at_ms > 0).then_some(requested_at_ms);
+            Ok(match subscription {
+                GithubSubscription::Item { target } => serde_json::to_value(
+                    mj_github_watch::service::subscribe_session_at(
+                        &self,
+                        &session,
+                        &target,
+                        requested_at_ms,
+                    )
+                    .await?,
+                )?,
+                GithubSubscription::Query {
+                    query,
+                    follow,
+                    request_id,
+                } => serde_json::to_value(
+                    mj_github_watch::service::subscribe_session_query(
+                        &self,
+                        &session,
+                        &query,
+                        follow,
+                        &request_id,
+                        requested_at_ms,
+                    )
+                    .await?,
+                )?,
+            })
+        })
+    }
+    fn unsubscribe_github(
+        self: Arc<Self>,
+        session: String,
+        subscription_id: String,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move {
+            mj_github_watch::service::unsubscribe_session_query(&session, &subscription_id).await?;
+            Ok(serde_json::json!({"unsubscribed": subscription_id.trim()}))
+        })
+    }
+    fn list_github_subscriptions(
+        self: Arc<Self>,
+        session: String,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move {
+            Ok(serde_json::json!({
+                "subscriptions": mj_github_watch::service::list_session_queries(&session).await?
+            }))
         })
     }
     fn try_fetch_same_host(
@@ -1829,14 +1894,41 @@ impl ApiBackend {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;
         match &request.action {
-            SubagentToolAction::SubscribeGithub { target } => {
+            SubagentToolAction::SubscribeGithub {
+                target,
+                query,
+                follow,
+            } => {
+                let subscription = match (target, query) {
+                    (Some(target), None) => GithubSubscription::Item {
+                        target: target.clone(),
+                    },
+                    (None, Some(query)) => GithubSubscription::Query {
+                        query: query.clone(),
+                        follow: *follow,
+                        request_id: request.request_id.clone(),
+                    },
+                    _ => anyhow::bail!("gh_subscribe needs exactly one of target or query"),
+                };
                 self.exports
                     .clone()
                     .subscribe_github(
                         parent_session_id.to_owned(),
-                        target.clone(),
+                        subscription,
                         request_created_at_ms,
                     )
+                    .await
+            }
+            SubagentToolAction::UnsubscribeGithub { subscription_id } => {
+                self.exports
+                    .clone()
+                    .unsubscribe_github(parent_session_id.to_owned(), subscription_id.clone())
+                    .await
+            }
+            SubagentToolAction::ListGithubSubscriptions => {
+                self.exports
+                    .clone()
+                    .list_github_subscriptions(parent_session_id.to_owned())
                     .await
             }
             SubagentToolAction::Fetch {

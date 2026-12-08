@@ -161,6 +161,8 @@ func syntheticGitCommitIdentity() [][2]string {
 // Committed work that is already reachable from an origin ref is durable at
 // its source, so it is never bundled. One of GitHistoryModeSessionDelta,
 // GitHistoryModeCloneFrom, GitHistoryModeDeltaFrom, GitHistoryModeNoBundle.
+//
+//sumtype:decl
 type GitHistoryMode interface {
 	isGitHistoryMode()
 }
@@ -196,6 +198,8 @@ type GitCollectionSpec struct {
 
 // GitSnapshotProgress reports collection progress. Its one variant is
 // GitSnapshotProgressUntrackedFile.
+//
+//sumtype:decl
 type GitSnapshotProgress interface {
 	isGitSnapshotProgress()
 }
@@ -3883,6 +3887,8 @@ const ExportRefusedExitCode = 3
 // A refusal is a precondition the caller can act on, and it survives the
 // worker process boundary as ExportRefusedExitCode plus the reason on
 // standard error, so the API can answer 409 with that reason instead of 500.
+//
+//sumtype:decl
 type SessionExportError interface {
 	error
 	isSessionExportError()
@@ -4429,6 +4435,8 @@ func (b *PushedBranch) UnmarshalJSON(data []byte) error {
 // A missing remote is separated from a failed push because it is the one
 // outcome the caller can fix without looking at Git's output: nothing was
 // attempted, and configuring a remote makes the same call work.
+//
+//sumtype:decl
 type PushBranchError interface {
 	error
 	isPushBranchError()

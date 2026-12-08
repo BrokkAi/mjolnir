@@ -34,6 +34,8 @@ import (
 // NativePriorSource is where a harness's native compaction evidence is read
 // from. One of NativePriorSourceArchive, NativePriorSourceHome or
 // NativePriorSourceFile.
+//
+//sumtype:decl
 type NativePriorSource interface {
 	harnessKind() core.HarnessKind
 }

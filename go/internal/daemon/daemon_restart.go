@@ -121,6 +121,9 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			slog.Debug("the Restart holding a workspace admission ended with a failure", "session_id", sessionID, "error", errorChainText(err))
 		}
 		hold.release()
+		// The acceptance sender ends with the lifecycle even when the work
+		// was dropped unrun, as Rust drops the sender with the closure.
+		accepted.Close()
 	})
 	return operation, nil
 }
@@ -692,7 +695,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 				return err
 			}
 			defer syncExclusion.Release()
-			return controllerArg.CleanupStoppedTarget(sessionID, executor, syncExclusion)
+			return controllerArg.CleanupStoppedTarget(ctx, sessionID, executor, syncExclusion)
 		default:
 			panic("Restart fallback suspension returned another lifecycle result")
 		}

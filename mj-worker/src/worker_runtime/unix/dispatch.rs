@@ -997,9 +997,14 @@ pub(super) fn run_relay_coordinator_with_quiesce(
                                             }
                                         }
                                     }
-                                    Err(_) => {
-                                        relay.fail_turn_assessment(generation, "request_failed")?;
-                                        attempt.finish("unchanged", "request_failed");
+                                    Err(error) => {
+                                        let reason = if crate::acp::verdict_client::final_refusal(&error).is_some() {
+                                            "classifier_rejected"
+                                        } else {
+                                            "request_failed"
+                                        };
+                                        relay.fail_turn_assessment(generation, reason)?;
+                                        attempt.finish("unchanged", reason);
                                     }
                                 }
                                 Ok(None)
@@ -4287,7 +4292,6 @@ mod staged_reload_tests {
     #[tokio::test]
     async fn reload_commit_refused_busy_wrong_store_and_private_preparation_leave_live_files_intact()
      {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         for reason in ["busy", "store", "preparation"] {
             let dir = tempfile::tempdir().unwrap();
             let (relay, mut launch, store) = setup(dir.path());
@@ -4415,7 +4419,6 @@ mod staged_reload_tests {
 
     #[tokio::test]
     async fn reload_commit_session_fault_returns_typed_failure_and_worker_startup_exit() {
-        let _ = mj_harness_install::login_environment::initialize_from_parent();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_owned();
         let (relay, launch, store) = setup(&root);

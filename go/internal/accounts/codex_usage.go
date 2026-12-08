@@ -46,6 +46,8 @@ const codexStderrDrainTimeout = time.Second
 
 // CodexUsageStatus is the outcome of a Codex quota poll: Available or
 // Unavailable.
+//
+//sumtype:decl
 type CodexUsageStatus interface{ isCodexUsageStatus() }
 
 type CodexUsageStatusAvailable struct{ Report CodexUsageReport }

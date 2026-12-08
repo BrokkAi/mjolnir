@@ -56,6 +56,8 @@ func SecretsPathBeside(configPath string) string {
 }
 
 // EnvironmentValue is one environment entry as the configuration spells it.
+//
+//sumtype:decl
 type EnvironmentValue interface {
 	isEnvironmentValue()
 	IsReference() bool
@@ -432,6 +434,8 @@ func (e *Environment) UnmarshalJSON(data []byte) error {
 }
 
 // SecretStore is where secret values are read from.
+//
+//sumtype:decl
 type SecretStore interface {
 	isSecretStore()
 }

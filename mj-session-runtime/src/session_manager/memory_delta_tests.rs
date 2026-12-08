@@ -1,4 +1,4 @@
-//! Protocol-110 project-memory turn sync against a real worker. A spying
+//! Protocol-111 project-memory turn sync against a real worker. A spying
 //! relay between the daemon-side client and the worker's control socket
 //! records every request, can change the world at a chosen request, and can
 //! cut the connection there.

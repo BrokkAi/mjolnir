@@ -57,6 +57,8 @@ func quotaSnapshotsEqual(a, b *client.QuotaSnapshot) bool {
 }
 
 // Whether an automatic lifecycle has stopped making progress.
+//
+//sumtype:decl
 type lifecycleStallProgress interface{ isLifecycleStallProgress() }
 
 type lifecycleStallProgressNotRunning struct{}

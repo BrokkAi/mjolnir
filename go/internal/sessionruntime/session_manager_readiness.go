@@ -34,6 +34,8 @@ type HarnessFailureHandler func(ctx context.Context, sessionID string, failure H
 // harnessStartupWait is the watch's state: a sealed interface over
 // harnessStartupWaitLegacy, harnessStartupWaitStarted and
 // harnessStartupWaitApplied.
+//
+//sumtype:decl
 type harnessStartupWait interface{ isHarnessStartupWait() }
 
 type waiting struct{ since time.Time }

@@ -1788,7 +1788,7 @@ pub async fn sync_turn_project_memory(
     }
 }
 
-/// [`sync_turn_project_memory`] for a protocol-110 worker. The worker sends
+/// [`sync_turn_project_memory`] for a protocol-111 worker. The worker sends
 /// manifests; the daemon asks only for the contents the merge reads and sends
 /// back only the merged contents the worker does not already hold. The merge,
 /// the compare-and-swap commit and the handout/absorption rules are the same.

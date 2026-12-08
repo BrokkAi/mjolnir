@@ -368,6 +368,11 @@ impl TurnAssessment {
     pub fn current(&self) -> bool {
         !matches!(self.status, Status::Consumed | Status::Superseded)
     }
+    /// A final refusal finishes the assessment; its stored reason prevents
+    /// another request after a worker restart.
+    pub fn final_failure(reason: &str) -> bool {
+        reason == "classifier_rejected"
+    }
     pub fn inferred_question(&self) -> Option<InferredQuestion> {
         (self.current() && self.action == Some(Action::AwaitInput)).then(|| InferredQuestion {
             turn_id: self.turn_id.clone(),
@@ -675,17 +680,20 @@ impl ContextHistory {
         // The byte budget is for user text alone. When it is full, the oldest
         // exchanges give way so the current request is always present. Only
         // a message that cannot be carried whole makes the history incomplete.
-        while (self.user_bytes() + text.len() > USER_BYTES || self.user_count() >= MAX_MESSAGES)
+        // At most MAX_MESSAGES - 1 user entries stay, so the turn's reply
+        // always fits under the proxy's entry cap (#1845).
+        while (self.user_bytes() + text.len() > USER_BYTES || self.user_count() >= MAX_MESSAGES - 1)
             && self.evict_oldest_exchange()
         {}
         // Assistant entries make room; the wire cap counts both roles. Fewer
-        // than MAX_MESSAGES user entries remain, so this always succeeds.
+        // than MAX_MESSAGES - 1 user entries remain, so this always succeeds.
         while self.messages.len() >= MAX_MESSAGES && self.evict_oldest_assistant() {}
         self.messages.push(EvidenceMessage {
             id: format!("user:{id}"),
             role: "user".into(),
             text,
         });
+        debug_assert!(self.messages.len() <= MAX_MESSAGES);
     }
 
     /// The person set aside every stored entry. A dismissal belongs to a
@@ -772,7 +780,8 @@ impl ContextHistory {
         self.open_assistant_id = Some(id);
         // Oldest assistant entries give way to the byte budget and the wire
         // cap; the entry being written is never evicted, and user entries are
-        // never evicted here.
+        // never evicted here. A history an earlier build stored over the cap
+        // stays over it until its next user message (#1845).
         while (self.assistant_bytes() > ASSISTANT_BYTES || self.messages.len() > MAX_MESSAGES)
             && self.evict_oldest_assistant()
         {}
@@ -1135,6 +1144,7 @@ mod tests {
     }
 
     // Hard-won: a893e12: recorded Codex goal fixtures failed after the previous total-entry cap rejected long sessions.
+    // Hard-won: #1845: 256 user prompts plus the reply made 257 evidence entries, which the proxy rejects
     #[test]
     fn long_sessions_evict_assistant_entries_before_user_messages() {
         use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
@@ -1166,7 +1176,8 @@ mod tests {
             context.messages.last().map(|m| m.role.as_str()),
             Some("assistant")
         );
-        // The 257th distinct user message displaces the oldest one.
+        // Each user message past MAX_MESSAGES - 1 displaces the oldest one,
+        // leaving a slot for the reply.
         for i in 200..MAX_MESSAGES {
             context.user(
                 &format!("u{i}"),
@@ -1179,12 +1190,27 @@ mod tests {
             &[ContentBlock::Text(TextContent::new("step 256"))],
         );
         assert!(context.authorization_complete);
-        assert_eq!(context.user_count(), MAX_MESSAGES);
+        assert_eq!(context.user_count(), MAX_MESSAGES - 1);
         assert!(!context.messages.iter().any(|m| m.id == "user:u0"));
         assert_eq!(
             context.messages.last().map(|m| m.id.as_str()),
             Some("user:u-one-too-many")
         );
+
+        // 256 user prompts and then the reply: the reply fits by displacing
+        // the oldest exchange, not by exceeding the cap.
+        let mut full = ContextHistory::default();
+        for i in 0..MAX_MESSAGES {
+            full.user(
+                &format!("u{i}"),
+                &[ContentBlock::Text(TextContent::new(format!("step {i}")))],
+            );
+        }
+        full.assistant(Some("reply"), 0, "done");
+        assert_eq!(full.messages.len(), MAX_MESSAGES);
+        assert_eq!(full.messages.last().map(|m| m.id.as_str()), Some("reply"));
+        assert!(!full.messages.iter().any(|m| m.id == "user:u0"));
+        assert!(full.messages.iter().any(|m| m.id == "user:u1"));
     }
 
     // Hard-won: a893e12: oversized assessment history was dropped instead of evicting old assistant entries to preserve the reply.

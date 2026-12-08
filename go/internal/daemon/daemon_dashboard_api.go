@@ -4,137 +4,352 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Rust: `DashboardBackend::profile_providers`.
 func (r *RuntimeState) ProfileProviders(ctx context.Context) (map[string]core.QuotaProvider, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::profile_providers")
+	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
+	return blockingTask(ctx, "resolve profile providers", func() (map[string]core.QuotaProvider, error) {
+		providers := map[string]core.QuotaProvider{}
+		for id, profile := range config.EnabledProfiles() {
+			providers[id] = profile.QuotaProvider()
+		}
+		return providers, nil
+	})
 }
 
 // Rust: `DashboardBackend::select_provider_profile`.
 func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client.ProviderProfileSelectionRequest) (string, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::select_provider_profile")
+	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
+	if request.TargetTemplateID != nil {
+		id := *request.TargetTemplateID
+		if _, configured := config.Targets[id]; !configured {
+			return "", fmt.Errorf("target %s is no longer configured", id)
+		}
+	}
+	if request.ProfileID != nil {
+		if _, enabled := config.EnabledProfile(*request.ProfileID); enabled {
+			return *request.ProfileID, nil
+		}
+	}
+	apiBackend := r.quotaReportBackend()
+	if apiBackend == nil {
+		return "", errors.New("session selection backend is unavailable")
+	}
+	backend, err := subagentBackendOf(apiBackend)
+	if err != nil {
+		return "", err
+	}
+	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil)
+	if err != nil {
+		return "", errors.New(apiFailureMessage(err))
+	}
+	// Browsing the remaining pages must not hold quota headroom.
+	selected.Reservation.Release()
+	return selected.ProfileID, nil
 }
 
 // Rust: `DashboardBackend::dashboard_startup`.
 func (r *RuntimeState) DashboardStartup(ctx context.Context, clientID string, workspaceID string) (client.DashboardStartup, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::dashboard_startup")
+	stored, err := blocking(ctx, func() (dashboardStored, error) {
+		return dashboardReadsDashboardStored(workspaceID)
+	})
+	if err != nil {
+		return client.DashboardStartup{}, err
+	}
+	frame, err := r.runtimeChangesForSubagentParents(ctx, nil, false, stored.SubagentParents)
+	if err != nil {
+		return client.DashboardStartup{}, err
+	}
+	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+		return client.DashboardStartup{}, errors.New("dashboard bootstrap did not produce a runtime snapshot")
+	}
+	cursor, projection := frame.Cursor, *frame.Projection
+	records := projection.Records
+	projection.Records = core.SnapshotMap[string, core.SessionRecord]{}
+	projection.Records, err = blocking(ctx, func() (core.SnapshotMap[string, core.SessionRecord], error) {
+		return clientReadFrontiers(records, clientID)
+	})
+	if err != nil {
+		return client.DashboardStartup{}, err
+	}
+	queuedPrompts := map[string][]core.QueuedPrompt{}
+	for id, prompts := range stored.QueuedPrompts {
+		if projection.Records.ContainsKey(id) {
+			queuedPrompts[id] = prompts
+		}
+	}
+	return client.DashboardStartup{
+		Runtime:             client.RuntimeBootstrap{Cursor: cursor, Projection: projection},
+		Metadata:            stored.Metadata,
+		PaneSizes:           stored.Layouts.PaneSizes,
+		ConversationLayouts: stored.Layouts.ConversationLayouts,
+		QueuedPrompts:       queuedPrompts,
+	}, nil
 }
 
 // Rust: `DashboardBackend::workspace_layouts`.
 func (r *RuntimeState) WorkspaceLayouts(ctx context.Context, workspaceIDs []string) (client.WorkspaceLayouts, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::workspace_layouts")
+	return blocking(ctx, func() (client.WorkspaceLayouts, error) { return workspaceLayouts(workspaceIDs) })
 }
 
 // Rust: `DashboardBackend::stored_session_metadata`.
 func (r *RuntimeState) StoredSessionMetadata(ctx context.Context) (client.StoredSessionMetadata, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_session_metadata")
+	return blocking(ctx, storedSessionMetadata)
 }
 
 // Rust: `DashboardBackend::stored_projection_tail`.
-func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID string, items int) (core.MaterializedSession, bool, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_projection_tail")
+func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {
+	return blocking(ctx, func() (*core.MaterializedSession, error) {
+		session, _, err := store.LoadMaterializedProjectionTail(sessionID, items)
+		return session, err
+	})
 }
 
 // Rust: `DashboardBackend::stored_transcript_item`.
-func (r *RuntimeState) StoredTranscriptItem(ctx context.Context, sessionID string, stableID string) (core.TranscriptItem, bool, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_transcript_item")
+func (r *RuntimeState) StoredTranscriptItem(ctx context.Context, sessionID string, stableID string) (*core.TranscriptItem, error) {
+	return blocking(ctx, func() (*core.TranscriptItem, error) {
+		return store.LoadMaterializedTranscriptItem(sessionID, stableID)
+	})
 }
 
 // Rust: `DashboardBackend::stored_agent_message_through`.
-func (r *RuntimeState) StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (core.TranscriptItem, bool, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_agent_message_through")
+func (r *RuntimeState) StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (*core.TranscriptItem, error) {
+	return blocking(ctx, func() (*core.TranscriptItem, error) {
+		return store.LoadMaterializedAgentItemThrough(sessionID, through)
+	})
 }
 
 // Rust: `DashboardBackend::stored_session_summary`.
-func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID string) (core.MaterializedSessionSummary, bool, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_session_summary")
+func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID string) (*core.MaterializedSessionSummary, error) {
+	return blocking(ctx, func() (*core.MaterializedSessionSummary, error) {
+		return store.LoadMaterializedSessionSummary(sessionID)
+	})
 }
 
 // Rust: `DashboardBackend::session_tail`.
 func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::session_tail")
+	return r.sessionTail(sessionID, &cursor), nil
 }
 
 // Rust: `DashboardBackend::resume_candidates`.
 func (r *RuntimeState) ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::resume_candidates")
+	return r.resumeCandidates(ctx)
 }
 
 // Rust: `DashboardBackend::session_record_with_verdict`.
-func (r *RuntimeState) SessionRecordWithVerdict(ctx context.Context, sessionID string) (client.SessionRecordWithVerdict, bool, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::session_record_with_verdict")
+func (r *RuntimeState) SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error) {
+	capture, err := r.runtimePublication()
+	if err != nil {
+		return nil, err
+	}
+	record := capture.Records.GetShared(sessionID)
+	if record == nil {
+		return nil, nil
+	}
+	return &client.SessionRecordWithVerdict{Record: *record, Verdict: *capture.Verdicts.Index(sessionID)}, nil
 }
 
 // Rust: `DashboardBackend::go_startup_session`.
-func (r *RuntimeState) GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (core.SessionRecord, bool, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::go_startup_session")
-}
-
-// Rust: `DashboardBackend::session_text_search`.
-func (r *RuntimeState) SessionTextSearch2(ctx context.Context, q string) (client.SessionTextSearchPage, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::session_text_search")
+func (r *RuntimeState) GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error) {
+	record, found := r.goStartupSession(workspaceID, lastSessionID)
+	if !found {
+		return nil, nil
+	}
+	return &record, nil
 }
 
 // Rust: `DashboardBackend::dismiss_notification`.
 func (r *RuntimeState) DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::dismiss_notification")
-}
-
-// Rust: `DashboardBackend::record_operator_activity`.
-func (r *RuntimeState) RecordOperatorActivity2(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::record_operator_activity")
-}
-
-// Rust: `DashboardBackend::set_operator_away`.
-func (r *RuntimeState) SetOperatorAway2(ctx context.Context, away bool) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_operator_away")
+	return r.dismissNotification(ctx, sessionID, target)
 }
 
 // Rust: `DashboardBackend::attach`.
 func (r *RuntimeState) Attach(ctx context.Context, clientID string) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::attach")
+	func() {
+		attachments := r.attachments()
+		defer r.attachmentsField.Unlock()
+		(*attachments)[clientID] = attachment{renewed: time.Now()}
+	}()
+	r.everAttached.Store(true)
+	return nil
 }
 
 // Rust: `DashboardBackend::detach`.
 func (r *RuntimeState) Detach(ctx context.Context, clientID string) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::detach")
+	attachments := r.attachments()
+	defer r.attachmentsField.Unlock()
+	delete(*attachments, clientID)
+	return nil
 }
 
 // Rust: `DashboardBackend::save_sidebar_size`.
 func (r *RuntimeState) SaveSidebarSize(ctx context.Context, size core.PaneSize) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::save_sidebar_size")
+	// Hold the configuration owner through persistence and publication:
+	// an acknowledged save must be visible to the next dashboard.
+	inactivity := r.configMutation.Lock()
+	defer r.configMutation.Unlock()
+	config, err := blocking(ctx, func() (core.Config, error) {
+		config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			config.SidebarSize = size
+			return struct{}{}, nil
+		})
+		return config, err
+	})
+	if err != nil {
+		return err
+	}
+	r.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
+	reviewConfig := r.reviewConfig.Lock()
+	*reviewConfig = config.Review
+	r.reviewConfig.Unlock()
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	r.publishRevision()
+	return nil
 }
 
 // Rust: `DashboardBackend::save_workspace_pane_sizes`.
 func (r *RuntimeState) SaveWorkspacePaneSizes(ctx context.Context, workspaceID string, sizes core.PaneSizes) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::save_workspace_pane_sizes")
+	_, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.SaveWorkspacePaneSizes(workspaceID, sizes)
+	})
+	return err
 }
 
 // Rust: `DashboardBackend::save_workspace_layout`.
 func (r *RuntimeState) SaveWorkspaceLayout(ctx context.Context, workspaceID string, layout core.ConversationLayout) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::save_workspace_layout")
+	_, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.SaveWorkspaceLayout(workspaceID, layout)
+	})
+	return err
 }
 
 // Rust: `DashboardBackend::set_session_title`.
 func (r *RuntimeState) SetSessionTitle(ctx context.Context, sessionID string, title string) (string, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_session_title")
+	renamed, err := blocking(ctx, func() (string, error) {
+		controllerArg, err := controller.ControllerLoad()
+		if err != nil {
+			return "", err
+		}
+		return controllerArg.RenameSession(sessionID, title)
+	})
+	if err != nil {
+		return "", err
+	}
+	refreshRuntimeController(ctx, r)
+	return renamed, nil
 }
 
 // Rust: `DashboardBackend::set_session_notifications_ignored`.
 func (r *RuntimeState) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, ignored bool) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_session_notifications_ignored")
+	_, err := blocking(ctx, func() (struct{}, error) {
+		controllerArg, err := controller.ControllerLoad()
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, controllerArg.SetSessionNotificationsIgnored(sessionID, ignored)
+	})
+	if err != nil {
+		return err
+	}
+	refreshRuntimeController(ctx, r)
+	return nil
 }
 
 // Rust: `DashboardBackend::set_session_workspace`.
 func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string, workspaceID string) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_session_workspace")
+	if sessionruntime.MoveOwnsSession(sessionID) {
+		return core.RefusalPrecondition("session is moving; change its workspace after Move finishes")
+	}
+	_, err := blocking(ctx, func() (struct{}, error) {
+		controllerArg, err := controller.ControllerLoad()
+		if err != nil {
+			return struct{}{}, err
+		}
+		_, err = controllerArg.SetSessionWorkspace(sessionID, workspaceID)
+		return struct{}{}, err
+	})
+	if err != nil {
+		return err
+	}
+	refreshRuntimeController(ctx, r)
+	return nil
 }
 
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_session_container_settings")
+	mountHistory := settings.MountHistory
+	preview, found, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
+		ResourceAllocation: settings.ResourceAllocation,
+		Mounts:             settings.Mounts,
+		MountHistory:       &mountHistory,
+	})
+	if err != nil {
+		return client.ContainerSettingsResponse{}, err
+	}
+	if !found {
+		return client.ContainerSettingsResponse{}, nil
+	}
+	return client.ContainerSettingsResponse{Preview: &preview}, nil
+}
+
+// dashboardBackend is the runtime as the server's `DashboardBackend`. Rust
+// implements the trait on the runtime itself; in Go three of the trait's
+// methods cannot be the runtime's own, so the trait is answered through this
+// wrapper, which takes every other method from the runtime:
+//
+//   - `RecordOperatorActivity`: the runtime's inherent one (no result) and the
+//     trait's (with an error) share a name.
+//   - `RunFirstRunSetup`: the runtime answers `(report, found, error)`, the
+//     trait's `Option<FirstRunSetupReport>` is a nil pointer.
+//   - `SetupWarmProfileCapabilities`: the server's name for the trait's
+//     `warm_profile_capabilities`, which the runtime keeps under its own name
+//     beside the sub-agent backend's method of that name.
+//
+// `SessionTextSearch` and `SetOperatorAway` of the runtime already are the
+// trait's methods, which Rust only delegates to.
+type dashboardBackend struct {
+	*RuntimeState
+}
+
+// Rust: `DashboardBackend::record_operator_activity`.
+func (d dashboardBackend) RecordOperatorActivity(ctx context.Context) error {
+	d.RuntimeState.RecordOperatorActivity(ctx)
+	return nil
+}
+
+// Rust: `SetupOperations::run_first_run_setup`.
+func (d dashboardBackend) RunFirstRunSetup(ctx context.Context, request client.RunFirstRunSetupRequest, shutdown context.Context) (*client.FirstRunSetupReport, error) {
+	report, found, err := d.RuntimeState.RunFirstRunSetup(ctx, request, shutdown)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &report, nil
+}
+
+// Rust: `SetupOperations::warm_profile_capabilities`.
+func (d dashboardBackend) SetupWarmProfileCapabilities(ctx context.Context, request client.WarmProfileCapabilitiesRequest) error {
+	return d.RuntimeState.WarmProfileCapabilities(ctx, request)
+}
+
+// dashboardBackend satisfies `server.DashboardBackend`, checked by the
+// compiler rather than by an assertion when the runtime is exported.
+var _ server.DashboardBackend = dashboardBackend{}
+
+// asDashboardBackend is the runtime as `Arc<dyn DashboardBackend>`.
+func (r *RuntimeState) asDashboardBackend() dashboardBackend {
+	return dashboardBackend{r}
 }

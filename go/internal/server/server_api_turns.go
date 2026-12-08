@@ -145,6 +145,8 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 
 // toolCallDetailResponse is what the tool-call detail routes answer: serde's
 // internally tagged enum, `tag = "status"`, snake_case.
+//
+//sumtype:decl
 type toolCallDetailResponse interface {
 	json.Marshaler
 	isToolCallDetailResponse()

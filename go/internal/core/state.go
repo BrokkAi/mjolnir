@@ -120,6 +120,8 @@ func SessionTransitionKindForSession(state SessionState, operation *SessionTrans
 // MaterializedExecutionState is controller-owned execution state derived
 // from the relay event stream. Serialized with tag "state" (snake_case).
 // The Rust default is MaterializedExecutionStateIdle.
+//
+//sumtype:decl
 type MaterializedExecutionState interface {
 	isMaterializedExecutionState()
 }
@@ -187,6 +189,8 @@ func unmarshalMaterializedExecutionState(data []byte) (MaterializedExecutionStat
 // Serialized without a tag for prompts so entries written before
 // configuration changes could be queued keep loading unchanged. Externally
 // tagged, snake_case: "prompt" or {"set_config":{"key":..,"value":..}}.
+//
+//sumtype:decl
 type QueuedCommandKind interface {
 	isQueuedCommandKind()
 	IsPrompt() bool
@@ -318,6 +322,8 @@ func (t *MaterializedTurn) BelongsTo(commandID string) bool {
 }
 
 // TurnOutcomeKind is how a prompt ended. Tag "kind", snake_case.
+//
+//sumtype:decl
 type TurnOutcomeKind interface {
 	isTurnOutcomeKind()
 	// Result is defined in event_outcome.go.
@@ -1228,6 +1234,8 @@ func (s SessionState) HasLiveWorker() bool {
 
 // PodmanWorkspaceLocator records where a Podman session's workspace lives.
 // Tag "kind", kebab-case; the Rust default is ContainerLayer.
+//
+//sumtype:decl
 type PodmanWorkspaceLocator interface {
 	isPodmanWorkspaceLocator()
 }
@@ -1302,6 +1310,8 @@ func statePodmanStorage(field stateUnionJSON[PodmanWorkspaceLocator]) PodmanWork
 
 // TargetLocator records the physical placement of a session's worker. Tag
 // "kind", kebab-case.
+//
+//sumtype:decl
 type TargetLocator interface {
 	isTargetLocator()
 	// CpuContainerScope is the physical accounting identity: engine, SSH
@@ -1952,6 +1962,8 @@ func (v TargetLocatorSshAppleContainer) validate(id string) error {
 func (v TargetLocatorSshNitro) validate(id string) error { return targetLocatorValidate(v, id) }
 
 // ManagedWorktreeTarget is where a managed worktree lives. Tag "kind", kebab-case.
+//
+//sumtype:decl
 type ManagedWorktreeTarget interface {
 	isManagedWorktreeTarget()
 	// SameLocation reports whether other reaches the same checkout: the same
@@ -2206,6 +2218,8 @@ func (w *ManagedWorktree) validate(sessionID string, storedProjectDirectory *str
 
 // SessionResourceAllocation is a session's requested size. Tag "kind",
 // kebab-case.
+//
+//sumtype:decl
 type SessionResourceAllocation interface {
 	isSessionResourceAllocation()
 	Validate() error
@@ -2495,6 +2509,8 @@ type BuildCacheStats struct {
 
 // BuildCacheOff is why a target's sessions run without the build cache.
 // Externally tagged with Rust variant names.
+//
+//sumtype:decl
 type BuildCacheOff interface {
 	isBuildCacheOff()
 	String() string
@@ -2553,6 +2569,8 @@ func unmarshalBuildCacheOff(data []byte) (BuildCacheOff, error) {
 
 // BuildCacheLimit is where a machine build cache budget comes from.
 // Externally tagged with Rust variant names.
+//
+//sumtype:decl
 type BuildCacheLimit interface {
 	isBuildCacheLimit()
 }
@@ -2623,6 +2641,8 @@ func unmarshalBuildCacheLimit(data []byte) (BuildCacheLimit, error) {
 // BuildCacheApplication is whether the shared build cache configuration was
 // applied on the host. Externally tagged with Rust variant names; the Rust
 // default is Pending.
+//
+//sumtype:decl
 type BuildCacheApplication interface {
 	isBuildCacheApplication()
 }
@@ -4098,6 +4118,8 @@ func (s *StateState) EffectiveReviewConfig(review *ReviewConfig, sessionID strin
 // environment ledger. They are not serialized. In particular, the
 // creation-time create_managed_worktree choice is not evidence of current
 // checkout ownership.
+//
+//sumtype:decl
 type Checkout interface {
 	isCheckout()
 	// ManagedWorktree is the managed worktree owned by this session, if any.
@@ -4996,6 +5018,8 @@ func (m *ResumeRepositorySourceMismatch) UnmarshalJSON(data []byte) error {
 
 // ResumeRepositorySourcePreflight is the outcome of checking a resume's
 // repository sources. Externally tagged, snake_case.
+//
+//sumtype:decl
 type ResumeRepositorySourcePreflight interface {
 	isResumeRepositorySourcePreflight()
 }

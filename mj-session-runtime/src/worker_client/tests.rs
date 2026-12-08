@@ -1455,6 +1455,7 @@ async fn skills_are_pushed_in_the_archive_format_the_worker_reads() {
                 slopcop: &credential_sync::HostSlopcopLogin::Unknown,
                 harness: &credential_sync::PassLogin::PerSession,
                 pinned: None,
+                generation: 0,
             },
             credential_sync::JobHold::new(None, None),
         )
@@ -2898,6 +2899,7 @@ async fn mac_sync_pass(
             slopcop: &credential_sync::HostSlopcopLogin::Unknown,
             harness: &pass,
             pinned: None,
+            generation: 0,
         },
         credential_sync::JobHold::new(None, None),
     )
@@ -3216,7 +3218,39 @@ async fn a_session_that_is_no_longer_current_is_not_minted_for() {
     std::fs::create_dir(&root).unwrap();
     let target = aws_sync_session_named(home.path(), &root, &token, &cli, "gone-session", None);
     // No daemon says it is current, and nothing on disk lists it.
-    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(false));
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(false)));
+
+    let (_, result) = credential_sync::aws_cycle(
+        &access!(),
+        &target,
+        credential_sync::AwsCycleOptions::default(),
+    )
+    .await;
+    let outcomes = result;
+
+    assert!(
+        !scratch.path().join("mints").exists(),
+        "AssumeRole was called: {:?}",
+        outcomes.as_ref().map(|sync| sync.is_some())
+    );
+    assert!(!root.join("aws").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sync_with_no_owner_and_no_fixture_admits_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let token = scratch.path().join("token-source");
+    std::fs::write(&token, "pat").unwrap();
+    let cli = slow_counting_aws_cli(scratch.path(), 0);
+    let root = scratch.path().join("session");
+    std::fs::create_dir(&root).unwrap();
+    let target =
+        aws_sync_session_named(home.path(), &root, &token, &cli, "ownerless-session", None);
+    // The production shape: no daemon owner, and no fixture says the session is
+    // current. Nothing is minted or reconciled for a target nothing can vouch for.
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(None));
 
     let (_, result) = credential_sync::aws_cycle(
         &access!(),
@@ -3445,7 +3479,7 @@ async fn a_stopped_renewals_job_is_dropped_if_queued_and_finishes_if_running() {
     let session = target.session_id.clone();
     // The job, if it ran, would withdraw these.
     std::fs::write(root.join("aws"), "host credentials").unwrap();
-    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let steps = credential_sync::SessionSteps::default();
     let queue = || async {
         let work =
@@ -3625,7 +3659,7 @@ async fn obsolete_credentials_are_withdrawn_before_a_stuck_mint_and_the_step_say
     // role was configured.
     std::fs::write(root.join("aws"), br#"{"Version":1,"AccessKeyId":"AKIA"}"#).unwrap();
     let target = aws_sync_session_named(home.path(), &root, &token, &cli, "obsolete", None);
-    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    super::credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let (results, mut results_rx) = mpsc::unbounded_channel();
     let env = credential_sync::RenewalEnv {
         relays: SessionRelays::Direct,
@@ -5442,7 +5476,7 @@ async fn a_login_deferred_by_an_actor_lease_is_pushed_when_the_lease_returns() {
     );
     let login = codex_login("2026-09-25T22:49:05.000Z");
     std::fs::write(home.path().join("auth.json"), &login).unwrap();
-    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let channels = crate::session_manager::spawn_session_manager().unwrap();
     channels
         .targets
@@ -5469,9 +5503,8 @@ async fn a_login_deferred_by_an_actor_lease_is_pushed_when_the_lease_returns() {
     let registry = Arc::new(std::sync::Mutex::new(
         mj_core::credentials::RejectedLogins::default(),
     ));
-    let sync = CredentialSyncCoordinator::spawn_with_registry(
+    let sync = CredentialSyncCoordinator::spawn_ownerless_with_registry(
         SessionRelays::Actors(channels.control.clone()),
-        None,
         credential_sync::unknown_slopcop_login,
         mj_core::credentials::SYNC_INTERVAL,
         registry.clone(),
@@ -5573,7 +5606,7 @@ async fn a_renewed_login_reaches_a_session_whatever_background_work_holds_it() {
     );
     let auth = home.path().join("auth.json");
     std::fs::write(&auth, codex_login("2026-09-25T21:00:00.000Z")).unwrap();
-    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(true));
+    credential_sync::SESSIONS_ARE_CURRENT.with(|current| current.set(Some(true)));
     let channels = crate::session_manager::spawn_session_manager().unwrap();
     channels
         .targets
@@ -5591,9 +5624,8 @@ async fn a_renewed_login_reaches_a_session_whatever_background_work_holds_it() {
         .unwrap();
     // The gate the session's own actor uses, so a holder is a real one.
     let gate = channels.control.session_gate.clone();
-    let sync = CredentialSyncCoordinator::spawn_with_registry(
+    let sync = CredentialSyncCoordinator::spawn_ownerless_with_registry(
         SessionRelays::Actors(channels.control.clone()),
-        None,
         credential_sync::unknown_slopcop_login,
         mj_core::credentials::SYNC_INTERVAL,
         Default::default(),
@@ -5690,6 +5722,7 @@ async fn judged_token(
             slopcop: &credential_sync::HostSlopcopLogin::Unknown,
             harness: &pass,
             pinned,
+            generation: 0,
         },
         credential_sync::JobHold::new(None, None),
     )
@@ -5856,9 +5889,8 @@ async fn credential_install_readback_mismatch_concludes_the_delivery() {
     let registry = Arc::new(std::sync::Mutex::new(
         mj_core::credentials::RejectedLogins::default(),
     ));
-    let mut coordinator = CredentialSyncCoordinator::spawn_with_registry(
+    let mut coordinator = CredentialSyncCoordinator::spawn_ownerless_with_registry(
         SessionRelays::Direct,
-        None,
         credential_sync::unknown_slopcop_login,
         SYNC_INTERVAL,
         registry.clone(),
@@ -5891,6 +5923,105 @@ async fn credential_install_readback_mismatch_concludes_the_delivery() {
         std::fs::read_to_string(attempts).unwrap().lines().count(),
         1
     );
+}
+
+#[cfg(unix)]
+async fn next_result(
+    coordinator: &mut CredentialSyncCoordinator,
+) -> mj_core::credentials::CredentialSyncResult {
+    tokio::time::timeout(Duration::from_secs(5), coordinator.result())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A worker whose install of the profile's login reads back as another login,
+/// and the file that counts the installs it was sent.
+#[cfg(unix)]
+struct RejectingWorker {
+    home: tempfile::TempDir,
+    attempts: std::path::PathBuf,
+    login: Vec<u8>,
+    target: CredentialSyncTarget,
+    _scratch: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl RejectingWorker {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let received = scratch.path().join("held");
+        let attempts = scratch.path().join("attempts");
+        let mismatch = scratch.path().join("mismatch");
+        let login = codex_login("2026-09-25T21:00:00Z");
+        std::fs::write(&mismatch, codex_login("2026-09-25T20:30:00Z")).unwrap();
+        std::fs::write(home.path().join("auth.json"), &login).unwrap();
+        let mut target =
+            codex_sync_target(home.path(), "unreadable", "2026-09-25T20:00:00Z", &received);
+        target.spec.args.extend([
+            String::new(),
+            String::new(),
+            String::new(),
+            mismatch.to_string_lossy().into_owned(),
+        ]);
+        target.spec.env.insert(
+            "MJ_TEST_CREDENTIAL_INSTALLS".into(),
+            attempts.to_string_lossy().into_owned(),
+        );
+        Self {
+            home,
+            attempts,
+            login,
+            target,
+            _scratch: scratch,
+        }
+    }
+
+    fn installs(&self) -> usize {
+        std::fs::read_to_string(&self.attempts)
+            .unwrap()
+            .lines()
+            .count()
+    }
+}
+
+#[cfg(unix)]
+fn assert_rejected(result: &mj_core::credentials::CredentialSyncResult) {
+    assert!(
+        result
+            .failures()
+            .any(|(_, _, detail)| detail.contains("did not retain"))
+    );
+}
+
+// A rejected install is not sent again while the profile login and the worker's
+// copy are the same, and a pass that cannot read the login in between does not
+// make it forget.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_profile_login_keeps_the_rejected_install() {
+    let worker = RejectingWorker::new();
+    let target = worker.target.clone();
+    let mut coordinator = CredentialSyncCoordinator::spawn();
+    let handle = coordinator.handle();
+    handle.set_targets(vec![target.clone()]);
+    assert_rejected(&next_result(&mut coordinator).await);
+    assert_eq!(worker.installs(), 1);
+    // The profile login cannot be read for one pass: its path is a directory.
+    let auth = worker.home.path().join("auth.json");
+    std::fs::remove_file(&auth).unwrap();
+    std::fs::create_dir(&auth).unwrap();
+    handle.sync_profile_now(&target.profile_id, None);
+    let unreadable = next_result(&mut coordinator).await;
+    assert!(unreadable.failures().next().is_some());
+    // The same login is back and the worker's copy is the one the install
+    // produced: nothing changed on either side, so nothing is sent.
+    std::fs::remove_dir(&auth).unwrap();
+    std::fs::write(&auth, &worker.login).unwrap();
+    handle.sync_profile_now(&target.profile_id, None);
+    assert_rejected(&next_result(&mut coordinator).await);
+    assert_eq!(worker.installs(), 1);
 }
 
 /// AWS's recorded refusal, as a file the stand-in `aws` can print.
@@ -8620,7 +8751,7 @@ async fn turn_blob_requests_split_at_the_relay_frame_budget_and_verify_every_rep
 }
 
 #[tokio::test]
-async fn a_protocol_109_worker_is_never_sent_a_delta_request() {
+async fn a_pre_delta_worker_is_never_sent_a_delta_request() {
     let (controller, worker) = tokio::io::duplex(4096);
     let mut client = crate::worker_client::test_fixtures::duplex_relay_client_at(
         controller,

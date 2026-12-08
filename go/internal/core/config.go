@@ -47,8 +47,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-
-	"github.com/BurntSushi/toml"
 )
 
 // MbxVersion is the mbx release Mjolnir installs for host setup and Nitro
@@ -428,6 +426,8 @@ func (n *nonZeroCount) value() *int {
 // `push`, with the same reviewers, and is never written.
 //
 // Decode with UnmarshalSessionReviewJSON.
+//
+//sumtype:decl
 type SessionReview interface {
 	isSessionReview()
 	Trigger() (ReviewTrigger, bool)
@@ -1814,6 +1814,8 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 // targetEntry is one [targets.<id>] table. Reading keeps it raw, because
 // whether an old `kind` is allowed depends on the file's `version`, which is
 // a sibling key; writing always produces the current shape (serde untagged).
+//
+//sumtype:decl
 type targetEntry interface {
 	isTargetEntry()
 }
@@ -1879,6 +1881,8 @@ func takeTargetEnabled(id string, value any) (bool, error) {
 
 // interpretedTarget is a [targets.<id>] table read from a file, once its
 // `kind` has been judged against the file's version.
+//
+//sumtype:decl
 type interpretedTarget interface {
 	isInterpretedTarget()
 }
@@ -3320,22 +3324,13 @@ func parseTOMLDocument(text string) (map[string]any, error) {
 	return normalizeTOML(document).(map[string]any), nil
 }
 
-// decodeRawTOMLDocument is the document as BurntSushi/toml decodes it, with
-// toml's "TOML parse error" wording. toml's Display also prints the source
-// line with a caret under the column; this text leaves that snippet out, and
-// messages from BurntSushi's own parser are its wording, not toml's.
+// decodeRawTOMLDocument is the document as BurntSushi/toml decodes it. A
+// document it refuses is reported in toml's wording, which is what
+// TOMLDocumentError renders (toml_error.go).
 func decodeRawTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
 	if _, err := DecodeTOML(text, &document); err != nil {
-		var parseError toml.ParseError
-		if errors.As(err, &parseError) {
-			return nil, &tomlDocumentError{
-				message: fmt.Sprintf("TOML parse error at line %d, column %d\n%s",
-					parseError.Position.Line, parseError.Position.Col, parseError.Message),
-				start: parseError.Position.Start,
-			}
-		}
-		return nil, &tomlDocumentError{message: "TOML parse error: " + err.Error(), start: -1}
+		return nil, TOMLDocumentError(text, err)
 	}
 	if document == nil {
 		document = map[string]any{}

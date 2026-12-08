@@ -330,6 +330,8 @@ type uploadAttachmentQuery struct {
 
 // uploadedAttachment is what an upload answers: serde's untagged enum, so the
 // wire form is either a ViewerPromptImage as it is, or `{"file": ...}`.
+//
+//sumtype:decl
 type uploadedAttachment interface {
 	isUploadedAttachment()
 }

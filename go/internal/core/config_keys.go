@@ -34,6 +34,8 @@ const DefaultPrefix = "ctrl+b"
 //
 // `shift+tab` is KeyNameTab carrying `shift`; there is no separate back-tab
 // name, so the terminal bridge maps its BackTab onto it.
+//
+//sumtype:decl
 type KeyName interface {
 	isKeyName()
 }

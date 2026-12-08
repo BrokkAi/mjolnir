@@ -14,6 +14,8 @@ import (
 )
 
 // DecodedRelayRequest is the outcome of decoding one relay request frame.
+//
+//sumtype:decl
 type DecodedRelayRequest interface {
 	isDecodedRelayRequest()
 }

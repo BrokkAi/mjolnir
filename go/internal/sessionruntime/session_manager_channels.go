@@ -112,6 +112,8 @@ func (r *RemoteSessionRequests) Recv(ctx context.Context) (RemoteSessionRequest,
 
 // RemoteSessionRequest is a request a remote manager forwards to the daemon:
 // a sealed interface over the RemoteSessionRequest* variants.
+//
+//sumtype:decl
 type RemoteSessionRequest interface{ isRemoteSessionRequest() }
 
 // RemoteSessionRequestSubmit forwards a submit.
@@ -673,6 +675,16 @@ func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *client.Sessio
 		}
 		return true
 	})
+}
+
+// StashObservation keeps raw as the newest cache input of sessionID's next
+// publication, which Send attaches to an update that carries none (Rust's
+// `tx.pending_observations.lock().insert(..)`, which the continuation service
+// reaches through the field).
+func (s CoalescedUpdateSender) StashObservation(sessionID string, raw core.SharedSnapshot[core.RelayOperationalState]) {
+	s.PendingObservations.mu.Lock()
+	defer s.PendingObservations.mu.Unlock()
+	s.PendingObservations.items[sessionID] = raw
 }
 
 func (s CoalescedUpdateSender) Send(update SessionManagerUpdate) {

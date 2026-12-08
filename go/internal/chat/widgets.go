@@ -681,6 +681,8 @@ func (p Paragraph) styledLines(base Style) []styledLine {
 }
 
 // lineComposer packs styled graphemes into rows (ratatui's LineComposer).
+//
+//sumtype:decl
 type lineComposer interface {
 	nextLine() ([]styledGrapheme, int, Alignment, bool)
 }

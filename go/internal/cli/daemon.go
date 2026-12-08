@@ -956,6 +956,8 @@ func daemonIdentityOrLegacy(ctx context.Context, metadata *client.DaemonMetadata
 
 // configuredPlacement is where the configuration puts the daemon on this
 // computer: configuredPlacementHost or configuredPlacementContainer.
+//
+//sumtype:decl
 type configuredPlacement interface{ isConfiguredPlacement() }
 
 // configuredPlacementHost is on the host; reason says why when a container
@@ -1662,6 +1664,8 @@ func prepareDaemonLog(path string) error {
 // waiterServiceOutcome is how starting the waiter as a transient user
 // service ended: waiterServiceAccepted, waiterServiceRejected or
 // waiterServiceUnknown.
+//
+//sumtype:decl
 type waiterServiceOutcome interface{ isWaiterServiceOutcome() }
 
 // waiterServiceAccepted: systemd runs the service. pid is nil when its main
@@ -2087,6 +2091,8 @@ func keptDaemonNotice(message string) {
 }
 
 // existingDaemon is what the running daemon, if any, is to this client.
+//
+//sumtype:decl
 type existingDaemon interface{ isExistingDaemon() }
 
 // existingDaemonAbsent: none runs, so one has to be started.
@@ -4588,6 +4594,8 @@ func hostPIDIsDaemon(pid uint32) (bool, error) {
 // DaemonPresence is what the keep-alive last saw when it refreshed this
 // client's presence: DaemonPresenceAttached, DaemonPresenceMissing or
 // DaemonPresenceUpgraded. Values compare with ==.
+//
+//sumtype:decl
 type DaemonPresence interface{ isDaemonPresence() }
 
 // DaemonPresenceAttached: a daemon answered and knows this client is

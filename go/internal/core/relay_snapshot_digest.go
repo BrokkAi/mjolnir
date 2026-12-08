@@ -69,6 +69,8 @@ func (c legacyMailboxCommand) MarshalJSON() ([]byte, error) {
 
 // legacyMailboxObservation is the protocol-33 shape of a mailbox-bearing
 // observation, built by legacyMailboxObservationFrom.
+//
+//sumtype:decl
 type legacyMailboxObservation interface {
 	json.Marshaler
 	isLegacyMailboxObservation()

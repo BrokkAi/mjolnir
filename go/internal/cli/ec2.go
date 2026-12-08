@@ -1,12 +1,20 @@
-// Port of mj-cli/src/ec2.rs: the arguments of `mj ec2`. Creating, listing,
-// destroying and tuning EC2 hosts is not ported yet.
+// Port of mj-cli/src/ec2.rs: `mj ec2`. Persistent AWS hosts are ordinary SSH
+// machines running rootless Podman (or Nitro Sandboxes). AWS tags own cloud
+// inventory; the local record owns keys and recovery after an interrupted
+// create. No daemon or dashboard waits on this provisioning. This file holds
+// the arguments and the entry; ec2_create.go, ec2_destroy.go, ec2_record.go,
+// ec2_aws.go and ec2_bootstrap.go hold the rest.
 
 package cli
 
 import (
+	"context"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // ec2Args are the arguments of `mj ec2`.
@@ -15,6 +23,8 @@ type ec2Args struct {
 }
 
 // ec2Command is a `mj ec2` subcommand.
+//
+//sumtype:decl
 type ec2Command interface{ isEc2Command() }
 
 // ec2AwsArgs are the AWS options `list` and `destroy` share.
@@ -223,4 +233,26 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 		return run()
 	})
 	group(cmd, true, nil)
+}
+
+// runEc2 runs one `mj ec2` command as supervised blocking work.
+func runEc2(ctx context.Context, args ec2Args) error {
+	result, err := core.SpawnBlockingIn(ctx, func() error {
+		root := core.Ec2RecordsDir()
+		switch command := args.command.(type) {
+		case ec2CommandCreate:
+			return ec2Create(command, root)
+		case ec2CommandList:
+			return ec2List(command, root)
+		case ec2CommandDestroy:
+			return ec2Destroy(command, root)
+		case ec2CommandTune:
+			return ec2Tune(command)
+		}
+		panic(fmt.Sprintf("unknown ec2 command %T", args.command))
+	}).Join(ctx)
+	if err != nil {
+		return fmt.Errorf("EC2 provisioning task failed: %w", err)
+	}
+	return result
 }

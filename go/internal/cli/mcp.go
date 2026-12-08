@@ -21,6 +21,8 @@ type mcpArgs struct {
 }
 
 // mcpCommand is a `mj mcp` subcommand.
+//
+//sumtype:decl
 type mcpCommand interface{ isMcpCommand() }
 
 // mcpCommandAdd adds a stdio MCP server to every new session.
@@ -157,6 +159,7 @@ scan:
 			arg := valueOptions[token]
 			if index+1 >= len(raw) || raw[index+1] == "--" || mcpIsOptionToken(raw[index+1], knownTokens) {
 				return nil, nil, &UsageError{
+					Kind:    ErrorKindInvalidValue,
 					Message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display(true)),
 					Command: c, noUsage: true,
 				}

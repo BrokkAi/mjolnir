@@ -8,7 +8,9 @@
 // refresh (codex_auth.rs), and the provider clients Mjolnir builds for its
 // own utility inference (Codex, Grok, Muse, Kimi and the OpenAI-compatible
 // client it uses for DeepSeek), with the retry, tool-argument repair,
-// Responses API and prompt-cache continuation support they share.
+// Responses API and prompt-cache continuation support they share, and the
+// Codex client's ChatGPT-subscription audio transcription (transcribe.rs,
+// with the multipart form reqwest builds for its requests).
 //
 // Tool offering is ported only as far as the request and stream shapes:
 // Mjolnir never offers tools, so the OpenRouter and Kimi tool-schema
@@ -22,7 +24,9 @@
 // one file per Anvil module, from the crate source of the pinned version.
 // Items Mjolnir does not use are not ported.
 //
-// Library replacements: reqwest is net/http (a HeaderMap is an http.Header),
-// tokio's CancellationToken a context.Context, and serde_json::Value a JSON
-// value in acp-go's jsonvalue representation (`any`).
+// Library replacements: reqwest is net/http (a HeaderMap is an http.Header,
+// its multipart Form is mime/multipart), the mime crate a small parser in
+// transcribe.go, tokio's CancellationToken a context.Context, bytes::Bytes a
+// []byte, and serde_json::Value a JSON value in acp-go's jsonvalue
+// representation (`any`).
 package anvilclient

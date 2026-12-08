@@ -449,6 +449,9 @@ pub(crate) async fn start_api(
                     ) {
                         Ok(session_id) => session_id,
                         Err(refusal) => {
+                            if let ControllerAction::Suspend { session_id, .. } = &request.action {
+                                tracing::info!(%session_id, outcome = ?refusal, "suspend refused");
+                            }
                             if request.reply.send(refusal).is_err() {
                                 tracing::debug!("phone action refusal reply dropped after client disconnect");
                             }
@@ -461,6 +464,9 @@ pub(crate) async fn start_api(
                     let upgrade_work = match match &action { ControllerAction::SetOperatorAway { .. } => mj_controller::upgrade::activity("operator away setting").map(Some), ControllerAction::Move { .. } | ControllerAction::Resume { .. } => Ok(None), /* registration holds "session admission"; the create wait holds no daemon work */ ControllerAction::New { .. } => Ok(None), ControllerAction::Destroy { session_id, .. } => mj_controller::upgrade::destroy_activity(session_id).map(Some), _ => mj_controller::upgrade::activity("web action").map(Some) } {
                         Ok(work) => work,
                         Err(error) => {
+                            if let ControllerAction::Suspend { session_id, .. } = &action {
+                                tracing::info!(%session_id, %error, "suspend refused");
+                            }
                             let _ = reply.send(ActionOutcome::Refused(Refusal::unusable(error.to_string())));
                             continue;
                         }

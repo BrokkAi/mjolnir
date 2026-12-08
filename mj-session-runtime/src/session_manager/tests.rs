@@ -7960,7 +7960,7 @@ async fn idle_suspend_refuses_buffered_turn_before_barrier_ready() {
         .err()
         .unwrap();
     let message = format!("{error:#}");
-    assert!(message.contains("turn is running or starting"), "{message}");
+    assert!(message.contains("the harness is in a turn"), "{message}");
     assert!(message.contains("--interrupt"), "{message}");
     let mut lease = handle.lease_connection(&admission).await.unwrap();
     assert_eq!(
@@ -7983,7 +7983,7 @@ async fn idle_suspend_refuses_buffered_turn_before_barrier_ready() {
         .unwrap_err();
     assert!(matches!(
         reason,
-        mj_core::relay::SuspendBusyReason::RunningOrStartingTurn
+        mj_core::relay::SuspendBusyReason::RunningOrStartingTurn { .. }
     ));
     lease.release();
     drop(admission);

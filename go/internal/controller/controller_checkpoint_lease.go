@@ -35,6 +35,8 @@ type CheckpointArtifact struct {
 // latches its projection at the barrier's ready cursor; `end_latch` hands the
 // connection back so the dashboard keeps syncing and submitting while the
 // archive exports and transfers.
+//
+//sumtype:decl
 type controllerRelayLease interface{ isControllerRelayLease() }
 
 type controllerRelayLeaseManaged struct {

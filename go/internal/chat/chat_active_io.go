@@ -52,6 +52,8 @@ func ActiveChatPump(ctx context.Context, chat *ActiveChat) {
 }
 
 // pumpWakeup is one feed's message that woke the pump.
+//
+//sumtype:decl
 type pumpWakeup interface{ isPumpWakeup() }
 
 // pumpWakeupRemote is a remote result, or the remote feed closing for good.

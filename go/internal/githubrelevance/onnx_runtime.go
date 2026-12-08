@@ -19,6 +19,8 @@ const (
 
 // RuntimeNotice is a diagnostic the runtime preparation reports; Guardian
 // logs it.
+//
+//sumtype:decl
 type RuntimeNotice interface {
 	isRuntimeNotice()
 }

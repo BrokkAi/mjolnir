@@ -33,6 +33,8 @@ import (
 
 // Overlap is what owns a root another request asked for. Sealed:
 // OverlapReview and OverlapOperation.
+//
+//sumtype:decl
 type Overlap interface{ isOverlap() }
 
 // OverlapReview is an open review, by the roots it covers.

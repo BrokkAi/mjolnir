@@ -1,0 +1,153 @@
+// Tests of mj-daemon/src/server_runtime/tests.rs (module path
+// mj_daemon::server_runtime::tests) lines 2805-2902: how the browser's
+// conversation projections are scheduled.
+
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+)
+
+// projectionWait bounds every wait for a projection result. It is not a
+// production timeout: it only keeps a broken test from hanging.
+const projectionWait = 30 * time.Second
+
+// nextConversationProjection is `timeout(.., completed.recv()).await`.
+func nextConversationProjection(t *testing.T, completed *sessionruntime.MpscReceiver[conversationProjectionResult], what string) conversationProjectionResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), projectionWait)
+	defer cancel()
+	result, ok := completed.Recv(ctx)
+	if !ok {
+		t.Fatalf("%s: no projection result arrived", what)
+	}
+	return result
+}
+
+// projectionShutdown is the `CancellationToken` a dispatcher is given: it
+// ends the projection tasks still waiting for a permit when the test ends.
+func projectionShutdown(t *testing.T) context.Context {
+	t.Helper()
+	shutdown, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return shutdown
+}
+
+// Hard-won: 44ee87bd8: the first browser capture never projected tails already present.
+func TestFirstBrowserCaptureProjectsExistingTranscriptTails(t *testing.T) {
+	previous := core.NewSnapshotMap[string, core.MaterializedSession]()
+	capture := core.NewSnapshotMap[string, core.MaterializedSession]()
+	capture.Insert("session-1", materializedAt(1))
+	var firstCaptureChanges []core.MaterializedSession
+	for _, tail := range previous.Changes(capture, deepEqualValues[core.MaterializedSession]) {
+		if tail != nil {
+			firstCaptureChanges = append(firstCaptureChanges, *tail)
+		}
+	}
+	if len(firstCaptureChanges) != 1 {
+		t.Fatalf("first capture changes = %d, want 1", len(firstCaptureChanges))
+	}
+
+	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](1)
+	dispatcher := newConversationProjectionDispatcher(results, projectionShutdown(t))
+	for _, tail := range firstCaptureChanges {
+		dispatcher.enqueue(tail)
+	}
+	projected := nextConversationProjection(t, completed, "initial tail was not projected without a later capture")
+	if projected.key.ordinal != 1 {
+		t.Fatalf("projected ordinal = %d, want 1", projected.key.ordinal)
+	}
+}
+
+func TestBrowserProjectionEnqueueDoesNotWaitForABlockingPermit(t *testing.T) {
+	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](1)
+	dispatcher := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
+
+	// The enqueue runs on its own goroutine so that a dispatcher that waits
+	// for a permit fails the test instead of hanging it.
+	enqueued := make(chan struct{})
+	go func() {
+		defer close(enqueued)
+		dispatcher.enqueue(materializedAt(1))
+	}()
+	select {
+	case <-enqueued:
+	case <-time.After(projectionWait):
+		t.Fatal("enqueue waited for a blocking permit")
+	}
+	progress := make(chan struct{})
+	go func() { close(progress) }()
+	select {
+	case <-progress:
+	case <-time.After(projectionWait):
+		t.Fatal("control progress was starved by transcript projection")
+	}
+	if _, ok, _ := completed.TryRecv(); ok {
+		t.Fatal("a projection completed without a permit")
+	}
+}
+
+func TestBrowserProjectionKeepsOnlyTheNewestPendingSnapshot(t *testing.T) {
+	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](4)
+	dispatcher := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
+
+	dispatcher.enqueue(materializedAt(1))
+	dispatcher.enqueue(materializedAt(3))
+	dispatcher.enqueue(materializedAt(2))
+	pending, queued := dispatcher.pending["session-1"]
+	if !queued || pending.key.ordinal != 3 {
+		t.Fatalf("pending = %+v (queued %v), want the snapshot at ordinal 3", pending.key, queued)
+	}
+
+	dispatcher.permits.AddPermits(1)
+	first := nextConversationProjection(t, completed, "first projection did not complete")
+	if first.key.ordinal != 1 {
+		t.Fatalf("first projection ordinal = %d, want 1", first.key.ordinal)
+	}
+	if _, _, _, ok := dispatcher.finish(first, true); !ok {
+		t.Fatal("the first projection was discarded")
+	}
+
+	second := nextConversationProjection(t, completed, "coalesced projection did not complete")
+	if second.key.ordinal != 3 {
+		t.Fatalf("coalesced projection ordinal = %d, want 3", second.key.ordinal)
+	}
+	if _, _, _, ok := dispatcher.finish(second, true); !ok {
+		t.Fatal("the coalesced projection was discarded")
+	}
+	if len(dispatcher.pending) != 0 {
+		t.Fatalf("pending = %+v, want none", dispatcher.pending)
+	}
+	if len(dispatcher.inFlight) != 0 {
+		t.Fatalf("in flight = %+v, want none", dispatcher.inFlight)
+	}
+}
+
+func TestForgottenProjectionCannotRepopulateAfterASameCursorResume(t *testing.T) {
+	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](4)
+	dispatcher := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
+	snapshot := materializedAt(7)
+
+	dispatcher.enqueue(snapshot)
+	dispatcher.forget("session-1")
+	dispatcher.enqueue(snapshot)
+	dispatcher.permits.AddPermits(1)
+
+	old := nextConversationProjection(t, completed, "old projection did not complete")
+	if _, _, _, ok := dispatcher.finish(old, true); ok {
+		t.Fatal("the forgotten projection repopulated the conversation")
+	}
+
+	current := nextConversationProjection(t, completed, "resumed projection did not complete")
+	if _, _, _, ok := dispatcher.finish(current, true); !ok {
+		t.Fatal("the resumed projection was discarded")
+	}
+	if len(dispatcher.inFlight) != 0 {
+		t.Fatalf("in flight = %+v, want none", dispatcher.inFlight)
+	}
+}

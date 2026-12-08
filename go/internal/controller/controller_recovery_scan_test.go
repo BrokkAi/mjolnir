@@ -550,13 +550,13 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 				if orphan {
 					return controller.DestroyOrphanWorker(ctx, sessionID, "local", sessionID, true, executor)
 				}
-				_, err := controller.ForceDestroySession(sessionID, executor, BranchDispositionKeep)
+				_, err := controller.ForceDestroySession(ctx, sessionID, executor, BranchDispositionKeep)
 				return err
 			})
 		}
 		if !orphan {
 			err := destroy()
-			if err == nil || !strings.Contains(err.Error(), "could not revoke all temporary Move SSH credentials") {
+			if err == nil || !strings.Contains(alternateErrorText(err), "could not revoke all temporary Move SSH credentials") {
 				t.Fatalf("%v", err)
 			}
 			row, err := store.LoadRetiredHarnessSession(sessionID)
@@ -575,7 +575,7 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 			listing.teardown.allowRevoke = true
 		}
 		err := destroy()
-		if err == nil || !strings.Contains(err.Error(), "host unavailable") {
+		if err == nil || !strings.Contains(alternateErrorText(err), "host unavailable") {
 			t.Fatalf("%v", err)
 		}
 		retained, err := store.LoadRetiredHarnessSession(sessionID)

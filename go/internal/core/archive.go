@@ -1015,6 +1015,8 @@ func (t *CanonicalTranscriptItem) UnmarshalJSON(data []byte) error {
 // CanonicalTranscriptBody is the archived body of a transcript item,
 // internally tagged by "kind" with unknown fields denied. Decode with
 // DecodeCanonicalTranscriptBody.
+//
+//sumtype:decl
 type CanonicalTranscriptBody interface {
 	isCanonicalTranscriptBody()
 }
@@ -1213,7 +1215,13 @@ func (o *CanonicalTerminalOutput) UnmarshalJSON(data []byte) error {
 type CanonicalQueuedCommandKindTag string
 
 const (
-	CanonicalQueuedCommandKindPrompt    CanonicalQueuedCommandKindTag = "prompt"
+	// CanonicalQueuedCommandKindPrompt is the zero tag. Rust's enum has one
+	// Prompt variant, which is also its default; Go must have one value for
+	// it too, or an entry built without a kind, one decoded from an archive
+	// that omits it, and one written as Prompt differ under reflect.DeepEqual
+	// and under `Kind != Prompt` checks. The wire text "prompt" is written
+	// and read by MarshalJSON and UnmarshalJSON, not taken from this tag.
+	CanonicalQueuedCommandKindPrompt    CanonicalQueuedCommandKindTag = ""
 	CanonicalQueuedCommandKindSetConfig CanonicalQueuedCommandKindTag = "set_config"
 )
 
@@ -1236,13 +1244,13 @@ func (k CanonicalQueuedCommandKind) MarshalJSON() ([]byte, error) {
 			Value string `json:"value"`
 		}{k.Key, k.Value}}})
 	}
-	return transcriptMarshal(string(CanonicalQueuedCommandKindPrompt))
+	return transcriptMarshal("prompt")
 }
 
 func (k *CanonicalQueuedCommandKind) UnmarshalJSON(data []byte) error {
 	var unit string
 	if json.Unmarshal(data, &unit) == nil {
-		if unit != string(CanonicalQueuedCommandKindPrompt) {
+		if unit != "prompt" {
 			return transcriptUnknownVariant(unit, "prompt", "set_config")
 		}
 		*k = CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindPrompt}
@@ -1611,6 +1619,8 @@ type NativeArtifact struct {
 
 // NativeArtifactData is the one owner for native bytes: generated runtime
 // state (NativeArtifactDataBytes) or a disk source (NativeArtifactDataFile).
+//
+//sumtype:decl
 type NativeArtifactData interface {
 	isNativeArtifactData()
 }

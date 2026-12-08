@@ -46,7 +46,11 @@ Success is observable by running targeted `cargo test` suites covering seed dead
   Evidence: Caught by the new `ShimSsh` half-wire truncation test in Milestone 1c (`mj-worker-staging/src/worker_binary/project_memory.rs`). Fixed by appending a final zero-byte `.memory-seed-complete` tar entry (`SEED_COMPLETE_MARKER`) and having the target shell script refuse publication if absent and delete it before moving `$tmp` to `$1`.
 - Observation: Parallel diagnosis of `bifrost-dev` project memory showed canonical `commit_canonical` rewrites `memory.json` and calls `clear_render` + full `render_memory_tree` on every pull-only `absorbed` commit, and `CanonicalMemory.absorbed` grows unboundedly (`5,877` entries).
   Evidence: Tracked separately in `BrokkAi/mjolnir#1847` (daemon disk/render overhead; separate from wire delta sync).
-- Observation: Workers only accept requests matching their own exact negotiated `RELAY_PROTOCOL_VERSION` (`relay_protocol_rejection` in `mj-core/src/relay/protocol.rs`), so protocol-110 vs `< 110` gating is client-side (`supports_project_memory_delta` + `supported_at`).
+- Observation: Upstream `d45614e51` (`RELAY_GITHUB_QUERY_MATCH_PROTOCOL = 110`) merged while this plan was paused at Round 3 (`c95bfa8ef`), so `RELAY_PROJECT_MEMORY_DELTA_PROTOCOL` was bumped to **`111`** during the final merge (`RELAY_PROJECT_MEMORY_DELTA_PROTOCOL - 1` legacy tests now exercise `110`).
+  Evidence: `mj-core/src/relay.rs`, `mj-core/src/relay/protocol.rs`.
+- Observation: Round-5 review flagged cross-daemon abrupt-`SIGKILL` delayed-publish sweeping across different random `boot` IDs (unreachable under graceful daemon handoff, which drains lifecycle admissions before starting the replacement daemon; total ordering without wall clocks requires a persistent SQLite counter).
+  Evidence: Tracked separately in `BrokkAi/mjolnir#1863` and overridden on `c0e0c6cfd` (`review-group-fa1f01e4287d29a2e841e00942c6efda`).
+- Observation: Workers only accept requests matching their own exact negotiated `RELAY_PROTOCOL_VERSION` (`relay_protocol_rejection` in `mj-core/src/relay/protocol.rs`), so protocol-111 vs `< 111` gating is client-side (`supports_project_memory_delta` + `supported_at`).
   Evidence: Verified by `a_protocol_109_worker_is_never_sent_a_delta_request` and the `minimum_protocol` unit test.
 
 ## Decision Log

@@ -115,6 +115,7 @@ func (p *progress) stalled(threshold time.Duration) (uint64, *uint64, bool) {
 	return 0, nil, false
 }
 
+//sumtype:decl
 type report interface{ isReport() }
 
 type reportStalled struct {
