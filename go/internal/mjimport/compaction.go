@@ -125,6 +125,8 @@ type requests struct {
 
 // requestOutcome is one request's result. One of requestOutcomeSummary or
 // requestOutcomeSplittable.
+//
+//sumtype:decl
 type requestOutcome interface {
 	isRequestOutcome()
 }
@@ -221,6 +223,8 @@ type turn struct {
 
 // turnEvent is one event of a turn. One of turnEventMessage,
 // turnEventAssistant, turnEventTool or turnEventPlan.
+//
+//sumtype:decl
 type turnEvent interface {
 	isTurnEvent()
 }
@@ -796,6 +800,8 @@ func packReductionGroups(summaries []string, pageBytes int) ([][]string, error) 
 // reductionOutcome is one group's reduction: its summary, or the two halves
 // an oversize group splits into. One of reductionOutcomeSummary or
 // reductionOutcomeSplit.
+//
+//sumtype:decl
 type reductionOutcome interface {
 	isReductionOutcome()
 }

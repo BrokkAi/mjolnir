@@ -239,6 +239,8 @@ func (p *projectionConvergence) shouldRetry(sessionID string, mismatch projectio
 
 // Read-only updates shared by the dashboard and workspace preview. A snapshot
 // precedes its session views, so consumers can establish membership first.
+//
+//sumtype:decl
 type RuntimeFeedUpdate interface{ isRuntimeFeedUpdate() }
 
 type RuntimeFeedUpdateSnapshot struct {

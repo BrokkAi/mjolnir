@@ -182,6 +182,8 @@ const quotaRefreshNotice = "Refreshing targets and quotas…"
 const quotaRefreshedNotice = "Targets and quotas refreshed."
 
 // dashboardExit is how a dashboard run ended.
+//
+//sumtype:decl
 type dashboardExit interface{ isDashboardExit() }
 
 type dashboardExitNormal struct{}
@@ -203,6 +205,8 @@ func (dashboardExitRestart) isDashboardExit()     {}
 
 // detachedSessions is what a detaching terminal knows about the sessions it
 // leaves running.
+//
+//sumtype:decl
 type detachedSessions interface{ isDetachedSessions() }
 
 type detachedSessionsKnown struct{ count int }
@@ -1613,6 +1617,8 @@ func drawSelection(frame *chat.Frame, selection *chat.SelectionState, surfaces *
 
 // selectionRouting is what the selection engine decided about one terminal
 // event.
+//
+//sumtype:decl
 type selectionRouting interface{ isSelectionRouting() }
 
 // selectionRoutingConsumed: the engine took the event; the frame only needs

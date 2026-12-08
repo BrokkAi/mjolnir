@@ -19,6 +19,8 @@ const gib uint64 = 1 << 30
 
 // ResourcePicker is the sizing control a wizard's target step shows. A nil
 // ResourcePicker is Rust's `None`: the target takes no size.
+//
+//sumtype:decl
 type ResourcePicker interface {
 	isResourcePicker()
 }

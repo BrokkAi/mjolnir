@@ -31,6 +31,8 @@ const (
 // file (WorkerBinaryAvailabilityLocal) or a download
 // (WorkerBinaryAvailabilityRemote). Rust enum; the variants are comparable
 // with ==.
+//
+//sumtype:decl
 type WorkerBinaryAvailability interface {
 	isWorkerBinaryAvailability()
 }

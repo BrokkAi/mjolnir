@@ -247,6 +247,8 @@ func HarnessHostCurrent() HarnessHost {
 
 // HarnessLoginStore is where a profile's login lives on the machine that runs
 // its harness's CLI. See HarnessKind.LoginStore.
+//
+//sumtype:decl
 type HarnessLoginStore interface {
 	isHarnessLoginStore()
 	// LockMarker is the credential file whose directory carries the locks
@@ -463,6 +465,8 @@ type LaunchArgument struct {
 // for one harness. An agent's issue, pull-request and review work is ordinary
 // session work, so every launch trusts `gh` in the harness's own
 // configuration rather than interrupting the person once per invocation.
+//
+//sumtype:decl
 type GhApproval interface {
 	isGhApproval()
 }
@@ -1591,6 +1595,8 @@ func ParseHarnessKind(value string) (HarnessKind, error) {
 
 // QuotaProvider is the company that meters a profile's allowance,
 // independent of its harness.
+//
+//sumtype:decl
 type QuotaProvider interface {
 	isQuotaProvider()
 	DisplayName() string
@@ -1813,6 +1819,8 @@ func quotaProviderRecognise(value string) (QuotaProvider, bool) {
 // from its provider configuration. Only Codex's own OpenAI login has ChatGPT
 // rate-limit windows; every other provider must never be probed through that
 // login, or it reports the ChatGPT account's quota as its own.
+//
+//sumtype:decl
 type CodexQuotaSource interface {
 	isCodexQuotaSource()
 }
@@ -2761,6 +2769,8 @@ func profileRefusal(id string, err error) error {
 // service. A Codex thread recorded against OpenAI holds items that only
 // OpenAI interprets, such as encrypted reasoning, and names models that
 // another provider does not offer.
+//
+//sumtype:decl
 type ModelService interface {
 	isModelService()
 }
@@ -2820,6 +2830,8 @@ func parsedURLText(parsed *url.URL) string {
 }
 
 // AuthScheme is how a profile proves it may talk to its service.
+//
+//sumtype:decl
 type AuthScheme interface {
 	isAuthScheme()
 	IsAPIKey() bool

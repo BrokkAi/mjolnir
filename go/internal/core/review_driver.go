@@ -12,6 +12,8 @@ import (
 
 // ReviewRequest is what the driver needs the caller to do next. Externally
 // tagged: a unit variant is its bare name, a struct variant {"Name": {...}}.
+//
+//sumtype:decl
 type ReviewRequest interface {
 	isReviewRequest()
 }
@@ -188,6 +190,8 @@ const (
 
 // TurnReviewPhase is where the review has got to. Internally tagged by
 // "phase" in snake_case.
+//
+//sumtype:decl
 type TurnReviewPhase interface {
 	isTurnReviewPhase()
 }

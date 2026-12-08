@@ -30,6 +30,8 @@ type DeliveryRegistry struct {
 
 // SessionRelays is how a reconciliation reaches each session's worker: a
 // sealed interface over SessionRelaysActors and SessionRelaysDirect.
+//
+//sumtype:decl
 type SessionRelays interface{ isSessionRelays() }
 
 // SessionRelaysActors is the session actor's own connection. A sync never
@@ -53,6 +55,8 @@ type SlopcopLoginSource func() (*core.SlopcopLogin, error)
 // HostSlopcopLogin is what one reconciliation knows about the host's slopcop
 // login: a sealed interface over HostSlopcopLoginUnknown,
 // HostSlopcopLoginSignedOut and HostSlopcopLoginSignedIn.
+//
+//sumtype:decl
 type HostSlopcopLogin interface{ isHostSlopcopLogin() }
 
 // HostSlopcopLoginUnknown: it could not be read. Session copies stay as they
@@ -544,6 +548,8 @@ type SessionAccess struct {
 
 // PassEvent is what a profile pass reports: a sealed interface over
 // PassEventPulled and PassEventFinished.
+//
+//sumtype:decl
 type PassEvent interface{ isPassEvent() }
 
 // PassEventPulled: a fresher login was pulled from the session.
@@ -1397,6 +1403,8 @@ func clearFailure(outcomes map[string]*core.CredentialSyncOutcome, sessionID str
 
 // AwsSync is what a sync pass does about one session's AWS credentials: a
 // sealed interface over AwsSyncInstall, AwsSyncPending and AwsSyncUnavailable.
+//
+//sumtype:decl
 type AwsSync interface{ isAwsSync() }
 
 // AwsSyncInstall: the session should hold exactly these.
@@ -1436,6 +1444,8 @@ func (AwsSyncUnavailable) isAwsSync() {}
 // GithubSync is the controller's GitHub token for a session, or why it could
 // not be read: a sealed interface over GithubSyncKnown and
 // GithubSyncUnavailable.
+//
+//sumtype:decl
 type GithubSync interface{ isGithubSync() }
 
 // GithubSyncKnown: the token, nil when the session has none.
@@ -2362,6 +2372,8 @@ type HostLogins struct {
 // from `HarnessKind.LoginStore`, so every session of the profile agrees on
 // it: a sealed interface over PassLoginShared and PassLoginPerSession. (The
 // Keychain variant exists in tests only; it is a passLoginReader.)
+//
+//sumtype:decl
 type PassLogin interface{ isPassLogin() }
 
 // PassLoginShared: one login for the whole profile.
@@ -2376,6 +2388,8 @@ func (PassLoginPerSession) isPassLogin() {}
 // passLoginReader is a PassLogin that reads the profile's login itself: the
 // test-only Keychain variant, which reads the macOS Keychain once for the
 // whole pass.
+//
+//sumtype:decl
 type passLoginReader interface {
 	PassLogin
 	readLogin(target *core.CredentialSyncTarget) (*CanonicalLogin, error)
@@ -2684,6 +2698,8 @@ func ReadSessionCanonical(target *core.CredentialSyncTarget, skills *CanonicalSk
 
 // SyncWork is what a session's worker connection is asked to do: a sealed
 // interface over SyncWorkFull and SyncWorkAws.
+//
+//sumtype:decl
 type SyncWork interface{ isSyncWork() }
 
 // SyncWorkFull: every sync step of the profile's pass.

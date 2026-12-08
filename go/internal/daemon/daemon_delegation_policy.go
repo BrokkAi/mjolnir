@@ -73,6 +73,8 @@ type policy struct {
 
 // quotaSourceScan is Rust's `QuotaSourceScan`; its default is `Idle`, which a
 // nil value stands for as well.
+//
+//sumtype:decl
 type quotaSourceScan interface{ isQuotaSourceScan() }
 
 type quotaSourceScanIdle struct{}

@@ -32,6 +32,8 @@ import (
 
 // StoredTranscriptItem is a single-message read. A sealed interface over
 // StoredTranscriptItemFound and StoredTranscriptItemMissing.
+//
+//sumtype:decl
 type StoredTranscriptItem interface {
 	isStoredTranscriptItem()
 }
@@ -47,6 +49,8 @@ func (StoredTranscriptItemMissing) isStoredTranscriptItem() {}
 
 // StartupPromptOutcome is the durable terminal result for a caller-owned
 // startup prompt identity. Internally tagged by "state" in snake_case.
+//
+//sumtype:decl
 type StartupPromptOutcome interface {
 	isStartupPromptOutcome()
 }
@@ -651,6 +655,8 @@ func (v *WikiSyncProgress) UnmarshalJSON(data []byte) error {
 
 // WikiSyncOutcome is how a SessionWiki sync ended. Externally tagged in
 // snake_case: "succeeded" or {"failed": "<reason>"}.
+//
+//sumtype:decl
 type WikiSyncOutcome interface {
 	isWikiSyncOutcome()
 }
@@ -1154,6 +1160,8 @@ func (v *ResumeSessionRequest) UnmarshalJSON(data []byte) error {
 // SessionLifecycleRequest is a lifecycle mutation whose execution belongs to
 // the daemon after acceptance. Adjacently tagged by "operation" with its
 // fields under "options", in snake_case.
+//
+//sumtype:decl
 type SessionLifecycleRequest interface {
 	isSessionLifecycleRequest()
 }
@@ -1521,6 +1529,8 @@ func (v *RecoveryAdoptionRequest) UnmarshalJSON(data []byte) error {
 // RecoveryAdoptionProgress is what an adoption reports while it runs. A
 // sealed interface over RecoveryAdoptionProgressWaiting and
 // RecoveryAdoptionProgressInstalled.
+//
+//sumtype:decl
 type RecoveryAdoptionProgress interface {
 	isRecoveryAdoptionProgress()
 }
@@ -1548,6 +1558,8 @@ func (RecoveryAdoptionProgressInstalled) isRecoveryAdoptionProgress() {}
 // from protocol 33 onward: they drain accepted work before closing admission
 // atomically. Every other action may change freely behind a ProtocolVersion
 // bump.
+//
+//sumtype:decl
 type DaemonAction interface {
 	isDaemonAction()
 }
@@ -1760,6 +1772,8 @@ func (v *ResponseEnvelope) UnmarshalJSON(data []byte) error {
 
 // DaemonReply is the daemon's answer to one DaemonAction. Adjacently tagged
 // by "reply" with its value under "value", in snake_case.
+//
+//sumtype:decl
 type DaemonReply interface {
 	isDaemonReply()
 }
@@ -2083,6 +2097,8 @@ func (v *DaemonStatus) UnmarshalJSON(data []byte) error {
 // WebViewerStatus is the phone viewer's state. Internally tagged by "state"
 // in snake_case. String is Rust's Display; GoString is its Debug, which
 // redacts the QR login URL.
+//
+//sumtype:decl
 type WebViewerStatus interface {
 	isWebViewerStatus()
 	String() string

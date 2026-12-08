@@ -157,6 +157,8 @@ func GithubRepoCursorFor(owner string, repo string) (GithubRepoCursor, error) {
 
 // GithubFeedProgress is how far a recorded feed page moves the repository's
 // cursors.
+//
+//sumtype:decl
 type GithubFeedProgress interface {
 	isGithubFeedProgress()
 }

@@ -96,6 +96,8 @@ type ImportedClaudeSession struct {
 // ImportArchiveProgress is one step of writing an import archive. One of
 // ImportArchiveProgressRepository, ImportArchiveProgressUntrackedFile or
 // ImportArchiveProgressWritingArchive.
+//
+//sumtype:decl
 type ImportArchiveProgress interface {
 	isImportArchiveProgress()
 }

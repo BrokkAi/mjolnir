@@ -313,6 +313,8 @@ func dropDiffBody(item *any) {
 
 // toolSummarySource is where a tool summary is read from. Rust enum
 // ToolSummarySource { Shell(String), Argv { executable, arguments } }.
+//
+//sumtype:decl
 type toolSummarySource interface {
 	isToolSummarySource()
 }

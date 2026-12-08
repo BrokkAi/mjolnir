@@ -50,6 +50,8 @@ const authenticateTimeout = 10 * time.Minute
 
 // acpLoginOutcome is the result of an ACP sign-in (Rust's
 // `acp_login::Outcome`).
+//
+//sumtype:decl
 type acpLoginOutcome interface {
 	isAcpLoginOutcome()
 }

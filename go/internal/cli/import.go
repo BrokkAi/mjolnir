@@ -550,6 +550,8 @@ type dashboardImportSuccess struct {
 }
 
 // dashboardImportTaskResult is how an import task ended.
+//
+//sumtype:decl
 type dashboardImportTaskResult interface{ isDashboardImportTaskResult() }
 
 type dashboardImportTaskResultNeedsBundle struct{ prompt importBundlePrompt }
@@ -563,6 +565,8 @@ func (dashboardImportTaskResultImported) isDashboardImportTaskResult()    {}
 func (dashboardImportTaskResultCancelled) isDashboardImportTaskResult()   {}
 
 // dashboardImportUpdate is one report from a running import task.
+//
+//sumtype:decl
 type dashboardImportUpdate interface{ isDashboardImportUpdate() }
 
 type dashboardImportUpdateUploading struct{ taskID uint64 }

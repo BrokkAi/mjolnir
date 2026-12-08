@@ -716,6 +716,7 @@ func projectActivityReviewsBySession(reviews []client.RuntimeReviewView) map[str
 	return grouped
 }
 
+//sumtype:decl
 type interruptTargetKey interface{ isInterruptTargetKey() }
 
 type interruptTargetKeyActivePrompt struct {
@@ -786,6 +787,7 @@ type interruptAdmissionEntry struct {
 	state interruptAdmissionState
 }
 
+//sumtype:decl
 type interruptAdmissionState interface{ isInterruptAdmissionState() }
 
 type interruptAdmissionStateInFlight struct {
@@ -797,6 +799,7 @@ type interruptAdmissionStateAccepted struct{}
 func (interruptAdmissionStateInFlight) isInterruptAdmissionState() {}
 func (interruptAdmissionStateAccepted) isInterruptAdmissionState() {}
 
+//sumtype:decl
 type interruptAdmission interface{ isInterruptAdmission() }
 
 type interruptAdmissionLeader struct {

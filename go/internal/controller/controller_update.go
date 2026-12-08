@@ -54,6 +54,8 @@ import (
 
 // StartupUpdateNotice is what the startup update check leaves for the
 // dashboard's notice bar.
+//
+//sumtype:decl
 type StartupUpdateNotice interface{ isStartupUpdateNotice() }
 
 // StartupUpdateNoticeAvailable says a newer release can be installed.
@@ -113,6 +115,8 @@ func defaultUpdateSources() updateSources {
 // version is published and who is allowed to replace the binary: package
 // managers own their trees, so upgrades there run the manager's own
 // command, while a release install can be replaced in place.
+//
+//sumtype:decl
 type InstallMethod interface{ isInstallMethod() }
 
 type InstallMethodNpm struct{}
@@ -404,6 +408,8 @@ type updateInfo struct {
 // What a channel reports. `Managed` upgrades delegate to the package
 // manager; `Direct` upgrades replace the running binary from the release
 // archive.
+//
+//sumtype:decl
 type availableUpdate interface{ isAvailableUpdate() }
 
 type availableUpdateManaged struct {
@@ -832,6 +838,8 @@ func parseVersion(raw string) (semverVersion, error) {
 
 // What the startup check decided. A successful upgrade never produces a
 // value: the process re-execs into the new binary.
+//
+//sumtype:decl
 type StartupUpdateOutcome interface{ isStartupUpdateOutcome() }
 
 // The check did not run (debug build, non-interactive, or disabled).
@@ -1090,6 +1098,8 @@ func runManagedUpgrade(version semverVersion, method InstallMethod) (restartTarg
 }
 
 // How the process restarts after a successful upgrade.
+//
+//sumtype:decl
 type restartTarget interface{ isRestartTarget() }
 
 // The upgrade replaced the binary file at this exact path, so re-execing

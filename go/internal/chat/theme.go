@@ -658,6 +658,8 @@ func TerminalBackground() *Rgb {
 
 // ThemeReason is why a theme is on screen, which Settings reports beside the
 // choice.
+//
+//sumtype:decl
 type ThemeReason interface {
 	isThemeReason()
 	GoString() string

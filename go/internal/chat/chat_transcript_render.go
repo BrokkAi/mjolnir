@@ -311,6 +311,8 @@ type DisclosureRows struct {
 // incoming message. Messages delivered in one batch share an ordinal, so use
 // their durable ID. Every variant is comparable, so identities work as map
 // keys.
+//
+//sumtype:decl
 type TranscriptDisclosureId interface{ isTranscriptDisclosureId() }
 
 // TranscriptDisclosureIdEvent is disclosure Index of the entry starting at
@@ -338,6 +340,8 @@ type RowLink struct {
 
 // ToolView is how a tool entry presents its call. Every variant is
 // comparable, so views compare with ==.
+//
+//sumtype:decl
 type ToolView interface{ isToolView() }
 
 // ToolViewSummary is a status header over the call's short summary.

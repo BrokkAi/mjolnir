@@ -111,6 +111,8 @@ const chatRemoteQueueCapacity = 32
 const sessionActorReplacementWait = 5 * time.Second
 
 // chatRemoteOperation is one relay operation the view asked for.
+//
+//sumtype:decl
 type chatRemoteOperation interface{ isChatRemoteOperation() }
 
 type chatRemoteOperationSync struct{}
@@ -229,6 +231,8 @@ func chatRemoteOperationFeedback(operation chatRemoteOperation) (key, text strin
 }
 
 // chatRemoteResult is how a remote operation ended.
+//
+//sumtype:decl
 type chatRemoteResult interface{ isChatRemoteResult() }
 
 type chatRemoteResultSync struct {

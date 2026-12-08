@@ -98,6 +98,8 @@ const (
 // WorkspaceManagerView is the page the workspace manager shows. The
 // variants are comparable, so == is Rust's derived PartialEq; GoString is
 // Rust's Debug, which the draft list uses as its identity.
+//
+//sumtype:decl
 type WorkspaceManagerView interface {
 	isWorkspaceManagerView()
 	GoString() string

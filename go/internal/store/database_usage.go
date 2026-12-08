@@ -83,6 +83,8 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 }
 
 // LegacyTurnSelectionScan is where a bounded scan of turn selections stands.
+//
+//sumtype:decl
 type LegacyTurnSelectionScan interface {
 	isLegacyTurnSelectionScan()
 }

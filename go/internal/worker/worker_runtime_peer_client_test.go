@@ -39,6 +39,8 @@ type peerAttempt struct {
 }
 
 // peerStep is what the test target does with one submit frame.
+//
+//sumtype:decl
 type peerStep interface{ isPeerStep() }
 
 // peerStepRelay runs the real relay admission and replies.

@@ -49,6 +49,8 @@ const (
 // OperatorPresence is this client's view of the operator's presence: here,
 // away behind the AFK dialog, or returning while the daemon confirms. The
 // variants carry the daemon presence revision they reflect.
+//
+//sumtype:decl
 type OperatorPresence interface {
 	revision() uint64
 }

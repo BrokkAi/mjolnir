@@ -18,6 +18,7 @@ type identity = struct {
 	V1 string
 }
 
+//sumtype:decl
 type phase interface{ isPhase() }
 
 type phasePending struct {
@@ -72,6 +73,7 @@ type subagentDispatch struct {
 	available map[string]struct{}
 }
 
+//sumtype:decl
 type job interface{ isJob() }
 
 type jobExecute struct {

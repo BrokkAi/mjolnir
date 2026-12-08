@@ -49,6 +49,7 @@ type inPlaceRestorePlan struct {
 	previousProfileRoot string
 }
 
+//sumtype:decl
 type inPlaceRestoreMode interface{ isInPlaceRestoreMode() }
 
 type inPlaceRestoreModeRestart struct{}
@@ -64,6 +65,8 @@ func (inPlaceRestoreModeLegacyRecovery) isInPlaceRestoreMode() {}
 // functions (Rust: the inner `Result` of `Result<Result<_, InPlaceRestartError>>`).
 // The variants are errors, so a caller that only reports the failure can
 // return them as they are; a caller that decides by variant type-switches.
+//
+//sumtype:decl
 type InPlaceRestartError interface {
 	error
 	isInPlaceRestartError()

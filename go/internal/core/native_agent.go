@@ -223,6 +223,8 @@ func IsViewID(id string) bool {
 
 // NativeAgentEvent is internally tagged by "kind" (snake_case variant
 // names). Decode one with UnmarshalNativeAgentEvent.
+//
+//sumtype:decl
 type NativeAgentEvent interface {
 	isNativeAgentEvent()
 }

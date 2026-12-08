@@ -19,6 +19,8 @@ const fastModeOn = "on"
 const fastModeOff = "off"
 
 // PlanControl is the ACP call that turns plan mode on or off.
+//
+//sumtype:decl
 type PlanControl interface {
 	isPlanControl()
 }

@@ -26,6 +26,8 @@ import (
 // loginTerminalUpdateReady, loginTerminalUpdateFrame,
 // loginTerminalUpdateFailed). A nil loginTerminalUpdate is Rust's None: the
 // connection's channel closed.
+//
+//sumtype:decl
 type loginTerminalUpdate interface {
 	isLoginTerminalUpdate()
 }

@@ -463,6 +463,8 @@ type DoctorHostMbx struct {
 // DoctorHostMbxStatus is one host's native mbx as `mj doctor` reports it: a
 // DoctorHostMbxStatusUnsupported, DoctorHostMbxStatusAbsent,
 // DoctorHostMbxStatusCompatible or DoctorHostMbxStatusUnknown.
+//
+//sumtype:decl
 type DoctorHostMbxStatus interface {
 	isDoctorHostMbxStatus()
 }
@@ -487,6 +489,8 @@ func (DoctorHostMbxStatusUnknown) isDoctorHostMbxStatus()     {}
 // nativeMbxStatus is one classification of a host probe, shared by doctor
 // and session preview: nativeMbxAbsent, nativeMbxCompatible or
 // nativeMbxUnknown.
+//
+//sumtype:decl
 type nativeMbxStatus interface {
 	isNativeMbxStatus()
 }
@@ -897,6 +901,8 @@ func parseNativeProbeOutput(stdout []byte) (NativeMbx, error) {
 // NativeMbxLookup is the host executable Podman and Docker sessions stage
 // into their private worker root, or why this host cannot supply one: a
 // NativeMbxLookupReady or a NativeMbxLookupUnavailable.
+//
+//sumtype:decl
 type NativeMbxLookup interface {
 	isNativeMbxLookup()
 }

@@ -22,6 +22,8 @@ import (
 
 // ReviewSettingsFocus is one control of the review settings editor. Every
 // variant is comparable, so it is a form key.
+//
+//sumtype:decl
 type ReviewSettingsFocus interface {
 	isReviewSettingsFocus()
 }

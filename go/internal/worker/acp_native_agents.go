@@ -107,6 +107,8 @@ type NativeAgentRouter struct {
 
 // Lifecycle is a native agent lifecycle notification, internally tagged by
 // "sessionUpdate".
+//
+//sumtype:decl
 type Lifecycle interface {
 	isLifecycle()
 }
@@ -170,6 +172,8 @@ func unmarshalLifecycle(data []byte) (Lifecycle, error) {
 }
 
 // Routed is what the router did with a notification.
+//
+//sumtype:decl
 type Routed interface {
 	isRouted()
 }

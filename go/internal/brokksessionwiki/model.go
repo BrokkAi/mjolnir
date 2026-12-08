@@ -47,6 +47,8 @@ type Message struct {
 // ToolEvent is structured tool data before or after the shared summary pass
 // (serde: tag "kind", content "value", snake_case). The variants have pointer
 // receivers so a summary can be changed in place through the interface.
+//
+//sumtype:decl
 type ToolEvent interface {
 	isToolEvent()
 }
@@ -65,6 +67,8 @@ func (*ToolEventPart) isToolEvent()    {}
 func (*ToolEventSummary) isToolEvent() {}
 
 // ToolPart is a tool call or result emitted by an adapter before pairing.
+//
+//sumtype:decl
 type ToolPart interface {
 	isToolPart()
 }

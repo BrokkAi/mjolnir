@@ -58,6 +58,8 @@ func clickTargetsEqual[K comparable](a, b *clickTarget[K]) bool {
 }
 
 // FieldEdit is a user-visible edit delivered by a [TextField].
+//
+//sumtype:decl
 type FieldEdit interface {
 	isFieldEdit()
 }
@@ -198,6 +200,8 @@ func MapEventAction[A, B any](result EventResult[A], mapAction func(A) B) EventR
 }
 
 // ControlKind is the kind of behavior associated with a registered control.
+//
+//sumtype:decl
 type ControlKind interface {
 	isControlKind()
 }

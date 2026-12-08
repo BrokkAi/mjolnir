@@ -14,6 +14,8 @@ import (
 
 // ReviewVerdict is what one review concluded. Internally tagged by
 // "verdict" in snake_case.
+//
+//sumtype:decl
 type ReviewVerdict interface {
 	isReviewVerdict()
 	// IsClean reports whether this verdict resolves the review with nothing
@@ -166,6 +168,8 @@ func (e *ReviewLaneEvidence) UnmarshalJSON(data []byte) error {
 
 // LaneOutcome is a legacy lane's terminal state. Internally tagged by
 // "outcome" in snake_case.
+//
+//sumtype:decl
 type LaneOutcome interface {
 	isLaneOutcome()
 	Describe() string

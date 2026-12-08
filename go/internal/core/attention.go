@@ -77,6 +77,8 @@ func (e *NotificationStackEntry) UnmarshalJSON(data []byte) error {
 }
 
 // EntryMessage is externally tagged, snake_case.
+//
+//sumtype:decl
 type EntryMessage interface {
 	isEntryMessage()
 }
@@ -149,6 +151,8 @@ func (s *NotificationStack) validateAt(frontier uint64) error {
 
 // NotificationDismissal is the exact notification identity served by the
 // daemon and echoed by clients. Externally tagged, snake_case.
+//
+//sumtype:decl
 type NotificationDismissal interface {
 	isNotificationDismissal()
 }

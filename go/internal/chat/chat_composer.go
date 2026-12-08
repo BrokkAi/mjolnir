@@ -24,6 +24,7 @@ type attachmentResult struct {
 	err    *AttachmentFailure
 }
 
+//sumtype:decl
 type attachmentSource interface {
 	isAttachmentSource()
 }
@@ -46,6 +47,8 @@ func (attachmentSourceFilePath) isAttachmentSource()  {}
 
 // readyAttachment is a prepared attachment: readyAttachmentImage or
 // readyAttachmentFile.
+//
+//sumtype:decl
 type readyAttachment interface {
 	isReadyAttachment()
 }
@@ -66,6 +69,8 @@ type pendingMarker struct {
 
 // composerIoUpdate is a background result delivered to the composer. A
 // Rust `Result<T, String>` is carried as the value plus err.
+//
+//sumtype:decl
 type composerIoUpdate interface {
 	isComposerIoUpdate()
 }
@@ -158,6 +163,7 @@ func (f *remoteResultForwarder) drop() {
 	}()
 }
 
+//sumtype:decl
 type promptOrigin interface {
 	isPromptOrigin()
 }

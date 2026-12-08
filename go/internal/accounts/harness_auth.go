@@ -116,6 +116,8 @@ func ClaudeKeychainReportsAuthenticated(executor core.CommandExecutor) bool {
 
 // KeychainLogin is what the macOS Keychain said about Claude Code's login:
 // KeychainLoginMissing, KeychainLoginUnreadable or KeychainLoginPresent.
+//
+//sumtype:decl
 type KeychainLogin interface{ isKeychainLogin() }
 
 // KeychainLoginMissing: no such item (`security` exit 44).

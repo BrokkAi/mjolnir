@@ -111,6 +111,8 @@ type ImportSessionOption struct {
 // is its own state, so a result that carries no counts cannot read as "not
 // started". The variants are ImportScanPending, ImportScanRunning,
 // ImportScanDone and ImportScanFailed.
+//
+//sumtype:decl
 type ImportScan interface{ isImportScan() }
 
 // ImportScanPending: the scan has not reported anything yet. It is also what
@@ -423,6 +425,8 @@ func (d *RepositoryOriginDialog) Clone() RepositoryOriginDialog {
 
 // Confirmation is what a confirmation dialog asks about. One struct per Rust
 // variant; a nil DashboardAction or Mode field is Rust's None.
+//
+//sumtype:decl
 type Confirmation interface {
 	isConfirmation()
 }

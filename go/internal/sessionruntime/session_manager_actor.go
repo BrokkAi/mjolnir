@@ -345,6 +345,8 @@ func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 
 // actorEvent is one thing the actor's loop woke for: a sealed set of the
 // ev* types.
+//
+//sumtype:decl
 type actorEvent interface{ isActorEvent() }
 
 type (

@@ -81,6 +81,8 @@ func (t *SelectableText) SelectionText(r *SelectionRange) string {
 // SurfaceId identifies a surface that can own a selection. Variants are
 // comparable, so a SurfaceId works with == and as a map key; nil means no
 // surface.
+//
+//sumtype:decl
 type SurfaceId interface {
 	isSurfaceId()
 }
@@ -382,6 +384,8 @@ func selectionRangeDebug(r SelectionRange, ok bool) string {
 }
 
 // SelectionAction is what the caller should do after a button release.
+//
+//sumtype:decl
 type SelectionAction interface {
 	isSelectionAction()
 }

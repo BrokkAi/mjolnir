@@ -764,6 +764,8 @@ func NextStartupDelivery(sessionID string) (*StartupDelivery, error) {
 //
 // It serializes as serde's externally tagged enum: {"<Variant>": <content>}.
 // Decode one with UnmarshalStartupStep.
+//
+//sumtype:decl
 type StartupStep interface {
 	isStartupStep()
 }

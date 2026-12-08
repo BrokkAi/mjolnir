@@ -620,6 +620,7 @@ func environmentPeers(conn Queryer, member string) ([]environmentPeer, error) {
 	})
 }
 
+//sumtype:decl
 type ContainerUpgradeCommit interface {
 	isContainerUpgradeCommit()
 	IsCommitted() bool

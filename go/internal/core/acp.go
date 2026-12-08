@@ -670,6 +670,8 @@ type ClaudeBackgroundTask struct {
 
 // AirTaskUpdate is a change in the adapter-owned AIR background task
 // inventory. Externally tagged on the wire: {"TurnSpawned": {...}}.
+//
+//sumtype:decl
 type AirTaskUpdate interface {
 	isAirTaskUpdate()
 }
@@ -742,6 +744,8 @@ func UnmarshalAirTaskUpdate(data []byte) (AirTaskUpdate, error) {
 }
 
 // RuntimeEvent is internally tagged on the wire by "type" in snake_case.
+//
+//sumtype:decl
 type RuntimeEvent interface {
 	isRuntimeEvent()
 }

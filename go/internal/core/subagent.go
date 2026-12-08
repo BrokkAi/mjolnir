@@ -644,6 +644,8 @@ func (r *SubagentToolRequest) UnmarshalJSON(data []byte) error {
 // SubagentToolAction is one delegation tool call, adjacently tagged as
 // {"action": ..., "params": {...}} with unknown fields denied. Decode with
 // DecodeSubagentToolAction.
+//
+//sumtype:decl
 type SubagentToolAction interface {
 	isSubagentToolAction()
 	// MutatesChildState reports whether accepting this action may change a
@@ -1176,6 +1178,8 @@ func SubagentCompletionFrom(result *SubagentToolResult) SubagentCompletion {
 // SubagentQueueChange is what a connection exchanges: only changed queue
 // entries. Completion replaces a request. Adjacently tagged as
 // {"kind": ..., "data": ...}. Decode with DecodeSubagentQueueChange.
+//
+//sumtype:decl
 type SubagentQueueChange interface {
 	isSubagentQueueChange()
 	RequestID() string
@@ -2080,6 +2084,8 @@ type Liveness struct {
 }
 
 // ReportState is where a child's report stands after its last finished turn.
+//
+//sumtype:decl
 type ReportState interface {
 	isReportState()
 }

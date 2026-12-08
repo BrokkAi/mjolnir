@@ -1675,6 +1675,8 @@ func guardianRecentEntries(entries []string, remaining *int) []string {
 }
 
 // GuardianReviewOutcome is a daemon guardian's answer to one review.
+//
+//sumtype:decl
 type GuardianReviewOutcome interface {
 	isGuardianReviewOutcome()
 }

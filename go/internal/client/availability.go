@@ -29,6 +29,8 @@ func (v *MachineRuntimeProbe) UnmarshalJSON(data []byte) error {
 
 // MachineFinding is what a machine probe found. Externally tagged with the
 // Rust variant names.
+//
+//sumtype:decl
 type MachineFinding interface {
 	isMachineFinding()
 }

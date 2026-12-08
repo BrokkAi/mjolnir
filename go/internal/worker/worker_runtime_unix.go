@@ -596,6 +596,8 @@ func (h *runningHarness) releaseLeases() {
 
 // preparationOutcome is how a harness preparation ended. There is no failed
 // state to serve: a harness that cannot start ends the worker.
+//
+//sumtype:decl
 type preparationOutcome interface{ isPreparationOutcome() }
 
 // preparationOutcomeStarted is a started harness.
@@ -617,6 +619,8 @@ func (preparationOutcomeFailed) isPreparationOutcome()    {}
 
 // preparationStop is why supervisePreparation did not return a prepared
 // value; nil means it did.
+//
+//sumtype:decl
 type preparationStop interface{ isPreparationStop() }
 
 type preparationStopCancelled struct{}

@@ -294,6 +294,8 @@ func isASCIIWhitespace(b byte) bool {
 
 // CloseVerification is a sealed interface over CloseVerificationVerified and
 // CloseVerificationBlocked.
+//
+//sumtype:decl
 type CloseVerification interface {
 	isCloseVerification()
 	// TeardownAllowed is whether the target may be torn down: only after a

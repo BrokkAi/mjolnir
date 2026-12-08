@@ -24,6 +24,8 @@ import (
 //
 // Both SSH-backed checks run this first: an unreachable host makes every
 // later probe fail with a misleading message.
+//
+//sumtype:decl
 type SshConnectivity interface{ isSshConnectivity() }
 
 type SshConnectivityReachable struct{}

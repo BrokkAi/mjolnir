@@ -30,6 +30,8 @@ import (
 // stdinCommand is what stdin tells the worker. The worker accepts one
 // newline to finish recording. The parent closes stdin when dictation is
 // cancelled; encoding also observes that signal.
+//
+//sumtype:decl
 type stdinCommand interface{ isStdinCommand() }
 
 type stdinCommandFinish struct{}
@@ -102,6 +104,7 @@ type capturedAudio struct {
 	commandRx  <-chan stdinCommand
 }
 
+//sumtype:decl
 type captureOutcome interface{ isCaptureOutcome() }
 
 type captureOutcomeReady struct{ captured capturedAudio }
@@ -114,6 +117,8 @@ func (captureOutcomeCancelled) isCaptureOutcome() {}
 // inputSource is an open microphone. close is Rust's Drop: it stops the
 // capture and releases the device. The Pulse variant, inputSourcePulse, is
 // Linux-only (backend_linux.go).
+//
+//sumtype:decl
 type inputSource interface {
 	isInputSource()
 	close()
