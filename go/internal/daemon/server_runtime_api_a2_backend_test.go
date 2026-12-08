@@ -329,7 +329,9 @@ func (e listingExports) RuntimeProjection() (client.RuntimeProjection, bool, err
 
 func runListing(t *testing.T, projection client.RuntimeProjection, action core.SubagentToolAction) core.SubagentToolResult {
 	t.Helper()
-	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, listingExports{projection: projection})
+	// The Rust fixture gives the parent a connected view with an empty queue;
+	// here the parent has no actor, and the listing reads the mailbox alone.
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, listingExports{projection: projection})
 	return backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{
 		RequestID:            "list",
 		CreatedAtMs:          0,

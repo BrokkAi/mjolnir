@@ -310,7 +310,7 @@ func (r *RuntimeState) TryFetchSameHost(ctx context.Context, parent string, sess
 
 // Rust: `ExportRuntime::dashboard_backend`.
 func (r *RuntimeState) DashboardBackend() (server.DashboardBackend, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::dashboard_backend")
+	return r.asDashboardBackend(), true
 }
 
 // Rust: `ExportRuntime::stop_viewer_background_task`.
@@ -758,7 +758,7 @@ type ApiBackend struct {
 	quotaRefresh      *core.Unbounded[quotaRefreshIntent]
 	// Profiles whose login the credential sync found refused; session and
 	// sub-agent selection refuse them until their login file changes.
-	rejectedLogins *controller.Mutex[core.RejectedLogins]
+	rejectedLogins *sessionruntime.DeliveryRegistry
 	// The capabilities user-facing selection and sub-agent operations use.
 	// The catalogue discovers them in the background, so a call waits for a
 	// profile the pass has not published instead of starting another probe.
@@ -1019,7 +1019,7 @@ func NewApiBackend(sessions client.SessionControl, sessionStates SessionStateSou
 		preflightSlots: controller.NewSemaphore(maxConcurrentPreflights),
 		exports:        exports,
 		quotaReports:   controller.NewMutex(accounts.QuotaReportMap{}),
-		rejectedLogins: controller.NewMutex(core.RejectedLogins{}),
+		rejectedLogins: &sessionruntime.DeliveryRegistry{},
 		// Nothing is adopted until the daemon hands its configuration
 		// over, so a backend built without one — every test that does not
 		// care about profiles — reports that `list_profiles` has nothing
@@ -1075,7 +1075,7 @@ func (a *ApiBackend) quotaReport(profileID string, wantedIdentity string) (quota
 	return quotaReadPending{value: quotaWait{receiver: receiver}}, nil
 }
 
-func (a *ApiBackend) WithRejectedLogins(rejectedLogins *controller.Mutex[core.RejectedLogins]) ApiBackend {
+func (a *ApiBackend) WithRejectedLogins(rejectedLogins *sessionruntime.DeliveryRegistry) ApiBackend {
 	a.rejectedLogins = rejectedLogins
 	return *a
 }

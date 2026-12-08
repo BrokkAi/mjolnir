@@ -196,14 +196,8 @@ func discoverRuntimesAndProbeMachines(executor core.CommandExecutor, machines []
 }
 
 // Rust: `MachinesOperations::machine_check_project_directories`.
-func (r *RuntimeState) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]struct {
-	V0 string
-	V1 bool
-}, error) {
-	type checked = struct {
-		V0 string
-		V1 bool
-	}
+func (r *RuntimeState) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]client.DaemonPair[string, bool], error) {
+	type checked = client.DaemonPair[string, bool]
 	return processProbe(ctx, nil, func(*core.CancellableProcessExecutor) ([]checked, error) {
 		results := make([]checked, 0, len(request.Paths))
 		for _, path := range request.Paths {
@@ -216,7 +210,7 @@ func (r *RuntimeState) MachineCheckProjectDirectories(ctx context.Context, reque
 			default:
 				return nil, fmt.Errorf("read %s: %s", path, core.IOErrorDisplay(err))
 			}
-			results = append(results, checked{V0: path, V1: exists})
+			results = append(results, checked{First: path, Second: exists})
 		}
 		return results, nil
 	})
