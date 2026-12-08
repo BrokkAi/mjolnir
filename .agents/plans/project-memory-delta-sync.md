@@ -72,6 +72,9 @@ Success is observable by running targeted `cargo test` suites covering seed dead
 - Decision: Append `.memory-seed-complete` (`SEED_COMPLETE_MARKER`) as the final tar entry of `install_memory_seed` and fail closed on the target if missing, deleting it prior to atomic swap.
   Rationale: Prevents GNU `tar` from exiting `0` and publishing a truncated seed directory when an SSH gzip pipe cuts between archive entries.
   Date/Author: 2026-12-08 / implementer + coordinator.
+- Decision: Replace outer `.gzip_ssh_stdin()` on `install_memory_seed` with `flate2::GzEncoder` (`Compression::fast()`) when `command.ssh_destination.is_some()` and decompress inside the `flock`-serialized target script (`gzip -d > "$tmp.tar"` followed by `tar -xf "$tmp.tar" -C "$tmp"` and `rm -f -- "$tmp.tar"`).
+  Rationale: Round-2 review caught that outer `.gzip_ssh_stdin()` checks `gzip -d`'s exit code only *after* the inner script runs `rm -rf -- "$1" && mv -- "$tmp" "$1"`, so a late cut inside the 8-byte gzip trailer after `.memory-seed-complete` is emitted would replace the old seed before failing. Staging `$tmp.tar` under `set -e` verifies full decompression and trailer CRC/length before publication, avoids shell pipeline exit-status portability bugs, and leaves local targets uncompressed.
+  Date/Author: 2026-12-08 / coordinator + implementer.
 
 ## Outcomes & Retrospective
 

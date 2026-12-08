@@ -101,6 +101,54 @@ pub fn staged_memory_index(seed: &Path) -> Result<Option<String>> {
 /// Final entry of a complete seed stream. The target script names the same file.
 const SEED_COMPLETE_MARKER: &str = ".memory-seed-complete";
 
+/// Runs on the target: serializes, extracts into a staging directory and
+/// publishes it. `$1` is the destination, `$2` the staging name and `$3` the
+/// stream encoding (`gzip` or `raw`).
+const SEED_SCRIPT: &str = r#"set -e
+umask 077
+case "$1" in
+    */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
+    *) parent=. ;;
+esac
+mkdir -p -- "$parent"
+lock="${parent%/}/.memory-seed.lock"
+exec 9>>"$lock"
+if command -v flock >/dev/null 2>&1; then
+    flock -x 9 </dev/null
+elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e 'open(my $f, ">>&=", 9) or die $!; flock($f, LOCK_EX) or die $!' </dev/null
+elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' </dev/null
+else
+    echo "install_memory_seed requires flock, perl, or python3 to serialize target staging" >&2
+    exit 1
+fi
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    [ -e "$stale" ] || [ -L "$stale" ] || continue
+    rm -rf -- "$stale"
+done
+tmp="${parent%/}/$2"
+mkdir -- "$tmp"
+trap 'rm -rf -- "$tmp" "$tmp.tar"' EXIT
+trap 'exit 1' HUP INT TERM
+if [ "$3" = gzip ]; then
+    # Decompress to a file first: `set -e` then stops on a cut or corrupt
+    # stream (including a missing gzip trailer) before anything is published.
+    gzip -d > "$tmp.tar"
+    tar -xf "$tmp.tar" -C "$tmp"
+    rm -f -- "$tmp.tar"
+else
+    tar -xf - -C "$tmp"
+fi
+if [ ! -e "$tmp/.memory-seed-complete" ]; then
+    echo "the project memory seed stream ended early" >&2
+    exit 1
+fi
+rm -f -- "$tmp/.memory-seed-complete"
+rm -rf -- "$1"
+mv -- "$tmp" "$1"
+trap - EXIT HUP INT TERM"#;
+
 /// Transfer the seed independently of the profile overlay.
 pub fn install_memory_seed(
     executor: &impl CommandExecutor,
@@ -139,59 +187,35 @@ pub fn install_memory_seed(
     // kernel releases it when the shell (and any inherited `tar`) exits, even
     // after SIGKILL. Never unlink the lock file: a new inode would no longer
     // exclude an overlapping holder.
-    let command = targets::command_on_locator(
-        mj_core::targets::SshTrafficClass::Bulk,
-        locator,
-        session_id,
-        vec![
-            "sh".into(),
-            "-c".into(),
-            r#"set -e
-umask 077
-case "$1" in
-    */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
-    *) parent=. ;;
-esac
-mkdir -p -- "$parent"
-lock="${parent%/}/.memory-seed.lock"
-exec 9>>"$lock"
-if command -v flock >/dev/null 2>&1; then
-    flock -x 9 </dev/null
-elif command -v perl >/dev/null 2>&1; then
-    perl -MFcntl=:flock -e 'open(my $f, ">>&=", 9) or die $!; flock($f, LOCK_EX) or die $!' </dev/null
-elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' </dev/null
-else
-    echo "install_memory_seed requires flock, perl, or python3 to serialize target staging" >&2
-    exit 1
-fi
-for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
-    [ -e "$stale" ] || [ -L "$stale" ] || continue
-    rm -rf -- "$stale"
-done
-tmp="${parent%/}/$2"
-mkdir -- "$tmp"
-trap 'rm -rf -- "$tmp"' EXIT
-trap 'exit 1' HUP INT TERM
-tar -xf - -C "$tmp"
-if [ ! -e "$tmp/.memory-seed-complete" ]; then
-    echo "the project memory seed stream ended early" >&2
-    exit 1
-fi
-rm -f -- "$tmp/.memory-seed-complete"
-rm -rf -- "$1"
-mv -- "$tmp" "$1"
-trap - EXIT HUP INT TERM"#
-                .into(),
-            "mj-memory-seed".into(),
-            destination.to_string_lossy().into_owned(),
-            staging_name,
-        ],
-        "install project memory seed",
-    )?
-    // The tar crosses an SSH link uncompressed otherwise; text memory gzips
-    // to well under half. Local targets drop the flag when they run.
-    .gzip_ssh_stdin();
+    let build = |encoding: &str| {
+        targets::command_on_locator(
+            mj_core::targets::SshTrafficClass::Bulk,
+            locator,
+            session_id,
+            vec![
+                "sh".into(),
+                "-c".into(),
+                SEED_SCRIPT.into(),
+                "mj-memory-seed".into(),
+                destination.to_string_lossy().into_owned(),
+                staging_name.clone(),
+                encoding.into(),
+            ],
+            "install project memory seed",
+        )
+    };
+    // Only a stream that crosses SSH is compressed; local targets pay no gzip.
+    // The target decompresses and extracts before it publishes, so a cut
+    // stream never replaces the previous seed.
+    let mut command = build("raw")?;
+    let bytes = if command.ssh_destination.is_some() {
+        command = build("gzip")?;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&bytes)?;
+        encoder.finish()?
+    } else {
+        bytes
+    };
     // The byte stream takes as long as the link needs, so the operation
     // deadline excludes it. Cancellation still stops it, and the daemon's
     // byte-progress stall bound covers a transfer that stops moving.
@@ -464,7 +488,7 @@ mod tests {
 
     /// An SSH target whose `ssh` is a shim that records the bytes it receives
     /// on the wire, then runs the remote command line in a local shell, as the
-    /// remote side would. A `keep` file holding a byte count cuts the wire there.
+    /// remote side would. A `replace` file is sent instead of the real stream.
     struct ShimSsh {
         directory: tempfile::TempDir,
     }
@@ -479,8 +503,12 @@ dir=$(dirname "$0")
 for last; do :; done
 # The stream is not sent until the remote command prints its start marker, so
 # the remote command must run while stdin is still being read.
-if [ -s "$dir/keep" ]; then
-  head -c "$(cat "$dir/keep")" | sh -c "$last"
+if [ -e "$dir/replace" ]; then
+  cat <&0 > /dev/null &
+  cat "$dir/replace" | sh -c "$last"
+  status=$?
+  wait
+  exit $status
 else
   tee "$dir/wire" | sh -c "$last"
 fi
@@ -569,7 +597,7 @@ fi
     }
 
     #[test]
-    fn install_memory_seed_gzips_a_large_seed_over_ssh_and_fails_closed_on_a_cut_stream() {
+    fn install_memory_seed_gzips_over_ssh_and_publishes_nothing_from_a_cut_or_damaged_stream() {
         const SESSION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let _sharing = SSH_SHARING
             .lock()
@@ -628,25 +656,63 @@ fi
         assert_eq!(files_under(&destination), files_under(&seed));
         assert!(staging_names(&parent).is_empty());
 
-        // A stream cut short is an error and publishes nothing: the previous
-        // seed stays and no staging directory is left behind.
+        // No stream that is cut or damaged, however late, replaces the
+        // previous seed or leaves a staging directory behind. The marker is
+        // checked to be present in the cut prefixes that matter: a cut inside
+        // the 8-byte gzip trailer still inflates to a whole tar.
         std::fs::write(destination.join("kept.md"), "kept").unwrap();
-        std::fs::write(
-            ssh.directory.path().join("keep"),
-            (wire.len() / 2).to_string(),
-        )
-        .unwrap();
-        install_memory_seed(&ssh, &locator, SESSION, &seed, &destination)
-            .expect_err("a truncated gzip stream must fail the install");
         let mut expected = files_under(&seed);
         expected.insert("kept.md".into(), b"kept".to_vec());
-        let remaining = files_under(&destination);
-        assert_eq!(
-            remaining.keys().collect::<Vec<_>>(),
-            expected.keys().collect::<Vec<_>>()
-        );
-        assert!(remaining == expected, "a surviving file changed");
-        assert!(staging_names(&parent).is_empty());
+        let marker = SEED_COMPLETE_MARKER.as_bytes();
+        let mut corrupt_crc = wire.clone();
+        corrupt_crc[wire.len() - 6] ^= 0x01;
+        for (name, damaged, whole_tar_before_failure) in [
+            ("half the stream", wire[..wire.len() / 2].to_vec(), false),
+            (
+                "the trailer's last byte",
+                wire[..wire.len() - 1].to_vec(),
+                true,
+            ),
+            ("half the trailer", wire[..wire.len() - 4].to_vec(), true),
+            ("a flipped checksum bit", corrupt_crc, true),
+        ] {
+            let mut prefix = Vec::new();
+            let _ = flate2::read::GzDecoder::new(damaged.as_slice()).read_to_end(&mut prefix);
+            assert_eq!(
+                prefix.windows(marker.len()).any(|window| window == marker),
+                whole_tar_before_failure,
+                "{name}: the test must cut where it means to"
+            );
+            std::fs::write(ssh.directory.path().join("replace"), &damaged).unwrap();
+            install_memory_seed(&ssh, &locator, SESSION, &seed, &destination)
+                .expect_err(&format!("{name} must fail the install"));
+            let remaining = files_under(&destination);
+            assert_eq!(
+                remaining.keys().collect::<Vec<_>>(),
+                expected.keys().collect::<Vec<_>>(),
+                "{name} changed the published seed"
+            );
+            assert!(remaining == expected, "{name} changed a surviving file");
+            assert!(staging_names(&parent).is_empty(), "{name} left staging");
+        }
+
+        // A local target takes the raw stream: no gzip runs or is needed.
+        let local = tempfile::tempdir().unwrap();
+        let local_destination = local.path().join("seed");
+        std::fs::create_dir_all(&local_destination).unwrap();
+        std::fs::write(local_destination.join("old.md"), "old").unwrap();
+        let local_locator = targets::TargetLocator::LocalBare {
+            worker_root: local.path().join(SESSION).to_string_lossy().into_owned(),
+        };
+        install_memory_seed(
+            &targets::ProcessExecutor,
+            &local_locator,
+            SESSION,
+            &seed,
+            &local_destination,
+        )
+        .unwrap();
+        assert_eq!(files_under(&local_destination), files_under(&seed));
     }
 
     /// Restores connection sharing resolution when dropped.
