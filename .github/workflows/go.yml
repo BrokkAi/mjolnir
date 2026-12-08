@@ -10,7 +10,10 @@ name: Go
 # (CGO_ENABLED=0): tree-sitter-bash was replaced by mvdan.cc/sh/v3/syntax and
 # the cgo voice-worker moved into its own module, go/voice-worker. That lets
 # the static job cross-compile mj and mj-worker for macOS, Windows and Linux
-# arm64; a native runner is still the only way to run them there. The end-to-end scenario suite (tests/e2e/go_port_scenarios.py)
+# arm64; a native runner is still the only way to run them there. The test
+# legs are the exception: the race detector needs cgo and a C compiler, so
+# they build with CGO_ENABLED=1 (the module itself still contains no cgo).
+# The end-to-end scenario suite (tests/e2e/go_port_scenarios.py)
 # and the TUI scripts spend model credits or need a signed-in harness; they run
 # by hand and stay out of every workflow. Everything here replays recorded
 # frames or uses fakes and makes no model calls.
@@ -118,32 +121,47 @@ jobs:
       run: go mod tidy -diff
 
   test:
-    name: Go tests (${{ matrix.leg }})
+    name: Go tests (${{ matrix.name }})
     runs-on: ubuntu-latest
-    # internal/worker alone takes about ten minutes, which is Go's default test
-    # timeout, so every leg sets a longer one.
-    timeout-minutes: 60
+    # Every leg runs under the race detector, which makes the tests several
+    # times slower. The packages whose tests take over half an hour that way
+    # are split into shards by scripts/test-shard.sh, which deals a package's
+    # tests out by name, so a leg's time is a fraction of the package's. The
+    # shard counts come from timing every test under -race on a 32-core
+    # machine, where the tests of a package run one at a time (internal/store
+    # took 57 minutes, internal/worker 51, internal/controller 46,
+    # internal/daemon 39); raise a count when its legs approach the timeout.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         include:
-        - leg: worker
-          packages: ./internal/worker
-        - leg: store
-          packages: ./internal/store
-        - leg: tui
-          packages: ./internal/tui
+        - { name: worker 1/4, leg: worker, packages: ./internal/worker, shard: 0, shards: 4 }
+        - { name: worker 2/4, leg: worker, packages: ./internal/worker, shard: 1, shards: 4 }
+        - { name: worker 3/4, leg: worker, packages: ./internal/worker, shard: 2, shards: 4 }
+        - { name: worker 4/4, leg: worker, packages: ./internal/worker, shard: 3, shards: 4 }
+        - { name: store 1/4, leg: store, packages: ./internal/store, shard: 0, shards: 4 }
+        - { name: store 2/4, leg: store, packages: ./internal/store, shard: 1, shards: 4 }
+        - { name: store 3/4, leg: store, packages: ./internal/store, shard: 2, shards: 4 }
+        - { name: store 4/4, leg: store, packages: ./internal/store, shard: 3, shards: 4 }
+        - { name: controller 1/3, leg: controller, packages: ./internal/controller, shard: 0, shards: 3 }
+        - { name: controller 2/3, leg: controller, packages: ./internal/controller, shard: 1, shards: 3 }
+        - { name: controller 3/3, leg: controller, packages: ./internal/controller, shard: 2, shards: 3 }
+        - { name: daemon 1/3, leg: daemon, packages: ./internal/daemon, shard: 0, shards: 3 }
+        - { name: daemon 2/3, leg: daemon, packages: ./internal/daemon, shard: 1, shards: 3 }
+        - { name: daemon 3/3, leg: daemon, packages: ./internal/daemon, shard: 2, shards: 3 }
+        - { name: tui, leg: tui, packages: ./internal/tui, shard: 0, shards: 1 }
         # Builds the real mj and mj-worker and runs daemons in isolated
-        # instances (cmd/mj, cmd/mj-worker), plus the helper binaries.
-        - leg: binaries
-          packages: ./cmd/... ./scripts/...
+        # instances (cmd/mj, cmd/mj-worker), plus the helper binaries. The
+        # daemons it starts are built without -race, so only the test
+        # processes themselves are checked.
+        - { name: binaries, leg: binaries, packages: ./cmd/... ./scripts/..., shard: 0, shards: 1 }
         # Every other package; computed below so a new package is covered
         # without editing this file.
-        - leg: rest
-          packages: ''
+        - { name: rest, leg: rest, packages: '', shard: 0, shards: 1 }
     env:
-      # The main module is pure Go. CGO_ENABLED=0 also keeps tests off cgo.
-      CGO_ENABLED: "0"
+      # The race detector needs cgo and a C compiler (the runner has gcc).
+      CGO_ENABLED: "1"
       # TZ: the chat and tui goldens render local times. LC_ALL and LANGUAGE:
       # tests compare English tool output.
       TZ: UTC
@@ -151,6 +169,8 @@ jobs:
       LANGUAGE: en
       PACKAGES: ${{ matrix.packages }}
       LEG: ${{ matrix.leg }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.shards }}
     steps:
     - uses: actions/checkout@v6
       with:
@@ -159,10 +179,14 @@ jobs:
       with:
         go-version-file: go/go.mod
         cache-dependency-path: go/go.sum
-    - name: go test
+    - name: go test -race
       run: |
         if [ "$LEG" = rest ]; then
-          PACKAGES="$(go list ./... | grep -v -E '/(cmd|scripts)(/|$)|/internal/(worker|store|tui)$')"
+          PACKAGES="$(go list ./... | grep -v -E '/(cmd|scripts)(/|$)|/internal/(worker|store|tui|controller|daemon)$')"
         fi
-        # shellcheck disable=SC2086 # PACKAGES is a list of package paths
-        go test -count=1 -timeout 45m $PACKAGES
+        if [ "$SHARDS" -gt 1 ]; then
+          scripts/test-shard.sh "$SHARD" "$SHARDS" "$PACKAGES" -race -count=1 -timeout 60m
+        else
+          # shellcheck disable=SC2086 # PACKAGES is a list of package paths
+          go test -race -count=1 -timeout 60m $PACKAGES
+        fi
