@@ -250,7 +250,7 @@ impl DurableRelay {
             ReserveIdleAntigravityCheck::ProceedDirectly
         } else if suspend {
             match self.suspend_busy_reason(preparation) {
-                Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork) | None => {
+                Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork { .. }) | None => {
                     ReserveIdleAntigravityCheck::RefreshFirst
                 }
                 Some(reason) => ReserveIdleAntigravityCheck::RefuseSuspend(reason),

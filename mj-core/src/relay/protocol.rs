@@ -2095,7 +2095,12 @@ pub enum SuspendBusyReason {
     BackgroundTask {
         detail: String,
     },
-    UnknownBackgroundWork,
+    /// `detail` lists what the idle verdict still waits for; `None` means the
+    /// provider has not reported its background work (and old workers send none).
+    UnknownBackgroundWork {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// `detail` names the fact that fired; workers that predate it send none.
     RunningOrStartingTurn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2122,7 +2127,12 @@ impl std::fmt::Display for SuspendBusyReason {
                     .unwrap_or_default()
             ),
             Self::BackgroundTask { detail } => write!(f, "background work: {detail}"),
-            Self::UnknownBackgroundWork => write!(f, "background work inventory is unknown"),
+            Self::UnknownBackgroundWork { detail: None } => {
+                write!(f, "background work inventory is unknown")
+            }
+            Self::UnknownBackgroundWork {
+                detail: Some(detail),
+            } => write!(f, "background work is not settled ({detail})"),
             Self::RunningOrStartingTurn { detail: None } => {
                 write!(f, "a turn is running or starting")
             }
@@ -2230,10 +2240,11 @@ mod suspend_busy_reason_tests {
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum OldSuspendBusyReason {
         RunningOrStartingTurn,
+        UnknownBackgroundWork,
     }
 
     #[test]
-    fn running_or_starting_turn_detail_is_compatible_both_ways() {
+    fn busy_reason_details_are_compatible_both_ways() {
         let old: SuspendBusyReason =
             serde_json::from_str(r#"{"kind":"running_or_starting_turn"}"#).unwrap();
         assert_eq!(
@@ -2259,6 +2270,34 @@ mod suspend_busy_reason_tests {
         assert_eq!(
             new.to_string(),
             "a turn is running or starting (tool call in flight)"
+        );
+
+        let old: SuspendBusyReason =
+            serde_json::from_str(r#"{"kind":"unknown_background_work"}"#).unwrap();
+        assert_eq!(
+            old,
+            SuspendBusyReason::UnknownBackgroundWork { detail: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"unknown_background_work"}"#
+        );
+        assert_eq!(old.to_string(), "background work inventory is unknown");
+        let new = SuspendBusyReason::UnknownBackgroundWork {
+            detail: Some("goal state not reported".into()),
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldSuspendBusyReason>(&text).unwrap(),
+            OldSuspendBusyReason::UnknownBackgroundWork
+        );
+        assert_eq!(
+            serde_json::from_str::<SuspendBusyReason>(&text).unwrap(),
+            new
+        );
+        assert_eq!(
+            new.to_string(),
+            "background work is not settled (goal state not reported)"
         );
     }
 }

@@ -226,7 +226,11 @@ impl DurableRelay {
                     {
                         RelayResponsePayload::SuspendReservation {
                             ordinal: None,
-                            refused: Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork),
+                            refused: Some(
+                                mj_core::relay::SuspendBusyReason::UnknownBackgroundWork {
+                                    detail: None,
+                                },
+                            ),
                         }
                     } else {
                         RelayResponsePayload::IdleReservation { ordinal: None }
@@ -1217,25 +1221,31 @@ impl DurableRelay {
                 detail: format!("{count} active task(s)"),
             });
         }
-        if !no_live_harness
-            && (state.background_work_known == Some(false)
-                || self.verdict_harness.is_some_and(|h| {
-                    !state
-                        .idle_for(
-                            &mj_core::activity::IdleContext::new(
-                                h,
-                                mj_core::activity::WorkerReplacement::Other,
-                            ),
-                            now_ms,
-                        )
-                        .is_idle()
-                        && matches!(
-                            mj_core::activity::quiet_at(&facts, now_ms),
-                            mj_core::activity::Quiet::Yes
-                        )
-                }))
-        {
-            return Some(R::UnknownBackgroundWork);
+        if !no_live_harness {
+            if state.background_work_known == Some(false) {
+                return Some(R::UnknownBackgroundWork { detail: None });
+            }
+            // The idle verdict says busy while the quiet check says quiet:
+            // name what the verdict is waiting for.
+            if let Some(h) = self.verdict_harness {
+                let verdict = state.idle_for(
+                    &mj_core::activity::IdleContext::new(
+                        h,
+                        mj_core::activity::WorkerReplacement::Other,
+                    ),
+                    now_ms,
+                );
+                if !verdict.is_idle()
+                    && matches!(
+                        mj_core::activity::quiet_at(&facts, now_ms),
+                        mj_core::activity::Quiet::Yes
+                    )
+                {
+                    return Some(R::UnknownBackgroundWork {
+                        detail: Some(verdict.reasons().join("; ")),
+                    });
+                }
+            }
         }
         if !state.queued_prompts.is_empty() || facts.queued_commands > 0 {
             return Some(R::QueuedPrompts {
