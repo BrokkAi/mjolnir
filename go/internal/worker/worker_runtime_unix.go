@@ -3479,7 +3479,7 @@ func prepareHarnessPrivate(
 	baseEnvironment, err := boundedPreparationStep(ctx, &loginBudget, func(ctx context.Context) (map[string]string, error) {
 		resolveCtx, stop := context.WithTimeout(ctx, 10*time.Second)
 		defer stop()
-		environment, err := harnessinstall.Resolve(resolveCtx)
+		environment, err := resolveLoginEnvironment(resolveCtx)
 		if err != nil && errors.Is(resolveCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return nil, errors.New("login environment resolution exceeded its 10-second bound: deadline has elapsed")
 		}

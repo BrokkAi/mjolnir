@@ -37,7 +37,6 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -1088,7 +1087,7 @@ type clearRollback struct {
 }
 
 func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
-	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
+	environment, err := loginEnvironmentWith(ctx, spec.Environment)
 	if err != nil {
 		return err
 	}
@@ -1284,7 +1283,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 				// WithOverrides would reintroduce excluded shell variables.
 				resolvedEnvironment = reload.environment
 			} else {
-				resolvedEnvironment, environmentErr = harnessinstall.WithOverrides(ctx, reload.environment)
+				resolvedEnvironment, environmentErr = loginEnvironmentWith(ctx, reload.environment)
 			}
 			pendingSupervisorSpec = reload.supervisorSpec
 			if environmentErr != nil {

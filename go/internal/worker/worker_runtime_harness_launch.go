@@ -185,7 +185,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		spec.Environment = map[string]string{}
 	}
 	removeEnvKey(spec.Environment, core.FastinoKeyEnvironment)
-	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
+	environment, err := loginEnvironmentWith(ctx, spec.Environment)
 	if err != nil {
 		return nil, err
 	}

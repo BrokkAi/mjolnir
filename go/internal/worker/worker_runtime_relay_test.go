@@ -52,7 +52,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
@@ -700,7 +699,7 @@ func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.
 	relative := fmt.Sprintf("harness-temp-%s ", filepath.Base(temp))
 	expected := core.Join(workspace, relative)
 	runtimeRelayMust(t, os.MkdirAll(expected, 0o755))
-	login, err := harnessinstall.Resolve(context.Background())
+	login, err := resolveLoginEnvironment(context.Background())
 	runtimeRelayMust(t, err)
 	if value, ok := login["TMPDIR"]; ok && value == relative {
 		t.Fatalf("the login environment already names %q", relative)

@@ -383,7 +383,7 @@ func runACPSupervisorWithStreamsInner(ctx context.Context, spec AcpSupervisorSpe
 		}
 		defer lease.Drop()
 	}
-	inherited, err := harnessinstall.Resolve(ctx)
+	inherited, err := resolveLoginEnvironment(ctx)
 	if err != nil {
 		return none, err
 	}

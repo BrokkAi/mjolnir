@@ -31,7 +31,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	// Resolve the account's login environment first so nvm/Homebrew Node
 	// installations and the cache root (`HOME` or `XDG_CACHE_HOME`) are
 	// visible to the system-or-managed Node decision.
-	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
+	environment, err := loginEnvironmentWith(ctx, spec.Environment)
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}

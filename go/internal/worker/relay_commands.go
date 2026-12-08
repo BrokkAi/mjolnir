@@ -1736,20 +1736,7 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	removedCommandIDs := []string{}
 	switch command := command.(type) {
 	case core.RelayCommandRecordLocalHandback:
-		if assessment := r.snapshot.Assessment; assessment != nil && command.Handback.Answers(assessment.TurnID) {
-			var moveRetry *string
-			if hold := r.snapshot.InPlaceMoveHold; hold != nil {
-				id := core.GeneratedPromptQuotaRetry.CommandID(hold.OperationID)
-				moveRetry = &id
-			}
-			for _, queued := range r.snapshot.QueuedPrompts {
-				retryOrdinal, retry := core.GeneratedPromptQuotaRetry.RetryOrdinal(queued.CommandID)
-				if (retry && retryOrdinal == assessment.CompletedOrdinal) ||
-					(moveRetry != nil && *moveRetry == queued.CommandID) {
-					removedCommandIDs = append(removedCommandIDs, queued.CommandID)
-				}
-			}
-		}
+		removedCommandIDs = core.RecordLocalHandback(&r.snapshot, &command.Handback, false).Withdraw
 	case core.RelayCommandRemoveQueuedPrompt:
 		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == command.QueuedCommandID
@@ -2515,43 +2502,53 @@ func (r *DurableRelay) quotaRecoveryAdmissibleWithQueue(user, completed string, 
 // or means the session is ending. Terms that clear by themselves belong to
 // mayRetryDispatchNow.
 func (r *DurableRelay) authenticationRetryIntent() (uint64, string, bool) {
-	// Waits on a person (assessment questions, a paused or budget-limited
-	// goal) or ends the session (close barrier): withdrawn, not delayed.
+	intent := r.authenticationRetryIntentRecord()
+	if intent == nil {
+		return 0, "", false
+	}
+	return intent.Ordinal, intent.Rejected, true
+}
+
+// authenticationRetryIntentRecord gathers the journal's facts and asks the
+// credentials machine for the durable intent.
+func (r *DurableRelay) authenticationRetryIntentRecord() *core.RetryIntentRecord {
+	var completion *core.CompletionFacts
+	if r.snapshot.TurnCompletion != nil {
+		completion = r.completionFacts(r.snapshot.TurnCompletion.CommandID)
+	}
 	_, closing := r.pendingCloseBarrierID()
-	if r.verdictHarness == nil || *r.verdictHarness != core.HarnessKindClaude ||
-		len(r.snapshot.AssessmentQuestions) > 0 ||
-		r.snapshot.Goal.BudgetLimited() ||
-		(r.snapshot.Goal.Snapshot != nil && r.snapshot.Goal.Snapshot.Status == "paused") ||
-		closing {
-		return 0, "", false
+	return core.RetryIntentOf(&core.IntentFacts{
+		Claude: r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindClaude,
+		// Waits on a person (assessment questions, a paused or
+		// budget-limited goal) or ends the session (close barrier):
+		// withdrawn, not delayed.
+		WithdrawnByState: len(r.snapshot.AssessmentQuestions) > 0 ||
+			r.snapshot.Goal.BudgetLimited() ||
+			(r.snapshot.Goal.Snapshot != nil && r.snapshot.Goal.Snapshot.Status == "paused") ||
+			closing,
+		Completion: completion,
+	})
+}
+
+// completionFacts is what the journal holds about the completed turn of
+// command: nil without a receipt or an outcome.
+func (r *DurableRelay) completionFacts(commandID string) *core.CompletionFacts {
+	receipt, ok := r.snapshot.HandledCommands[commandID]
+	if !ok || receipt.Outcome == nil {
+		return nil
 	}
-	if r.snapshot.TurnCompletion == nil {
-		return 0, "", false
+	facts := &core.CompletionFacts{
+		TerminalOrdinal:               receipt.TerminalOrdinal,
+		AcceptedOrdinal:               receipt.AcceptedOrdinal,
+		WithdrawnOrdinal:              r.snapshot.Continuation.WithdrawnOrdinal,
+		LatestPromptAcceptedOrdinal:   r.snapshot.LatestPromptAcceptedOrdinal,
+		LastHarnessTurnStartedOrdinal: r.snapshot.LastHarnessTurnStartedOrdinal,
 	}
-	receipt, ok := r.snapshot.HandledCommands[r.snapshot.TurnCompletion.CommandID]
-	if !ok || receipt.TerminalOrdinal == nil {
-		return 0, "", false
+	if outcome, ok := receipt.Outcome.(core.RelayCommandOutcomePrompt); ok &&
+		outcome.Diagnostic != nil && core.TurnDiagnosticReportsAuthFailure(outcome.Diagnostic) {
+		facts.AuthFailureToken = outcome.Diagnostic.LoginFingerprint
 	}
-	ordinal := *receipt.TerminalOrdinal
-	// Continuation withdrawn at or after the failed prompt's acceptance (a
-	// cancellation, a control command, a context command) ends recovery. One
-	// before it, such as a spawn's model configure, does not.
-	withdrawn := r.snapshot.Continuation.WithdrawnOrdinal
-	input := r.snapshot.LatestPromptAcceptedOrdinal
-	start := r.snapshot.LastHarnessTurnStartedOrdinal
-	if (withdrawn != nil && *withdrawn >= receipt.AcceptedOrdinal) ||
-		(input != nil && *input > receipt.AcceptedOrdinal) ||
-		(start != nil && *start > ordinal) {
-		return 0, "", false
-	}
-	outcome, ok := receipt.Outcome.(core.RelayCommandOutcomePrompt)
-	if !ok || outcome.Diagnostic == nil {
-		return 0, "", false
-	}
-	if !core.TurnDiagnosticReportsAuthFailure(outcome.Diagnostic) || outcome.Diagnostic.LoginFingerprint == nil {
-		return 0, "", false
-	}
-	return ordinal, *outcome.Diagnostic.LoginFingerprint, true
+	return facts
 }
 
 // mayRetryDispatchNow is whether an automatic retry may enter the queue at
@@ -2571,12 +2568,19 @@ func (r *DurableRelay) mayRetryDispatchNow(kind core.RetryKind, nowMs int64) boo
 }
 
 func (r *DurableRelay) submitAuthenticationRetry(expected uint64, login string) (bool, error) {
-	ordinal, rejected, ok := r.authenticationRetryIntent()
-	if !ok {
+	intent := r.authenticationRetryIntentRecord()
+	if intent == nil {
 		return false, nil
 	}
-	if ordinal != expected || rejected == login ||
-		!r.mayRetryDispatchNow(core.RetryKindAuthentication{PendingCheckpoint: r.pendingCheckpointBarrier()}, core.EpochMillis()) {
+	ordinal := intent.Ordinal
+	// The worker alone owns the retry; RetryOwner is its one decision.
+	decision := core.RetryOwner(&core.RetryFacts{
+		Intent:   intent,
+		Expected: expected,
+		Held:     login,
+		GateOpen: r.mayRetryDispatchNow(core.RetryKindAuthentication{PendingCheckpoint: r.pendingCheckpointBarrier()}, core.EpochMillis()),
+	})
+	if decision != core.RetryDecisionSubmit {
 		return false, nil
 	}
 	id := core.GeneratedPromptAuthenticationRetry.CommandID(ordinal)

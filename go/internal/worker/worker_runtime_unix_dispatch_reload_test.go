@@ -17,7 +17,6 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 func stagedReloadRequest(request core.RelayRequest) core.RelayRequestEnvelope {
@@ -261,7 +260,6 @@ func TestReloadCommitWalRenameIsPostcommitEvenWhenRelayPersistenceFails(t *testi
 }
 
 func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesIntact(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	for _, reason := range []string{"busy", "store", "preparation"} {
 		dir := t.TempDir()
 		relay, launch, store := stagedReloadSetup(t, dir)
@@ -387,7 +385,6 @@ func TestReloadCommitRetryReportsInProgressAfterCandidateWasConsumed(t *testing.
 }
 
 func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	relay, launch, store := stagedReloadSetup(t, root)
 	stagedReloadHold(t, relay, store)
