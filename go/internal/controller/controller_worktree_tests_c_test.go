@@ -22,57 +22,57 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-const worktreeTestsSessionID = "0123456789abcdef0123456789abcdef"
+const wtcSessionID = "0123456789abcdef0123456789abcdef"
 
-const worktreeTestsWindowsIgnore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
+const wtcWindowsIgnore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
 
-// worktreeTestsExists is Rust's `Path::exists`: it follows links.
-func worktreeTestsExists(path string) bool {
+// wtcExists is Rust's `Path::exists`: it follows links.
+func wtcExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
 
-func worktreeTestsIsDir(path string) bool {
+func wtcIsDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
 }
 
-func worktreeTestsIsFile(path string) bool {
+func wtcIsFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
 }
 
-// worktreeTestsCanonical is Rust's `Path::canonicalize().unwrap()`.
-func worktreeTestsCanonical(t *testing.T, path string) string {
+// wtcCanonical is Rust's `Path::canonicalize().unwrap()`.
+func wtcCanonical(t *testing.T, path string) string {
 	t.Helper()
 	canonical, err := core.Canonicalize(path)
 	requireNoError(t, err)
 	return canonical
 }
 
-// worktreeTestsRequirePath compares two paths as Rust's `PathBuf ==` does.
-func worktreeTestsRequirePath(t *testing.T, got string, want string, what string) {
+// wtcRequirePath compares two paths as Rust's `PathBuf ==` does.
+func wtcRequirePath(t *testing.T, got string, want string, what string) {
 	t.Helper()
 	if !core.HostPathEqual(got, want) {
 		t.Fatalf("%s = %q, want %q", what, got, want)
 	}
 }
 
-// worktreeTestsApplyFailedResumeRollback is the `#[cfg(test)]`
+// wtcApplyFailedResumeRollback is the `#[cfg(test)]`
 // apply_failed_resume_rollback of resume.rs.
-func worktreeTestsApplyFailedResumeRollback(current *core.SessionRecord, previous *core.SessionRecord, originalError string, cleanupError *string) error {
+func wtcApplyFailedResumeRollback(current *core.SessionRecord, previous *core.SessionRecord, originalError string, cleanupError *string) error {
 	currentOwnsManagedCheckout := current.RecordCheckout().ManagedWorktree() != nil
 	return applyFailedResumeRollbackWithOwnership(current, previous, currentOwnsManagedCheckout, originalError, cleanupError)
 }
 
-// worktreeTestsStateWith is `State { sessions: [(id, session)], ..default }`.
-func worktreeTestsStateWith(sessionID string, session core.SessionRecord) core.StateState {
+// wtcStateWith is `State { sessions: [(id, session)], ..default }`.
+func wtcStateWith(sessionID string, session core.SessionRecord) core.StateState {
 	state := core.NewStateState()
 	state.Sessions.Insert(sessionID, session)
 	return state
 }
 
-func worktreeTestsBareRepository(t *testing.T) string {
+func wtcBareRepository(t *testing.T) string {
 	t.Helper()
 	remote := filepath.Join(t.TempDir(), "remote.git")
 	output, err := core.Capture(context.Background(), exec.Command("git", "init", "--bare", remote))
@@ -84,9 +84,9 @@ func worktreeTestsBareRepository(t *testing.T) string {
 }
 
 func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
-	remote := worktreeTestsBareRepository(t)
+	remote := wtcBareRepository(t)
 	store.TestGit(repository, []string{"remote", "add", "origin", remote})
 	store.TestGit(repository, []string{"push", "--set-upstream", "origin", "master"})
 
@@ -101,9 +101,9 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 	}
 	// git rev-parse canonicalizes symlinks (macOS tempdirs live behind the
 	// /var -> /private/var link), so compare against the canonical path.
-	worktreeTestsRequirePath(t, inspection.sourceProjectDirectory, filepath.Join(worktreeTestsCanonical(t, repository), "nested"), "source project directory")
+	wtcRequirePath(t, inspection.sourceProjectDirectory, filepath.Join(wtcCanonical(t, repository), "nested"), "source project directory")
 
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	worktree := core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindWorktree,
 		SourceProjectDirectory: inspection.sourceProjectDirectory,
@@ -114,7 +114,7 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 		BaseCommit:             nil,
 	}
 	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, inspection.upstream, primaryCheckoutRequirementClean))
-	if !worktreeTestsIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
+	if !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the worktree does not hold nested/file.txt")
 	}
 	if got := store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"}); got != "origin/master" {
@@ -126,10 +126,10 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 	requireNoError(t, os.WriteFile(filepath.Join(worktree.WorktreeRoot, "dirty.txt"), []byte("session\n"), 0o666))
 
 	requireNoError(t, cleanupUnstartedCheckout(core.ProcessExecutor{}, &worktree, BranchDispositionDelete))
-	if worktreeTestsExists(worktree.WorktreeRoot) {
+	if wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not removed")
 	}
-	if worktreeTestsExists(filepath.Join(repository, ".mj")) {
+	if wtcExists(filepath.Join(repository, ".mj")) {
 		t.Fatal(".mj was not removed")
 	}
 	if branchExists(repository, worktree.Branch) {
@@ -138,19 +138,19 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 }
 
 func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
-	session := ManagedWorktreeSession(repository, worktreeTestsSessionID)
+	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
 	// The checkout is dirty by design: its dirty state moved into the target.
 	requireNoError(t, os.WriteFile(filepath.Join(worktree.WorktreeRoot, "dirty.txt"), []byte("session\n"), 0o666))
 
 	requireNoError(t, cleanupUnstartedCheckout(core.ProcessExecutor{}, worktree, BranchDispositionKeep))
 
-	if worktreeTestsExists(worktree.WorktreeRoot) {
+	if wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not removed")
 	}
-	if worktreeTestsExists(filepath.Join(repository, ".mj")) {
+	if wtcExists(filepath.Join(repository, ".mj")) {
 		t.Fatal(".mj was not removed")
 	}
 	if !branchExists(repository, worktree.Branch) {
@@ -162,7 +162,7 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 	if !restored {
 		t.Fatal("the first restore did not recreate the checkout")
 	}
-	if !worktreeTestsIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
+	if !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the restored worktree does not hold nested/file.txt")
 	}
 	restored, err = restoreManagedWorktree(core.ProcessExecutor{}, worktree)
@@ -225,17 +225,17 @@ func TestRetiringARemoteWorktreePrunesRegistrationAfterTargetRemovedCheckout(t *
 }
 
 func TestAManagedConversionCarriesTheSessionWorktreeNotThePrimaryCheckout(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	addNetworkRemote(repository)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	session := ManagedWorktreeSession(repository, sessionID)
 	worktree := session.ManagedWorktree
 
 	conversion, err := planRawToWorkspace(&session, core.ProcessExecutor{})
 	requireNoError(t, err)
 
-	worktreeTestsRequirePath(t, conversion.checkout, worktree.WorktreeRoot, "conversion checkout")
+	wtcRequirePath(t, conversion.checkout, worktree.WorktreeRoot, "conversion checkout")
 	if conversion.repositoryID != "project" {
 		t.Fatalf("repository id = %q, want project", conversion.repositoryID)
 	}
@@ -244,12 +244,12 @@ func TestAManagedConversionCarriesTheSessionWorktreeNotThePrimaryCheckout(t *tes
 	}
 	// The archive names the session directory as the repository, and the
 	// test bundle's accepted destination is the session directory.
-	worktreeTestsRequirePath(t, conversion.destination, sessionID, "conversion destination")
+	wtcRequirePath(t, conversion.destination, sessionID, "conversion destination")
 }
 
 func TestRawToWorkspaceKeepsTheAcceptedBundleAndAddsItsSource(t *testing.T) {
 	checkout, _, _ := CheckoutWithNetworkRemote(t)
-	canonical := worktreeTestsCanonical(t, checkout)
+	canonical := wtcCanonical(t, checkout)
 	bundle := core.ProjectBundle{
 		PrimaryRepo: "bifrost-source",
 		Repositories: []core.ProjectRepository{{
@@ -279,7 +279,7 @@ func TestRawToWorkspaceKeepsTheAcceptedBundleAndAddsItsSource(t *testing.T) {
 	if conversion.repositoryID != "bifrost-source" {
 		t.Fatalf("repository id = %q, want bifrost-source", conversion.repositoryID)
 	}
-	worktreeTestsRequirePath(t, conversion.destination, "accepted/layout", "conversion destination")
+	wtcRequirePath(t, conversion.destination, "accepted/layout", "conversion destination")
 	if resumed.BundleID != "bifrost" {
 		t.Fatalf("bundle id = %q, want bifrost", resumed.BundleID)
 	}
@@ -340,14 +340,14 @@ func TestRawToWorkspaceUsesTheConfiguredGithubSource(t *testing.T) {
 	if conversion.repositoryID != "bifrost-source" {
 		t.Fatalf("repository id = %q, want bifrost-source", conversion.repositoryID)
 	}
-	worktreeTestsRequirePath(t, conversion.destination, "accepted/layout", "conversion destination")
+	wtcRequirePath(t, conversion.destination, "accepted/layout", "conversion destination")
 }
 
 func TestAnUnmanagedConversionServesTheMainRepositoryBehindALinkedWorktree(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	addNetworkRemote(repository)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	linked := ManagedWorktreeSession(repository, sessionID)
 	checkout := linked.ManagedWorktree.WorktreeRoot
 	session := store.CheckpointTestSession(sessionID)
@@ -358,12 +358,12 @@ func TestAnUnmanagedConversionServesTheMainRepositoryBehindALinkedWorktree(t *te
 	conversion, err := planRawToWorkspace(&session, core.ProcessExecutor{})
 	requireNoError(t, err)
 
-	worktreeTestsRequirePath(t, conversion.checkout, worktreeTestsCanonical(t, checkout), "conversion checkout")
+	wtcRequirePath(t, conversion.checkout, wtcCanonical(t, checkout), "conversion checkout")
 	local := conversion.project.Bundle.Repositories[0].Local
 	if local == nil {
 		t.Fatal("the bundle repository has no local path")
 	}
-	worktreeTestsRequirePath(t, *local, worktreeTestsCanonical(t, repository), "bundle repository")
+	wtcRequirePath(t, *local, wtcCanonical(t, repository), "bundle repository")
 	if conversion.retire != nil {
 		t.Fatalf("retire = %+v, want none", conversion.retire)
 	}
@@ -377,7 +377,7 @@ func TestAnUnmanagedConversionAcceptsACheckoutReachedThroughASymlink(t *testing.
 	checkpointTestsRequireUnix(t)
 	repository := CommittedRepository(t)
 	addNetworkRemote(repository)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	linked := ManagedWorktreeSession(repository, sessionID)
 	checkout := linked.ManagedWorktree.WorktreeRoot
 	symlink := filepath.Join(t.TempDir(), "checkout")
@@ -390,12 +390,12 @@ func TestAnUnmanagedConversionAcceptsACheckoutReachedThroughASymlink(t *testing.
 	conversion, err := planRawToWorkspace(&session, core.ProcessExecutor{})
 	requireNoError(t, err)
 
-	worktreeTestsRequirePath(t, conversion.checkout, worktreeTestsCanonical(t, checkout), "conversion checkout")
+	wtcRequirePath(t, conversion.checkout, wtcCanonical(t, checkout), "conversion checkout")
 	local := conversion.project.Bundle.Repositories[0].Local
 	if local == nil {
 		t.Fatal("the bundle repository has no local path")
 	}
-	worktreeTestsRequirePath(t, *local, worktreeTestsCanonical(t, repository), "bundle repository")
+	wtcRequirePath(t, *local, wtcCanonical(t, repository), "bundle repository")
 	if conversion.retire != nil {
 		t.Fatalf("retire = %+v, want none", conversion.retire)
 	}
@@ -422,20 +422,20 @@ func TestAPrimaryCheckoutIsRecognizedThroughASymlinkedDirectory(t *testing.T) {
 		if !found {
 			t.Fatalf("%q has no Git root", selected)
 		}
-		worktreeTestsRequirePath(t, root, worktreeTestsCanonical(t, repository), "Git root")
+		wtcRequirePath(t, root, wtcCanonical(t, repository), "Git root")
 	}
 }
 
 func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateStopped
 	session.BundleID = "project"
 	config := ResumeCompatibilityConfig()
 	config.Bundles["project"] = store.LocalBundle(repository)
-	controller := Controller{Config: config, State: worktreeTestsStateWith(sessionID, session)}
+	controller := Controller{Config: config, State: wtcStateWith(sessionID, session)}
 
 	conversion, err := controller.planWorkspaceToRaw(&session, "local-bare", false, core.ProcessExecutor{})
 	requireNoError(t, err)
@@ -460,7 +460,7 @@ func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T)
 	// contents come from the checkpoint.
 	requireNoError(t, os.WriteFile(filepath.Join(repository, "dirty.txt"), []byte("primary\n"), 0o666))
 	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &conversion.worktree, nil, primaryCheckoutRequirementAny))
-	if !worktreeTestsIsDir(conversion.worktree.WorktreeRoot) {
+	if !wtcIsDir(conversion.worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not created")
 	}
 
@@ -471,14 +471,14 @@ func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T)
 
 func TestAReturnToLocalReusesItsRetainedBranchAndPreservesItsTip(t *testing.T) {
 	repository := CommittedRepository(t)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	branch := "mj/" + sessionID
 	originalTip := store.TestGit(repository, []string{"rev-parse", "HEAD"})
 	store.TestGit(repository, []string{"branch", branch})
 	config := ResumeCompatibilityConfig()
 	config.Bundles["project"] = store.LocalBundle(repository)
 	session := store.CheckpointTestSession(sessionID)
-	controller := Controller{Config: config, State: worktreeTestsStateWith(sessionID, session)}
+	controller := Controller{Config: config, State: wtcStateWith(sessionID, session)}
 
 	conversion, err := controller.planWorkspaceToRaw(&session, "local-bare", false, core.ProcessExecutor{})
 	requireNoError(t, err)
@@ -486,7 +486,7 @@ func TestAReturnToLocalReusesItsRetainedBranchAndPreservesItsTip(t *testing.T) {
 	if !conversion.reuseExistingBranch {
 		t.Fatal("the retained branch was not reused")
 	}
-	if worktreeTestsExists(conversion.worktree.WorktreeRoot) {
+	if wtcExists(conversion.worktree.WorktreeRoot) {
 		t.Fatal("the worktree root exists")
 	}
 	recoveryRef, err := preserveRetainedManagedWorktreeBranch(core.ProcessExecutor{}, &conversion.worktree)
@@ -523,7 +523,7 @@ func TestAReturnToLocalReusesItsRetainedBranchAndPreservesItsTip(t *testing.T) {
 // Hard-won: 3bedd2889: Git 2.25 has no `worktree list -z`, so the retained-branch check failed.
 func TestAReturnToLocalRejectsARetainedBranchCheckedOutElsewhere(t *testing.T) {
 	repository := CommittedRepository(t)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	branch := "mj/" + sessionID
 	store.TestGit(repository, []string{"branch", branch})
 	elsewhere := filepath.Join(repository, "other-worktree")
@@ -531,12 +531,12 @@ func TestAReturnToLocalRejectsARetainedBranchCheckedOutElsewhere(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	config.Bundles["project"] = store.LocalBundle(repository)
 	session := store.CheckpointTestSession(sessionID)
-	controller := Controller{Config: config, State: worktreeTestsStateWith(sessionID, session)}
+	controller := Controller{Config: config, State: wtcStateWith(sessionID, session)}
 
 	_, err := controller.planWorkspaceToRaw(&session, "local-bare", false, git231Executor{})
 
 	requireErrorContains(t, err, "still checked out")
-	if worktreeTestsExists(filepath.Join(repository, ".mj/worktrees", sessionID)) {
+	if wtcExists(filepath.Join(repository, ".mj/worktrees", sessionID)) {
 		t.Fatal("the planning created a worktree")
 	}
 	if got, want := store.TestGit(repository, []string{"rev-parse", branch}), store.TestGit(repository, []string{"rev-parse", "HEAD"}); got != want {
@@ -546,7 +546,7 @@ func TestAReturnToLocalRejectsARetainedBranchCheckedOutElsewhere(t *testing.T) {
 
 func TestAFailedDepartureReturnsTheSessionToItsBundle(t *testing.T) {
 	skipWhenUnported(t, func() {
-		sessionID := worktreeTestsSessionID
+		sessionID := wtcSessionID
 		repository := "/home/dev/project"
 		previous := store.CheckpointTestSession(sessionID)
 		previous.State = core.SessionStateStopped
@@ -566,7 +566,7 @@ func TestAFailedDepartureReturnsTheSessionToItsBundle(t *testing.T) {
 			reuseExistingBranch: false,
 		})
 
-		_ = worktreeTestsApplyFailedResumeRollback(&converted, &previous, "podman is unavailable", nil)
+		_ = wtcApplyFailedResumeRollback(&converted, &previous, "podman is unavailable", nil)
 
 		if converted.ProjectDirectory != nil {
 			t.Fatalf("project directory = %q, want none", *converted.ProjectDirectory)
@@ -624,14 +624,14 @@ func TestAFailedConversionReturnsTheSessionToItsCheckout(t *testing.T) {
 		}
 
 		cleaned := converted
-		_ = worktreeTestsApplyFailedResumeRollback(&cleaned, &previous, "podman is unavailable", nil)
+		_ = wtcApplyFailedResumeRollback(&cleaned, &previous, "podman is unavailable", nil)
 		requireRestored("cleaned", &cleaned)
 
 		// Even when the leftover target could not be removed, the record must
 		// describe the checkout it still owns.
 		stranded := converted
 		cleanupError := "podman rm failed"
-		_ = worktreeTestsApplyFailedResumeRollback(&stranded, &previous, "podman is unavailable", &cleanupError)
+		_ = wtcApplyFailedResumeRollback(&stranded, &previous, "podman is unavailable", &cleanupError)
 		if stranded.State != core.SessionStateError {
 			t.Fatalf("state = %q, want error", stranded.State)
 		}
@@ -640,7 +640,7 @@ func TestAFailedConversionReturnsTheSessionToItsCheckout(t *testing.T) {
 }
 
 func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	if !checkpointTestsInChild(t, "MJ_TEST_CANCELLED_CHECKOUT", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -648,7 +648,7 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 	}
 	installIsolatedWriter(t)
 	repository := CommittedRepository(t)
-	sessionID := worktreeTestsSessionID
+	sessionID := wtcSessionID
 	worktree := core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindWorktree,
 		SourceProjectDirectory: repository,
@@ -664,7 +664,7 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 	session.ProjectDirectory = &worktree.WorktreeRoot
 	recorded := worktree
 	session.ManagedWorktree = &recorded
-	state := worktreeTestsStateWith(sessionID, session)
+	state := wtcStateWith(sessionID, session)
 	state.EnvironmentOwners.Insert(sessionID, sessionID)
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 	requireNoError(t, store.SaveSession(controller.State.Sessions.GetShared(sessionID)))
@@ -684,7 +684,7 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 	if err == nil {
 		t.Fatal("cleaning up with an exhausted budget succeeded")
 	}
-	if !worktreeTestsExists(worktree.WorktreeRoot) {
+	if !wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was removed with an exhausted budget")
 	}
 	cleanupExecutor := FailedLaunchCleanupExecutor()
@@ -694,10 +694,10 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 	})
 	requireNoError(t, err)
 
-	if worktreeTestsExists(worktree.WorktreeRoot) {
+	if wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not removed")
 	}
-	if worktreeTestsExists(filepath.Join(repository, ".mj")) {
+	if wtcExists(filepath.Join(repository, ".mj")) {
 		t.Fatal(".mj was not removed")
 	}
 	if branchExists(repository, worktree.Branch) {
@@ -723,7 +723,7 @@ func TestManagedRawWorktreeRefusesDirtyPrimaryAndSkipsExistingWorktree(t *testin
 	}
 	err = createManagedWorktree(core.ProcessExecutor{}, &managed, nil, primaryCheckoutRequirementClean)
 	requireErrorContains(t, err, "uncommitted changes")
-	if worktreeTestsExists(managed.WorktreeRoot) {
+	if wtcExists(managed.WorktreeRoot) {
 		t.Fatal("the worktree was created beside a dirty primary checkout")
 	}
 
@@ -770,7 +770,7 @@ func TestARemoteRawProjectIsInspectedInOneSSHCommand(t *testing.T) {
 	if inspection.upstream == nil || *inspection.upstream != "origin/"+branch {
 		t.Fatalf("upstream = %v, want origin/%s", inspection.upstream, branch)
 	}
-	worktreeTestsRequirePath(t, inspection.sourceProjectDirectory, filepath.Join(inspection.sourceRepository, "nested"), "source project directory")
+	wtcRequirePath(t, inspection.sourceProjectDirectory, filepath.Join(inspection.sourceRepository, "nested"), "source project directory")
 	if name, ok := core.HostPathFileName(inspection.sourceRepository); !ok || name != "user's clone" {
 		t.Fatalf("source repository = %q, want a directory named user's clone", inspection.sourceRepository)
 	}
@@ -829,7 +829,7 @@ func TestManagedWorktreePreflightPreservesCollidingBranchAndDirectory(t *testing
 	requireNoError(t, os.MkdirAll(worktree.WorktreeRoot, 0o777))
 	err = ensureManagedWorktreeAvailable(core.ProcessExecutor{}, &worktree)
 	requireErrorContains(t, err, "path already exists")
-	if !worktreeTestsIsDir(worktree.WorktreeRoot) {
+	if !wtcIsDir(worktree.WorktreeRoot) {
 		t.Fatal("the colliding directory is gone")
 	}
 }
@@ -865,7 +865,7 @@ func TestArchiveRecognizesOnlyTheSessionWorktreeAndBranch(t *testing.T) {
 	repository := CommittedRepository(t)
 	path := filepath.Join(t.TempDir(), "repository with trailing space ")
 	requireNoError(t, os.Rename(repository, path))
-	session := ManagedWorktreeSession(path, worktreeTestsSessionID)
+	session := ManagedWorktreeSession(path, wtcSessionID)
 	worktree := session.ManagedWorktree
 	has, err := archiveHasSessionCheckout(core.ProcessExecutor{}, worktree)
 	requireNoError(t, err)
@@ -881,9 +881,9 @@ func TestArchiveRecognizesOnlyTheSessionWorktreeAndBranch(t *testing.T) {
 }
 
 func TestArchivingDeletesABranchAnotherBranchContains(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
-	session := ManagedWorktreeSession(repository, worktreeTestsSessionID)
+	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
 	commitOnSessionBranch(worktree)
 	store.TestGit(repository, []string{"merge", "--no-ff", "-m", "merge session", worktree.Branch})
@@ -896,9 +896,9 @@ func TestArchivingDeletesABranchAnotherBranchContains(t *testing.T) {
 }
 
 func TestArchivingKeepsABranchHoldingUnmergedCommits(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
-	session := ManagedWorktreeSession(repository, worktreeTestsSessionID)
+	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
 	commitOnSessionBranch(worktree)
 
@@ -910,9 +910,9 @@ func TestArchivingKeepsABranchHoldingUnmergedCommits(t *testing.T) {
 }
 
 func TestArchivingKeepsABranchOnlyAnotherSessionBranchContains(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeTestsWindowsIgnore)
+	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
-	session := ManagedWorktreeSession(repository, worktreeTestsSessionID)
+	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
 	commitOnSessionBranch(worktree)
 	// A sibling session branched from this one holds the same commits, but it
