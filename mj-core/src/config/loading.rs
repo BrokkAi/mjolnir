@@ -645,60 +645,6 @@ fn atomic_write_with_parent(
         }
     }
 
-    let staged = stage_in(path, parent, body)?;
-    let parent = staged.commit()?;
-    sync_directory(&parent)
-}
-
-/// A replacement for a file, written and flushed beside it and not yet in
-/// place. Staging is the slow part (it flushes to disk), so a caller that holds
-/// a lock around the replacement stages first and commits under the lock.
-/// Dropping it uncommitted removes the temporary file.
-#[derive(Debug)]
-pub struct StagedWrite {
-    temporary: PathBuf,
-    path: PathBuf,
-    parent: PathBuf,
-    committed: bool,
-}
-
-impl StagedWrite {
-    /// Move the staged file into place: a rename, nothing to flush. Returns the
-    /// directory to [`sync_directory`] once the caller no longer holds its
-    /// lock. A crash before that flush may lose the rename, which leaves the
-    /// old file.
-    pub fn commit(mut self) -> Result<PathBuf> {
-        fs::rename(&self.temporary, &self.path).with_context(|| {
-            format!(
-                "replace {} with {}",
-                self.path.display(),
-                self.temporary.display()
-            )
-        })?;
-        self.committed = true;
-        Ok(self.parent.clone())
-    }
-}
-
-impl Drop for StagedWrite {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_file(&self.temporary);
-        }
-    }
-}
-
-/// Write and flush `body` beside `path`, creating the directory if needed.
-pub fn stage_atomic_write(path: &Path, body: &[u8]) -> Result<StagedWrite> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    stage_in(path, parent, body)
-}
-
-fn stage_in(path: &Path, parent: &Path, body: &[u8]) -> Result<StagedWrite> {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random)
         .map_err(|error| anyhow!("generate temporary filename: {error}"))?;
@@ -711,26 +657,29 @@ fn stage_in(path: &Path, parent: &Path, body: &[u8]) -> Result<StagedWrite> {
         ".{file_name}.{}.{suffix:016x}.tmp",
         std::process::id()
     ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .with_context(|| format!("create {}", temporary.display()))?;
-    // From here the file exists: the guard removes it on every early return.
-    let staged = StagedWrite {
-        temporary: temporary.clone(),
-        path: path.to_owned(),
-        parent: parent.to_owned(),
-        committed: false,
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .with_context(|| format!("create {}", temporary.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(body)
+            .with_context(|| format!("write {}", temporary.display()))?;
+        file.sync_all()
+            .with_context(|| format!("sync {}", temporary.display()))?;
+        drop(file);
+        fs::rename(&temporary, path)
+            .with_context(|| format!("replace {} with {}", path.display(), temporary.display()))?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
-    file.write_all(body)
-        .with_context(|| format!("write {}", temporary.display()))?;
-    file.sync_all()
-        .with_context(|| format!("sync {}", temporary.display()))?;
-    Ok(staged)
+    result
 }

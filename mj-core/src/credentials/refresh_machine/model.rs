@@ -97,7 +97,12 @@ enum Mutant {
 }
 
 /// Whether Mjolnir also takes the harness's own commit lock (Codex's
-/// `auth.json.lock`), and for how long. Production takes none today.
+/// `auth.json.lock`), and for how long. Production takes none, and `Local` is
+/// guidance for a design not taken (#1839): the property
+/// `commit_lock_is_never_held_across_io` and its mutants say what such a hold
+/// must never include (another process's reply, a queue for a blocking thread,
+/// a flush), because Codex gives up on its commit after 5 s and drops a grant
+/// it has already spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommitLock {
     NotTaken,
@@ -566,11 +571,6 @@ impl Login {
             budget,
             cache: Arc::new(Mutex::new(Cache::default())),
         };
-        // Mjolnir takes the harness's own commit lock for its installs where
-        // `lock_slot` names one (Codex): one read-compare-write, no I/O.
-        if model.commit_only() {
-            model.commit_lock = CommitLock::Local;
-        }
         // A session started from the host's login and holds its copy.
         model.init = vec![Init {
             canon: Some(OLD),
@@ -815,6 +815,13 @@ impl Login {
     /// Whether the harness's own commit lock is held by this daemon's pass:
     /// across one read-compare-write, or (the mutant) from the pass's first
     /// request to its last.
+    /// The same model with the design not taken: Mjolnir takes the harness's
+    /// commit lock around its install.
+    fn with_commit_lock(mut self, lock: CommitLock) -> Self {
+        self.commit_lock = lock;
+        self
+    }
+
     fn commit_held(&self, w: &World) -> bool {
         match self.commit_lock {
             CommitLock::NotTaken => false,
@@ -2167,13 +2174,7 @@ fn login_refresh_machine_switch_scenario() {
         Login::switch(HarnessKind::Claude, Mutant::None),
         &[],
     );
-    // The commit lock closes the adopt-versus-login lost update for Codex.
-    check_scenario(
-        "switch",
-        Login::switch(HarnessKind::Codex, Mutant::None),
-        &["canonical_stays_on_the_signed_in_account"],
-    );
-    for kind in [HarnessKind::Kimi, HarnessKind::Muse] {
+    for kind in [HarnessKind::Codex, HarnessKind::Kimi, HarnessKind::Muse] {
         check_scenario("switch", Login::switch(kind, Mutant::None), KNOWN_DEFECTS);
     }
 }
@@ -2208,10 +2209,10 @@ fn mutants() -> Vec<MutantCase> {
         (
             Mutant::InstallWithoutReread,
             "older_copy_never_replaces_newer",
-            |m| Login::switch(HarnessKind::Codex, m),
+            |m| Login::switch(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local),
         ),
         (Mutant::AdoptsOlderCopy, "canonical_never_regresses", |m| {
-            Login::switch(HarnessKind::Codex, m)
+            Login::switch(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local)
         }),
         (
             Mutant::CanonicalAdoptsStrippedCopy,
@@ -2276,17 +2277,17 @@ fn mutants() -> Vec<MutantCase> {
         (
             Mutant::CommitLockAcrossIo,
             "commit_lock_is_never_held_across_io",
-            |m| Login::outsider(HarnessKind::Codex, m),
+            |m| Login::outsider(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local),
         ),
         (
             Mutant::CommitLockBeforeQueue,
             "commit_lock_is_never_held_across_io",
-            |m| Login::switch(HarnessKind::Codex, m),
+            |m| Login::switch(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local),
         ),
         (
             Mutant::FlushInsideCommitLock,
             "commit_lock_is_never_held_across_io",
-            |m| Login::switch(HarnessKind::Codex, m),
+            |m| Login::switch(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local),
         ),
     ]
 }
@@ -2340,38 +2341,34 @@ fn login_refresh_machine_known_defect_an_account_switch_is_undone_by_a_refreshed
 }
 
 /// A pull decides under the profile's lock and writes a moment later. The
-/// person's own `login` writes outside every lock Mjolnir can take, so it can
-/// land between, and the pull writes the old copy over the new login. The
-/// window is microseconds.
+/// person's own `login` writes outside every lock Mjolnir takes, so it can land
+/// between, and the pull writes the old copy over the new login. The window is
+/// microseconds. Known limit for every harness whose login takes no lock
+/// Mjolnir holds: Codex (its commit lock, `auth.json.lock`, is not taken, see
+/// #1839), Kimi, Muse and Claude.
 ///
-/// Fixed for Codex: Mjolnir's installs take Codex's own commit lock
-/// (`auth.json.lock`, `lock_slot`'s `CommitOnly`) around that one
-/// read-compare-write, and Codex's login commits under it. Known limit for
-/// Kimi and Muse (and Claude, whose explicit `auth login` takes no lock): their
-/// logins take no lock Mjolnir can wait on, so the model still finds the lost
-/// update there.
+/// Taking Codex's commit lock closes it in the model, and a hold that queues,
+/// flushes or waits on another process loses grants instead; see
+/// `login_refresh_machine_commit_lock_guidance`.
 #[test]
-fn login_refresh_machine_an_adopt_cannot_overwrite_a_codex_login_written_during_it() {
-    run(Login::switch(HarnessKind::Codex, Mutant::None))
-        .assert_no_discovery("canonical_never_regresses");
-    run(Login::switch(HarnessKind::Codex, Mutant::None))
-        .assert_no_discovery("older_copy_never_replaces_newer");
-    // Control: without the commit lock the same run loses the login.
-    let mut without = Login::switch(HarnessKind::Codex, Mutant::None);
-    without.commit_lock = CommitLock::NotTaken;
-    finds(
-        "switch without the lock",
-        without,
-        "canonical_never_regresses",
-    );
-    // Known limit.
-    for kind in [HarnessKind::Kimi, HarnessKind::Muse] {
+fn login_refresh_machine_known_defect_an_adopt_overwrites_a_login_written_during_it() {
+    for kind in [HarnessKind::Codex, HarnessKind::Kimi, HarnessKind::Muse] {
         finds(
             "switch",
             Login::switch(kind, Mutant::None),
             "canonical_never_regresses",
         );
     }
+}
+
+/// Guidance for a design not taken (#1839): with a short hold of Codex's
+/// commit lock the lost update above has no counterexample for Codex, and the
+/// property that the hold covers no I/O, queue or flush is what a later attempt
+/// must keep (its mutants are in `mutants()`).
+#[test]
+fn login_refresh_machine_commit_lock_guidance() {
+    run(Login::switch(HarnessKind::Codex, Mutant::None).with_commit_lock(CommitLock::Local))
+        .assert_no_discovery("canonical_never_regresses");
 }
 
 /// A renewal writes its new login without comparing it with what the file
@@ -2461,16 +2458,27 @@ fn login_refresh_machine_a_crash_between_spend_and_persist_ends_in_sign_in_neede
 /// just obtained.
 #[test]
 fn login_refresh_machine_commit_lock_held_across_io_loses_a_grant() {
-    let base = Login::outsider(HarnessKind::Codex, Mutant::None);
+    let base =
+        Login::outsider(HarnessKind::Codex, Mutant::None).with_commit_lock(CommitLock::Local);
     run(base).assert_no_discovery("commit_times_out");
     finds(
         "across io",
-        Login::outsider(HarnessKind::Codex, Mutant::CommitLockAcrossIo),
+        Login::outsider(HarnessKind::Codex, Mutant::CommitLockAcrossIo)
+            .with_commit_lock(CommitLock::Local),
         "commit_times_out",
     );
 }
 
 // -- coverage of the catalogue -----------------------------------------------
+
+/// Properties that guide a design not taken. They are vacuous in every
+/// scenario, because nothing takes Codex's commit lock, and are exercised only
+/// by the scenarios that set `CommitLock::Local` explicitly.
+const GUIDANCE: &[(&str, &str)] = &[(
+    "commit_lock_is_never_held_across_io",
+    "guidance for a design not taken (#1839): a hold of Codex's auth.json.lock must cover one \
+     read, comparison and rename, and no reply, queue or flush",
+)];
 
 /// The properties each mutant, a known defect or a reason covers.
 const NO_MUTANT: &[(&str, &str)] = &[
@@ -2495,8 +2503,10 @@ fn login_refresh_machine_every_property_has_a_mutant_or_a_reason() {
         }
         let name = property.name;
         assert!(
-            covered.contains(&name) || NO_MUTANT.iter().any(|(listed, _)| *listed == name),
-            "property {name} has no mutant or listed reason"
+            covered.contains(&name)
+                || NO_MUTANT.iter().any(|(listed, _)| *listed == name)
+                || GUIDANCE.iter().any(|(listed, _)| *listed == name),
+            "property {name} has no mutant, listed reason or guidance note"
         );
     }
 }
