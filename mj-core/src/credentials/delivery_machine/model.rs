@@ -224,6 +224,8 @@ enum Mutant {
     /// `login_step` returns the session snapshot the loop already had, not the
     /// one it decided against.
     StaleRereadSession,
+    /// `desired_login` stops stripping the refresh token from Claude's copy.
+    DesiredKeepsRefreshToken,
     /// 7deb0633d: a publication under another profile does not count.
     OtherProfileViewIgnored,
     /// 3df2924ed: a pass delivers the reading it already has, not the newest
@@ -1210,6 +1212,16 @@ impl Delivery {
         }))
     }
 
+    /// The kind `desired_login` is asked as: the mutant that stops stripping
+    /// asks as a harness whose copies keep the refresh token.
+    fn desired_kind(&self) -> HarnessKind {
+        if self.mutant == Mutant::DesiredKeepsRefreshToken {
+            HarnessKind::Codex
+        } else {
+            self.kind
+        }
+    }
+
     /// What the worker would do for a pass: the login step's view of one job.
     fn step(
         &self,
@@ -1224,7 +1236,7 @@ impl Delivery {
             .map(|login| bytes(kind, login))
             .unwrap_or_default()
             .to_vec();
-        let (_, desired) = desired_login(kind, &canonical, &cur_bytes);
+        let (_, desired) = desired_login(self.desired_kind(), &canonical, &cur_bytes);
         let session = snapshot(kind, job.sess);
         let view = LoginView {
             kind,
@@ -1540,17 +1552,27 @@ impl Delivery {
                 snap: held,
             },
             Next::Push => {
-                let incoming = desired(kind, job.cur.login);
-                let current = (
-                    snapshot(kind, held),
-                    held.map(|l| bytes(kind, l)).unwrap_or_default(),
-                );
-                let current = (current.0, current.1.to_vec());
-                let incoming_bytes = incoming
-                    .map(|l| bytes(kind, l))
+                // What is sent is what `desired_login` returns; the worker
+                // keeps the login those bytes are of.
+                let canonical = snapshot(kind, job.cur.login);
+                let cur_bytes = job
+                    .cur
+                    .login
+                    .map(|login| bytes(kind, login))
                     .unwrap_or_default()
                     .to_vec();
-                let incoming_snap = snapshot(kind, incoming);
+                let (incoming_bytes, incoming_snap) =
+                    desired_login(self.desired_kind(), &canonical, &cur_bytes);
+                let incoming_snap = if canonical.present {
+                    CredentialSnapshot::of(kind, &incoming_bytes)
+                } else {
+                    incoming_snap
+                };
+                let incoming = login_of(kind, &incoming_snap);
+                let current = (
+                    snapshot(kind, held),
+                    held.map(|l| bytes(kind, l)).unwrap_or_default().to_vec(),
+                );
                 let replace = incoming.is_some()
                     && (self.mutant == Mutant::WorkerInstallsUnconditionally
                         || install_outcome(
@@ -2229,7 +2251,10 @@ impl Model for Delivery {
                 w.life = Life::Live;
                 w.alive = true;
                 if self.mutant != Mutant::WakeKeepsStaleLogin && canon.is_some() {
-                    w.held = desired(kind, canon);
+                    let canonical = snapshot(kind, canon);
+                    let canon_bytes = canon.map(|l| bytes(kind, l)).unwrap_or_default().to_vec();
+                    let (staged, _) = desired_login(self.desired_kind(), &canonical, &canon_bytes);
+                    w.held = login_of(kind, &CredentialSnapshot::of(kind, &staged));
                 }
                 if w.held.map_or(0, |login| login.g) < canon.map_or(0, |login| login.g) {
                     s.ev.stale_wake = true;
@@ -2321,6 +2346,15 @@ impl Model for Delivery {
             Property::always("a_refusal_is_never_of_a_replaced_login", |_, s: &State| {
                 !s.ev.refused_a_replaced_login
             }),
+            Property::always(
+                "no_claude_copy_carries_a_refresh_token",
+                |m: &Delivery, s: &State| {
+                    !m.kind.copies_omit_refresh_token()
+                        || s.workers
+                            .iter()
+                            .all(|w| !w.held.is_some_and(|login| login.refresh))
+                },
+            ),
             Property::always("a_job_settles_without_looping", |_, s: &State| {
                 !s.ev.job_looped
             }),
@@ -2779,6 +2813,7 @@ mod tests {
         login_delivery_machine_mutant_registration_ignores_view: (Mutant::RegistrationIgnoresView, "renewal", "a_delivery_ends"),
         login_delivery_machine_mutant_no_view_means_no_publication: (Mutant::NoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"),
         login_delivery_machine_mutant_stale_reread_session: (Mutant::StaleRereadSession, "race", "a_job_settles_without_looping"),
+        login_delivery_machine_mutant_desired_keeps_refresh_token: (Mutant::DesiredKeepsRefreshToken, "renewal", "no_claude_copy_carries_a_refresh_token"),
         login_delivery_machine_mutant_pinned_login_delivered: (Mutant::PinnedLoginDelivered, "overlap", "a_refusal_is_never_of_a_replaced_login"),
         login_delivery_machine_mutant_pass_reuses_stale_reading: (Mutant::PassReusesStaleReading, "renewal", "sessions_hold_the_newest_login_or_report_a_failure"),
         login_delivery_machine_mutant_worker_installs_unconditionally: (Mutant::WorkerInstallsUnconditionally, "race", "a_push_never_regresses_a_worker"),
