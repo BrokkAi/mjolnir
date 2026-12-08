@@ -299,6 +299,7 @@ func newClapCommand(name, about string, hidden bool) *cobra.Command {
 // addClapSubcommands adds subs to parent in declaration order, then the
 // `help` subcommand clap adds last.
 func addClapSubcommands(parent *cobra.Command, subs ...*cobra.Command) {
+	subs = slices.DeleteFunc(slices.Clone(subs), func(sub *cobra.Command) bool { return sub == nil })
 	for index, sub := range subs {
 		sub.Annotations[clapOrderKey] = strconv.Itoa(index)
 		parent.AddCommand(sub)
@@ -601,6 +602,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var identityAlive workerCommandIdentityAlive
 	var discoverConfig workerCommandDiscoverConfig
 	var run workerCommandRun
+	var launch workerCommandLaunch
 	var prepareHarness workerCommandPrepareHarness
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
@@ -679,6 +681,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),
+		workerLaunchLeaf(leaf, path, &launch),
 		leaf("run", "Own an ACP bridge and durable session event log", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &run.root, "root", "")

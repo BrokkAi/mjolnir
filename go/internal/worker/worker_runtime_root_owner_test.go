@@ -64,3 +64,43 @@ func TestARefusedOwnerCannotModifyTheIncumbentsFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestExitRecordGateSerializesOrdinaryAndPanicWriters(t *testing.T) {
+	gate := NewExitRecordGate()
+	var writes []string
+	if !gate.RecordOnce(func() {
+		writes = append(writes, "ordinary")
+		// A panic while the gate is held must neither deadlock nor overlap.
+		if gate.RecordOnceNonblocking(func() { writes = append(writes, "reentrant-panic") }) {
+			t.Fatal("a re-entrant panic write ran")
+		}
+	}) {
+		t.Fatal("the first writer did not run")
+	}
+	if gate.RecordOnceNonblocking(func() { writes = append(writes, "later-panic") }) {
+		t.Fatal("a panic write ran after the record")
+	}
+	if gate.RecordOnce(func() { writes = append(writes, "later-ordinary") }) {
+		t.Fatal("a second ordinary write ran")
+	}
+	if len(writes) != 1 || writes[0] != "ordinary" {
+		t.Fatalf("writes = %v", writes)
+	}
+
+	// A recovered task panic writes if nothing final has been recorded yet,
+	// but does not block the worker's actual exit record from superseding it.
+	panicFirst := NewExitRecordGate()
+	var order []string
+	if !panicFirst.RecordOnceNonblocking(func() { order = append(order, "panic") }) {
+		t.Fatal("the recovered panic did not write")
+	}
+	if !panicFirst.RecordOnce(func() { order = append(order, "ordinary") }) {
+		t.Fatal("the exit record did not supersede the panic")
+	}
+	if panicFirst.RecordOnceNonblocking(func() { order = append(order, "post-exit-panic") }) {
+		t.Fatal("a panic write ran after the exit record")
+	}
+	if len(order) != 2 || order[0] != "panic" || order[1] != "ordinary" {
+		t.Fatalf("order = %v", order)
+	}
+}

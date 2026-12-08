@@ -7,6 +7,7 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,10 +56,11 @@ func awaitRuntime(t *testing.T, result <-chan error, wait time.Duration, events 
 // reply.
 func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *string, prompt string) (string, string) {
 	t.Helper()
-	environment := map[string]string{
+	environment := liveTestEnvironment(t)
+	maps.Copy(environment, map[string]string{
 		"MUSE_CLI":        muse,
 		"MUSE_SERVE_ARGS": "--disable-shell --disable-write",
-	}
+	})
 	core.HarnessKindMuse.ConfigureHomeEnvironment(home, environment)
 	resuming := resume != nil
 	spec := acpDriveSpec(adapter, core.HarnessKindMuse, core.ExecutionPolicyConfiguredApprovals, cwd)

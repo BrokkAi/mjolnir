@@ -850,16 +850,35 @@ func captureRetiredLogin(root string, pending *core.PendingInPlaceReload) error 
 		if err != nil {
 			return err
 		}
+		harvestable := false
 		if bytes != nil {
-			harvestable, err := core.HarvestableLoginBytes(launch.Harness, bytes)
+			var err error
+			harvestable, err = core.HarvestableLoginBytes(launch.Harness, bytes)
 			if err != nil {
 				slog.Warn("ignoring corrupt retired source login", "harness", launch.Harness, "error", err)
-			}
-			if err != nil || !harvestable {
-				bytes = nil
+				harvestable = false
 			}
 		}
+		// The worker knows neither the profile's scheme nor whether the
+		// profile still exists; the daemon decides both when it adopts. The
+		// home is the source's own, and the bridge has been reaped.
+		var reading core.CopyReading = core.CopyReadingAbsent{}
 		if bytes != nil {
+			reading = core.CopyReadingPresent{Harvestable: harvestable}
+		}
+		_, adopt := core.HarvestDecision(&core.HarvestFacts{
+			Kind:             launch.Harness,
+			Custody:          core.CustodyCopy,
+			StagedHomeOwned:  true,
+			OwnershipProfile: &ownership.ProfileID,
+			ExpectedProfile:  ownership.ProfileID,
+			Profile:          core.ProfileStatePresent,
+			WriterGone:       true,
+			// This is the commit itself, before the log exists.
+			ReloadCommitPending: false,
+			Copy:                reading,
+		}).(core.HarvestAdopt)
+		if adopt && bytes != nil {
 			relative, ok := core.CopiedLoginRelativePath(launch.Harness)
 			if !ok {
 				panic("harvested login has a descriptor")
@@ -999,63 +1018,86 @@ func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.
 // ackRetiredLogin removes the receipt of a retired login the daemon has
 // adopted. (Rust compiles it for Unix and tests.)
 func ackRetiredLogin(root, id, expectedFingerprint string) error {
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
-		return errors.New("reload is still committing")
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	walPending := true
+	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); errors.Is(err, fs.ErrNotExist) {
+		walPending = false
+	} else if err != nil {
 		return err
 	}
 	path, err := retiredLoginPath(root, id)
 	if err != nil {
 		return err
 	}
+	var record *retiredLoginRecord
 	data, err := os.ReadFile(path)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	}
-	var record retiredLoginRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return err
-	}
-	if login := record.Login; login != nil && core.CredentialFingerprint(login.Bytes) != expectedFingerprint {
-		return errors.New("retired login receipt changed before acknowledgement")
-	}
-	switch err := os.Remove(path); {
 	case err == nil:
-		return core.SyncDirectory(filepath.Join(root, retiredLoginsDir))
+		record = new(retiredLoginRecord)
+		if err := json.Unmarshal(data, record); err != nil {
+			return err
+		}
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
 	default:
 		return err
 	}
+	var held core.Held
+	switch {
+	case record == nil:
+		held = core.HeldNothing{}
+	case record.Login == nil:
+		held = core.HeldNoLogin{}
+	default:
+		held = core.HeldLogin{Fingerprint: core.CredentialFingerprint(record.Login.Bytes)}
+	}
+	switch core.AckPlanOf(walPending, held, expectedFingerprint) {
+	case core.AckRefuseReloadCommitting:
+		return errors.New("reload is still committing")
+	case core.AckRefuseChanged:
+		return errors.New("retired login receipt changed before acknowledgement")
+	case core.AckAlreadyGone:
+		return nil
+	case core.AckDelete:
+		switch err := os.Remove(path); {
+		case err == nil:
+			return core.SyncDirectory(filepath.Join(root, retiredLoginsDir))
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		default:
+			return err
+		}
+	}
+	panic("unclassified acknowledgement plan")
 }
 
 func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, manifest *core.ReloadCandidateManifest) error {
-	if manifest.SharedLogin != nil {
-		return nil
-	}
+	sharesProfileLogin := manifest.SharedLogin != nil
 	login := record.Login
-	if login == nil {
-		return nil
+	// A shared login is kept whatever the identity, so the candidate's
+	// identity files are not read for it.
+	sameProfileAndHarness := false
+	if login != nil && !sharesProfileLogin {
+		data, err := os.ReadFile(filepath.Join(candidate, "ownership.json"))
+		if err != nil {
+			return err
+		}
+		var ownership core.WorkerOwnership
+		if err := json.Unmarshal(data, &ownership); err != nil {
+			return err
+		}
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
+		if err != nil {
+			return err
+		}
+		sameProfileAndHarness = ownership.ProfileID == login.ProfileID && launch.Harness == login.Harness
 	}
-	data, err := os.ReadFile(filepath.Join(candidate, "ownership.json"))
-	if err != nil {
-		return err
-	}
-	var ownership core.WorkerOwnership
-	if err := json.Unmarshal(data, &ownership); err != nil {
-		return err
-	}
-	launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
-	if err != nil {
-		return err
-	}
-	if ownership.ProfileID != login.ProfileID || launch.Harness != login.Harness {
+	// Nothing at the destination is read until the identity says the receipt
+	// may be restored there: an unreadable destination of another profile or
+	// harness must not fail the reload.
+	if _, keep := core.RestoreGate(sharesProfileLogin, login != nil, sameProfileAndHarness); keep {
 		return nil
 	}
 	inspected := home
+	link := false
 	absent := false
 	components := strings.Split(filepath.ToSlash(login.LoginRelativePath), "/")
 	for index := -1; index < len(components); index++ {
@@ -1064,7 +1106,8 @@ func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, m
 		}
 		info, err := os.Lstat(inspected)
 		if err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return nil
+			link = true
+			break
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			absent = true
@@ -1074,18 +1117,35 @@ func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, m
 			return err
 		}
 	}
-	retiredCopy := core.CredentialCopyForHarness(login.Harness, login.Bytes)
-	replace := absent
-	if !absent {
-		bytes, err := core.ReadCopiedLogin(login.Harness, home)
-		if err != nil || bytes == nil {
+	var current []byte
+	if !link && !absent {
+		var err error
+		current, err = core.ReadCopiedLogin(login.Harness, home)
+		if err != nil {
 			return err
 		}
-		live := core.CredentialSnapshotOf(login.Harness, bytes)
-		retired := core.CredentialSnapshotOf(login.Harness, login.Bytes)
-		replace = !slices.Equal(retiredCopy, bytes) && core.Reconcile(&live, &retired) != core.SyncActionPush
 	}
-	if replace {
+	var destination core.Destination
+	switch {
+	case link:
+		destination = core.DestinationLink{}
+	case absent:
+		destination = core.DestinationAbsent{}
+	case current != nil:
+		destination = core.DestinationRegular{Bytes: current}
+	default:
+		destination = core.DestinationNotARegularFile{}
+	}
+	plan := core.RestorePlanOf(&core.RestoreFacts{
+		SharesProfileLogin:    sharesProfileLogin,
+		Receipt:               login.Bytes,
+		HasReceipt:            true,
+		SameProfileAndHarness: sameProfileAndHarness,
+		Destination:           destination,
+		Kind:                  login.Harness,
+	})
+	if _, write := plan.(core.RestoreWrite); write {
+		retiredCopy := core.CredentialCopyForHarness(login.Harness, login.Bytes)
 		path := filepath.Join(home, login.LoginRelativePath)
 		parent := home
 		for _, component := range components[:len(components)-1] {

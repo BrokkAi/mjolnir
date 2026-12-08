@@ -1118,3 +1118,44 @@ func TestUtilMcpHttpOversizedDocumentIsServedWithoutRetention(t *testing.T) {
 		t.Fatalf("%d requests", got)
 	}
 }
+
+func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
+	root := t.TempDir()
+	controller := newUtilMCPController(root, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
+	guard := &utilMCPControllerGuard{controller: controller}
+	defer guard.Shutdown()
+	endpoint, err := SubagentEndpointOpen(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := controller.reconcile(core.HarnessKindClaude, map[string]string{}, true, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !active {
+		t.Fatal("Claude with the gate got no utility service")
+	}
+	controller.mu.Lock()
+	service := controller.service.service
+	controller.mu.Unlock()
+	for _, arguments := range []string{
+		`{}`,
+		`{"target": " ", "query": ""}`,
+		`{"target": "#1", "query": "is:issue"}`,
+	} {
+		_, err := service.call(context.Background(), core.UtilMcpRpcRequest{
+			Tool:      "gh_subscribe",
+			Arguments: json.RawMessage(arguments),
+		})
+		if err == nil || err.Error() != "gh_subscribe needs exactly one of target or query" {
+			t.Fatalf("%s: %v", arguments, err)
+		}
+	}
+	_, err = service.call(context.Background(), core.UtilMcpRpcRequest{
+		Tool:      "gh_unsubscribe",
+		Arguments: json.RawMessage(`{}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "missing subscription_id") {
+		t.Fatalf("%v", err)
+	}
+}

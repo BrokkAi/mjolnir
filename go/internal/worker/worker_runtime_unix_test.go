@@ -31,7 +31,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 // runtimeUnixStreamPair is tokio's UnixStream::pair.
@@ -1569,7 +1568,6 @@ func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
 
 func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	t.Helper()
-	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	launch := launchConfig(root)
 	launch.Cwd = root
@@ -1803,7 +1801,6 @@ func exerciseTimedOutPreparationWriterRefusal(
 	t *testing.T,
 	runStep func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error),
 ) {
-	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	profile := filepath.Join(root, "profile-setting")
@@ -2179,7 +2176,6 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
 func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
 	if err != nil {
@@ -2430,7 +2426,6 @@ func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
 
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
-	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	launchPath := filepath.Join(root, "launch.json")
