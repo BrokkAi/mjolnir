@@ -163,10 +163,8 @@ pub async fn subscribe_session_at(
             repos.into_iter().next().unwrap()
         }
     };
-    let id = session_id.to_owned();
-    let clear = blocking_db(move || database::load_session_clear_state(&id))
-        .await?
-        .context("session not found")?;
+    let clear = request_clear_state(session_id, requested_at_ms).await?;
+    ensure!(!clear.before_clear, REQUESTED_BEFORE_CLEAR);
     // Capture before hydration (preferring the durable request timestamp so
     // daemon handoff replay keeps the original cutoff) so comments or state
     // changes arriving while hydration is in flight remain eligible.
@@ -214,7 +212,7 @@ pub async fn subscribe_session_at(
         &owner,
         &repo,
         session,
-        clear.clear_ordinal,
+        clear.ordinal,
         item,
         database::GithubSubscriptionRole::Participant,
         subscribed_at,
@@ -225,6 +223,36 @@ pub async fn subscribe_session_at(
         "session was cleared or closed before the subscription could be saved"
     );
     Ok(result)
+}
+
+const REQUESTED_BEFORE_CLEAR: &str = "this gh_subscribe request was made before the conversation was cleared, so it was not applied; call gh_subscribe again to subscribe";
+
+/// The clear state a `gh_subscribe` request registers under, for both forms.
+struct RequestClear {
+    /// The session's current clear ordinal, which the store re-checks in the
+    /// transaction that saves the subscription.
+    ordinal: u64,
+    /// The request was queued before the session's last `/clear`. A request
+    /// replayed by a later daemon must not install a subscription from the
+    /// cleared conversation.
+    before_clear: bool,
+}
+
+async fn request_clear_state(
+    session_id: &str,
+    requested_at_ms: Option<i64>,
+) -> Result<RequestClear> {
+    let id = session_id.to_owned();
+    let clear = blocking_db(move || database::load_session_clear_state(&id))
+        .await?
+        .context("session not found")?;
+    Ok(RequestClear {
+        ordinal: clear.clear_ordinal,
+        before_clear: requested_at_ms
+            .filter(|&ms| ms > 0)
+            .zip(clear.clear_boundary_ms)
+            .is_some_and(|(requested, boundary)| requested < boundary),
+    })
 }
 
 /// The session a subscription may be registered for.
@@ -260,14 +288,15 @@ fn checked_subscription_owner<'a>(
 /// repositories. `query` is search text or a github.com search URL; `follow`
 /// also follows each reported item's comments. Nothing is requested from
 /// GitHub: the repositories the session lists are already polled with its
-/// credentials. `request_id` is the delegation request's, which a replay of the
-/// request repeats.
+/// credentials. `request_id` and `requested_at_ms` are the delegation request's,
+/// which a replay of the request repeats.
 pub async fn subscribe_session_query(
     host: &Arc<impl GithubWatchHost>,
     session_id: &str,
     query: &str,
     follow: bool,
     request_id: &str,
+    requested_at_ms: Option<i64>,
 ) -> Result<GithubQuerySubscribeResult> {
     let snapshot = host.github_watch_snapshot();
     let session = checked_subscription_owner(&snapshot, session_id)?;
@@ -295,23 +324,25 @@ pub async fn subscribe_session_query(
                 .join(", ")
         }
     );
-    let id = session_id.to_owned();
-    let clear = blocking_db(move || database::load_session_clear_state(&id))
-        .await?
-        .context("session not found")?;
+    let clear = request_clear_state(session_id, requested_at_ms).await?;
     let normalized = query.normalized();
     let new = database::NewGithubQuerySubscription {
         session_id: session_id.to_owned(),
         owner: owner.clone(),
         repo: repo.clone(),
         follow,
-        clear_ordinal: clear.clear_ordinal,
+        clear_ordinal: clear.ordinal,
         request_id: request_id.to_owned(),
+        requested_before_clear: clear.before_clear,
         query: normalized.clone(),
     };
-    let id = blocking_db(move || database::insert_github_query_subscription(new))
-        .await?
-        .context("session was cleared or closed before the subscription could be saved")?;
+    let id = match blocking_db(move || database::insert_github_query_subscription(new)).await? {
+        database::GithubQuerySaved::Saved(id) => id,
+        database::GithubQuerySaved::SessionCleared => {
+            bail!("session was cleared or closed before the subscription could be saved")
+        }
+        database::GithubQuerySaved::RequestedBeforeClear => bail!(REQUESTED_BEFORE_CLEAR),
+    };
     Ok(GithubQuerySubscribeResult {
         subscription_id: format!("ghq-{id}"),
         repository: format!("{owner}/{repo}"),
@@ -4111,6 +4142,42 @@ mod tests {
         ))
         .unwrap();
         database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        // The session subscribes to a query before it clears, in a request that
+        // a later daemon may replay.
+        let mut subscriber = owner.clone();
+        with_project_repo(&mut subscriber, "acme", "repo");
+        let fake = FakeGithub::default();
+        for number in [10, 11] {
+            fake.data.lock().await.items.push(github_item(
+                number,
+                number,
+                "item",
+                "2025-01-01T00:00:00Z".into(),
+                false,
+            ));
+        }
+        let (api, server) = start_fake_github(fake).await;
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(owner.id.clone(), subscriber);
+        let host = Arc::new(SubscribeHost {
+            state,
+            config: GithubWatchConfig {
+                api_base: api.base.clone(),
+                ..Default::default()
+            },
+            enabled: true,
+        });
+        let (before_clear, after_clear) = (1_767_225_601_000, 1_767_225_603_000);
+        let first = subscribe_session_query(
+            &host,
+            &owner.id,
+            "is:issue",
+            false,
+            "made-before",
+            Some(before_clear),
+        )
+        .await
+        .unwrap();
         let stale = registration(
             "acme",
             "repo",
@@ -4159,6 +4226,73 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // A request queued before the clear and replayed after it installs
+        // nothing, in either form, unless it already made its subscription.
+        let refused = "this gh_subscribe request was made before the conversation was cleared, so it was not applied; call gh_subscribe again to subscribe";
+        assert_eq!(
+            subscribe_session_query(
+                &host,
+                &owner.id,
+                "is:issue",
+                false,
+                "never-made",
+                Some(before_clear)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            refused
+        );
+        assert_eq!(
+            subscribe_session_at(&host, &owner.id, "acme/repo#11", Some(before_clear))
+                .await
+                .unwrap_err()
+                .to_string(),
+            refused
+        );
+        assert_eq!(
+            subscribe_session_query(
+                &host,
+                &owner.id,
+                "is:issue",
+                false,
+                "made-before",
+                Some(before_clear)
+            )
+            .await
+            .unwrap()
+            .subscription_id,
+            first.subscription_id,
+            "a request that already produced its subscription returns it"
+        );
+        assert!(list_session_queries(&owner.id).await.unwrap().is_empty());
+        assert!(
+            database::load_github_watch_subscriptions("acme", "repo", 11)
+                .unwrap()
+                .is_empty()
+        );
+        // A request made after the clear is applied.
+        subscribe_session_query(
+            &host,
+            &owner.id,
+            "is:issue",
+            false,
+            "after",
+            Some(after_clear),
+        )
+        .await
+        .unwrap();
+        subscribe_session_at(&host, &owner.id, "acme/repo#11", Some(after_clear))
+            .await
+            .unwrap();
+        assert_eq!(list_session_queries(&owner.id).await.unwrap().len(), 1);
+        assert_eq!(
+            database::load_github_watch_subscriptions("acme", "repo", 11)
+                .unwrap()
+                .len(),
+            1
+        );
+        server.abort();
     }
 
     #[tokio::test]
@@ -4737,9 +4871,16 @@ mod tests {
             query: &str,
             follow: bool,
         ) -> GithubQuerySubscribeResult {
-            subscribe_session_query(&self.host, &self.session.id, query, follow, request_id)
-                .await
-                .unwrap()
+            subscribe_session_query(
+                &self.host,
+                &self.session.id,
+                query,
+                follow,
+                request_id,
+                None,
+            )
+            .await
+            .unwrap()
         }
 
         async fn poll(&self) {
@@ -4883,6 +5024,7 @@ mod tests {
                 query,
                 false,
                 "refused",
+                None,
             )
             .await
             .unwrap_err();
@@ -4904,10 +5046,16 @@ mod tests {
             config: fixture.host.config.clone(),
             enabled: true,
         });
-        let error =
-            subscribe_session_query(&host, &fixture.session.id, "is:issue", false, "refused")
-                .await
-                .unwrap_err();
+        let error = subscribe_session_query(
+            &host,
+            &fixture.session.id,
+            "is:issue",
+            false,
+            "refused",
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(
             error.to_string().starts_with(
                 "this session was started with --no-github-credentials, so it cannot subscribe to GitHub queries:"

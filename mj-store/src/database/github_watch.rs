@@ -95,6 +95,9 @@ pub struct NewGithubQuerySubscription {
     pub clear_ordinal: u64,
     /// The delegation request that asked, so a replay of it finds its outcome.
     pub request_id: String,
+    /// The request was made before the session's last `/clear`. A replay that
+    /// already produced a subscription still returns it; any other is refused.
+    pub requested_before_clear: bool,
     pub query: String,
 }
 
@@ -363,6 +366,18 @@ fn deliver_query_match(
     Ok(enqueued)
 }
 
+/// What saving a query subscription came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubQuerySaved {
+    /// The subscription's id, new, identical to an existing one, or the one the
+    /// same request made before.
+    Saved(i64),
+    /// The session was cleared or closed since the request read its clear state.
+    SessionCleared,
+    /// The request was made before the session's last `/clear`.
+    RequestedBeforeClear,
+}
+
 /// Save a query subscription for a session that has not been cleared or closed,
 /// or return the id of the session's identical one. The request's id is
 /// recorded with the id it produced, in the same transaction, so a replay of
@@ -375,7 +390,9 @@ fn deliver_query_match(
 /// cursor, restarting one second before it, in a page that commits after this
 /// insert, and reconciliation never runs ahead of it. So every item created at
 /// or after the cutoff is written again by a later page and evaluated there.
-pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Result<Option<i64>> {
+pub fn insert_github_query_subscription(
+    new: NewGithubQuerySubscription,
+) -> Result<GithubQuerySaved> {
     submit_database_write("insert_github_query_subscription", move |connection| {
         let tx = connection.transaction()?;
         let replayed: Option<i64> = tx
@@ -385,11 +402,14 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
                 |row| row.get(0),
             )
             .optional()?;
-        if replayed.is_some() {
-            return Ok(replayed);
+        if let Some(id) = replayed {
+            return Ok(GithubQuerySaved::Saved(id));
+        }
+        if new.requested_before_clear {
+            return Ok(GithubQuerySaved::RequestedBeforeClear);
         }
         if github_clear_frontier_with(&tx, &new.session_id)? != Some(new.clear_ordinal) {
-            return Ok(None);
+            return Ok(GithubQuerySaved::SessionCleared);
         }
         let live: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')",
@@ -397,7 +417,7 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
             |row| row.get(0),
         )?;
         if !live {
-            return Ok(None);
+            return Ok(GithubQuerySaved::SessionCleared);
         }
         let existing: Option<i64> = tx
             .query_row(
@@ -410,7 +430,7 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
         if let Some(id) = existing {
             record_request(&tx, &new, id)?;
             tx.commit()?;
-            return Ok(Some(id));
+            return Ok(GithubQuerySaved::Saved(id));
         }
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         tx.execute(
@@ -454,7 +474,7 @@ pub fn insert_github_query_subscription(new: NewGithubQuerySubscription) -> Resu
         let id = tx.last_insert_rowid();
         record_request(&tx, &new, id)?;
         tx.commit()?;
-        Ok(Some(id))
+        Ok(GithubQuerySaved::Saved(id))
     })
 }
 

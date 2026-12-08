@@ -32,8 +32,6 @@ pub struct GithubItemState {
 pub struct GithubQuery {
     owner: String,
     repo: String,
-    /// The repository as the user wrote it, for display.
-    display: String,
     kind: Option<GithubItemKind>,
     open: Option<bool>,
     author: Option<String>,
@@ -428,7 +426,6 @@ impl Builder {
             (true, true)
         };
         Ok(GithubQuery {
-            display: format!("{owner}/{repo}"),
             owner: owner.to_ascii_lowercase(),
             repo: repo.to_ascii_lowercase(),
             kind: self.kind,
@@ -550,7 +547,7 @@ impl GithubQuery {
 
     /// A canonical query text that parses back to an equal query.
     pub fn normalized(&self) -> String {
-        let mut terms = vec![format!("repo:{}", self.display)];
+        let mut terms = vec![format!("repo:{}/{}", self.owner, self.repo)];
         match self.kind {
             Some(GithubItemKind::Issue) => terms.push("is:issue".into()),
             Some(GithubItemKind::PullRequest) => terms.push("is:pr".into()),
@@ -610,7 +607,7 @@ impl GithubQuery {
             Some(GithubItemKind::PullRequest) => "pull requests",
             None => "issues and pull requests",
         });
-        text.push_str(&format!(" in {}", self.display));
+        text.push_str(&format!(" in {}/{}", self.owner, self.repo));
         if let Some(author) = &self.author {
             text.push_str(&format!(" by {author}"));
         }
@@ -698,6 +695,9 @@ mod tests {
         let inputs = [
             "repo:BrokkAi/mjolnir is:issue author:alice label:bug \"crash\" sort:updated-desc",
             "https://github.com/BrokkAi/mjolnir/issues?q=is%3Aissue+is%3Aopen+label%3Abug",
+            // The repository's spelling is not part of a query's identity.
+            "repo:brokkai/mjolnir is:issue",
+            "https://github.com/BrokkAi/mjolnir/issues?q=is%3Aissue",
             "https://github.com/BrokkAi/mjolnir/pulls?q=review-requested%3Aalice",
             "https://github.com/BrokkAi/mjolnir/pulls?q=is%3Aopen+draft+%22flaky+test%22",
             "https://github.com/BrokkAi/mjolnir/issues?q=author%3Aalice",

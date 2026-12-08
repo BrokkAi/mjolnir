@@ -628,6 +628,7 @@ impl ExportRuntime for RuntimeState {
                         &query,
                         follow,
                         &request_id,
+                        requested_at_ms,
                     )
                     .await?,
                 )?,
