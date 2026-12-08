@@ -1069,21 +1069,67 @@ impl LoginSource {
     }
 }
 
-/// A fingerprint of everything `claude auth login` is sent for this login: the
-/// refresh token, the client ID and the scopes. The slot's refusal record is
-/// keyed on it, so "the stored login changed" covers any change that can alter
-/// the exchange's outcome, such as a corrected `clientId` with the same token.
+/// What `claude auth login` is sent for a stored login, in the form the
+/// command receives it. One function builds it, for the command and for the
+/// fingerprint, so the two cannot disagree.
+struct ExchangeRequest {
+    refresh_token: String,
+    /// The scopes joined as the command takes them.
+    scopes: String,
+    /// An empty client ID selects Claude's default and overrides an ambient ID
+    /// belonging to another account's automation; an omitted one is the same
+    /// value.
+    client_id: String,
+}
+
+impl ExchangeRequest {
+    fn of(credentials: &Value) -> Result<Self, ClaudeUsageError> {
+        let oauth = &credentials["claudeAiOauth"];
+        let refresh_token = oauth["refreshToken"]
+            .as_str()
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| ClaudeUsageError::Refresh("stored refresh token is missing".into()))?;
+        let scopes = oauth["scopes"]
+            .as_array()
+            .filter(|scopes| !scopes.is_empty())
+            .and_then(|scopes| scopes.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            .filter(|scopes| scopes.iter().all(|scope| !scope.is_empty()))
+            .ok_or_else(|| {
+                ClaudeUsageError::Refresh("stored OAuth scopes are missing or invalid".into())
+            })?;
+        Ok(Self {
+            refresh_token: refresh_token.to_owned(),
+            scopes: scopes.join(" "),
+            client_id: oauth["clientId"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// The variables the command carries them in.
+    fn environment(&self) -> [(&'static str, &str); 3] {
+        [
+            ("CLAUDE_CODE_OAUTH_REFRESH_TOKEN", &self.refresh_token),
+            ("CLAUDE_CODE_OAUTH_SCOPES", &self.scopes),
+            ("CLAUDE_CODE_OAUTH_CLIENT_ID", &self.client_id),
+        ]
+    }
+
+    /// The slot's refusal record is keyed on this, so "the stored login
+    /// changed" covers any change that alters what the exchange sends (a
+    /// corrected `clientId` with the same token) and nothing that does not.
+    fn fingerprint(&self) -> u64 {
+        refresh_token_fingerprint(
+            &self
+                .environment()
+                .map(|(name, value)| format!("{name}={value}"))
+                .join("\0"),
+        )
+    }
+}
+
 fn exchange_fingerprint(credentials: &Value) -> Option<u64> {
-    let oauth = credentials.get("claudeAiOauth")?;
-    let token = oauth
-        .get("refreshToken")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())?;
-    Some(refresh_token_fingerprint(&format!(
-        "{token}\0{}\0{}",
-        oauth.get("clientId").unwrap_or(&Value::Null),
-        oauth.get("scopes").unwrap_or(&Value::Null),
-    )))
+    ExchangeRequest::of(credentials)
+        .ok()
+        .map(|request| request.fingerprint())
 }
 
 /// What one login renewal holds from before its first lock until the child
@@ -1169,27 +1215,10 @@ async fn run_claude_refresh(
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     renewal: Renewal,
 ) -> Result<(), ClaudeUsageError> {
-    let oauth = &credentials["claudeAiOauth"];
-    let refresh = oauth["refreshToken"]
-        .as_str()
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| ClaudeUsageError::Refresh("stored refresh token is missing".into()))?;
-    let scopes = oauth["scopes"]
-        .as_array()
-        .filter(|scopes| !scopes.is_empty())
-        .and_then(|scopes| scopes.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-        .filter(|scopes| scopes.iter().all(|scope| !scope.is_empty()))
-        .ok_or_else(|| {
-            ClaudeUsageError::Refresh("stored OAuth scopes are missing or invalid".into())
-        })?;
-    environment.insert("CLAUDE_CODE_OAUTH_REFRESH_TOKEN".into(), refresh.to_owned());
-    environment.insert("CLAUDE_CODE_OAUTH_SCOPES".into(), scopes.join(" "));
-    // An empty client ID selects Claude's default and overrides an ambient ID
-    // belonging to another account's automation.
-    environment.insert(
-        "CLAUDE_CODE_OAUTH_CLIENT_ID".into(),
-        oauth["clientId"].as_str().unwrap_or_default().to_owned(),
-    );
+    let request = ExchangeRequest::of(&credentials)?;
+    for (name, value) in request.environment() {
+        environment.insert(name.into(), value.to_owned());
+    }
     let program = &renewal.program;
     let mut command = CommandSpec::new(program.command.clone(), ["auth", "login"]);
     command.env.extend(environment);
@@ -2399,6 +2428,19 @@ Last 7d · 5966 requests · 78 sessions
         assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
         assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
         assert_eq!(executor.starts.lock().unwrap().len(), 3);
+        // An omitted client ID and an empty one send the same request: the
+        // rewrite is not a change.
+        corrected["claudeAiOauth"]
+            .as_object_mut()
+            .unwrap()
+            .remove("clientId");
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 4);
+        corrected["claudeAiOauth"]["clientId"] = "".into();
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 4);
     }
 
     /// A server error, a DNS failure or a refused connection is not the

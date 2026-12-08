@@ -499,6 +499,9 @@ struct World {
     owner_refused: [Option<Grant>; 2],
     /// A daemon spent a refresh token it had seen the provider refuse.
     retried_refused: bool,
+    /// A later decision, scheduled or usage, returned `Refused` for a
+    /// recorded refusal: the skip happened, not just the record.
+    skipped_refused: bool,
     renewed: bool,
     adopted: bool,
     installed: bool,
@@ -576,6 +579,8 @@ enum Action {
     CheckUnreadable,
     /// A check finds nothing due and reconciles the record with the login.
     Check,
+    /// A scheduled check's decision is `Refused`: it sends nothing.
+    SkipRefused,
     /// The provider answers this exchange with a server error.
     DecideTransient(usize),
     /// A deferral reported as a login to redo (mutant only).
@@ -1026,6 +1031,7 @@ impl Login {
                         | Action::WakeUsage
                         | Action::Cancel(_)
                         | Action::Logout
+                        | Action::SkipRefused
                         | Action::CheckUnreadable
                         | Action::BeginHandoff(_)
                 )
@@ -1382,6 +1388,7 @@ impl Model for Login {
                         refused_seen: [0; REFRESHERS],
                         owner_refused: [None; 2],
                         retried_refused: false,
+                        skipped_refused: false,
                         renewed: false,
                         adopted: false,
                         installed: false,
@@ -1409,6 +1416,11 @@ impl Model for Login {
             match rs.step {
                 Step::Idle => match self.wants_refresh(s, r) {
                     Some((_, RefreshDecision::Lock)) => out.push(Action::Wake(r)),
+                    // The check sits out a due login whose token it holds
+                    // refused; once seen, the witness stays set.
+                    Some((_, RefreshDecision::Refused)) if !w.skipped_refused => {
+                        out.push(Action::SkipRefused);
+                    }
                     Some((_, RefreshDecision::Defer(_)))
                         if self.mutant == Mutant::DeferralReportedAsSignIn =>
                     {
@@ -1591,6 +1603,9 @@ impl Model for Login {
             Action::Check => {
                 self.check_ended(w, 0);
             }
+            Action::SkipRefused => {
+                w.skipped_refused = true;
+            }
             Action::Logout => {
                 b.logouts -= 1;
                 w.canon = None;
@@ -1631,6 +1646,7 @@ impl Model for Login {
                     {
                         w.usage_failed_on_valid_login = true;
                     }
+                    RefreshDecision::Refused => w.skipped_refused = true,
                     _ => {}
                 }
             }
@@ -1706,6 +1722,9 @@ impl Model for Login {
                             })
                         {
                             w.usage_failed_on_valid_login = true;
+                        }
+                        if decision == RefreshDecision::Refused {
+                            w.skipped_refused = true;
                         }
                         if decision == RefreshDecision::Reuse {
                             w.reuse_skipped = true;
@@ -2317,11 +2336,10 @@ fn properties() -> Vec<Property<Login>> {
         // A usage query renewed the login through the owner.
         Property::sometimes("usage_query_renews", |_, s: &State| s.world.usage_renewed),
         // The renewal owner sat out a due login whose refresh token it saw
-        // refused: the retry is skipped, not merely absent.
-        Property::sometimes("refused_token_is_skipped", |m, s: &State| {
-            s.world.canon.is_some_and(|canon| {
-                s.world.owner_refused[0] == Some(canon) && m.harness_due(&s.world, canon)
-            })
+        // refused: a later decision returned `Refused`, so the retry is
+        // skipped, not merely absent.
+        Property::sometimes("refused_token_is_skipped", |_, s: &State| {
+            s.world.skipped_refused
         }),
         Property::sometimes("commit_times_out", |_, s: &State| s.world.commit_timed_out),
     ]
