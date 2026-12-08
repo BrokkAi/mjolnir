@@ -704,8 +704,11 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let expected = root.path().join(&name);
+        let temp = tempfile::tempdir().unwrap();
+        // The launch resolves the command through the filesystem, so compare
+        // canonical paths: on macOS a tempdir's `/var` is `/private/var`.
+        let root = temp.path().canonicalize().unwrap();
+        let expected = root.join(&name);
         std::fs::write(&expected, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&expected, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = AcpSupervisorSpec {
@@ -713,7 +716,7 @@ mod tests {
             args: vec![],
             environment: BTreeMap::from([("PATH".into(), ":/nonexistent".into())]),
             excluded_environment: vec![],
-            cwd: root.path().to_owned(),
+            cwd: root.clone(),
             harness_lease: None,
             node_lease: None,
         };
@@ -730,7 +733,7 @@ mod tests {
             std::env::split_paths(&prepared.environment["PATH"])
                 .next()
                 .unwrap(),
-            root.path()
+            root
         );
     }
 
