@@ -51,9 +51,12 @@ pub(super) fn spawn(
     std::thread::JoinHandle<()>,
 ) {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let runtime = tokio::runtime::Handle::try_current().ok();
     let thread = std::thread::Builder::new()
         .name("mj-relay-writer".into())
         .spawn(move || {
+            // Writer timestamps and coordinator deadlines must use the same runtime clock.
+            let _runtime_guard = runtime.as_ref().map(|handle| handle.enter());
             while let Some(command) = rx.blocking_recv() {
                 match command {
                     WriterCommand::Write(op) => {
