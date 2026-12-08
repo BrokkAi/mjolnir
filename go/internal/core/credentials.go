@@ -1419,7 +1419,90 @@ type RejectedLogins struct {
 	profiles   map[string]rejectedLoginProfile
 	failures   map[string]map[uint64]*loginFailure
 	deliveries map[string]*loginDelivery
+	// rejections is what a worker read back from a rejected install, by
+	// session. A fact about one login on one target, apart from the delivery
+	// entry: a new generation of the same target replaces the entry and keeps
+	// this.
+	rejections map[string]*installRejection
 	heldLogins map[string]workerView
+	// published is the one copy of the targets the coordinator consumed
+	// last: what every pass takes its targets from and what every entry
+	// change is judged against. Nil before the first.
+	published *TargetPublication
+}
+
+// TargetPublication is one consumed publication of the credential targets,
+// indexed by session. Each session's stamp is the generation at which its
+// target took its present value; it carries over a publication that leaves
+// the target unchanged.
+type TargetPublication struct {
+	generation uint64
+	// targets are in published order.
+	targets []CredentialSyncTarget
+	// sessions is each session's position in targets and its stamp.
+	sessions map[string]publishedSession
+}
+
+type publishedSession struct {
+	position int
+	stamp    uint64
+}
+
+// TargetPublicationUnpublished is a publication of targets no coordinator
+// consumed (a pass run directly): generation 0.
+func TargetPublicationUnpublished(targets []CredentialSyncTarget) *TargetPublication {
+	return stampedTargetPublication(0, targets, func(*CredentialSyncTarget) uint64 { return 0 })
+}
+
+func stampedTargetPublication(
+	generation uint64,
+	targets []CredentialSyncTarget,
+	stamp func(*CredentialSyncTarget) uint64,
+) *TargetPublication {
+	sessions := make(map[string]publishedSession, len(targets))
+	for position := range targets {
+		sessions[targets[position].SessionID] = publishedSession{
+			position: position,
+			stamp:    stamp(&targets[position]),
+		}
+	}
+	return &TargetPublication{generation: generation, targets: targets, sessions: sessions}
+}
+
+func (p *TargetPublication) Generation() uint64 { return p.generation }
+
+func (p *TargetPublication) Targets() []CredentialSyncTarget { return p.targets }
+
+// PassTargetOf is a target of this publication as a pass holds it. A target
+// the publication does not list (a test's) is at generation 0.
+func (p *TargetPublication) PassTargetOf(target *CredentialSyncTarget) PassTarget {
+	return PassTarget{Target: target, Generation: p.sessions[target.SessionID].stamp}
+}
+
+// PassTarget is the session's target and stamp, when it is in this
+// publication.
+func (p *TargetPublication) PassTarget(sessionID string) (PassTarget, bool) {
+	session, ok := p.sessions[sessionID]
+	if !ok {
+		return PassTarget{}, false
+	}
+	return PassTarget{Target: &p.targets[session.position], Generation: session.stamp}, true
+}
+
+// PassTarget is a target as a pass holds it: the target and the generation it
+// was taken at.
+type PassTarget struct {
+	Target     *CredentialSyncTarget
+	Generation uint64
+}
+
+// PassTargetUnpublished is a target of no consumed publication.
+func PassTargetUnpublished(target *CredentialSyncTarget) PassTarget {
+	return PassTarget{Target: target, Generation: 0}
+}
+
+func (p PassTarget) stamped() Stamped[CredentialSyncTarget] {
+	return Stamped[CredentialSyncTarget]{Target: p.Target, Generation: p.Generation}
 }
 
 // rejectedLoginProfile is the login a profile's refusal was recorded for:
@@ -1618,13 +1701,20 @@ type workerView struct {
 }
 
 type loginDelivery struct {
-	target      CredentialSyncTarget
+	target CredentialSyncTarget
+	// generation is the generation target was taken at.
+	generation  uint64
 	fingerprint string
 	state       LoginDeliveryState
-	// mismatch: a worker that read back a different login already tried this
-	// delivery. The same requested login is not reinstalled unless the held
-	// copy changes.
-	mismatch *CredentialSnapshot
+}
+
+// installRejection: a worker that read back a different login already tried
+// this one. The same requested login is not reinstalled unless the held copy
+// changes.
+type installRejection struct {
+	target      CredentialSyncTarget
+	fingerprint string
+	readBack    CredentialSnapshot
 }
 
 // DeliveryState is the delivery state of the session's login, or nil.
@@ -1646,32 +1736,155 @@ func (r *RejectedLogins) HeldLoginFingerprint(profileID, sessionID string) (stri
 	return *held.held, true
 }
 
-func (r *RejectedLogins) StartDelivery(target *CredentialSyncTarget, fingerprint string) {
+// ConsumeTargets: the coordinator consumed a publication of the credential
+// targets. It is the only way the registry learns whose session each is, and
+// the one copy passes take their targets from.
+func (r *RejectedLogins) ConsumeTargets(targets []CredentialSyncTarget) *TargetPublication {
+	previous := r.published
+	generation := uint64(1)
+	if previous != nil {
+		generation = previous.generation + 1
+	}
+	// A session whose target is the one the previous publication held keeps
+	// its stamp; any other, including one that left and came back, takes the
+	// new generation.
+	publication := stampedTargetPublication(generation, targets, func(target *CredentialSyncTarget) uint64 {
+		if previous != nil {
+			if held, ok := previous.PassTarget(target.SessionID); ok && held.Target.Equal(target) {
+				return held.Generation
+			}
+		}
+		return generation
+	})
+	r.published = publication
+	return publication
+}
+
+// mayChange is whether pass may make change to its session's entry:
+// DeliveryEntryUpdate, the one rule.
+func (r *RejectedLogins) mayChange(change DeliveryChange, pass PassTarget) bool {
+	current := CurrentTarget[CredentialSyncTarget]{Kind: CurrentTargetKindUnknown}
+	if r.published != nil {
+		current = CurrentTarget[CredentialSyncTarget]{Kind: CurrentTargetKindNotTarget}
+		if held, ok := r.published.PassTarget(pass.Target.SessionID); ok {
+			current = CurrentTarget[CredentialSyncTarget]{Kind: CurrentTargetKindTarget, Target: held.stamped()}
+		}
+	}
+	var entry *Stamped[CredentialSyncTarget]
+	if delivery, ok := r.deliveries[pass.Target.SessionID]; ok {
+		entry = &Stamped[CredentialSyncTarget]{Target: &delivery.target, Generation: delivery.generation}
+	}
+	return DeliveryEntryUpdate(change, entry, current, pass.stamped(), (*CredentialSyncTarget).Equal) == EntryUpdateReplace
+}
+
+func (r *RejectedLogins) StartDelivery(pass PassTarget, fingerprint string) {
+	if !r.mayChange(DeliveryChangeRegister, pass) {
+		return
+	}
+	target := pass.Target
 	var state LoginDeliveryState = LoginDeliveryStatePending{}
 	if held, ok := r.HeldLoginFingerprint(target.ProfileID, target.SessionID); ok && held == fingerprint {
 		state = loginDeliveryStateWorkerHoldsCurrentLogin()
 	}
-	if delivery, ok := r.deliveries[target.SessionID]; ok &&
-		delivery.target.Equal(target) && delivery.fingerprint == fingerprint && delivery.mismatch != nil &&
-		state == LoginDeliveryState(LoginDeliveryStatePending{}) {
+	// The rejection stays while the login and the target are the ones it was
+	// recorded for, whatever the generation, and goes when either changes or
+	// the worker holds the login.
+	_, pending := state.(LoginDeliveryStatePending)
+	rejection, hasRejection := r.rejections[target.SessionID]
+	kept := pending && hasRejection && rejection.target.Equal(target) && rejection.fingerprint == fingerprint
+	if !kept {
+		delete(r.rejections, target.SessionID)
+	} else if delivery, ok := r.deliveries[target.SessionID]; ok &&
+		delivery.target.Equal(target) && delivery.fingerprint == fingerprint {
+		// The entry follows the new generation and keeps its state.
+		delivery.generation = pass.Generation
 		return
 	}
-	r.RecordDelivery(target, fingerprint, state, nil)
+	r.putDelivery(pass, fingerprint, state)
 }
 
-func (r *RejectedLogins) RecordDelivery(target *CredentialSyncTarget, fingerprint string, state LoginDeliveryState, mismatch *CredentialSnapshot) {
+// SettleDelivery: the pass has no login to deliver to this session (the
+// profile syncs no login file). The session's entry is replaced even when it
+// belongs to another profile the session has left, so a wait that reads it
+// for that profile ends.
+func (r *RejectedLogins) SettleDelivery(pass PassTarget, reason string) {
+	if r.mayChange(DeliveryChangeRegister, pass) {
+		delete(r.rejections, pass.Target.SessionID)
+		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
+	}
+}
+
+// ConcludeDelivery: a pass records what became of its install: two writes
+// with different owners. The delivery status goes to the pass's own entry
+// only; an entry that is no longer the pass's is left alone. The worker's
+// read-back, when it rejected the install, is a fact about one login on one
+// target, so it is kept unless the consumed publication gives the session
+// another target, whatever the generation or whose entry it is now: a pass
+// that registered a new generation before the reply arrived, or a session that
+// is out of the list when the reply arrives and comes back unchanged, still
+// does not send the login again. The caller checked that fingerprint is the
+// profile's current login.
+func (r *RejectedLogins) ConcludeDelivery(pass PassTarget, fingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
+	if readBack != nil && r.isNotRetargeted(pass.Target) {
+		if r.rejections == nil {
+			r.rejections = map[string]*installRejection{}
+		}
+		r.rejections[pass.Target.SessionID] = &installRejection{
+			target:      *pass.Target,
+			fingerprint: fingerprint,
+			readBack:    *readBack,
+		}
+	}
+	if r.mayChange(DeliveryChangeConclude, pass) {
+		r.putDelivery(pass, fingerprint, state)
+	}
+}
+
+// isNotRetargeted: the consumed publication does not give this target's
+// session another target. A session that is not in it has no target to
+// contradict this one, and may come back with it unchanged.
+func (r *RejectedLogins) isNotRetargeted(target *CredentialSyncTarget) bool {
+	if r.published == nil {
+		return true
+	}
+	current, ok := r.published.PassTarget(target.SessionID)
+	return !ok || current.Target.Equal(target)
+}
+
+func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint string, state LoginDeliveryState) {
 	if r.deliveries == nil {
 		r.deliveries = map[string]*loginDelivery{}
 	}
-	r.deliveries[target.SessionID] = &loginDelivery{
-		target: *target, fingerprint: fingerprint, state: state, mismatch: mismatch,
+	r.deliveries[pass.Target.SessionID] = &loginDelivery{
+		target:      *pass.Target,
+		generation:  pass.Generation,
+		fingerprint: fingerprint,
+		state:       state,
 	}
 }
 
+// RecordDelivery replaces the entry whatever it is, at generation 0.
+// Production changes an entry only through the methods above; this is for
+// fixtures.
+func (r *RejectedLogins) RecordDelivery(target *CredentialSyncTarget, fingerprint string, state LoginDeliveryState, readBack *CredentialSnapshot) {
+	delete(r.rejections, target.SessionID)
+	if readBack != nil {
+		if r.rejections == nil {
+			r.rejections = map[string]*installRejection{}
+		}
+		r.rejections[target.SessionID] = &installRejection{
+			target:      *target,
+			fingerprint: fingerprint,
+			readBack:    *readBack,
+		}
+	}
+	r.putDelivery(PassTargetUnpublished(target), fingerprint, state)
+}
+
 func (r *RejectedLogins) DeliveryMismatch(target *CredentialSyncTarget, fingerprint string, held *CredentialSnapshot) bool {
-	delivery, ok := r.deliveries[target.SessionID]
-	return ok && delivery.target.Equal(target) && delivery.fingerprint == fingerprint &&
-		delivery.mismatch != nil && delivery.mismatch.Equal(*held)
+	rejection, ok := r.rejections[target.SessionID]
+	return ok && rejection.target.Equal(target) && rejection.fingerprint == fingerprint &&
+		rejection.readBack.Equal(*held)
 }
 
 // ObserveWorker publishes and acknowledges under the same registry lock that
@@ -1720,12 +1933,39 @@ func (r *RejectedLogins) RetainDeliveries(exists func(string) bool) {
 			delete(r.deliveries, id)
 		}
 	}
+	for id := range r.rejections {
+		if !exists(id) {
+			delete(r.rejections, id)
+		}
+	}
 	r.RetainHeldLogins(exists)
 }
 
-func (r *RejectedLogins) EndDelivery(target *CredentialSyncTarget, fingerprint *string, reason string) {
-	delivery, ok := r.deliveries[target.SessionID]
-	if ok && delivery.target.Equal(target) && (fingerprint == nil || delivery.fingerprint == *fingerprint) {
+// UnreadableDelivery: the pass could not read the profile's login. A pass
+// for the session's current target at its current generation registers first,
+// readable or not: it records that on its own entry, keeping what the entry
+// saved (a rejected install); and when the entry is not its own (the session
+// left the list and came back, at a new generation) it replaces it with a
+// concluded one, so a wait on the old entry ends.
+func (r *RejectedLogins) UnreadableDelivery(pass PassTarget, reason string) {
+	if r.mayChange(DeliveryChangeConclude, pass) {
+		if delivery, ok := r.deliveries[pass.Target.SessionID]; ok {
+			delivery.state = LoginDeliveryStateConcluded{Reason: reason}
+		}
+	} else if r.mayChange(DeliveryChangeRegister, pass) {
+		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
+	}
+}
+
+// EndDelivery: a pass records on its own entry that its delivery ended,
+// keeping what the entry saved (a rejected install). An entry that is no
+// longer the pass's is left alone.
+func (r *RejectedLogins) EndDelivery(pass PassTarget, fingerprint *string, reason string) {
+	if !r.mayChange(DeliveryChangeConclude, pass) {
+		return
+	}
+	delivery, ok := r.deliveries[pass.Target.SessionID]
+	if ok && (fingerprint == nil || delivery.fingerprint == *fingerprint) {
 		delivery.state = LoginDeliveryStateConcluded{Reason: reason}
 	}
 }
@@ -1893,73 +2133,27 @@ func (r *RejectedLogins) FailureVerdict(profileID string, cause *CredentialSyncC
 	if !ok || !failure.matches(profileID, cause) {
 		return LoginFailureVerdictUnrefused{Reason: "credential reconciliation has no result for this turn"}
 	}
-	delivery := r.DeliveryState(profileID, cause.SessionID)
-	if delivery == LoginDeliveryState(LoginDeliveryStatePending{}) {
-		return LoginFailureVerdictDeciding{}
+	facts := holdFacts{
+		failed:         failure.fingerprint,
+		conclusion:     failure.conclusion,
+		delivery:       r.DeliveryState(profileID, cause.SessionID),
+		actorConnected: actorConnected,
+		causeOrdinal:   cause.Ordinal,
+		current:        current,
 	}
-	// A view that predates the failed turn cannot say whether the worker owes
-	// its retry, and a connected actor that has published nothing since it
-	// connected will. The first publication follows without any worker
-	// action. A publication that carries no login, or one under another
-	// profile (the session moved after the failure), is still a publication:
-	// it resolves below, never here.
-	published, hasPublished := r.heldLogins[cause.SessionID]
-	if hasPublished && published.observedThrough < cause.Ordinal || !hasPublished && actorConnected {
-		return LoginFailureVerdictDeciding{}
-	}
-	// Only a view under the failed turn's profile speaks for its retry.
-	var observed *workerView
-	if hasPublished && published.profileID == profileID {
-		observed = &published
-	}
-	if failure.conclusion == nil {
-		return LoginFailureVerdictDeciding{}
-	}
-	renewed := func() LoginFailureVerdict {
-		if failure.fingerprint == nil {
-			return LoginFailureVerdictRenewed{}
-		}
-		failed := *failure.fingerprint
-		if observed == nil || observed.retryIntent == nil || *observed.retryIntent != failed {
-			return LoginFailureVerdictRenewed{}
-		}
-		// The delivery is no longer pending. Either the worker holds a login
-		// other than the rejected one and will submit, or the delivery ended
-		// without delivering and nothing else ends this.
-		if observed.held != nil && *observed.held != failed {
-			return LoginFailureVerdictRetryOwed{}
-		}
-		if concluded, ok := delivery.(LoginDeliveryStateConcluded); ok {
-			return LoginFailureVerdictUnrefused{Reason: "the renewed login was not delivered to the worker: " + concluded.Reason}
-		}
-		return LoginFailureVerdictUnrefused{Reason: "no delivery of the renewed login to the worker is recorded"}
-	}
-	if failure.fingerprint != nil {
-		if token, ok := current.(LoginFingerprintAccessToken); ok && *failure.fingerprint != token.Value {
-			return renewed()
+	if view, ok := r.heldLogins[cause.SessionID]; ok {
+		facts.view = &viewFacts{
+			observedThrough: view.observedThrough,
+			sameProfile:     view.profileID == profileID,
+			held:            view.held,
+			retryIntent:     view.retryIntent,
 		}
 	}
-	var verdict LoginFailureVerdict
-	if refused, ok := failure.conclusion.(loginConclusionRefused); ok {
-		verdict = r.WakeVerdict(refused.identity, current)
-	} else {
-		verdict = failure.conclusion.verdict()
-	}
-	if _, ok := verdict.(LoginFailureVerdictRenewed); ok {
-		return renewed()
-	}
-	return verdict
+	return holdVerdict(&facts)
 }
 
 func (r *RejectedLogins) WakeVerdict(staged LoginFingerprint, current LoginFingerprint) LoginFailureVerdict {
-	switch {
-	case current == nil:
-		return LoginFailureVerdictUnrefused{Reason: "the current profile login could not be identified"}
-	case current == staged:
-		return LoginFailureVerdictRefused{}
-	default:
-		return LoginFailureVerdictRenewed{}
-	}
+	return StagedLoginVerdict(staged, current)
 }
 
 // Refusal is why a new session on this profile would fail to sign in, while

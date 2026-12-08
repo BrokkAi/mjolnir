@@ -1411,9 +1411,10 @@ handoffs; see
 - OpenCode talks to third-party providers through its own gateway, so it
   publishes no quota endpoint and its profile shows quota as unavailable. It
   reads permission rules from `opencode.json`; under configured approvals the
-  Mjolnir guardian's hook also applies. Its sessions live in a SQLite
-  database, so native import and history index search do not list them, and it
-  never serves Mjolnir's delegation or utility inference.
+  Mjolnir guardian's hook also applies. Mjolnir indexes and imports sessions
+  from OpenCode's SQLite database; a legacy JSON session can be imported only
+  after OpenCode migrates it to SQLite. OpenCode never serves Mjolnir's
+  delegation or utility inference.
 - DSH has no sandbox: commands run directly on the host, and only its file
   tools are confined to the workspace roots. Under configured approvals
   Mjolnir selects dsh-acp's `permission_mode` `ask` on every session open, so
@@ -1424,9 +1425,10 @@ handoffs; see
   `plan` mode and back to its `agent` mode. DSH accepts multiple workspace
   roots and attached directories. Checkpoints keep the session's
   `sessions/<id>.json`, and a restore at a different workspace path rewrites
-  the record's working directory so the session resumes. Native import and
-  history index search do not support DSH yet. A DSH session can use Mjolnir's
-  sub-agents, and a DSH profile can run them: it reads the delegation policy
+  the record's working directory so the session resumes. DSH native histories
+  and dsh-acp session records are searchable, and dsh-acp records can be
+  imported. DSH CLI store records are not importable. A DSH session can use
+  Mjolnir's sub-agents, and a DSH profile can run them: it reads the delegation policy
   from its staged `AGENTS.md` and receives the `mj-agents` tools over ACP.
   DSH also has sub-agents of its own, so Native is offered. Mjolnir stages a
   DSH home patch that omits DSH's native delegation plugins unless the session

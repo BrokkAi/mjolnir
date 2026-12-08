@@ -103,17 +103,20 @@ type ReviewerAction interface {
 type ReviewerActionCaptureDelta struct {
 	// Repositories is nil for every repository.
 	Repositories *[]string `json:"repositories,omitempty" serde:"default"`
+	DefaultBase  bool      `json:"default_base,omitempty" serde:"default"`
 }
 
 type ReviewerActionRecordReviewed struct {
 	// Trees maps each repository path to its pair of trees.
-	Trees map[string][2]string `json:"trees"`
+	Trees   map[string][2]string `json:"trees"`
+	Stacked map[string]string    `json:"stacked,omitempty" serde:"default"`
 }
 
 // ReviewerActionRecordOverridden records trees as overridden: pushable, but
 // not the next review base.
 type ReviewerActionRecordOverridden struct {
-	Trees map[string][2]string `json:"trees"`
+	Trees   map[string][2]string `json:"trees"`
+	Stacked map[string]string    `json:"stacked,omitempty" serde:"default"`
 }
 
 // ReviewerActionSetReviewBase makes a reviewed or overridden commit the next
@@ -407,6 +410,10 @@ type SubagentRequestClaim struct {
 	Unsupported            bool
 	Claimed                []string
 	PeerAcceptedRequestIDs []string
+	// PeerMayHaveDeliveredRequestIDs is Rust's Option<Vec<String>>: nil for a
+	// worker that cannot tell a refused peer attempt from an accepted one.
+	PeerMayHaveDeliveredRequestIDs *[]string
+	PeerEventKeys                  map[string]string
 }
 
 // SessionHandle is one live session as a control surface drives it.

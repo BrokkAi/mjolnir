@@ -58,6 +58,9 @@ func FindProgramOnPath(program string, path string, pathOK bool) (string, bool) 
 	}
 	names := candidateNames(program)
 	for _, directory := range filepath.SplitList(path) {
+		if runtime.GOOS == "windows" && directory == "" {
+			continue
+		}
 		for _, name := range names {
 			candidate := filepath.Join(directory, name)
 			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
@@ -87,6 +90,9 @@ func FindExecutableOnPath(program string, path string, pathOK bool) (string, boo
 	}
 	names := candidateNames(program)
 	for _, directory := range filepath.SplitList(path) {
+		if runtime.GOOS == "windows" && directory == "" {
+			continue
+		}
 		for _, name := range names {
 			if candidate := filepath.Join(directory, name); IsExecutableFile(candidate) {
 				return candidate, true

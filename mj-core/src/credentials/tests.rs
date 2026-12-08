@@ -1578,3 +1578,33 @@ fn github_credentials_are_removed_without_case_sensitivity() {
     assert_eq!(environment.len(), 1);
     assert_eq!(environment["keep"], "value");
 }
+
+// A FIFO at a credential path, or a link to one, would block an ordinary read
+// until a writer connected, while the caller held lifecycle admission.
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_a_link_to_one_at_a_credential_path_is_refused_without_blocking() {
+    let root = tempfile::tempdir().unwrap();
+    let pipe = root.path().join("auth.json");
+    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: `name` is a valid NUL-terminated path for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let link = root.path().join("link.json");
+    std::os::unix::fs::symlink(&pipe, &link).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let refused = [pipe, link].map(|path| {
+            read_credential_file(HarnessKind::Codex, &path)
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        });
+        let _ = done.send(refused);
+    });
+    let refused = finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a credential read blocked on a FIFO");
+    for result in refused {
+        let error = result.expect_err("a FIFO is not a credential file");
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+}

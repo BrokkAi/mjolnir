@@ -488,10 +488,11 @@ func TestCredentialSyncRejectsTargetsCapturedBeforeParkingOrReplacement(t *testi
 	running := podmanController(core.SessionStateRunning)
 	targets := controller.CredentialSyncTargets(&running)
 	target := targets[len(targets)-1]
-	if !controller.CredentialSyncTargetIsCurrent(running, &target) {
+	if !sessionruntime.CredentialSyncTargetIsCurrent(&running.Config, running.State, &target) {
 		t.Fatal("a running session's target is current")
 	}
-	if controller.CredentialSyncTargetIsCurrent(podmanController(core.SessionStateParked), &target) {
+	parked := podmanController(core.SessionStateParked)
+	if sessionruntime.CredentialSyncTargetIsCurrent(&parked.Config, parked.State, &target) {
 		t.Fatal("a parked session's target is current")
 	}
 	replaced := podmanController(core.SessionStateRunning)
@@ -499,7 +500,7 @@ func TestCredentialSyncRejectsTargetsCapturedBeforeParkingOrReplacement(t *testi
 		ContainerID:      strings.Repeat("b", 64),
 		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
 	}
-	if controller.CredentialSyncTargetIsCurrent(replaced, &target) {
+	if sessionruntime.CredentialSyncTargetIsCurrent(&replaced.Config, replaced.State, &target) {
 		t.Fatal("a replaced container's target is current")
 	}
 }

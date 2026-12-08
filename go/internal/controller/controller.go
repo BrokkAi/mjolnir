@@ -896,6 +896,28 @@ func ControllerLoad() (Controller, error) {
 	return Controller{Config: config, State: state}, nil
 }
 
+// EnsureSupportedOnWindowsTarget refuses operation for a session that runs on
+// a Windows host, or for a move or resume toward one (destination), before
+// anything is mutated or probed. A Windows worker cannot yet checkpoint,
+// suspend, resume or move, and their POSIX commands would only fail later.
+func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
+	sourceIsWindows := false
+	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.TargetRuntime != nil {
+		sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
+	}
+	destinationIsWindows := false
+	if destination != nil {
+		if template, ok := c.Config.Targets[*destination]; ok {
+			destinationIsWindows = template.SSHHostOS().IsWindows()
+		}
+	}
+	if sourceIsWindows || destinationIsWindows {
+		// The person asked for it, so they are told why it cannot run.
+		return core.RefusalUnusable(fmt.Sprintf("%s is not yet supported on Windows targets", operation))
+	}
+	return nil
+}
+
 // Startup-only traversal for legacy metadata and configuration diagnostics.
 // Ordinary readers consume the writer's committed snapshot directly.
 func (c *Controller) PreparePersistedSessions() error {
@@ -1128,6 +1150,23 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("managed worktree creation requires a bare Git project")
 	}
+	if template.SSHHostOS().IsWindows() {
+		// Before any session record: a harness with no Windows launch
+		// would otherwise fail only when the worker starts.
+		if _, _, err := core.WindowsAmbientLaunch(profile.Kind, core.ExecutionPolicyConfiguredApprovals); err != nil {
+			return SessionRegistration{}, core.RefusalUnusable(err.Error())
+		}
+	}
+	if template.SSHHostOS().IsWindows() && (branch != nil || launchBase != nil) {
+		return SessionRegistration{}, core.RefusalUnusable(
+			"a Windows target runs in the selected checkout (managed clones are not yet " +
+				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
+	}
+	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.SSHHostOS().IsWindows() {
+		return SessionRegistration{}, core.RefusalUnusable(
+			"a managed clone is not yet supported on Windows targets (#1791); " +
+				"omit `create_managed_worktree` to run in the selected checkout")
+	}
 	if (options.ProjectDirectory != nil) != core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")
 	}
@@ -1228,7 +1267,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	// The choice is stored as requested. The automatic rules apply at
 	// every launch; this reports what they do to this one.
 	var reviewNotice *string
-	if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory); ok {
+	if notice, ok := directCheckoutNotice(template); ok {
+		// The one notice a Windows session gets; it also says there is no review gate.
+		reviewNotice = &notice
+	} else if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory); ok {
 		notice := off.Notice()
 		reviewNotice = &notice
 	}
@@ -1316,18 +1358,19 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		// later move into a container already knows the path its checkout
 		// will occupy. Only sessions that predate per-session container
 		// workspaces leave it unset.
-		ContainerWorkspace:   &containerWorkspace,
-		ID:                   id,
-		WorkspaceID:          options.WorkspaceID,
-		Title:                title,
-		HarnessKind:          profile.Kind,
-		LastProfile:          profileID,
-		StagedAwsProfile:     nil,
-		BundleID:             bundleID,
-		ProjectDirectory:     options.ProjectDirectory,
-		ManagedWorktree:      nil,
-		Review:               storedReview,
-		NoProjectMemory:      options.NoProjectMemory,
+		ContainerWorkspace: &containerWorkspace,
+		ID:                 id,
+		WorkspaceID:        options.WorkspaceID,
+		Title:              title,
+		HarnessKind:        profile.Kind,
+		LastProfile:        profileID,
+		StagedAwsProfile:   nil,
+		BundleID:           bundleID,
+		ProjectDirectory:   options.ProjectDirectory,
+		ManagedWorktree:    nil,
+		Review:             storedReview,
+		// A Windows worker has no project-memory endpoint to sync.
+		NoProjectMemory:      options.NoProjectMemory || template.SSHHostOS().IsWindows(),
 		NoGithubEvents:       options.NoGithubEvents,
 		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
 		TargetTemplateID:     targetID,

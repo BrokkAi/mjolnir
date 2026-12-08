@@ -1,6 +1,6 @@
 === grouped Settings root (140x42) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────                                                                                                                       │
 │ Create   Open   Fi  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
@@ -8,8 +8,8 @@
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │   Setup                                                                                      │                     │
-│  │                  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │  ───────────────────╯
-│                     │   Projects                        hel                                                        │  ────────── ◇   ⋯───╮
+│  │                  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │                     │
+│                     │   Projects                        hel                                                        │                     │
 │                     │   Runtimes                        podman                                                     │                     │
 │                     │   Machines                        local                                                      │                     │
 │                     │   Daemon                          Host                                                       │                     │
@@ -531,16 +531,16 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 
 
 === Podman runtime RAM admission (120x30) ===
-╭ Workspac                                                                                                    ── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspac                                                                                                    ──────────
+│ default                                                                                                      ◇   ⋯───╮
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Settings › Runtimes › podman                                                                 │           │
 │ Create    │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │           │
 │hel ─────  │                                                                                              │           │
 │› ■ ACP p  │                                                                                              │           │
 │  Stopped  │ ☒ Enabled                                                                           Remove   │           │
-│  │ No me  │ Type                              Podman ▾                                                   │  ─────────╯
-│  │        │ Machine                           local ▾                                                    │   ◇   ⋯───╮
+│  │ No me  │ Type                              Podman ▾                                                   │           │
+│  │        │ Machine                           local ▾                                                    │           │
 │           │ Container image                   ubuntu:24.04                                               │           │
 │           │ Download image policy             Pull if missing ▾                                          │           │
 │           │ CPU platform                      Default                                                    │           │
@@ -782,25 +782,25 @@ saved theme: Light
 rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(157, 229, 202)
 
 === Light theme after save acknowledgement (100x30) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                     ✦  M J O L N I R                     │
+│ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│        Select a session to open its conversation.        │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│hel ──────────────────────────────────││                                                          │
-│› ■ ACP pretty name               ◇ ⋯ │╰──────────────────────────────────────────────────────────╯
-│  Stopped  podman  codex-1            │╭ No conversation open ────────────────────────────────────╮
-│  │ No messages yet                   ││No conversation open.                                     │
-│  │                                   ││Press Tab for Sessions, then Enter on the one to open.    │
+│hel ──────────────────────────────────││                     ✦  M J O L N I R                     │
+│› ■ ACP pretty name               ◇ ⋯ ││                                                          │
+│  Stopped  podman  codex-1            ││        Select a session to open its conversation.        │
+│  │ No messages yet                   ││                                                          │
+│  │                                   ││                                                          │
+│                                      ││                                                          │
+│                                      ││                                                          │
+│                                      ││                                                          │
+│                                      ││                                                          │
+│                                      │╰──────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────╮
+│                                      ││No conversation open.                                     │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │

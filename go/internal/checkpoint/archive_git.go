@@ -833,6 +833,15 @@ func PushReviewBaseRef(scope string) string {
 	return "refs/mj/push-base/" + digestBytes([]byte(scope))
 }
 
+// PushReviewBaseStackedRef is a stacked review selection, scoped to its
+// remote and worktree.
+func PushReviewBaseStackedRef(scope string, remoteID string) (string, error) {
+	if err := ValidateReviewRemoteID(remoteID); err != nil {
+		return "", err
+	}
+	return "refs/mj/push-base-stacked/" + remoteID + "/" + digestBytes([]byte(scope)), nil
+}
+
 // MigrateReviewRef moves a legacy session-start ref without overwriting a
 // concurrent initializer or deleting a legacy value that changed after it
 // was read.
@@ -1303,11 +1312,35 @@ func RecordReviewedTree(runner GitCommandRunner, repository string, tree string,
 	return PinReviewTree(runner, repository, "refs/mj/reviewed/"+tree, commit)
 }
 
+// ValidateReviewRemoteID validates a remote identity before embedding it in a
+// Git ref.
+func ValidateReviewRemoteID(id string) error {
+	if id == "" {
+		return errors.New("invalid review remote identity")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') {
+			return errors.New("invalid review remote identity")
+		}
+	}
+	return nil
+}
+
 // RecordOverriddenTree records an overridden review of `tree` at `commit`. A
 // push of the tree is allowed, but capture never takes the commit as the
 // base of the next review.
 func RecordOverriddenTree(runner GitCommandRunner, repository string, tree string, commit string) error {
 	return PinReviewTree(runner, repository, "refs/mj/overridden/"+tree, commit)
+}
+
+// RecordStackedOverriddenTree records an override scoped to a non-default
+// remote review base.
+func RecordStackedOverriddenTree(runner GitCommandRunner, repository string, tree string, commit string, remoteID string) error {
+	if err := ValidateReviewRemoteID(remoteID); err != nil {
+		return err
+	}
+	return PinReviewTree(runner, repository, "refs/mj/overridden-stacked/"+remoteID+"/"+tree, commit)
 }
 
 // EmptyTreeID is the empty tree of this repository's object format, read
@@ -2383,6 +2416,22 @@ func relocatedReviewRefs(
 	if base, ok := refs[PushReviewBaseRef(source)]; ok {
 		restored[PushReviewBaseRef(destination)] = base
 	}
+	sourceDigest := digestBytes([]byte(source))
+	for _, name := range gitSortedKeys(refs) {
+		tail, ok := strings.CutPrefix(name, "refs/mj/push-base-stacked/")
+		if !ok {
+			continue
+		}
+		remoteID, scope, ok := strings.Cut(tail, "/")
+		if !ok || scope != sourceDigest {
+			continue
+		}
+		stacked, err := PushReviewBaseStackedRef(destination, remoteID)
+		if err != nil {
+			return nil, err
+		}
+		restored[stacked] = refs[name]
+	}
 	if session == nil {
 		return restored, nil
 	}
@@ -2597,7 +2646,10 @@ func restoreGitSnapshotForSessionWithOptions(
 				}
 			}
 			if old != "" {
-				if strings.HasPrefix(name, "refs/mj/reviewed/") || strings.HasPrefix(name, "refs/mj/overridden/") {
+				if strings.HasPrefix(name, "refs/mj/reviewed/") ||
+					strings.HasPrefix(name, "refs/mj/overridden/") ||
+					strings.HasPrefix(name, "refs/mj/reviewed-stacked/") ||
+					strings.HasPrefix(name, "refs/mj/overridden-stacked/") {
 					continue
 				}
 				ownedStart := session != nil && strings.HasPrefix(name,

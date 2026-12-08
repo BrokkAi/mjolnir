@@ -1,6 +1,6 @@
 === Unicode state filter and title clear chip (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /ses · blocked × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: ses__________││                                                                              │
@@ -8,15 +8,15 @@
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│  Outside filter                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
+│  Outside filter                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -41,8 +41,8 @@
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 
 === Unicode click on first label cell leaves filter active (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /ses · blocked × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: ses__________││                                                                              │
@@ -50,15 +50,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│  Outside filter                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
+│  Outside filter                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -84,8 +84,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 click=(6,3); action=None; filter retained=true
 
 === Unicode click on last label cell leaves filter active (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /ses · blocked × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: ses__________││                                                                              │
@@ -93,15 +93,15 @@ click=(6,3); action=None; filter retained=true
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│  Outside filter                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
+│  Outside filter                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -127,8 +127,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 click=(19,3); action=None; filter retained=true
 
 === Unicode clear chip drops search and state filters (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -136,15 +136,15 @@ click=(19,3); action=None; filter retained=true
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -170,8 +170,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 chip=(21,3) glyph='×'; action=None; filter active=false
 
 === ASCII state filter and title clear chip (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
-| default                            = ||Nothing needs you                                                             |
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
+| default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + S - /ses - blocked x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: ses__________||                                                                              |
@@ -179,15 +179,15 @@ chip=(21,3) glyph='×'; action=None; filter active=false
 |  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
 |  |                                   ||                                                                              |
-|  Outside filter                      |+------------------------------------------------------------------------------+
-|                                      |+ Browse | Conversation ---------------------------------------------- +   .---+
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
+|  Outside filter                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                               *  M J O L N I R                               |
 |                                      ||                                                                              |
 |                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -212,8 +212,8 @@ chip=(21,3) glyph='×'; action=None; filter active=false
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 
 === ASCII click on first label cell leaves filter active (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
-| default                            = ||Nothing needs you                                                             |
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
+| default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + S - /ses - blocked x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: ses__________||                                                                              |
@@ -221,15 +221,15 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 |  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
 |  |                                   ||                                                                              |
-|  Outside filter                      |+------------------------------------------------------------------------------+
-|                                      |+ Browse | Conversation ---------------------------------------------- +   .---+
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
+|  Outside filter                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                               *  M J O L N I R                               |
 |                                      ||                                                                              |
 |                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -255,8 +255,8 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 click=(6,3); action=None; filter retained=true
 
 === ASCII click on last label cell leaves filter active (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
-| default                            = ||Nothing needs you                                                             |
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
+| default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + S - /ses - blocked x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: ses__________||                                                                              |
@@ -264,15 +264,15 @@ click=(6,3); action=None; filter retained=true
 |  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
 |  |                                   ||                                                                              |
-|  Outside filter                      |+------------------------------------------------------------------------------+
-|                                      |+ Browse | Conversation ---------------------------------------------- +   .---+
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
+|  Outside filter                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                               *  M J O L N I R                               |
 |                                      ||                                                                              |
 |                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -298,8 +298,8 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 click=(19,3); action=None; filter retained=true
 
 === ASCII clear chip drops search and state filters (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
-| default                            = ||Nothing needs you                                                             |
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
+| default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
@@ -307,15 +307,15 @@ click=(19,3); action=None; filter retained=true
 |> . ACP pretty name               + . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
-|  |                                   |+------------------------------------------------------------------------------+
-|                                      |+ Browse | Conversation ---------------------------------------------- +   .---+
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
+|  |                                   ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                               *  M J O L N I R                               |
 |                                      ||                                                                              |
 |                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -341,8 +341,8 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 chip=(21,3) glyph='x'; action=None; filter active=false
 
 === inactive filter input follows buttons at 140 columns (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -350,15 +350,15 @@ chip=(21,3) glyph='x'; action=None; filter active=false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -384,26 +384,26 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Sessions action row: "│ Create   Open   Filter: ___________________│"; filter active: false
 
 === inactive filter input follows buttons at 80 columns (80x40) ===
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│hel ──────────────────────────────────││           ✦  M J O L N I R           │
+│hel ──────────────────────────────────││                                      │
 │› · ACP pretty name               ◇ ⋯ ││                                      │
-│  Idle  podman  codex-1               ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
+│                                      ││           ✦  M J O L N I R           │
+│                                      ││                                      │
+│                                      ││Select a session to open its conversat│
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -427,8 +427,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 Sessions action row: "│ Create   Open   Filter: _____________│"; filter active: false
 
 === minimized pane applies the filter while hiding the input (140x40) ===
-╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default ▾      ≡ ││Nothing needs you                                                                                                     │
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────────────────
+│ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                                      │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
 │ Create   Open    ││                                                                                                                      │
@@ -436,15 +436,15 @@ Sessions action row: "│ Create   Open   Filter: _____________│"; filter acti
 │  Idle            ││                                                                                                                      │
 │  Outside filter  ││                                                                                                                      │
 │                  ││                                                                                                                      │
-│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                  ││                                                                                                                      │
-│                  ││                                                                                                                      │
 │                  ││                                                                                                                      │
 │                  ││                                                                                                                      │
 │                  ││                                                   ✦  M J O L N I R                                                   │
 │                  ││                                                                                                                      │
 │                  ││                                      Select a session to open its conversation.                                      │
+│                  ││                                                                                                                      │
+│                  ││                                                                                                                      │
+│                  ││                                                                                                                      │
+│                  ││                                                                                                                      │
 │                  ││                                                                                                                      │
 │                  ││                                                                                                                      │
 │                  ││                                                                                                                      │
@@ -471,8 +471,8 @@ action row: "│ Create   Open    │"; hidden sessions: 0
 click Filter input: None; editing: true
 
 === typed filter narrows the Sessions list (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /nomatch × ────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: nomatch ___________││                                                                                            │
@@ -480,15 +480,15 @@ click Filter input: None; editing: true
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -514,8 +514,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 query/cursor: ("nomatch", 7); hidden sessions: 0; row: "│ Create   Open   Filter: nomatch ___________│"
 
 === Esc clears the filter input (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -523,15 +523,15 @@ query/cursor: ("nomatch", 7); hidden sessions: 0; row: "│ Create   Open   Filt
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -557,8 +557,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 filter active: false
 
 === selected session from another workspace is already displayed, not more (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ____________││                                                                                            │
@@ -566,15 +566,15 @@ filter active: false
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -599,8 +599,8 @@ filter active: false
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === matching sessions in another workspace offer Open with the same search (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
@@ -608,15 +608,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -641,24 +641,24 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === two digit match count keeps the filter input visible at 80 columns (80x40) ===
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions · /needle × ───────── ▁   ▄ ╮│                                      │
 │New Open  Filter: needle _____ 10 more││                                      │
-│No sessions match · Esc clears the    ││           ✦  M J O L N I R           │
+│No sessions match · Esc clears the    ││                                      │
 │filter                                ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││           ✦  M J O L N I R           │
+│                                      ││                                      │
 │                                      ││  Create a session to start building. │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -683,8 +683,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 
 === no other workspace matches hides the button (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ____________││                                                                                            │
@@ -692,15 +692,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -725,8 +725,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === conversation-only match in another workspace offers Open (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
@@ -734,15 +734,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │No sessions match · Esc clears the filter   ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -767,8 +767,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === prefix conversation matches do not count when sync refreshes the longer query (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ S · /needlex · searching… × ──── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needlex ___________││                                                                                            │
@@ -776,15 +776,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │Searching conversations…                    ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -809,8 +809,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === transitioning match is unavailable in Open and not counted (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ____________││                                                                                            │
@@ -818,15 +818,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │No sessions match · Esc clears the filter   ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1020,8 +1020,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 single bare target preflight preserves matched workspace: elsewhere
 
 === readline Left (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1029,15 +1029,15 @@ single bare target preflight preserves matched workspace: elsewhere
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1063,8 +1063,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@15
 
 === readline Right (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
@@ -1072,15 +1072,15 @@ input/cursor: "alpha beta gamma"@15
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1106,8 +1106,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@16
 
 === readline Home (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1115,15 +1115,15 @@ input/cursor: "alpha beta gamma"@16
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1149,8 +1149,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@0
 
 === readline End (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
@@ -1158,15 +1158,15 @@ input/cursor: "alpha beta gamma"@0
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1192,8 +1192,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@16
 
 === readline Ctrl-A (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1201,15 +1201,15 @@ input/cursor: "alpha beta gamma"@16
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1235,8 +1235,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@0
 
 === readline Ctrl-E (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
@@ -1244,15 +1244,15 @@ input/cursor: "alpha beta gamma"@0
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1278,8 +1278,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@16
 
 === readline Ctrl-B (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1287,15 +1287,15 @@ input/cursor: "alpha beta gamma"@16
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1321,8 +1321,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@15
 
 === readline Ctrl-F (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma __││                                                                                            │
@@ -1330,15 +1330,15 @@ input/cursor: "alpha beta gamma"@15
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1364,8 +1364,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@16
 
 === readline Alt-B (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1373,15 +1373,15 @@ input/cursor: "alpha beta gamma"@16
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1407,8 +1407,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@11
 
 === readline Alt-B again (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1416,15 +1416,15 @@ input/cursor: "alpha beta gamma"@11
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1450,8 +1450,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@6
 
 === readline Alt-F (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha beta gamma × ─ ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha beta gamma___││                                                                                            │
@@ -1459,15 +1459,15 @@ input/cursor: "alpha beta gamma"@6
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1493,8 +1493,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha beta gamma"@10
 
 === readline Delete (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha betagamma × ── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha betagamma____││                                                                                            │
@@ -1502,15 +1502,15 @@ input/cursor: "alpha beta gamma"@10
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1536,8 +1536,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha betagamma"@10
 
 === readline Backspace (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha betgamma × ─── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha betgamma_____││                                                                                            │
@@ -1545,15 +1545,15 @@ input/cursor: "alpha betagamma"@10
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1579,8 +1579,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha betgamma"@9
 
 === readline Ctrl-H (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha begamma × ──── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha begamma______││                                                                                            │
@@ -1588,15 +1588,15 @@ input/cursor: "alpha betgamma"@9
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1622,8 +1622,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha begamma"@8
 
 === readline Ctrl-W (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha gamma × ────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha gamma________││                                                                                            │
@@ -1631,15 +1631,15 @@ input/cursor: "alpha begamma"@8
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1665,8 +1665,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha gamma"@6
 
 === readline Ctrl-K (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha  ____________││                                                                                            │
@@ -1674,15 +1674,15 @@ input/cursor: "alpha gamma"@6
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1708,8 +1708,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha "@6
 
 === readline Ctrl-A before insert (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
@@ -1717,15 +1717,15 @@ input/cursor: "alpha "@6
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1751,8 +1751,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha "@0
 
 === readline insert x (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /xalpha × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: xalpha ____________││                                                                                            │
@@ -1760,15 +1760,15 @@ input/cursor: "alpha "@0
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1794,8 +1794,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "xalpha "@1
 
 === readline Ctrl-U (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
@@ -1803,15 +1803,15 @@ input/cursor: "xalpha "@1
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1837,8 +1837,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha "@0
 
 === Up leaves text editing for the Sessions pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
@@ -1846,15 +1846,15 @@ input/cursor: "alpha "@0
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1880,8 +1880,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 query/cursor after Up: ("alpha ", 0)
 
 === slash opens filter input (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /q × ──────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: q _________________││                                                                                            │
@@ -1889,15 +1889,15 @@ query/cursor after Up: ("alpha ", 0)
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1923,8 +1923,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 editing after slash: true
 
 === Enter keeps text and leaves editing (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /q × ──────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: q__________________││                                                                                            │
@@ -1932,15 +1932,15 @@ editing after slash: true
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1966,8 +1966,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 query after Enter: ("q", 1); editing: false
 
 === slash returns focus to the filter input (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /q × ──────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: q _________________││                                                                                            │
@@ -1975,15 +1975,15 @@ query after Enter: ("q", 1); editing: false
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -2009,8 +2009,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 editing after slash: true
 
 === Esc after slash removes filter (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -2018,15 +2018,15 @@ editing after slash: true
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -2052,8 +2052,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 filter active: false
 
 === ASCII symbols keep the filter row ASCII (140x40) ===
-+ Workspaces -------------- * MJOLNIR vX.Y.Z ++ Notifications (0) ------------------------------------------------------------------ -   = +
-| default                                  = ||Nothing needs you                                                                           |
++ Workspaces -------------- * MJOLNIR vX.Y.Z +- Notifications (0) --------------------------------------------------------------------------
+| default                                  = |+ Browse | Conversation ------------------------------------------------------------ +   .---+
 +--------------------------------------------+|                                                                                            |
 + Sessions - /q x ---------------- -   =   + +|                                                                                            |
 | Create   Open   Filter: q _________________||                                                                                            |
@@ -2061,15 +2061,15 @@ filter active: false
 |  Idle  podman  codex-1                     ||                                                                                            |
 |  | No messages yet                         ||                                                                                            |
 |  |                                         ||                                                                                            |
-|  Outside filter                            |+--------------------------------------------------------------------------------------------+
-|                                            |+ Browse | Conversation ------------------------------------------------------------ +   .---+
-|                                            ||                                                                                            |
-|                                            ||                                                                                            |
-|                                            ||                                                                                            |
+|  Outside filter                            ||                                                                                            |
 |                                            ||                                                                                            |
 |                                            ||                                      *  M J O L N I R                                      |
 |                                            ||                                                                                            |
 |                                            ||                         Select a session to open its conversation.                         |
+|                                            ||                                                                                            |
+|                                            ||                                                                                            |
+|                                            ||                                                                                            |
+|                                            ||                                                                                            |
 |                                            ||                                                                                            |
 |                                            ||                                                                                            |
 |                                            ||                                                                                            |
@@ -2095,8 +2095,8 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 filter row: "| Create   Open   Filter: q _________________|"; ASCII: true
 
 === branch name matches without regard to case (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /OCTOPUS × ────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: OCTOPUS ___________││                                                                                            │
@@ -2104,15 +2104,15 @@ filter row: "| Create   Open   Filter: q _________________|"; ASCII: true
 │  Idle  podman [1]  codex-1                 ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│› · ACP pretty name                     ◇ ⋯ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│  Idle  podman [2]  codex-1                 ││                                                                                            │
-│  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                                                                            │
-│  Outside filter                            ││                                                                                            │
-│                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
-│                                            ││                         Select a session to open its conversation.                         │
+│› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
+│  Idle  podman [2]  codex-1                 ││                                      ✦  M J O L N I R                                      │
+│  │ No messages yet                         ││                                                                                            │
+│  │                                         ││                         Select a session to open its conversation.                         │
+│  Outside filter                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -2138,8 +2138,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 hidden sessions: 0
 
 === additional text hides the branch match (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /OCTOPUSx × ───────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: OCTOPUSx __________││                                                                                            │
@@ -2147,15 +2147,15 @@ hidden sessions: 0
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│  Outside filter                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  Outside filter                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │

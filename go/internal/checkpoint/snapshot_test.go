@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -272,6 +273,18 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	snapMustDo(os.Rename(r.checkout, filepath.Join(r.temp, "retired")))
 	relativeRestored := r.provision("relative-restored")
 	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, relativeRestored))
+}
+
+func TestRecordedOriginResolutionKeepsNetworkURLsVerbatim(t *testing.T) {
+	checkout := "/srv/session/checkout"
+	origin := "https://example.invalid/repo.git"
+	got, err := ResolveRecordedOrigin(origin, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (RecordedOriginNetwork{Value: origin}); got != want {
+		t.Fatalf("%+v != %+v", got, want)
+	}
 }
 
 // liveCaptureWriter commits to the repository once, right after the first
@@ -592,11 +605,66 @@ func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
 	}
 }
 
+// samePath compares worktree paths the way the inventory reports them.
+// Discovery canonicalizes each registered directory, which on macOS turns the
+// tempdir's `/var` into `/private/var`.
+func samePath(left, right string) bool {
+	canonicalLeft, leftErr := core.Canonicalize(left)
+	canonicalRight, rightErr := core.Canonicalize(right)
+	if leftErr == nil && rightErr == nil {
+		return canonicalLeft == canonicalRight
+	}
+	return left == right
+}
+
+// forEachSeed runs body once for every seed from first to last inclusive,
+// spread over the machine's cores. Each seed builds its own repositories in
+// its own temporary directory, so seeds share nothing but the `git` binary; a
+// failing seed fails its subtest.
+func forEachSeed(t *testing.T, first, last uint64, body func(t *testing.T, seed uint64)) {
+	t.Helper()
+	for seed := first; seed <= last; seed++ {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			t.Parallel()
+			body(t, seed)
+		})
+	}
+}
+
+// gitSupportsSHA256Stash is whether this Git can `stash push` in a SHA-256
+// repository. Some packaged Git 2.43 builds answer "Cannot save the current
+// status"; `git stash create` works there, but it cannot represent an
+// untracked stash, so the property matrix runs those seeds as SHA-1 instead.
+var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
+	directory, err := os.MkdirTemp("", "sha256-stash-probe")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(directory)
+	origin := filepath.Join(directory, "origin.git")
+	checkout := filepath.Join(directory, "source")
+	snapGit(directory, "init", "--bare", "--initial-branch=main", "--object-format=sha256", origin)
+	snapGit(directory, "clone", origin, checkout)
+	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
+	snapGit(checkout, "add", "file")
+	snapGit(checkout, "commit", "-m", "base")
+	snapGit(checkout, "push", "origin", "main")
+	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("probe\n"), 0o644))
+	output, err := fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"stash", "push", "-m", "probe"}})
+	supported := err == nil && output.Status == 0
+	if !supported {
+		fmt.Fprintln(os.Stderr, "this git cannot stash in a SHA-256 repository; running those seeds as SHA-1")
+	}
+	return supported
+})
+
 func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
-	for seed := uint64(1); seed <= 32; seed++ {
+	forEachSeed(t, 1, 32, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot property seed=%d", seed)
+		// Some packaged Git 2.43 builds cannot stash in a SHA-256
+		// repository; keep the rest of the matrix running there.
 		format := "sha1"
-		if seed%8 == 0 {
+		if seed%8 == 0 && gitSupportsSHA256Stash() {
 			format = "sha256"
 		}
 		r := newSnapRepoWithFormat(t, format)
@@ -688,11 +756,11 @@ func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 				}
 			}
 		}
-	}
+	})
 }
 
 func TestSeededFullyPushedSessionsHaveEmptyPacks(t *testing.T) {
-	for seed := uint64(33); seed <= 40; seed++ {
+	forEachSeed(t, 33, 40, func(t *testing.T, seed uint64) {
 		r := newSnapRepo(t)
 		generatedCommands(r.checkout, []string{""}, seed)
 		snapGit(r.checkout, "config", "--unset-all", "remote.origin.pushurl")
@@ -718,7 +786,7 @@ func TestSeededFullyPushedSessionsHaveEmptyPacks(t *testing.T) {
 		snapMustDo(os.RemoveAll(r.checkout))
 		restored, baseline := r.restoreWithBaseline(snapshot)
 		assertProjectedState(t, expected, snapshotState(restored, []string{""}), nil, baseline)
-	}
+	})
 }
 
 // hostGit is the system Git with empty global and system configuration.
@@ -1292,7 +1360,7 @@ func TestReviewTwelfthShownFileSizeChangesRefuseEvenWithPreservedMtime(t *testin
 }
 
 func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testing.T) {
-	for seed := uint64(41); seed <= 48; seed++ {
+	forEachSeed(t, 41, 48, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot module property seed=%d", seed)
 		r := newSnapRepo(t)
 		module := newSnapRepo(t)
@@ -1338,7 +1406,7 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 		if seed == 44 && checkpointExists(filepath.Join(restored, "sub0/.git")) {
 			t.Fatal("literal path initialized an unrelated module")
 		}
-	}
+	})
 }
 
 func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testing.T) {
@@ -1733,7 +1801,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 }
 
 func TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss(t *testing.T) {
-	for seed := uint64(49); seed <= 56; seed++ {
+	forEachSeed(t, 49, 56, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot notice property seed=%d", seed)
 		r := newSnapRepo(t)
 		module := newSnapRepo(t)
@@ -1768,7 +1836,7 @@ func TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss(t *tes
 			t.Fatal("url rewrite survived")
 		}
 		assertProjectedState(t, expected, snapshotState(staging, []string{""}), nil, baseline)
-	}
+	})
 }
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
@@ -2681,7 +2749,7 @@ func TestExternalWorktreesCaptureInPlaceAndRestoreUnderStableNames(t *testing.T)
 	}
 	findTree := func(directory string) NestedInventory {
 		index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
-			return nested.Inventory.sourceDirectory == directory
+			return samePath(nested.Inventory.sourceDirectory, directory)
 		})
 		if index < 0 {
 			t.Fatalf("no inventory for %s", directory)
@@ -2862,7 +2930,7 @@ func TestExternalNestedWorktreesInventoryPhysicalChildrenAndRestore(t *testing.T
 		t.Fatalf("worktrees %d", len(inventory.Worktrees))
 	}
 	index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
-		return nested.Inventory.sourceDirectory == parent
+		return samePath(nested.Inventory.sourceDirectory, parent)
 	})
 	if index < 0 {
 		t.Fatal("no inventory for the parent worktree")

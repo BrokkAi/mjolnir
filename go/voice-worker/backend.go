@@ -593,26 +593,36 @@ func resampleLinear(samples []float32, inputRate, outputRate uint32) ([]float32,
 	return resampled, nil
 }
 
+// wavLengths is the RIFF `data` length and chunk length for sampleCount PCM16
+// samples, or why a WAV file cannot represent them. Kept apart from encodeWAV
+// so the size boundary is testable without a multi-gigabyte sample buffer.
+func wavLengths(sampleCount int) (dataLen uint32, riffLen uint32, err error) {
+	if sampleCount > math.MaxInt/2 {
+		return 0, 0, errors.New("audio capture is too large for a WAV file")
+	}
+	byteCount := sampleCount * 2
+	if uint64(byteCount) > math.MaxUint32 {
+		return 0, 0, errors.New("audio capture exceeds WAV size limit")
+	}
+	dataLen = uint32(byteCount)
+	if dataLen > math.MaxUint32-36 {
+		return 0, 0, errors.New("audio capture exceeds RIFF size limit")
+	}
+	return dataLen, 36 + dataLen, nil
+}
+
 // encodeWAV encodes mono f32 samples as a PCM16 RIFF/WAVE file.
 func encodeWAV(samples []float32, sampleRate uint32) ([]byte, error) {
-	if len(samples) > math.MaxInt/2 {
-		return nil, errors.New("audio capture is too large for a WAV file")
+	dataLenU32, riffLen, err := wavLengths(len(samples))
+	if err != nil {
+		return nil, err
 	}
-	dataLen := len(samples) * 2
-	if uint64(dataLen) > math.MaxUint32 {
-		return nil, errors.New("audio capture exceeds WAV size limit")
-	}
-	dataLenU32 := uint32(dataLen)
-	if dataLenU32 > math.MaxUint32-36 {
-		return nil, errors.New("audio capture exceeds RIFF size limit")
-	}
-	riffLen := 36 + dataLenU32
 	if sampleRate > math.MaxUint32/2 {
 		return nil, errors.New("sample rate is too large for a WAV file")
 	}
 	byteRate := sampleRate * 2
 
-	wav := make([]byte, 0, 44+dataLen)
+	wav := make([]byte, 0, 44+int(dataLenU32))
 	wav = append(wav, "RIFF"...)
 	wav = binary.LittleEndian.AppendUint32(wav, riffLen)
 	wav = append(wav, "WAVE"...)

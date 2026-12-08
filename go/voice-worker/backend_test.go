@@ -65,21 +65,33 @@ func TestGoldenEncodeMonoPCM16WAV(t *testing.T) {
 	assertGolden(t, "mono-pcm16-wav", actual)
 }
 
-func TestEncodeWAVRejectsAudioBeyondTheRIFFSizeLimit(t *testing.T) {
+func TestWAVLengthsRejectAudioBeyondTheRIFFSizeLimit(t *testing.T) {
 	if strconv.IntSize != 64 {
 		t.Skip("needs a 64-bit platform (Rust: cfg(target_pointer_width = \"64\"))")
 	}
-	const sampleCount = 2_147_483_630
-	// Go hands a large allocation fresh zeroed pages from the system without
-	// touching them, so this reserves virtual memory as Rust's alloc_zeroed
-	// does. encodeWAV must reject its length before reading samples or
-	// allocating output.
-	samples := make([]float32, sampleCount)
-	_, err := encodeWAV(samples, 16_000)
+	// 2_147_483_630 samples are 4_294_967_260 bytes: they fit the u32 `data`
+	// length, but the 36 header bytes then overflow the RIFF length. Asking
+	// for the lengths needs no sample buffer, where encoding that audio needed
+	// 8.6 GB of address space and took over a minute on macOS.
+	_, _, err := wavLengths(2_147_483_630)
 	if err == nil {
 		t.Fatal("RIFF length cannot represent this audio")
 	}
 	if got, want := err.Error(), "audio capture exceeds RIFF size limit"; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+	dataLen, riffLen, err := wavLengths(2_147_483_629)
+	if err != nil {
+		t.Fatalf("the largest representable capture: %v", err)
+	}
+	if dataLen != 4_294_967_258 || riffLen != 4_294_967_294 {
+		t.Fatalf("lengths = (%d, %d)", dataLen, riffLen)
+	}
+	_, _, err = wavLengths(2_147_483_648)
+	if err == nil {
+		t.Fatal("the data length alone overflows")
+	}
+	if got, want := err.Error(), "audio capture exceeds WAV size limit"; got != want {
 		t.Fatalf("error = %q, want %q", got, want)
 	}
 }

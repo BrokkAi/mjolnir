@@ -601,12 +601,25 @@ enum ParentDirectory {
 /// available on Unix; Windows cannot open a directory handle this way.
 pub fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
-    File::open(path)
+    open_directory(path)
         .and_then(|directory| directory.sync_all())
         .with_context(|| format!("sync directory {}", path.display()))?;
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// Open `path` for a directory sync, only if it is a directory. `O_DIRECTORY`
+/// makes the kernel refuse anything else, and `O_NONBLOCK` keeps a FIFO swapped
+/// in for the directory from blocking the open, so a sync can never wait on a
+/// writer that does not come.
+#[cfg(unix)]
+fn open_directory(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(path)
 }
 
 /// Create `directory` and any missing parents reachable only by their owner.
