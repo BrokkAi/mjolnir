@@ -985,8 +985,13 @@ impl HarnessKind {
     /// copy at a time, so copies refreshed independently make one another
     /// stale. Codex is built for one file shared by several processes: it
     /// reloads the file before it refreshes and uses a token another process
-    /// already saved, and it rewrites the file in place, which keeps a link
-    /// intact. Other harnesses are unverified and keep their copies.
+    /// already saved. It saves by writing a temporary file and renaming it
+    /// over `auth.json`, but it first resolves a symlink and renames onto the
+    /// link's target, so the link survives (verified at 0.170.0 in
+    /// `.agents/docs/login-model/codex-auth-behaviour.md`). A harness that
+    /// renamed over the link itself would leave a regular file behind, which
+    /// custody then reads as a copy (`login_custody`). Other harnesses are
+    /// unverified and keep their copies.
     pub const fn shares_local_login(self) -> bool {
         matches!(self, Self::Codex)
     }
@@ -2871,17 +2876,19 @@ impl HarnessProfile {
         {
             return None;
         }
+        use crate::credentials::custody_machine::{LoginFile, codex_login_from_file};
         let bytes = match std::fs::read(harness_authentication_marker(self.kind, &self.home)) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(_) => return Some(CodexLogin::ChatGpt),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return codex_login_from_file(LoginFile::Absent);
+            }
+            Err(_) => return codex_login_from_file(LoginFile::Unreadable),
         };
         let auth_mode = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|login| login.get("auth_mode")?.as_str().map(str::to_owned));
-        Some(match auth_mode.as_deref() {
-            Some("apikey") => CodexLogin::ApiKey,
-            _ => CodexLogin::ChatGpt,
+        codex_login_from_file(LoginFile::Present {
+            auth_mode: auth_mode.as_deref(),
         })
     }
 
@@ -2921,18 +2928,22 @@ impl HarnessProfile {
     /// Codex `AuthScheme::NativeLogin` profiles require `auth.json` at launch
     /// unless an accepted API-key/token environment variable is supplied.
     pub fn missing_native_login_reason(&self, id: &str) -> Option<String> {
-        if self.kind != HarnessKind::Codex || !self.auth_scheme().uses_native_login_file() {
+        if self.kind != HarnessKind::Codex {
             return None;
         }
         const CODEX_ENV_AUTH_VARS: [&str; 3] =
             ["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"];
-        if CODEX_ENV_AUTH_VARS
-            .iter()
-            .any(|name| self.supplies_api_key(name))
-        {
-            return None;
-        }
-        if self.authentication_marker().is_file() {
+        let custody = crate::credentials::custody_machine::copied_login_custody(
+            self.kind,
+            (&self.auth_scheme()).into(),
+        );
+        if !crate::credentials::custody_machine::native_login_missing(
+            custody,
+            self.authentication_marker().is_file(),
+            CODEX_ENV_AUTH_VARS
+                .iter()
+                .any(|name| self.supplies_api_key(name)),
+        ) {
             return None;
         }
         Some(format!(
