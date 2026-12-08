@@ -1,0 +1,480 @@
+// Port of the inline test modules `expired_tail_cursor_tests` and `tests` of
+// mj-daemon/src/pollers/remote.rs and of a_remote_handle_exists_exactly_while_the_daemon_publishes_its_view
+// of mj-daemon/src/pollers/tests.rs.
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// remoteTestModule is `module_path!()` of the Rust test module.
+const remoteTestModule = "mj_daemon::pollers::remote::expired_tail_cursor_tests"
+
+// startTestDashboardAPIOn is `crate::daemon::tests::start_test_dashboard_http_api_on`:
+// the daemon's dashboard HTTP API over listener, answering for state. daemon/tests.rs
+// has no Go port yet, so a test that needs it skips with that reason.
+func startTestDashboardAPIOn(t *testing.T, state *RuntimeState, listener net.Listener) (shutdown context.CancelFunc, stopped <-chan error) {
+	t.Helper()
+	t.Skip("needs daemon/tests.rs start_test_dashboard_http_api_on (not yet ported)")
+	return nil, nil
+}
+
+// answerIdentity is `answer_identity`: the reply a fake daemon gives the
+// identity request every connection starts with.
+func answerIdentity(t *testing.T, identity client.DaemonIdentity, request client.RequestEnvelope) client.ResponseEnvelope {
+	t.Helper()
+	if _, ok := request.Action.(client.DaemonActionIdentity); !ok {
+		t.Fatalf("expected an identity request, got %T", request.Action)
+	}
+	return client.ResponseEnvelope{
+		ProtocolVersion: request.ProtocolVersion,
+		RequestID:       request.RequestID,
+		Result:          client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}),
+	}
+}
+
+// tailAPI is `tail_api`: the dashboard API for state, published as the
+// instance's API endpoint, and the identity the fake daemon protocol endpoint
+// answers with.
+func tailAPI(t *testing.T, metadata client.DaemonMetadata, state *RuntimeState) (client.DaemonIdentity, context.CancelFunc, <-chan error) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := netip.MustParseAddrPort(listener.Addr().String())
+	shutdown, stopped := startTestDashboardAPIOn(t, state, listener)
+	if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+		Address:         address,
+		Token:           "direct-test-token",
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: metadata.ProtocolVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return client.DaemonIdentity{
+		InstanceID:   metadata.InstanceID,
+		BuildVersion: metadata.BuildVersion,
+		Placement:    metadata.Placement,
+	}, shutdown, stopped
+}
+
+func writeDaemonMetadata(t *testing.T, metadata client.DaemonMetadata) {
+	t.Helper()
+	path := client.MetadataPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Hard-won: 6b12ea8ea: acknowledged alert batches were copied into every later publication.
+func TestBootstrapPollKeepsTailsAvailableAndCancelsTheOldFamilyScope(t *testing.T) {
+	const child = "MJ_TEST_RUNTIME_BOOTSTRAP_SCOPE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "bootstrap-family-scope").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	skipWhenUnported(t, func() { bootstrapPollKeepsTails(t) })
+}
+
+func bootstrapPollKeepsTails(t *testing.T) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         netip.MustParseAddrPort(listener.Addr().String()),
+		Token:           "bootstrap-scope",
+		StartedAt:       "2026-11-04T00:00:00Z",
+		BuildVersion:    "test",
+		InstanceID:      "bootstrap-scope",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+	writeDaemonMetadata(t, metadata)
+	store.InstallIsolatedTestWriter()
+	state := testRuntimeState(t)
+	initial := client.RuntimeProjection{}
+	initial.Metadata.NotificationCards = &core.SnapshotMap[string, client.NotificationCard]{}
+	if _, err := store.ReconcileNotifications(&initial); err != nil {
+		t.Fatal(err)
+	}
+	bootstrapFrame, err := state.runtimeChangesForSubagentParents(t.Context(), nil, false, map[string]struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bootstrapFrame.Kind != client.RuntimeFrameSnapshot || bootstrapFrame.Projection == nil {
+		t.Fatal("expected runtime bootstrap")
+	}
+	identity, shutdown, httpServer := tailAPI(t, metadata, state)
+	replica := controller.NewMutex(client.RuntimeBootstrap{
+		Cursor:     bootstrapFrame.Cursor,
+		Projection: *bootstrapFrame.Projection,
+	}.IntoReplica())
+	scopes := core.NewWatch(map[string]struct{}{})
+	accepted := make(chan struct{}, 1)
+	scopeRequested := make(chan struct{}, 1)
+	releaseScope := make(chan struct{}, 1)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		// Long poll, transcript tail, changed scope, then its next poll.
+		for index := range 4 {
+			stream, err := listener.Accept()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			request, err := client.ReadFrame[client.RequestEnvelope](stream)
+			if err != nil {
+				t.Error(err)
+				stream.Close()
+				return
+			}
+			if index == 2 {
+				scopeRequested <- struct{}{}
+				<-releaseScope
+			}
+			if err := client.WriteFrame(stream, answerIdentity(t, identity, request)); err != nil {
+				t.Error(err)
+			}
+			stream.Close()
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	revision := replica.Lock().Projection.Revision
+	replica.Unlock()
+	type polled struct {
+		projection client.RuntimeProjection
+		err        error
+	}
+	poll := make(chan polled, 1)
+	go func() {
+		projection, err := pollDaemonRuntime(t.Context(), replica, revision, scopes)
+		poll <- polled{projection: projection, err: err}
+	}()
+	select {
+	case <-accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first poll never reached the daemon")
+	}
+	tailCtx, cancelTail := context.WithTimeout(t.Context(), 2*time.Second)
+	tail, err := loadSessionTail(tailCtx, replica, "session")
+	cancelTail()
+	if err != nil || tail != nil {
+		t.Fatalf("pending poll must not hold the replica lock: %v %v", tail, err)
+	}
+	scopes.SendReplace(map[string]struct{}{"parent": {}})
+	select {
+	case <-scopeRequested:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the changed scope was not requested")
+	}
+	publication := client.RuntimeProjection{}
+	cards := core.SnapshotMap[string, client.NotificationCard]{}
+	holder := "child"
+	cards.Insert("parent", client.NotificationCard{
+		SinceMs: 1,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &holder,
+		Form: &client.CardForm{
+			Source:     client.CardFormSourceElicitation,
+			RaisedAtMs: 1,
+			RequestID:  "test",
+			Message:    "Caught up",
+		},
+	})
+	publication.Metadata.NotificationCards = &cards
+	if _, err := store.ReconcileNotifications(&publication); err != nil {
+		t.Fatal(err)
+	}
+	releaseScope <- struct{}{}
+	var result polled
+	select {
+	case result = <-poll:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the poll did not finish after its scope changed")
+	}
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	if got := result.projection.SubagentParents; len(got) != 1 || !containsKey(got, "parent") {
+		t.Fatalf("subagent parents = %v", got)
+	}
+	if got := len(result.projection.Metadata.AlertEvents); got != 1 {
+		t.Fatalf("alert events = %d", got)
+	}
+	if got := len(replica.Lock().Projection.Metadata.AlertEvents); got != 0 {
+		t.Fatalf("the delivered batch is moved out before cloning subsequent projections: %d", got)
+	}
+	replica.Unlock()
+	nextCtx, cancelNext := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelNext()
+	next, err := pollDaemonRuntime(nextCtx, replica, 0, scopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Metadata.AlertEvents) != 0 {
+		t.Fatalf("alert events = %v", next.Metadata.AlertEvents)
+	}
+	<-served
+	shutdown()
+	if err := <-httpServer; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func containsKey(set map[string]struct{}, key string) bool {
+	_, found := set[key]
+	return found
+}
+
+func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T) {
+	const child = "MJ_TEST_EXPIRED_SESSION_TAIL_CURSOR"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "expired-tail-cursor").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         netip.MustParseAddrPort(listener.Addr().String()),
+		Token:           "tail-cursor-test-token",
+		StartedAt:       "2026-10-05T00:00:00Z",
+		BuildVersion:    "test",
+		InstanceID:      "expired-tail-cursor",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+	writeDaemonMetadata(t, metadata)
+	store.InstallIsolatedTestWriter()
+	identity, shutdown, httpServer := tailAPI(t, metadata, testRuntimeState(t))
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		stream, err := listener.Accept()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer stream.Close()
+		request, err := client.ReadFrame[client.RequestEnvelope](stream)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := client.WriteFrame(stream, answerIdentity(t, identity, request)); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	cursor := client.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
+	replica := controller.NewMutex(client.RuntimeReplica{Cursor: &cursor})
+	_, err = loadSessionTail(t.Context(), replica, "session-7")
+	if err == nil {
+		t.Fatal("an expired cursor requires a fresh runtime snapshot")
+	}
+	if got, want := err.Error(), "the daemon no longer holds this runtime cursor"; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+	if replica.Lock().Cursor != nil {
+		t.Fatal("the replica kept its expired cursor")
+	}
+	replica.Unlock()
+	<-served
+	shutdown()
+	if err := <-httpServer; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Hard-won: eb348fefb: empty unchanged alert updates woke the dashboard on every stream revision.
+func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
+	skipWhenUnported(t, func() {
+		stateWatch := core.NewWatch(RuntimeStateUpdate{})
+		noticesWatch := core.NewWatch([]client.RuntimeNotice{})
+		state := NewFeed[RuntimeStateUpdate](NewWatchSource(stateWatch))
+		notices := NewFeed[[]client.RuntimeNotice](NewWatchSource(noticesWatch))
+		first := RuntimeStateUpdate{
+			Revision:       1,
+			WorkspaceNames: map[string]string{"w": "work"},
+		}
+		notice := client.RuntimeNotice{ID: 1, SessionID: "s", Text: "checkpoint saved"}
+		publishRuntimeState(stateWatch, first)
+		sendIfChanged(noticesWatch, []client.RuntimeNotice{notice})
+		if got, ok := state.NextReady(); !ok || got.Revision != 1 {
+			t.Fatalf("the first snapshot did not wake the surface: %v %v", got.Revision, ok)
+		}
+		if got, ok := notices.NextReady(); !ok || len(got) != 1 || got[0] != notice {
+			t.Fatalf("the first notices did not wake the surface: %v %v", got, ok)
+		}
+
+		equal := first
+		equal.Revision = 2
+		publishRuntimeState(stateWatch, equal)
+		sendIfChanged(noticesWatch, []client.RuntimeNotice{notice})
+		if _, ok := state.NextReady(); ok {
+			t.Fatal("an equal snapshot woke the surface")
+		}
+		if _, ok := notices.NextReady(); ok {
+			t.Fatal("equal notices woke the surface")
+		}
+		if got := stateWatch.Borrow().Revision; got != 2 {
+			t.Fatalf("the revision is still current: %d", got)
+		}
+
+		alerts := core.NewUnbounded[AlertBatch]()
+		previous := uint64(7)
+		metadata := client.RuntimeMetadata{AlertHighSequence: 7}
+		if err := publishAlerts(alerts, &previous, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := alerts.TryRecv(); ok {
+			t.Fatal("unchanged empty snapshots must not wake alert rendering")
+		}
+		metadata.AlertHighSequence = 8
+		metadata.AlertEvents = append(metadata.AlertEvents, client.AlertEvent{
+			Identity:     "test",
+			Sequence:     8,
+			Destination:  "s",
+			SessionTitle: "Session",
+			Text:         "Question",
+			Kind:         core.NotificationKindNeedsInput,
+		})
+		if err := publishAlerts(alerts, &previous, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		batch, ok, _ := alerts.TryRecv()
+		if !ok || batch.Sequence != 8 || len(batch.Events) != 1 {
+			t.Fatalf("batch = %v %v", batch, ok)
+		}
+		metadata.AlertEvents = nil
+		if err := publishAlerts(alerts, &previous, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := alerts.TryRecv(); ok {
+			t.Fatal("an unchanged frontier with no new events stays quiet")
+		}
+		metadata.AlertHighSequence = 9
+		if err := publishAlerts(alerts, &previous, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		batch, ok, _ = alerts.TryRecv()
+		if !ok || batch.Sequence != 9 || len(batch.Events) != 0 {
+			t.Fatalf("a frontier advance is delivered even if its event was deleted: %v %v", batch, ok)
+		}
+
+		renamed := first
+		renamed.Revision = 3
+		renamed.WorkspaceNames = map[string]string{"w": "renamed"}
+		publishRuntimeState(stateWatch, renamed)
+		if got, ok := state.NextReady(); !ok || got.WorkspaceNames["w"] != "renamed" {
+			t.Fatalf("a renamed workspace did not wake the surface: %v %v", got.WorkspaceNames, ok)
+		}
+	})
+}
+
+// I1-12: the daemon's refusal of `/clear` reached the chat as
+// "Delivery unconfirmed" and stayed pinned as an unconfirmed row.
+// Hard-won: 8bf21ad0: a final daemon relay refusal was incorrectly rendered as delivery unconfirmed and left the row stuck.
+func TestADaemonRefusalIsARejectionAndALostExchangeIsUnconfirmed(t *testing.T) {
+	refused := remoteSubmitFailure(client.DaemonRefusal{Message: "/clear requires an idle session"})
+	if refused.Unconfirmed {
+		t.Fatal("a daemon refusal was reported as unconfirmed")
+	}
+	if refused.Message != "/clear requires an idle session" {
+		t.Fatalf("message = %q", refused.Message)
+	}
+
+	unconfirmed := remoteSubmitFailure(client.DaemonRefusal{Message: "delivery unconfirmed: channel closed"})
+	if !unconfirmed.Unconfirmed {
+		t.Fatal("a refusal that says delivery is unconfirmed was reported as rejected")
+	}
+
+	lost := remoteSubmitFailure(errors.New("daemon connection reset"))
+	if !lost.Unconfirmed {
+		t.Fatal("a lost exchange was reported as rejected")
+	}
+}
+
+// A TUI handle used to need both a view from the daemon and the session in a
+// target list the dashboard derived from its records minus its own lifecycle
+// operations. A lifecycle that failed left an idle session in the list but
+// without a view, so it could never be opened again. The daemon's views are
+// now the only input: a handle exists exactly while one is published.
+// Hard-won: 8b3a7286: a failed Move left the session unopenable until relay retry timed out
+func TestARemoteHandleExistsExactlyWhileTheDaemonPublishesItsView(t *testing.T) {
+	channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(channels.Shutdown.Close)
+	wait := time.Second
+	view := func() client.ManagedSessionView {
+		return client.ManagedSessionView{Connected: true, ConnectionGeneration: 1}
+	}
+
+	if err := mirrorDaemonView(t.Context(), channels.Targets, channels.Publisher, "session-1", view()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := channels.Control.WaitForSession(t.Context(), "session-1", wait); err != nil {
+		t.Fatal(err)
+	}
+
+	mirrorDaemonRemoval(channels.Targets, "session-1")
+	deadline := time.Now().Add(wait)
+	for {
+		if _, err := channels.Control.Session(t.Context(), "session-1"); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a session the daemon stopped publishing kept its handle")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := mirrorDaemonView(t.Context(), channels.Targets, channels.Publisher, "session-1", view()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := channels.Control.WaitForSession(t.Context(), "session-1", wait); err != nil {
+		t.Fatal(err)
+	}
+}
