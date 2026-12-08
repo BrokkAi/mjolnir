@@ -56,10 +56,6 @@ type SessionMessageResponse struct {
 	// shipped child-tool result shape. It is not part of the HTTP response
 	// contract (serde skip).
 	ManagedChild bool `json:"-"`
-	// UncertainReason is why the delivery is uncertain (serde skip).
-	UncertainReason *string `json:"-"`
-	// EventKey is the mailbox event key of the delivery (serde skip).
-	EventKey *string `json:"-"`
 }
 
 // SessionMessageRequest is a message sent by the CLI or another

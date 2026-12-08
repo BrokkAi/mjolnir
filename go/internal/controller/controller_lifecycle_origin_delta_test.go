@@ -661,7 +661,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) {
 			&channels.Control,
 			attempt,
 			&previous,
-			held,
+			&held,
 			false,
 			nil,
 			false,
