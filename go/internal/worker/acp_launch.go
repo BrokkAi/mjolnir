@@ -369,6 +369,9 @@ func stdioMCPServer(server schema.McpServerStdio) schema.McpServer {
 }
 
 func projectHistoryMCP(spec *LaunchSpec) []schema.McpServer {
+	if !supportsWorkerIntegrations() {
+		return nil
+	}
 	memory := spec.ProjectMemory
 	if memory == nil || memory.MCPDelivery == core.ProjectMemoryMcpDeliveryHarnessProfile {
 		return nil

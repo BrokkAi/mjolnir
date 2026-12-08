@@ -3,8 +3,6 @@
 // Configure the build tools already used by a checkout. All generated files
 // belong to this worker; shared directories contain only tool-owned caches.
 
-//go:build unix
-
 package worker
 
 import (
@@ -170,22 +168,6 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	// PATH. Keep a single BASH_ENV owner, including its user-supplied hook.
 	environment["MJ_BUILD_TOOL_BIN"] = bin
 	return shellEnvironmentConfigureIfNeeded(core.Join(private, "shell-env"), environment)
-}
-
-// toolCacheSplitPaths is Rust's std::env::split_paths on Unix: every entry
-// between separators, the empty ones included.
-func toolCacheSplitPaths(path string) []string {
-	return strings.Split(path, string(os.PathListSeparator))
-}
-
-// toolCacheJoinPaths is Rust's std::env::join_paths on Unix.
-func toolCacheJoinPaths(entries []string) (string, error) {
-	for _, entry := range entries {
-		if strings.ContainsRune(entry, os.PathListSeparator) {
-			return "", fmt.Errorf("path segment contains separator `%c`", os.PathListSeparator)
-		}
-	}
-	return strings.Join(entries, string(os.PathListSeparator)), nil
 }
 
 // extendWritableDirectories: cache storage is writable to the harness but is

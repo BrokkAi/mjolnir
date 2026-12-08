@@ -181,6 +181,14 @@ func (l *LocalListener) Close() error { return l.inner.Close() }
 // Addr is the address the listener accepts on.
 func (l *LocalListener) Addr() net.Addr { return l.inner.Addr() }
 
+// SetUnlinkOnClose chooses whether closing a Unix domain listener removes
+// its socket file; a loopback listener has none.
+func (l *LocalListener) SetUnlinkOnClose(unlink bool) {
+	if unix, ok := l.inner.(*net.UnixListener); ok {
+		unix.SetUnlinkOnClose(unlink)
+	}
+}
+
 // Close drops the connection.
 func (p *LocalPendingConn) Close() error { return p.conn.Close() }
 

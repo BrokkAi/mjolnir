@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // workerJob is the job holding this worker process. It is never closed: the
@@ -80,4 +81,21 @@ func launchDetachedWorker(launch workerCommandLaunch) error {
 		return err
 	}
 	return writeStdout([]byte(fmt.Sprintf("%d\n", pid)))
+}
+
+// acquireRootOwner takes ownership of a worker run's root. Windows has no
+// login re-exec, so no descriptor to adopt.
+func acquireRootOwner(root string, _ *int32, _ bool) (*worker.WorkerRootOwner, error) {
+	owner, err := worker.WorkerRootOwnerAcquire(root)
+	if err != nil {
+		return nil, err
+	}
+	owner.ClearStartupRecords()
+	return owner, nil
+}
+
+// bootstrapLoginEnvironmentReexec is unreachable: bootstrapLoginEnvironment
+// returns before it on Windows, as Rust's Windows bootstrap does.
+func bootstrapLoginEnvironmentReexec(workerCommand, bool, *worker.WorkerRootOwner) error {
+	return nil
 }

@@ -3,7 +3,7 @@
 // pending future) and the finish is unreachable; it refuses a checkpoint
 // capture's checkout quiescence.
 
-//go:build unix && !linux && !darwin
+//go:build !linux && !darwin
 
 package worker
 

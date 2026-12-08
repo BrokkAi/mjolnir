@@ -10,8 +10,6 @@
 // safe and the protocol framing; the caller owns the durable queue
 // bookkeeping.
 
-//go:build unix
-
 package worker
 
 import (
@@ -25,6 +23,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -347,7 +346,7 @@ func submitPeerMailboxToParent(ctx context.Context, local *localPeer, event *cor
 
 // connectPeer connects to socket within socketIODeadline (Rust's timeout
 // around connect_peer_socket).
-func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
+func connectPeer(ctx context.Context, socket string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, socketIODeadline)
 	defer cancel()
 	return connectPeerSocket(ctx, socket)
@@ -360,7 +359,10 @@ func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
 // in-place reload reads concurrently. The alias setup runs off the caller's
 // goroutine, so ctx's deadline covers it as Rust's timeout covers its
 // spawn_blocking setup; a setup that outlives ctx removes its own directory.
-func connectPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
+func connectPeerSocket(ctx context.Context, socket string) (net.Conn, error) {
+	if runtime.GOOS == "windows" {
+		return connectPeerLocalStream(ctx, socket)
+	}
 	if len(socket) <= core.UnixSocketPathLimit() {
 		return dialPeerSocket(ctx, socket)
 	}
@@ -419,13 +421,40 @@ func makePeerSocketAlias(socket string) peerSocketAlias {
 	return peerSocketAlias{tempDir: tempDir, socket: filepath.Join(aliasDir, name)}
 }
 
-func dialPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
+func dialPeerSocket(ctx context.Context, socket string) (net.Conn, error) {
 	var dialer net.Dialer
 	stream, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
 		return nil, err
 	}
-	return stream.(*net.UnixConn), nil
+	return stream, nil
+}
+
+// connectPeerLocalStream connects to a peer's control socket through its
+// local socket descriptor, which is how Windows workers publish it (Rust:
+// the `cfg(windows)` connect_peer_socket). The connect cannot be cancelled,
+// so one that outlives ctx closes its stream.
+func connectPeerLocalStream(ctx context.Context, socket string) (net.Conn, error) {
+	type result struct {
+		stream net.Conn
+		err    error
+	}
+	connected := make(chan result, 1)
+	go func() {
+		stream, err := core.ConnectLocalStream(socket)
+		connected <- result{stream, err}
+	}()
+	select {
+	case outcome := <-connected:
+		return outcome.stream, outcome.err
+	case <-ctx.Done():
+		go func() {
+			if outcome := <-connected; outcome.stream != nil {
+				_ = outcome.stream.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func canonicalColocatedID(targetID string) (string, bool) {

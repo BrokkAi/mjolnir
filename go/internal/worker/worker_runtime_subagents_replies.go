@@ -2,8 +2,6 @@
 
 // Full replies are private data; the queue publishes only compact receipts.
 
-//go:build unix
-
 package worker
 
 import (

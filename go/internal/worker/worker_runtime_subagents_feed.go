@@ -2,8 +2,6 @@
 
 // Per-connection replication. The durable queue remains the only work owner.
 
-//go:build unix
-
 package worker
 
 import (

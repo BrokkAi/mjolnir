@@ -3,8 +3,6 @@
 // Worker-owned utility service. Lifecycle wiring is added by the launch
 // layer.
 
-//go:build unix
-
 package worker
 
 import (
@@ -410,7 +408,7 @@ func (g *utilMCPControllerGuard) Shutdown() {
 // stops it and removes its socket.
 type UtilMCPShutdownGuard struct {
 	service  *utilMCPService
-	listener *net.UnixListener
+	listener *core.LocalListener
 	stopped  chan struct{}
 	// socket removes the socket's filesystem entry when dropped.
 	socket *core.SocketGuard
@@ -460,7 +458,7 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	listener, socket, err := core.BindOwnedUnixListener(path)
+	listener, socket, err := core.BindOwnedLocalListener(path)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +483,7 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 		var clients sync.WaitGroup
 		defer clients.Wait()
 		for {
-			stream, err := listener.AcceptUnix()
+			pending, err := listener.AcceptPending()
 			if err != nil {
 				if ctx.Err() == nil {
 					slog.Error("utility accept failed", "error", err)
@@ -495,6 +493,11 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 			clients.Add(1)
 			go func() {
 				defer clients.Done()
+				stream, err := pending.Finish()
+				if err != nil {
+					slog.Warn("utility socket authentication failed", "error", err)
+					return
+				}
 				if err := serveUtilMCPClient(ctx, service, stream); err != nil {
 					slog.Warn("utility RPC failed", "error", err)
 				}
@@ -506,7 +509,7 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 
 // serveUtilMCPClient answers one JSON-line request. The service's
 // cancellation drops the connection, as aborting Rust's client task does.
-func serveUtilMCPClient(ctx context.Context, service *utilMCPService, stream *net.UnixConn) error {
+func serveUtilMCPClient(ctx context.Context, service *utilMCPService, stream net.Conn) error {
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()

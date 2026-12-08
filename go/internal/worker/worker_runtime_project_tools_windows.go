@@ -1,4 +1,6 @@
-// Port of mj-worker/src/worker_runtime/project_tools_windows.rs.
+// Port of mj-worker/src/worker_runtime/project_tools_windows.rs and the
+// `cfg(windows)` prepare_project_tools of
+// mj-worker/src/worker_runtime/unix.rs.
 
 // Windows workers run no project tools: the launch's recipe roots are
 // removed from the environment and nothing installs.
@@ -17,24 +19,32 @@ import (
 // carries nothing here.
 type projectToolsInstall struct{}
 
-// projectToolsBackgroundInstall is the background install task; there is
-// nothing to run or stop here.
-type projectToolsBackgroundInstall struct{}
+// backgroundInstall is the background install task; there is nothing to run
+// or stop here.
+type backgroundInstall struct{}
 
 // projectToolsTakeRoots removes the project tools roots from environment and
 // reports none.
-func projectToolsTakeRoots(environment map[string]string) ([]string, bool) {
+func projectToolsTakeRoots(environment map[string]string) (*[]string, error) {
 	delete(environment, core.SessionProjectToolsRoots)
-	return nil, false
+	return nil, nil
 }
 
 // projectToolsApplyEnvironment changes nothing.
 func projectToolsApplyEnvironment(map[string]string, []string, *string) error { return nil }
 
-// spawnProjectToolsBackgroundInstall starts nothing.
-func spawnProjectToolsBackgroundInstall(projectToolsInstall, string, *RelayCell) projectToolsBackgroundInstall {
-	return projectToolsBackgroundInstall{}
+// backgroundInstallSpawn starts nothing.
+func backgroundInstallSpawn(projectToolsInstall, string, *RelayCell) *backgroundInstall {
+	return &backgroundInstall{}
 }
 
 // stop has nothing to stop.
-func (projectToolsBackgroundInstall) stop(context.Context) {}
+func (*backgroundInstall) stop(context.Context) {}
+
+// Release has nothing to cancel.
+func (*backgroundInstall) Release() {}
+
+// prepareProjectTools reports that no project tools environment was applied.
+func prepareProjectTools(context.Context, string, []string, *core.WorkerLaunchConfig, map[string]string, *core.Watch[preparationSnapshot], *RelayCell) (bool, *projectToolsInstall, error) {
+	return false, nil, nil
+}

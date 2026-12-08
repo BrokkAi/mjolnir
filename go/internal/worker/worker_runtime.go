@@ -2,9 +2,9 @@
 
 // Target-side daemon and stdio proxy for the durable ACP relay protocol.
 //
-// The `cfg(not(unix))` stubs live in worker_runtime_other.go. The Unix
-// runtime itself (run_daemon, proxy, the supervisor) is worker_runtime_unix.go
-// and its submodules.
+// The runtime itself (run_daemon, proxy, the supervisor) is
+// worker_runtime_unix.go and its submodules, which build on every platform as
+// Rust's do; the Windows stubs are in worker_runtime_windows.go.
 
 package worker
 
@@ -18,6 +18,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,12 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// supportsWorkerIntegrations is whether the worker serves its utility,
+// sub-agent and project-history integrations: Unix workers only.
+func supportsWorkerIntegrations() bool {
+	return runtime.GOOS != "windows"
+}
 
 // RecordStartupStep records which startup step this worker is on, in
 // `worker-startup.json` in the worker root.
