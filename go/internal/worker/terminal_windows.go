@@ -1,6 +1,6 @@
 // Port of the `cfg(not(unix))` parts of mj-worker/src/terminal.rs.
 
-//go:build !unix
+//go:build windows
 
 package worker
 

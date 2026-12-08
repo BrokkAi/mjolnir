@@ -3,8 +3,6 @@
 // Kimi's background tasks, native agents, turn usage and turn failures are
 // read from its wire journal, which trails the ACP prompt response.
 
-//go:build unix
-
 package worker
 
 import (

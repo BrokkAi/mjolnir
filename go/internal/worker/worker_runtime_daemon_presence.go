@@ -13,8 +13,6 @@
 // wake reads that one state machine, so two callers can never disagree about
 // the daemon.
 
-//go:build unix
-
 package worker
 
 import (

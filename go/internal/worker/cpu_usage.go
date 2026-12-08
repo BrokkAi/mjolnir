@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -110,6 +111,12 @@ type cpuRead struct {
 // supervises it. It publishes a cpuRead to sender every ten seconds until
 // ctx ends.
 func sampleCpu(ctx context.Context, sender *core.Watch[cpuRead], accounting core.CpuAccountingMode) {
+	if runtime.GOOS == "windows" {
+		// Windows workers measure nothing: report no usage and wait.
+		sender.SendReplace(cpuRead{})
+		<-ctx.Done()
+		return
+	}
 	scope := core.CpuSampleScopeProcessTree
 	if !accounting.IsProcessTree() {
 		scope = core.CpuSampleScopeContainer

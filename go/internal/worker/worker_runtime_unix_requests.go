@@ -4,8 +4,6 @@
 // capture, elicitation answers, background-task stops, credentials, skills
 // and project memory, and the framing of every response.
 
-//go:build unix
-
 package worker
 
 import (
@@ -23,7 +21,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1636,41 +1633,27 @@ func writeLoggedResponse(writer io.Writer, response *core.RelayResponseEnvelope,
 
 // tryWriteLoggedResponse writes a response without waiting for the peer:
 // false when the socket's buffer filled before the frame was written, which
-// the peer's backpressure causes (Rust: UnixStream::try_write).
-func tryWriteLoggedResponse(stream *net.UnixConn, response *core.RelayResponseEnvelope, sessionID, operation string) (bool, error) {
+// the peer's backpressure causes (Rust: LocalWriteHalf::try_write).
+func tryWriteLoggedResponse(stream net.Conn, response *core.RelayResponseEnvelope, sessionID, operation string) (bool, error) {
 	logResponseError(response, sessionID, operation)
 	encoded, err := encodeResponse(response)
 	if err != nil {
 		return false, err
 	}
-	raw, err := stream.SyscallConn()
-	if err != nil {
-		return false, err
-	}
 	written := 0
 	for written < len(encoded) {
-		var count int
-		var writeErr error
-		if err := raw.Write(func(fd uintptr) bool {
-			count, writeErr = syscall.Write(int(fd), encoded[written:])
-			// One attempt: a full buffer is the caller's to report, not
-			// this call's to wait out.
-			return true
-		}); err != nil {
-			return false, err
-		}
+		count, err := tryWriteStream(stream, encoded[written:])
 		switch {
-		case writeErr == nil && count == 0:
+		case err == nil && count == 0:
 			return false, fmt.Errorf("peer closed relay connection before accepting %s reply", operation)
-		case writeErr == nil:
+		case err == nil:
 			written += count
-		case errors.Is(writeErr, syscall.EINTR):
-		case errors.Is(writeErr, syscall.EAGAIN):
+		case errors.Is(err, errStreamWouldBlock):
 			slog.Warn("relay reply blocked by peer", "session_id", sessionID, "operation", operation,
 				"request_id", response.RequestID, "written", written, "total", len(encoded))
 			return false, nil
 		default:
-			return false, writeErr
+			return false, err
 		}
 	}
 	return true, nil

@@ -1,4 +1,5 @@
-// Port of mj-worker/src/worker_runtime/project_tools.rs.
+// Port of mj-worker/src/worker_runtime/project_tools.rs and the unix
+// `prepare_project_tools` of mj-worker/src/worker_runtime/unix.rs.
 
 // Container project recipes run after clone; failures remain repairable
 // in-session.
@@ -573,4 +574,97 @@ func (b *backgroundInstall) stop(ctx context.Context) {
 // Release is Rust's Drop: it cancels the installation without waiting.
 func (b *backgroundInstall) Release() {
 	b.cancel()
+}
+
+// prepareProjectTools is the fast part of project tools. Whatever mise
+// reports missing is installed by the returned projectToolsInstall in the background;
+// the agent has already been told, so the harness starts at once. Returns
+// whether the project tools environment was applied.
+func prepareProjectTools(ctx context.Context, root string, roots []string, config *core.WorkerLaunchConfig, baseEnvironment map[string]string, status *core.Watch[preparationSnapshot], relay *RelayCell) (bool, *projectToolsInstall, error) {
+	environment := maps.Clone(baseEnvironment)
+	if environment == nil {
+		environment = map[string]string{}
+	}
+	maps.Copy(environment, config.Environment)
+	applied := false
+	install, err := func() (*projectToolsInstall, error) {
+		recipes, err := projectToolsRecipeRoots(ctx, roots)
+		if err != nil {
+			return nil, err
+		}
+		if len(recipes) == 0 {
+			// Without a recipe the image's own environment (its Rust homes,
+			// PATH and tools) is left exactly as it was.
+			return nil, nil
+		}
+		if err := projectToolsApplyEnvironment(environment, roots, nil); err != nil {
+			return nil, err
+		}
+		config.Environment = maps.Clone(environment)
+		applied = true
+		if status == nil {
+			if gate, ok := ctx.Value(activePreparationKey{}).(*preparationGate); ok {
+				gate.setStep("project tools", time.Now())
+			}
+			// The running worker already owns any install in progress.
+			// Resolve the same mise runtime and PATH without starting
+			// another install.
+			mise, err := harnessinstall.EnsureMiseRuntime(ctx, environment)
+			if err != nil {
+				return nil, err
+			}
+			if err := projectToolsApplyEnvironment(environment, roots, &mise); err != nil {
+				return nil, err
+			}
+			config.Environment = environment
+			return nil, nil
+		}
+		snapshot := status.Borrow()
+		snapshot.state = core.HarnessPreparationPreparing{Step: "Install project tools", SinceMs: time.Now().UnixMilli()}
+		// Planning has no bound of its own; its threads get a local step's.
+		snapshot.stepDeadline = time.Now().Add(localPreparationStepTimeout)
+		status.SendReplace(snapshot)
+		if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
+			RecordStartupStep(root, "Install project tools")
+			return struct{}{}
+		}).Join(ctx); err != nil {
+			return nil, fmt.Errorf("record project tools startup step: %w", err)
+		}
+		// Installing mise itself (when the image has none) and asking what is
+		// missing are short; the installation proper runs after the harness
+		// starts. The preparation owner cancels this on close.
+		install, err := projectToolsPlan(ctx, root, recipes, environment)
+		if err != nil {
+			return nil, err
+		}
+		config.Environment = maps.Clone(environment)
+		if install != nil {
+			if err := install.tellAgentStarted(relay); err != nil {
+				return nil, err
+			}
+		}
+		return install, nil
+	}()
+	if err != nil {
+		logPath := filepath.Join(root, projectToolsLogFile)
+		message := fmt.Sprintf("Project tools preparation failed: %s. See %s. The session will continue.", err, logPath)
+		log, openErr := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
+		if openErr != nil {
+			slog.Warn("open project tools failure log", "error", openErr)
+		} else {
+			if _, err := log.WriteString(message + "\n"); err != nil {
+				slog.Warn("write project tools failure log", "error", err)
+			}
+			_ = log.Close()
+		}
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: message})
+		})
+		if err != nil {
+			return false, nil, err
+		}
+		install = nil
+	}
+	return applied, install, nil
 }

@@ -3,8 +3,6 @@
 // The session-owned GitHub CLI and slopcop wrappers and the worker-owned Git
 // configuration the harness process tree reads.
 
-//go:build unix
-
 package worker
 
 import (

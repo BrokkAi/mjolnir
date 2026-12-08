@@ -86,32 +86,104 @@ func (s *SharedSnapshot[T]) UnmarshalJSON(data []byte) error {
 // It serializes as a JSON object (serde transparent). The zero value is an
 // empty map.
 type SnapshotMap[K cmp.Ordered, V any] struct {
-	// nil is the only empty map, so empty maps stay reflect.DeepEqual. A
+	// Preserve type separation without changing size or comparability.
+	_ [0]*K
+	_ [0]*V
+
+	// A nil tree field is the only empty map, so empty maps stay reflect.DeepEqual. A
 	// tree is never edited in place: each edit replaces it with a new tree
 	// that shares every untouched node, so other copies of the map keep
 	// seeing their own snapshot. reflect.DeepEqual sees the tree's shape,
 	// which depends on edit history once a map outgrows one 32-record leaf;
 	// compare maps with Equal.
-	tree *immutable.SortedMap[K, *V]
+	tree snapshotTree
 }
 
-// settled holds tree, or nil when it is empty.
-func settled[K cmp.Ordered, V any](tree *immutable.SortedMap[K, *V]) *immutable.SortedMap[K, *V] {
-	if tree == nil || tree.Len() == 0 {
-		return nil
+// The opaque any fields keep immutable's concrete types out of export data.
+// Every noinline below prevents cross-package inlining from reintroducing those
+// types into downstream archives. TestSnapshotMapDoesNotLeakImmutableIntoDownstreamArchive
+// guards both requirements.
+// snapshotTree owns the sole instantiation of the persistent tree.
+type snapshotTree struct {
+	tree any
+}
+type snapshotBuilder struct {
+	builder any
+}
+type snapshotIterator struct {
+	iterator any
+}
+
+//go:noinline
+func (t snapshotTree) Len() int { return t.tree.(*immutable.SortedMap[any, any]).Len() }
+
+//go:noinline
+func (t snapshotTree) Get(key any) (any, bool) {
+	return t.tree.(*immutable.SortedMap[any, any]).Get(key)
+}
+
+//go:noinline
+func (t snapshotTree) Set(key, value any) snapshotTree {
+	return snapshotTree{t.tree.(*immutable.SortedMap[any, any]).Set(key, value)}
+}
+
+//go:noinline
+func (t snapshotTree) Delete(key any) snapshotTree {
+	return settled(snapshotTree{t.tree.(*immutable.SortedMap[any, any]).Delete(key)})
+}
+
+//go:noinline
+func (t snapshotTree) Iterator() snapshotIterator {
+	return snapshotIterator{t.tree.(*immutable.SortedMap[any, any]).Iterator()}
+}
+
+//go:noinline
+func (i snapshotIterator) Next() (any, any, bool) {
+	return i.iterator.(*immutable.SortedMapIterator[any, any]).Next()
+}
+
+//go:noinline
+func (i snapshotIterator) Seek(key any) {
+	i.iterator.(*immutable.SortedMapIterator[any, any]).Seek(key)
+}
+
+//go:noinline
+func (i snapshotIterator) Done() bool {
+	return i.iterator.(*immutable.SortedMapIterator[any, any]).Done()
+}
+
+//go:noinline
+func (b snapshotBuilder) Set(key, value any) {
+	b.builder.(*immutable.SortedMapBuilder[any, any]).Set(key, value)
+}
+
+//go:noinline
+func (b snapshotBuilder) Map() snapshotTree {
+	return settled(snapshotTree{b.builder.(*immutable.SortedMapBuilder[any, any]).Map()})
+}
+func settled(tree snapshotTree) snapshotTree {
+	if tree.tree == nil || tree.Len() == 0 {
+		return snapshotTree{}
 	}
 	return tree
 }
 
-// snapshotKeyOrder orders keys as cmp.Compare does. The library's default
-// comparer dispatches on the key's dynamic type, and through reflection for
-// named types such as identifiers.
 type snapshotKeyOrder[K cmp.Ordered] struct{}
 
-func (snapshotKeyOrder[K]) Compare(a, b K) int { return cmp.Compare(a, b) }
+func (snapshotKeyOrder[K]) Compare(a, b any) int { return cmp.Compare(a.(K), b.(K)) }
+func newSnapshotTreeBuilder[K cmp.Ordered]() snapshotBuilder {
+	return makeSnapshotBuilder(snapshotKeyOrder[K]{})
+}
 
-func newSnapshotTreeBuilder[K cmp.Ordered, V any]() *immutable.SortedMapBuilder[K, *V] {
-	return immutable.NewSortedMapBuilder[K, *V](snapshotKeyOrder[K]{})
+//go:noinline
+func makeSnapshotBuilder(order interface{ Compare(any, any) int }) snapshotBuilder {
+	return snapshotBuilder{immutable.NewSortedMapBuilder[any, any](order)}
+}
+func newSnapshotTree[K cmp.Ordered]() snapshotTree { return makeSnapshotTree(snapshotKeyOrder[K]{}) }
+
+//go:noinline
+func makeSnapshotTree(order interface{ Compare(any, any) int }) snapshotTree {
+	return snapshotTree{immutable.NewSortedMap[any, any](order)}
 }
 
 func NewSnapshotMap[K cmp.Ordered, V any]() SnapshotMap[K, V] {
@@ -127,22 +199,26 @@ func CollectSnapshotMap[K cmp.Ordered, V any](pairs iter.Seq2[K, V]) SnapshotMap
 }
 
 func (m SnapshotMap[K, V]) lookup(key K) (*V, bool) {
-	if m.tree == nil {
+	if m.tree.tree == nil {
 		return nil, false
 	}
-	return m.tree.Get(key)
+	value, ok := m.tree.Get(key)
+	if !ok {
+		return nil, false
+	}
+	return value.(*V), true
 }
 
 func (m *SnapshotMap[K, V]) store(key K, value *V) {
-	if m.tree == nil {
-		m.tree = immutable.NewSortedMap[K, *V](snapshotKeyOrder[K]{})
+	if m.tree.tree == nil {
+		m.tree = newSnapshotTree[K]()
 	}
 	m.tree = m.tree.Set(key, value)
 }
 
 // snapshotCursor walks a tree in key order, holding the current entry.
 type snapshotCursor[K cmp.Ordered, V any] struct {
-	entries *immutable.SortedMapIterator[K, *V]
+	entries snapshotIterator
 	key     K
 	value   *V
 	ok      bool
@@ -150,7 +226,7 @@ type snapshotCursor[K cmp.Ordered, V any] struct {
 
 func (m SnapshotMap[K, V]) cursor() *snapshotCursor[K, V] {
 	c := &snapshotCursor[K, V]{}
-	if m.tree != nil {
+	if m.tree.tree != nil {
 		c.entries = m.tree.Iterator()
 	}
 	c.advance()
@@ -158,15 +234,19 @@ func (m SnapshotMap[K, V]) cursor() *snapshotCursor[K, V] {
 }
 
 func (c *snapshotCursor[K, V]) advance() {
-	if c.entries == nil {
+	if c.entries.iterator == nil {
 		c.ok = false
 		return
 	}
-	c.key, c.value, c.ok = c.entries.Next()
+	key, value, ok := c.entries.Next()
+	c.ok = ok
+	if ok {
+		c.key, c.value = key.(K), value.(*V)
+	}
 }
 
 func (m SnapshotMap[K, V]) Len() int {
-	if m.tree == nil {
+	if m.tree.tree == nil {
 		return 0
 	}
 	return m.tree.Len()
@@ -240,12 +320,12 @@ func (m *SnapshotMap[K, V]) RemoveShared(key K) *V {
 	if !ok {
 		return nil
 	}
-	m.tree = settled(m.tree.Delete(key))
+	m.tree = m.tree.Delete(key)
 	return previous
 }
 
 func (m *SnapshotMap[K, V]) Clear() {
-	m.tree = nil
+	m.tree = snapshotTree{}
 }
 
 // All yields every key and its shared record in key order. Callers must not
@@ -383,24 +463,24 @@ func (m *SnapshotMap[K, V]) CopyEntry(source SnapshotMap[K, V], key K, keep bool
 // Filtered selects a smaller view while sharing the retained records'
 // contents.
 func (m SnapshotMap[K, V]) Filtered(keep func(K, *V) bool) SnapshotMap[K, V] {
-	filtered := newSnapshotTreeBuilder[K, V]()
+	filtered := newSnapshotTreeBuilder[K]()
 	for key, value := range m.All() {
 		if keep(key, value) {
 			filtered.Set(key, value)
 		}
 	}
-	return SnapshotMap[K, V]{tree: settled(filtered.Map())}
+	return SnapshotMap[K, V]{tree: filtered.Map()}
 }
 
 // Extend inserts every pair.
 func (m *SnapshotMap[K, V]) Extend(pairs iter.Seq2[K, V]) {
 	if m.IsEmpty() {
 		// Nothing else holds a fresh tree, so it may be built in place.
-		fresh := newSnapshotTreeBuilder[K, V]()
+		fresh := newSnapshotTreeBuilder[K]()
 		for key, value := range pairs {
 			fresh.Set(key, &value)
 		}
-		m.tree = settled(fresh.Map())
+		m.tree = fresh.Map()
 		return
 	}
 	for key, value := range pairs {
@@ -465,11 +545,11 @@ func (m *SnapshotMap[K, V]) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return err
 	}
-	tree := newSnapshotTreeBuilder[K, V]()
+	tree := newSnapshotTreeBuilder[K]()
 	for key, value := range entries {
 		tree.Set(key, value)
 	}
-	m.tree = settled(tree.Map())
+	m.tree = tree.Map()
 	return nil
 }
 
@@ -478,14 +558,14 @@ func (m *SnapshotMap[K, V]) UnmarshalJSON(data []byte) error {
 // map).
 func SnapshotMapKeysWithPrefix[V any](m SnapshotMap[string, V], prefix string) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		if m.tree == nil {
+		if m.tree.tree == nil {
 			return
 		}
 		entries := m.tree.Iterator()
 		entries.Seek(prefix)
 		for !entries.Done() {
 			key, _, _ := entries.Next()
-			if !strings.HasPrefix(key, prefix) || !yield(key) {
+			if !strings.HasPrefix(key.(string), prefix) || !yield(key.(string)) {
 				return
 			}
 		}

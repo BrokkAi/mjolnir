@@ -1,7 +1,5 @@
 // Port of mj-worker/src/worker_runtime/util_mcp/cron.rs.
 
-//go:build unix
-
 package worker
 
 import (

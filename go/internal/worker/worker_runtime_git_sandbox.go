@@ -11,8 +11,6 @@
 // code outside the sandbox. Only session-private staged configuration is
 // edited.
 
-//go:build unix
-
 package worker
 
 import (

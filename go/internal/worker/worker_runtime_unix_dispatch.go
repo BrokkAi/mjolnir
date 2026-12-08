@@ -3,8 +3,6 @@
 // The relay coordinator: it records the ACP runtime's events into the
 // durable relay and dispatches claimed commands to the runtime.
 
-//go:build unix
-
 package worker
 
 import (

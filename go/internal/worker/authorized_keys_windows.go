@@ -1,7 +1,7 @@
 // Port of mj-worker/src/authorized_keys.rs: elsewhere the file modes and
 // the `flock` do not apply, as in Rust's `#[cfg(not(unix))]` branches.
 
-//go:build !unix
+//go:build windows
 
 package worker
 

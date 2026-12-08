@@ -5435,8 +5435,9 @@ func TestClosedRelayStaysAttachableAfterTheAcpRuntimeStops(t *testing.T) {
 	relay := newTestRelayCell(t, durable)
 
 	socket := filepath.Join(temp, "closed-relay.sock")
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	listener, socketGuard, err := core.BindOwnedLocalListener(socket)
 	runtimeRelayMust(t, err)
+	defer socketGuard.Drop()
 	wake := runtimeRelayDroppedWake()
 	fatal, fatalReceiver := fatalReports()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -5444,7 +5445,7 @@ func TestClosedRelayStaysAttachableAfterTheAcpRuntimeStops(t *testing.T) {
 	terminal := core.Spawn(func() error {
 		return serveTerminalRelay(ctx, listener, relay, wake, testCredentials(), defaultConnectionRuntime(), fatal, fatalReceiver)
 	})
-	stream, err := net.Dial("unix", socket)
+	stream, err := core.ConnectLocalStream(socket)
 	runtimeRelayMust(t, err)
 	defer stream.Close()
 	response := runtimeRelayExchange(t, bufio.NewReader(stream), stream, core.RelayRequestEnvelope{
