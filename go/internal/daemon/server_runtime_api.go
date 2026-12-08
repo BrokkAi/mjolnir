@@ -2671,16 +2671,61 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 
 // Whether a session in this state may have a worker running its turn.
 func recordMayBeRunning(state core.SessionState) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs record_may_be_running")
+	switch state {
+	case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
+		return true
+	}
+	return false
 }
 
 func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (map[string]any, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs pending_spawn_entries")
+	type spawnRequest struct {
+		id       string
+		taskName string
+	}
+	var requests []spawnRequest
+	if snapshot != nil {
+		for _, request := range *snapshot.SubagentRequests.Get() {
+			switch action := request.Action.(type) {
+			case core.SubagentToolActionSpawn:
+				requests = append(requests, spawnRequest{request.RequestID, action.TaskName})
+			case core.SubagentToolActionSpawnOrchestrator:
+				requests = append(requests, spawnRequest{request.RequestID, action.TaskName})
+			}
+		}
+	}
+	if len(requests) == 0 {
+		return map[string]any{}, nil
+	}
+	return apiBlocking(ctx, "read pending spawns", func() (map[string]any, error) {
+		pending := map[string]any{}
+		for _, request := range requests {
+			entry := jsonvalue.Object{
+				{Key: "request_id", Value: request.id},
+				{Key: "task_name", Value: request.taskName},
+				{Key: "status", Value: "pending_registration"},
+			}
+			if _, stored, err := store.LoadDelegation(parent, request.id); err != nil {
+				return nil, err
+			} else if stored != nil {
+				if !stored.Result.IsError {
+					continue
+				}
+				entry.Set("status", "failed")
+				entry.Set("error", stored.Result.Message)
+			}
+			pending[request.id] = entry
+		}
+		return pending, nil
+	})
 }
 
 // The liveness a connected worker view publishes; without one it is unknown.
 func livenessOf(view *client.ManagedSessionView) core.Liveness {
-	panic("unported: mj-daemon/src/server_runtime/api.rs liveness_of")
+	if view != nil && view.Connected && view.Snapshot != nil {
+		return core.Liveness{Known: true, Liveness: view.Snapshot.Operational.Get().WorkLiveness}
+	}
+	return core.Liveness{Known: false}
 }
 
 // Lists profiles that could not be checked, each with its reason.
@@ -2688,7 +2733,11 @@ func formatUnavailableReasons(unavailable []struct {
 	V0 string
 	V1 string
 }) string {
-	panic("unported: mj-daemon/src/server_runtime/api.rs format_unavailable_reasons")
+	parts := make([]string, 0, len(unavailable))
+	for _, entry := range unavailable {
+		parts = append(parts, fmt.Sprintf("%s (%s)", entry.V0, entry.V1))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // Whether the parent turn that received a child's report has ended: the
@@ -2697,7 +2746,16 @@ func formatUnavailableReasons(unavailable []struct {
 // that is idle with the event delivered ended the turn it was delivered in;
 // one with the event still waiting is about to run it.
 func reportTurnEnded(key string, acceptedOrdinal *uint64, parent *core.ManagedSessionSnapshot) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs report_turn_ended")
+	if acceptedOrdinal == nil || parent == nil {
+		return false
+	}
+	operational := parent.Operational.Get()
+	_, idle := parent.Materialized.Execution.(core.MaterializedExecutionStateIdle)
+	return operational.LatestOrdinal >= *acceptedOrdinal &&
+		!slices.Contains(operational.UndeliveredMailboxEventKeys, key) &&
+		idle &&
+		parent.Materialized.ActiveTurn == nil &&
+		len(parent.Materialized.QueuedPrompts) == 0
 }
 
 // What a child owes before its report can go to the parent, after the prompt
@@ -2738,7 +2796,46 @@ func (ReportNudgeHolding) isReportNudge()      {}
 // Every worker's oracle path heads a report "answered" only for the state
 // `completed`, so the notice carries the question's outcome as its state.
 func failedDeliveryNotice(inputs *inputProgress, child *notificationChildSnapshot, failed *failedDelivery) (store.FailedDeliveryNotice, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs failed_delivery_notice")
+	id := child.relation.ChildSessionID
+	if child.relation.Kind == core.SubagentKindOracle {
+		entry := jsonvalue.Object{
+			{Key: "oracle", Value: true},
+			{Key: "child_session_id", Value: id},
+			{Key: "task_name", Value: child.relation.TaskName},
+			{Key: "state", Value: "not-delivered"},
+			{Key: "finished", Value: false},
+			{Key: "failure", Value: jsonvalue.Object{
+				{Key: "kind", Value: "question_not_delivered"},
+				{Key: "summary", Value: fmt.Sprintf("Your question was not delivered: %s. Ask again with ask_oracle.", strings.TrimRight(failed.Error, "."))},
+			}},
+			{Key: "message_deliveries", Value: []any{failed.Delivery}},
+			{Key: "output", Value: nil},
+			{Key: "report_dir", Value: nil},
+		}
+		report, err := finishedReportOf(&entry)
+		if err != nil {
+			return store.FailedDeliveryNotice{}, err
+		}
+		return store.FailedDeliveryNotice{RequestID: failed.RequestID, Report: report}, nil
+	}
+	entry := &jsonvalue.Object{
+		{Key: "child_session_id", Value: id},
+		{Key: "child_name", Value: liveChildName(child.record, child.relation.TaskName)},
+		{Key: "task_name", Value: child.relation.TaskName},
+		{Key: "state", Value: child.state},
+		{Key: "finished", Value: false},
+		{Key: "message_deliveries", Value: []any{failed.Delivery}},
+		{Key: "output", Value: nil},
+		{Key: "report_dir", Value: nil},
+	}
+	inputs.AnnotatePending(id, entry)
+	markParked(entry, child.record)
+	markPromptable(entry, child.state, &child.progress, child.record)
+	report, err := finishedReportOf(entry)
+	if err != nil {
+		return store.FailedDeliveryNotice{}, err
+	}
+	return store.FailedDeliveryNotice{RequestID: failed.RequestID, Report: report}, nil
 }
 
 // What makes a child's finish new for its parent. A failed message delivery
@@ -2746,7 +2843,20 @@ func failedDeliveryNotice(inputs *inputProgress, child *notificationChildSnapsho
 // notice of its own (#1459), so a failure never hides, moves or repeats a
 // finish.
 func finishIdentity(state string, output *string, progress *childProgress) core.SubagentFinishIdentity {
-	panic("unported: mj-daemon/src/server_runtime/api.rs finish_identity")
+	if progress.wakeError == nil && progress.FinishedSpan != nil {
+		return core.SubagentFinishIdentity{
+			Kind:             core.SubagentFinishIdentityTurn,
+			StartPosition:    progress.FinishedSpan.V0,
+			CompletedOrdinal: progress.FinishedSpan.V1,
+			State:            state,
+		}
+	}
+	return core.SubagentFinishIdentity{
+		Kind:                 core.SubagentFinishIdentityTerminal,
+		State:                state,
+		Detail:               output,
+		LastCompletedOrdinal: progress.LastCompletedOrdinal,
+	}
 }
 
 // Classify a child session and choose the output its parent reads.
@@ -2768,14 +2878,165 @@ func finishIdentity(state string, output *string, progress *childProgress) core.
 // trees inside one container (#1087). This is the projection the daemon's own
 // viewer applies, down to leaving a record that already says `Stopped` alone.
 func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, finishedTurnMessage *string, closing bool, progress *childProgress) (string, *string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs subagent_status")
+	// A close the daemon admitted owns this child until it finishes, the same
+	// rule `resolve_wait` applies to a session-level wait: a close ends
+	// nothing. It is read before anything else for the same reason it is there,
+	// so a child that had finished — or had failed to start — is not reported
+	// as something the parent is done with while its teardown is still running.
+	// A record that already settled to `Stopped` is left alone, exactly as the
+	// daemon's viewer projection leaves it.
+	if record != nil && record.State == core.SessionStateStartupCleanup {
+		return "stopping", record.LastError, false
+	}
+	if closing && record != nil && record.State != core.SessionStateStopped {
+		return "stopping", nil, false
+	}
+	// A closed child is stopped, whatever its first prompt did. The close
+	// cleared the launch failure from the record, so a failed first prompt's
+	// message would otherwise replace it, keep the child `error`, and reach
+	// the parent as a second failure (#1321). A stopped record that holds an
+	// error is a failed resume, which still reports below.
+	if record != nil && record.IsCleanlyStopped() {
+		return "stopped", nil, true
+	}
+	// A record that failed to start holds the cause; the follow-up's own
+	// message only says that the session would not take a prompt, which is
+	// the symptom. Prefer the cause when there is one, and keep the follow-up
+	// message for a session whose record is fine and whose first prompt or
+	// selector was the thing that failed.
+	var recordedCause *string
+	if record != nil && record.State == core.SessionStateError {
+		recordedCause = record.LastError
+	}
+	if failed, ok := start.(sessionruntime.StartStatusFailed); ok {
+		cause := failed.Message
+		if recordedCause != nil {
+			cause = *recordedCause
+		}
+		return "error", &cause, true
+	}
+	// A failed wake owns the output even when an earlier turn delivered a report.
+	if record != nil && record.State == core.SessionStateParked && progress.wakeError != nil {
+		if state, reason, found := childStateFailureOutput(progress.state); found {
+			return state, &reason, true
+		}
+	}
+	_, startPending := start.(sessionruntime.StartStatusPending)
+	var lifecycle *core.SessionState
+	if record != nil {
+		lifecycle = &record.State
+	}
+	// A parked child's worker was stopped only once it was idle, and nothing
+	// can move its stored projection until it is started again, so it is
+	// idle whatever that projection last said.
+	idle := func(summary *core.MaterializedSessionSummary) bool {
+		_, executionIdle := summary.Execution.(core.MaterializedExecutionStateIdle)
+		return (lifecycle != nil && *lifecycle == core.SessionStateParked) || executionIdle
+	}
+	if lifecycle != nil {
+		switch *lifecycle {
+		case core.SessionStateError:
+			return "error", recordedCause, true
+		case core.SessionStateLost:
+			return "lost", nil, true
+		case core.SessionStateStopped, core.SessionStateDestroyedWithDataLoss:
+			return "stopped", nil, true
+		case core.SessionStateClosing, core.SessionStateDestroying:
+			return "stopping", nil, false
+		case core.SessionStateProvisioning:
+			if summary == nil || startPending {
+				return "preparing", nil, false
+			}
+		}
+	} else {
+		return "stopped", nil, true
+	}
+	if startPending {
+		return "running", nil, false
+	}
+	if summary == nil {
+		return "preparing", nil, false
+	}
+	if !idle(summary) {
+		return "running", summary.LastAgentMessage, false
+	}
+	// An idle child is not done while the parent's newest prompt is
+	// unanswered, which is how it looks until the store catches up
+	// with a prompt just given, or while it still owes its report and
+	// Mjolnir is reminding it.
+	var submitted *uint64
+	if status, ok := start.(sessionruntime.StartStatusSubmitted); ok {
+		turnID := status.TurnID
+		submitted = &turnID
+	}
+	owesReport := false
+	switch progress.Report.(type) {
+	case core.ReportStatePending, core.ReportStateHeld:
+		owesReport = true
+	}
+	switch progress.state.(type) {
+	case childStateWaitingForWorker, childStateDeciding, childStateRetryOwed:
+		return "running", summary.LastAgentMessage, false
+	}
+	if progress.awaitingPrompt(submitted) || owesReport {
+		return "running", summary.LastAgentMessage, false
+	}
+	if selected, ok := progress.reportView.(childReportSelectionSelected); ok && selected.value != nil {
+		if state, reason, found := childStateFailureOutput(progress.state); found {
+			return state, &reason, true
+		}
+	}
+	if delivered, ok := progress.Report.(core.ReportStateDelivered); ok {
+		message := delivered.Message
+		return "completed", &message, true
+	}
+	if state, reason, found := childStateFailureOutput(progress.state); found {
+		return state, &reason, true
+	}
+	var message *string
+	switch selection := progress.reportView.(type) {
+	case childReportSelectionSelected:
+		if selection.value != nil {
+			message = selection.value.FinalMessage
+		}
+	case childReportSelectionUnloaded:
+		message = finishedTurnMessage
+		if message == nil {
+			message = summary.LastAgentMessage
+		}
+	}
+	return "completed", message, true
 }
 
 // A child's turns as the readers see them (the committed snapshot, or the
 // store in a process without the writer): the completion ordinal of its last
 // finished turn, and whether a turn is running now.
 func loadChildTurns(childID string) (*uint64, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs load_child_turns")
+	var state *store.MaterializedTurnState
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return nil, false, err
+	}
+	if committed != nil {
+		if turn := committed.Turns.GetShared(childID); turn != nil {
+			held := turn.State
+			state = &held
+		}
+	} else {
+		state, err = store.LoadMaterializedTurnOutcome(childID)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if state == nil {
+		return nil, false, nil
+	}
+	var last *uint64
+	if state.LastTurnOutcome != nil {
+		ordinal := state.LastTurnOutcome.CompletedOrdinal
+		last = &ordinal
+	}
+	return last, state.ActiveTurn != nil, nil
 }
 
 // What a reconcile found for each of a parent's children.
@@ -2901,12 +3162,37 @@ func (childStateFailed) isChildState()           {}
 
 // Rust: `ChildState::from_login_verdict`.
 func childStateFromLoginVerdict(profileID string, verdict core.LoginFailureVerdict, detail string) childState {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildState::from_login_verdict")
+	var reason string
+	switch verdict := verdict.(type) {
+	case core.LoginFailureVerdictDeciding:
+		return childStateDeciding{}
+	case core.LoginFailureVerdictRefused:
+		return childStateRefused{profileID: profileID}
+	case core.LoginFailureVerdictRetryOwed:
+		return childStateRetryOwed{}
+	case core.LoginFailureVerdictRenewed:
+		reason = "the login was renewed after this authentication failure"
+	case core.LoginFailureVerdictUnrefused:
+		reason = fmt.Sprintf("a refusal of the current login was not established (%s)", verdict.Reason)
+	default:
+		panic(fmt.Sprintf("unhandled login failure verdict %T", verdict))
+	}
+	return childStateRetryableFailure{
+		reason: fmt.Sprintf("For profile %s, %s. Use `send_message` to continue the child with its current credentials. The original error was %s", profileID, reason, detail),
+	}
 }
 
 // Rust: `ChildState::failure_output`.
 func childStateFailureOutput(self childState) (string, string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildState::failure_output")
+	switch state := self.(type) {
+	case childStateRefused:
+		return "failed", fmt.Sprintf("profile %s: %s", state.profileID, core.LoginInvalidReason(state.profileID)), true
+	case childStateRetryableFailure:
+		return "failed", state.reason, true
+	case childStateFailed:
+		return state.state, state.reason, true
+	}
+	return "", "", false
 }
 
 // Whether the child still owes its initial answer or the parent's newest
@@ -2914,19 +3200,71 @@ func childStateFailureOutput(self childState) (string, string, bool) {
 // acceptance exists; only a recorded finished turn can end that wait.
 // `submitted` is the first prompt's ordinal while startup remembers it.
 func (c *childProgress) awaitingPrompt(submitted *uint64) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildProgress::awaiting_prompt")
+	if c.LastCompletedOrdinal == nil {
+		return true
+	}
+	ordinals := make([]uint64, 0, 2)
+	if c.AwaitedOrdinal != nil {
+		ordinals = append(ordinals, *c.AwaitedOrdinal)
+	}
+	if submitted != nil {
+		ordinals = append(ordinals, *submitted)
+	}
+	return slices.ContainsFunc(ordinals, func(ordinal uint64) bool {
+		return c.Answer == nil || !c.Answer.Answers(ordinal)
+	})
 }
 
 func (c *childProgress) reportSpan() (uint64, uint64, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ChildProgress::report_span")
+	switch selection := c.reportView.(type) {
+	case childReportSelectionSelected:
+		if selection.value == nil {
+			return 0, 0, false
+		}
+		return selection.value.TurnStartPosition, selection.value.CompletedOrdinal, true
+	case childReportSelectionUnloaded:
+		if c.FinishedSpan == nil {
+			return 0, 0, false
+		}
+		return c.FinishedSpan.V0, c.FinishedSpan.V1, true
+	}
+	return 0, 0, false
 }
 
 func applyProjectedChildReport(progress *childProgress, view *store.ChildReportView, deliveries []store.ProjectedMailboxDelivery) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs apply_projected_child_report")
+	progress.unansweredEventKeys = nil
+	for _, delivery := range deliveries {
+		if delivery.Status == core.ProjectedMailboxStatusUnanswered && delivery.FromParent {
+			progress.unansweredEventKeys = append(progress.unansweredEventKeys, delivery.EventKey)
+		}
+	}
+	if view != nil {
+		isCurrent := progress.Answer != nil && progress.Answer.CommandID == view.CommandID
+		if view.Handback != nil {
+			progress.Report = core.ReportStateDelivered{Message: view.Handback.Message}
+		} else if !isCurrent {
+			progress.Report = core.ReportStateFallback{}
+		}
+		held := *view
+		progress.reportView = childReportSelectionSelected{value: &held}
+		return
+	}
+	progress.reportView = childReportSelectionSelected{value: nil}
 }
 
 func synthesizedChildSummary(id string, execution core.MaterializedExecutionState) core.MaterializedSessionSummary {
-	panic("unported: mj-daemon/src/server_runtime/api.rs synthesized_child_summary")
+	return core.MaterializedSessionSummary{
+		SessionID:                         id,
+		AppliedEventOrdinal:               0,
+		LastActivityAtMs:                  nil,
+		Execution:                         execution,
+		SessionTitle:                      nil,
+		LastAgentMessage:                  nil,
+		LastUserMessage:                   nil,
+		LastAgentMessageFollowsLastUser:   false,
+		AgentMessageLatestContentOrdinals: []uint64{},
+		InterruptionEventOrdinals:         []uint64{},
+	}
 }
 
 // The facts a child's progress reads, whichever snapshot they came from.
@@ -2942,31 +3280,148 @@ type childProgressFacts struct {
 // The one assembly rule for a child's progress. Committed records and store
 // snapshots both supply the same facts, so the two paths cannot disagree.
 func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) childProgress {
-	panic("unported: mj-daemon/src/server_runtime/api.rs assemble_child_progress")
+	var inFlight []string
+	if facts.active != nil {
+		inFlight = append(inFlight, facts.active.CommandID)
+	}
+	var finishedSpan *struct {
+		V0 uint64
+		V1 uint64
+	}
+	var lastCompleted *uint64
+	if facts.last != nil {
+		if facts.last.TurnStartPosition != nil {
+			finishedSpan = &struct {
+				V0 uint64
+				V1 uint64
+			}{*facts.last.TurnStartPosition, facts.last.CompletedOrdinal}
+		}
+		ordinal := facts.last.CompletedOrdinal
+		lastCompleted = &ordinal
+	}
+	var answer *core.MaterializedTurnOutcome
+	if facts.last != nil {
+		held := *facts.last
+		answer = &held
+	}
+	return childProgress{
+		reportView:           childReportSelectionUnloaded{},
+		unansweredEventKeys:  nil,
+		FinishedSpan:         finishedSpan,
+		LastCompletedOrdinal: lastCompleted,
+		Report:               core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, core.EpochMillis()),
+		AwaitedOrdinal:       facts.report.AwaitedOrdinal,
+		Answer:               answer,
+		state:                childStateNoFailure{},
+		wakeError:            facts.wakeError,
+		failureMessage:       facts.failureMessage,
+		ReportDir:            facts.report.ReportDir,
+	}
 }
 
 // Derive one child's progress from a store snapshot.
 func childProgressFromSnapshot(snapshot *store.ChildProgressSnapshot, liveness *core.Liveness) childProgress {
-	panic("unported: mj-daemon/src/server_runtime/api.rs child_progress_from_snapshot")
+	var active *core.MaterializedTurn
+	var last *core.MaterializedTurnOutcome
+	if snapshot.TurnState != nil {
+		active, last = snapshot.TurnState.ActiveTurn, snapshot.TurnState.LastTurnOutcome
+	}
+	var wakeError *string
+	if message, found := childWakeError(snapshot.Session); found {
+		wakeError = &message
+	}
+	return assembleChildProgress(childProgressFacts{
+		handbackTool: snapshot.Subagent != nil && snapshot.Subagent.HandbackTool,
+		report:       &snapshot.Report,
+		active:       active,
+		last:         last,
+		wakeError:    wakeError,
+		// `child_snapshots` immediately applies
+		// `ChildReportSelection::Selected`, so `resolve_child_states` reads
+		// `view.final_message` from `ChildReportView` directly; duplicating
+		// the failed turn's body here would retain a second copy on every
+		// listing and reconciliation.
+		failureMessage: nil,
+	}, liveness)
 }
 
 // A failed wake owns the failure even if an earlier turn delivered a report.
 func childWakeError(record *core.SessionRecord) (string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs child_wake_error")
+	if record == nil || record.State != core.SessionStateParked || record.LastError == nil {
+		return "", false
+	}
+	return *record.LastError, true
 }
 
 // One child's entry in a parent notification. A handback is already within the
 // cap; a last message that stands in for one is not, so every output is
 // bounded here and marked when it was cut.
 func waitAgentEntry(id string, state string, output *string, finished bool, progress *childProgress, oracle bool) any {
-	panic("unported: mj-daemon/src/server_runtime/api.rs wait_agent_entry")
+	var bounded *string
+	truncated := false
+	if output != nil {
+		var text string
+		if oracle {
+			text, truncated = core.BoundedOracleReport(*output)
+		} else {
+			text, truncated = core.BoundedReport(*output)
+		}
+		bounded = &text
+	}
+	var source any
+	if found, ok := reportSource(state, progress.Report); ok {
+		source = found
+	}
+	agent := &jsonvalue.Object{
+		{Key: "child_session_id", Value: id},
+		{Key: "report_source", Value: source},
+		{Key: "state", Value: state},
+		{Key: "finished", Value: finished},
+		{Key: "output", Value: optionalValue(bounded)},
+		{Key: "report_dir", Value: optionalValue(progress.ReportDir)},
+	}
+	if truncated {
+		agent.Set("truncated", true)
+	}
+	if oracle {
+		agent.Set("oracle", true)
+	}
+	if state == "failed" {
+		switch failure := progress.state.(type) {
+		case childStateRefused:
+			agent.Set("failure", jsonvalue.Object{
+				{Key: "kind", Value: "login_invalid"},
+				{Key: "profile_id", Value: failure.profileID},
+			})
+		case childStateFailed:
+			if failure.providerFailure {
+				agent.Set("failure", jsonvalue.Object{
+					{Key: "kind", Value: "provider_failure"},
+					{Key: "summary", Value: failure.reason},
+				})
+			}
+		}
+	}
+	if len(progress.unansweredEventKeys) != 0 {
+		agent.Set("unanswered_event_keys", stringsValue(progress.unansweredEventKeys))
+	}
+	return agent
 }
 
 // The `facts` object of a `list_agents` entry: the lines of what the child's
 // worker observed when its last turn ended, rendered by the same code as the
 // mailbox report.
 func workFactsEntry(facts *core.WorkFacts, nowMs uint64) any {
-	panic("unported: mj-daemon/src/server_runtime/api.rs work_facts_entry")
+	var observedAgo uint64
+	if nowMs > facts.ObservedAtMs {
+		observedAgo = (nowMs - facts.ObservedAtMs) / 1000
+	}
+	return jsonvalue.Object{
+		{Key: "finish", Value: jsonvalue.Object{
+			{Key: "observed_secs_ago", Value: observedAgo},
+			{Key: "lines", Value: stringsValue(facts.RenderLines())},
+		}},
+	}
 }
 
 // The facts a finished child's report carries: what its worker recorded in the
@@ -2974,7 +3429,17 @@ func workFactsEntry(facts *core.WorkFacts, nowMs uint64) any {
 // without them is from a worker that predates the capture; an ending that was
 // not a completed prompt took no observation.
 func finishFacts(progress *childProgress) core.WorkFacts {
-	panic("unported: mj-daemon/src/server_runtime/api.rs finish_facts")
+	if progress.Answer == nil {
+		return core.WorkFactsUnavailable("the child ended without a completed turn, so its worker did not observe it")
+	}
+	turn := progress.Answer
+	if turn.WorkFacts != nil {
+		return *turn.WorkFacts
+	}
+	if _, completed := turn.Outcome.(core.TurnOutcomeKindCompleted); completed {
+		return core.WorkFactsUnavailable("the child's worker predates this version")
+	}
+	return core.WorkFactsUnavailable("the turn ended without completing, so its worker took no observation")
 }
 
 // What the session list calls a child now, bounded to one line, or the task

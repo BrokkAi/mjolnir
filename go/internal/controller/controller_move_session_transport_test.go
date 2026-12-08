@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -613,7 +614,7 @@ func TestNitroForcedCommandsAreValidAuthorizedKeysCommands(t *testing.T) {
 		if !strings.HasPrefix(command, "sudo -n $HOME/.local/share/hel/microvm/hel microvm exec -i ") {
 			t.Fatalf("%s", command)
 		}
-		if strings.ContainsFunc(command, func(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '"' || r == '\\' }) {
+		if strings.ContainsFunc(command, func(r rune) bool { return unicode.IsControl(r) || r == '"' || r == '\\' }) {
 			t.Fatalf("%s", command)
 		}
 	}
