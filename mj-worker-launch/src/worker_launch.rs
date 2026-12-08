@@ -1795,9 +1795,15 @@ mod tests {
             )
             .unwrap();
             let mut config = Config::default().with_local_targets();
-            config
-                .profiles
-                .insert("agent".into(), HarnessProfile::new(kind, &profile_home));
+            let mut profile = HarnessProfile::new(kind, &profile_home);
+            if kind == HarnessKind::Claude {
+                profile.environment = std::collections::BTreeMap::from([(
+                    "ANTHROPIC_API_KEY".into(),
+                    "test-key".into(),
+                )])
+                .into();
+            }
+            config.profiles.insert("agent".into(), profile);
             let ssh = mj_core::config::SshConnection {
                 host: "win.test".into(),
                 user: None,

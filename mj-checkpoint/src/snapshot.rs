@@ -5653,10 +5653,8 @@ mod tests {
     #[test]
     fn external_worktrees_capture_in_place_and_restore_under_stable_names() {
         let root = Repo::new();
-        let paths = [
-            root.temp.path().join("a/lane"),
-            root.temp.path().join("b/lane"),
-        ];
+        let fixture_root = fs::canonicalize(root.temp.path()).unwrap();
+        let paths = [fixture_root.join("a/lane"), fixture_root.join("b/lane")];
         for path in &paths {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             git(
@@ -5867,6 +5865,7 @@ mod tests {
     // Hard-won: #1762: external source paths may contain non-UTF-8 bytes.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "APFS rejects non-UTF-8 paths")]
     fn external_non_utf8_worktree_restores_and_raw_excludes_it() {
         use std::os::unix::ffi::OsStringExt;
         let root = Repo::new();
@@ -6030,7 +6029,8 @@ mod tests {
     #[test]
     fn external_nested_worktrees_inventory_physical_children_and_restore() {
         let root = Repo::new();
-        let parent = root.temp.path().join("parent");
+        let fixture_root = fs::canonicalize(root.temp.path()).unwrap();
+        let parent = fixture_root.join("parent");
         let child = parent.join("child");
         for path in [&parent, &child] {
             git(

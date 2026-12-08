@@ -1749,7 +1749,7 @@ pub(super) mod push_tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn non_utf8_branch_and_remote_refs_do_not_block_capture() {
         use std::os::unix::ffi::OsStringExt;
         let temp = repository();

@@ -730,7 +730,7 @@ mod tests {
             std::env::split_paths(&prepared.environment["PATH"])
                 .next()
                 .unwrap(),
-            root.path()
+            root.path().canonicalize().unwrap()
         );
     }
 

@@ -84,7 +84,7 @@ fn copy_source_origin_refs_preserves_only_valid_origin_head() {
             assert_eq!(output.status, 1, "target={target:?}");
         }
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStringExt;
         let refs_dir = source.path().join(".git/refs/remotes/origin");

@@ -518,7 +518,7 @@ mod tests {
         assert!(!text.contains("ACP bridge stderr"), "{text}");
         assert!(!text.contains("sk-secret-diagnostic"), "{text}");
         assert!(
-            text.contains("ACP bridge exited with exit status: 3"),
+            text.contains("ACP bridge exited") && text.contains("exit status: 3"),
             "{text}"
         );
     }
