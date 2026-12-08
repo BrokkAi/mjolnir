@@ -1268,6 +1268,7 @@ mod tests {
                 ssh: SshTarget {
                     destination: host.into(),
                     ssh_args: Vec::new(),
+                    os: Default::default(),
                 },
                 container_id,
                 workspace_storage,
@@ -1369,6 +1370,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder.test".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: format!(".local/share/hel/workspaces/{id}"),
             worker_id: None,
@@ -1398,6 +1400,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder.test".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: "/srv/mj/workspaces".into(),
             worker_id: None,
@@ -1407,6 +1410,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder.test".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             data_root: "/source/data".into(),
         };
@@ -1457,6 +1461,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder.test".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: "/home/user/project".into(),
             worker_id: None,
@@ -1481,6 +1486,7 @@ mod tests {
             ssh: SshTarget {
                 destination: "builder.test".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: format!(".local/share/hel/workspaces/{id}"),
             worker_id: None,

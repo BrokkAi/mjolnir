@@ -1488,6 +1488,245 @@ fn registration_without_later_history_records_a_cutoff_and_refuses_what_it_canno
 
 /// MJ_DATA_DIR is process-global, so every test that reaches the
 /// controller database runs in an exact child with its own data directory.
+/// An executor that fails the test if anything is run: a refused operation
+/// must say so before it probes or changes the target.
+struct NothingMayRun;
+
+impl CommandExecutor for NothingMayRun {
+    fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+        mj_core::targets::DeadlinePause::none()
+    }
+
+    fn cancellation_requested_without_deadline(&self) -> bool {
+        false
+    }
+
+    fn execute_without_deadline(
+        &self,
+        command: &CommandSpec,
+    ) -> Result<mj_core::targets::CommandOutput> {
+        self.execute(command)
+    }
+
+    fn execute_with_stdin_without_deadline(
+        &self,
+        command: &CommandSpec,
+        _input: &mut (dyn std::io::Read + Send),
+    ) -> Result<mj_core::targets::CommandOutput> {
+        self.execute(command)
+    }
+
+    fn execute(&self, command: &CommandSpec) -> Result<mj_core::targets::CommandOutput> {
+        panic!("a refused operation ran {}", command.purpose)
+    }
+}
+
+fn windows_target_config() -> Config {
+    let mut config = registration_config();
+    config.targets.insert(
+        "winbox".into(),
+        TargetTemplate::SshBare {
+            ssh: mj_core::config::SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os: mj_core::config::SshHostOs::Windows,
+            },
+            permissions: mj_core::config::PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        },
+    );
+    config
+}
+
+#[tokio::test]
+async fn checkpoint_suspend_resume_and_move_are_refused_for_a_windows_target_before_anything_runs()
+{
+    let config = windows_target_config();
+    let windows_id = "11111111111111111111111111111111";
+    let posix_id = "22222222222222222222222222222222";
+    let mut state = State::default();
+    for (id, target) in [(windows_id, "winbox"), (posix_id, "podman")] {
+        let mut session = crate::database::test_fixtures::checkpoint_test_session(id);
+        session.target_template_id = target.into();
+        session.target_runtime = Some(
+            mj_core::state::TargetRuntimeSettings::from(&config.targets[target].clone()).into(),
+        );
+        state.sessions.insert(id.to_owned(), session);
+    }
+    let mut controller = Controller { config, state };
+    let refused = |result: Result<()>, operation: &str| {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.ends_with(&format!(
+                "{operation} is not yet supported on Windows targets"
+            )),
+            "{operation}: {error}"
+        );
+    };
+    // The session runs on a Windows host.
+    refused(
+        controller
+            .suspend_preflight(windows_id, true, false, false, &NothingMayRun)
+            .map(drop),
+        "checkpoint and suspend",
+    );
+    refused(
+        controller
+            .resume_session_controlled(
+                windows_id,
+                "codex",
+                "podman",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                &NothingMayRun,
+            )
+            .await
+            .map(drop),
+        "resume",
+    );
+    // The destination of a resume or Move is one.
+    refused(
+        controller
+            .resume_session_controlled(
+                posix_id,
+                "codex",
+                "winbox",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                &NothingMayRun,
+            )
+            .await
+            .map(drop),
+        "resume",
+    );
+    refused(
+        controller.ensure_supported_on_windows_target(posix_id, Some("winbox"), "move"),
+        "move",
+    );
+    assert!(
+        controller
+            .ensure_supported_on_windows_target(posix_id, Some("podman"), "move")
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_managed_clone_on_a_windows_target_is_refused_when_the_session_is_registered() {
+    const MARKER: &str = "MJ_TEST_WINDOWS_MANAGED_CLONE";
+    if std::env::var_os(MARKER).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        run_registration_child(
+            MARKER,
+            "a_managed_clone_on_a_windows_target_is_refused_when_the_session_is_registered",
+            directory.path(),
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let mut controller = Controller {
+        config: windows_target_config(),
+        state: State::default(),
+    };
+    let error = controller
+        .register_session_with_resources(
+            "codex",
+            "",
+            "winbox",
+            "windows session",
+            SessionLaunchOptions {
+                create_managed_worktree: Some(true),
+                project_directory: Some(PathBuf::from(r"C:\Users\dev\repo")),
+                ..launch_options(Vec::new())
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("#1791"), "{error}");
+    // `branch` and `base` pick a starting revision only a managed clone has.
+    for (branch, base) in [(Some("topic"), None), (None, Some("main"))] {
+        let error = controller
+            .register_session_with_resources(
+                "codex",
+                "",
+                "winbox",
+                "windows session",
+                SessionLaunchOptions {
+                    branch: branch.map(str::to_owned),
+                    base: base.map(str::to_owned),
+                    project_directory: Some(PathBuf::from(r"C:\Users\dev\repo")),
+                    ..launch_options(Vec::new())
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("cannot choose its starting revision"),
+            "{branch:?} {base:?}: {error}"
+        );
+    }
+    assert!(controller.state.sessions.is_empty());
+}
+
+// A harness whose launcher needs a POSIX shell is refused before any session
+// record exists, not when the worker would start.
+#[test]
+fn a_harness_with_no_windows_launch_is_refused_when_the_session_is_registered() {
+    const MARKER: &str = "MJ_TEST_WINDOWS_HARNESS";
+    if std::env::var_os(MARKER).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        run_registration_child(
+            MARKER,
+            "a_harness_with_no_windows_launch_is_refused_when_the_session_is_registered",
+            directory.path(),
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let mut config = windows_target_config();
+    for (id, kind) in [
+        ("opencode", HarnessKind::OpenCode),
+        ("dsh", HarnessKind::Dsh),
+        ("antigravity", HarnessKind::Antigravity),
+    ] {
+        config.profiles.insert(
+            id.into(),
+            mj_core::config::HarnessProfile::new(kind, PathBuf::from("/home/dev/.harness")),
+        );
+    }
+    let mut controller = Controller {
+        config,
+        state: State::default(),
+    };
+    for id in ["opencode", "dsh", "antigravity"] {
+        let error = controller
+            .register_session_with_resources(
+                id,
+                "",
+                "winbox",
+                "windows session",
+                SessionLaunchOptions {
+                    project_directory: Some(PathBuf::from(r"C:\Users\dev\repo")),
+                    ..launch_options(Vec::new())
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not yet supported on Windows targets"),
+            "{id}: {error}"
+        );
+    }
+    assert!(controller.state.sessions.is_empty());
+}
+
 fn run_registration_child(marker: &str, test: &str, data_directory: &Path) {
     IsolatedTest::new(format!("controller::tests::{test}"))
         .env(marker, "1")

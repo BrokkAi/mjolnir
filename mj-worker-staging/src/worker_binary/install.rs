@@ -238,17 +238,29 @@ pub fn shared_profile_login(
     profile: &HarnessProfile,
     backend: &targets::TargetLocator,
 ) -> Option<SharedLogin> {
-    if !(mj_core::targets::HOST_RUNS_WORKERS
-        && matches!(backend, targets::TargetLocator::LocalBare { .. })
-        && profile.kind.shares_local_login()
-        && profile.auth_scheme().uses_native_login_file())
-    {
-        return None;
-    }
+    use mj_core::credentials::custody_machine::{
+        Custody, LinkObservation, LoginScheme, TargetKind, login_custody,
+    };
     // A relative link would resolve against the worker's home, not the
     // directory the profile home is relative to; without an absolute path the
     // worker keeps a copy.
     let file = std::path::absolute(profile.authentication_marker()).ok()?;
+    let target = if matches!(backend, targets::TargetLocator::LocalBare { .. }) {
+        TargetKind::LocalBare
+    } else {
+        TargetKind::Other
+    };
+    if login_custody(
+        profile.kind,
+        mj_core::targets::HOST_RUNS_WORKERS,
+        target,
+        LoginScheme::from(&profile.auth_scheme()),
+        &LinkObservation::ToBeStaged,
+        &file,
+    ) != Custody::LinkedToProfile
+    {
+        return None;
+    }
     Some(SharedLogin {
         name: profile.kind.credential_file_name(),
         file,
@@ -1278,6 +1290,18 @@ pub fn install_worker_profile_files(
                 ownership,
                 profile_stage,
                 shared_paths,
+            )?;
+            return Ok(());
+        }
+        targets::TargetLocator::SshBare { ssh, .. } if ssh.os.is_windows() => {
+            super::windows::install_worker_over_windows_ssh(
+                executor,
+                ssh,
+                worker_root,
+                profile_home,
+                launch_config,
+                ownership,
+                profile_stage,
             )?;
             return Ok(());
         }
@@ -2781,6 +2805,7 @@ mod profile_archive_tests {
             &SshTarget {
                 destination: "unused".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             source,
             destination.to_str().unwrap(),
@@ -2849,6 +2874,7 @@ mod profile_archive_tests {
         let ssh = SshTarget {
             destination: "unused".into(),
             ssh_args: vec![],
+            os: Default::default(),
         };
         let (reached_tx, reached_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -3022,6 +3048,7 @@ mod profile_archive_tests {
         let ssh = SshTarget {
             destination: "unused".into(),
             ssh_args: vec![],
+            os: Default::default(),
         };
         let stage = |token: &str, bytes: &[u8]| {
             let work = format!("{PROFILE_CONTENT_STORE}/.stage-{token}");
@@ -3382,6 +3409,7 @@ mod profile_archive_tests {
                     &SshTarget {
                         destination: "unused".into(),
                         ssh_args: vec![],
+                        os: Default::default(),
                     },
                     [
                         "sh",
@@ -3400,6 +3428,7 @@ mod profile_archive_tests {
             &SshTarget {
                 destination: "unused".into(),
                 ssh_args: vec![],
+                os: Default::default(),
             },
             [
                 "sh",
