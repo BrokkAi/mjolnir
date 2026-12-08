@@ -1,0 +1,186 @@
+// Port of the inline test module `tests` of mj-daemon/src/daemon/restart.rs,
+// and of the tests of mj-daemon/src/daemon/tests.rs that exercise only
+// restart.rs (restart_checkpoint_matches, restart_intent_was_superseded and
+// the target probe).
+
+package daemon
+
+import (
+	"io"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func TestRestartFallbackRequiresConfirmedTargetAbsence(t *testing.T) {
+	if !fallbackIsSafe(targets.TargetAvailabilityMissing) {
+		t.Fatal("a missing target is a safe fallback")
+	}
+	if !fallbackIsSafe(targets.TargetAvailabilityUnreachable) {
+		t.Fatal("an unreachable target is a safe fallback")
+	}
+	if fallbackIsSafe(targets.TargetAvailabilityReachable) {
+		t.Fatal("a reachable target is not a safe fallback")
+	}
+}
+
+func TestRestartRecoveryRequiresTheCheckpointBoundToItsIntent(t *testing.T) {
+	record := runtimeTestSession("session-1", "workspace", core.SessionStateClosing)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/tmp/session-1"}
+	record.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/tmp/session-1.tar",
+		Sha256:        "fresh-checkpoint",
+		CreatedAt:     "2026-10-03T00:00:00Z",
+		EventFrontier: 7,
+	}
+	intent := store.SessionRestartIntent{
+		SessionID:                       "session-1",
+		OperationID:                     "restart-1",
+		Phase:                           store.SessionRestartPhaseStopping,
+		CheckpointStarted:               true,
+		ContainerRecreationAcknowledged: true,
+	}
+
+	if restartCheckpointMatches(&record, &intent) {
+		t.Fatal("an intent without a checkpoint identity matched")
+	}
+	older := "older-checkpoint"
+	intent.CheckpointSHA256 = &older
+	if restartCheckpointMatches(&record, &intent) {
+		t.Fatal("an intent bound to an older checkpoint matched")
+	}
+	fresh := "fresh-checkpoint"
+	intent.CheckpointSHA256 = &fresh
+	if !restartCheckpointMatches(&record, &intent) {
+		t.Fatal("an intent bound to the record's checkpoint did not match")
+	}
+	handoff := *record.Checkpoint
+	handoff.Sha256 = "handoff"
+	intent.Handoff = &handoff
+	if restartCheckpointMatches(&record, &intent) {
+		t.Fatal("a handoff takes precedence over the record's checkpoint")
+	}
+	named := "handoff"
+	intent.CheckpointSHA256 = &named
+	if !restartCheckpointMatches(&record, &intent) {
+		t.Fatal("an intent bound to its handoff did not match")
+	}
+	record.Checkpoint = nil
+	if !restartCheckpointMatches(&record, &intent) {
+		t.Fatal("a handoff stands without a checkpoint on the record")
+	}
+}
+
+func TestRestartRecoveryDiscardsIntentsSupersededBySuspendOrDestroy(t *testing.T) {
+	stopped, destroying := core.SessionStateStopped, core.SessionStateDestroying
+	if !restartIntentWasSuperseded(&stopped, store.SessionRestartPhaseStopping) {
+		t.Fatal("a stopped session supersedes a Stopping intent")
+	}
+	if !restartIntentWasSuperseded(&destroying, store.SessionRestartPhaseFallback) {
+		t.Fatal("a destroying session supersedes a Fallback intent")
+	}
+	if restartIntentWasSuperseded(&stopped, store.SessionRestartPhaseFallback) {
+		t.Fatal("a stopped session does not supersede a Fallback intent")
+	}
+}
+
+// statusExecutor answers every command with one exit status.
+type statusExecutor struct {
+	core.CommandExecutorDefaults
+	status int
+}
+
+func (statusExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+func (e statusExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e statusExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e statusExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e statusExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e statusExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.ExecuteCleanup(command)
+}
+
+func (e statusExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return core.CommandOutput{Status: e.status, Stdout: []byte{}, Stderr: []byte{}}, nil
+}
+
+func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.T) {
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	projection := state.controllerProjection()
+	containerID, err := core.ResourceName("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := runtimeTestSession("session-1", "workspace", core.SessionStateClosing)
+	missing.Target = core.TargetLocatorLocalPodman{
+		ContainerID:      containerID,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	projection.State.Sessions.Insert(missing.ID, missing)
+	unavailable, err := restartTargetAvailability(&projection, "session-1", statusExecutor{status: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unavailable != targets.TargetAvailabilityMissing {
+		t.Fatalf("availability = %v, want Missing", unavailable)
+	}
+	if !fallbackIsSafe(unavailable) {
+		t.Fatal("a proven missing target must allow the fallback")
+	}
+
+	reachable := runtimeTestSession("bare-session", "workspace", core.SessionStateClosing)
+	reachable.Target = core.TargetLocatorLocalBare{WorkerRoot: "/tmp/bare-session"}
+	projection.State.Sessions.Insert(reachable.ID, reachable)
+	availability, err := restartTargetAvailability(&projection, "bare-session", statusExecutor{status: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != targets.TargetAvailabilityReachable {
+		t.Fatalf("availability = %v, want Reachable", availability)
+	}
+	if fallbackIsSafe(availability) {
+		t.Fatal("a reachable target must refuse the fallback")
+	}
+
+	apple := runtimeTestSession("apple-session", "workspace", core.SessionStateClosing)
+	apple.TargetTemplateID = "mac-apple"
+	appleID, err := core.ResourceName("apple-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apple.Target = core.TargetLocatorSshAppleContainer{Host: "mac.test", ContainerID: appleID}
+	template, err := core.UnmarshalTargetTemplateJSON([]byte(`{
+		"kind": "ssh-apple-container",
+		"host": "mac.test",
+		"image": "example.invalid/agent:latest"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection.Config.Targets["mac-apple"] = template
+	projection.State.Sessions.Insert(apple.ID, apple)
+	// Hard-won: f6b68bcc9: SSH failure during Apple Restart was not classified as unreachable.
+	unreachable, err := restartTargetAvailability(&projection, "apple-session", statusExecutor{status: 255})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unreachable != targets.TargetAvailabilityUnreachable {
+		t.Fatalf("a lost SSH connection must preserve the retained Apple container: availability = %v", unreachable)
+	}
+}
