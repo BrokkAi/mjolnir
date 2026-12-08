@@ -48,6 +48,7 @@ func cancellableBlocking[T any](ctx context.Context, slot *controller.SemaphoreP
 	case <-task.Done():
 		return task.Join(context.Background())
 	case <-ctx.Done():
+		logAbandonedTask("abandoned cancellable blocking work", task)
 		return zero, ctx.Err()
 	}
 }

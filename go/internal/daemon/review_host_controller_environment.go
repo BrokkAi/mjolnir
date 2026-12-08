@@ -71,7 +71,7 @@ func (c *ControllerEnvironment) SessionExists(sessionID string) (bool, error) {
 }
 
 // Rust: `ReviewEnvironment::register_child`.
-func (c *ControllerEnvironment) RegisterChild(sessionID string, reviewer reviewhost.ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error) {
+func (c *ControllerEnvironment) RegisterChild(sessionID string, reviewer *reviewhost.ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error) {
 	panic("unported: mj-daemon/src/review_host/controller_environment.rs ControllerEnvironment::register_child")
 }
 
@@ -91,7 +91,7 @@ func (c *ControllerEnvironment) Check(sessionID string, profile string) error {
 }
 
 // Rust: `ReviewEnvironment::resolve`.
-func (c *ControllerEnvironment) Resolve(ctx context.Context, handle sessionruntime.ManagedSessionHandle, config core.ReviewConfig) ([]core.ResolvedReviewSettings, error) {
+func (c *ControllerEnvironment) Resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, config core.ReviewConfig) ([]core.ResolvedReviewSettings, error) {
 	panic("unported: mj-daemon/src/review_host/controller_environment.rs ControllerEnvironment::resolve")
 }
 
@@ -126,10 +126,7 @@ func (c *ControllerEnvironment) ClearInterrupted() ([]string, error) {
 }
 
 // Rust: `ReviewEnvironment::active_groups`.
-func (c *ControllerEnvironment) ActiveGroups() ([]struct {
-	V0 string
-	V1 core.TurnReviewState
-}, error) {
+func (c *ControllerEnvironment) ActiveGroups() ([]reviewhost.SessionReviewRow, error) {
 	panic("unported: mj-daemon/src/review_host/controller_environment.rs ControllerEnvironment::active_groups")
 }
 

@@ -15,7 +15,7 @@ import (
 
 // Starts the host's task, reviewing through the real controller.
 func Spawn(control sessionruntime.SessionManagerControl, config reviewhost.ReviewConfigSource) reviewhost.TurnReviewHost {
-	panic("unported: mj-daemon/src/review_host.rs spawn")
+	return spawnNotifying(control, config, func() {}, nil, new(sessionruntime.OnceLock[*RuntimeState]))
 }
 
 // Starts the production host and calls `changed` whenever a surface view
@@ -23,5 +23,14 @@ func Spawn(control sessionruntime.SessionManagerControl, config reviewhost.Revie
 // work `background` coordinates, such as a recovery copy, rather than
 // racing it for the session.
 func spawnNotifying(control sessionruntime.SessionManagerControl, config reviewhost.ReviewConfigSource, changed func(), background *core.RecoveryGate, runtimeArg sharedReviewerRuntime) reviewhost.TurnReviewHost {
-	panic("unported: mj-daemon/src/review_host.rs spawn_notifying")
+	return reviewhost.SpawnInNotifying(
+		control,
+		config,
+		&ControllerEnvironment{
+			manager:      &control,
+			runtimeField: runtimeArg,
+			Background:   background,
+		},
+		changed,
+	)
 }
