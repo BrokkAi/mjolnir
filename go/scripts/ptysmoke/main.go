@@ -17,6 +17,13 @@
 //
 //	go/scripts/build.sh
 //	go -C go run ./scripts/ptysmoke -mj bin/mj
+//
+// Other commands that open the dashboard end by SIGTERM; name the folder and
+// the text that shows the dashboard is ready (the fixture has no Git author,
+// so the Git identity dialog is what `go` and `simple` stop at):
+//
+//	go -C go run ./scripts/ptysmoke -mj bin/mj -only sigterm \
+//	    -args "go /some/folder" -ready "Set up Git identity"
 package main
 
 import (
@@ -58,11 +65,21 @@ const (
 	showCursor           = "\x1b[?25h"
 )
 
+// What the command line asked to run.
+var (
+	commandArguments string
+	ready            string
+	only             string
+)
+
 func main() {
 	mj := flag.String("mj", "bin/mj", "the mj executable to drive (go/scripts/build.sh builds go/bin/mj)")
 	instance := flag.String("instance", "pty-smoke", "the private instance to run the dashboard on")
 	wait := flag.Duration("wait", 120*time.Second, "how long to wait for the dashboard to come up")
 	keep := flag.Bool("keep", false, "keep the temporary directory and print where it is")
+	flag.StringVar(&commandArguments, "args", "", "the arguments after --instance to start mj with, such as `go /some/folder`; the dashboard when empty")
+	flag.StringVar(&ready, "ready", readyMarker, "the text on the screen that says the dashboard is ready")
+	flag.StringVar(&only, "only", "", "run only the scenario of this name (detach or sigterm); the detach scenario expects the dashboard's own state")
 	flag.Parse()
 	if err := run(*mj, *instance, *wait, *keep); err != nil {
 		fmt.Fprintf(os.Stderr, "ptysmoke: FAIL: %v\n", err)
@@ -164,7 +181,7 @@ type scenario struct {
 
 var scenarios = []scenario{
 	{
-		name: "the detach chord",
+		name: "detach",
 		end: func(terminal *terminal, _ *os.Process) error {
 			_, err := terminal.pty.Master().WriteString(detachChord)
 			return err
@@ -182,7 +199,7 @@ var scenarios = []scenario{
 		},
 	},
 	{
-		name: "SIGTERM",
+		name: "sigterm",
 		end: func(_ *terminal, process *os.Process) error {
 			return process.Signal(syscall.SIGTERM)
 		},
@@ -226,7 +243,10 @@ func run(mj, instance string, wait time.Duration, keep bool) (err error) {
 		}
 	}()
 	for _, scenario := range scenarios {
-		fmt.Printf("ptysmoke: ending the dashboard with %s\n", scenario.name)
+		if only != "" && !strings.EqualFold(only, scenario.name) {
+			continue
+		}
+		fmt.Printf("ptysmoke: ending the dashboard by scenario %s\n", scenario.name)
 		if err := runScenario(scenario, mj, instance, root, environment, wait); err != nil {
 			return fmt.Errorf("%s: %w", scenario.name, err)
 		}
@@ -253,7 +273,7 @@ func runScenario(scenario scenario, mj, instance, root string, environment []str
 		return err
 	}
 
-	command := exec.Command(mj, "--instance", instance)
+	command := exec.Command(mj, append([]string{"--instance", instance}, strings.Fields(commandArguments)...)...)
 	command.Env = environment
 	command.Dir = root
 	if err := pty.Start(command); err != nil {
@@ -271,7 +291,7 @@ func runScenario(scenario scenario, mj, instance, root string, environment []str
 	}
 
 	if err := waitFor("the dashboard to be ready", wait, ended, func() bool {
-		return strings.Contains(terminal.shown(), readyMarker)
+		return strings.Contains(terminal.shown(), ready)
 	}); err != nil {
 		return dump(err)
 	}
