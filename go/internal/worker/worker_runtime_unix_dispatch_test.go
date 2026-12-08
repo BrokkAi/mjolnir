@@ -158,11 +158,57 @@ func startupConsumed(t *testing.T, events <-chan core.RuntimeEvent, coordinator 
 	}
 }
 
+// startupApplied waits for a journaled marker proving the coordinator finished
+// every earlier event.
+func startupApplied(t *testing.T, events *runtimeEventQueue, relay *RelayCell, coordinator *core.JoinHandle[error]) {
+	t.Helper()
+	var frontier uint64
+	relay.Read(func(guard *DurableRelay) {
+		frontier = guard.LatestOrdinal()
+	})
+	sendTestEvent(events, core.RuntimeEventNotice{Message: "test barrier"})
+	limit := time.Now().Add(ioTimeout)
+	for {
+		var seen bool
+		var readErr error
+		relay.Read(func(guard *DurableRelay) {
+			after, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+			if err != nil {
+				readErr = err
+				return
+			}
+			for _, event := range after {
+				if event.Ordinal > frontier {
+					if notice, ok := event.Observation.(core.RelayObservationNotice); ok && notice.Message == "test barrier" {
+						seen = true
+						return
+					}
+				}
+			}
+		})
+		if readErr != nil {
+			t.Fatalf("events after genesis: %v", readErr)
+		}
+		if seen {
+			return
+		}
+		select {
+		case <-coordinator.Done():
+			t.Fatal("coordinator exited before applying events")
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(limit) {
+			t.Fatal("coordinator never applied its events")
+		}
+	}
+}
+
 func startupTextPrompt(text string) []acpschema.ContentBlock {
 	return []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}
 }
 
 // Hard-won: 4cb21a5d8 review: the actor's startup deadline could fail a harness that became ready during its write
+// Hard-won: b2b727583: startup events and paused deadlines raced the relay writer.
 func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 	type arrival string
 	const (
@@ -301,12 +347,12 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				// arrival; wait for the coordinator to arm it, as the
 				// single-threaded Rust test sees before it advances.
 				sendTestEvent(eventsQueue, initialized)
-				startupConsumed(t, events, coordinator)
+				startupApplied(t, eventsQueue, relay, coordinator)
 				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
 				clock.advance(beforeDeadline)
 				notFinished("after initialization")
 				sendTestEvent(eventsQueue, opened)
-				startupConsumed(t, events, coordinator)
+				startupApplied(t, eventsQueue, relay, coordinator)
 				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
 				clock.advance(beforeDeadline)
 				notFinished("after the session opened")
@@ -314,8 +360,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				// stall window.
 				sendTestEvent(eventsQueue, initialized)
 				sendTestEvent(eventsQueue, opened)
-				startupConsumed(t, events, coordinator)
-				time.Sleep(10 * time.Millisecond)
+				startupApplied(t, eventsQueue, relay, coordinator)
 				clock.advance(time.Second)
 			case checkpointExpiry:
 				sendTestEvent(eventsQueue, core.RuntimeEventConnected{})
@@ -340,7 +385,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 					t.Fatal(err)
 				}
 			case batchedRestart:
-				startupConsumed(t, events, coordinator)
+				startupApplied(t, eventsQueue, relay, coordinator)
 				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
 				clock.advance(allowance - time.Second)
 				time.Sleep(10 * time.Millisecond)
@@ -413,7 +458,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				} else {
 					sendTestEvent(eventsQueue, core.RuntimeEventHarnessRestarting{Message: "restart"})
 				}
-				startupConsumed(t, events, coordinator)
+				startupApplied(t, eventsQueue, relay, coordinator)
 				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
 				clock.advance(allowance)
 			}
