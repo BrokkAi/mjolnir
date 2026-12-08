@@ -30,6 +30,27 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
 trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
+is_non_relative_remote_url() {
+  case "$1" in
+    ''|file://*)
+      case "$1" in file:///*) return 0 ;; *) return 1 ;; esac ;;
+    /*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) return 0 ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*) return 1 ;;
+  esac
+  case "$1" in
+    *://*)
+      url_scheme=${1%%://*}
+      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) ;; *) return 0 ;; esac ;;
+  esac
+  case "$1" in
+    *:*)
+      url_host=${1%%:*}
+      url_path=${1#*:}
+      case "$url_host" in ''|*/*|*\\*) return 1 ;; esac
+      [ -n "$url_path" ] ;;
+    *) return 1 ;;
+  esac
+}
 # Let Git match paths, including names containing whitespace or newlines.
 # Disable renames so moving code to a documentation name still exposes its deletion.
 documentation_only() {
@@ -74,21 +95,32 @@ documentation_only() {
   ' "$tmp.diff"
 }
 documentation_only_push() {
+  doc_refs="refs/mj/reviewed/ refs/mj/overridden/"
+  if [ -n "$push_url_id" ]; then
+    doc_refs="$doc_refs refs/mj/reviewed-stacked/$push_url_id/ refs/mj/overridden-stacked/$push_url_id/"
+  fi
   case "$2" in
     *[!0]*)
       documentation_only "$2" "$1" && return 0
       # A reviewed comparison point must cover the destination's existing history.
       git for-each-ref --merged="$1" --contains="$2" --format='%(objectname)' \
-        refs/mj/reviewed/ refs/mj/overridden/ > "$tmp.bases" || return 1
+        ${doc_refs} > "$tmp.bases" || return 1
       ;;
     *)
       # A new branch can build on published history or a reviewed ancestor.
       git for-each-ref --merged="$1" --format='%(objectname)' \
-        refs/mj/reviewed/ refs/mj/overridden/ > "$tmp.bases" || return 1
+        ${doc_refs} > "$tmp.bases" || return 1
       # Fetch history describes the push destination only when their URLs agree.
-      if fetch_url=$(git remote get-url "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
-        git for-each-ref --merged="$1" --format='%(objectname)' \
-          "refs/remotes/$3/" >> "$tmp.bases" || return 1
+      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
+        if [ "$5" = true ]; then
+          doc_default=$(remote_default_branch "$3") || doc_default=
+          if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
+            printf '%s\n' "$doc_default" >> "$tmp.bases"
+          fi
+        elif is_non_relative_remote_url "$4"; then
+          git for-each-ref --merged="$1" --format='%(objectname)' \
+            "refs/remotes/$3/" >> "$tmp.bases" || return 1
+        fi
       fi
       ;;
   esac
@@ -106,71 +138,125 @@ documentation_only_push() {
 }
 # The branch the remote's last fetch recorded as its default; never a local branch.
 remote_default_branch() {
-  for cm_candidate in "refs/remotes/$1/HEAD" "refs/remotes/$1/main" "refs/remotes/$1/master"; do
+  if valid_remote_head "$1"; then
+    git rev-parse --verify --quiet "$default_target^{commit}" 2>/dev/null && return 0
+  fi
+  for cm_candidate in "refs/remotes/$1/main" "refs/remotes/$1/master"; do
     git rev-parse --verify --quiet "$cm_candidate^{commit}" 2>/dev/null && return 0
   done
   return 1
 }
-# Accept a two-parent merge whose whole tree is exactly what Git makes by merging
-# one reviewed point with upstream history: no resolution or extra edit is present.
-# Arguments: pushed object, its tree, destination tip, remote name, remote URL.
-# The cm_ names keep the caller's loop variables intact. Anything unproven fails.
+# Treat conventional and configured default branch names as protected.
+valid_remote_head() {
+  default_target=$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null) || return 1
+  case "$default_target" in "refs/remotes/$1/"*) ;; *) return 1 ;; esac
+  git rev-parse --verify --quiet "$default_target^{commit}" >/dev/null 2>&1
+}
+is_default_remote_ref() {
+  case "$2" in refs/heads/*) ;; *) return 0 ;; esac
+  case "$2" in refs/heads/main|refs/heads/master) return 0 ;; esac
+  valid_remote_head "$1" || return 0
+  [ "$default_target" = "refs/remotes/$1/${2#refs/heads/}" ]
+}
+has_review_receipt() {
+  git show-ref --verify --quiet "refs/mj/reviewed/$1" && return 0
+  git show-ref --verify --quiet "refs/mj/overridden/$1" && return 0
+  [ -n "$2" ] || return 1
+  git show-ref --verify --quiet "refs/mj/reviewed-stacked/$2/$1" && return 0
+  git show-ref --verify --quiet "refs/mj/overridden-stacked/$2/$1"
+}
+has_commit_review_receipt() {
+  cr_commit=$1
+  cr_tree=$2
+  cr_default=$3
+  cr_refs="refs/mj/reviewed/$cr_tree refs/mj/overridden/$cr_tree"
+  if [ -n "$cr_default" ]; then
+    cr_refs="$cr_refs refs/mj/reviewed-stacked/$cr_default/$cr_tree refs/mj/overridden-stacked/$cr_default/$cr_tree"
+  fi
+  for cr_ref in $cr_refs; do
+    cr_target=$(git rev-parse --verify --quiet "$cr_ref^{commit}" 2>/dev/null) || continue
+    [ "$cr_target" = "$cr_commit" ] && return 0
+  done
+  return 1
+}
+is_published_upstream() {
+  [ -n "$2" ] && [ "$1" = "$2" ] && return 0
+  if [ "$5" = false ]; then is_non_relative_remote_url "$4" || return 1; fi
+  pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
+  [ "$pu_fetch_url" = "$4" ] || return 1
+  if [ "$5" = true ]; then
+    pu_default=$(remote_default_branch "$3") || return 1
+    git merge-base --is-ancestor "$1" "$pu_default" 2>/dev/null
+  else
+    # An empty remote ref set must not make every commit appear published.
+    git for-each-ref --format='%(objecttype) %(objectname) %(*objecttype) %(*objectname)' \
+      "refs/remotes/$3/" > "$tmp.bases" || return 1
+    awk '$1 == "commit" {print "^" $2} $3 == "commit" {print "^" $4}' "$tmp.bases" > "$tmp.diff" || return 1
+    mv "$tmp.diff" "$tmp.bases" || return 1
+    [ -s "$tmp.bases" ] || return 1
+    pu_remaining=$(git rev-list --stdin -n 1 "$1" < "$tmp.bases" 2>/dev/null) || return 1
+    [ -z "$pu_remaining" ]
+  fi
+}
+published_feature_push() {
+  [ "$5" = false ] || return 1
+  pf_local=$(git rev-parse --verify --quiet "$1^{commit}" 2>/dev/null) || return 1
+  case "$2" in
+    *[!0]*)
+      pf_remote=$(git rev-parse --verify --quiet "$2^{commit}" 2>/dev/null) || return 1
+      git merge-base --is-ancestor "$pf_remote" "$pf_local" 2>/dev/null || return 1 ;;
+  esac
+  is_published_upstream "$pf_local" "" "$3" "$4" false
+}
+# Walk first parents, proving each merge is clean and its second parent published.
 clean_upstream_merge_push() {
   cm_local_sha=$1
-  cm_tree=$2
   cm_remote_sha=$3
   cm_remote_name=$4
   cm_remote_url=$5
+  cm_is_default=$6
+  cm_push_url_id=$7
   cm_remote_commit=
-  cm_local_commit=$(git rev-parse --verify --quiet "$cm_local_sha^{commit}" 2>/dev/null) || return 1
-  cm_parents=$(git rev-list --parents -n 1 "$cm_local_commit" 2>/dev/null) || return 1
-  # shellcheck disable=SC2086
-  set -- $cm_parents
-  [ "$#" -eq 3 ] || return 1
-  cm_parent1=$2
-  cm_parent2=$3
-  # An update must keep the destination's history.
+  cm_cur=$(git rev-parse --verify --quiet "$cm_local_sha^{commit}" 2>/dev/null) || return 1
   case "$cm_remote_sha" in
     *[!0]*)
       cm_remote_commit=$(git rev-parse --verify --quiet "$cm_remote_sha^{commit}" 2>/dev/null) || return 1
-      git merge-base --is-ancestor "$cm_remote_commit" "$cm_local_commit" 2>/dev/null || return 1
-      ;;
+      git merge-base --is-ancestor "$cm_remote_commit" "$cm_cur" 2>/dev/null || return 1 ;;
   esac
-  # The second parent must already be published: the destination's tip, or
-  # history in the default branch last fetched from the same URL.
-  if [ -n "$cm_remote_commit" ] && [ "$cm_parent2" = "$cm_remote_commit" ]; then
-    :
-  elif cm_fetch_url=$(git remote get-url -- "$cm_remote_name" 2>/dev/null) && [ "$cm_fetch_url" = "$cm_remote_url" ]; then
-    cm_default_ref=$(remote_default_branch "$cm_remote_name") || return 1
-    git merge-base --is-ancestor "$cm_parent2" "$cm_default_ref" 2>/dev/null || return 1
-  else
-    return 1
-  fi
-  # A reviewed or overridden point must lead into the first parent and not yet
-  # be part of upstream history.
-  cm_bases=$(git for-each-ref --merged="$cm_parent1" --no-merged="$cm_parent2" \
-    --format='%(objectname)' refs/mj/reviewed/ refs/mj/overridden/) || return 1
-  [ -n "$cm_bases" ] || return 1
-  # shellcheck disable=SC2086
-  set -- $cm_bases
-  if [ "$#" -gt 1 ]; then
-    cm_bases=$(git merge-base --independent "$@") || return 1
+  cm_merged_any=false
+  cm_anchor_p2=
+  while :; do
+    cm_parents=$(git rev-list --parents -n 1 "$cm_cur" 2>/dev/null) || return 1
     # shellcheck disable=SC2086
-    set -- $cm_bases
-  fi
-  [ "$#" -eq 1 ] || return 1
-  cm_reviewed=$1
-  # A conflict exits 1: resolutions are new work that needs review.
-  cm_merged_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
-    "$cm_reviewed" "$cm_parent2" 2>/dev/null) || return 1
-  [ "$cm_merged_tree" = "$cm_tree" ] || return 1
-  # Unreviewed commits between the reviewed point and the first parent must not
-  # have needed a conflict resolution that happens to match upstream's side.
-  if [ "$cm_parent1" != "$cm_reviewed" ]; then
-    cm_actual_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
-      "$cm_parent1" "$cm_parent2" 2>/dev/null) || return 1
-    [ "$cm_actual_tree" = "$cm_tree" ] || return 1
-  fi
+    set -- $cm_parents
+    cm_tree=$(git rev-parse --verify "$cm_cur^{tree}" 2>/dev/null) || return 1
+    case "$#" in
+      3)
+        cm_parent1=$2
+        cm_parent2=$3
+        is_published_upstream "$cm_parent2" "$cm_remote_commit" "$cm_remote_name" "$cm_remote_url" "$cm_is_default" || return 1
+        cm_merged_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
+          "$cm_parent1" "$cm_parent2" 2>/dev/null) || return 1
+        [ "$cm_merged_tree" = "$cm_tree" ] || return 1
+        cm_merged_any=true
+        cm_anchor_p2=$cm_parent2 ;;
+      2)
+        [ "$cm_merged_any" = true ] || return 1
+        cm_parent1=$2
+        cm_parent_tree=$(git rev-parse --verify "$cm_parent1^{tree}" 2>/dev/null) || return 1
+        [ "$cm_tree" = "$cm_parent_tree" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    cm_cur=$cm_parent1
+    cm_cur_tree=$(git rev-parse --verify "$cm_cur^{tree}" 2>/dev/null) || return 1
+    if has_commit_review_receipt "$cm_cur" "$cm_cur_tree" "$cm_push_url_id" &&
+      ! git merge-base --is-ancestor "$cm_cur" "$cm_anchor_p2" 2>/dev/null; then
+      return 0
+    fi
+    if [ "$cm_is_default" = false ] && [ -n "$cm_remote_commit" ] && [ "$cm_cur" = "$cm_remote_commit" ]; then
+      return 0
+    fi
+  done
 }
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
   while read -r local_ref local_sha remote_ref remote_sha; do
@@ -179,14 +265,40 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
       *) continue ;;
     esac
     tree=$(git rev-parse --verify "$local_sha^{tree}") || exit 1
-    if ! git show-ref --verify --quiet "refs/mj/reviewed/$tree" && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"; then
-      if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2"; then
+    is_default=false
+    if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
+    push_url_id=
+    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
+      push_url_id=$(printf '%s' "$2" | git hash-object --stdin 2>/dev/null) || exit 1
+      case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
+    fi
+    if ! has_review_receipt "$tree" "$push_url_id"; then
+      if published_feature_push "$local_sha" "$remote_sha" "$1" "$2" "$is_default"; then
+        echo "mj: $local_ref is already published on $1; review is not required." >&2
+        continue
+      fi
+      if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2" "$is_default" "$push_url_id"; then
         echo "mj: $local_ref cleanly merges reviewed or overridden work with upstream history; review is not required." >&2
         continue
       fi
-      if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2"; then
+      if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2" "$is_default"; then
         echo "mj: $local_ref changes only plain documentation; review is not required." >&2
         continue
+      fi
+      case "$remote_ref" in
+        refs/heads/main|refs/heads/master) ;;
+        refs/heads/*)
+          if ! valid_remote_head "$1"; then
+            echo "mj: refs/remotes/$1/HEAD is not set to a valid remote branch, so $remote_ref is protected; run git remote set-head $1 --auto or call request_review with base: \"default\"." >&2
+          fi ;;
+      esac
+      stacked_refs=$(git for-each-ref --count=1 --format='%(refname)' "refs/mj/reviewed-stacked/*/$tree" "refs/mj/overridden-stacked/*/$tree") || exit 1
+      if [ -n "$stacked_refs" ]; then
+        echo "mj: $local_ref was reviewed only as a stacked branch against a non-default remote branch or different remote URL; call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
+        exit 1
+      fi
+      if [ "$is_default" = true ] && is_published_upstream "$local_sha" "" "$1" "$2" false; then
+        echo "mj: call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
       fi
       echo "mj: $local_ref (tree $tree) has not been reviewed." >&2
       echo "mj: call the mj-review request_review tool for the worktree \"$(git rev-parse --show-toplevel)\", wait for the verdict message, then push again." >&2

@@ -31,6 +31,27 @@ type PushCapture struct {
 	Delta      core.RepoDelta
 	Base       PushBase
 	HeadCommit string
+	Stacked    *string
+}
+
+// ReviewBaseMode is how a push review picks its base: Auto may stack on a
+// published prerequisite branch, Default always starts at the default
+// branch. The zero value reads as Auto, Rust's `#[default]`.
+type ReviewBaseMode string
+
+const (
+	ReviewBaseModeAuto    ReviewBaseMode = "Auto"
+	ReviewBaseModeDefault ReviewBaseMode = "Default"
+)
+
+func (m ReviewBaseMode) isAuto() bool {
+	switch m {
+	case ReviewBaseModeAuto, "":
+		return true
+	case ReviewBaseModeDefault:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified review base mode %q", string(m)))
 }
 
 // PushBase is where a push review's coverage starts. One of
@@ -124,7 +145,13 @@ func (r PushCaptureRefusalGit) Unwrap() error { return r.Err }
 // reviewed commit within the branch's current merge-base boundary. Its
 // error is always a PushCaptureRefusal.
 func CapturePushableCommits(runner checkpoint.GitCommandRunner, root string, sessionStartHead string) (PushCapture, error) {
-	capture, err := capturePushableCommits(runner, root, sessionStartHead)
+	return CapturePushableCommitsWithMode(runner, root, sessionStartHead, ReviewBaseModeAuto)
+}
+
+// CapturePushableCommitsWithMode is CapturePushableCommits with a chosen
+// base mode. Its error is always a PushCaptureRefusal.
+func CapturePushableCommitsWithMode(runner checkpoint.GitCommandRunner, root string, sessionStartHead string, mode ReviewBaseMode) (PushCapture, error) {
+	capture, err := capturePushableCommits(runner, root, sessionStartHead, mode)
 	if err == nil {
 		return capture, nil
 	}
@@ -135,7 +162,7 @@ func CapturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	return PushCapture{}, PushCaptureRefusalGit{Err: err}
 }
 
-func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, sessionStartHead string) (PushCapture, error) {
+func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, sessionStartHead string, mode ReviewBaseMode) (PushCapture, error) {
 	status, err := CheckedGit(runner, root, []string{"status", "--porcelain", "--untracked-files=no", "-z"})
 	if err != nil {
 		return PushCapture{}, err
@@ -170,17 +197,73 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	} else if shared != nil {
 		base = PushBaseSessionStart{Commit: sessionStartHead}
 	}
-	branch, err := defaultBranch(runner, root)
+	def, err := defaultBranch(runner, root)
 	if err != nil {
 		return PushCapture{}, err
 	}
-	if branch != nil {
-		mb, err := mergeBase(runner, root, head, *branch)
+	originHead, err := originHeadDefault(runner, root)
+	if err != nil {
+		return PushCapture{}, err
+	}
+	headRef, err := captureRun(runner, root, []string{"symbolic-ref", "-q", "HEAD"})
+	if err != nil {
+		return PushCapture{}, err
+	}
+	if headRef.Status != 0 && headRef.Status != 1 {
+		return PushCapture{}, fmt.Errorf("read HEAD branch: %s", captureLossy(headRef.Stderr))
+	}
+	headRefValid := utf8.Valid(headRef.Stdout)
+	branchUTF8 := headRefValid || headRef.Status == 1
+	var branch *string
+	if headRefValid {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(string(headRef.Stdout)), "refs/heads/"); ok {
+			branch = &name
+		}
+	}
+	var defaultName *string
+	if def != nil {
+		if name, ok := strings.CutPrefix(*def, "refs/remotes/origin/"); ok {
+			defaultName = &name
+		} else if name, ok := strings.CutPrefix(*def, "refs/heads/"); ok {
+			defaultName = &name
+		}
+	}
+	onDefault := branch != nil && (*branch == "main" || *branch == "master" || (defaultName != nil && *defaultName == *branch))
+	originID, err := originURLID(runner, root)
+	if err != nil {
+		return PushCapture{}, err
+	}
+	allowStacked := originID != nil && mode.isAuto() && !onDefault && originHead != nil && branchUTF8
+	var reviewScope *string
+	if allowStacked {
+		reviewScope = originID
+	}
+	var defaultMB *string
+	if def != nil {
+		if defaultMB, err = mergeBase(runner, root, head, *def); err != nil {
+			return PushCapture{}, err
+		}
+	}
+	if def != nil && defaultMB != nil && *defaultMB != head {
+		base = PushBaseMergeBase{DefaultBranch: *def, Commit: *defaultMB}
+	}
+	boundaryIsStacked := false
+	usedStackedBoundary := false
+	var boundaryMerge *string
+	if allowStacked {
+		boundary, found, err := stackedBoundary(runner, root, head, branch, def, defaultMB, *originID)
 		if err != nil {
 			return PushCapture{}, err
 		}
-		if mb != nil && *mb != head {
-			base = PushBaseMergeBase{DefaultBranch: *branch, Commit: *mb}
+		if found {
+			usedStackedBoundary = true
+			full, err := hasFullReview(runner, root, boundary.commit)
+			if err != nil {
+				return PushCapture{}, err
+			}
+			boundaryIsStacked = !full
+			boundaryMerge = boundary.mergeWith
+			base = PushBaseMergeBase{DefaultBranch: boundary.reference, Commit: boundary.commit}
 		}
 	}
 	// Git filters the reviewed refs to HEAD's history within the boundary,
@@ -189,53 +272,79 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	if boundary := base.BaseCommit(); boundary != nil {
 		filters = append(filters, "--contains="+*boundary)
 	}
-	eligible, err := reviewedRefs(runner, root, filters)
+	eligible, err := reviewedRefs(runner, root, filters, reviewScope)
 	if err != nil {
 		return PushCapture{}, err
+	}
+	if mergeBaseBase, ok := base.(PushBaseMergeBase); ok {
+		if _, full := eligible.fullCommits[mergeBaseBase.Commit]; full {
+			boundaryIsStacked = false
+		}
 	}
 	commit, err := selectReviewedAncestor(runner, root, &eligible)
 	if err != nil {
 		return PushCapture{}, err
 	}
-	if commit != nil {
-		base = PushBaseReviewPoint{Commit: *commit}
+	if commit != nil && boundaryMerge == nil {
+		if mergeBaseBase, ok := base.(PushBaseMergeBase); !ok || mergeBaseBase.Commit != *commit {
+			base = PushBaseReviewPoint{Commit: *commit}
+		}
 	}
 	// Reviewed work merged with newer default-branch history: diff from Git's
 	// merge of the two, so the reviewer sees only resolutions and later edits.
 	var merged, pushReviewWarning *string
+	mergedFullCommits := map[string]struct{}{}
 	if mergeBaseBase, ok := base.(PushBaseMergeBase); ok {
-		eligible, err := reviewedRefs(runner, root, []string{"--merged=" + head, "--no-merged=" + mergeBaseBase.Commit})
+		eligible, err := reviewedRefs(runner, root, []string{"--merged=" + head, "--no-merged=" + mergeBaseBase.Commit}, reviewScope)
 		if err != nil {
 			return PushCapture{}, err
 		}
-		reviewed, err := selectReviewedAncestor(runner, root, &eligible)
-		if err != nil {
+		mergedFullCommits = eligible.fullCommits
+		var reviewed *string
+		if boundaryMerge != nil {
+			boundaryCommit := mergeBaseBase.Commit
+			reviewed = &boundaryCommit
+		} else if reviewed, err = selectReviewedAncestor(runner, root, &eligible); err != nil {
 			return PushCapture{}, err
 		}
 		if reviewed != nil {
+			mergeTarget := mergeBaseBase.Commit
+			if boundaryMerge != nil {
+				mergeTarget = *boundaryMerge
+			}
 			version, err := checkedGitText(runner, root, []string{"version"})
 			if err != nil {
 				return PushCapture{}, err
 			}
 			found, parsed := core.ParseGitVersion(version)
 			floor := core.MinimumGitVersion
-			if parsed && core.CompareGitVersions(found, floor) >= 0 {
-				tree, err := mergedReviewTree(runner, root, *reviewed, mergeBaseBase.Commit, head)
+			versionOK := parsed && core.CompareGitVersions(found, floor) >= 0
+			if versionOK {
+				tree, err := mergedReviewTree(runner, root, *reviewed, mergeTarget, head)
 				if err != nil {
 					return PushCapture{}, err
 				}
 				merged = &tree
-			} else {
+			} else if boundaryMerge == nil && !usedStackedBoundary {
 				trimmed := strings.TrimSpace(version)
 				warning := fmt.Sprintf(
 					"Pushed without review: Git %s in %s is older than %d.%d.%d or its version could not be read, so Mjolnir could not separate this merge's new changes from reviewed work. Upgrade Git to review merged work.",
 					strings.TrimPrefix(trimmed, "git version "), root, floor[0], floor[1], floor[2])
 				pushReviewWarning = &warning
 			}
-			base = PushBaseMergedReviewPoint{
-				Commit:        *reviewed,
-				MergeBase:     mergeBaseBase.Commit,
-				DefaultBranch: mergeBaseBase.DefaultBranch,
+			if boundaryMerge != nil && !versionOK {
+				if def == nil {
+					panic("stacked boundary has a default branch")
+				}
+				base = PushBaseMergeBase{DefaultBranch: *def, Commit: mergeTarget}
+				boundaryIsStacked = false
+				boundaryMerge = nil
+			} else if versionOK || !usedStackedBoundary {
+				base = PushBaseMergedReviewPoint{
+					Commit:        *reviewed,
+					MergeBase:     mergeTarget,
+					DefaultBranch: mergeBaseBase.DefaultBranch,
+				}
 			}
 		}
 	}
@@ -274,6 +383,24 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	delta.PushReviewWarning = pushReviewWarning
 	headCommit := head
 	delta.HeadCommit = &headCommit
+	var stackedBase bool
+	switch base := base.(type) {
+	case PushBaseReviewPoint:
+		_, full := eligible.fullCommits[base.Commit]
+		stackedBase = !full
+	case PushBaseMergeBase:
+		stackedBase = boundaryIsStacked
+	case PushBaseMergedReviewPoint:
+		_, full := mergedFullCommits[base.Commit]
+		stackedBase = boundaryIsStacked || (boundaryMerge == nil && !full)
+	case PushBaseSessionStart, PushBaseRoot:
+		stackedBase = false
+	}
+	var stacked *string
+	if stackedBase {
+		stacked = originID
+	}
+	delta.Stacked = stacked
 	var kind string
 	switch base := base.(type) {
 	case PushBaseReviewPoint:
@@ -281,14 +408,29 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	case PushBaseMergeBase:
 		kind = "merge base with " + base.DefaultBranch
 	case PushBaseMergedReviewPoint:
-		kind = "review point merged with " + base.DefaultBranch
+		if boundaryMerge != nil {
+			target := "default branch"
+			if def != nil {
+				target = *def
+			}
+			kind = "merge base with " + base.DefaultBranch + " merged with " + target
+		} else {
+			kind = "review point merged with " + base.DefaultBranch
+		}
 	case PushBaseSessionStart:
 		kind = "session start"
 	case PushBaseRoot:
 		kind = "no shared history"
 	}
+	if stacked != nil {
+		switch base.(type) {
+		case PushBaseMergeBase, PushBaseMergedReviewPoint:
+			kind += " (stacked)"
+		default:
+		}
+	}
 	delta.BaseKind = &kind
-	return PushCapture{Delta: delta, Base: base, HeadCommit: head}, nil
+	return PushCapture{Delta: delta, Base: base, HeadCommit: head, Stacked: stacked}, nil
 }
 
 // mergedReviewTree is the tree Git makes by merging the reviewed point with
@@ -386,24 +528,45 @@ func treeEntries(runner checkpoint.GitCommandRunner, root, treeIsh string, paths
 	return entries, nil
 }
 
-// defaultBranch is origin's default branch, or the first of the usual
-// default branches that exists; nil when there is none.
-func defaultBranch(runner checkpoint.GitCommandRunner, root string) (*string, error) {
-	remote, err := captureRun(runner, root, []string{"symbolic-ref", "-q", "refs/remotes/origin/HEAD"})
+// originHeadDefault is the branch origin's HEAD names, when it is a valid
+// branch of origin; nil otherwise.
+func originHeadDefault(runner checkpoint.GitCommandRunner, root string) (*string, error) {
+	output, err := captureRun(runner, root, []string{"symbolic-ref", "-q", "refs/remotes/origin/HEAD"})
 	if err != nil {
 		return nil, err
 	}
-	switch remote.Status {
+	switch output.Status {
 	case 0:
-		text, err := captureFromUTF8(remote.Stdout)
+		if !utf8.Valid(output.Stdout) {
+			return nil, nil
+		}
+		target := strings.TrimSpace(string(output.Stdout))
+		if !strings.HasPrefix(target, "refs/remotes/origin/") {
+			return nil, nil
+		}
+		resolved, err := resolveCommit(runner, root, target)
 		if err != nil {
 			return nil, err
 		}
-		branch := strings.TrimSpace(text)
-		return &branch, nil
+		if resolved == nil {
+			return nil, nil
+		}
+		return &target, nil
 	case 1:
-	default:
-		return nil, fmt.Errorf("read origin's default branch: %s", captureLossy(remote.Stderr))
+		return nil, nil
+	}
+	return nil, fmt.Errorf("read origin's default branch: %s", captureLossy(output.Stderr))
+}
+
+// defaultBranch is origin's default branch, or the first of the usual
+// default branches that exists; nil when there is none.
+func defaultBranch(runner checkpoint.GitCommandRunner, root string) (*string, error) {
+	target, err := originHeadDefault(runner, root)
+	if err != nil {
+		return nil, err
+	}
+	if target != nil {
+		return target, nil
 	}
 	for _, branch := range []string{
 		"refs/remotes/origin/main",
@@ -420,6 +583,410 @@ func defaultBranch(runner checkpoint.GitCommandRunner, root string) (*string, er
 		}
 	}
 	return nil, nil
+}
+
+func treeOf(runner checkpoint.GitCommandRunner, root, commit string) (string, error) {
+	return checkedGitText(runner, root, []string{"rev-parse", "--verify", commit + "^{tree}"})
+}
+
+func hasFullReview(runner checkpoint.GitCommandRunner, root, commit string) (bool, error) {
+	tree, err := treeOf(runner, root, commit)
+	if err != nil {
+		return false, err
+	}
+	recorded, err := checkedGitText(runner, root, []string{"for-each-ref", "--format=%(objectname)", "refs/mj/reviewed/" + tree})
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(captureLines(recorded), commit), nil
+}
+
+func hasFullOrOverride(runner checkpoint.GitCommandRunner, root, commit string) (bool, error) {
+	tree, err := treeOf(runner, root, commit)
+	if err != nil {
+		return false, err
+	}
+	recorded, err := checkedGitText(runner, root, []string{
+		"for-each-ref", "--format=%(refname)", "refs/mj/reviewed/" + tree, "refs/mj/overridden/" + tree,
+	})
+	if err != nil {
+		return false, err
+	}
+	return recorded != "", nil
+}
+
+func isAncestor(runner checkpoint.GitCommandRunner, root, a, b string) (bool, error) {
+	result, err := captureRun(runner, root, []string{"merge-base", "--is-ancestor", a, b})
+	if err != nil {
+		return false, err
+	}
+	switch result.Status {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("check ancestry: %s", captureLossy(result.Stderr))
+}
+
+func isASCIIAlpha(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+// isNonRelativeRemoteURL is whether a remote URL names the same place from
+// every directory: a relative path would name another repository when the
+// checkout moves.
+func isNonRelativeRemoteURL(url string) bool {
+	if strings.HasPrefix(url, "file://") {
+		return strings.HasPrefix(url, "file:///")
+	}
+	if strings.HasPrefix(url, "/") {
+		return true
+	}
+	if len(url) >= 2 && isASCIIAlpha(url[0]) && url[1] == ':' {
+		return len(url) > 2 && (url[2] == '/' || url[2] == '\\')
+	}
+	if scheme, _, ok := strings.Cut(url, "://"); ok {
+		valid := scheme != "" && isASCIIAlpha(scheme[0])
+		for index := 1; valid && index < len(scheme); index++ {
+			c := scheme[index]
+			valid = isASCIIAlpha(c) || c >= '0' && c <= '9' || c == '+' || c == '.' || c == '-'
+		}
+		if valid {
+			return true
+		}
+	}
+	host, path, ok := strings.Cut(url, ":")
+	return ok && host != "" && path != "" && !strings.ContainsAny(host, "/\\")
+}
+
+// validateReviewRemoteID is mj_checkpoint::archive::validate_review_remote_id:
+// a remote identity is embedded in a Git ref, so it is lowercase hex.
+func validateReviewRemoteID(id string) error {
+	if id == "" || strings.IndexFunc(id, func(c rune) bool { return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') }) >= 0 {
+		return errors.New("invalid review remote identity")
+	}
+	return nil
+}
+
+// pushReviewBaseStackedRef is mj_checkpoint::archive::push_review_base_stacked_ref:
+// a stacked review selection is scoped to its remote and worktree.
+func pushReviewBaseStackedRef(scope, remoteID string) (string, error) {
+	if err := validateReviewRemoteID(remoteID); err != nil {
+		return "", err
+	}
+	digest := strings.TrimPrefix(checkpoint.PushReviewBaseRef(scope), "refs/mj/push-base/")
+	return "refs/mj/push-base-stacked/" + remoteID + "/" + digest, nil
+}
+
+// originURLID names origin by a hash of its URL when fetch and push agree
+// on one non-relative URL; nil otherwise.
+func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, error) {
+	fetch, err := captureRun(runner, root, []string{"remote", "get-url", "--all", "--", "origin"})
+	if err != nil {
+		return nil, err
+	}
+	push, err := captureRun(runner, root, []string{"remote", "get-url", "--push", "--all", "--", "origin"})
+	if err != nil {
+		return nil, err
+	}
+	if fetch.Status != 0 || push.Status != 0 || !bytes.Equal(fetch.Stdout, push.Stdout) {
+		return nil, nil
+	}
+	if !utf8.Valid(fetch.Stdout) {
+		return nil, nil
+	}
+	url := strings.TrimRight(string(fetch.Stdout), "\r\n")
+	if !isNonRelativeRemoteURL(url) || strings.ContainsAny(url, "\r\n") {
+		return nil, nil
+	}
+	output, err := runner.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"hash-object", "--stdin"},
+		Stdin:     []byte(url),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("hash remote URL: %s", captureLossy(output.Stderr))
+	}
+	text, err := captureFromUTF8(output.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(text)
+	if err := validateReviewRemoteID(id); err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+// stackedBoundaryResult is the published branch a stacked review starts
+// after: its ref, the boundary commit, and the default-branch merge base to
+// merge it with when the stack was merged with newer default work.
+type stackedBoundaryResult struct {
+	reference string
+	commit    string
+	mergeWith *string
+}
+
+// stackedBoundary finds the published prerequisite of head, if one bounds
+// its work; found is false when none does.
+func stackedBoundary(runner checkpoint.GitCommandRunner, root, head string, branch, def, defaultMB *string, remoteID string) (stackedBoundaryResult, bool, error) {
+	none := stackedBoundaryResult{}
+	overrides, err := checkedGitText(runner, root, []string{
+		"for-each-ref", "--merged=" + head, "--format=%(objectname)",
+		"refs/mj/overridden/", "refs/mj/overridden-stacked/" + remoteID + "/",
+	})
+	if err != nil {
+		return none, false, err
+	}
+	var unbaselined []string
+	for _, commit := range captureLines(overrides) {
+		if defaultMB != nil {
+			ancestor, err := isAncestor(runner, root, commit, *defaultMB)
+			if err != nil {
+				return none, false, err
+			}
+			if ancestor {
+				continue
+			}
+		}
+		tree, err := treeOf(runner, root, commit)
+		if err != nil {
+			return none, false, err
+		}
+		recorded, err := checkedGitText(runner, root, []string{
+			"for-each-ref", "--format=%(objectname)",
+			"refs/mj/reviewed/" + tree, "refs/mj/reviewed-stacked/" + remoteID + "/" + tree,
+		})
+		if err != nil {
+			return none, false, err
+		}
+		if !slices.Contains(captureLines(recorded), commit) {
+			unbaselined = append(unbaselined, commit)
+		}
+	}
+	excluded := map[string]struct{}{}
+	if len(unbaselined) > 0 {
+		args := []string{"for-each-ref", "--format=%(refname)"}
+		for _, commit := range unbaselined {
+			args = append(args, "--contains="+commit)
+		}
+		args = append(args, "refs/remotes/origin/")
+		listed, err := CheckedGit(runner, root, args)
+		if err != nil {
+			return none, false, err
+		}
+		for _, line := range bytes.Split(listed, []byte{'\n'}) {
+			if len(line) > 0 {
+				excluded[string(line)] = struct{}{}
+			}
+		}
+	}
+	refs, err := CheckedGit(runner, root, []string{
+		"for-each-ref", "--format=%(refname) %(objectname) %(objecttype)", "refs/remotes/origin/",
+	})
+	if err != nil {
+		return none, false, err
+	}
+	type remoteRef struct{ name, oid string }
+	var remote []remoteRef
+	for _, line := range bytes.Split(refs, []byte{'\n'}) {
+		fields := bytes.Split(line, []byte{' '})
+		if len(fields) < 3 {
+			continue
+		}
+		name, oid, kind := string(fields[0]), string(fields[1]), string(fields[2])
+		if kind != "commit" || name == "refs/remotes/origin/HEAD" || (branch != nil && name == "refs/remotes/origin/"+*branch) {
+			continue
+		}
+		if _, skip := excluded[name]; !skip {
+			if !utf8.ValidString(oid) {
+				return none, false, errors.New("invalid utf-8 in a ref's object name")
+			}
+			remote = append(remote, remoteRef{name: name, oid: oid})
+		}
+	}
+	if len(remote) == 0 {
+		return none, false, nil
+	}
+	var input strings.Builder
+	for _, ref := range remote {
+		input.WriteString("^" + ref.oid + "\n")
+	}
+	output, err := runner.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"rev-list", "--stdin", "--boundary", head},
+		Stdin:     []byte(input.String()),
+	})
+	if err != nil {
+		return none, false, err
+	}
+	if output.Status != 0 {
+		return none, false, fmt.Errorf("find stacked boundary: %s", captureLossy(output.Stderr))
+	}
+	listing, err := captureFromUTF8(output.Stdout)
+	if err != nil {
+		return none, false, err
+	}
+	var mergeWith *string
+	var boundary string
+	if !slices.ContainsFunc(captureLines(listing), func(line string) bool { return !strings.HasPrefix(line, "-") }) {
+		if def != nil {
+			ancestor, err := isAncestor(runner, root, head, *def)
+			if err != nil {
+				return none, false, err
+			}
+			if ancestor {
+				return none, false, nil
+			}
+		}
+		boundary = head
+	} else {
+		boundarySet := map[string]struct{}{}
+		for _, line := range captureLines(listing) {
+			if commit, ok := strings.CutPrefix(line, "-"); ok {
+				boundarySet[commit] = struct{}{}
+			}
+		}
+		if len(boundarySet) == 0 {
+			return none, false, nil
+		}
+		boundaries := make([]string, 0, len(boundarySet))
+		for commit := range boundarySet {
+			boundaries = append(boundaries, commit)
+		}
+		slices.Sort(boundaries)
+		independentText, err := checkedGitText(runner, root, append([]string{"merge-base", "--independent"}, boundaries...))
+		if err != nil {
+			return none, false, err
+		}
+		independent := captureLines(independentText)
+		var nonDefault []string
+		for _, c := range independent {
+			if def != nil {
+				ancestor, err := isAncestor(runner, root, c, *def)
+				if err != nil {
+					return none, false, err
+				}
+				if ancestor {
+					continue
+				}
+			}
+			nonDefault = append(nonDefault, c)
+		}
+		if len(nonDefault) == 0 {
+			return none, false, nil
+		}
+		if len(independent) == 1 {
+			boundary = nonDefault[0]
+		} else {
+			var qualifying []string
+			for _, c := range nonDefault {
+				refs, err := reviewedRefs(runner, root, []string{"--merged=" + head, "--no-merged=" + c}, &remoteID)
+				if err != nil {
+					return none, false, err
+				}
+				refs.selected = nil
+				r, err := selectReviewedAncestor(runner, root, &refs)
+				if err != nil {
+					return none, false, err
+				}
+				if r == nil {
+					continue
+				}
+				all := true
+				for _, o := range independent {
+					if o == c {
+						continue
+					}
+					ancestor, err := isAncestor(runner, root, o, *r)
+					if err != nil {
+						return none, false, err
+					}
+					if !ancestor {
+						all = false
+						break
+					}
+				}
+				if all {
+					qualifying = append(qualifying, c)
+				}
+			}
+			switch {
+			case len(qualifying) == 1:
+				boundary = qualifying[0]
+			case len(qualifying) == 0 && len(nonDefault) == 1 && defaultMB != nil:
+				candidate := nonDefault[0]
+				mb := *defaultMB
+				for _, other := range independent {
+					if other == candidate {
+						continue
+					}
+					ancestor, err := isAncestor(runner, root, other, mb)
+					if err != nil {
+						return none, false, err
+					}
+					if !ancestor {
+						return none, false, nil
+					}
+				}
+				refs, err := reviewedRefs(runner, root, []string{"--merged=" + head, "--no-merged=" + mb}, &remoteID)
+				if err != nil {
+					return none, false, err
+				}
+				for _, reviewed := range refs.commits {
+					if reviewed == candidate {
+						continue
+					}
+					ancestor, err := isAncestor(runner, root, candidate, reviewed)
+					if err != nil {
+						return none, false, err
+					}
+					if ancestor {
+						return none, false, nil
+					}
+				}
+				mergeWith = &mb
+				boundary = candidate
+			default:
+				return none, false, nil
+			}
+		}
+	}
+	containingText, err := CheckedGit(runner, root, []string{
+		"for-each-ref", "--format=%(refname)", "--contains=" + boundary, "refs/remotes/origin/",
+	})
+	if err != nil {
+		return none, false, err
+	}
+	containing := map[string]struct{}{}
+	for _, line := range bytes.Split(containingText, []byte{'\n'}) {
+		if len(line) > 0 {
+			containing[string(line)] = struct{}{}
+		}
+	}
+	type candidateRef struct {
+		notBoundary bool
+		name        string
+	}
+	var matching []candidateRef
+	for _, ref := range remote {
+		if _, ok := containing[ref.name]; ok {
+			matching = append(matching, candidateRef{notBoundary: ref.oid != boundary, name: ref.name})
+		}
+	}
+	if len(matching) == 0 {
+		return none, false, nil
+	}
+	first := slices.MinFunc(matching, func(left, right candidateRef) int {
+		if left.notBoundary != right.notBoundary {
+			if !left.notBoundary {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(left.name, right.name)
+	})
+	return stackedBoundaryResult{reference: captureLossy([]byte(first.name)), commit: boundary, mergeWith: mergeWith}, true, nil
 }
 
 // mergeBase is the best common ancestor of two commits, or nil when they
@@ -483,10 +1050,41 @@ func SetReviewBase(runner checkpoint.GitCommandRunner, root string, revision str
 	if err != nil {
 		return "", "", err
 	}
+	var stacked *string
 	if recorded == "" {
-		return "", "", fmt.Errorf("commit %s was never reviewed or overridden in %s; call request_review first, then call set_baseline once the verdict is clean or you have overridden it", commit, root)
+		remoteID, err := originURLID(runner, root)
+		if err != nil {
+			return "", "", err
+		}
+		if remoteID != nil {
+			refs, err := checkedGitText(runner, root, []string{
+				"for-each-ref", "--format=%(refname)",
+				"refs/mj/reviewed-stacked/" + *remoteID + "/" + tree,
+				"refs/mj/overridden-stacked/" + *remoteID + "/" + tree,
+			})
+			if err != nil {
+				return "", "", err
+			}
+			if refs != "" {
+				stacked = remoteID
+			}
+		}
+		if stacked == nil {
+			otherRefs, err := checkedGitText(runner, root, []string{
+				"for-each-ref", "--format=%(refname)",
+				"refs/mj/reviewed-stacked/*/" + tree,
+				"refs/mj/overridden-stacked/*/" + tree,
+			})
+			if err != nil {
+				return "", "", err
+			}
+			if otherRefs != "" {
+				return "", "", fmt.Errorf("commit %s was only reviewed as a stacked baseline for a different remote URL; call request_review with base: \"default\" or restore the matching origin URL", commit)
+			}
+			return "", "", fmt.Errorf("commit %s was never reviewed or overridden in %s; call request_review first, then call set_baseline once the verdict is clean or you have overridden it", commit, root)
+		}
 	}
-	if err := RecordReviewBase(runner, root, tree, commit); err != nil {
+	if err := RecordReviewBaseWithScope(runner, root, tree, commit, stacked); err != nil {
 		return "", "", err
 	}
 	return commit, tree, nil
@@ -495,13 +1093,26 @@ func SetReviewBase(runner checkpoint.GitCommandRunner, root string, revision str
 // RecordReviewBase records a clean review or an accepted explicit baseline
 // in one transaction.
 func RecordReviewBase(runner checkpoint.GitCommandRunner, root, tree, commit string) error {
-	selected, err := worktreeReviewBaseRef(runner, root)
+	return RecordReviewBaseWithScope(runner, root, tree, commit, nil)
+}
+
+// RecordReviewBaseWithScope is RecordReviewBase for a stacked review when
+// stacked names the remote it is scoped to.
+func RecordReviewBaseWithScope(runner checkpoint.GitCommandRunner, root, tree, commit string, stacked *string) error {
+	tier := "reviewed"
+	if stacked != nil {
+		if err := validateReviewRemoteID(*stacked); err != nil {
+			return err
+		}
+		tier = "reviewed-stacked/" + *stacked
+	}
+	selected, err := worktreeReviewBaseRef(runner, root, stacked)
 	if err != nil {
 		return err
 	}
 	output, err := runner.Run(root, &checkpoint.GitCommand{
 		Arguments: []string{"update-ref", "--stdin"},
-		Stdin:     []byte(fmt.Sprintf("update refs/mj/reviewed/%s %s\nupdate %s %s\n", tree, commit, selected, commit)),
+		Stdin:     []byte(fmt.Sprintf("update refs/mj/%s/%s %s\nupdate %s %s\n", tier, tree, commit, selected, commit)),
 	})
 	if err != nil {
 		return err
@@ -512,45 +1123,78 @@ func RecordReviewBase(runner checkpoint.GitCommandRunner, root, tree, commit str
 	return nil
 }
 
-func worktreeReviewBaseRef(runner checkpoint.GitCommandRunner, root string) (string, error) {
+func worktreeReviewBaseRef(runner checkpoint.GitCommandRunner, root string, remoteID *string) (string, error) {
 	scope, err := checkpoint.SessionStartScope(runner, root)
 	if err != nil {
 		return "", err
+	}
+	if remoteID != nil {
+		return pushReviewBaseStackedRef(scope, *remoteID)
 	}
 	return checkpoint.PushReviewBaseRef(scope), nil
 }
 
 // ReviewedRefs (Rust's private struct keeps its name: the function
-// reviewed_refs takes reviewedRefs) are reviewed commits and this
-// worktree's selected base among them.
+// reviewed_refs takes reviewedRefs) are reviewed commits and the tip of
+// this worktree's selected bases among them.
 type ReviewedRefs struct {
-	commits  []string
-	selected *string
+	commits []string
+	// fullCommits are the commits a full review recorded.
+	fullCommits map[string]struct{}
+	selected    *string
 }
 
-// reviewedRefs is the reviewed commits under refs/mj/reviewed/ that match
-// the given for-each-ref filters, including this worktree's selected base.
-func reviewedRefs(runner checkpoint.GitCommandRunner, root string, filters []string) (ReviewedRefs, error) {
-	selected, err := worktreeReviewBaseRef(runner, root)
+// reviewedRefs is the reviewed commits and this worktree's selected bases
+// matching the given for-each-ref filters. A remote ID adds the stacked
+// reviews of that remote.
+func reviewedRefs(runner checkpoint.GitCommandRunner, root string, filters []string, remoteID *string) (ReviewedRefs, error) {
+	fullSelected, err := worktreeReviewBaseRef(runner, root, nil)
 	if err != nil {
 		return ReviewedRefs{}, err
 	}
+	var stackedSelected *string
+	if remoteID != nil {
+		name, err := worktreeReviewBaseRef(runner, root, remoteID)
+		if err != nil {
+			return ReviewedRefs{}, err
+		}
+		stackedSelected = &name
+	}
 	args := []string{"for-each-ref", "--format=%(objectname) %(refname)"}
 	args = append(args, filters...)
-	args = append(args, "refs/mj/reviewed/", selected)
+	args = append(args, "refs/mj/reviewed/", fullSelected)
+	if remoteID != nil {
+		args = append(args, "refs/mj/reviewed-stacked/"+*remoteID+"/")
+	}
+	if stackedSelected != nil {
+		args = append(args, *stackedSelected)
+	}
+	refs := ReviewedRefs{fullCommits: map[string]struct{}{}}
+	var selected []string
 	listed, err := checkedGitText(runner, root, args)
 	if err != nil {
 		return ReviewedRefs{}, err
 	}
-	var refs ReviewedRefs
 	for _, line := range captureLines(listed) {
 		commit, name, ok := strings.Cut(line, " ")
 		if !ok {
 			return ReviewedRefs{}, errors.New("read the reviewed ref's name")
 		}
 		refs.commits = append(refs.commits, commit)
-		if name == selected {
-			refs.selected = &commit
+		if strings.HasPrefix(name, "refs/mj/reviewed/") || name == fullSelected {
+			refs.fullCommits[commit] = struct{}{}
+		}
+		if name == fullSelected || (stackedSelected != nil && *stackedSelected == name) {
+			selected = append(selected, commit)
+		}
+	}
+	if len(selected) > 0 {
+		independent, err := checkedGitText(runner, root, append([]string{"merge-base", "--independent"}, selected...))
+		if err != nil {
+			return ReviewedRefs{}, err
+		}
+		if tips := captureLines(independent); len(tips) == 1 {
+			refs.selected = &tips[0]
 		}
 	}
 	return refs, nil
@@ -586,7 +1230,19 @@ func LaterReviewBase(runner checkpoint.GitCommandRunner, root string, revision s
 	if err != nil {
 		return "", "", false, err
 	}
-	later, err := reviewedRefs(runner, root, []string{"--contains=" + commit, "--merged=" + head})
+	remoteID, err := originURLID(runner, root)
+	if err != nil {
+		return "", "", false, err
+	}
+	full, err := hasFullOrOverride(runner, root, commit)
+	if err != nil {
+		return "", "", false, err
+	}
+	var scope *string
+	if !full {
+		scope = remoteID
+	}
+	later, err := reviewedRefs(runner, root, []string{"--contains=" + commit, "--merged=" + head}, scope)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -639,6 +1295,7 @@ func buildDelta(root string, baselineTree *string, currentTree string, patch str
 		Files:        files,
 		MergedIn:     mergedIn,
 		Unattributed: unattributed,
+		Stacked:      nil,
 	}
 }
 
@@ -802,7 +1459,7 @@ func ReviewStartHead(runner checkpoint.GitCommandRunner, root, session string) (
 		}
 	}
 	// An earlier review of HEAD's history bounds the work that follows it.
-	reviewed, err := reviewedRefs(runner, root, []string{"--merged=" + *head})
+	reviewed, err := reviewedRefs(runner, root, []string{"--merged=" + *head}, nil)
 	if err != nil {
 		return nil, err
 	}
