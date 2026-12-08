@@ -643,15 +643,44 @@ impl RefusalKind {
     }
 }
 
-/// The one record of a login slot: the refresh token the provider refused, and
-/// how. It lives in this process's memory, so a restarted daemon (an upgrade
-/// that fixed a client ID, say) tries once more and records it again.
+/// A login slot: who may renew it, and the one record of it. The record is the
+/// refresh token the provider refused, and how; it lives in this process's
+/// memory, so a restarted daemon (an upgrade that fixed a client ID, say) tries
+/// once more and records it again.
 #[derive(Default)]
-struct SlotRecord {
-    refused: Option<(u64, RefusalKind)>,
+struct Slot {
+    /// Held by whoever is renewing. An owned guard moves into the blocking
+    /// work that runs `claude auth login`, so the renewal outlives a caller
+    /// that is dropped, and its outcome is recorded before the slot is free.
+    owner: Arc<tokio::sync::Mutex<()>>,
+    refused: std::sync::Mutex<Option<(u64, RefusalKind)>>,
 }
 
-type Slots = std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<SlotRecord>>>>;
+impl Slot {
+    fn refused(&self) -> Option<(u64, RefusalKind)> {
+        *self.refused.lock().expect("slot record poisoned")
+    }
+
+    fn set_refused(&self, refused: Option<(u64, RefusalKind)>) {
+        *self.refused.lock().expect("slot record poisoned") = refused;
+    }
+
+    /// What the exchange left: a refusal is recorded against the token that was
+    /// spent, a success ends the record, and a failure that is not a refusal
+    /// (a network error, a server error) leaves it as it was.
+    fn record(&self, output: &anyhow::Result<CommandOutput>, spent: Option<u64>) {
+        let Ok(output) = output else { return };
+        match refresh_outcome(output) {
+            Ok(()) => self.set_refused(None),
+            Err(ClaudeUsageError::RefreshRefused(kind, _)) => {
+                self.set_refused(spent.map(|fingerprint| (fingerprint, kind)));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+type Slots = std::sync::Mutex<HashMap<PathBuf, Arc<Slot>>>;
 
 static SLOTS: OnceLock<Slots> = OnceLock::new();
 
@@ -659,9 +688,7 @@ static SLOTS: OnceLock<Slots> = OnceLock::new();
 /// the one `lock_slot` names: two profile ids on one home share it. Holding
 /// its lock is holding the slot's renewal: the daemon has one place that can
 /// spend a Claude refresh token, whichever path asked.
-async fn slot_record(
-    source: &LoginSource,
-) -> Result<Arc<tokio::sync::Mutex<SlotRecord>>, ClaudeUsageError> {
+async fn slot_record(source: &LoginSource) -> Result<Arc<Slot>, ClaudeUsageError> {
     let marker = source.marker();
     let directory = marker.parent().map(PathBuf::from).unwrap_or_default();
     let canonical = tokio::fs::canonicalize(&directory)
@@ -690,7 +717,7 @@ async fn renew_login(
     gate: &Arc<crate::upgrade::Gate>,
 ) -> Result<Found, ClaudeUsageError> {
     let slot = slot_record(source).await?;
-    let mut record = slot.lock().await;
+    let ownership = slot.owner.clone().lock_owned().await;
     let rule = match reason {
         Reason::Scheduled { .. } => claude_refresh_rule(),
         Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
@@ -735,26 +762,25 @@ async fn renew_login(
     };
     // A changed login is not the one that was refused: the record ends.
     let current = facts(&credentials, now_ms, None).refresh_fingerprint;
-    if record
-        .refused
+    if slot
+        .refused()
         .is_some_and(|(refused, _)| Some(refused) != current)
     {
-        record.refused = None;
+        slot.set_refused(None);
     }
-    let refused = |record: &SlotRecord| record.refused.map(|(fingerprint, _)| fingerprint);
-    let refusal_kind = |record: &SlotRecord| {
-        record
-            .refused
+    let refused = || slot.refused().map(|(fingerprint, _)| fingerprint);
+    let refusal_kind = || {
+        slot.refused()
             .map(|(_, kind)| kind)
             .unwrap_or(RefusalKind::Http(0))
     };
-    let first = facts(&credentials, now_ms, refused(&record));
+    let first = facts(&credentials, now_ms, refused());
     match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
         RefreshDecision::Wait { due_at_ms: None } => return Ok(Found::NotRefreshable),
         RefreshDecision::Wait {
             due_at_ms: Some(due_at_ms),
         } => return Ok(Found::Current { due_at_ms }),
-        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(&record))),
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind())),
         RefreshDecision::Lock => {}
         RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
             return Err(ClaudeUsageError::Refresh(
@@ -784,7 +810,7 @@ async fn renew_login(
     // The wait for the lock took time: the reread login is judged at the moment
     // it was read, not at the moment the check began.
     let locked_ms = now_ms.saturating_add(started.elapsed().as_millis() as i64);
-    let locked = facts(&active, locked_ms, refused(&record));
+    let locked = facts(&active, locked_ms, refused());
     match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
         RefreshDecision::Wait { .. } => return Ok(Found::NotRefreshable),
         // Another daemon or Claude Code renewed it while this one waited.
@@ -794,7 +820,7 @@ async fn renew_login(
                 credentials: active,
             });
         }
-        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(&record))),
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind())),
         RefreshDecision::Exchange => {}
         RefreshDecision::Lock | RefreshDecision::Defer(_) => {
             return Err(ClaudeUsageError::Refresh(
@@ -803,24 +829,25 @@ async fn renew_login(
         }
     }
     let spent = locked.refresh_fingerprint;
+    // The slot, the native locks and the admission move into the blocking work
+    // with the exchange: it records its own outcome before it lets go of them,
+    // so a caller dropped in the meantime changes nothing.
     let renewal = Renewal {
         _locks: locks,
         _admission: admission,
+        _ownership: ownership,
+        slot,
+        spent,
         program,
     };
     match renew_locked(active, source, environment, executor, renewal).await {
-        Ok(credentials) => {
-            record.refused = None;
-            Ok(Found::Renewed {
-                by_this_call: true,
-                credentials,
-            })
-        }
-        // The provider refused the token. It is recorded while this function
-        // still owns the slot, so no other path can send it first.
+        Ok(credentials) => Ok(Found::Renewed {
+            by_this_call: true,
+            credentials,
+        }),
+        // The provider refused the token; the exchange already recorded it.
         Err(ClaudeUsageError::RefreshRefused(kind, error)) if spent.is_some() => {
             tracing::warn!(%error, "the provider refused the Claude refresh token; it is not sent again until the login changes");
-            record.refused = spent.map(|fingerprint| (fingerprint, kind));
             Ok(Found::Refused(kind))
         }
         Err(error) => Err(error),
@@ -933,6 +960,11 @@ impl LoginSource {
 struct Renewal {
     _locks: mj_core::credentials::CredentialWriteGuard,
     _admission: crate::upgrade::Work,
+    /// The slot's ownership, released last: after the outcome is recorded.
+    _ownership: tokio::sync::OwnedMutexGuard<()>,
+    slot: Arc<Slot>,
+    /// The fingerprint of the refresh token the exchange spends.
+    spent: Option<u64>,
     program: ClaudeProgram,
 }
 
@@ -1046,8 +1078,12 @@ async fn run_claude_refresh(
         // Keep the locks, the installation and the handoff admission until
         // the executor has reaped its child, even if the async caller is
         // cancelled while this thread is still running.
-        let _renewal = renewal;
-        executor.execute(&command)
+        let renewal = renewal;
+        let output = executor.execute(&command);
+        // Record the outcome here, still holding the locks and the slot, so it
+        // is recorded whether or not anyone is still waiting for it.
+        renewal.slot.record(&output, renewal.spent);
+        output
     })
     .await;
     let output = output
@@ -1057,6 +1093,10 @@ async fn run_claude_refresh(
 }
 
 fn successful_refresh_output(output: CommandOutput) -> Result<(), ClaudeUsageError> {
+    refresh_outcome(&output)
+}
+
+fn refresh_outcome(output: &CommandOutput) -> Result<(), ClaudeUsageError> {
     if output.status == 0 {
         Ok(())
     } else {
@@ -1890,6 +1930,114 @@ Last 7d · 5966 requests · 78 sessions
         write("refresh-2");
         assert_eq!(scheduled(&home).await.unwrap(), refused);
         assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
+    }
+
+    /// A `claude auth login` that waits to be released before it fails.
+    #[derive(Clone)]
+    struct GatedLogin {
+        stderr: &'static str,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        starts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CommandExecutor for GatedLogin {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            self.starts
+                .lock()
+                .unwrap()
+                .push(command.env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"].clone());
+            let (open, signal) = &*self.released;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = signal.wait(open).unwrap();
+            }
+            Ok(CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: self.stderr.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    /// #1832: the renewal owner outlives a caller that is dropped. `claude auth
+    /// login` keeps running and holding the native locks, and the refusal it
+    /// meets is recorded by the work itself, so the next check sends nothing.
+    #[tokio::test]
+    async fn a_cancelled_caller_does_not_lose_the_refusal_its_exchange_meets() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+        )
+        .unwrap();
+        let executor = GatedLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            released: Arc::default(),
+            starts: Arc::default(),
+        };
+        let renew = |executor: GatedLogin| {
+            let home = home.path().to_path_buf();
+            async move {
+                refresh_grant_if_due(
+                    LoginSource::File { home },
+                    HashMap::new(),
+                    Arc::new(executor),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            }
+        };
+        let caller = mj_core::runtime::spawn(renew(executor.clone()));
+        while executor.starts.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The caller is dropped while the exchange runs.
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        // The exchange still runs, then meets the refusal.
+        *executor.released.0.lock().unwrap() = true;
+        executor.released.1.notify_all();
+        // The next check waits for the slot, finds the refusal recorded, and
+        // sends nothing.
+        let found = tokio::time::timeout(Duration::from_secs(10), renew(executor.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found,
+            GrantRefresh::Refused {
+                kind: RefusalKind::Http(400)
+            }
+        );
+        assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1"]);
     }
 
     /// A server error, a DNS failure or a refused connection is not the

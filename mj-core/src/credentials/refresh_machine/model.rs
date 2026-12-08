@@ -91,6 +91,9 @@ enum Mutant {
     RetriesRefusedToken,
     /// The usage query renews on its own, without the slot's refusal record.
     UsagePathBypassesOwner,
+    /// A caller dropped while the exchange runs takes the record of its outcome
+    /// with it: the exchange's own work does not record.
+    CancellationDropsRecord,
     /// A server error is recorded as a refusal, and the notice says to sign in.
     ServerErrorStopsRenewal,
     /// A new login leaves the sign-in notice of the old one standing.
@@ -329,6 +332,9 @@ struct Refresher {
     /// The renewal task will wake again.
     armed: bool,
     draining: bool,
+    /// The caller that started this renewal was dropped while the exchange
+    /// runs. The exchange itself carries on.
+    cancelled: bool,
 }
 
 /// The coordinator's pass over the session, in daemon 0.
@@ -497,6 +503,8 @@ struct Budget {
     usage: u8,
     /// Exchanges the provider answers with a server error.
     server_errors: u8,
+    /// Callers dropped while their exchange runs.
+    cancels: u8,
 }
 
 impl Budget {
@@ -517,6 +525,7 @@ impl Budget {
             handoffs: 0,
             usage: 0,
             server_errors: 0,
+            cancels: 0,
         }
     }
 }
@@ -533,6 +542,8 @@ enum Action {
     Wake(usize),
     /// A usage query finds the login expired and renews it itself.
     WakeUsage,
+    /// The caller of a renewal is dropped while its exchange runs.
+    Cancel(usize),
     /// The provider answers this exchange with a server error.
     DecideTransient(usize),
     /// A deferral reported as a login to redo (mutant only).
@@ -685,6 +696,7 @@ impl Login {
             b.ticks = 2;
             b.usage = 2;
             b.server_errors = 1;
+            b.cancels = 1;
         })
     }
 
@@ -935,6 +947,7 @@ impl Login {
                         | Action::Lose(_)
                         | Action::Login
                         | Action::WakeUsage
+                        | Action::Cancel(_)
                         | Action::BeginHandoff(_)
                 )
             })
@@ -1165,6 +1178,7 @@ impl Login {
             step: Step::Idle,
             armed: true,
             draining: false,
+            cancelled: false,
         };
         // What the task learned about refused tokens is in its memory only.
         w.refused_seen[d] = 0;
@@ -1208,6 +1222,7 @@ impl Model for Login {
                     step: Step::Idle,
                     armed: true,
                     draining: false,
+                    cancelled: false,
                 };
                 State {
                     world: World {
@@ -1291,6 +1306,9 @@ impl Model for Login {
                     }
                 }
                 Step::Exchanging { .. } => {
+                    if b.cancels > 0 && r < 2 && !rs.cancelled {
+                        out.push(Action::Cancel(r));
+                    }
                     if self.mutant == Mutant::ExchangeDeadline
                         && w.flights
                             .iter()
@@ -1417,15 +1435,24 @@ impl Model for Login {
                 if r == CLI {
                     b.cli -= 1;
                 }
+                w.refreshers[r].cancelled = false;
                 w.refreshers[r].step = Step::Wanting {
                     seen: first,
                     at: w.now,
                     usage: false,
                 };
             }
+            Action::Cancel(r) => {
+                if !matches!(w.refreshers[r].step, Step::Exchanging { .. }) {
+                    return None;
+                }
+                b.cancels -= 1;
+                w.refreshers[r].cancelled = true;
+            }
             Action::WakeUsage => {
                 let first = self.wants_usage(last)?;
                 b.usage -= 1;
+                w.refreshers[0].cancelled = false;
                 w.refreshers[0].step = Step::Wanting {
                     seen: first,
                     at: w.now,
@@ -1864,7 +1891,9 @@ impl Login {
                             w.visible = w.canon.is_none_or(|canon| !valid(w, canon));
                             w.refused_seen[r] |= bit(token.stamp);
                             // The owner records it, for every path.
-                            if r < 2 {
+                            let dropped = w.refreshers[r].cancelled
+                                && self.mutant == Mutant::CancellationDropsRecord;
+                            if r < 2 && !dropped {
                                 w.owner_refused[r] = Some(token);
                             }
                         }
@@ -2476,6 +2505,11 @@ fn mutants() -> Vec<MutantCase> {
             |m| Login::usage(HarnessKind::Claude, m),
         ),
         (
+            Mutant::CancellationDropsRecord,
+            "refused_refresh_token_is_not_retried",
+            |m| Login::usage(HarnessKind::Claude, m),
+        ),
+        (
             Mutant::ServerErrorStopsRenewal,
             "sign_in_only_after_the_provider_refused",
             |m| Login::usage(HarnessKind::Claude, m),
@@ -2824,6 +2858,7 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::RetriesRefusedToken,
         Mutant::UsagePathBypassesOwner,
         Mutant::ServerErrorStopsRenewal,
+        Mutant::CancellationDropsRecord,
         Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,
         Mutant::CommitLockBeforeQueue,
