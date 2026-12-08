@@ -219,6 +219,12 @@ func (s *ProjectedMailboxStatus) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unknown variant `%s`, expected one of `queued`, `accepted`, `sent`, `acknowledged`, `unanswered`, `failed`, `unknown`", text)
 }
 
+// IsFinalSuccessDeliveryStatus reports whether status is a final successful
+// delivery state across mailbox projections and tool replies.
+func IsFinalSuccessDeliveryStatus(status string) bool {
+	return status == "delivered" || status == "acknowledged"
+}
+
 // MaterializedMailboxDeliveryEvent is one mailbox delivery fact a relay
 // event establishes.
 //

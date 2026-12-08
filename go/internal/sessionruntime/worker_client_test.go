@@ -4419,6 +4419,51 @@ for line in sys.stdin:
 	}
 }
 
+// Hard-won: 549a6571e4: oversized list answers could never leave the retry queue.
+// The Rust original drives this through the daemon's delivery path in
+// controller_tests/session_manager.rs, which is not ported; here the peer
+// checks the rewritten completion on the wire, which is what the guard
+// changes. Quotes also exercise the additional JSON escaping in the frame.
+func TestOversizedSubagentCompletionIsRewrittenToAFrameLimitError(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": 101, "relay_version": "oversized-fixture", "session_id": "oversized-session"}}
+    elif method == "complete_subagent_request":
+        result = req["request"]["params"]["result"]
+        assert result["request_id"] == "oversized-answer", result["request_id"]
+        assert result["is_error"] is True, result
+        assert "frame limit" in result["message"], result["message"][:200]
+        assert len(result["message"]) < 1000, len(result["message"])
+        payload = {"type": "subagent_request_completed_with_delivery", "data": {"delivered_to_waiter": True}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
+`
+	spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("oversized completion fixture")
+	client, err := connectWithTimeout(ctx, &spec, "oversized-session", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	delivered, err := client.CompleteSubagentRequest(ctx, core.SubagentToolResult{
+		RequestID:     "oversized-answer",
+		CompletedAtMs: 0,
+		IsError:       false,
+		Message:       strings.Repeat("\"", core.MaxFrameBytes),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !delivered {
+		t.Fatal("the rewritten completion was not delivered")
+	}
+}
+
 func TestProjectMemoryWireFormatTracksWorkerProtocolAndDecodesBothForms(t *testing.T) {
 	ctx := context.Background()
 	tree := core.ProjectMemorySnapshot{Files: map[string]string{"/MEMORY.md": strings.Repeat("memory notes\n", 250_000)}}

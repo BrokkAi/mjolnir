@@ -676,8 +676,15 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 		claim, err := l.backend.claimSubagentRequests(ctx, parent, []string{request.RequestID})
 		switch {
 		case err != nil:
-			slog.Warn("could not claim a delegation request; retrying",
-				"parent_session_id", parent, "request_id", request.RequestID, "error", err)
+			// A busy relay connection is a refusal that ends with the
+			// lifecycle operation, not a failure.
+			if sessionruntime.RelayJobDeferredMarks(err) {
+				slog.Debug("delegation claim deferred; retrying",
+					"parent_session_id", parent, "request_id", request.RequestID, "error", err)
+			} else {
+				slog.Warn("could not claim a delegation request; retrying",
+					"parent_session_id", parent, "request_id", request.RequestID, "error", err)
+			}
 			return completedUnaccepted{}, nil
 		case claim.Unsupported:
 		case !slices.Contains(claim.Claimed, request.RequestID):

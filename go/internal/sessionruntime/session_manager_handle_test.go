@@ -38,3 +38,23 @@ func TestRelayJobSentToClosedActorIsDeferred(t *testing.T) {
 		t.Fatalf("error = %q, want %q", err.Error(), RelayJobActorStopped)
 	}
 }
+
+// Hard-won: 26296a699: a refused delegation claim lost its deferral marker, so every retry logged a warning.
+func TestRefusedClaimKeepsItsDeferralMarker(t *testing.T) {
+	commands, receiver := NewMpsc[ActorCommand](1)
+	receiver.Close()
+	_, view := NewWatch(client.ManagedSessionView{})
+	handle := &ManagedSessionHandle{
+		SessionID: "session-1",
+		Commands:  commands,
+		Releases:  core.NewUnbounded[ReturnedConnection](),
+		View:      view,
+	}
+	_, err := handle.ClaimSubagentRequests(context.Background(), []string{"request-1"})
+	if err == nil {
+		t.Fatal("the claim was not refused")
+	}
+	if !RelayJobDeferredMarks(err) {
+		t.Fatalf("%v is not a deferred relay job", err)
+	}
+}

@@ -498,7 +498,8 @@ func (j *claimSubagentRequestsJob) Run(ctx context.Context, relay *RelayClient) 
 }
 
 func (j *claimSubagentRequestsJob) Refuse(err error) {
-	j.reply.Send(Result[client.SubagentRequestClaim]{Err: errors.New(err.Error())})
+	// Keep the error's type: the caller tells a deferral from a failure.
+	j.reply.Send(Result[client.SubagentRequestClaim]{Err: err})
 }
 
 // WakeWhenUsable is the trait's default: false.

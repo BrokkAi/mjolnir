@@ -63,12 +63,12 @@ type relaySource struct {
 func (s *relaySource) Read(ctx context.Context, file string, offset uint64, length uint64) ([]byte, error) {
 	started := time.Now()
 	if ctx.Err() != nil {
-		return nil, errors.New("live sync cancelled")
+		return nil, errSyncCancelled
 	}
 	response, err := s.client.Call(ctx, core.RelayRequestReadSyncRange{PrepareID: s.prepareID, File: file, Offset: offset, Len: length})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
+			return nil, errSyncCancelled
 		}
 		return nil, err
 	}
@@ -168,12 +168,12 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		workerReadBefore = processReadBytes()
 	}
 	if ctx.Err() != nil {
-		return nil, errors.New("live sync cancelled")
+		return nil, errSyncCancelled
 	}
 	client, err := ConnectRelayClient(ctx, &bulkSpec, sessionID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
+			return nil, errSyncCancelled
 		}
 		return nil, err
 	}
@@ -204,7 +204,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
+			return nil, errSyncCancelled
 		}
 		return nil, err
 	}
@@ -286,7 +286,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			measurement.Materialize = max(measurement.materializeElapsed-measurement.Transfer, 0)
 		}
 		if ctx.Err() != nil {
-			return nil, errors.New("live sync cancelled")
+			return nil, errSyncCancelled
 		}
 		if projection != nil {
 			reply, applied := NewOneshot[error]()
@@ -296,7 +296,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			result, err := applied.Recv(ctx)
 			switch {
 			case ctx.Err() != nil:
-				return nil, errors.New("live sync cancelled while waiting for projection")
+				return nil, errSyncCancelled
 			case err != nil:
 				return nil, &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
 			case result != nil:
