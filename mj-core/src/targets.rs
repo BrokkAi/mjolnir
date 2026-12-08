@@ -2646,6 +2646,9 @@ fn configured_command(command: &CommandSpec) -> Command {
     for name in &command.env_remove {
         process.env_remove(name);
     }
+    if let Some(socket) = ssh_agent::ssh_child_socket(command) {
+        process.env("SSH_AUTH_SOCK", socket);
+    }
     if let Some(cwd) = &command.cwd {
         process.current_dir(cwd);
     }
@@ -4737,6 +4740,7 @@ pub use convert::{
 
 mod ssh;
 pub use ssh::*;
+pub mod ssh_agent;
 mod windows_ssh;
 pub use windows_ssh::*;
 

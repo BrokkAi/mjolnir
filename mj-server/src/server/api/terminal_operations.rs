@@ -105,6 +105,7 @@ async fn terminal_auth(
     next: Next,
 ) -> Result<Response, ApiFailure> {
     require_terminal(&state, request.headers())?;
+    super::record_client_ssh_agent(request.headers());
     Ok(next.run(request).await)
 }
 
