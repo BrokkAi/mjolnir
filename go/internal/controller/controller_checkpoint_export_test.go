@@ -198,126 +198,118 @@ func managedExportRecord(fixture *exportFixture, record *core.SessionRecord) {
 
 func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, false)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
-		// The record names the launch base, as every managed checkout's does.
-		managedExportRecord(&fixture, &record)
-		worktree := *record.ManagedWorktree
+	fixture := newExportFixture(t, false)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	// The record names the launch base, as every managed checkout's does.
+	managedExportRecord(&fixture, &record)
+	worktree := *record.ManagedWorktree
 
-		patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if patch.Notice != nil {
-			t.Fatalf("notice = %q", *patch.Notice)
-		}
-		if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
-			t.Fatal("the patch is not the live export's")
-		}
-		if utf8.Valid(patch.Bytes) {
-			t.Fatal("the patch holds non-UTF-8 bytes")
-		}
-		if !strings.Contains(strings.ToValidUTF8(string(patch.Bytes), "�"), "GIT binary patch") {
-			t.Fatal("the patch holds no binary patch")
-		}
-		assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"latin.txt", "both.txt", "blob.bin"})
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if patch.Notice != nil {
+		t.Fatalf("notice = %q", *patch.Notice)
+	}
+	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
+		t.Fatal("the patch is not the live export's")
+	}
+	if utf8.Valid(patch.Bytes) {
+		t.Fatal("the patch holds non-UTF-8 bytes")
+	}
+	if !strings.Contains(strings.ToValidUTF8(string(patch.Bytes), "�"), "GIT binary patch") {
+		t.Fatal("the patch holds no binary patch")
+	}
+	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"latin.txt", "both.txt", "blob.bin"})
 
-		// A source repository on another machine is not seeded from here; the
-		// origin seeds the checkout and the export is the same.
-		worktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote.example.test", SSHArgs: []string{}}
-		record.ManagedWorktree = &worktree
-		fromOrigin, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if !bytes.Equal(fromOrigin.Bytes, patch.Bytes) {
-			t.Fatal("the patch seeded from origin differs")
-		}
-	})
+	// A source repository on another machine is not seeded from here; the
+	// origin seeds the checkout and the export is the same.
+	worktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote.example.test", SSHArgs: []string{}}
+	record.ManagedWorktree = &worktree
+	fromOrigin, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if !bytes.Equal(fromOrigin.Bytes, patch.Bytes) {
+		t.Fatal("the patch seeded from origin differs")
+	}
 }
 
 func TestAStoppedSessionExportsItsCommitsAndEditsFromTheBaseTheCheckpointRecorded(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
+	fixture := newExportFixture(t, true)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 
-		patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if patch.Notice != nil {
-			t.Fatalf("notice = %q", *patch.Notice)
-		}
-		if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
-			t.Fatal("the patch is not the live export's")
-		}
-		if !strings.Contains(string(patch.Bytes), "committed.txt") {
-			t.Fatal("the patch lacks the session's commit")
-		}
-		assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin"})
-	})
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if patch.Notice != nil {
+		t.Fatalf("notice = %q", *patch.Notice)
+	}
+	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
+		t.Fatal("the patch is not the live export's")
+	}
+	if !strings.Contains(string(patch.Bytes), "committed.txt") {
+		t.Fatal("the patch lacks the session's commit")
+	}
+	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin"})
 }
 
 func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		// An archive written before the base was recorded, for a session whose
-		// record names none either.
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	fixture := newExportFixture(t, true)
+	// An archive written before the base was recorded, for a session whose
+	// record names none either.
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 
-		patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, "HEAD")) {
-			t.Fatal("the patch is not the live export's from HEAD")
-		}
-		patchText := strings.ToValidUTF8(string(patch.Bytes), "�")
-		if !strings.Contains(patchText, "latin.txt") {
-			t.Fatal("the patch lacks the edits")
-		}
-		if strings.Contains(patchText, "committed.txt") {
-			t.Fatal("the patch holds the session's commit")
-		}
-		if patch.Notice == nil {
-			t.Fatal("a patch from the saved HEAD says so")
-		}
-		notice := *patch.Notice
-		if !strings.Contains(notice, "records no launch base") {
-			t.Fatalf("%s", notice)
-		}
-		head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
-		if !strings.Contains(notice, "saved HEAD "+head) {
-			t.Fatalf("%s", notice)
-		}
-		if !strings.Contains(notice, "unpushed commits are in `mj export --kind bundle`") {
-			t.Fatalf("%s", notice)
-		}
-		if !strings.Contains(notice, "already pushed are on origin") {
-			t.Fatalf("%s", notice)
-		}
-	})
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, "HEAD")) {
+		t.Fatal("the patch is not the live export's from HEAD")
+	}
+	patchText := strings.ToValidUTF8(string(patch.Bytes), "�")
+	if !strings.Contains(patchText, "latin.txt") {
+		t.Fatal("the patch lacks the edits")
+	}
+	if strings.Contains(patchText, "committed.txt") {
+		t.Fatal("the patch holds the session's commit")
+	}
+	if patch.Notice == nil {
+		t.Fatal("a patch from the saved HEAD says so")
+	}
+	notice := *patch.Notice
+	if !strings.Contains(notice, "records no launch base") {
+		t.Fatalf("%s", notice)
+	}
+	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
+	if !strings.Contains(notice, "saved HEAD "+head) {
+		t.Fatalf("%s", notice)
+	}
+	if !strings.Contains(notice, "unpushed commits are in `mj export --kind bundle`") {
+		t.Fatalf("%s", notice)
+	}
+	if !strings.Contains(notice, "already pushed are on origin") {
+		t.Fatalf("%s", notice)
+	}
 }
 
 func TestAStoppedSessionWithALegacyCheckpointExportsItsPatch(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		repository, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, fixture.work, &checkpoint.GitCollectionSpec{
-			ID:                  "project",
-			RelativeDestination: "project",
-			History:             checkpoint.GitHistoryModeDeltaFrom(fixture.base),
-			OriginOverride:      nil,
-		})
-		requireNoError(t, err)
-		repository.Metadata.BaseCommit = fixture.base
-		record := stoppedExportSession(t, &fixture, repository)
-
-		patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if patch.Notice != nil {
-			t.Fatalf("notice = %q", *patch.Notice)
-		}
-		if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
-			t.Fatal("the patch is not the live export's")
-		}
-		assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin"})
+	fixture := newExportFixture(t, true)
+	repository, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, fixture.work, &checkpoint.GitCollectionSpec{
+		ID:                  "project",
+		RelativeDestination: "project",
+		History:             checkpoint.GitHistoryModeDeltaFrom(fixture.base),
+		OriginOverride:      nil,
 	})
+	requireNoError(t, err)
+	repository.Metadata.BaseCommit = fixture.base
+	record := stoppedExportSession(t, &fixture, repository)
+
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if patch.Notice != nil {
+		t.Fatalf("notice = %q", *patch.Notice)
+	}
+	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
+		t.Fatal("the patch is not the live export's")
+	}
+	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin"})
 }
 
 // Records every command and cancels the operation once a Git clone has
@@ -375,106 +367,100 @@ func (c cancelAfterClone) Execute(command *core.CommandSpec) (core.CommandOutput
 // Hard-won: d2a0f9806: only the clone ran through the cancellable executor, so archive verification, restore and diff ran on after a disconnect.
 func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
+	fixture := newExportFixture(t, true)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 
-		// Cancelled before it starts: the archive is not even verified, so no
-		// command runs.
-		executor := newCancelAfterClone(true, false)
-		_, err := ExportCheckpointPatch(&record, executor)
-		var failed CheckpointExportErrorFailed
-		if !errors.As(err, &failed) {
-			t.Fatalf("a cancelled export is a failure, not a refusal: %v", err)
-		}
-		if !checkpoint.ArchiveVerificationCancelled(failed.Value) {
-			t.Fatalf("%v", failed.Value)
-		}
-		if commands := executor.recordedCommands(); len(commands) != 0 {
-			t.Fatalf("commands ran: %v", commands)
-		}
+	// Cancelled before it starts: the archive is not even verified, so no
+	// command runs.
+	executor := newCancelAfterClone(true, false)
+	_, err := ExportCheckpointPatch(&record, executor)
+	var failed CheckpointExportErrorFailed
+	if !errors.As(err, &failed) {
+		t.Fatalf("a cancelled export is a failure, not a refusal: %v", err)
+	}
+	if !checkpoint.ArchiveVerificationCancelled(failed.Value) {
+		t.Fatalf("%v", failed.Value)
+	}
+	if commands := executor.recordedCommands(); len(commands) != 0 {
+		t.Fatalf("commands ran: %v", commands)
+	}
 
-		// Cancelled once the checkout is cloned: restore and diff never run.
-		executor = newCancelAfterClone(false, true)
-		started := time.Now()
-		_, err = ExportCheckpointPatch(&record, executor)
-		if !errors.As(err, &failed) {
-			t.Fatalf("err = %v", err)
-		}
-		if !executor.ran("clone") {
-			t.Fatal("the checkout was never cloned")
-		}
-		if executor.ran("diff") {
-			t.Fatalf("%v", executor.recordedCommands())
-		}
-		if time.Since(started) >= 30*time.Second {
-			t.Fatalf("the export took %v", time.Since(started))
-		}
+	// Cancelled once the checkout is cloned: restore and diff never run.
+	executor = newCancelAfterClone(false, true)
+	started := time.Now()
+	_, err = ExportCheckpointPatch(&record, executor)
+	if !errors.As(err, &failed) {
+		t.Fatalf("err = %v", err)
+	}
+	if !executor.ran("clone") {
+		t.Fatal("the checkout was never cloned")
+	}
+	if executor.ran("diff") {
+		t.Fatalf("%v", executor.recordedCommands())
+	}
+	if time.Since(started) >= 30*time.Second {
+		t.Fatalf("the export took %v", time.Since(started))
+	}
 
-		executor = newCancelAfterClone(false, true)
-		_, err = ExportCheckpointBundle(&record, executor)
-		if !errors.As(err, &failed) {
-			t.Fatalf("err = %v", err)
-		}
-		if executor.ran("bundle") {
-			t.Fatalf("%v", executor.recordedCommands())
-		}
-	})
+	executor = newCancelAfterClone(false, true)
+	_, err = ExportCheckpointBundle(&record, executor)
+	if !errors.As(err, &failed) {
+		t.Fatalf("err = %v", err)
+	}
+	if executor.ran("bundle") {
+		t.Fatalf("%v", executor.recordedCommands())
+	}
 }
 
 // Hard-won: d2a0f9806: the scratch restore appended `/.mj/clones/` to the user's own `.git/info/exclude`.
 func TestAnExportLeavesTheSourceRepositorysExcludeFileAlone(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, false)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
-		managedExportRecord(&fixture, &record)
-		exclude := filepath.Join(fixture.source, ".git/info/exclude")
-		before, err := os.ReadFile(exclude)
-		requireNoError(t, err)
-		// A write would fail outright, not just change the file.
-		info, err := os.Stat(exclude)
-		requireNoError(t, err)
-		requireNoError(t, os.Chmod(exclude, info.Mode().Perm()&^0o222))
+	fixture := newExportFixture(t, false)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	managedExportRecord(&fixture, &record)
+	exclude := filepath.Join(fixture.source, ".git/info/exclude")
+	before, err := os.ReadFile(exclude)
+	requireNoError(t, err)
+	// A write would fail outright, not just change the file.
+	info, err := os.Stat(exclude)
+	requireNoError(t, err)
+	requireNoError(t, os.Chmod(exclude, info.Mode().Perm()&^0o222))
 
-		_, err = ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		after, err := os.ReadFile(exclude)
-		requireNoError(t, err)
-		if !bytes.Equal(after, before) {
-			t.Fatalf("exclude = %q, want %q", after, before)
-		}
-	})
+	_, err = ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	after, err := os.ReadFile(exclude)
+	requireNoError(t, err)
+	if !bytes.Equal(after, before) {
+		t.Fatalf("exclude = %q, want %q", after, before)
+	}
 }
 
 // Hard-won: d2a0f9806: export ran Git in the recorded checkout subdirectory, which a restore does not create when it holds nothing tracked.
 func TestAnExportWorksWhenTheSessionsSubdirectoryWasNotRestored(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		repository := exportOriginDeltaRepository(t, &fixture, fixture.base)
-		subdirectory := "ignored-or-empty"
-		repository.Metadata.CheckoutSubdirectory = &subdirectory
-		record := stoppedExportSession(t, &fixture, repository)
+	fixture := newExportFixture(t, true)
+	repository := exportOriginDeltaRepository(t, &fixture, fixture.base)
+	subdirectory := "ignored-or-empty"
+	repository.Metadata.CheckoutSubdirectory = &subdirectory
+	record := stoppedExportSession(t, &fixture, repository)
 
-		scratch, err := MaterializeScratchCheckout(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if _, err := os.Stat(filepath.Join(scratch.TopLevel, "ignored-or-empty")); err == nil {
-			t.Fatal("the subdirectory was restored")
-		}
-		requireNoError(t, scratch.Close())
+	scratch, err := MaterializeScratchCheckout(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if _, err := os.Stat(filepath.Join(scratch.TopLevel, "ignored-or-empty")); err == nil {
+		t.Fatal("the subdirectory was restored")
+	}
+	requireNoError(t, scratch.Close())
 
-		patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
-			t.Fatal("the patch is not the live export's")
-		}
-		bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if len(bundle.Bytes) == 0 {
-			t.Fatal("the bundle is empty")
-		}
-	})
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
+		t.Fatal("the patch is not the live export's")
+	}
+	bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if len(bundle.Bytes) == 0 {
+		t.Fatal("the bundle is empty")
+	}
 }
 
 // Fetch `bundle` into a clone of the base, and return the commits it
@@ -508,230 +494,222 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	skipWhenUnported(t, func() {
-		ctx := context.Background()
-		fixture := newExportFixture(t, true)
-		record := store.CheckpointTestSession(exportSession)
-		record.State = core.SessionStateStopped
-		record.ProjectDirectory = &fixture.source
-		state := core.NewStateState()
-		state.Sessions.Insert(record.ID, record)
-		state.EnvironmentOwners.Insert(record.ID, record.ID)
-		requireNoError(t, store.SaveState(&state))
-		config := core.DefaultConfig()
-		bundle := store.LocalBundle(fixture.source)
-		second := bundle.Repositories[0]
-		second.ID = "second"
-		second.Destination = "second"
-		bundle.Repositories = append(bundle.Repositories, second)
-		config.Bundles[record.BundleID] = bundle
-		controller := &Controller{State: state, Config: config}
-		dir := core.CurrentDataLayout().SessionMirrorBuildDir(exportSession, "build")
-		requireNoError(t, os.MkdirAll(dir, 0o777))
-		snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, fixture.work, filepath.Join(dir, "pack"), nil, nil)
+	ctx := context.Background()
+	fixture := newExportFixture(t, true)
+	record := store.CheckpointTestSession(exportSession)
+	record.State = core.SessionStateStopped
+	record.ProjectDirectory = &fixture.source
+	state := core.NewStateState()
+	state.Sessions.Insert(record.ID, record)
+	state.EnvironmentOwners.Insert(record.ID, record.ID)
+	requireNoError(t, store.SaveState(&state))
+	config := core.DefaultConfig()
+	bundle := store.LocalBundle(fixture.source)
+	second := bundle.Repositories[0]
+	second.ID = "second"
+	second.Destination = "second"
+	bundle.Repositories = append(bundle.Repositories, second)
+	config.Bundles[record.BundleID] = bundle
+	controller := &Controller{State: state, Config: config}
+	dir := core.CurrentDataLayout().SessionMirrorBuildDir(exportSession, "build")
+	requireNoError(t, os.MkdirAll(dir, 0o777))
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, fixture.work, filepath.Join(dir, "pack"), nil, nil)
+	requireNoError(t, err)
+	if snapshot.Pack != nil {
+		packBytes, err := os.ReadFile(*snapshot.Pack)
 		requireNoError(t, err)
-		if snapshot.Pack != nil {
-			packBytes, err := os.ReadFile(*snapshot.Pack)
-			requireNoError(t, err)
-			requireNoError(t, os.WriteFile(filepath.Join(dir, "pack"), packBytes, 0o666))
-		}
-		metadata, err := core.SerdeJSON(snapshot.Metadata)
-		requireNoError(t, err)
-		requireNoError(t, os.WriteFile(filepath.Join(dir, "metadata"), metadata, 0o666))
-		requireNoError(t, os.WriteFile(filepath.Join(dir, "checkout"), []byte(`{"checkout_subdirectory":null}`), 0o666))
-		var files []checkpoint.ManifestFile
-		for _, part := range []struct{ name, storage string }{
-			{"git/project/metadata.json", "metadata"},
-			{"git/project/checkout.json", "checkout"},
-			{"git/project/pack", "pack"},
-		} {
-			stored, err := os.ReadFile(filepath.Join(dir, part.storage))
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				t.Fatal(err)
+		requireNoError(t, os.WriteFile(filepath.Join(dir, "pack"), packBytes, 0o666))
+	}
+	metadata, err := core.SerdeJSON(snapshot.Metadata)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(dir, "metadata"), metadata, 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(dir, "checkout"), []byte(`{"checkout_subdirectory":null}`), 0o666))
+	var files []checkpoint.ManifestFile
+	for _, part := range []struct{ name, storage string }{
+		{"git/project/metadata.json", "metadata"},
+		{"git/project/checkout.json", "checkout"},
+		{"git/project/pack", "pack"},
+	} {
+		stored, err := os.ReadFile(filepath.Join(dir, part.storage))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
-			files = append(files, wholeFileManifestEntry(part.name, "build/"+part.storage, stored))
+			t.Fatal(err)
 		}
-		// The secondary repository was only half captured. Its orphan part must
-		// not reach archive synthesis, while the primary remains restorable.
-		orphan := files[0]
-		orphan.Path = "git/second/metadata.json"
-		files = append(files, orphan)
-		fields := core.SyncWorkerFields{
-			Ordinal:           0,
-			AssessmentState:   nil,
-			NotificationStack: nil,
-			Mailbox: core.CheckpointMailboxRead{
-				Mailbox:     core.CanonicalMailbox{},
-				WakePrompts: map[string][]json.RawMessage{},
-			},
-			NativeUseEvidence:    nil,
-			PendingPromptContext: nil,
-		}
-		fieldsBytes, err := core.SerdeJSON(fields)
-		requireNoError(t, err)
-		requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), fieldsBytes, 0o666))
-		files = append(files, wholeFileManifestEntry("fields.json", "build/fields", fieldsBytes))
-		empty := core.MaterializedSessionEmpty(exportSession)
-		requireNoError(t, store.SaveMaterializedSession(&empty))
-		manifest := checkpoint.Manifest{
-			Files:               files,
-			RepositoriesCovered: []string{"project"},
-			PrimaryRepository:   ctlStr("project"),
-			WorkerFieldsOrdinal: 0,
-			Trigger:             "test",
-			Git:                 core.GitCaptureCaptured{},
-			GitOrdinal:          nil,
-			GitOrdinals:         map[string]uint64{},
-			RetainedCheckouts:   map[string]string{},
-			GitCaptureTimes:     nil,
-			HistoryOnly:         false,
-			GitNotices:          []string{},
-		}
-		manifestJSON, err := core.SerdeJSON(manifest)
-		requireNoError(t, err)
-		_, err = store.PublishGeneration(exportSession, 1, 0, "build", string(manifestJSON), false)
-		requireNoError(t, err)
-		selected, err := selectRestoreSource(&record, &controller.Config, restoreScopeFullRestore, nil)
-		requireNoError(t, err)
-		if _, mirror := selected.Source.(restoreSourceMirror); !mirror {
-			t.Fatalf("source = %T", selected.Source)
-		}
-		if !slices.Equal(selected.MissingRepositories, []string{"second"}) {
-			t.Fatalf("missing repositories = %v", selected.MissingRepositories)
-		}
-		gate := core.NewRecoveryGate()
-		slot := gate.ProjectMemorySyncSlot(exportSession)
-		guard, err := slot.Checkpoint(ctx)
-		requireNoError(t, err)
-		prepared, err := controller.prepareMirrorArchive(&record, &selected, false, nil, guard)
-		requireNoError(t, err)
-		defer prepared.Archive.Close()
-		workspace := filepath.Join(fixture.temp, "partial-restore")
-		requireNoError(t, os.Mkdir(workspace, 0o777))
-		checkout := filepath.Join(workspace, "source")
-		store.TestGit(workspace, []string{"clone", "-c", "core.autocrlf=false", fixture.originURL, checkout})
-		requireNoError(t, checkpoint.RestoreRepositories(prepared.Archive.Path, workspace, checkpoint.SystemGit{}))
-		if restored, original := store.TestGit(checkout, []string{"rev-parse", "HEAD"}), store.TestGit(fixture.work, []string{"rev-parse", "HEAD"}); restored != original {
-			t.Fatalf("HEAD = %s, want %s", restored, original)
-		}
-		restoredLatin, err := os.ReadFile(filepath.Join(checkout, "latin.txt"))
-		requireNoError(t, err)
-		originalLatin, err := os.ReadFile(filepath.Join(fixture.work, "latin.txt"))
-		requireNoError(t, err)
-		if !bytes.Equal(restoredLatin, originalLatin) {
-			t.Fatalf("latin.txt = %q, want %q", restoredLatin, originalLatin)
-		}
-		// Export only consumes Git and must tolerate corrupt worker fields.
-		requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
-		exported, archive, err := controller.CheckpointForExport(&record, guard)
-		requireNoError(t, err)
-		if archive != nil {
-			defer archive.Close()
-		}
-		guard.Release()
-		exportedBundle, err := ExportCheckpointBundle(&exported, core.ProcessExecutor{})
-		requireNoError(t, err)
-		commits, _ := importExportBundle(t, &fixture, exportedBundle.Bytes)
-		if !slices.Contains(commits, store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})) {
-			t.Fatalf("commits = %v", commits)
-		}
-	})
+		files = append(files, wholeFileManifestEntry(part.name, "build/"+part.storage, stored))
+	}
+	// The secondary repository was only half captured. Its orphan part must
+	// not reach archive synthesis, while the primary remains restorable.
+	orphan := files[0]
+	orphan.Path = "git/second/metadata.json"
+	files = append(files, orphan)
+	fields := core.SyncWorkerFields{
+		Ordinal:           0,
+		AssessmentState:   nil,
+		NotificationStack: nil,
+		Mailbox: core.CheckpointMailboxRead{
+			Mailbox:     core.CanonicalMailbox{},
+			WakePrompts: map[string][]json.RawMessage{},
+		},
+		NativeUseEvidence:    nil,
+		PendingPromptContext: nil,
+	}
+	fieldsBytes, err := core.SerdeJSON(fields)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), fieldsBytes, 0o666))
+	files = append(files, wholeFileManifestEntry("fields.json", "build/fields", fieldsBytes))
+	empty := core.MaterializedSessionEmpty(exportSession)
+	requireNoError(t, store.SaveMaterializedSession(&empty))
+	manifest := checkpoint.Manifest{
+		Files:               files,
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   ctlStr("project"),
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	manifestJSON, err := core.SerdeJSON(manifest)
+	requireNoError(t, err)
+	_, err = store.PublishGeneration(exportSession, 1, 0, "build", string(manifestJSON), false)
+	requireNoError(t, err)
+	selected, err := selectRestoreSource(&record, &controller.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if _, mirror := selected.Source.(restoreSourceMirror); !mirror {
+		t.Fatalf("source = %T", selected.Source)
+	}
+	if !slices.Equal(selected.MissingRepositories, []string{"second"}) {
+		t.Fatalf("missing repositories = %v", selected.MissingRepositories)
+	}
+	gate := core.NewRecoveryGate()
+	slot := gate.ProjectMemorySyncSlot(exportSession)
+	guard, err := slot.Checkpoint(ctx)
+	requireNoError(t, err)
+	prepared, err := controller.prepareMirrorArchive(&record, &selected, false, nil, guard)
+	requireNoError(t, err)
+	defer prepared.Archive.Close()
+	workspace := filepath.Join(fixture.temp, "partial-restore")
+	requireNoError(t, os.Mkdir(workspace, 0o777))
+	checkout := filepath.Join(workspace, "source")
+	store.TestGit(workspace, []string{"clone", "-c", "core.autocrlf=false", fixture.originURL, checkout})
+	requireNoError(t, checkpoint.RestoreRepositories(prepared.Archive.Path, workspace, checkpoint.SystemGit{}))
+	if restored, original := store.TestGit(checkout, []string{"rev-parse", "HEAD"}), store.TestGit(fixture.work, []string{"rev-parse", "HEAD"}); restored != original {
+		t.Fatalf("HEAD = %s, want %s", restored, original)
+	}
+	restoredLatin, err := os.ReadFile(filepath.Join(checkout, "latin.txt"))
+	requireNoError(t, err)
+	originalLatin, err := os.ReadFile(filepath.Join(fixture.work, "latin.txt"))
+	requireNoError(t, err)
+	if !bytes.Equal(restoredLatin, originalLatin) {
+		t.Fatalf("latin.txt = %q, want %q", restoredLatin, originalLatin)
+	}
+	// Export only consumes Git and must tolerate corrupt worker fields.
+	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
+	exported, archive, err := controller.CheckpointForExport(&record, guard)
+	requireNoError(t, err)
+	if archive != nil {
+		defer archive.Close()
+	}
+	guard.Release()
+	exportedBundle, err := ExportCheckpointBundle(&exported, core.ProcessExecutor{})
+	requireNoError(t, err)
+	commits, _ := importExportBundle(t, &fixture, exportedBundle.Bytes)
+	if !slices.Contains(commits, store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})) {
+		t.Fatalf("commits = %v", commits)
+	}
 }
 
 func TestAStoppedSessionExportsABundleOfItsCommitsWithoutItsStashOrEdits(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		// One commit is already on origin, a second is not, a stash holds one
-		// edit, and the rest stay as uncommitted edits.
-		store.TestGit(fixture.work, []string{"push", "-q", "origin", "HEAD:main"})
-		exportWriteFile(t, filepath.Join(fixture.work, "second.txt"), []byte("second\n"))
-		store.TestGit(fixture.work, []string{"add", "second.txt"})
-		store.TestGit(fixture.work, []string{"commit", "-q", "-m", "unpushed"})
-		store.TestGit(fixture.work, []string{"stash", "push", "-q", "--", "latin.txt"})
-		stash := store.TestGit(fixture.work, []string{"rev-parse", "refs/stash"})
-		head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
-		worktreeRecord := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
-		worktreeRecord.ManagedWorktree = nil
+	fixture := newExportFixture(t, true)
+	// One commit is already on origin, a second is not, a stash holds one
+	// edit, and the rest stay as uncommitted edits.
+	store.TestGit(fixture.work, []string{"push", "-q", "origin", "HEAD:main"})
+	exportWriteFile(t, filepath.Join(fixture.work, "second.txt"), []byte("second\n"))
+	store.TestGit(fixture.work, []string{"add", "second.txt"})
+	store.TestGit(fixture.work, []string{"commit", "-q", "-m", "unpushed"})
+	store.TestGit(fixture.work, []string{"stash", "push", "-q", "--", "latin.txt"})
+	stash := store.TestGit(fixture.work, []string{"rev-parse", "refs/stash"})
+	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
+	worktreeRecord := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
+	worktreeRecord.ManagedWorktree = nil
 
-		bundle, err := ExportCheckpointBundle(&worktreeRecord, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if bundle.Repository != "project" {
-			t.Fatalf("repository = %q", bundle.Repository)
-		}
-		commits, heads := importExportBundle(t, &fixture, bundle.Bytes)
-		if len(commits) != 2 {
-			t.Fatalf("pushed and unpushed commits: %v", commits)
-		}
-		if commits[0] != head {
-			t.Fatalf("commits[0] = %s, want %s", commits[0], head)
-		}
-		if strings.Contains(heads, "refs/stash") {
-			t.Fatalf("%s", heads)
-		}
-		if len(bundle.Bytes) == 0 {
-			t.Fatal("the bundle is empty")
-		}
-		fresh := filepath.Join(fixture.temp, "fresh-bundle")
-		missing := exec.Command("git", "cat-file", "-e", stash)
-		missing.Dir = fresh
-		if err := missing.Run(); err == nil {
-			t.Fatal("the stash commit is not in the bundle")
-		}
-	})
+	bundle, err := ExportCheckpointBundle(&worktreeRecord, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if bundle.Repository != "project" {
+		t.Fatalf("repository = %q", bundle.Repository)
+	}
+	commits, heads := importExportBundle(t, &fixture, bundle.Bytes)
+	if len(commits) != 2 {
+		t.Fatalf("pushed and unpushed commits: %v", commits)
+	}
+	if commits[0] != head {
+		t.Fatalf("commits[0] = %s, want %s", commits[0], head)
+	}
+	if strings.Contains(heads, "refs/stash") {
+		t.Fatalf("%s", heads)
+	}
+	if len(bundle.Bytes) == 0 {
+		t.Fatal("the bundle is empty")
+	}
+	fresh := filepath.Join(fixture.temp, "fresh-bundle")
+	missing := exec.Command("git", "cat-file", "-e", stash)
+	missing.Dir = fresh
+	if err := missing.Run(); err == nil {
+		t.Fatal("the stash commit is not in the bundle")
+	}
 }
 
 func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		// #1674: the commit-free session whose bundle export used to fail.
-		fixture := newExportFixture(t, false)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
-		managedExportRecord(&fixture, &record)
-		_, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		var refused CheckpointExportErrorRefused
-		if !errors.As(err, &refused) {
-			t.Fatalf("a session without commits has no bundle: %v", err)
-		}
-		if !strings.Contains(refused.Value, "no commits beyond the session base") {
-			t.Fatalf("%s", refused.Value)
-		}
-		if !strings.Contains(refused.Value, "mj export --kind patch") {
-			t.Fatalf("%s", refused.Value)
-		}
+	// #1674: the commit-free session whose bundle export used to fail.
+	fixture := newExportFixture(t, false)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	managedExportRecord(&fixture, &record)
+	_, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	var refused CheckpointExportErrorRefused
+	if !errors.As(err, &refused) {
+		t.Fatalf("a session without commits has no bundle: %v", err)
+	}
+	if !strings.Contains(refused.Value, "no commits beyond the session base") {
+		t.Fatalf("%s", refused.Value)
+	}
+	if !strings.Contains(refused.Value, "mj export --kind patch") {
+		t.Fatalf("%s", refused.Value)
+	}
 
-		// The same checkpoint with no recorded base is compared with origin.
-		record.ManagedWorktree = nil
-		_, err = ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		if !errors.As(err, &refused) {
-			t.Fatalf("a session without commits has no bundle: %v", err)
-		}
-		if !strings.Contains(refused.Value, "no commits beyond origin") {
-			t.Fatalf("%s", refused.Value)
-		}
-		if !strings.Contains(refused.Value, "mj export --kind patch") {
-			t.Fatalf("%s", refused.Value)
-		}
-	})
+	// The same checkpoint with no recorded base is compared with origin.
+	record.ManagedWorktree = nil
+	_, err = ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	if !errors.As(err, &refused) {
+		t.Fatalf("a session without commits has no bundle: %v", err)
+	}
+	if !strings.Contains(refused.Value, "no commits beyond origin") {
+		t.Fatalf("%s", refused.Value)
+	}
+	if !strings.Contains(refused.Value, "mj export --kind patch") {
+		t.Fatalf("%s", refused.Value)
+	}
 }
 
 func TestAnOlderCheckpointWithNoBaseBundlesTheCommitsOriginLacks(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
-		head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
+	fixture := newExportFixture(t, true)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
 
-		bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		commits, _ := importExportBundle(t, &fixture, bundle.Bytes)
-		if !slices.Equal(commits, []string{head}) {
-			t.Fatalf("commits = %v, want [%s]", commits, head)
-		}
-	})
+	bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	commits, _ := importExportBundle(t, &fixture, bundle.Bytes)
+	if !slices.Equal(commits, []string{head}) {
+		t.Fatalf("commits = %v, want [%s]", commits, head)
+	}
 }
 
 func exportLegacyRepository(t *testing.T, fixture *exportFixture, id string) checkpoint.RepositorySnapshot {
@@ -750,42 +728,40 @@ func exportLegacyRepository(t *testing.T, fixture *exportFixture, id string) che
 // Hard-won: b5c722d: a legacy checkpoint's bundle was rebuilt through a scratch checkout, which needs origin and refuses several repositories.
 func TestALegacyCheckpointExportsItsStoredBundleWithoutOriginOrACheckout(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		record := stoppedExportSessionOf(t, &fixture, []checkpoint.RepositorySnapshot{
-			exportLegacyRepository(t, &fixture, "project"),
-			exportLegacyRepository(t, &fixture, "other"),
-		})
-		head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
-		// The origin is gone, and the checkpoint holds two repositories.
-		requireNoError(t, os.RemoveAll(filepath.Join(fixture.temp, "origin.git")))
-
-		bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if bundle.Repository != "project" {
-			t.Fatalf("repository = %q", bundle.Repository)
-		}
-		commits, _ := importExportBundle(t, &fixture, bundle.Bytes)
-		if !slices.Equal(commits, []string{head}) {
-			t.Fatalf("commits = %v, want [%s]", commits, head)
-		}
-		// The patch still needs a checkout it cannot rebuild from two repositories.
-		var refused CheckpointExportErrorRefused
-		if _, err := ExportCheckpointPatch(&record, core.ProcessExecutor{}); !errors.As(err, &refused) {
-			t.Fatalf("err = %v", err)
-		}
-
-		// A legacy checkpoint with no commits is refused, not served empty.
-		fixture = newExportFixture(t, false)
-		record = stoppedExportSession(t, &fixture, exportLegacyRepository(t, &fixture, "project"))
-		_, err = ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		if !errors.As(err, &refused) {
-			t.Fatalf("a checkpoint without commits has no bundle: %v", err)
-		}
-		if !strings.Contains(refused.Value, "mj export --kind patch") {
-			t.Fatalf("%s", refused.Value)
-		}
+	fixture := newExportFixture(t, true)
+	record := stoppedExportSessionOf(t, &fixture, []checkpoint.RepositorySnapshot{
+		exportLegacyRepository(t, &fixture, "project"),
+		exportLegacyRepository(t, &fixture, "other"),
 	})
+	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
+	// The origin is gone, and the checkpoint holds two repositories.
+	requireNoError(t, os.RemoveAll(filepath.Join(fixture.temp, "origin.git")))
+
+	bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if bundle.Repository != "project" {
+		t.Fatalf("repository = %q", bundle.Repository)
+	}
+	commits, _ := importExportBundle(t, &fixture, bundle.Bytes)
+	if !slices.Equal(commits, []string{head}) {
+		t.Fatalf("commits = %v, want [%s]", commits, head)
+	}
+	// The patch still needs a checkout it cannot rebuild from two repositories.
+	var refused CheckpointExportErrorRefused
+	if _, err := ExportCheckpointPatch(&record, core.ProcessExecutor{}); !errors.As(err, &refused) {
+		t.Fatalf("err = %v", err)
+	}
+
+	// A legacy checkpoint with no commits is refused, not served empty.
+	fixture = newExportFixture(t, false)
+	record = stoppedExportSession(t, &fixture, exportLegacyRepository(t, &fixture, "project"))
+	_, err = ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	if !errors.As(err, &refused) {
+		t.Fatalf("a checkpoint without commits has no bundle: %v", err)
+	}
+	if !strings.Contains(refused.Value, "mj export --kind patch") {
+		t.Fatalf("%s", refused.Value)
+	}
 }
 
 // Commit and tag on the seed repository and on origin after the session
@@ -803,92 +779,86 @@ func seedGainsACommitAndTag(t *testing.T, fixture *exportFixture) {
 // what origin gained after the session stopped.
 func TestABundleHoldsOnlyTheRefsTheSessionSavedNotWhatItsSeedGained(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, true)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
-		head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
-		seedGainsACommitAndTag(t, &fixture)
+	fixture := newExportFixture(t, true)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
+	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
+	seedGainsACommitAndTag(t, &fixture)
 
-		// Seeded from the session's source repository, then from origin alone.
-		for _, withSource := range []bool{true, false} {
-			if withSource {
-				managedExportRecord(&fixture, &record)
-			} else {
-				record.ManagedWorktree = nil
-			}
-			bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
-			requireNoError(t, err)
-			commits, heads := importExportBundle(t, &fixture, bundle.Bytes)
-			if !slices.Equal(commits, []string{head}) {
-				t.Fatalf("seeded from source: %v: commits = %v, want [%s]", withSource, commits, head)
-			}
-			if strings.Contains(heads, "post-suspend") {
-				t.Fatalf("%s", heads)
-			}
-			if !strings.Contains(heads, "refs/heads/feature/export") {
-				t.Fatalf("%s", heads)
-			}
-			if strings.Contains(heads, "refs/heads/main") {
-				t.Fatalf("%s", heads)
-			}
+	// Seeded from the session's source repository, then from origin alone.
+	for _, withSource := range []bool{true, false} {
+		if withSource {
+			managedExportRecord(&fixture, &record)
+		} else {
+			record.ManagedWorktree = nil
 		}
-	})
+		bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+		requireNoError(t, err)
+		commits, heads := importExportBundle(t, &fixture, bundle.Bytes)
+		if !slices.Equal(commits, []string{head}) {
+			t.Fatalf("seeded from source: %v: commits = %v, want [%s]", withSource, commits, head)
+		}
+		if strings.Contains(heads, "post-suspend") {
+			t.Fatalf("%s", heads)
+		}
+		if !strings.Contains(heads, "refs/heads/feature/export") {
+			t.Fatalf("%s", heads)
+		}
+		if strings.Contains(heads, "refs/heads/main") {
+			t.Fatalf("%s", heads)
+		}
+	}
 }
 
 // A tag the seed gained after suspend must not make a session with no
 // commits of its own look like it has a bundle to export.
 func TestASessionWithNoCommitsIsRefusedABundleEvenWhenItsSeedGainedATag(t *testing.T) {
 	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, false)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
-		managedExportRecord(&fixture, &record)
-		seedGainsACommitAndTag(t, &fixture)
+	fixture := newExportFixture(t, false)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	managedExportRecord(&fixture, &record)
+	seedGainsACommitAndTag(t, &fixture)
 
-		_, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
-		var refused CheckpointExportErrorRefused
-		if !errors.As(err, &refused) {
-			t.Fatalf("a session without commits has no bundle: %v", err)
-		}
-		if !strings.Contains(refused.Value, "mj export --kind patch") {
-			t.Fatalf("%s", refused.Value)
-		}
-	})
+	_, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	var refused CheckpointExportErrorRefused
+	if !errors.As(err, &refused) {
+		t.Fatalf("a session without commits has no bundle: %v", err)
+	}
+	if !strings.Contains(refused.Value, "mj export --kind patch") {
+		t.Fatalf("%s", refused.Value)
+	}
 }
 
 func TestACheckpointThatCannotBeRebuiltIsRefusedWithAWayForward(t *testing.T) {
-	skipWhenUnported(t, func() {
-		fixture := newExportFixture(t, false)
-		record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
-		refusal := func(record *core.SessionRecord) string {
-			t.Helper()
-			_, err := ExportCheckpointPatch(record, core.ProcessExecutor{})
-			var refused CheckpointExportErrorRefused
-			if !errors.As(err, &refused) {
-				t.Fatalf("expected a refusal, got %v", err)
-			}
-			return refused.Value
+	fixture := newExportFixture(t, false)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	refusal := func(record *core.SessionRecord) string {
+		t.Helper()
+		_, err := ExportCheckpointPatch(record, core.ProcessExecutor{})
+		var refused CheckpointExportErrorRefused
+		if !errors.As(err, &refused) {
+			t.Fatalf("expected a refusal, got %v", err)
 		}
+		return refused.Value
+	}
 
-		// A raw checkout with no origin stayed in place on its target.
-		originless := exportOriginDeltaRepository(t, &fixture, "")
-		originless.Metadata.Origin = ""
-		originless.OriginDeltaPack = nil
-		originless.Metadata.OriginDelta.OriginURL = nil
-		originlessRecord := stoppedExportSession(t, &fixture, originless)
-		reason := refusal(&originlessRecord)
-		if !strings.Contains(reason, "stayed in place") {
-			t.Fatalf("%s", reason)
-		}
-		if strings.Contains(reason, "bundle") {
-			t.Fatalf("%s", reason)
-		}
+	// A raw checkout with no origin stayed in place on its target.
+	originless := exportOriginDeltaRepository(t, &fixture, "")
+	originless.Metadata.Origin = ""
+	originless.OriginDeltaPack = nil
+	originless.Metadata.OriginDelta.OriginURL = nil
+	originlessRecord := stoppedExportSession(t, &fixture, originless)
+	reason := refusal(&originlessRecord)
+	if !strings.Contains(reason, "stayed in place") {
+		t.Fatalf("%s", reason)
+	}
+	if strings.Contains(reason, "bundle") {
+		t.Fatalf("%s", reason)
+	}
 
-		// A suspend without a checkpoint leaves nothing to read.
-		record.Checkpoint = nil
-		reason = refusal(&record)
-		if !strings.Contains(reason, "no checkpoint") {
-			t.Fatalf("%s", reason)
-		}
-	})
+	// A suspend without a checkpoint leaves nothing to read.
+	record.Checkpoint = nil
+	reason = refusal(&record)
+	if !strings.Contains(reason, "no checkpoint") {
+		t.Fatalf("%s", reason)
+	}
 }
