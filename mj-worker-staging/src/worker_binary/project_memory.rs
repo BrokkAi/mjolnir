@@ -173,7 +173,10 @@ trap - EXIT HUP INT TERM"#
             staging_name,
         ],
         "install project memory seed",
-    )?;
+    )?
+    // The tar crosses an SSH link uncompressed otherwise; text memory gzips
+    // to well under half. Local targets drop the flag when they run.
+    .gzip_ssh_stdin();
     // The byte stream takes as long as the link needs, so the operation
     // deadline excludes it. Cancellation still stops it, and the daemon's
     // byte-progress stall bound covers a transfer that stops moving.
@@ -441,6 +444,72 @@ mod tests {
 
         fn pause_deadline(&self) -> targets::DeadlinePause {
             self.0.pause_deadline()
+        }
+    }
+
+    /// Records the command a seed install would run, as an SSH target sees it.
+    struct RecordedSeed(Mutex<Option<CommandSpec>>);
+
+    impl CommandExecutor for RecordedSeed {
+        fn execute(&self, _: &CommandSpec) -> Result<targets::CommandOutput> {
+            unreachable!("the seed install streams stdin")
+        }
+
+        fn execute_without_deadline(&self, _: &CommandSpec) -> Result<targets::CommandOutput> {
+            unreachable!("the seed install streams stdin")
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn Read + Send),
+        ) -> Result<targets::CommandOutput> {
+            *self.0.lock().unwrap() = Some(command.clone());
+            Ok(targets::CommandOutput {
+                status: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+
+        fn pause_deadline(&self) -> targets::DeadlinePause {
+            targets::DeadlinePause::none()
+        }
+    }
+
+    #[test]
+    fn install_memory_seed_gzips_its_stream_over_ssh() {
+        const SESSION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let ssh = || targets::SshTarget {
+            destination: "user@example.test".into(),
+            ssh_args: Vec::new(),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let seed = temp.path().join("source");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("note.md"), "x").unwrap();
+        for locator in [
+            targets::TargetLocator::SshBare {
+                worker_id: None,
+                ssh: ssh(),
+                workspace: format!("/srv/mj/{SESSION}"),
+            },
+            targets::TargetLocator::SshPodman {
+                borrowed_from: None,
+                ssh: ssh(),
+                container_id: "a".repeat(64),
+                workspace_storage: Default::default(),
+            },
+        ] {
+            let executor = RecordedSeed(Mutex::new(None));
+            install_memory_seed(&executor, &locator, SESSION, &seed, Path::new("/d/seed")).unwrap();
+            let command = executor.0.lock().unwrap().take().unwrap();
+            assert!(command.ssh_gzip_stdin, "{locator:?}");
+            assert!(command.ssh_session.is_some(), "{locator:?}");
         }
     }
 
