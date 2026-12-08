@@ -1,9 +1,8 @@
-//! Claude Code quota polling, OAuth renewal, and `/usage` parsing.
+//! Claude Code quota polling and OAuth renewal.
 //!
 //! The Claude ACP agent exposes token usage over ACP, but the subscription
-//! quota shown by Claude Code lives behind its local `/usage` command.  Keep
-//! this module independent from the UI state machine so the parser can be
-//! tested against captured command output without spawning `claude`.
+//! quota is read from the OAuth usage endpoint with the profile's access
+//! token. Keep this module independent from the UI state machine.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -17,12 +16,9 @@ use mj_core::credentials::{
 };
 use serde_json::Value;
 
-use crate::targets::{CancellableProcessExecutor, CommandExecutor, CommandOutput, CommandSpec};
+use crate::targets::{CommandExecutor, CommandOutput, CommandSpec};
 
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long macOS lets Claude Code's own `/usage` run. It is the bound the
-/// whole check ran under before the login exchange stopped sharing it.
-const CLI_USAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 // The reset-grant endpoint uses the CLI surface to determine eligibility.
 const USAGE_USER_AGENT: &str = "claude-cli/2.1.283 (external, cli)";
@@ -96,118 +92,48 @@ pub enum RefusalKind {
     SignInPolicy,
 }
 
-/// How long before expiry Claude Code refreshes a login on its own. Read from
-/// the pin, Claude Code 2.1.326, whose expiry check is `now + 300000 >=
-/// expiresAt` (`.agents/docs/login-model/claude-refresh-failure-output.md`).
-const CLI_REFRESH_WINDOW_MS: i64 = 5 * 60 * 1000;
-
-/// Whether the usage query asks the CLI directly: macOS, where the login lives
-/// in the Keychain.
-const fn queries_through_cli() -> bool {
-    cfg!(target_os = "macos")
-}
-
-/// Whether a usage query or grant renewal for the profile at `home` can
-/// resolve the `claude` program: always where the query goes through the CLI,
+/// Whether a grant renewal for the profile at `home` can resolve the `claude`
+/// program: always for a Keychain login, which only Claude Code writes, and
 /// otherwise only with a stored login that has a refresh token (the one
 /// renewal that needs the CLI; without one, `query_with_runtime` and
 /// `refresh_grant_if_due` finish without it). Reads the login file.
 #[cfg(unix)]
 pub(crate) fn runs_cli(home: &std::path::Path) -> bool {
-    queries_through_cli()
-        || std::fs::read(home.join(".credentials.json"))
+    match mj_core::config::HarnessKind::Claude
+        .login_store(mj_core::config::HarnessHost::current(), home)
+    {
+        mj_core::config::HarnessLoginStore::MacKeychain => true,
+        mj_core::config::HarnessLoginStore::File { marker } => std::fs::read(marker)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|credentials| oauth_has_refresh_token(&credentials))
+            .is_some_and(|credentials| oauth_has_refresh_token(&credentials)),
+    }
 }
 
-/// Query the same OAuth usage endpoint as Claude Code's interactive `/usage`,
-/// except on macOS, where Claude Code is asked directly.
+/// Query the OAuth usage endpoint that Claude Code's interactive `/usage` reads.
 ///
-/// The endpoint is authenticated with the access token from the profile home's
-/// `.credentials.json`. On macOS that file does not exist: Claude Code keeps
-/// the credentials in the Keychain, where only Claude Code itself reads them.
-/// The API has no token to send there, so its print-mode `/usage` output is
-/// the only quota macOS can report.
+/// The endpoint is authenticated with the access token of the profile's login:
+/// the file in its home, or on macOS the Keychain item Claude Code writes
+/// there, read through `security` by [`LoginSource::of_profile`]. An expired
+/// login is renewed first through the slot's renewal owner, the same one the
+/// daemon's scheduled check uses, so this never starts Claude Code except for
+/// that owner's own exchange.
 pub async fn query(
     home: PathBuf,
     environment: HashMap<String, String>,
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
-    if queries_through_cli() {
-        let cli = Arc::new(CancellableProcessExecutor::with_timeout(CLI_USAGE_TIMEOUT));
-        let _cancel = cli.cancel_on_drop();
-        let source = LoginSource::Keychain {
-            lock_marker: home.join(".credentials.json"),
-            security: cli.clone(),
-        };
-        // A renewal runs under no deadline of mj's, and survives this future
-        // being dropped: see `run_claude_refresh`.
-        let renewal = Arc::new(crate::targets::ProcessExecutor);
-        return query_through_cli(
-            &source,
-            environment,
-            cli,
-            renewal,
-            &ClaudeLauncher::Managed,
-            crate::upgrade::gate(),
-        )
-        .await;
-    }
+    let source = LoginSource::of_profile(&home)?;
     // The login exchange runs under no deadline of mj's and survives this
     // future being dropped: see `run_claude_refresh`.
     let executor = Arc::new(crate::targets::ProcessExecutor);
     query_with_runtime(
-        home,
+        source,
         environment,
         USAGE_URL,
         executor,
         ClaudeLauncher::Managed,
     )
     .await
-}
-
-/// The usage query on macOS, where Claude Code reads the Keychain login. It
-/// refreshes by itself a login inside [`CLI_REFRESH_WINDOW_MS`] of expiry, so
-/// the slot's renewal owner decides first, by that window: a login in it is
-/// renewed, or reported refused from the owner's own record, and the CLI is
-/// never started on it. A login outside the window is safe to start the CLI
-/// on, refused or not, because the CLI does not exchange it.
-async fn query_through_cli(
-    source: &LoginSource,
-    environment: HashMap<String, String>,
-    cli: Arc<dyn CommandExecutor + Send + Sync>,
-    renewal: Arc<dyn CommandExecutor + Send + Sync>,
-    launcher: &ClaudeLauncher,
-    gate: &Arc<crate::upgrade::Gate>,
-) -> Result<ClaudeUsageReport, ClaudeUsageError> {
-    let found = renew_login(
-        source,
-        Reason::Cli,
-        mj_core::clock::epoch_millis(),
-        environment.clone(),
-        renewal,
-        launcher,
-        gate,
-    )
-    .await?;
-    let refused =
-        |kind: RefusalKind| ClaudeUsageError::RefreshRefused(kind, kind.describe().to_owned());
-    match found {
-        Found::Refused(kind) => return Err(refused(kind)),
-        Found::Deferred => {
-            return Err(ClaudeUsageError::Refresh(
-                "the login renewal waits for the daemon handoff".into(),
-            ));
-        }
-        Found::Renewed { .. } | Found::Current { .. } | Found::NotRefreshable => {}
-    }
-    let credentials = source.read_stored().await?;
-    let program = launcher.locate(&environment).await?;
-    let mut report = query_cli_with(environment, cli, program).await?;
-    if let Some(credentials) = credentials {
-        report.monthly_price_usd = monthly_price_usd(&credentials);
-    }
-    Ok(report)
 }
 
 /// Where a host renewal gets its `claude`.
@@ -258,43 +184,6 @@ fn admit_renewal(
         .map_err(|error| ClaudeUsageError::Refresh(format!("{error:#}")))
 }
 
-/// Read the quota out of Claude Code's own `/usage` output.
-async fn query_cli_with(
-    environment: HashMap<String, String>,
-    executor: Arc<dyn CommandExecutor + Send + Sync>,
-    program: ClaudeProgram,
-) -> Result<ClaudeUsageReport, ClaudeUsageError> {
-    let output = run_claude_usage(environment, executor, "read Claude usage", program)
-        .await
-        .map_err(ClaudeUsageError::Query)?;
-    // Claude Code reports a missing login on stdout and exits zero, so both
-    // streams are read before the status is judged.
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    // A report that parses is the answer. Classifying first would let the
-    // free-form sections below the windows decide the result: a skill or MCP
-    // server whose name happens to contain "unauthorized" is not a login
-    // failure.
-    if output.status == 0
-        && let Some(report) = parse_cli_usage(&text)
-    {
-        return Ok(report);
-    }
-    if is_authentication_error(&text) {
-        return Err(ClaudeUsageError::NotSignedIn);
-    }
-    if output.status != 0 {
-        return Err(ClaudeUsageError::Query(format!(
-            "claude /usage exited with status {}",
-            output.status
-        )));
-    }
-    Err(ClaudeUsageError::Parse)
-}
-
 #[cfg(test)]
 async fn query_with(
     home: PathBuf,
@@ -303,7 +192,7 @@ async fn query_with(
     executor: Arc<dyn CommandExecutor + Send + Sync>,
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
     query_with_runtime(
-        home,
+        LoginSource::File { home },
         environment,
         usage_url,
         executor,
@@ -313,7 +202,7 @@ async fn query_with(
 }
 
 async fn query_with_runtime(
-    home: PathBuf,
+    source: LoginSource,
     environment: HashMap<String, String>,
     usage_url: &str,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
@@ -323,14 +212,14 @@ async fn query_with_runtime(
         .timeout(USAGE_TIMEOUT)
         .build()
         .map_err(|error| ClaudeUsageError::Query(error.to_string()))?;
-    let credentials = read_credentials(&home).await?;
+    let credentials = source.read().await?;
     match oauth_access_token(&credentials, mj_core::clock::epoch_millis()) {
         Ok(token) => match query_api(&client, usage_url, token, &credentials).await {
             Err(ClaudeUsageError::LoginExpired) if oauth_has_refresh_token(&credentials) => {
                 refresh_and_retry(
                     &client,
                     usage_url,
-                    home,
+                    source,
                     environment,
                     executor,
                     Some(token.to_owned()),
@@ -344,7 +233,7 @@ async fn query_with_runtime(
             refresh_and_retry(
                 &client,
                 usage_url,
-                home,
+                source,
                 environment,
                 executor,
                 None,
@@ -354,13 +243,6 @@ async fn query_with_runtime(
         }
         Err(error) => Err(error),
     }
-}
-
-async fn read_credentials(home: &std::path::Path) -> Result<Value, ClaudeUsageError> {
-    let credentials = tokio::fs::read(home.join(".credentials.json"))
-        .await
-        .map_err(|_| ClaudeUsageError::NotSignedIn)?;
-    serde_json::from_slice(&credentials).map_err(|_| ClaudeUsageError::NotSignedIn)
 }
 
 async fn query_api(
@@ -518,7 +400,7 @@ async fn query_paid_credits(
 async fn refresh_and_retry(
     client: &reqwest::Client,
     usage_url: &str,
-    home: PathBuf,
+    source: LoginSource,
     environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     rejected_token: Option<String>,
@@ -526,7 +408,6 @@ async fn refresh_and_retry(
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
     // The usage query renews through the same owner as the daemon's scheduled
     // check: one function per login slot may spend this refresh token.
-    let source = LoginSource::File { home: home.clone() };
     let found = renew_login(
         &source,
         Reason::Usage {
@@ -542,7 +423,7 @@ async fn refresh_and_retry(
     let credentials = match found {
         Found::Renewed { credentials, .. } => credentials,
         // Not due after all: another process replaced the login first.
-        Found::Current { .. } => read_credentials(&home).await?,
+        Found::Current { .. } => source.read().await?,
         Found::NotRefreshable => {
             return Err(ClaudeUsageError::Refresh(
                 "the login has no refresh token to renew".into(),
@@ -668,9 +549,6 @@ enum Reason<'a> {
     },
     /// A usage request found the login expired or refused.
     Usage { rejected_token: Option<&'a str> },
-    /// The macOS usage query is about to start Claude Code, which refreshes a
-    /// login by itself once it is within [`CLI_REFRESH_WINDOW_MS`] of expiry.
-    Cli,
 }
 
 /// What the renewal owner found.
@@ -822,13 +700,6 @@ async fn renew_slot(
     let rule = match reason {
         Reason::Scheduled { .. } => claude_refresh_rule(),
         Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
-        Reason::Cli => RefreshRule {
-            minimum_lead_ms: CLI_REFRESH_WINDOW_MS,
-            lifetime_divisor: None,
-            unit_ms: 1,
-            inclusive: true,
-            use_now: false,
-        },
     };
     // Whether this process could spend the login, and when it is due. A
     // refresh token the login lacks, or (for the scheduled check) an expiry it
@@ -843,8 +714,6 @@ async fn renew_slot(
                 ))
             }),
             Reason::Usage { rejected_token } => token.is_none() || token == rejected_token,
-            // An expired access token is inside the window by the clock alone.
-            Reason::Cli => false,
         };
         GrantFacts {
             refreshable: oauth_has_refresh_token(credentials)
@@ -1004,6 +873,35 @@ pub enum LoginSource {
 }
 
 impl LoginSource {
+    /// Where the Claude profile at `home` keeps its login on this host, the
+    /// one place that decides it for every caller: the usage query and the
+    /// scheduled renewal. A Keychain login names its slot by the credential
+    /// file under `~/.claude`, whatever profile asked.
+    pub fn of_profile(home: &std::path::Path) -> Result<Self, ClaudeUsageError> {
+        match mj_core::config::HarnessKind::Claude
+            .login_store(mj_core::config::HarnessHost::current(), home)
+        {
+            mj_core::config::HarnessLoginStore::MacKeychain => Ok(Self::Keychain {
+                lock_marker: mj_core::config::HarnessLoginStore::MacKeychain
+                    .lock_marker()
+                    .map_err(|error| {
+                        ClaudeUsageError::Refresh(format!(
+                            "could not find where Claude Code locks the Keychain login: {error:#}"
+                        ))
+                    })?,
+                // `security` can wait on a Keychain prompt; the same bound as
+                // the other host lookups. A login exchange runs under no
+                // deadline.
+                security: Arc::new(crate::targets::BoundedProcessExecutor::new(
+                    crate::harness_auth::KEYCHAIN_READ_TIMEOUT,
+                )),
+            }),
+            mj_core::config::HarnessLoginStore::File { .. } => Ok(Self::File {
+                home: home.to_path_buf(),
+            }),
+        }
+    }
+
     /// The credential file whose directory names the slot and carries its locks.
     fn marker(&self) -> PathBuf {
         match self {
@@ -1160,29 +1058,6 @@ async fn renew_locked(
         }));
     }
     Ok(credentials)
-}
-
-/// On macOS, read Claude's quota through its Keychain-aware CLI.
-async fn run_claude_usage(
-    environment: HashMap<String, String>,
-    executor: Arc<dyn CommandExecutor + Send + Sync>,
-    purpose: &'static str,
-    program: ClaudeProgram,
-) -> Result<CommandOutput, String> {
-    let mut command = CommandSpec::new(
-        program.command.clone(),
-        ["-p", "/usage", "--no-session-persistence"],
-    )
-    .purpose(purpose);
-    command.env.extend(environment);
-    command.env.extend(program.environment.clone());
-    mj_core::runtime::spawn_blocking(move || {
-        let _program = program;
-        executor.execute(&command)
-    })
-    .await
-    .map_err(|error| format!("worker failed: {error}"))?
-    .map_err(|error| error.to_string())
 }
 
 async fn run_claude_refresh(
@@ -1505,123 +1380,6 @@ fn api_window(value: &Value, percent_key: &str) -> Option<ClaudeUsageWindow> {
     })
 }
 
-/// Scrape `claude -p /usage` for the two windows the quota row shows.
-///
-/// The command prints one line per window, each naming its own percentage:
-///
-/// ```text
-/// Current session: 6% used · resets Sep 18 at 6:20pm (Europe/Paris)
-/// Current week (all models): 30% used · resets Sep 20 at 1:59pm (Europe/Paris)
-/// Current week (Fable): 40% used · resets Sep 20 at 2pm (Europe/Paris)
-/// ```
-///
-/// The sections below those quote unrelated percentages ("57% of your usage
-/// was at >150k context", "Top skills: /code-review 3%"), so only a line whose
-/// label is one of the windows is read, and only when the number is followed
-/// by `used`. A percentage that means something else is worth reporting as
-/// unparsed rather than reporting backwards.
-fn parse_cli_usage(output: &str) -> Option<ClaudeUsageReport> {
-    let mut five_hour = None;
-    let mut week = None;
-    let mut scoped_weeks = Vec::new();
-
-    for line in strip_ansi(output).lines() {
-        let Some((label, rest)) = line.split_once(':') else {
-            continue;
-        };
-        let label = label.trim().to_ascii_lowercase();
-        if label != "current session" && !label.starts_with("current week") {
-            continue;
-        }
-        let Some(mut window) = cli_window(rest) else {
-            continue;
-        };
-        if label == "current session" {
-            window.duration_seconds = Some(5 * 60 * 60);
-            five_hour = Some(window);
-        } else if label == "current week (all models)" || label == "current week" {
-            window.duration_seconds = Some(7 * 24 * 60 * 60);
-            week = Some(window);
-        } else {
-            let Some(scope) = label
-                .strip_prefix("current week (")
-                .and_then(|label| label.strip_suffix(')'))
-            else {
-                continue;
-            };
-            window.duration_seconds = Some(7 * 24 * 60 * 60);
-            scoped_weeks.push((scope.to_owned(), window));
-        }
-    }
-
-    (five_hour.is_some() || week.is_some() || !scoped_weeks.is_empty()).then_some(
-        ClaudeUsageReport {
-            paid_credits: None,
-            monthly_price_usd: None,
-            banked_resets: None,
-            five_hour,
-            week,
-            scoped_weeks,
-            account_identity_hash: None,
-        },
-    )
-}
-
-/// One window from the text after a `/usage` line's label.
-fn cli_window(rest: &str) -> Option<ClaudeUsageWindow> {
-    let (used, tail) = rest.trim_start().split_once('%')?;
-    let used: f64 = used.trim().parse().ok()?;
-    if !tail.trim_start().starts_with("used") {
-        return None;
-    }
-    Some(ClaudeUsageWindow {
-        remaining_percent: 100 - (used.round().clamp(0.0, 100.0) as u8),
-        duration_seconds: None,
-        reset_context: tail
-            .split_once("resets ")
-            .map(|(_, context)| context.trim().to_owned())
-            .filter(|context| !context.is_empty()),
-    })
-}
-
-/// Claude Code paints `/usage` for a terminal, so its output can carry SGR
-/// escapes even in print mode.
-fn strip_ansi(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut characters = input.chars();
-    while let Some(character) = characters.next() {
-        if character != '\u{1b}' {
-            output.push(character);
-            continue;
-        }
-        // CSI sequences end at their final byte; anything else ends at the
-        // next character.
-        if characters.next() == Some('[') {
-            for character in characters.by_ref() {
-                if character.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        }
-    }
-    output
-}
-
-fn is_authentication_error(detail: &str) -> bool {
-    let lower = detail.to_ascii_lowercase();
-    [
-        "not logged in",
-        "not signed in",
-        "unauthenticated",
-        "unauthorized",
-        "please log in",
-        "please login",
-        "invalid api key",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
 fn api_scope_name(value: &Value) -> Option<String> {
     value
         .pointer("/scope/model/display_name")
@@ -1637,33 +1395,6 @@ mod tests {
     use axum::routing::get;
     use axum::{Json, Router};
     use std::sync::Mutex;
-
-    /// Captured verbatim from `claude -p /usage --no-session-persistence`.
-    const CLI_USAGE: &str = "\
-You are currently using your subscription to power your Claude Code usage
-
-Current session: 6% used · resets Sep 18 at 6:20pm (Europe/Paris)
-Current week (all models): 30% used · resets Sep 20 at 1:59pm (Europe/Paris)
-Current week (Fable): 40% used · resets Sep 20 at 2pm (Europe/Paris)
-
-What's contributing to your limits usage?
-Approximate, based on local sessions on this machine — does not include other devices or claude.ai. Behaviors are independent characteristics, not a breakdown.
-
-Last 24h · 2108 requests · 13 sessions
-  57% of your usage was at >150k context
-  41% of your usage was while 4+ sessions ran in parallel
-  31% of your usage came from subagent-heavy sessions
-  Top skills: /code-review 3%
-  Top MCP servers: claude-in-chrome 1%
-
-Last 7d · 5966 requests · 78 sessions
-  52% of your usage was at >150k context
-  28% of your usage came from subagent-heavy sessions
-  28% of your usage was while 4+ sessions ran in parallel
-  Top skills: /code-review 2%
-  Top subagents: Explore 2%, Plan 1%
-  Top MCP servers: claude-in-chrome 2%
-";
 
     #[test]
     fn banked_resets_count_unspent_grants_without_requiring_immediate_use() {
@@ -1709,29 +1440,6 @@ Last 7d · 5966 requests · 78 sessions
         }
     }
     #[test]
-    fn cli_usage_reports_both_windows_and_the_binding_weekly_limit() {
-        let report = parse_cli_usage(CLI_USAGE).expect("the captured output parses");
-
-        let five_hour = report.five_hour.expect("session window");
-        assert_eq!(five_hour.remaining_percent, 94);
-        assert_eq!(
-            five_hour.reset_context.as_deref(),
-            Some("Sep 18 at 6:20pm (Europe/Paris)")
-        );
-        // The all-models limit remains distinct from the Fable limit.
-        let week = report.week.expect("weekly window");
-        assert_eq!(week.remaining_percent, 70);
-        assert_eq!(
-            week.reset_context.as_deref(),
-            Some("Sep 20 at 1:59pm (Europe/Paris)")
-        );
-        assert_eq!(report.scoped_weeks.len(), 1);
-        assert_eq!(report.scoped_weeks[0].0, "fable");
-        assert_eq!(report.scoped_weeks[0].1.remaining_percent, 60);
-        assert_eq!(report.scoped_weeks[0].1.duration_seconds, Some(604_800));
-    }
-
-    #[test]
     fn api_usage_keeps_all_and_scoped_weekly_windows_separate() {
         let report = parse_api_usage(&serde_json::json!({
             "limits": [
@@ -1754,34 +1462,6 @@ Last 7d · 5966 requests · 78 sessions
         assert_eq!(legacy.week.unwrap().remaining_percent, 75);
         assert_eq!(legacy.scoped_weeks[0].0, "fable");
         assert_eq!(legacy.scoped_weeks[0].1.remaining_percent, 0);
-    }
-
-    /// The later sections are full of percentages that are not quota.
-    #[test]
-    fn cli_usage_ignores_percentages_that_are_not_a_window() {
-        let report = parse_cli_usage(
-            "Last 24h · 2108 requests · 13 sessions\n  \
-             57% of your usage was at >150k context\n  \
-             Top skills: /code-review 3%\n",
-        );
-        assert_eq!(report, None);
-    }
-
-    #[test]
-    fn cli_usage_survives_terminal_colouring() {
-        let coloured = "\u{1b}[1mCurrent session:\u{1b}[0m \u{1b}[32m6% used\u{1b}[0m · resets Sep 18 at 6:20pm\n";
-        let report = parse_cli_usage(coloured).expect("coloured output parses");
-        assert_eq!(report.five_hour.unwrap().remaining_percent, 94);
-    }
-
-    /// A window whose number stops meaning "used" must read as unparsed
-    /// rather than as its own complement.
-    #[test]
-    fn cli_usage_refuses_a_percentage_it_cannot_interpret() {
-        assert_eq!(
-            parse_cli_usage("Current session: 6% left · resets Sep 18 at 6:20pm\n"),
-            None
-        );
     }
 
     // Hard-won: #1485: discarded native failures hid the reason while raw Axios output can expose tokens.
@@ -2061,7 +1741,9 @@ Last 7d · 5966 requests · 78 sessions
             refresh_and_retry(
                 &client,
                 "http://127.0.0.1:1/usage",
-                home.to_path_buf(),
+                LoginSource::File {
+                    home: home.to_path_buf(),
+                },
                 HashMap::new(),
                 Arc::new(executor.clone()),
                 Some("access-1".into()),
@@ -2312,7 +1994,9 @@ Last 7d · 5966 requests · 78 sessions
         let request = refresh_and_retry(
             &client,
             &usage_url,
-            home.path().to_path_buf(),
+            LoginSource::File {
+                home: home.path().to_path_buf(),
+            },
             HashMap::new(),
             Arc::new(executor.clone()),
             Some("old".into()),
@@ -2904,7 +2588,9 @@ Last 7d · 5966 requests · 78 sessions
             refresh_and_retry(
                 &reqwest::Client::new(),
                 &usage_url,
-                home.path().to_path_buf(),
+                LoginSource::File {
+                    home: home.path().to_path_buf(),
+                },
                 HashMap::new(),
                 Arc::new(RefreshExecutor {
                     home: home.path().to_path_buf(),
@@ -3397,106 +3083,73 @@ Last 7d · 5966 requests · 78 sessions
         .await
     }
 
-    /// The `claude -p /usage` that macOS asks directly, counting its launches.
-    #[derive(Default)]
-    struct UsageCli {
-        launches: Mutex<u32>,
-    }
-
-    impl CommandExecutor for UsageCli {
-        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
-            mj_core::targets::DeadlinePause::none()
-        }
-
-        fn cancellation_requested_without_deadline(&self) -> bool {
-            self.cancellation_requested()
-        }
-
-        fn execute_without_deadline(
-            &self,
-            command: &mj_core::targets::CommandSpec,
-        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
-            self.execute(command)
-        }
-
-        fn execute_with_stdin_without_deadline(
-            &self,
-            command: &mj_core::targets::CommandSpec,
-            input: &mut (dyn std::io::Read + Send),
-        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
-            self.execute_with_stdin(command, input)
-        }
-
-        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
-            assert_eq!(command.args, ["-p", "/usage", "--no-session-persistence"]);
-            *self.launches.lock().unwrap() += 1;
-            Ok(CommandOutput {
-                status: 0,
-                stdout: b"Current session: 6% used \xc2\xb7 resets Sep 18 at 6:20pm\n".to_vec(),
-                stderr: Vec::new(),
-            })
-        }
-    }
-
     async fn macos_usage_query(
         directory: &std::path::Path,
         mac: &Arc<FakeMac>,
-        cli: &Arc<UsageCli>,
+        usage_url: &str,
     ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
-        query_through_cli(
-            &keychain_source(directory, mac),
+        query_with_runtime(
+            keychain_source(directory, mac),
             HashMap::new(),
-            cli.clone(),
+            usage_url,
             mac.clone(),
-            &ClaudeLauncher::Program(PathBuf::from("claude")),
-            &Arc::new(crate::upgrade::Gate::default()),
+            ClaudeLauncher::Program(PathBuf::from("claude")),
         )
         .await
     }
 
-    /// #1832: on macOS Claude Code refreshes a login within five minutes of
-    /// expiry by itself, so the usage query asks the slot's owner first, by
-    /// that window. A login in it is renewed before the CLI starts, or, when
-    /// the slot holds its refresh token refused, reported and never handed to
-    /// the CLI. A refused login outside the window is handed over: the CLI
-    /// does not exchange it.
+    /// #1832: the usage query reads a Keychain login through `security` and asks
+    /// the slot's owner before it uses the access token; it never starts
+    /// Claude Code itself. A current login makes one HTTP call with its access
+    /// token, a due login is renewed first, and a login whose refresh token the
+    /// slot holds refused gets no exchange and no HTTP call.
     #[tokio::test]
-    async fn the_macos_usage_cli_is_not_started_on_a_refused_login_in_its_refresh_window() {
+    async fn the_keychain_usage_query_goes_through_the_owner_and_the_http_endpoint() {
+        let (usage_url, server_state, _server) = spawn_usage_server(false).await;
+
         let directory = tempfile::tempdir().unwrap();
-        let mac = fake_mac(directory.path(), 0, 2 * 60 * 1000);
-        let cli = Arc::new(UsageCli::default());
-        macos_usage_query(directory.path(), &mac, &cli)
+        let mac = fake_mac(directory.path(), 0, ONE_HOUR_MS);
+        macos_usage_query(directory.path(), &mac, &usage_url)
+            .await
+            .unwrap();
+        assert!(mac.claude_runs.lock().unwrap().is_empty());
+        assert_eq!(
+            *server_state.authorizations.lock().unwrap(),
+            ["Bearer access-1"]
+        );
+
+        server_state.authorizations.lock().unwrap().clear();
+        let directory = tempfile::tempdir().unwrap();
+        let mac = fake_mac(directory.path(), 0, -1_000);
+        macos_usage_query(directory.path(), &mac, &usage_url)
             .await
             .unwrap();
         assert_eq!(mac.claude_runs.lock().unwrap().len(), 1, "renewed first");
-        assert_eq!(*cli.launches.lock().unwrap(), 1);
+        assert_eq!(
+            *server_state.authorizations.lock().unwrap(),
+            ["Bearer access-2"]
+        );
 
-        for (expires_in_ms, launches) in [(-1_000, 0), (2 * 60 * 1000, 0), (ONE_HOUR_MS, 1)] {
-            let directory = tempfile::tempdir().unwrap();
-            let mac = fake_mac(directory.path(), 0, expires_in_ms);
-            let cli = Arc::new(UsageCli::default());
-            slot_record(&keychain_source(directory.path(), &mac))
-                .await
-                .unwrap()
-                .set_refused(Some((
-                    refresh_token_fingerprint("refresh-1"),
-                    RefusalKind::Http(400),
-                )));
-            let result = macos_usage_query(directory.path(), &mac, &cli).await;
-            if launches == 0 {
-                assert!(
-                    matches!(
-                        result,
-                        Err(ClaudeUsageError::RefreshRefused(RefusalKind::Http(400), _))
-                    ),
-                    "{result:?}"
-                );
-            } else {
-                result.unwrap();
-            }
-            assert_eq!(*cli.launches.lock().unwrap(), launches, "{expires_in_ms}");
-            assert!(mac.claude_runs.lock().unwrap().is_empty(), "no exchange");
-        }
+        server_state.authorizations.lock().unwrap().clear();
+        let directory = tempfile::tempdir().unwrap();
+        let mac = fake_mac(directory.path(), 0, -1_000);
+        slot_record(&keychain_source(directory.path(), &mac))
+            .await
+            .unwrap()
+            .set_refused(Some((
+                refresh_token_fingerprint("refresh-1"),
+                RefusalKind::Http(400),
+            )));
+        let result = macos_usage_query(directory.path(), &mac, &usage_url).await;
+        assert!(
+            matches!(
+                result,
+                Err(ClaudeUsageError::RefreshRefused(RefusalKind::Http(400), _))
+            ),
+            "{result:?}"
+        );
+        assert!(mac.claude_runs.lock().unwrap().is_empty(), "no exchange");
+        assert!(server_state.authorizations.lock().unwrap().is_empty());
     }
 
     /// #1491: a Keychain login is renewed through the Keychain as the source,

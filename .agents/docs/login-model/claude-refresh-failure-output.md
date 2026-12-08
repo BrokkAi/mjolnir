@@ -60,6 +60,8 @@ answers alike. 5xx, DNS and connection refused keep the interval retry.
 
 The expiry check of the same build is `function iM(e,n=Date.now()){if(e===null)return!1;return n+300000>=e}`:
 a login is refreshed once it is within five minutes of `expiresAt` (inclusive), and
-never when `expiresAt` is null. The macOS usage query runs `claude -p /usage` on the
-Keychain login, so Mjolnir asks the slot's renewal owner by that window first
-(`CLI_REFRESH_WINDOW_MS` in `mj-accounts/src/claude_usage.rs`).
+never when `expiresAt` is null. Mjolnir does not run `claude` for usage on macOS
+any more (the quota query reads the Keychain login through `security` and calls the
+usage endpoint with its access token, after the slot's renewal owner has had its say),
+so nothing there can reach this window; a future caller that starts Claude Code on a
+login the owner holds refused must keep it outside it.

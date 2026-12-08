@@ -612,38 +612,19 @@ pub async fn refresh_claude_grant(
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<HashMap<_, _>>();
-    let source = match request.harness.login_store(
-        mj_core::config::HarnessHost::current(),
-        &request.source_home,
-    ) {
-        // A Keychain login is renewed by Claude Code on this host, never in
-        // a container: the image cannot write the Keychain. A host that
-        // cannot run Claude Code fails visibly in `refresh_grant_if_due`.
-        mj_core::config::HarnessLoginStore::MacKeychain => {
-            let lock_marker = match mj_core::config::HarnessLoginStore::MacKeychain.lock_marker() {
-                Ok(marker) => marker,
-                Err(error) => {
-                    tracing::warn!(
-                        profile_id = %request.profile_id,
-                        error = %format!("{error:#}"),
-                        "could not find where Claude Code locks the Keychain login"
-                    );
-                    return ClaudeGrantCheck::Failed;
-                }
-            };
-            claude_usage::LoginSource::Keychain {
-                lock_marker,
-                // `security` can wait on a Keychain prompt; the same bound
-                // as the other host lookups. The login exchange itself
-                // runs under no deadline.
-                security: std::sync::Arc::new(crate::targets::BoundedProcessExecutor::new(
-                    crate::harness_auth::KEYCHAIN_READ_TIMEOUT,
-                )),
-            }
+    // A Keychain login is renewed by Claude Code on this host, never in a
+    // container: the image cannot write the Keychain. A host that cannot run
+    // Claude Code fails visibly in `refresh_grant_if_due`.
+    let source = match claude_usage::LoginSource::of_profile(&request.source_home) {
+        Ok(source) => source,
+        Err(error) => {
+            tracing::warn!(
+                profile_id = %request.profile_id,
+                %error,
+                "could not find the Claude login"
+            );
+            return ClaudeGrantCheck::Failed;
         }
-        mj_core::config::HarnessLoginStore::File { .. } => claude_usage::LoginSource::File {
-            home: request.source_home.clone(),
-        },
     };
     // No deadline and no cancellation: a started login exchange runs to its
     // own end (see `claude_usage::run_claude_refresh`).

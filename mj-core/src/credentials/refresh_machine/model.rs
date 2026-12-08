@@ -1062,8 +1062,9 @@ impl Login {
     /// the refresh token the stored login holds (a ghost of the daemon's
     /// history, not its record), and nothing else.
     fn expected_record(&self, w: &World) -> bool {
-        w.canon
-            .is_some_and(|canon| w.refused_seen[0] & bit(canon.stamp) != 0)
+        self.records_refusals()
+            && w.canon
+                .is_some_and(|canon| w.refused_seen[0] & bit(canon.stamp) != 0)
     }
 
     /// A check reads the stored login and reconciles the owner's record with
@@ -1089,6 +1090,13 @@ impl Login {
             self.reconcile_record(w);
             w.checked = true;
         }
+    }
+
+    /// Only Claude's production path records a refused refresh token (#1832):
+    /// the daemon's Codex, Kimi and Muse renewals pass no refused fingerprint,
+    /// so they send a refused token again, here as in production.
+    fn records_refusals(&self) -> bool {
+        self.env.kind == HarnessKind::Claude
     }
 
     /// Whether `refresher` may start a refresh now.
@@ -2072,7 +2080,7 @@ impl Login {
                             // The owner records it, for every path.
                             let dropped = w.refreshers[r].cancelled
                                 && self.mutant == Mutant::CancellationDropsRecord;
-                            if r < 2 && !dropped {
+                            if r < 2 && !dropped && self.records_refusals() {
                                 w.owner_refused[r] = Some(token);
                             }
                         }
@@ -2387,8 +2395,12 @@ fn required_witnesses(name: &str, kind: HarnessKind) -> Vec<&'static str> {
             "copy_installed",
         ],
         "handoff" => vec!["exchange_renews"],
-        "schedule" | "refusal" => vec!["refused_token_is_skipped"],
-        "usage" => vec!["usage_query_renews", "refused_token_is_skipped"],
+        // Only Claude's production path records a refusal to skip.
+        "schedule" | "refusal" if kind == HarnessKind::Claude => vec!["refused_token_is_skipped"],
+        "usage" if kind == HarnessKind::Claude => {
+            vec!["usage_query_renews", "refused_token_is_skipped"]
+        }
+        "usage" => vec!["usage_query_renews"],
         "adoption" => vec!["copy_adopted"],
         "copies" => {
             if kind.copies_omit_refresh_token() {
@@ -2502,6 +2514,18 @@ const KINDS: [HarnessKind; 4] = [
     HarnessKind::Muse,
 ];
 
+/// What the harness's production path does with a refused refresh token: only
+/// Claude's records it (#1832). The others send it again, which the model
+/// shows as this property failing; see
+/// `login_refresh_machine_known_defect_other_harnesses_retry_a_refused_token`.
+fn known_retries(kind: HarnessKind) -> &'static [&'static str] {
+    if kind == HarnessKind::Claude {
+        &[]
+    } else {
+        &["refused_refresh_token_is_not_retried"]
+    }
+}
+
 #[test]
 fn login_refresh_machine_refresh_scenario() {
     for kind in KINDS {
@@ -2519,23 +2543,26 @@ fn login_refresh_machine_outsider_scenario() {
 #[test]
 fn login_refresh_machine_schedule_scenario() {
     for kind in KINDS {
-        check_scenario("schedule", Login::schedule(kind, Mutant::None), &[]);
+        check_scenario(
+            "schedule",
+            Login::schedule(kind, Mutant::None),
+            known_retries(kind),
+        );
     }
 }
 
 #[test]
 fn login_refresh_machine_refusal_scenario() {
     for kind in KINDS {
-        let known: &[&str] = if kind == HarnessKind::Codex {
-            &[]
-        } else {
-            &[
+        let mut known = known_retries(kind).to_vec();
+        if kind != HarnessKind::Codex {
+            known.extend([
                 "canonical_never_regresses",
                 "canonical_stays_on_the_signed_in_account",
                 "live_grant_reaches_canonical",
-            ]
-        };
-        check_scenario("refusal", Login::refusal(kind, Mutant::None), known);
+            ]);
+        }
+        check_scenario("refusal", Login::refusal(kind, Mutant::None), &known);
     }
 }
 
@@ -2645,14 +2672,22 @@ fn login_refresh_machine_reuses_a_replacement_that_cannot_refresh() {
 #[test]
 fn login_refresh_machine_signout_scenario() {
     for kind in KINDS {
-        check_scenario("signout", Login::signout(kind, Mutant::None), &[]);
+        check_scenario(
+            "signout",
+            Login::signout(kind, Mutant::None),
+            known_retries(kind),
+        );
     }
 }
 
 #[test]
 fn login_refresh_machine_usage_scenario() {
     for kind in KINDS {
-        check_scenario("usage", Login::usage(kind, Mutant::None), &[]);
+        check_scenario(
+            "usage",
+            Login::usage(kind, Mutant::None),
+            known_retries(kind),
+        );
     }
 }
 
@@ -2961,18 +2996,35 @@ fn login_refresh_machine_known_defect_a_login_during_a_renewal_is_overwritten() 
     }
 }
 
-/// A refusal of a refresh token (HTTP 400, 401 or 403) stops every exchange of that token, by the scheduled check and by the
+/// Known defect (#1860): the daemon's Codex,
+/// Kimi and Muse renewals pass no refused fingerprint, so they send a refused
+/// refresh token again at every interval. Flip this test when they record it.
+#[test]
+fn login_refresh_machine_known_defect_other_harnesses_retry_a_refused_token() {
+    for kind in KINDS
+        .into_iter()
+        .filter(|kind| *kind != HarnessKind::Claude)
+    {
+        let checker = run(Login::schedule(kind, Mutant::None));
+        assert!(
+            checker
+                .discovery("refused_refresh_token_is_not_retried")
+                .is_some(),
+            "{kind:?}"
+        );
+    }
+}
+
+/// For Claude, a refusal of a refresh token (HTTP 400, 401 or 403) stops every exchange of that token, by the scheduled check and by the
 /// usage query alike, until the stored login changes (#1832). A server error
 /// stops nothing.
 #[test]
 fn login_refresh_machine_a_refused_refresh_token_is_not_retried() {
-    for kind in KINDS {
-        let checker = run(Login::schedule(kind, Mutant::None));
-        checker.assert_no_discovery("refused_refresh_token_is_not_retried");
-        checker.assert_no_discovery("sign_in_notice_matches_the_login");
-        assert!(checker.discovery("grant_lost_then_sign_in").is_some());
-        assert!(checker.discovery("refused_token_is_skipped").is_some());
-    }
+    let checker = run(Login::schedule(HarnessKind::Claude, Mutant::None));
+    checker.assert_no_discovery("refused_refresh_token_is_not_retried");
+    checker.assert_no_discovery("sign_in_notice_matches_the_login");
+    assert!(checker.discovery("grant_lost_then_sign_in").is_some());
+    assert!(checker.discovery("refused_token_is_skipped").is_some());
     let checker = run(Login::usage(HarnessKind::Claude, Mutant::None));
     checker.assert_no_discovery("refused_refresh_token_is_not_retried");
     checker.assert_no_discovery("sign_in_only_after_the_provider_refused");
