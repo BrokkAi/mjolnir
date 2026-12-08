@@ -697,24 +697,63 @@ struct Slot {
     /// work that runs `claude auth login`, so the renewal outlives a caller
     /// that is dropped, and its outcome is recorded before the slot is free.
     owner: Arc<tokio::sync::Mutex<()>>,
-    refused: std::sync::Mutex<Option<(u64, RefusalKind)>>,
+    record: std::sync::Mutex<Record>,
+}
+
+/// The refusal record, with a version that grows on every change. A reader
+/// that observes the stored login snapshots the version first and may change
+/// the record afterwards only if the version is still the one it saw: an
+/// observation that another change overtook (a refusal recorded for a newer
+/// login while this read was in flight) cannot change the record. The lock is
+/// held for the snapshot and the compare-and-change, never across a read of
+/// the login.
+#[derive(Default)]
+struct Record {
+    refused: Option<(u64, RefusalKind)>,
+    version: u64,
 }
 
 impl Slot {
-    fn refused(&self) -> Option<(u64, RefusalKind)> {
-        *self.refused.lock().expect("slot record poisoned")
+    fn version(&self) -> u64 {
+        self.record.lock().expect("slot record poisoned").version
     }
 
-    /// A changed login is not the one that was refused: the record ends.
-    fn end_record_if_login_changed(&self, current: Option<u64>) {
-        let mut record = self.refused.lock().expect("slot record poisoned");
-        if record.is_some_and(|(refused, _)| Some(refused) != current) {
-            *record = None;
+    /// The refusal as it stands now: the token and how it was refused, read
+    /// together so an answer built from it agrees with itself.
+    fn refused(&self) -> Option<(u64, RefusalKind)> {
+        self.record.lock().expect("slot record poisoned").refused
+    }
+
+    /// Set the record, whatever it was: for the exchange's own outcome and for
+    /// tests. Every change bumps the version.
+    fn set_refused(&self, refused: Option<(u64, RefusalKind)>) {
+        let mut record = self.record.lock().expect("slot record poisoned");
+        record.refused = refused;
+        record.version += 1;
+    }
+
+    /// A login confirmed missing ends the record, if nothing changed it since
+    /// `seen`, the version before the read.
+    fn end_record_on_sign_out(&self, seen: u64) {
+        let mut record = self.record.lock().expect("slot record poisoned");
+        if record.version == seen && record.refused.is_some() {
+            record.refused = None;
+            record.version += 1;
         }
     }
 
-    fn set_refused(&self, refused: Option<(u64, RefusalKind)>) {
-        *self.refused.lock().expect("slot record poisoned") = refused;
+    /// A changed login is not the one that was refused: the record ends, if
+    /// nothing changed it since `seen`, the version before the read.
+    fn end_record_if_login_changed(&self, seen: u64, current: Option<u64>) {
+        let mut record = self.record.lock().expect("slot record poisoned");
+        if record.version == seen
+            && record
+                .refused
+                .is_some_and(|(refused, _)| Some(refused) != current)
+        {
+            record.refused = None;
+            record.version += 1;
+        }
     }
 
     /// What the exchange left: a refusal is recorded against the token that was
@@ -852,29 +891,36 @@ async fn renew_slot(
             refused_fingerprint: refused,
         }
     };
-    // The record's own short lock covers its changes (`Slot::refused`); the
-    // exclusive hold is for exchanging. A login confirmed missing is a
-    // sign-out: the record of its refusal ends with it, before anything
-    // returns. A read that merely failed keeps the record, because the refused
-    // token may still be stored.
+    // The record's own short lock covers its changes; the exclusive hold is
+    // for exchanging. The version is taken before the read: what this read saw
+    // may change the record only if nothing else has since. A login confirmed
+    // missing is a sign-out: the record of its refusal ends with it. A read
+    // that merely failed keeps the record, because the refused token may still
+    // be stored.
+    let seen = slot.version();
     let credentials = match source.read_stored().await? {
         Some(credentials) => credentials,
         None => {
-            slot.set_refused(None);
+            slot.end_record_on_sign_out(seen);
             return Ok(Found::NotSignedIn);
         }
     };
     // Every decision is judged at the moment of the read it uses, after any
     // wait for the slot and for the locks.
     let first_ms = clock.now();
-    slot.end_record_if_login_changed(facts(&credentials, first_ms, None).refresh_fingerprint);
-    let refused = || slot.refused().map(|(fingerprint, _)| fingerprint);
-    let refusal_kind = || {
-        slot.refused()
-            .map(|(_, kind)| kind)
-            .unwrap_or(RefusalKind::Http(0))
-    };
-    let first = facts(&credentials, first_ms, refused());
+    slot.end_record_if_login_changed(
+        seen,
+        facts(&credentials, first_ms, None).refresh_fingerprint,
+    );
+    // One read of the record serves the decision and the answer built from it.
+    let record = slot.refused();
+    let refusal_kind =
+        |record: Option<(u64, RefusalKind)>| record.map_or(RefusalKind::Http(0), |(_, kind)| kind);
+    let first = facts(
+        &credentials,
+        first_ms,
+        record.map(|(fingerprint, _)| fingerprint),
+    );
     match refresh_decision(rule, &first, first_ms, Admission::Open, None) {
         RefreshDecision::Wait { due_at_ms: None } => {
             return Ok(unrenewable(credentials, first_ms));
@@ -887,7 +933,7 @@ async fn renew_slot(
                 credentials,
             });
         }
-        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind())),
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(record))),
         // A usage request takes a login it can use as it finds it.
         RefreshDecision::Reuse => {
             return Ok(Found::Renewed {
@@ -922,17 +968,23 @@ async fn renew_slot(
         }
     };
     let locks = source.lock().await?;
+    let seen = slot.version();
     let Some(active) = source.read_stored().await? else {
         // Signed out while this check waited for the lock.
-        slot.set_refused(None);
+        slot.end_record_on_sign_out(seen);
         return Ok(Found::NotSignedIn);
     };
     // The waits for the slot and for the lock took time: the reread login is
     // judged at the moment it was read, not at the moment the check began, and
     // a renewal that held the slot meanwhile may have changed it.
     let locked_ms = clock.now();
-    slot.end_record_if_login_changed(facts(&active, locked_ms, None).refresh_fingerprint);
-    let locked = facts(&active, locked_ms, refused());
+    slot.end_record_if_login_changed(seen, facts(&active, locked_ms, None).refresh_fingerprint);
+    let record = slot.refused();
+    let locked = facts(
+        &active,
+        locked_ms,
+        record.map(|(fingerprint, _)| fingerprint),
+    );
     match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
         RefreshDecision::Wait { .. } => return Ok(unrenewable(active, locked_ms)),
         // Another daemon or Claude Code renewed it while this one waited.
@@ -942,7 +994,7 @@ async fn renew_slot(
                 credentials: active,
             });
         }
-        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind())),
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(record))),
         RefreshDecision::Exchange => {}
         RefreshDecision::Lock | RefreshDecision::Defer(_) => {
             return Err(ClaudeUsageError::Refresh(
@@ -2659,6 +2711,185 @@ Last 7d · 5966 requests · 78 sessions
                 ..
             }
         ));
+    }
+
+    /// The Keychain, which finishes its first read and then holds the reader
+    /// before it returns: the reader's observation goes stale while it waits.
+    /// `held_answer` is what that read saw, or the fake's own login when none.
+    struct HeldRead {
+        mac: Arc<FakeMac>,
+        held_answer: Option<CommandOutput>,
+        reads: Mutex<u32>,
+        parked: std::sync::atomic::AtomicBool,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl CommandExecutor for HeldRead {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            let first = {
+                let mut reads = self.reads.lock().unwrap();
+                *reads += 1;
+                *reads == 1
+            };
+            let answer = match (&self.held_answer, first) {
+                (Some(answer), true) => answer.clone(),
+                _ => self.mac.execute(command)?,
+            };
+            if first {
+                self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+                let (open, signal) = &*self.released;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = signal.wait(open).unwrap();
+                }
+            }
+            Ok(answer)
+        }
+    }
+
+    /// A `claude auth login` the provider refuses (HTTP 400), counting its
+    /// starts; the Keychain reads go to the fake.
+    struct RefusingMac {
+        mac: Arc<FakeMac>,
+        exchanges: Mutex<u32>,
+    }
+
+    impl CommandExecutor for RefusingMac {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            if command.program == "security" {
+                return self.mac.execute(command);
+            }
+            *self.exchanges.lock().unwrap() += 1;
+            Ok(CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"Couldn't log in: Request failed with status code 400\n".to_vec(),
+            })
+        }
+    }
+
+    /// A reader that observed the stored login before another caller recorded
+    /// a refusal for the login that replaced it must not end that refusal when
+    /// it resumes: its observation is stale. The record's version is what
+    /// tells it so. Both stale observations are tried: of the login it read
+    /// (A), and of the login being missing.
+    #[tokio::test]
+    async fn a_stale_read_cannot_end_a_newer_refusal() {
+        for stale_read_is_absence in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mac = fake_mac(directory.path(), 0, ONE_HOUR_MS);
+            let held = Arc::new(HeldRead {
+                mac: mac.clone(),
+                held_answer: stale_read_is_absence.then(|| CommandOutput {
+                    status: 44,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                }),
+                reads: Mutex::new(0),
+                parked: std::sync::atomic::AtomicBool::new(false),
+                released: Arc::default(),
+            });
+            let release = Release(held.released.clone());
+            let refusing = Arc::new(RefusingMac {
+                mac: mac.clone(),
+                exchanges: Mutex::new(0),
+            });
+            let marker = directory.path().join(".credentials.json");
+            let check = |security: Arc<dyn CommandExecutor + Send + Sync>| {
+                let (marker, refusing) = (marker.clone(), refusing.clone());
+                async move {
+                    refresh_grant_if_due(
+                        LoginSource::Keychain {
+                            lock_marker: marker,
+                            security,
+                        },
+                        HashMap::new(),
+                        refusing,
+                        &ClaudeLauncher::Program(PathBuf::from("claude")),
+                        &Arc::new(crate::upgrade::Gate::default()),
+                        GrantRefreshTrigger {
+                            now_ms: mj_core::clock::epoch_millis(),
+                            rejected_logins: &BTreeSet::new(),
+                        },
+                    )
+                    .await
+                }
+            };
+            // The reader reads and is held.
+            let reader = mj_core::runtime::spawn(check(held.clone()));
+            wait_until("the held read never began", || {
+                held.parked.load(std::sync::atomic::Ordering::SeqCst)
+            })
+            .await;
+            // The login it did not see replaces the one it read, and another
+            // caller has it refused.
+            *mac.login.lock().unwrap() = Some(credentials(
+                "access-b",
+                Some("refresh-b"),
+                mj_core::clock::epoch_millis() + ONE_HOUR_MS,
+            ));
+            let refused = GrantRefresh::Refused {
+                kind: RefusalKind::Http(400),
+            };
+            assert_eq!(check(mac.clone()).await.unwrap(), refused);
+            assert_eq!(*refusing.exchanges.lock().unwrap(), 1);
+            // The reader resumes with its stale observation and changes nothing.
+            drop(release);
+            let _ = reader.await.unwrap();
+            // The refusal stands: the next check sends nothing.
+            assert_eq!(check(mac.clone()).await.unwrap(), refused);
+            assert_eq!(
+                *refusing.exchanges.lock().unwrap(),
+                1,
+                "stale absence: {stale_read_is_absence}"
+            );
+        }
     }
 
     /// A scheduled check of the slot at `home`.
