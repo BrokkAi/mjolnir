@@ -834,10 +834,15 @@ async fn renew_slot(
             refused_fingerprint: refused,
         }
     };
-    let credentials = match source.read().await {
-        Ok(credentials) => credentials,
-        Err(ClaudeUsageError::NotSignedIn) => return Ok(Found::NotRefreshable),
-        Err(error) => return Err(error),
+    // A login confirmed missing is a sign-out: the record of its refusal ends
+    // with it, before anything returns. A read that merely failed keeps the
+    // record, because the refused token may still be stored.
+    let credentials = match source.read_stored().await? {
+        Some(credentials) => credentials,
+        None => {
+            slot.set_refused(None);
+            return Ok(Found::NotRefreshable);
+        }
     };
     // Every decision is judged at the moment of the read it uses, after the
     // wait for the slot and for the locks.
@@ -888,7 +893,11 @@ async fn renew_slot(
         }
     };
     let locks = source.lock().await?;
-    let active = source.read().await?;
+    let Some(active) = source.read_stored().await? else {
+        // Signed out while this check waited for the lock.
+        slot.set_refused(None);
+        return Ok(Found::NotRefreshable);
+    };
     // The waits for the slot and for the lock took time: the reread login is
     // judged at the moment it was read, not at the moment the check began.
     let locked_ms = clock.now();
@@ -972,12 +981,27 @@ impl LoginSource {
         .map_err(|error| ClaudeUsageError::Refresh(error.to_string()))
     }
 
-    /// The login as it is now. A Keychain that cannot be read is an error,
-    /// never "not signed in": a renewal spends the refresh token, and one
-    /// started on a login that merely could not be read would lose the grant.
-    async fn read(&self) -> Result<Value, ClaudeUsageError> {
+    /// The login as it is stored, told apart from a login that could not be
+    /// read: `None` only when it is confirmed missing (no credential file, or
+    /// no Keychain item), which is a sign-out. A read that failed, an unreadable
+    /// Keychain or a document that does not parse is an error: the stored login
+    /// may be there still. A Keychain that cannot be read is never "not signed
+    /// in" either: a renewal spends the refresh token, and one started on a
+    /// login that merely could not be read would lose the grant.
+    async fn read_stored(&self) -> Result<Option<Value>, ClaudeUsageError> {
+        let not_json =
+            || ClaudeUsageError::Refresh("the stored Claude login is not valid JSON".into());
         match self {
-            Self::File { home } => read_credentials(home).await,
+            Self::File { home } => match tokio::fs::read(home.join(".credentials.json")).await {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(|_| not_json()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(ClaudeUsageError::Refresh(format!(
+                    "could not read the stored Claude login: {:?}",
+                    error.kind()
+                ))),
+            },
             Self::Keychain { security, .. } => {
                 let security = Arc::clone(security);
                 let login = mj_core::runtime::spawn_blocking(move || {
@@ -987,20 +1011,27 @@ impl LoginSource {
                 .map_err(|error| ClaudeUsageError::Refresh(format!("worker failed: {error}")))?
                 .map_err(|error| ClaudeUsageError::Refresh(format!("{error:#}")))?;
                 match login {
-                    crate::harness_auth::KeychainLogin::Missing => {
-                        Err(ClaudeUsageError::NotSignedIn)
-                    }
+                    crate::harness_auth::KeychainLogin::Missing => Ok(None),
                     crate::harness_auth::KeychainLogin::Unreadable { status } => {
                         Err(ClaudeUsageError::Refresh(format!(
                             "the macOS Keychain could not be read (security exited with status {status}); unlock it and the renewal will be retried"
                         )))
                     }
                     crate::harness_auth::KeychainLogin::Present(bytes) => {
-                        serde_json::from_slice(&bytes).map_err(|_| ClaudeUsageError::NotSignedIn)
+                        serde_json::from_slice(&bytes)
+                            .map(Some)
+                            .map_err(|_| not_json())
                     }
                 }
             }
         }
+    }
+
+    /// The login as it is now; a login that is not there is "not signed in".
+    async fn read(&self) -> Result<Value, ClaudeUsageError> {
+        self.read_stored()
+            .await?
+            .ok_or(ClaudeUsageError::NotSignedIn)
     }
 
     /// Set the variables `claude auth login` needs to find this login.
@@ -2253,6 +2284,101 @@ Last 7d · 5966 requests · 78 sessions
         );
         assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
         server.abort();
+    }
+
+    /// A check of a slot after the provider refused its refresh token, with the
+    /// notice that check would publish.
+    async fn refused_slot_check(
+        home: &std::path::Path,
+        executor: &FailingLogin,
+        publication: &mut crate::quota::QuotaReportPublication,
+    ) -> GrantCheck {
+        let check = check_grant(
+            LoginSource::File {
+                home: home.to_path_buf(),
+            },
+            HashMap::new(),
+            Arc::new(executor.clone()),
+            &ClaudeLauncher::Program(PathBuf::from("claude")),
+            &Arc::new(crate::upgrade::Gate::default()),
+            GrantRefreshTrigger {
+                now_ms: mj_core::clock::epoch_millis(),
+                rejected_logins: &BTreeSet::new(),
+            },
+        )
+        .await;
+        let outcome = match &check.result {
+            Ok(GrantRefresh::Refused { kind }) => {
+                crate::quota::ClaudeGrantCheck::Refused { kind: *kind }
+            }
+            Ok(_) => crate::quota::ClaudeGrantCheck::Waiting { due_at_ms: None },
+            Err(_) => crate::quota::ClaudeGrantCheck::Failed,
+        };
+        publication.observe_claude_grant("claude1", outcome, check.refusal, false);
+        check
+    }
+
+    fn empty_publication() -> crate::quota::QuotaReportPublication {
+        crate::quota::QuotaReportPublication {
+            login_error: None,
+            cache_identity: String::new(),
+            report: None,
+            last_good: None,
+        }
+    }
+
+    /// #1832: the refusal ends with a login that is confirmed missing. The
+    /// person signs out after the refusal: the next check finds no login, and
+    /// the notice for it goes. A read that merely fails keeps the refusal,
+    /// because the refused token may still be stored.
+    #[tokio::test]
+    async fn a_sign_out_ends_the_refusal_and_a_failed_read_keeps_it() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join(".credentials.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+        )
+        .unwrap();
+        let executor = FailingLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            starts: Arc::default(),
+        };
+        let mut publication = empty_publication();
+        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
+        assert!(publication.login_error.is_some());
+        // The file cannot be read (here a directory stands in its place): the
+        // stored login may be there still, so the refusal and its notice stay.
+        let saved = std::fs::read(&marker).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert!(check.result.is_err());
+        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
+        assert!(publication.login_error.is_some());
+        // Not valid JSON is a failed read too.
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&marker, b"{not json").unwrap();
+        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert!(check.result.is_err());
+        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
+        // The person's login is back, still refused, with nothing sent again.
+        std::fs::write(&marker, &saved).unwrap();
+        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert_eq!(check.refusal, Some(RefusalKind::Http(400)));
+        assert_eq!(executor.starts.lock().unwrap().len(), 1);
+        // The login is confirmed missing: the refusal and its notice end.
+        std::fs::remove_file(&marker).unwrap();
+        let check = refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert!(matches!(check.result, Ok(GrantRefresh::NotRefreshable)));
+        assert_eq!(check.refusal, None);
+        assert_eq!(publication.login_error, None);
+        // Signing in again with the same refresh token is not a refused login
+        // the owner remembers: the record ended with the sign-out.
+        std::fs::write(&marker, &saved).unwrap();
+        refused_slot_check(home.path(), &executor, &mut publication).await;
+        assert_eq!(executor.starts.lock().unwrap().len(), 2);
     }
 
     /// A server error, a DNS failure or a refused connection is not the
