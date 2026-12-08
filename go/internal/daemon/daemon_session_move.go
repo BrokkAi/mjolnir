@@ -260,6 +260,9 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 //
 // Controller work includes synchronous target operations, so it is built
 // and awaited on a blocking-pool thread instead of an async worker.
-func (r *RuntimeState) runMoveControllerWork(ctx context.Context, sessionID string, control LifecycleControl, work func(context.Context, controller.Controller, daemonStageReportingExecutor[core.CancellableProcessExecutor], sessionruntime.SessionManagerControl) (core.MoveOutcome, error)) (core.MoveOutcome, error) {
+//
+// Go: the executor and the manager are passed by pointer, because the
+// controller takes them as interfaces and pointers to shared state.
+func (r *RuntimeState) runMoveControllerWork(ctx context.Context, sessionID string, control LifecycleControl, work func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error)) (core.MoveOutcome, error) {
 	panic("unported: mj-daemon/src/daemon/session_move.rs RuntimeState::run_move_controller_work")
 }

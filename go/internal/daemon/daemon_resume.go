@@ -4,11 +4,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 )
 
@@ -184,7 +187,14 @@ const (
 )
 
 func (d destroyRequest) lifecycleStart(key string) lifecycleStart {
-	panic("unported: mj-daemon/src/daemon/resume.rs DestroyRequest::lifecycle_start")
+	start := lifecycleStartRequest(key, nil, nil)
+	switch d {
+	case destroyRequestAccepted:
+		return start.holdingThroughDrain()
+	case destroyRequestRecovery:
+		return start.automatic()
+	}
+	return start
 }
 
 // Selected under lifecycle ownership, while the destroy's priority intent
@@ -199,15 +209,103 @@ type lifecyclePreemption struct {
 
 // Rust: `LifecyclePreemption::begin`.
 func lifecyclePreemptionBegin(active *activeLifecycle, sessionID string) lifecyclePreemption {
-	panic("unported: mj-daemon/src/daemon/resume.rs LifecyclePreemption::begin")
+	var restartIntent *string
+	if active.restartIntent != nil {
+		intent := *active.restartIntent
+		restartIntent = &intent
+	}
+	// A committed close is a teardown too: its checkpoint is sealed or
+	// about to be, and cancelling it only strands the target (#1218).
+	_, retiringContainer := active.phase.(lifecyclePhaseRetiringContainer)
+	tearingDown := !core.PreemptionCancelsOwner(active.kind.isTeardown(), retiringContainer, active.control.isCommitted())
+	// A teardown already under way is the fact this destroy wants, so
+	// it is waited for, not cancelled half way: cancelling it is what
+	// left a sub-agent's destroy "cancelled before its parent" when
+	// the parent's destroy and the person's own destroy of the child
+	// overlapped. Only one that outlives the wait is cancelled below.
+	if !tearingDown {
+		active.requestCancel(sessionID, "destroy preempted the operation")
+	}
+	return lifecyclePreemption{
+		result:        active.result.Clone(),
+		tearingDown:   tearingDown,
+		restartIntent: restartIntent,
+		label:         active.kind.label(),
+		operationID:   active.operationID,
+	}
 }
 
+// wait takes Rust's `self`: the preemption's receiver is dropped when it ends.
+// A context that ends first ends the wait with its error, as the select that
+// drops Rust's future does.
 func (l *lifecyclePreemption) wait(ctx context.Context, state *RuntimeState, sessionID string) error {
-	panic("unported: mj-daemon/src/daemon/resume.rs LifecyclePreemption::wait")
+	result := l.result
+	defer result.Close()
+	finished, err := waitForLifecycleResult(ctx, result)
+	if err != nil {
+		return err
+	}
+	if finished == lifecycleResultWaitTimedOut && l.tearingDown {
+		// The control refuses this for a committed operation, which is
+		// then reported as still running rather than waited for again.
+		operationID := l.operationID
+		cancelled := withOwner(state, func(owner *runtimeStateOwner) bool {
+			active, ok := owner.lifecycle[sessionID]
+			return ok && active.operationID == operationID &&
+				active.requestCancel(sessionID, "destroy timed out waiting for teardown")
+		})
+		if !cancelled && result.Borrow() == nil {
+			return fmt.Errorf("session %s is still finishing its %s, which can no longer be cancelled; try again when it ends", sessionID, l.label)
+		}
+		finished, err = waitForLifecycleResult(ctx, result)
+		if err != nil {
+			return err
+		}
+	}
+	// The wait only returns once the watch holds a result or its
+	// sender died; distinguish those two, and the timeout separately.
+	switch finished {
+	case lifecycleResultWaitPublished:
+		if l.restartIntent != nil {
+			if err := state.releaseRestartIntent(ctx, sessionID, *l.restartIntent); err != nil {
+				return err
+			}
+		}
+		return nil
+	case lifecycleResultWaitEnded:
+		return fmt.Errorf("daemon lifecycle operation stopped without a result for session %s", sessionID)
+	default:
+		return fmt.Errorf("session %s still has an operation that did not stop after cancellation; try again", sessionID)
+	}
 }
 
-// Wait up to [`FORCE_DESTROY_PREEMPT_TIMEOUT`] for a lifecycle to publish its
-// result. `Ok(Err(()))` means the task ended without one.
-func waitForLifecycleResult(ctx context.Context, result lifecycleWatch) (error, error) {
-	panic("unported: mj-daemon/src/daemon/resume.rs wait_for_lifecycle_result")
+// How a wait for a lifecycle's result ended: Rust's
+// `Result<Result<(), ()>, Elapsed>` as three names.
+type lifecycleResultWait int
+
+const (
+	// The lifecycle published its result.
+	lifecycleResultWaitPublished lifecycleResultWait = iota
+	// The task ended without publishing one (`Ok(Err(()))`).
+	lifecycleResultWaitEnded
+	// The wait outlived `forceDestroyPreemptTimeout` (`Err(Elapsed)`).
+	lifecycleResultWaitTimedOut
+)
+
+// Wait up to [`forceDestroyPreemptTimeout`] for a lifecycle to publish its
+// result. The error is the context's, when it ends first.
+func waitForLifecycleResult(ctx context.Context, result lifecycleWatch) (lifecycleResultWait, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, forceDestroyPreemptTimeout)
+	defer cancel()
+	_, err := result.WaitFor(waitCtx, func(published *lifecycleResult) bool { return published != nil })
+	switch {
+	case err == nil:
+		return lifecycleResultWaitPublished, nil
+	case ctx.Err() != nil:
+		return 0, ctx.Err()
+	case errors.Is(err, sessionruntime.ErrChannelClosed):
+		return lifecycleResultWaitEnded, nil
+	default:
+		return lifecycleResultWaitTimedOut, nil
+	}
 }
