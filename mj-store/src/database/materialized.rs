@@ -126,14 +126,8 @@ pub fn advance_projection_generation_if_frontier_with_mirror(
                 &expected_digest,
                 replace_queue.as_deref(),
             )?;
-            if matched && let Some((retained, ordinal)) = &cut {
-                super::mailbox::reoffer_mirror_mailbox_events_in_tx(
-                    &tx,
-                    &session_id,
-                    retained,
-                    *ordinal,
-                    false,
-                )?;
+            if matched && let Some(cut) = &cut {
+                super::mailbox::reoffer_mirror_mailbox_events_in_tx(&tx, &session_id, cut, false)?;
             }
             tx.commit()?;
             Ok(matched)
@@ -2655,12 +2649,11 @@ pub fn save_restored_materialized_session(
             // The replacement must fence generation zero even without a prior row.
             tx.execute("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,0) ON CONFLICT(session_id) DO NOTHING", [&materialized.session_id])?;
             write_materialized_session(&tx, &materialized, preserve_queue, true)?;
-            if let Some((retained, ordinal)) = &cut {
+            if let Some(cut) = &cut {
                 super::mailbox::reoffer_mirror_mailbox_events_in_tx(
                     &tx,
                     &materialized.session_id,
-                    retained,
-                    *ordinal,
+                    cut,
                     false,
                 )?;
             }

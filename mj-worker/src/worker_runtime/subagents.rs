@@ -2956,11 +2956,6 @@ impl SubagentEndpoint {
             return Ok(UnavailableReply::Completed(result));
         }
         if !presence.is_queue_unavailable_now() {
-            let mut next = state.clone();
-            if next.peer_delivery_unconfirmed.remove(request_id) {
-                self.persist(&mut next)?;
-                *state = next;
-            }
             return Ok(UnavailableReply::StillConnected);
         }
         if state.peer_accepted_requests.contains(request_id) {
@@ -2969,12 +2964,10 @@ impl SubagentEndpoint {
         let seconds = presence.queue_unavailable_seconds();
         let claimed = state.claimed_requests.contains(request_id);
         let answered = state.answered_without_ack.contains(request_id);
-        // The explicit refusal resolves the delivery uncertainty: no target
-        // accepted the event, so only a daemon claim or a previous answer
-        // still forbids withdrawal.
+        // A retry refusal cannot resolve an earlier lost acknowledgement.
         let mut next = state.clone();
-        let mut changed = next.peer_delivery_unconfirmed.remove(request_id);
-        if claimed || answered {
+        let mut changed = false;
+        if claimed || answered || next.peer_delivery_unconfirmed.contains(request_id) {
             changed |= next.answered_without_ack.insert(request_id.to_owned());
             if changed {
                 self.persist(&mut next)?;
@@ -3088,6 +3081,12 @@ impl SubagentEndpoint {
                     }
                 },
             };
+            let prior_unconfirmed = self
+                .state
+                .lock()
+                .expect("sub-agent queue lock poisoned")
+                .peer_delivery_unconfirmed
+                .contains(request_id);
             let attempt = PeerSendAttempt {
                 request_id,
                 send: &plan.send,
@@ -3115,10 +3114,10 @@ impl SubagentEndpoint {
                 Ok(super::peer_client::PeerSubmitOutcome::ExplicitFallback {
                     target_refused: true,
                 }) => {
-                    // The target proved it never accepted the committed event;
-                    // only the delivery uncertainty is cleared, the mailbox
-                    // route stays for the daemon's catch-up.
-                    self.clear_peer_delivery_unconfirmed(request_id)?;
+                    // A refusal cannot disprove an earlier unconfirmed send.
+                    if !prior_unconfirmed {
+                        self.clear_peer_delivery_unconfirmed(request_id)?;
+                    }
                     drop(guard);
                     drop(mutation_guard.take());
                     return self
@@ -6949,10 +6948,9 @@ enabled = false
             peer.shutdown();
         }
 
-        /// An explicit refusal of the idempotent resubmit proves the target
-        /// never accepted the first attempt, so Milestone 2's withdrawal runs.
+        /// A refusal of a resubmit cannot resolve the first lost acknowledgement.
         #[tokio::test]
-        async fn explicit_resubmit_refusal_withdraws_the_lost_ack_send() {
+        async fn explicit_resubmit_refusal_preserves_the_lost_ack_send() {
             let pair = WorkerPair::new(INSTANCE);
             let mut peer = TestPeer::spawn(
                 pair.child_root.clone(),
@@ -6968,14 +6966,17 @@ enabled = false
                 start_call(&endpoint, send_request("request-6", CHILD_ID, "keep going")).await;
             let reply = read_reply(read).await;
             served.await.unwrap().unwrap();
-            assert_eq!(reply["accepted"], false, "{reply}");
+            assert_eq!(reply["accepted"], true, "{reply}");
             let payload = reply_payload(&reply);
-            assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+            assert_eq!(
+                payload["status"], "daemon_unavailable_outcome_unknown",
+                "{payload}"
+            );
             {
                 let state = endpoint.state.lock().unwrap();
-                assert!(state.requests.is_empty(), "the safe refusal withdraws");
-                assert!(state.unconfirmed_send_order.is_empty());
-                assert!(state.answered_without_ack.is_empty());
+                assert!(state.requests.contains_key("request-6"));
+                assert!(state.peer_delivery_unconfirmed.contains("request-6"));
+                assert!(state.answered_without_ack.contains("request-6"));
             }
             assert_eq!(
                 peer.next_attempt().await.command_id,
@@ -7549,6 +7550,97 @@ enabled = false
                     .peer_mailbox_event_keys
                     .contains_key("claimed-during-send")
             );
+        }
+
+        #[tokio::test]
+        async fn refused_retry_preserves_prior_lost_ack_evidence() {
+            let pair = WorkerPair::new(INSTANCE);
+            let mut peer = TestPeer::spawn(
+                pair.child_root.clone(),
+                CHILD_ID,
+                vec![PeerStep::AcceptThenDrop, PeerStep::Refuse],
+            )
+            .await;
+            let endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            let request = send_request("lost-then-refused", CHILD_ID, "keep going");
+            endpoint.enqueue(request.clone()).unwrap();
+            let send = endpoint
+                .local_peer
+                .as_ref()
+                .unwrap()
+                .prepare_send_message(CHILD_ID, "lost-then-refused", "keep going", 7)
+                .unwrap();
+            let first = peer_client::submit_peer_mailbox_with_commit(
+                &send.target,
+                &send.event,
+                &[],
+                || endpoint.commit_peer_mailbox_route("lost-then-refused", &send.event_key),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first, PeerSubmitOutcome::LostAck);
+            let (served, read, _write) = start_call(&endpoint, request).await;
+            peer.next_attempt().await;
+            peer.next_attempt().await;
+            let claim = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match endpoint.claim_requests(&["lost-then-refused".into()]) {
+                        Ok(claim) => break claim,
+                        Err(ClaimRequestsError::PeerSendInFlight(_)) => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(error) => panic!("unexpected claim error: {error:?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                claim.peer_may_have_delivered_request_ids,
+                ["lost-then-refused"]
+            );
+            assert!(
+                endpoint
+                    .state
+                    .lock()
+                    .unwrap()
+                    .peer_delivery_unconfirmed
+                    .contains("lost-then-refused")
+            );
+            endpoint.complete(done("lost-then-refused")).unwrap();
+            let _ = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            peer.shutdown();
+        }
+
+        #[tokio::test]
+        async fn first_peer_refusal_clears_unconfirmed_delivery() {
+            let pair = WorkerPair::new(INSTANCE);
+            let mut peer =
+                TestPeer::spawn(pair.child_root.clone(), CHILD_ID, vec![PeerStep::Refuse]).await;
+            let endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            let (served, read, _write) =
+                start_call(&endpoint, send_request("first-refusal", CHILD_ID, "hello")).await;
+            peer.next_attempt().await;
+            let claim = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match endpoint.claim_requests(&["first-refusal".into()]) {
+                        Ok(claim) => break claim,
+                        Err(ClaimRequestsError::PeerSendInFlight(_)) => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(error) => panic!("unexpected claim error: {error:?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(claim.peer_accepted_request_ids, ["first-refusal"]);
+            assert!(claim.peer_may_have_delivered_request_ids.is_empty());
+            endpoint.complete(done("first-refusal")).unwrap();
+            let _ = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            peer.shutdown();
         }
 
         /// Once the daemon claimed a request, a retry never takes the peer slot

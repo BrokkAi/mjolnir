@@ -597,16 +597,25 @@ pub fn reoffer_mirror_mailbox_events(
     fields_ordinal: u64,
 ) -> Result<()> {
     let session_id = session_id.to_owned();
-    let (retained, fields_ordinal) = mirror_mailbox_cut(mailbox, fields_ordinal)?;
+    let cut = mirror_mailbox_cut(mailbox, fields_ordinal)?;
     submit_database_write("re-offer mirror mailbox", move |connection| {
-        reoffer_mirror_mailbox_events_with(connection, &session_id, &retained, fields_ordinal)
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        reoffer_mirror_mailbox_events_in_tx(&tx, &session_id, &cut, true)?;
+        tx.commit()?;
+        Ok(())
     })
+}
+
+pub(super) struct MirrorMailboxCut {
+    pub(super) retained: std::collections::HashSet<String>,
+    pub(super) delivered: std::collections::BTreeMap<String, u64>,
+    pub(super) fields_ordinal: i64,
 }
 
 pub(super) fn mirror_mailbox_cut(
     mailbox: &mj_core::archive::CanonicalMailbox,
     fields_ordinal: u64,
-) -> Result<(std::collections::HashSet<String>, i64)> {
+) -> Result<MirrorMailboxCut> {
     let ordinal =
         i64::try_from(fields_ordinal).context("mirror fields ordinal exceeds SQLite range")?;
     let retained = mailbox
@@ -615,9 +624,14 @@ pub(super) fn mirror_mailbox_cut(
         .map(|event| event.key.clone())
         .chain(mailbox.delivered_event_keys.keys().cloned())
         .collect();
-    Ok((retained, ordinal))
+    Ok(MirrorMailboxCut {
+        retained,
+        delivered: mailbox.delivered_event_keys.clone(),
+        fields_ordinal: ordinal,
+    })
 }
 
+#[cfg(test)]
 fn reoffer_mirror_mailbox_events_with(
     connection: &mut Connection,
     session_id: &str,
@@ -625,7 +639,12 @@ fn reoffer_mirror_mailbox_events_with(
     fields_ordinal: i64,
 ) -> Result<()> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    reoffer_mirror_mailbox_events_in_tx(&tx, session_id, retained, fields_ordinal, true)?;
+    let cut = MirrorMailboxCut {
+        retained: retained.clone(),
+        delivered: Default::default(),
+        fields_ordinal,
+    };
+    reoffer_mirror_mailbox_events_in_tx(&tx, session_id, &cut, true)?;
     tx.commit()?;
     Ok(())
 }
@@ -633,10 +652,11 @@ fn reoffer_mirror_mailbox_events_with(
 pub(super) fn reoffer_mirror_mailbox_events_in_tx(
     tx: &rusqlite::Transaction<'_>,
     session_id: &str,
-    retained: &std::collections::HashSet<String>,
-    fields_ordinal: i64,
+    cut: &MirrorMailboxCut,
     advance_generation: bool,
 ) -> Result<()> {
+    let fields_ordinal = cut.fields_ordinal;
+    let retained = &cut.retained;
     if advance_generation {
         tx.execute(
             "INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, 1)
@@ -679,6 +699,12 @@ pub(super) fn reoffer_mirror_mailbox_events_in_tx(
                 mj_core::mailbox::delivery_machine::RowEvent::Restore {
                     cut_ordinal: fields_ordinal as u64,
                     retained: retained.contains(&key),
+                    delivered: cut.delivered.get(&key).map(|&ordinal| {
+                        let command_id =
+                            mj_core::mailbox::delivery_machine::quota_prompt_id(session_id, &key)
+                                .unwrap_or_else(|| mj_core::mailbox::mailbox_command_id(&key));
+                        (command_id, ordinal)
+                    }),
                     discarded: discarded.is_some(),
                 },
             ),
@@ -1530,6 +1556,84 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(attempts, 0, "{order}");
+        }
+    }
+
+    #[test]
+    fn mirror_restore_reconciles_uncertain_mail_from_the_cut() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_MIRROR_UNCERTAIN_MAIL";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mirror_restore_reconciles_uncertain_mail_from_the_cut",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for mode in ["delivered", "pending", "absent"] {
+            let mut session = super::super::tests::session(mode, "project");
+            session.state = SessionState::Running;
+            save_session(&session).unwrap();
+            let event = mj_core::mailbox::MailboxEvent {
+                key: format!("session-message-{mode}"),
+                source: "session".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                    from: mj_core::mailbox::Sender::Session {
+                        id: "sender".into(),
+                        title: "sender".into(),
+                    },
+                    text: "hello".into(),
+                },
+            };
+            enqueue_peer_mailbox_event(
+                &event.key,
+                mode,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                false,
+                mode,
+            )
+            .unwrap();
+            session.state = SessionState::Stopped;
+            save_closed_session_with_close_kind(&session, CloseKind::Close).unwrap();
+            assert!(
+                mailbox_delivery_state_and_uncertainty(mode, &event.key)
+                    .unwrap()
+                    .1
+                    .is_some()
+            );
+            let mut mailbox = mj_core::archive::CanonicalMailbox::default();
+            match mode {
+                "delivered" => {
+                    mailbox.delivered_event_keys.insert(event.key.clone(), 19);
+                }
+                "pending" => mailbox.pending_events.push(event.clone()),
+                _ => (),
+            }
+            reoffer_mirror_mailbox_events(mode, &mailbox, 20).unwrap();
+            let row = read_outbox_row(&open(&database_path()).unwrap(), &event.key)
+                .unwrap()
+                .unwrap();
+            assert!(row.attempt_id.is_none());
+            assert!(row.uncertain_reason.is_none());
+            if mode == "delivered" {
+                assert_eq!(
+                    mailbox_delivery_state_and_uncertainty(mode, &event.key).unwrap(),
+                    (MailboxDeliveryState::Accepted(19), None)
+                );
+                assert!(!session_has_undelivered_mailbox_events(mode).unwrap());
+            } else {
+                assert!(!row.accepted);
+                assert!(session_has_undelivered_mailbox_events(mode).unwrap());
+            }
         }
     }
 

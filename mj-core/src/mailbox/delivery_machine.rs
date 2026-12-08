@@ -37,6 +37,7 @@ pub enum RowEvent {
     Restore {
         cut_ordinal: u64,
         retained: bool,
+        delivered: Option<(String, u64)>,
         discarded: bool,
     },
     Clear {
@@ -650,17 +651,31 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
         }
         RowEvent::Restore {
             cut_ordinal,
-            retained: false,
+            retained,
+            delivered,
             discarded: false,
-        } if row.failure.is_none()
-            && ((row.attempt_id.is_some()
-                && (!row.accepted || row.uncertain_reason.is_some()))
-                || (row.accepted
-                    && row
-                        .accepted_ordinal
-                        .is_some_and(|ordinal| ordinal > cut_ordinal))) =>
-        {
-            RowDecision::Reoffer
+        } if row.failure.is_none() => {
+            if let Some((command_id, ordinal)) = delivered {
+                if row.uncertain_reason.is_some() || (row.attempt_id.is_some() && !row.accepted) {
+                    RowDecision::Accepted {
+                        command_id: row.attempt_command_id.clone().unwrap_or(command_id),
+                        ordinal,
+                    }
+                } else {
+                    RowDecision::Unchanged
+                }
+            } else if row.uncertain_reason.is_some()
+                || (!retained
+                    && ((row.attempt_id.is_some() && !row.accepted)
+                        || (row.accepted
+                            && row
+                                .accepted_ordinal
+                                .is_some_and(|ordinal| ordinal > cut_ordinal))))
+            {
+                RowDecision::Reoffer
+            } else {
+                RowDecision::Unchanged
+            }
         }
         _ => RowDecision::Unchanged,
     }
@@ -916,6 +931,7 @@ mod restore_order_probe {
                         RowEvent::Restore {
                             cut_ordinal: 1,
                             retained: false,
+                            delivered: None,
                             discarded: false,
                         },
                     ) == RowDecision::Reoffer
@@ -1021,6 +1037,7 @@ mod restore_order_probe {
                     RowEvent::Restore {
                         cut_ordinal: 1,
                         retained: state.retained,
+                        delivered: None,
                         discarded: false,
                     },
                 ) == RowDecision::Reoffer,
@@ -1356,6 +1373,7 @@ mod attempt_race_model {
                         RowEvent::Restore {
                             cut_ordinal: 0,
                             retained: false,
+                            delivered: None,
                             discarded: false,
                         },
                     ) != RowDecision::Reoffer
@@ -1532,9 +1550,6 @@ mod model {
                     for ordinal in [None, Some(0), Some(1), Some(2)] {
                         for attempt in [false, true] {
                             for uncertain in [false, true] {
-                                if uncertain && !attempt {
-                                    continue;
-                                }
                                 let row = OutboxRow {
                                     accepted,
                                     failure: failure.clone(),
@@ -1589,25 +1604,42 @@ mod model {
                                     }
                                 }
                                 for retained in [false, true] {
-                                    for discarded in [false, true] {
-                                        if failure.is_some()
-                                            || (!accepted && !attempt)
-                                            || (accepted
-                                                && !uncertain
-                                                && ordinal.is_none_or(|value| value <= 1))
-                                        {
-                                            assert_eq!(
-                                                apply_row(
-                                                    &row,
-                                                    RowEvent::Restore {
-                                                        cut_ordinal: 1,
-                                                        retained,
-                                                        discarded
-                                                    }
-                                                ),
-                                                RowDecision::Unchanged,
-                                                "{row:?}, retained={retained}, discarded={discarded}"
+                                    for delivered in [None, Some(("mirror".to_owned(), 3))] {
+                                        for discarded in [false, true] {
+                                            let decision = apply_row(
+                                                &row,
+                                                RowEvent::Restore {
+                                                    cut_ordinal: 1,
+                                                    retained,
+                                                    delivered: delivered.clone(),
+                                                    discarded,
+                                                },
                                             );
+                                            let candidate = failure.is_none()
+                                                && ((!accepted && attempt)
+                                                    || (accepted && uncertain)
+                                                    || (accepted
+                                                        && !uncertain
+                                                        && ordinal.is_some_and(|value| value > 1)));
+                                            // The SQL stores uncertainty on the attempt row,
+                                            // so uncertainty without an attempt is not representable.
+                                            if !candidate && (!uncertain || attempt) {
+                                                assert_eq!(
+                                                    decision,
+                                                    RowDecision::Unchanged,
+                                                    "{row:?}, retained={retained}, delivered={delivered:?}, discarded={discarded}"
+                                                );
+                                            }
+                                            if failure.is_none() && uncertain && !discarded {
+                                                assert!(
+                                                    matches!(
+                                                        decision,
+                                                        RowDecision::Accepted { .. }
+                                                            | RowDecision::Reoffer
+                                                    ),
+                                                    "{row:?}, retained={retained}, delivered={delivered:?}"
+                                                );
+                                            }
                                         }
                                     }
                                 }
