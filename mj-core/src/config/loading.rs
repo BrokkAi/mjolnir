@@ -638,66 +638,6 @@ pub fn create_owner_only_directory(directory: &Path) -> Result<()> {
         .with_context(|| format!("create {}", directory.display()))
 }
 
-/// Create `directory` and every missing parent, and make the whole path
-/// durable: each directory and its entry in its parent, so a crash cannot leave
-/// a credential written below them with no way to reach it. `owner_only`
-/// creates them as [`create_owner_only_directory`] does. Used for the
-/// directories a credential write goes into.
-///
-/// Every directory on the path is synced on every call, not only the ones this
-/// call created: another writer may have created one a moment ago and not
-/// synced it yet, and a retry after a failed sync must sync again. These writes
-/// are rare, so the extra directory syncs cost nothing that matters. The walk
-/// stops at an ancestor this process may not open: it can always read the
-/// directories it creates, so such a directory was not created by it.
-pub fn create_directories_durably(directory: &Path, owner_only: bool) -> Result<()> {
-    if owner_only {
-        create_owner_only_directory(directory)?;
-    } else {
-        fs::create_dir_all(directory).with_context(|| format!("create {}", directory.display()))?;
-    }
-    make_path_durable(directory)
-}
-
-/// Sync `directory`, which must exist, and every ancestor's entry for it, as
-/// [`create_directories_durably`] does after creating them. For a caller that
-/// must change the directory (its mode, say) between creating and syncing it.
-pub fn make_path_durable(directory: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        let mut at = Some(directory);
-        while let Some(current) = at {
-            // A relative path's last parent is the empty path: the working
-            // directory, as `atomic_write_with_parent` treats it.
-            let current = if current.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                current
-            };
-            match open_directory(current) {
-                Ok(handle) => handle
-                    .sync_all()
-                    .with_context(|| format!("sync directory {}", current.display()))?,
-                Err(error)
-                    if current != directory
-                        && error.kind() == std::io::ErrorKind::PermissionDenied =>
-                {
-                    break;
-                }
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("sync directory {}", current.display()));
-                }
-            }
-            if current == Path::new(".") {
-                break;
-            }
-            at = current.parent();
-        }
-    }
-    Ok(())
-}
-
 fn atomic_write_with_parent(
     path: &Path,
     body: &[u8],

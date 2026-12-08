@@ -43,9 +43,6 @@ impl CredentialWriteGuard {
         let marker = marker.to_owned();
         let spec = crate::runtime::spawn_blocking(move || -> Result<_> {
             let parent = marker.parent().context("credential marker has no parent")?;
-            // Only needs the directory to exist; `write_credential_file` makes
-            // the whole path durable, whoever created it, before the
-            // credential is committed.
             std::fs::create_dir_all(parent)?;
             let parent = std::fs::canonicalize(parent).context("resolve credential home")?;
             lock_slot(kind, &parent)
