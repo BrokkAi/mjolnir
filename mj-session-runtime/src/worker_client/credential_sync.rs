@@ -1097,10 +1097,7 @@ async fn reconcile_profile_observed(
             profile.send(PassEvent::Pulled(target.profile_id.clone()));
         }
     }
-    for target in targets
-        .iter()
-        .filter(|target| !target.skips_login_file_sync)
-    {
+    for target in targets {
         profile.begin_delivery(runtime, target);
     }
     // Read once per pass, and only when a session needs a copy: a raw
@@ -1658,6 +1655,9 @@ async fn reconcile_target(
     }
 }
 
+const NOT_A_LOGIN_TARGET: &str =
+    "not an eligible login target: shares the profile login or uses another authentication scheme";
+
 fn login_disposition(
     target: &CredentialSyncTarget,
     unchanged_login: Option<&CredentialSnapshot>,
@@ -1674,7 +1674,7 @@ fn login_disposition(
     } else if actions.contains(&CredentialSyncAction::Pushed) {
         "pushed the current profile login".into()
     } else if target.skips_login_file_sync {
-        "not an eligible login target: shares the profile login or uses another authentication scheme".into()
+        NOT_A_LOGIN_TARGET.into()
     } else if unchanged_login.is_some() {
         "session already holds the current login".into()
     } else {
@@ -2580,11 +2580,21 @@ impl ProfileLogin {
         if runtime.is_some_and(|runtime| runtime.credential_session_ended(&target.session_id)) {
             return;
         }
+        // A session that does not take the profile's login still has one
+        // delivery entry, and it must be this profile's: a wait on the entry
+        // of a profile the session has left would never end.
+        if target.skips_login_file_sync {
+            self.rejected
+                .lock()
+                .expect("rejected logins poisoned")
+                .settle_delivery(target, NOT_A_LOGIN_TARGET.into());
+            return;
+        }
         let Some(fingerprint) = self.fingerprint(target) else {
             self.rejected
                 .lock()
                 .expect("rejected logins poisoned")
-                .end_delivery(target, None, "profile has no current readable login".into());
+                .settle_delivery(target, "profile has no current readable login".into());
             return;
         };
         self.rejected

@@ -1353,6 +1353,14 @@ impl RejectedLogins {
         self.record_delivery(target, fingerprint, state, None);
     }
 
+    /// The pass has no login to deliver to this session (the profile syncs no
+    /// login file, or has none to read). The session's entry is replaced even
+    /// when it belongs to another profile the session has left, so a wait
+    /// that reads it for that profile ends.
+    pub fn settle_delivery(&mut self, target: &CredentialSyncTarget, reason: String) {
+        self.record_delivery(target, "", LoginDeliveryState::Concluded { reason }, None);
+    }
+
     pub fn record_delivery(
         &mut self,
         target: &CredentialSyncTarget,

@@ -194,6 +194,9 @@ enum Mutant {
     /// c8d6236b7: a worker view that carries no login reads as "no
     /// publication".
     NoViewMeansNoPublication,
+    /// #1837: a pass skips a session that takes no login from its profile
+    /// without settling the delivery entry it holds for another profile.
+    SkipWithoutSettling,
     /// 7deb0633d: a publication under another profile does not count.
     OtherProfileViewIgnored,
     /// 3df2924ed: a pass delivers the reading it already has, not the newest
@@ -239,8 +242,8 @@ enum Life {
     Live,
     Parked,
     /// Now under another profile, one that syncs no login file: nothing of
-    /// this profile's pass reaches it, and the other profile's registers
-    /// nothing for it.
+    /// this profile's pass reaches it, and the other profile's pass settles
+    /// its delivery entry.
     Moved,
     Closed,
 }
@@ -557,9 +560,6 @@ struct Delivery {
     faulty: usize,
     /// The oldest access token the provider still accepts at the start.
     valid_from: u8,
-    /// The proposed fix for the pending delivery a Move leaves behind: leaving
-    /// the profile ends the session's delivery entry.
-    move_clears_delivery: bool,
     /// A renewal is already running at the start: the provider has rotated
     /// the token and the new login is not yet written.
     renewing: bool,
@@ -593,7 +593,6 @@ impl Delivery {
             sessions,
             faulty: sessions,
             valid_from: 1,
-            move_clears_delivery: false,
             renewing: false,
             failed_at_start: false,
             cancelled_at_start: false,
@@ -2037,7 +2036,10 @@ impl Model for Delivery {
                             s.budget.moves -= 1;
                             w.life = Life::Moved;
                             s.daemon.owed[i] = false;
-                            if self.move_clears_delivery {
+                            // The other profile's pass settles the session's
+                            // delivery entry (`settle_delivery`); the mutant
+                            // skips the session without settling it.
+                            if self.mutant != Mutant::SkipWithoutSettling {
                                 s.daemon.delivery[i] = None;
                             }
                         } else {
@@ -2272,7 +2274,7 @@ impl Model for Delivery {
                 }) || !crate::model_check::is_terminal(m, s)
             }),
             // The same, for a child whose session moved to another profile
-            // after its turn failed.
+            // after its turn failed (#1837).
             Property::always("a_moved_childs_wait_ends", |m: &Delivery, s: &State| {
                 (0..m.sessions).all(|i| {
                     s.workers[i].life != Life::Moved
@@ -2406,10 +2408,8 @@ mod tests {
 
     /// Properties that production does not satisfy yet; each has a known-defect
     /// test below.
-    const KNOWN_DEFECTS: &[&str] = &[
-        "a_moved_childs_wait_ends",
-        "a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view",
-    ];
+    const KNOWN_DEFECTS: &[&str] =
+        &["a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view"];
 
     /// The reachability witnesses a scenario must reach, besides its faults.
     fn required_witnesses(name: &str) -> &'static [&'static str] {
@@ -2590,6 +2590,8 @@ mod tests {
         login_delivery_machine_mutant_conclude_on_push: (Mutant::ConcludeOnPush, "renewal", "confirmation_comes_from_the_worker"),
         login_delivery_machine_mutant_registration_ignores_view: (Mutant::RegistrationIgnoresView, "renewal", "a_delivery_ends"),
         login_delivery_machine_mutant_no_view_means_no_publication: (Mutant::NoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"),
+        login_delivery_machine_mutant_other_profile_view_ignored: (Mutant::OtherProfileViewIgnored, "profile_move", "a_moved_childs_wait_ends"),
+        login_delivery_machine_mutant_skip_without_settling: (Mutant::SkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"),
         login_delivery_machine_mutant_pass_reuses_stale_reading: (Mutant::PassReusesStaleReading, "renewal", "sessions_hold_the_newest_login_or_report_a_failure"),
         login_delivery_machine_mutant_worker_installs_unconditionally: (Mutant::WorkerInstallsUnconditionally, "race", "a_push_never_regresses_a_worker"),
         login_delivery_machine_mutant_failed_token_judged_current: (Mutant::FailedTokenJudgedCurrent, "failure", "a_refusal_has_locked_evidence_of_the_failed_token"),
@@ -2637,21 +2639,6 @@ mod tests {
         );
     }
 
-    /// 7deb0633d: a publication under another profile is a publication. Run
-    /// on the variant that ends a moved session's delivery, which the known
-    /// defect below leaves open.
-    #[test]
-    fn login_delivery_machine_other_profile_view_mutant() {
-        let mut model = Delivery::profile_move(Mutant::OtherProfileViewIgnored);
-        model.move_clears_delivery = true;
-        println!(
-            "OtherProfileViewIgnored: {:?}",
-            run(model)
-                .assert_any_discovery("a_moved_childs_wait_ends")
-                .into_actions()
-        );
-    }
-
     /// 1b0779596: with no refusal ever concluded, the registry never records
     /// one. The property is a reachability witness, so the mutant makes it
     /// unreachable.
@@ -2666,14 +2653,10 @@ mod tests {
     /// reason.
     const NO_MUTANT: &[(&str, &str)] = &[];
 
-    /// Mutants listed above, by the property each breaks (the moved child's
-    /// wait is covered by `OtherProfileViewIgnored`).
+    /// Mutants listed above, by the property each breaks.
     #[test]
     fn login_delivery_machine_every_property_has_a_mutant_a_known_defect_or_a_reason() {
-        let covered = |name: &str| {
-            MUTANTS.iter().any(|(_, _, property)| *property == name)
-                || name == "a_moved_childs_wait_ends"
-        };
+        let covered = |name: &str| MUTANTS.iter().any(|(_, _, property)| *property == name);
         for property in Delivery::renewal(Mutant::None).properties() {
             if matches!(property.expectation, stateright::Expectation::Sometimes) {
                 continue;
@@ -2688,27 +2671,7 @@ mod tests {
         }
     }
 
-    // Found by the model: a child's session that moves to another profile
-    // while a delivery for its old profile is pending keeps that delivery
-    // entry, because only a sync pass of the new profile replaces it
-    // (`RejectedLogins::begin_delivery`, which skips a profile that syncs no
-    // login file), and `failure_verdict` reads the entry for the failed turn's
-    // profile, so the parent's wait on the child never ends.
-    #[test]
-    fn login_delivery_machine_known_defect_a_pending_delivery_outlives_a_move() {
-        let model = Delivery::profile_move(Mutant::None);
-        println!(
-            "pending delivery outlives a move: {:?}",
-            run(model.clone())
-                .assert_any_discovery("a_moved_childs_wait_ends")
-                .into_actions()
-        );
-        let mut fixed = model;
-        fixed.move_clears_delivery = true;
-        run(fixed).assert_no_discovery("a_moved_childs_wait_ends");
-    }
-
-    // Found by the model: any failed step of a delivery (a lost or refused
+    // #1838, a known limit: any failed step of a delivery (a lost or refused
     // reply, a dead connection) concludes the delivery as "not delivered", but
     // the worker may already hold the renewed login, and its view lags until
     // its next publication. In that window the parent reads `Unrefused` for a
