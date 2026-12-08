@@ -355,7 +355,7 @@ func TestHookAcceptsAnOverriddenTreeAndAReinstallReplacesTheOldScript(t *testing
 	root := hookTestCheckout(t, temp)
 	hookTestInstall(t, root)
 	hook := filepath.Join(root, ".git/hooks/pre-push")
-	old := strings.ReplaceAll(script, ` && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"`, "")
+	old := strings.ReplaceAll(script, "  git show-ref --verify --quiet \"refs/mj/overridden/$1\" && return 0\n", "")
 	old = strings.ReplaceAll(old, "refs/mj/reviewed/ refs/mj/overridden/", "refs/mj/reviewed/")
 	if old == script {
 		t.Fatal("the old script is the current one")
@@ -892,4 +892,420 @@ func TestHookCleanMergeExemptionRefusesUnreviewedWorkResolvedToTheUpstreamSide(t
 		t.Fatalf("merge tree %s, clean merge %s", tree, clean)
 	}
 	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+}
+
+// hookTestRemoteID is remote_id: the hash the hook names stacked receipts by.
+func hookTestRemoteID(t *testing.T, root string) string {
+	t.Helper()
+	url := testsGit(root, "remote", "get-url", "origin")
+	output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"hash-object", "--stdin"},
+		Stdin:     []byte(url),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatal(output.Status)
+	}
+	return strings.TrimSpace(string(output.Stdout))
+}
+
+// hookTestRecordStacked points a stacked receipt of the origin URL at commit.
+func hookTestRecordStacked(t *testing.T, root, tier, tree, commit string) {
+	t.Helper()
+	testsGit(root, "update-ref", fmt.Sprintf("refs/mj/%s/%s/%s", tier, hookTestRemoteID(t, root), tree), commit)
+}
+
+// hookTestPushRemote pushes one ref to a named remote with the gate on.
+func hookTestPushRemote(t *testing.T, root, remote, ref string) checkpoint.GitOutput {
+	t.Helper()
+	output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"push", remote, ref},
+		Env:       [][2]string{{"MJ_REVIEW_GATE", "1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return output
+}
+
+func hookTestPushRejected(t *testing.T, root string, gate bool, refs ...string) checkpoint.GitOutput {
+	t.Helper()
+	output := hookTestPush(t, root, gate, refs...)
+	if output.Status == 0 {
+		t.Fatalf("the push of %v was accepted", refs)
+	}
+	return output
+}
+
+func hookTestPushAccepted(t *testing.T, root string, gate bool, refs ...string) checkpoint.GitOutput {
+	t.Helper()
+	output := hookTestPush(t, root, gate, refs...)
+	if output.Status != 0 {
+		t.Fatalf("the push of %v was refused: %s", refs, output.Stderr)
+	}
+	return output
+}
+
+func TestRemoteURLClassificationMatchesSupportedGitDestinations(t *testing.T) {
+	start := strings.Index(script, "is_non_relative_remote_url() {")
+	end := strings.Index(script, "# Let Git match paths")
+	if start < 0 || end < 0 {
+		t.Fatal("the classifier is missing from the script")
+	}
+	classifier := script[start:end] + "\nis_non_relative_remote_url \"$1\""
+	for _, test := range []struct {
+		url      string
+		expected bool
+	}{
+		{"git@github.com:org/repo.git", true},
+		{"https://example.com/repo", true},
+		{"file:///tmp/repo", true},
+		{"/tmp/repo", true},
+		{"C:/repo", true},
+		{"C:\\repo", true},
+		{"file://rel", false},
+		{"./origin.git", false},
+		{"../origin.git", false},
+		{"origin.git", false},
+		{"sub/origin.git", false},
+		{"C:repo.git", false},
+		{"", false},
+	} {
+		command := exec.Command("/bin/sh", "-c", classifier, "test", test.url)
+		output, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status.Success() != test.expected {
+			t.Fatalf("%q: classified as %v", test.url, output.Status.Success())
+		}
+	}
+}
+
+func TestRelativeRemoteDoesNotExemptStackedPublishedOrMergePushes(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	testsGit(root, "remote", "set-url", "origin", "../origin.git")
+	hookTestInstall(t, root)
+	originalBranch := testsGit(root, "branch", "--show-current")
+	base := testsGit(root, "rev-parse", "HEAD")
+	hookTestCommitFile(t, root, "feature.txt", []byte("feature\n"))
+	feature := testsGit(root, "rev-parse", "HEAD")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, feature)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	hookTestPushAccepted(t, root, false, "HEAD:refs/heads/staging")
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/published")
+	hookTestCommitFile(t, root, "docs/notes.md", []byte("notes\n"))
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/docs-feature")
+	testsGit(root, "reset", "-q", "--hard", feature)
+	hookTestReviewed(t, root)
+	testsGit(root, "checkout", "-qb", "prerequisite", base)
+	hookTestCommitFile(t, root, "upstream.txt", []byte("published prerequisite\n"))
+	hookTestPushAccepted(t, root, false, "HEAD:refs/heads/prerequisite")
+	testsGit(root, "checkout", "-q", originalBranch)
+	testsGit(root, "merge", "-q", "--no-edit", "origin/prerequisite")
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/merged")
+}
+
+func TestPublishedFeaturePushRequiresMatchingRemoteAndPreservedDestination(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	base := testsGit(root, "rev-parse", "HEAD")
+	hookTestPushAccepted(t, root, false, "HEAD:refs/heads/feature")
+	hookTestCommitFile(t, root, "code.txt", []byte("published work\n"))
+	published := testsGit(root, "rev-parse", "HEAD")
+	hookTestPushAccepted(t, root, false, "HEAD:refs/heads/staging")
+	result := hookTestPushAccepted(t, root, true, "HEAD:refs/heads/feature")
+	if !strings.Contains(string(result.Stderr), "already published on origin") {
+		t.Fatal(string(result.Stderr))
+	}
+	rejected := hookTestPushRejected(t, root, true, "HEAD:refs/heads/main")
+	if !strings.Contains(string(rejected.Stderr), `base: "default"`) {
+		t.Fatal(string(rejected.Stderr))
+	}
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/another")
+	testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	other := filepath.Join(temp, "other.git")
+	testsGit(temp, "init", "--bare", "-q", other)
+	testsGit(root, "remote", "set-url", "--push", "origin", other)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/another")
+	testsGit(root, "config", "--unset", "remote.origin.pushurl")
+	testsGit(root, "remote", "add", "elsewhere", other)
+	testsGit(root, "update-ref", "refs/remotes/elsewhere/main", base)
+	testsGit(root, "symbolic-ref", "refs/remotes/elsewhere/HEAD", "refs/remotes/elsewhere/main")
+	if output := hookTestPushRemote(t, root, "elsewhere", "HEAD:refs/heads/another"); output.Status == 0 {
+		t.Fatal("a push to another remote was accepted")
+	}
+	testsGit(root, "reset", "-q", "--hard", base)
+	hookTestCommitFile(t, root, "side.txt", []byte("different history\n"))
+	hookTestPushAccepted(t, root, false, "HEAD:refs/heads/side")
+	hookTestPushRejected(t, root, true, "+HEAD:refs/heads/feature")
+	if testsGit(root, "rev-parse", "HEAD") == published {
+		t.Fatal("the reset did not move HEAD")
+	}
+}
+
+func TestStackedReceiptCannotCrossRemoteURLsForExactDocsOrMerges(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	other := filepath.Join(temp, "other.git")
+	testsGit(temp, "clone", "--bare", "-q", filepath.Join(temp, "origin.git"), other)
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "code.txt", []byte("stacked code\n"))
+	base := testsGit(root, "rev-parse", "HEAD")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, base)
+	testsGit(root, "remote", "add", "elsewhere", other)
+	initial := testsGit(root, "rev-parse", "origin/main")
+	testsGit(root, "update-ref", "refs/remotes/elsewhere/main", initial)
+	pushOther := func() checkpoint.GitOutput {
+		return hookTestPushRemote(t, root, "elsewhere", "HEAD:refs/heads/feature")
+	}
+	if pushOther().Status == 0 {
+		t.Fatal("the push to another remote was accepted")
+	}
+	testsGit(root, "remote", "set-url", "--push", "origin", other)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	hookTestCommitFile(t, root, "docs/notes.md", []byte("notes\n"))
+	if pushOther().Status == 0 {
+		t.Fatal("the documentation push to another remote was accepted")
+	}
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	testsGit(root, "reset", "-q", "--hard", base)
+	testsGit(root, "config", "--unset", "remote.origin.pushurl")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("default advance\n"))
+	hookTestMergeUpstream(root)
+	upstream := testsGit(root, "rev-parse", "origin/main")
+	testsGit(root, "update-ref", "refs/remotes/elsewhere/main", upstream)
+	if pushOther().Status == 0 {
+		t.Fatal("the merge push to another remote was accepted")
+	}
+	testsGit(root, "remote", "set-url", "--push", "origin", other)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	testsGit(root, "config", "--unset", "remote.origin.pushurl")
+	testsGit(root, "remote", "set-url", "origin", other)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	testsGit(root, "reset", "-q", "--hard", base)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	hookTestCommitFile(t, root, "docs/notes.md", []byte("notes\n"))
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+}
+
+func TestMissingRemoteHeadFailsClosedEvenWithKnownBranchRefs(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	base := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "push", "-q", "origin", "HEAD:refs/heads/trunk")
+	testsGit(root, "update-ref", "refs/remotes/origin/trunk", base)
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	testsGit(root, "update-ref", "-d", "refs/remotes/origin/main")
+	hookTestCommitFile(t, root, "feature.txt", []byte("feature\n"))
+	head := testsGit(root, "rev-parse", "HEAD")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, head)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/feature")
+	testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	hookTestPushAccepted(t, root, true, "HEAD:refs/heads/feature")
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/trunk")
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	testsGit(root, "update-ref", "refs/remotes/origin/master", base)
+	rejected := hookTestPushRejected(t, root, true, "HEAD:refs/heads/another-feature")
+	if !strings.Contains(string(rejected.Stderr), "git remote set-head origin --auto") {
+		t.Fatal(string(rejected.Stderr))
+	}
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/master")
+}
+
+func TestInvalidRemoteHeadProtectsCustomDefaultsAndMultiURLFetches(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	base := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "update-ref", "refs/remotes/origin/develop", base)
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "feature.txt", []byte("feature\n"))
+	head := testsGit(root, "rev-parse", "HEAD")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, head)
+	// An empty target is Rust's `None`: the remote HEAD is deleted.
+	for _, target := range []string{"", "refs/remotes/origin/missing", "refs/heads/main"} {
+		if target != "" {
+			testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", target)
+		} else {
+			testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+		}
+		for _, branch := range []string{"develop", "feature"} {
+			rejected := hookTestPush(t, root, true, "HEAD:refs/heads/"+branch)
+			if rejected.Status == 0 {
+				t.Fatalf("target=%q branch=%s stderr=%s", target, branch, rejected.Stderr)
+			}
+			if !strings.Contains(string(rejected.Stderr), "git remote set-head origin --auto") {
+				t.Fatalf("target=%q branch=%s stderr=%s", target, branch, rejected.Stderr)
+			}
+		}
+	}
+	testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+	for _, branch := range []string{"develop", "main", "master"} {
+		hookTestPushRejected(t, root, true, "HEAD:refs/heads/"+branch)
+	}
+	hookTestPushAccepted(t, root, true, "HEAD:refs/heads/feature")
+	url := testsGit(root, "remote", "get-url", "origin")
+	testsGit(root, "remote", "set-url", "--add", "origin", url)
+	hookTestPushRejected(t, root, true, "HEAD:refs/heads/other-feature")
+}
+
+func TestUnknownDefaultDoesNotExemptFeatureMergeToTrunk(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	initial := testsGit(root, "rev-parse", "HEAD")
+	branch := testsGit(root, "branch", "--show-current")
+	testsGit(root, "push", "-q", "origin", "HEAD:refs/heads/trunk")
+	testsGit(root, "checkout", "-qb", "prerequisite", initial)
+	hookTestCommitFile(t, root, "upstream.txt", []byte("published\n"))
+	testsGit(root, "push", "-q", "origin", "prerequisite")
+	testsGit(root, "checkout", "-q", branch)
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "feature.txt", []byte("reviewed\n"))
+	hookTestReviewed(t, root)
+	testsGit(root, "merge", "-q", "--no-edit", "origin/prerequisite")
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	rejected := hookTestPush(t, root, true, "HEAD:refs/heads/trunk")
+	hookTestRejectedAsUnreviewed(t, rejected)
+	if !strings.Contains(string(rejected.Stderr), "git remote set-head origin --auto") {
+		t.Fatal(string(rejected.Stderr))
+	}
+}
+
+func TestCleanMergeChainSkipsOnlyEmptyFirstParentCommits(t *testing.T) {
+	temp, root, _ := hookTestReviewedFeature(t)
+	testsGit(root, "commit", "--allow-empty", "-qm", "empty")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("first\n"))
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	testsGit(root, "commit", "--allow-empty", "-qm", "empty again")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("second\n"))
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+}
+
+func TestStackedReceiptsAreLimitedToFeatureDestinations(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	base := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "update-ref", "refs/remotes/origin/trunk", base)
+	testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	for _, tier := range []string{"reviewed-stacked", "overridden-stacked"} {
+		hookTestCommitFile(t, root, "feature.txt", []byte(tier))
+		tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+		head := testsGit(root, "rev-parse", "HEAD")
+		hookTestRecordStacked(t, root, tier, tree, head)
+		hookTestPushAccepted(t, root, true, "HEAD:refs/heads/"+tier)
+		for _, branch := range []string{"main", "master", "trunk"} {
+			output := hookTestPushRejected(t, root, true, "HEAD:refs/heads/"+branch)
+			if !strings.Contains(string(output.Stderr), `base: "default"`) {
+				t.Fatal(string(output.Stderr))
+			}
+		}
+	}
+}
+
+func TestStackedReceiptDoesNotBlockDefaultDocumentationOrCleanMerge(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "docs/notes.md", []byte("notes\n"))
+	head := testsGit(root, "rev-parse", "HEAD")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, head)
+	hookTestPushAccepted(t, root, true, "HEAD:refs/heads/main")
+	temp, root, _ = hookTestReviewedFeature(t)
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("published\n"))
+	hookTestMergeUpstream(root)
+	head = testsGit(root, "rev-parse", "HEAD")
+	tree = testsGit(root, "rev-parse", "HEAD^{tree}")
+	hookTestRecordStacked(t, root, "overridden-stacked", tree, head)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
+func TestNonCommitRemoteRefsDoNotBreakPublishedMergesAndTagsAreProtected(t *testing.T) {
+	temp, root, base := hookTestReviewedFeature(t)
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("published\n"))
+	blob := testsGit(root, "rev-parse", "HEAD:tracked.txt")
+	testsGit(root, "update-ref", "refs/remotes/origin/stray-blob", blob)
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	testsGit(root, "reset", "-q", "--hard", base)
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	testsGit(root, "update-ref", "-d", "refs/mj/reviewed/"+tree)
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, base)
+	tag := hookTestPushRejected(t, root, true, "HEAD:refs/tags/v1")
+	if !strings.Contains(string(tag.Stderr), `base: "default"`) {
+		t.Fatal(string(tag.Stderr))
+	}
+}
+
+func TestChainedPublishedFeatureAndDefaultMergesRequireAFeatureDestination(t *testing.T) {
+	temp, root, _ := hookTestReviewedFeature(t)
+	other := filepath.Join(temp, "other")
+	origin := filepath.Join(temp, "origin.git")
+	testsGit(temp, "clone", "-q", origin, other)
+	testsGit(other, "config", "user.name", "Test")
+	testsGit(other, "config", "user.email", "test@example.test")
+	testsGit(other, "checkout", "-qb", "prerequisite")
+	hookTestCommitFile(t, other, "prerequisite", []byte("upstream feature\n"))
+	testsGit(other, "push", "-q", "origin", "prerequisite")
+	testsGit(root, "fetch", "-q", "origin")
+	a2 := testsGit(root, "rev-parse", "origin/prerequisite")
+	tree := testsGit(root, "rev-parse", "origin/prerequisite^{tree}")
+	pushTestRecordReviewed(t, root, tree, a2)
+	testsGit(root, "merge", "-q", "--no-edit", "origin/prerequisite")
+	testsGit(other, "checkout", "-q", "main")
+	hookTestCommitFile(t, other, "default", []byte("default advance\n"))
+	testsGit(other, "push", "-q", "origin", "main")
+	testsGit(root, "fetch", "-q", "origin")
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+	published := hookTestPushAccepted(t, root, true, "HEAD:refs/heads/second-feature")
+	if !strings.Contains(string(published.Stderr), "already published on origin") {
+		t.Fatal(string(published.Stderr))
+	}
+}
+
+func TestStackedReceiptAllowsDocumentationAndSuccessorMergeOnlyOnFeature(t *testing.T) {
+	temp, root, base := hookTestReviewedFeature(t)
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	testsGit(root, "update-ref", "-d", "refs/mj/reviewed/"+tree)
+	hookTestRecordStacked(t, root, "reviewed-stacked", tree, base)
+	hookTestCommitFile(t, root, "docs/notes.md", []byte("notes\n"))
+	hookTestPushAccepted(t, root, true, "HEAD:refs/heads/docs-feature")
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+	testsGit(root, "reset", "-q", "--hard", base)
+	hookTestPushAccepted(t, root, true, "HEAD:refs/heads/feature")
+	testsGit(root, "update-ref", "-d", fmt.Sprintf("refs/mj/reviewed-stacked/%s/%s", hookTestRemoteID(t, root), tree))
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("published\n"))
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
+func TestCleanPublishedFeatureMergeIsNotADefaultBranchExemption(t *testing.T) {
+	temp, root, _ := hookTestReviewedFeature(t)
+	other := filepath.Join(temp, "other")
+	origin := filepath.Join(temp, "origin.git")
+	testsGit(temp, "clone", "-q", origin, other)
+	testsGit(other, "config", "user.name", "Test")
+	testsGit(other, "config", "user.email", "test@example.test")
+	hookTestCommitFile(t, other, "prerequisite.txt", []byte("published\n"))
+	testsGit(other, "push", "-q", "origin", "HEAD:refs/heads/prerequisite")
+	testsGit(root, "fetch", "-q", "origin")
+	testsGit(root, "merge", "-q", "--no-edit", "origin/prerequisite")
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
 }
