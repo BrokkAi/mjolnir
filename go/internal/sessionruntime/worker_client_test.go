@@ -238,23 +238,16 @@ while IFS= read -r request; do :; done
 		WithPurpose("refused relay fixture")
 }
 
-const globalLogChildEnvironment = "MJ_WORKER_CLIENT_GLOBAL_LOG_TEST_CHILD"
-
 // globalLogInIsolatedChild runs the named test alone in a child process with
 // a global log handler, so the log also has what other goroutines say, such as
 // the one that reaps a dropped relay proxy. Returns the log in the child, and
 // nil in the parent once the child has passed.
 func globalLogInIsolatedChild(t *testing.T, test string) *core.CapturedLog {
 	t.Helper()
-	if os.Getenv(globalLogChildEnvironment) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker_client::tests", test)).
-			Env(globalLogChildEnvironment, "1").
-			IsolatedStore(t.TempDir()).
-			Run()
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild("worker_client::tests", test, t.TempDir(), log) {
 		return nil
 	}
-	log := core.NewCapturedLog()
-	slog.SetDefault(slog.New(log))
 	return log
 }
 

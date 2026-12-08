@@ -629,6 +629,14 @@ func Main() int {
 		}
 		return runWorker(parsed, exitRoot, owner)
 	}()
+	if _, discovery := args.command.(workerCommandDiscoverConfig); discovery && err != nil {
+		// The caller reads stdout for the reason it may show; the log on
+		// stderr stays diagnostics. Discovery leaves with this reason alone,
+		// not the error report every other command's failure prints.
+		core.DiagnosticStdout("%v", err)
+		_ = os.Stdout.Sync()
+		return 1
+	}
 	var refused exportRefused
 	if errors.As(err, &refused) {
 		// A refusal is a precondition the caller can fix, so it leaves the
@@ -796,10 +804,6 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		config, err := worker.DiscoverProfileConfig(ctx, spec)
 		if err != nil {
-			// The caller reads stdout for the reason it may show; the log on
-			// stderr stays diagnostics.
-			core.DiagnosticStdout("%v", err)
-			_ = os.Stdout.Sync()
 			return err
 		}
 		return printJSONLine(config)
