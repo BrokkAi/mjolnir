@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
 // jsonObjectSet is `entry[key] = value` on a `serde_json::Value` that holds an
@@ -51,4 +52,13 @@ func pathHasRoot(path string) bool {
 	return slices.ContainsFunc(core.PathComponents(path), func(component string) bool {
 		return component == "/" || (runtime.GOOS == "windows" && component == `\`)
 	})
+}
+
+// alternateInner is `.map_err(|error| format!("{error:#}"))` on a backend's
+// inner result: the value, or the whole error chain as the inner failure.
+func alternateInner[T any](value T, err error) server.InnerResult[T, string] {
+	if err != nil {
+		return server.InnerErr[T, string](alternateText(err))
+	}
+	return server.InnerOk[T, string](value)
 }
