@@ -11,6 +11,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // autoAfkTestsModule is `module_path!()` of the `tests` module of auto_afk.rs.
@@ -129,7 +132,7 @@ func TestAutoAfkActivityOverTransportInvalidatesQueuedExpiryWithoutPublication(t
 func TestAutoAfkTimerCancelsWhileConfigOwnerIsBusy(t *testing.T) {
 	isolateTestStore(t)
 	synctest.Test(t, func(t *testing.T) {
-		state := testRuntimeState(t)
+		state := bubbleRuntimeState(t, controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()})
 		cancellation, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		clock := state.configMutation.Lock()
