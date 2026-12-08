@@ -47,6 +47,12 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 	default:
 		return core.PathCompletion{}, fmt.Errorf("unknown completion host %T", host)
 	}
+	// Completion lists directories with a POSIX command, which a Windows
+	// host does not run: it offers no candidates, and the path is checked
+	// when it is entered.
+	if cacheHost.SSH != nil && cacheHost.SSH.Os.IsWindows() {
+		return core.PathCompletion{}, nil
+	}
 	var home *string
 	needsHome, err := core.NeedsHome(prefix)
 	if err != nil {

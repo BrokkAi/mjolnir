@@ -84,12 +84,19 @@ func (m missingNativeHistoryError) Error() string {
 }
 
 // Whether `error` says the harness lost this session's native conversation.
-// A worker reports it on startup, so it can arrive wrapped in the command or
-// lifecycle context that carried it here.
+// When a structured core.WorkerHarnessStartupFailure is on the chain, classify
+// from its recorded message alone so lower diagnostic layers (such as bridge
+// stderr mentioning an earlier failure) cannot reclassify a different startup
+// error, including disk exhaustion.
 func isMissingNativeHistoryError(errorArg error) bool {
 	var missing missingNativeHistoryError
 	if errors.As(errorArg, &missing) {
 		return true
+	}
+	var failure core.WorkerHarnessStartupFailure
+	if errors.As(errorArg, &failure) {
+		return !core.ReportsNoSpace(failure.Message) &&
+			strings.Contains(failure.Message, "has no native history for session ")
 	}
 	// Each layer of the chain on its own, as anyhow's `chain()` yields them.
 	for _, cause := range core.ErrorChain(errorArg) {
@@ -98,6 +105,37 @@ func isMissingNativeHistoryError(errorArg error) bool {
 		}
 	}
 	return false
+}
+
+// The harness startup refusal a worker recorded in worker-exit.json, when
+// repeating the start would only repeat the refusal, with its text on one
+// line. A harness that failed to open for lack of space is not one: it
+// restarts once space returns. That is judged by the recorded failure itself,
+// as WorkerExitRecord.HarnessFailedToOpen does, because the exit reason
+// around it can carry bridge stderr from an earlier, unrelated full disk.
+func harnessStartupRefusal(errorArg error) (core.WorkerHarnessStartupFailure, string, bool) {
+	var failure core.WorkerHarnessStartupFailure
+	if !errors.As(errorArg, &failure) {
+		return core.WorkerHarnessStartupFailure{}, "", false
+	}
+	var kept []string
+	for _, line := range rustLines(failure.Message) {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	message := strings.Join(kept, " ")
+	if message != "" && !core.ReportsNoSpace(failure.Message) {
+		return failure, message, true
+	}
+	return core.WorkerHarnessStartupFailure{}, "", false
+}
+
+// The worker's own sentence for a refused harness start, without the relay
+// transport error (for example a broken pipe) that surfaced it.
+func harnessStartupRefusalLine(errorArg error) (string, bool) {
+	_, line, ok := harnessStartupRefusal(errorArg)
+	return line, ok
 }
 
 func harnessDisplayName(controller *Controller, record *core.SessionRecord) string {
@@ -580,39 +618,62 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		return snapshot.Materialized, nil
 	}()
 	if err != nil {
-		// A harness that failed after its reload committed is a settled
-		// destination failure, not an unreachable target: keep its exact
-		// failure instead of the generic retry wrapper.
-		settledReloadFailure := false
-		if operation, loadErr := store.LoadMoveOperation(sessionID); loadErr == nil && operation != nil {
-			settledReloadFailure = operation.InPlace &&
-				operation.Phase == core.MovePhaseFailed &&
-				!operation.InPlaceState.IsFenced()
-		}
-		record := c.State.Sessions.GetMut(sessionID)
-		if record == nil {
-			return core.MaterializedSession{}, errors.New("repair session disappeared")
-		}
-		record.State = core.SessionStateError
-		record.UpdatedAt = now()
-		var lastError string
-		switch {
-		case isMissingNativeHistoryError(err):
-			// Resume cannot repair a conversation the harness no longer
-			// has. Keep the whole operator instruction, not the generic
-			// retry wrapper that promises a retry would work.
-			lastError = workerstaging.FailureLine(err)
-		case settledReloadFailure:
-			lastError = alternateErrorText(err)
-		default:
-			lastError = fmt.Sprintf("Resume repair failed: %s. The environment was kept. Retry Resume when the target is reachable.", alternateErrorText(err))
-		}
-		record.LastError = &lastError
-		if saveErr := store.SaveLifecycleSession(record); saveErr != nil {
-			return core.MaterializedSession{}, saveErr
-		}
+		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, err)
 	}
-	return result, err
+	return result, nil
+}
+
+// Record why Resume repair failed on the session and return the error its
+// caller should see. The second result is a failure to record it (Rust:
+// `Result<anyhow::Error>`); the caller returns whichever is set.
+func (c *Controller) settleRepairFailure(sessionID string, errorArg error) error {
+	// A harness that failed after its reload committed is a settled
+	// destination failure, not an unreachable target: keep its exact
+	// failure instead of the generic retry wrapper.
+	settledReloadFailure := false
+	if operation, loadErr := store.LoadMoveOperation(sessionID); loadErr == nil && operation != nil {
+		settledReloadFailure = operation.InPlace &&
+			operation.Phase == core.MovePhaseFailed &&
+			!operation.InPlaceState.IsFenced()
+	}
+	record := c.State.Sessions.GetMut(sessionID)
+	if record == nil {
+		return errors.New("repair session disappeared")
+	}
+	record.State = core.SessionStateError
+	record.UpdatedAt = now()
+	failure, refusal, refused := harnessStartupRefusal(errorArg)
+	var lastError string
+	returned := errorArg
+	switch {
+	case isMissingNativeHistoryError(errorArg):
+		// Resume cannot repair a conversation the harness no longer has.
+		// Keep the whole operator instruction, not the generic retry
+		// wrapper that promises a retry would work. A worker that refused
+		// at startup says it in its own words; the broken pipe that
+		// surfaced it is not part of that instruction.
+		if refused {
+			lastError = refusal
+			returned = newMissingNativeHistoryError(refusal)
+		} else {
+			lastError = workerstaging.FailureLine(errorArg)
+		}
+	case settledReloadFailure:
+		lastError = alternateErrorText(errorArg)
+	case refused:
+		// The worker refused to start this harness; retrying Resume would
+		// be refused the same way, so do not promise otherwise.
+		message := fmt.Sprintf("Resume repair failed: %s. The environment was kept.", strings.TrimRight(refusal, "."))
+		lastError = message
+		returned = core.WorkerHarnessStartupFailure{Message: message, Kind: failure.Kind}
+	default:
+		lastError = fmt.Sprintf("Resume repair failed: %s. The environment was kept. Retry Resume when the target is reachable.", alternateErrorText(errorArg))
+	}
+	record.LastError = &lastError
+	if saveErr := store.SaveLifecycleSession(record); saveErr != nil {
+		return saveErr
+	}
+	return returned
 }
 
 // Record a missing-native-history refusal before its caller returns it,

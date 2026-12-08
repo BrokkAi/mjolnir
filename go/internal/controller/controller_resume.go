@@ -997,6 +997,11 @@ type restoreIntoTarget struct {
 	// prompt context. Required whenever `native_continuity` is false.
 	UtilityHandoff  *string
 	ProjectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+	// The mirror mailbox the restored projection commits with.
+	MirrorMailbox *struct {
+		V0 core.CanonicalMailbox
+		V1 uint64
+	}
 	// Conversation lines to record once the destination answers.
 	ResumeNotices []string
 	// Refresh the retained-child roster immediately before prompt context and
@@ -1050,8 +1055,11 @@ func deferredMailCommandsFromMailbox(mailbox *core.CanonicalMailbox) []struct {
 	return deferredMailCommandsFromMailboxBody(mailbox)
 }
 
-func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool) error {
-	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue)
+func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+	V0 core.CanonicalMailbox
+	V1 uint64
+}) error {
+	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue, mirrorMailbox)
 }
 
 // Prepare the destination worker, seed its relay, start the harness, and
