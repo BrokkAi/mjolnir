@@ -427,11 +427,21 @@ fn discover_blocking(
         "profile discovery cancelled"
     );
     let config = Config::load()?;
-    let discovery = discover_with_provenance(&config, profile_id, model, refresh, cancelled)?;
-    if let Some(error) = &discovery.failure {
-        tracing::warn!(profile = %profile_id, error = %format!("{error:#}"), diagnostics = %probe_diagnostics(error), "profile discovery failed; serving out-of-date cached choices");
+    finish_direct_discovery(
+        profile_id,
+        discover_with_provenance(&config, profile_id, model, refresh, cancelled),
+    )
+}
+
+fn finish_direct_discovery(profile_id: &str, result: Result<Discovery>) -> Result<ProfileConfig> {
+    let error = match &result {
+        Ok(discovery) => discovery.failure.as_ref(),
+        Err(error) => Some(error),
+    };
+    if let Some(error) = error.and_then(|error| error.downcast_ref::<ProbeFailure>()) {
+        tracing::warn!(profile = %profile_id, %error, diagnostics = %error.diagnostics, "profile discovery failed");
     }
-    Ok(discovery.choices)
+    result.map(|discovery| discovery.choices)
 }
 
 /// What discovery returned, and whether the harness actually ran: a
@@ -795,6 +805,61 @@ mod tests {
         assert_eq!(
             discovery_failure_summary(expired.as_bytes(), stderr.as_bytes()),
             expired
+        );
+    }
+
+    #[test]
+    fn direct_discovery_reports_returned_and_cached_probe_failures_once() {
+        use std::io::Write;
+        #[derive(Clone)]
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let output = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(output.clone()))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let failure = || {
+            anyhow::Error::new(ProbeFailure {
+                message: "bridge stopped".into(),
+                diagnostics: "private bridge diagnostics".into(),
+            })
+        };
+        let error = finish_direct_discovery("direct", Err(failure())).unwrap_err();
+        assert!(!format!("{error:#}").contains("private bridge diagnostics"));
+        let choices = crate::profile_catalog::test_choices("direct");
+        let served = finish_direct_discovery(
+            "direct",
+            Ok(Discovery {
+                choices: choices.clone(),
+                probed: false,
+                failure: Some(failure()),
+            }),
+        )
+        .unwrap();
+        assert_eq!(served, choices);
+        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            log.matches(": profile discovery failed profile=direct")
+                .count(),
+            2,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("private bridge diagnostics").count(),
+            2,
+            "{log}"
         );
     }
 
