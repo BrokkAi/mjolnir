@@ -3496,6 +3496,7 @@ func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peer
 			return answer, true, err
 		}
 		return subagentAnswer{}, false, nil
+	case lostAckResubmit:
 	}
 
 	// Re-check and take the slot only after the queue lock is released;
@@ -3594,6 +3595,7 @@ func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *pe
 				}
 				panic("unreachable unavailable reply")
 			}
+		case peerSubmitLostAck:
 		}
 	}
 	// The target may still hold the first attempt, or may have restarted
@@ -4133,6 +4135,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	switch request.Action.(type) {
 	case core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator:
 		lane = endpoint.admission.long
+	default:
 	}
 	select {
 	case lane <- struct{}{}:

@@ -96,6 +96,7 @@ func relayDBSourceDigest(root string, source relayDBSource) (string, error) {
 		}
 	case relayDBSourceJournalOnly:
 		hash.Write([]byte("journal\x00"))
+	case relayDBSourceNone:
 	}
 	dir := filepath.Join(root, core.RelayJournalDir)
 	if relayPathExists(dir) {

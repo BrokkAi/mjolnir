@@ -588,6 +588,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			}
 		case core.ElicitationResponseDecline:
 			selected = answers.skip
+		case core.ElicitationResponseCancel:
 		}
 	case PendingAnswerOperatorAway:
 		selected = answers.skip
@@ -603,6 +604,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 				if selected != nil {
 					permissionDecision = selectedPermissionDecision(&request, *selected)
 				}
+			default:
 			}
 		}
 	}
@@ -873,6 +875,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 					}
 				}
 			}
+		default:
 		}
 	}
 	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, permissionDecision); err != nil {

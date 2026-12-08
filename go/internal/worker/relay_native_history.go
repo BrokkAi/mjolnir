@@ -143,6 +143,7 @@ func (e *NativeHistoryEvidence) observe(event core.RelayEvent, dispatches map[st
 			e.used = false
 		case core.RelayCommandOutcomePrompt, core.RelayCommandOutcomeSteered:
 			e.used = true
+		default:
 		}
 	case core.RelayObservationCommandInterrupted:
 		delete(e.commands, observation.CommandID)
@@ -155,9 +156,11 @@ func (e *NativeHistoryEvidence) observe(event core.RelayEvent, dispatches map[st
 		switch observation.Event.(type) {
 		case core.NativeAgentEventSpawned, core.NativeAgentEventState, core.NativeAgentEventUpdate:
 			e.used = true
+		default:
 		}
 	case core.RelayObservationHarnessTurnStarted, core.RelayObservationPermissionAutoApproved,
 		core.RelayObservationGuardianReviewed, core.RelayObservationElicitationRequested:
 		e.used = true
+	case core.RelayObservationAgentInitialized, core.RelayObservationCheckpointReady, core.RelayObservationClosed, core.RelayObservationClosing, core.RelayObservationConfigurationUpdated, core.RelayObservationElicitationResolved, core.RelayObservationElicitationsCleared, core.RelayObservationHandbackCheckStarted, core.RelayObservationHarnessTurnSettled, core.RelayObservationMailboxEventsDelivered, core.RelayObservationMailboxHookLeaseCreated, core.RelayObservationMailboxHookLeaseReturned, core.RelayObservationManagedSubagentConfigured, core.RelayObservationNotice, core.RelayObservationQuestionLocatorFinished, core.RelayObservationQuestionTargetUpdated, core.RelayObservationRetryAssessmentResolved, core.RelayObservationRetryAssessmentStarted, core.RelayObservationSessionConfigured, core.RelayObservationSessionFault, core.RelayObservationSessionModesConfigured, core.RelayObservationSessionRestarted, core.RelayObservationSteeringUnconfirmed, core.RelayObservationTerminalOutput, core.RelayObservationTurnAssessmentUpdated, core.RelayObservationUserShellOutput, core.RelayObservationWarning, core.RelayObservationWorkLivenessChanged:
 	}
 }

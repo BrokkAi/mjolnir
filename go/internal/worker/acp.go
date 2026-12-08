@@ -1821,6 +1821,8 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 			nativeSessionID, message = restart.Value, acpBridgeRestartWarning
 		case SessionRestartReloadLogins:
 			nativeSessionID, message = restart.Value, opencodeLoginsReloadMessage
+		case SessionRestartClear, SessionRestartReloadLaunchConfig:
+			panic("matched above")
 		}
 		var age time.Duration
 		if openedNow != nil {
