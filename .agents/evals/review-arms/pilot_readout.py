@@ -12,8 +12,9 @@ from pilot_judge import (DEFAULT_MANIFEST, DEFAULT_ROOT, JUDGMENT_FIELDS, KEY_PA
                          run_artifact, save, sha)
 from pilot_lock import pilot_lock
 
-ARMS = ("N", "G", "R", "R-loc")
-CONTRASTS = (("R", "G"), ("R-loc", "R"))
+ARMS = ("N", "G", "R", "R-loc", "G-real", "R-real")
+CONTRASTS = (("R", "G"), ("R-loc", "R"), ("R-real", "G-real"))
+BRIEF_ARMS = ("G", "R", "G-real", "R-real")
 
 
 def complete_diffs(key, judged):
@@ -70,9 +71,10 @@ def arm_summary(cells, entries, scored, ids, deliveries, facts):
             result[field + "_rate"] = average(value
                                               for diff in result["per_fact_by_diff"].values()
                                               for value in diff.get(field, {}).values())
-        if arm in {"R", "R-loc"}:
-            result["querying"] = query_summary(entries, scored,
-                                               [oid for oid in ids if entries[oid]["arm"] == arm], deliveries, facts)
+        if arm in {"R", "R-loc", "R-real"}:
+            selected = [oid for oid in ids if entries[oid]["arm"] == arm]
+            result["querying"] = (bifrost_query_summary(entries, selected, deliveries) if arm == "R-real"
+                                  else query_summary(entries, scored, selected, deliveries, facts))
         summary[arm] = result
     return summary
 
@@ -166,6 +168,42 @@ def query_summary(entries, scored, ids, deliveries, facts):
             "by_brief_and_fact": covered}
 
 
+
+def bifrost_query_summary(entries, ids, deliveries):
+    """Summarize delivered tool responses; proxy logs do not contain result sites."""
+    writers = Counter()
+    calls = Counter()
+    timings = defaultdict(list)
+    for oid in ids:
+        entry = entries[oid]
+        if entry["kind"] != "writer":
+            continue
+        events = deliveries.get(entry["job"])
+        if events is None:
+            writers["log_missing"] += 1
+            continue
+        attempts = [event for event in events
+                    if event.get("rpc_id") != "__review_arms_preflight__" and event.get("tool")
+                    and event.get("status") == "forwarded"]
+        responses = [event for event in events
+                     if event.get("rpc_id") != "__review_arms_preflight__" and event.get("tool")
+                     and event.get("delivered") is True and event.get("status") in {"ok", "is_error", "rpc_error"}]
+        writers["queried" if attempts else "no_query"] += 1
+        calls["forwarded"] += len(attempts)
+        writers["exposed"] += any(event["status"] == "ok" for event in responses)
+        for event in responses:
+            calls[event["status"]] += 1
+            if isinstance(event.get("wall_ms"), (int, float)):
+                timings[event["status"]].append(event["wall_ms"])
+                timings["all"].append(event["wall_ms"])
+    return {**{name: writers[name] for name in ("queried", "exposed", "no_query", "log_missing")},
+            "queries": calls["forwarded"], "ok_answers": calls["ok"],
+            "is_error": calls["is_error"], "rpc_error": calls["rpc_error"],
+            "latency_ms": {status: {"count": len(values), "mean": mean(values), "median": median(values)}
+                           for status, values in timings.items()},
+            "site_coverage": None}
+
+
 def brief_variance(entries, scored, ids):
     """Estimate within-diff brief variance from two independent briefs per diff.
 
@@ -175,10 +213,11 @@ def brief_variance(entries, scored, ids):
     reviewers = defaultdict(list)
     for oid in ids:
         entry = entries[oid]
-        if entry["kind"] == "reviewer" and entry["arm"] in {"G", "R"}:
+        if entry["kind"] == "reviewer" and entry["arm"] in BRIEF_ARMS:
             reviewers[entry["arm"], entry["diff"], entry["replicate"]].append(scored[oid]["catch"])
     result = {}
-    for arm in ("G", "R"):
+    # Real arms are reported only when present, keeping mock readouts unchanged.
+    for arm in (a for a in BRIEF_ARMS if a not in {"R-real", "G-real"} or any(k[0] == a for k in reviewers)):
         paired = {}
         for a, diff, rep in reviewers:
             if a != arm or rep != 1 or (arm, diff, 2) not in reviewers:
@@ -200,9 +239,11 @@ def brief_variance(entries, scored, ids):
 def paired(cells, a, b, *, metric="catch"):
     if metric == "catch":
         return {diff: cell["reviewer", a]["catch"] - cell["reviewer", b]["catch"]
-                for diff, cell in cells.items()}
+                for diff, cell in cells.items() if ("reviewer", a) in cell and ("reviewer", b) in cell}
     result = {}
     for diff, cell in cells.items():
+        if not all(key in cell for key in (("reviewer", a), ("writer", a), ("writer", b))):
+            continue
         facts = [key for key in cell["reviewer", a] if key.startswith("recovered_facts:")]
         differences = [cell["writer", a][key.replace("recovered", "contained", 1)]
                        - cell["writer", b][key.replace("recovered", "contained", 1)] for key in facts]
@@ -271,6 +312,9 @@ def readout(manifest, judgments, deliveries, snapshot, *, isolation=None, stale_
 
     contrasts["G - N"] = {"catch": {"as_judged": effect(paired(judged_cells, "G", "N")),
                                      "hand_checked": effect(paired(checked_cells, "G", "N"))}}
+    for arm in ("G-real", "R-real"):
+        contrasts[f"{arm} - N"] = {"catch": {"as_judged": effect(paired(judged_cells, arm, "N")),
+                                               "hand_checked": effect(paired(checked_cells, arm, "N"))}}
 
     def without_leaks(scores):
         eligible = {diff: cell for diff, cell in scores.items()
@@ -302,8 +346,9 @@ def readout(manifest, judgments, deliveries, snapshot, *, isolation=None, stale_
             "catch": "Equal-weight diff means of the arm's reviewer catches, pooling both briefs where repeated.",
             "per_fact": "Arm means within each diff and fact, with equal weight per diff-fact in overall rates.",
             "containment": "Contrasts use full paired samples. The exposed-only statistic includes writers that received an ok answer.",
-            "site_coverage": "Coverage uses spans in the pages returned to the writer. A row can state a fact "
-                             "without spanning its census sites. Stated-in-row judging is deferred to test.",
+            "site_coverage": "For mock RQL, coverage uses spans in returned pages. A row can state a fact "
+                             "without spanning its census sites. Real Bifrost proxy logs do not contain "
+                             "result sites, so site coverage is unavailable.",
             "analysis_cohort": "Both passes cover every job for each included diff. The hand check supplies "
                                "the final labels. Agreement compares the common cohort.",
             "leak_exclusion": "Descriptive subset selected by brief outcomes after assignment.",
@@ -339,7 +384,7 @@ def stale_judged_diffs(runs, key):
 def load_deliveries(runs, key, *, stale_diffs=()):
     deliveries = {}
     for entry in key["outputs"].values():
-        if entry["diff"] in stale_diffs or entry["kind"] != "writer" or entry["arm"] not in {"R", "R-loc"}:
+        if entry["diff"] in stale_diffs or entry["kind"] != "writer" or entry["arm"] not in {"R", "R-loc", "R-real"}:
             continue
         path = runs / artifact(entry).relative_to("runs").parent / f"queries-{entry['session_id']}.jsonl"
         data = path.read_bytes()
@@ -347,7 +392,8 @@ def load_deliveries(runs, key, *, stale_diffs=()):
             raise ValueError(f"{path}: delivery log differs from the judge input's frozen run")
         records = [json.loads(line) for line in data.splitlines() if line.strip()]
         deliveries[entry["job"]] = [record for record in records
-                                     if record.get("delivered") is True
+                                     if (record.get("delivered") is True
+                                         or (entry["arm"] == "R-real" and record.get("status") == "forwarded"))
                                      and record.get("session") == entry["session_id"]]
     return deliveries
 

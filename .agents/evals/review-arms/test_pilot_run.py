@@ -3,12 +3,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
 from io import StringIO
 import hashlib
+import importlib.util
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -461,6 +464,48 @@ class PilotTest(unittest.TestCase):
         with redirect_stdout(StringIO()):
             return pilot.run_matrix(self.root, groups, "chosen", sessions.complete, sessions.execute, quota)
 
+    def real_arm_manifest(self):
+        # select_jobs and run_matrix do not depend on the arm, so relabel G as R-real.
+        manifest = json.loads(json.dumps(self.manifest))
+        for job in manifest["jobs"]:
+            if job["arm"] == "G":
+                job.update(arm="R-real", job=job["job"].replace("/G/", "/R-real/"))
+        return manifest
+
+    def test_writers_only_then_ordinary_run_skips_writers_and_runs_reviewers(self):
+        manifest = self.real_arm_manifest()
+        sessions = FakeSessions()
+        writers = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"], writers_only=True)
+        self.assertEqual({job["kind"] for job in writers["mjolnir/first"]}, {"writer"})
+        self.assertEqual(self.run_fake(writers, sessions, FakeQuota("90")), 0)
+        self.assertFalse((self.root / "active-diff.json").exists())
+        written = list(sessions.calls)
+        self.assertTrue(written and all(key.endswith("/writer") for key in written))
+        everything = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"])
+        self.assertEqual(self.run_fake(everything, sessions, FakeQuota("90")), 0)
+        rerun = sessions.calls[len(written):]
+        self.assertTrue(rerun and all("/reviewer-" in key for key in rerun))
+
+    def test_interrupted_writers_only_resumes_with_or_without_the_flag(self):
+        manifest = self.real_arm_manifest()
+        writers = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"], writers_only=True)
+        everything = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"])
+        for resume in (writers, everything):
+            with self.subTest(resume="writers-only" if resume is writers else "ordinary"):
+                (self.root / "active-diff.json").unlink(missing_ok=True)
+                sessions = FakeSessions()
+                sessions.interrupt = writers["mjolnir/first"][0]["job"]
+                self.assertEqual(self.run_fake(writers, sessions, FakeQuota("90")), 1)
+                self.assertTrue((self.root / "active-diff.json").exists())
+                sessions.interrupt = None
+                other = {"bifrost-dev/second": pilot.select_jobs(manifest, diff="bifrost-dev/second")["bifrost-dev/second"]}
+                self.assertEqual(self.run_fake({**other, **resume}, sessions, FakeQuota("90")), 0)
+                self.assertFalse((self.root / "active-diff.json").exists())
+                self.assertEqual(sessions.calls[1], writers["mjolnir/first"][0]["job"])
+
+    def test_writers_only_with_no_writer_arm_selects_nothing(self):
+        self.assertEqual(pilot.select_jobs(self.real_arm_manifest(), arms=["N"], writers_only=True), {})
+
     def test_weekly_admission_reserves_whole_diff_and_holds_at_floor(self):
         first = {"mjolnir/first": self.groups["mjolnir/first"]}
         sessions = FakeSessions()
@@ -539,6 +584,47 @@ class PilotTest(unittest.TestCase):
         self.assertEqual([record["retained_session"] for record in report], receipts)
         self.assertTrue(all(Path(record["receipt"]).is_file() for record in report))
 
+    def test_pending_revocation_uses_recorded_other_endpoint_and_transport(self):
+        for current, recorded, arm in (("bifrost", "rql", "R"), ("rql", "bifrost", "R-real")):
+            with self.subTest(current=current), TemporaryDirectory() as temp:
+                root = Path(temp)
+                hook = root / "recorded-installer"
+                hook.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path(sys.argv[2]).with_name('used.json').write_text(json.dumps({
+    'args': sys.argv[1:], 'transport': os.environ.get('RQL_TRANSPORT_CONFIG'),
+    'authorized': os.environ.get('RQL_AUTHORIZED_KEYS'), 'config': os.environ.get('RQL_PILOT_CONFIG')}))
+""")
+                hook.chmod(0o700)
+                wrong = root / "wrong-installer"
+                wrong.write_text('#!/bin/sh\nexit 99\n')
+                wrong.chmod(0o700)
+                sid = 'a' * 32
+                pilot.driver.save(root / "tool-assignment.json", {"session_id": sid, "arm": arm})
+                marker = root / "pending-revoke.json"
+                pilot.driver.save(marker, {"session_id": sid, "endpoint": recorded, "installer": str(hook),
+                                           "environment": {"RQL_TRANSPORT_CONFIG": "/correct/transport",
+                                                           "RQL_AUTHORIZED_KEYS": "/correct/keys"}})
+                runner = pilot.Pilot.__new__(pilot.Pilot)
+                runner.real_mode = current == "bifrost"
+                runner.args = SimpleNamespace(rql_hook=wrong, bifrost_hook=wrong)
+                with unittest.mock.patch.dict(os.environ, {"RQL_TRANSPORT_CONFIG": "/wrong/transport",
+                                                           "RQL_AUTHORIZED_KEYS": "/wrong/keys",
+                                                           "RQL_PILOT_CONFIG": "/wrong/config"}):
+                    runner.retry_pending_revoke(marker)
+                self.assertFalse(marker.exists())
+                used = pilot.read_json(root / "used.json")
+                self.assertEqual(used['args'], ['--revoke', str(root / 'tool-assignment.json')])
+                self.assertEqual((used['transport'], used['authorized'], used['config']),
+                                 ('/correct/transport', '/correct/keys', None))
+                # Old markers continue to use the current run's installer.
+                (root / 'used.json').unlink()
+                pilot.driver.save(marker, {'session_id': sid})
+                runner.args = SimpleNamespace(rql_hook=hook, bifrost_hook=hook)
+                runner.retry_pending_revoke(marker)
+                self.assertFalse(marker.exists())
+                self.assertTrue((root / 'used.json').exists())
+
     def test_revoke_failure_keeps_writer_done_and_retries_without_relaunch(self):
         job = next(job for job in self.manifest["jobs"] if job["kind"] == "writer" and job["arm"] == "R")
         path = pilot.job_path(self.root, job)
@@ -569,7 +655,8 @@ if not (attempt / "recover").exists():
             launches.append(sid)
             driver = brief_driver.driver
             driver.save(path / "launch.json", {"session_id": sid})
-            driver.save(path / "tool-assignment.json", {"session_id": sid, "arm": "R"})
+            driver.save(path / "tool-assignment.json", {"session_id": sid, "arm": "R",
+                        "revocation": {"endpoint": "rql", "installer": str(hook), "environment": {}}})
             driver.save(path / "accepted.json", {"brief_sha256": hashlib.sha256(brief).hexdigest()})
             driver.save(path / "mcp-reconnect-result.json",
                         {"session_id": sid, "passed": True, "expected_tools": ["rql_query"]})
@@ -594,7 +681,8 @@ if not (attempt / "recover").exists():
                                               FakeQuota("90")), 0)
         self.assertIn("revocation still pending", reports.getvalue())
         marker = path / "pending-revoke.json"
-        self.assertEqual(pilot.read_json(marker), {"session_id": sid})
+        self.assertEqual(pilot.read_json(marker), {"session_id": sid, "endpoint": "rql",
+                                                  "installer": str(hook), "environment": {}})
         self.assertFalse((path / "failed.json").exists())
         accepted = (path / "done.json").read_bytes()
         (path / "recover").touch()
@@ -744,6 +832,65 @@ if not (attempt / "recover").exists():
         self.assertNotIn("--acknowledge-unpublished-work", [word for argv in seen for word in argv])
         self.assertEqual([argv[1:] for argv in seen if "destroy" in argv],
                          [["--instance", "test-pilot", "destroy", "--session", sid, "--json"] for sid in paths])
+
+    def test_bifrost_receipt_freezes_after_destroy_and_retry_finishes(self):
+        driver = pilot.driver
+        sid, model = "a" * 32, "gpt-6.1-sol"
+        path = self.captured_job("real-writer", sid, model, "brief.md")
+        (path / "brief-candidate.md").write_bytes(b"Captured")
+        driver.save(path / "accepted.json", {"brief_sha256": pilot.digest(b"Captured"), "fix_rounds": 0})
+        rollout = path / "codex-rollout"
+        rollout.mkdir()
+        (rollout / "rollout-test.jsonl").write_text('{}\n')
+        log = path / f"queries-{sid}.jsonl"
+        log.write_text(json.dumps({"session": sid, "event": "start"}) + "\n")
+        live = {"state": "live", "destroy_count": 0, "polls": 0}
+        def fake_mj(*args, **kwargs):
+            if args[0] == "sessions":
+                if live["state"] == "destroying":
+                    self.assertFalse((path / "receipt.json").exists())
+                    live["polls"] += 1
+                    if live["polls"] == 2:
+                        live["state"] = "gone"
+                        with log.open("a") as output:
+                            output.write(json.dumps({"session": sid, "event": "exit"}) + "\n")
+                return {"sessions": [{"id": sid, "lifecycle": "live"}] if live["state"] != "gone" else []}
+            self.assertEqual(args[0], "destroy")
+            self.assertFalse((path / "receipt.json").exists())
+            live["state"] = "destroying"
+            live["destroy_count"] += 1
+            return {"session_id": sid, "accepted": True}
+        original_save = brief_driver.save
+        def interrupt_done(target, data):
+            if target.name == "done.json":
+                raise OSError("simulated interruption")
+            return original_save(target, data)
+        params = {"run_root": self.root, "path": path, "inputs": {"rql_tools": ["query_code"]},
+                  "model": (model, "high")}
+        with unittest.mock.patch.object(driver, "MJ_INSTANCE_ARGS", ("--instance", "test-pilot")), \
+             unittest.mock.patch.object(driver, "mj", side_effect=fake_mj), \
+             unittest.mock.patch.object(driver, "capture_pilot_rollouts", return_value=True), \
+             unittest.mock.patch.object(driver, "codex_turn_model"), \
+             unittest.mock.patch.object(driver.time, "sleep"), \
+             unittest.mock.patch.object(audit, "audit_pilot", return_value={"passed": True, "hits": []}):
+            with unittest.mock.patch.object(brief_driver, "save", side_effect=interrupt_done):
+                with self.assertRaisesRegex(OSError, "simulated interruption"):
+                    brief_driver.finish_pilot_writer(params, sid, "bug", "pinned")
+            receipt = pilot.read_json(path / "receipt.json")
+            self.assertEqual(receipt["evidence_sha256"][log.name], pilot.digest(log.read_bytes()))
+            self.assertFalse((path / "done.json").exists())
+            self.assertEqual(brief_driver.finish_pilot_writer(params, sid, "bug", "pinned"), "done")
+            self.assertEqual(live["destroy_count"], 1)
+            self.assertEqual(live["polls"], 2)
+            self.assertEqual(receipt, pilot.read_json(path / "receipt.json"))
+            # A previous build may have frozen the prefix before exit.
+            (path / "done.json").unlink()
+            previous = json.loads(json.dumps(receipt))
+            previous["evidence_sha256"][log.name] = pilot.digest(log.read_bytes().splitlines(keepends=True)[0])
+            driver.save(path / "receipt.json", previous)
+            self.assertEqual(brief_driver.finish_pilot_writer(params, sid, "bug", "pinned"), "done")
+            self.assertEqual(receipt, pilot.read_json(path / "receipt.json"))
+            self.assertEqual(live["destroy_count"], 1)
 
     def test_failed_capture_or_audit_never_reaches_mj_destroy(self):
         driver = pilot.driver
@@ -917,6 +1064,8 @@ if not (attempt / "recover").exists():
             if job["kind"] == "writer" and job["arm"] in ("R", "R-loc"):
                 self.assertEqual(assignment["arm"], job["arm"])
                 self.assertEqual(assignment["intro"], diff["intro"])
+                self.assertEqual(assignment["revocation"]["endpoint"], "rql")
+                self.assertEqual(assignment["revocation"]["installer"], str(hook.resolve()))
                 self.assertEqual({key: assignment[key] for key in identity}, identity)
                 self.assertEqual(endpoint, {"session_id": sid, "tools": ["rql_query"]})
                 self.assertTrue((path / f"queries-{sid}.jsonl").exists())
@@ -1256,6 +1405,43 @@ if not (attempt / "recover").exists():
         clean = pilot_cache_probe.attest(checkout, pin, pin, cache)
         self.assertTrue(clean["passed"])
         self.assertEqual(clean["snapshots"]["pin.bundle"]["commits"], [pin])
+        bare = cache / "cutoff.git"
+        git(self.root, "clone", "--bare", "--quiet", str(source), str(bare))
+        shared = self.root / "shared"
+        git(self.root, "clone", "--shared", "--quiet", str(bare), str(shared))
+        attestation = pilot_cache_probe.attest(shared, pin, pin, cache)
+        self.assertTrue(attestation["passed"])
+        inventory = subprocess.run([sys.executable, str(pilot.driver.SCRIPTS / "inventory.py")],
+                                   input=json.dumps({"mode": "audit", "cwd": str(shared), "base": pin}),
+                                   text=True, capture_output=True, check=True)
+        observed = json.loads(inventory.stdout)
+        self.assertTrue(observed["alternates"])
+        self.assertEqual(observed["alternate_paths"], [str(bare / "objects")])
+        alternate = "/run/hel/git-cache/cutoff.git/objects"
+        before = {"alternates": True, "alternate_paths": [alternate]}
+        self.assertEqual(pilot.driver.unattested_alternates(before, attestation), [])
+        for candidate, proof in [
+            ({"alternates": True, "alternate_paths": ["/other/objects"]}, attestation),
+            (before, {"passed": True, "snapshots": {"other.git": {"outside_pin": []}}}),
+            (before, {"passed": True, "snapshots": {"cutoff.git": {"outside_pin": ["bad"]}}}),
+            (before, {**attestation, "passed": False}), (before, None),
+            ({"alternates": True, "alternate_paths": []}, attestation),
+            ({"alternates": True}, attestation),
+        ]:
+            with self.subTest(candidate=candidate, proof=proof):
+                self.assertTrue(pilot.driver.unattested_alternates(candidate, proof))
+        objects = bare / "objects"
+        moved = self.root / "objects"
+        objects.rename(moved)
+        objects.symlink_to(moved, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "linked or alternate"):
+            pilot_cache_probe.attest(checkout, pin, pin, cache)
+        objects.unlink()
+        moved.rename(objects)
+        (objects / "info" / "alternates").write_text(str(source / ".git/objects") + "\n")
+        with self.assertRaisesRegex(ValueError, "linked or alternate"):
+            pilot_cache_probe.attest(checkout, pin, pin, cache)
+        (objects / "info" / "alternates").unlink()
         git(source, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.invalid",
             "commit", "--quiet", "--allow-empty", "-m", "later")
         later = git(source, "rev-parse", "HEAD")
@@ -1527,6 +1713,275 @@ if not (attempt / "recover").exists():
         pilot.driver.save(transcript, replay_pages)
         bg_replay = audit.audit_pilot(transcript, own, commits=("b" * 40,), allow_rql=True)
         self.assertFalse(bg_replay["passed"])
+
+    def test_bifrost_cards_require_catalog_rollout_or_distinct_proxy_delivery(self):
+        own = "a" * 32
+        transcript = self.root / "transcript.json"
+        rollout_dir = self.root / audit.ROLLOUT_DIRECTORY
+        rollout_dir.mkdir()
+        rollout = rollout_dir / "rollout-1.jsonl"
+        log = self.root / f"queries-{own}.jsonl"
+        arguments = {"match": {"kind": "function"}}
+        def card(identifier, tool="query_code", server="bifrost", status="in_progress"):
+            return {"seq": 1, "role": "tool", "body": {"call": {
+                "toolCallId": identifier, "title": f"mcp.{server}.{tool}", "kind": "execute",
+                "status": status, "rawInput": {"server": server, "tool": tool, "arguments": arguments},
+                "_meta": {"is_mcp_tool_call": True}}}}
+        def check(items):
+            pilot.driver.save(transcript, [{"cwd": f"/workspace/{own}/mjolnir", "items": items}])
+            return audit.audit_pilot(transcript, own, commits=("b" * 40,), bifrost_tools=pilot.expected_tools("R-real"))
+        rollout.write_text("")
+        log.write_text(json.dumps({"session": own, "tool": "query_code", "arguments": arguments,
+                                   "status": "forwarded", "delivered": False}) + "\n")
+        self.assertTrue(check([card("one")])["passed"])
+        log.write_text(json.dumps({"session": own, "rpc_id": "__review_arms_preflight__", "tool": "query_code",
+                                   "arguments": arguments, "status": "forwarded"}) + "\n")
+        self.assertFalse(check([card("one")])["passed"])
+        log.write_text(json.dumps({"session": own, "tool": "query_code", "arguments": arguments,
+                                   "status": "forwarded", "delivered": False}) + "\n")
+        self.assertFalse(check([card("one"), card("two")])["passed"])
+        self.assertFalse(check([card("one", tool="query_code_extra")])["passed"])
+        self.assertFalse(check([card("one", server="bifrost-spoof")])["passed"])
+        rollout.write_text(json.dumps({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "McpToolCall", "id": "done", "server": "bifrost", "tool": "query_code"}}}) + "\n")
+        self.assertTrue(check([card("done", status="completed")])["passed"])
+        self.assertFalse(check([card("done", status="completed"), card("one")])["passed"])
+
+    def test_real_manifest_selection_and_frozen_inputs(self):
+        manifest = json.loads(manifest_fixture())
+        manifest["diffs"][0]["fix"] = "c" * 40
+        label = {"repo": "mjolnir", "id": "first", "labeller": "primary", "defect_check": "confirmed",
+                 "relation_bug": True, "decisive_sets": [{"facts": [{"claim": "fact", "sites": ["x:1"], "in_diff": False}]}]}
+        snapshot = json.dumps(label, sort_keys=True) + "\n"
+        (self.root / "labels-snapshot.jsonl").write_text(snapshot)
+        manifest["input_paths"] = {"labels_snapshot": "labels-snapshot.jsonl"}
+        manifest["inputs"]["labels_snapshot_sha256"] = pilot.digest(snapshot.encode())
+        template, selected, output = (self.root / name for name in ("template.json", "selected.json", "out.json"))
+        template.write_text(json.dumps(manifest))
+        selected.write_text(json.dumps([manifest["diffs"][0]["key"]]))
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps({"result": {"tools": [{"name": name} for name in pilot.BIFROST_TOOLS]}}))
+        script = Path(pilot.__file__).parent / "rql_real/make_manifest.py"
+        subprocess.run([sys.executable, str(script), "--template", str(template), "--diff-list", str(selected),
+                        "--binary", "/bin/true", "--catalog", str(catalog), "--version", "test-version", "--output", str(output)], check=True)
+        result = pilot.load_manifest(output.read_bytes())
+        self.assertEqual([row["key"] for row in result["diffs"]], [manifest["diffs"][0]["key"]])
+        self.assertEqual(result["diffs"][0]["replicates"], {"G-real": 1, "R-real": 1})
+        self.assertEqual(result["inputs"]["bifrost_version"], "test-version")
+        self.assertEqual(result["inputs"]["bifrost_binary_sha256"], hashlib.sha256(Path("/bin/true").read_bytes()).hexdigest())
+        prompt = pilot.prompt_set("reference", None)["R-real"]
+        self.assertIn("except through the `bifrost` tools", prompt)
+        self.assertIn((pilot.PILOT / "writer-grep.md").read_text().strip(), prompt)
+        self.assertNotIn("Documented RQL reference", prompt)
+        control = pilot.prompt_set("reference", None)["G-real"]
+        self.assertIn("You have no query tool; gather these relations with grep and file reads.", control)
+        self.assertIn("callers across files", control)
+        self.assertNotIn("query_code", control)
+        self.assertNotIn("bifrost", control.lower())
+        self.assertEqual(result["inputs"]["greal_addendum_sha256"],
+                         pilot.digest((pilot.PILOT / "writer-greal.md").read_bytes()))
+
+    def test_manifest_selects_eligible_only_diff_and_rebases_frozen_inputs(self):
+        import pilot_judge
+        template = pilot.PILOT / "manifest.json"
+        source = json.loads(template.read_text())
+        key = "bifrost-dev/cpp-template-inherited-base-signature"
+        self.assertNotIn(key, {row["key"] for row in source["diffs"]})
+        selected = self.root / "selected.json"
+        selected.write_text(json.dumps([key]))
+        output = self.root / "experiment.json"
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps({"result": {"tools": [{"name": name} for name in pilot.BIFROST_TOOLS]}}))
+        script = Path(pilot.__file__).parent / "rql_real/make_manifest.py"
+        subprocess.run([sys.executable, str(script), "--template", str(template), "--diff-list", str(selected),
+                        "--binary", "/bin/true", "--catalog", str(catalog), "--version", "test", "--output", str(output)], check=True)
+        manifest = pilot.load_manifest(output.read_bytes())
+        self.assertEqual([row["key"] for row in manifest["diffs"]], [key])
+        snapshot = output.with_name("labels-snapshot.jsonl")
+        self.assertEqual(pilot.digest(snapshot.read_bytes()), manifest["inputs"]["labels_snapshot_sha256"])
+        self.assertEqual(set(pilot_judge.load_snapshot(output, manifest)), {key})
+        for name, location in manifest["input_paths"].items():
+            resolved = (output.parent / location).resolve()
+            self.assertTrue(resolved.is_file(), (name, resolved))
+            if name + "_sha256" in manifest["inputs"] and manifest["inputs"][name + "_sha256"]:
+                self.assertEqual(pilot.digest(resolved.read_bytes()), manifest["inputs"][name + "_sha256"])
+
+    def test_real_assignment_binds_key_to_host_owned_session_and_revokes(self):
+        script = Path(pilot.__file__).parent / "rql_real/install-assignment.py"
+        spec = importlib.util.spec_from_file_location("real_assignment_installer", script)
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        transport, authorized = self.root / "transport.json", self.root / "authorized_keys"
+        sid = "a" * 32
+        record = {"session_id": sid, "arm": "R-real", "diff": "mjolnir/test", "intro": "b" * 40,
+                  "base": "c" * 40, "log": str(self.root / "log"), "root": str(self.root / "sealed"),
+                  "cache": str(self.root / "cache"), "binary": "/bin/true",
+                  "binary_sha256": hashlib.sha256(Path("/bin/true").read_bytes()).hexdigest(),
+                  "binary_version": "test", "bifrost_environment": {
+                      "BIFROST_OPEN_SEMANTIC_PACK_BUNDLE": "/host/bundle",
+                      "BIFROST_POLICY_PACK_ROOT": "/host/policies",
+                      "BIFROST_OPEN_PACKS_DISABLE": "1",
+                      "BIFROST_SEMANTIC_PACK_CATALOG": "/host/catalog"}}
+        with unittest.mock.patch.dict(os.environ, {"RQL_TRANSPORT_CONFIG": str(transport),
+                                                   "RQL_AUTHORIZED_KEYS": str(authorized)}):
+            key = installer.host_assignment(record, revoke=False)
+            self.assertIn("PRIVATE KEY", key)
+            host_entry = json.loads(transport.read_text())["sessions"][sid]
+            self.assertEqual(host_entry["root"], record["root"])
+            self.assertEqual(host_entry["bifrost_environment"], record["bifrost_environment"])
+            with unittest.mock.patch.object(sys, "argv", [str(script.with_name("serve.py")), str(transport), sid]), \
+                 unittest.mock.patch("os.execvp", side_effect=RuntimeError("intercepted")) as executed:
+                with self.assertRaisesRegex(RuntimeError, "intercepted"):
+                    runpy.run_path(str(script.with_name("serve.py")), run_name="__main__")
+            argv = executed.call_args.args[1]
+            self.assertEqual(json.loads(argv[argv.index("--bifrost-environment") + 1]), record["bifrost_environment"])
+            self.assertNotIn("systemd-run", argv)
+            self.assertIn("serve-bifrost.sh", authorized.read_text())
+            self.assertIn(sid, authorized.read_text())
+            installer.host_assignment(record, revoke=True)
+            self.assertNotIn(sid, authorized.read_text())
+            self.assertNotIn(sid, json.loads(transport.read_text())["sessions"])
+
+    @unittest.skipUnless(os.environ.get("BIFROST_BINARY"), "set BIFROST_BINARY for real Bifrost admission")
+    def test_real_assignment_seals_and_checks_live_catalog(self):
+        binary = Path(os.environ["BIFROST_BINARY"])
+        repo = self.root / "repo"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, check=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.com")
+        (repo / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
+        (repo / "src").mkdir()
+        source = repo / "src/lib.rs"
+        source.write_text("pub fn first() {}\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        source.write_text("pub fn intro() {}\n")
+        git("commit", "-qam", "intro")
+        intro = git("rev-parse", "HEAD")
+        source.write_text("pub fn later() {}\n")
+        git("commit", "-qam", "fix")
+        fix = git("rev-parse", "HEAD")
+        from rql_real.protocol import mcp_preflight
+        env = dict(os.environ, BIFROST_OPEN_PACKS_OFFLINE="1", BIFROST_SEMANTIC_PACK_DOWNLOAD="off",
+                   BIFROST_CACHE_DIR=str(self.root / "catalog-cache"))
+        replies = mcp_preflight([str(binary), "--root", str(repo), "--mcp", "extended|symbol|diff"], env=env)
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps({"result": replies[2]}))
+        args = SimpleNamespace(mjolnir_clone=repo, bifrost_clone=repo, run_root=self.root / "run",
+                               bifrost_binary=binary, bifrost_catalog=catalog, bifrost_version="test")
+        diff = {"repo":"mjolnir", "id":"test", "intro":intro, "base":base, "fix":fix}
+        from rql_real import seal
+        final = args.run_root / "sealed/mjolnir/test"
+        marker = final.with_name(final.name + ".ready")
+        with unittest.mock.patch.object(seal, "prewarm", side_effect=RuntimeError("prewarm failed")):
+            with self.assertRaisesRegex(RuntimeError, "prewarm failed"):
+                pilot.real_assignment(args, diff)
+        self.assertTrue(final.exists())
+        self.assertFalse(marker.exists())
+        stale = final.parent / "test.sealing-stale"
+        stale.mkdir()
+        (stale / "partial").write_text("abandoned")
+        with unittest.mock.patch.object(seal, "prewarm", wraps=seal.prewarm) as warmed:
+            identity = pilot.real_assignment(args, diff)
+            self.assertFalse(stale.exists())
+            self.assertEqual(identity["sealed_tree_sha"], git("rev-parse", intro + "^{tree}"))
+            self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
+                                               capture_output=True).returncode, 0)
+            self.assertEqual(warmed.call_count, 1)
+            self.assertEqual(warmed.call_args.args[0], final)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(json.loads(marker.read_text())["base"], base)
+            self.assertEqual(subprocess.check_output(["git", "-C", str(final), "status", "--porcelain",
+                                                      "--untracked-files=all", "--ignored"], text=True), "")
+            self.assertEqual(list((final / ".git").rglob("*.lock")), [])
+            self.assertEqual(pilot.real_assignment(args, diff), identity)
+            self.assertEqual(warmed.call_count, 1)
+            stale_marker = json.loads(marker.read_text())
+            stale_marker['base'] = 'stale-base'
+            marker.write_text(json.dumps(stale_marker))
+            pilot.real_assignment(args, diff)
+            self.assertEqual(warmed.call_count, 2)
+            with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_MARKER_CHANGE": "changed"}):
+                pilot.real_assignment(args, diff)
+            self.assertEqual(warmed.call_count, 3)
+
+    def test_catalog_handshake_keeps_stdin_open_until_large_reply(self):
+        from rql_real.protocol import mcp_preflight
+        fake = self.root / "delayed-catalog"
+        fake.write_text("""#!/usr/bin/env python3
+import json, select, sys, time
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') == 'notifications/initialized':
+        continue
+    if m.get('method') == 'tools/list':
+        time.sleep(.1)
+        poller = select.poll()
+        poller.register(sys.stdin, select.POLLHUP)
+        if any(event & select.POLLHUP for _, event in poller.poll(0)):
+            sys.exit(42)
+        result = {'tools': [{'name': 'query_code', 'description': 'x' * 131072}]}
+    elif m.get('method') == 'initialize':
+        result = {'serverInfo': {'name': 'fake'}}
+    else:
+        result = {}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': result}), flush=True)
+""")
+        fake.chmod(0o755)
+        replies = mcp_preflight([str(fake)])
+        self.assertEqual(len(replies[2]['tools'][0]['description']), 131072)
+
+    def test_real_preflight_waits_for_proxy_readiness_and_times_out(self):
+        real = Path(pilot.__file__).parent / "rql_real"
+        sys.path.insert(0, str(real))
+        try:
+            spec = importlib.util.spec_from_file_location("real_preflight_client", real / "client.py")
+            client = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(client)
+        finally:
+            sys.path.remove(str(real))
+        client.READINESS_SECONDS = .5
+        fake = self.root / "fake-bifrost"
+        fake.write_text("""#!/usr/bin/env python3
+import json, os, select, sys
+count = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    method, ident = m.get('method'), m.get('id')
+    if method == 'initialize':
+        result = {'serverInfo': {'name': 'bifrost'}}
+    elif method == 'ping':
+        result = {}
+    elif method == 'tools/list':
+        poller = select.poll()
+        poller.register(sys.stdin, select.POLLHUP)
+        if any(event & select.POLLHUP for _, event in poller.poll(0)):
+            sys.exit(42)
+        result = {'tools': [{'name': name, 'description': 'x' * 5000}
+                            for name in json.loads(os.environ['BIFROST_TEST_TOOLS'])]}
+    elif method == 'tools/call':
+        count += 1
+        if os.environ['BIFROST_TEST_MODE'] == 'never':
+            continue
+        result = {'structuredContent': {'results': []}}
+    else:
+        continue
+    print(json.dumps({'jsonrpc': '2.0', 'id': ident, 'result': result}), flush=True)
+""")
+        fake.chmod(0o755)
+        command = [sys.executable, '-B', str(real / 'proxy.py'), '--binary', str(fake),
+                   '--root', str(self.root), '--cache', str(self.root / 'cache'), '--log', str(self.root / 'log'),
+                   '--session', 'test', '--diff', 'test', '--base', 'base', '--intro', 'intro',
+                   '--binary-sha256', 'test', '--binary-version', 'test']
+        with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "BIFROST_TEST_MODE": "ready"}):
+            self.assertEqual(set(client.preflight(command, sorted(client.TOOLS))), client.TOOLS)
+        with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "BIFROST_TEST_MODE": "never"}):
+            with self.assertRaisesRegex(ValueError, "readiness probe timed out before writer admission"):
+                client.preflight(command, sorted(client.TOOLS))
 
 
 if __name__ == "__main__":

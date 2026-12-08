@@ -8,6 +8,14 @@ import driver
 
 
 class DriverRecovery(unittest.TestCase):
+    def test_inventory_detects_alternate_path_change(self):
+        before = {"alternates": True, "alternate_paths": ["/one"], "commits": [], "refs": []}
+        after = {**before, "alternate_paths": ["/two"]}
+        problems, _ = driver.compare_inventories(before, after)
+        self.assertTrue(any("alternate_paths changed" in item for item in problems))
+        old = {key: value for key, value in before.items() if key != "alternate_paths"}
+        self.assertEqual(driver.compare_inventories(old, after)[0], [])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
