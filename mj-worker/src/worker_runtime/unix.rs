@@ -6949,6 +6949,13 @@ mod preparation_tests {
                         .version(),
                 },
             },
+            RelayRequest::ProjectMemoryTransfer {
+                action: mj_core::relay::ProjectMemoryTransferAction::BeginTurnManifest {
+                    absorbed: None,
+                    head_version: mj_core::project_memory::ProjectMemorySnapshot::default()
+                        .version(),
+                },
+            },
             RelayRequest::PollSubagentQueue {
                 acknowledged: Some(1),
             },
@@ -6987,6 +6994,10 @@ mod preparation_tests {
                 transfer_id: 1,
                 offset: 0,
                 chunk: String::new(),
+            },
+            Action::ReadTurnBlobs {
+                id: "id".into(),
+                digests: Vec::new(),
             },
             Action::Abort { transfer_id: 1 },
         ] {

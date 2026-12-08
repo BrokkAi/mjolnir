@@ -5014,6 +5014,8 @@ async fn pull_only_turn_sync_absorbs_handout_before_delivery() {
     let bytes = serde_json::to_vec(&wire).unwrap();
     let (controller, worker) = tokio::io::duplex(16384);
     let mut client = duplex_relay_client(controller, SESSION_ID);
+    // A worker older than the delta protocol still takes the whole-tree path.
+    client.protocol_version = mj_core::relay::RELAY_PROJECT_MEMORY_DELTA_PROTOCOL - 1;
     let peer_root = root.clone();
     let peer = mj_core::runtime::spawn(async move {
         let (reader, mut writer) = tokio::io::split(worker);
@@ -5068,7 +5070,7 @@ async fn pull_only_turn_sync_absorbs_handout_before_delivery() {
             };
             let response = RelayResponseEnvelope {
                 request_id: request.request_id,
-                protocol_version: RELAY_PROTOCOL_VERSION,
+                protocol_version: request.protocol_version,
                 body: RelayResponseBody::Ok {
                     payload: RelayResponsePayload::ProjectMemoryTransfer { result: reply },
                 },
@@ -5100,42 +5102,52 @@ async fn project_memory_fence_refuses_busy_snapshot() {
     use mj_core::relay::{
         ProjectMemoryTransferAction as Action, ProjectMemoryTransferResult as Reply,
     };
-    let (controller, worker) = tokio::io::duplex(8192);
-    let mut client = duplex_relay_client(controller, SESSION_ID);
-    let peer = mj_core::runtime::spawn(async move {
-        let (reader, mut writer) = tokio::io::split(worker);
-        let mut lines = BufReader::new(reader).lines();
-        let request: RelayRequestEnvelope =
-            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        assert!(matches!(
-            request.request,
-            RelayRequest::ProjectMemoryTransfer {
-                action: Action::BeginTurnSnapshot { .. }
+    for delta in [false, true] {
+        let (controller, worker) = tokio::io::duplex(8192);
+        let mut client = duplex_relay_client(controller, SESSION_ID);
+        if !delta {
+            client.protocol_version = mj_core::relay::RELAY_PROJECT_MEMORY_DELTA_PROTOCOL - 1;
+        }
+        let peer = mj_core::runtime::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(worker);
+            let mut lines = BufReader::new(reader).lines();
+            let request: RelayRequestEnvelope =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            // A delta worker fences with a manifest, which skips serializing
+            // both whole trees only to discard them.
+            match request.request {
+                RelayRequest::ProjectMemoryTransfer {
+                    action: Action::BeginTurnManifest { .. },
+                } => assert!(delta),
+                RelayRequest::ProjectMemoryTransfer {
+                    action: Action::BeginTurnSnapshot { .. },
+                } => assert!(!delta),
+                other => panic!("unexpected request {other:?}"),
             }
-        ));
-        let response = RelayResponseEnvelope {
-            request_id: request.request_id,
-            protocol_version: RELAY_PROTOCOL_VERSION,
-            body: RelayResponseBody::Ok {
-                payload: RelayResponsePayload::ProjectMemoryTransfer {
-                    result: Reply::Busy,
+            let response = RelayResponseEnvelope {
+                request_id: request.request_id,
+                protocol_version: request.protocol_version,
+                body: RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::ProjectMemoryTransfer {
+                        result: Reply::Busy,
+                    },
                 },
-            },
-        };
-        let mut frame = serde_json::to_vec(&response).unwrap();
-        frame.push(b'\n');
-        writer.write_all(&frame).await.unwrap();
-    });
-    let error = client
-        .fence_project_memory_snapshot(
-            Some("absorbed".into()),
-            mj_core::project_memory::ProjectMemorySnapshot::default().version(),
-            &tokio_util::sync::CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("busy"));
-    peer.await.unwrap();
+            };
+            let mut frame = serde_json::to_vec(&response).unwrap();
+            frame.push(b'\n');
+            writer.write_all(&frame).await.unwrap();
+        });
+        let error = client
+            .fence_project_memory_snapshot(
+                Some("absorbed".into()),
+                mj_core::project_memory::ProjectMemorySnapshot::default().version(),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("busy"));
+        peer.await.unwrap();
+    }
 }
 
 // Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
@@ -8428,4 +8440,220 @@ async fn request_quiescence_waits_past_the_ordinary_rpc_timeout() {
     assert!(matches!(reply, RelayResponsePayload::QuiesceAccepted));
     assert!(client.abandoned.is_none());
     peer.await.unwrap();
+}
+
+/// A worker that serves `ReadTurnBlobs` from `contents`, optionally lying.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlobPeer {
+    Honest,
+    Tampers,
+    Omits,
+}
+
+/// Serve every `ReadTurnBlobs` request until the client hangs up. Returns the
+/// number of digests and the frame size of each request it saw.
+fn serve_turn_blobs(
+    worker: tokio::io::DuplexStream,
+    contents: std::collections::HashMap<String, String>,
+    behaviour: BlobPeer,
+) -> mj_core::runtime::JoinHandle<Vec<(usize, usize)>> {
+    use mj_core::relay::{
+        ProjectMemoryBlobBatch, ProjectMemoryTransferAction as Action,
+        ProjectMemoryTransferResult as Reply, encode_gzip_json,
+    };
+    mj_core::runtime::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(worker);
+        let mut lines = BufReader::new(reader);
+        let mut served = Vec::new();
+        let mut active: Option<Vec<u8>> = None;
+        loop {
+            let mut line = String::new();
+            if lines.read_line(&mut line).await.unwrap() == 0 {
+                return served;
+            }
+            let request: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+            let RelayRequest::ProjectMemoryTransfer { action } = request.request else {
+                panic!("unexpected request");
+            };
+            let result = match action {
+                Action::ReadTurnBlobs { digests, .. } => {
+                    served.push((digests.len(), line.len()));
+                    let mut blobs = digests
+                        .iter()
+                        .map(|digest| (digest.clone(), contents[digest].clone()))
+                        .collect::<std::collections::BTreeMap<_, _>>();
+                    match behaviour {
+                        BlobPeer::Honest => {}
+                        BlobPeer::Tampers => {
+                            blobs.values_mut().next().unwrap().push_str(" tampered");
+                        }
+                        BlobPeer::Omits => {
+                            blobs.pop_first();
+                        }
+                    }
+                    let bytes = encode_gzip_json(&ProjectMemoryBlobBatch { blobs }).unwrap();
+                    let total_bytes = bytes.len() as u64;
+                    active = Some(bytes);
+                    Reply::SnapshotStarted {
+                        transfer_id: 1,
+                        total_bytes,
+                    }
+                }
+                Action::ReadSnapshotPage { offset, .. } => {
+                    let bytes = active.as_ref().unwrap();
+                    let capacity = mj_core::relay::project_memory_transfer_response_chunk_bytes(
+                        request.protocol_version,
+                        &request.request_id,
+                    )
+                    .unwrap();
+                    let start = offset as usize;
+                    let end = (start + capacity).min(bytes.len());
+                    Reply::SnapshotPage {
+                        transfer_id: 1,
+                        offset,
+                        next_offset: end as u64,
+                        complete: end == bytes.len(),
+                        chunk: BASE64.encode(&bytes[start..end]),
+                    }
+                }
+                other => panic!("unexpected action {other:?}"),
+            };
+            let mut frame = serde_json::to_vec(&RelayResponseEnvelope {
+                request_id: request.request_id,
+                protocol_version: request.protocol_version,
+                body: RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::ProjectMemoryTransfer { result },
+                },
+            })
+            .unwrap();
+            frame.push(b'\n');
+            writer.write_all(&frame).await.unwrap();
+        }
+    })
+}
+
+#[tokio::test]
+async fn turn_blob_requests_split_at_the_relay_frame_budget_and_verify_every_reply() {
+    use mj_core::project_memory::file_content_digest;
+    let client_request_id = |client: &RelayClient| client.request_id_for(u64::MAX);
+
+    let (controller, worker) = tokio::io::duplex(1 << 20);
+    let mut client = duplex_relay_client(controller, SESSION_ID);
+    let per_frame = mj_core::relay::project_memory_read_blobs_max_digests(
+        client.protocol_version,
+        &client_request_id(&client),
+        "handout",
+    )
+    .unwrap();
+    // One more request than fits a frame, so the digest list must split.
+    let wanted = per_frame + 3;
+    let contents = (0..wanted)
+        .map(|index| {
+            let text = format!("memory note {index}");
+            (file_content_digest(&text), text)
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let digests = contents.keys().cloned().collect::<Vec<_>>();
+    let peer = serve_turn_blobs(worker, contents.clone(), BlobPeer::Honest);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let blobs = client
+        .read_project_memory_turn_blobs("handout", &digests, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(blobs.len(), wanted);
+    assert!(blobs.iter().all(|(digest, text)| contents[digest] == *text));
+    drop(client);
+    let served = peer.await.unwrap();
+    assert_eq!(
+        served
+            .iter()
+            .map(|(digests, _)| *digests)
+            .collect::<Vec<_>>(),
+        vec![per_frame, 3]
+    );
+    assert!(
+        served
+            .iter()
+            .all(|(_, frame)| *frame <= mj_core::relay::MAX_FRAME_BYTES)
+    );
+    assert!(served[0].1 > mj_core::relay::MAX_FRAME_BYTES - 100);
+
+    // Asking for nothing asks the worker nothing.
+    let (controller, worker) = tokio::io::duplex(4096);
+    let mut client = duplex_relay_client(controller, SESSION_ID);
+    let peer = serve_turn_blobs(worker, Default::default(), BlobPeer::Honest);
+    assert!(
+        client
+            .read_project_memory_turn_blobs("handout", &[], &cancel)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(client);
+    assert!(peer.await.unwrap().is_empty());
+
+    // A worker that alters or drops a requested content is not believed.
+    for (behaviour, message) in [
+        (BlobPeer::Tampers, "does not match its digest"),
+        (BlobPeer::Omits, "omitted requested project-memory content"),
+    ] {
+        let (controller, worker) = tokio::io::duplex(1 << 16);
+        let mut client = duplex_relay_client(controller, SESSION_ID);
+        let text = "memory note".to_owned();
+        let digests = vec![file_content_digest(&text), file_content_digest("second")];
+        let contents = [
+            (digests[0].clone(), text),
+            (digests[1].clone(), "second".to_owned()),
+        ]
+        .into();
+        let peer = serve_turn_blobs(worker, contents, behaviour);
+        let error = client
+            .read_project_memory_turn_blobs("handout", &digests, &cancel)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+        drop(client);
+        peer.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_protocol_109_worker_is_never_sent_a_delta_request() {
+    let (controller, worker) = tokio::io::duplex(4096);
+    let mut client = crate::worker_client::test_fixtures::duplex_relay_client_at(
+        controller,
+        SESSION_ID,
+        mj_core::relay::RELAY_PROJECT_MEMORY_DELTA_PROTOCOL - 1,
+    );
+    assert!(!client.supports_project_memory_delta());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let version = mj_core::project_memory::ProjectMemorySnapshot::default().version();
+    let error = client
+        .project_memory_turn_manifest(None, version.clone(), &cancel)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("protocol"), "{error:#}");
+    let digest = mj_core::project_memory::file_content_digest("x");
+    client
+        .read_project_memory_turn_blobs("handout", &[digest], &cancel)
+        .await
+        .unwrap_err();
+    client
+        .deliver_project_memory_delta(
+            "handout".into(),
+            mj_core::relay::ProjectMemoryDeliverDelta {
+                manifest: Default::default(),
+                blobs: Default::default(),
+            },
+            version,
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+    drop(client);
+    let mut lines = BufReader::new(worker).lines();
+    assert!(
+        lines.next_line().await.unwrap().is_none(),
+        "a request a worker cannot parse was written to it"
+    );
 }

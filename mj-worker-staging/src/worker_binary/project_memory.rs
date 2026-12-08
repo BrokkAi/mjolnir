@@ -98,6 +98,9 @@ pub fn staged_memory_index(seed: &Path) -> Result<Option<String>> {
     mj_core::project_memory::ProjectMemoryStore::new(seed).startup_index()
 }
 
+/// Final entry of a complete seed stream. The target script names the same file.
+const SEED_COMPLETE_MARKER: &str = ".memory-seed-complete";
+
 /// Transfer the seed independently of the profile overlay.
 pub fn install_memory_seed(
     executor: &impl CommandExecutor,
@@ -110,6 +113,13 @@ pub fn install_memory_seed(
 
     let mut archive = tar::Builder::new(Vec::new());
     archive.append_dir_all(".", seed)?;
+    // `tar -x` accepts a stream that ends between entries, so a cut stream
+    // would publish part of the tree. Only a complete stream reaches this last
+    // entry, which the target checks before it publishes.
+    let mut marker = tar::Header::new_gnu();
+    marker.set_size(0);
+    marker.set_mode(0o600);
+    archive.append_data(&mut marker, SEED_COMPLETE_MARKER, std::io::empty())?;
     let bytes = archive.into_inner()?;
     let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nonce = SystemTime::now()
@@ -164,6 +174,11 @@ mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 tar -xf - -C "$tmp"
+if [ ! -e "$tmp/.memory-seed-complete" ]; then
+    echo "the project memory seed stream ended early" >&2
+    exit 1
+fi
+rm -f -- "$tmp/.memory-seed-complete"
 rm -rf -- "$1"
 mv -- "$tmp" "$1"
 trap - EXIT HUP INT TERM"#
@@ -447,10 +462,53 @@ mod tests {
         }
     }
 
-    /// Records the command a seed install would run, as an SSH target sees it.
-    struct RecordedSeed(Mutex<Option<CommandSpec>>);
+    /// An SSH target whose `ssh` is a shim that records the bytes it receives
+    /// on the wire, then runs the remote command line in a local shell, as the
+    /// remote side would. A `keep` file holding a byte count cuts the wire there.
+    struct ShimSsh {
+        directory: tempfile::TempDir,
+    }
 
-    impl CommandExecutor for RecordedSeed {
+    static SSH_SHARING: Mutex<()> = Mutex::new(());
+
+    impl ShimSsh {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+for last; do :; done
+# The stream is not sent until the remote command prints its start marker, so
+# the remote command must run while stdin is still being read.
+if [ -s "$dir/keep" ]; then
+  head -c "$(cat "$dir/keep")" | sh -c "$last"
+else
+  tee "$dir/wire" | sh -c "$last"
+fi
+"#;
+            let path = directory.path().join("ssh");
+            std::fs::write(&path, script).unwrap();
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self { directory }
+        }
+
+        fn locator(session: &str) -> targets::TargetLocator {
+            targets::TargetLocator::SshBare {
+                worker_id: None,
+                ssh: targets::SshTarget {
+                    destination: "fake-host".into(),
+                    ssh_args: Vec::new(),
+                },
+                workspace: format!("/srv/mj/{session}"),
+            }
+        }
+
+        fn wire(&self) -> Vec<u8> {
+            std::fs::read(self.directory.path().join("wire")).unwrap()
+        }
+    }
+
+    impl CommandExecutor for ShimSsh {
         fn execute(&self, _: &CommandSpec) -> Result<targets::CommandOutput> {
             unreachable!("the seed install streams stdin")
         }
@@ -462,14 +520,15 @@ mod tests {
         fn execute_with_stdin_without_deadline(
             &self,
             command: &CommandSpec,
-            _: &mut (dyn Read + Send),
+            input: &mut (dyn Read + Send),
         ) -> Result<targets::CommandOutput> {
-            *self.0.lock().unwrap() = Some(command.clone());
-            Ok(targets::CommandOutput {
-                status: 0,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })
+            let mut command = command.clone();
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env.insert(
+                "PATH".into(),
+                format!("{}:{path}", self.directory.path().display()),
+            );
+            targets::ProcessExecutor.execute_with_stdin(&command, input)
         }
 
         fn cancellation_requested_without_deadline(&self) -> bool {
@@ -481,35 +540,120 @@ mod tests {
         }
     }
 
+    /// Every file under `root`, by relative path.
+    fn files_under(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(
+            root: &Path,
+            directory: &Path,
+            files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+        ) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, files);
+                } else {
+                    files.insert(
+                        path.strip_prefix(root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                        std::fs::read(&path).unwrap(),
+                    );
+                }
+            }
+        }
+        let mut files = Default::default();
+        walk(root, root, &mut files);
+        files
+    }
+
     #[test]
-    fn install_memory_seed_gzips_its_stream_over_ssh() {
+    fn install_memory_seed_gzips_a_large_seed_over_ssh_and_fails_closed_on_a_cut_stream() {
         const SESSION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let ssh = || targets::SshTarget {
-            destination: "user@example.test".into(),
-            ssh_args: Vec::new(),
-        };
+        let _sharing = SSH_SHARING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        targets::set_ssh_connection_sharing_for_test(Some(targets::SshSharingForTest::Disabled));
+        let _restore = RestoreSharing;
+
         let temp = tempfile::tempdir().unwrap();
         let seed = temp.path().join("source");
-        std::fs::create_dir_all(&seed).unwrap();
-        std::fs::write(seed.join("note.md"), "x").unwrap();
-        for locator in [
-            targets::TargetLocator::SshBare {
-                worker_id: None,
-                ssh: ssh(),
-                workspace: format!("/srv/mj/{SESSION}"),
-            },
-            targets::TargetLocator::SshPodman {
-                borrowed_from: None,
-                ssh: ssh(),
-                container_id: "a".repeat(64),
-                workspace_storage: Default::default(),
-            },
-        ] {
-            let executor = RecordedSeed(Mutex::new(None));
-            install_memory_seed(&executor, &locator, SESSION, &seed, Path::new("/d/seed")).unwrap();
-            let command = executor.0.lock().unwrap().take().unwrap();
-            assert!(command.ssh_gzip_stdin, "{locator:?}");
-            assert!(command.ssh_session.is_some(), "{locator:?}");
+        std::fs::create_dir_all(seed.join("notes")).unwrap();
+        for index in 0..12 {
+            std::fs::write(
+                seed.join(format!("note-{index}.md")),
+                format!("memory note {index} about the build\n").repeat(800),
+            )
+            .unwrap();
+        }
+        std::fs::write(seed.join("notes/with space.md"), "spaced\n".repeat(900)).unwrap();
+
+        // A destination with spaces in its path, holding an older seed.
+        let parent = temp.path().join("profile dir/projects/replica space");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("old.md"), "old").unwrap();
+        let locator = ShimSsh::locator(SESSION);
+        let ssh = ShimSsh::new();
+
+        // The stream crosses the wire compressed and extracts exactly.
+        install_memory_seed(&ssh, &locator, SESSION, &seed, &destination).unwrap();
+        let wire = ssh.wire();
+        assert_eq!(&wire[..2], &[0x1f, 0x8b], "the wire is gzip");
+        let mut inflated = Vec::new();
+        flate2::read::GzDecoder::new(wire.as_slice())
+            .read_to_end(&mut inflated)
+            .unwrap();
+        assert!(inflated.len() > 256 * 1024, "{}", inflated.len());
+        assert!(
+            wire.len() < inflated.len() / 4,
+            "wire {} bytes for a {} byte tar",
+            wire.len(),
+            inflated.len()
+        );
+        let entries = tar::Archive::new(inflated.as_slice())
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(entries.last().unwrap(), SEED_COMPLETE_MARKER);
+        assert_eq!(files_under(&destination), files_under(&seed));
+        assert!(staging_names(&parent).is_empty());
+
+        // A stream cut short is an error and publishes nothing: the previous
+        // seed stays and no staging directory is left behind.
+        std::fs::write(destination.join("kept.md"), "kept").unwrap();
+        std::fs::write(
+            ssh.directory.path().join("keep"),
+            (wire.len() / 2).to_string(),
+        )
+        .unwrap();
+        install_memory_seed(&ssh, &locator, SESSION, &seed, &destination)
+            .expect_err("a truncated gzip stream must fail the install");
+        let mut expected = files_under(&seed);
+        expected.insert("kept.md".into(), b"kept".to_vec());
+        let remaining = files_under(&destination);
+        assert_eq!(
+            remaining.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        );
+        assert!(remaining == expected, "a surviving file changed");
+        assert!(staging_names(&parent).is_empty());
+    }
+
+    /// Restores connection sharing resolution when dropped.
+    struct RestoreSharing;
+
+    impl Drop for RestoreSharing {
+        fn drop(&mut self) {
+            targets::set_ssh_connection_sharing_for_test(None);
         }
     }
 

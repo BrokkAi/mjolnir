@@ -7,10 +7,13 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::elicitation::ElicitationResponse;
-use crate::project_memory::{ProjectMemorySnapshot, ReplicaReplaceOutcome, TreeVersion};
+use crate::project_memory::{
+    ProjectMemoryManifest, ProjectMemorySnapshot, ReplicaReplaceOutcome, TreeVersion,
+};
 
 use super::snapshot::{RelayCommand, RelayEvent, RelayOperationalState};
 use super::{
@@ -215,6 +218,46 @@ pub struct ProjectMemoryTurnSnapshot {
     pub tree: ProjectMemoryWireTree,
 }
 
+/// The manifests of a turn snapshot (protocol 110). `tree` is `None` when the
+/// replica equals `base`, so a worker that made no edits sends one manifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMemoryTurnManifest {
+    pub id: String,
+    pub base: ProjectMemoryManifest,
+    pub tree: Option<ProjectMemoryManifest>,
+}
+
+/// File contents keyed by their SHA-256 digest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMemoryBlobBatch {
+    pub blobs: std::collections::BTreeMap<String, String>,
+}
+
+/// The merged tree as a manifest, with only the contents the worker does not
+/// already hold from its frozen snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMemoryDeliverDelta {
+    pub manifest: ProjectMemoryManifest,
+    pub blobs: std::collections::BTreeMap<String, String>,
+}
+
+/// Serialize `value` as gzip-compressed JSON bytes. Run on a blocking thread.
+pub fn encode_gzip_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    serde_json::to_writer(&mut encoder, value).context("compress project-memory transfer")?;
+    encoder.finish().context("finish project-memory gzip")
+}
+
+/// Inverse of [`encode_gzip_json`]. Run on a blocking thread; expansion has no
+/// size cap because both endpoints are trusted mj processes.
+pub fn decode_gzip_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_reader(flate2::read::GzDecoder::new(bytes))
+        .context("decompress project-memory transfer")
+}
+
 impl ProjectMemoryWireSnapshot {
     pub fn encode(
         baseline: ProjectMemorySnapshot,
@@ -250,6 +293,17 @@ pub enum ProjectMemoryTransferAction {
         absorbed: Option<String>,
         head_version: TreeVersion,
     },
+    /// Protocol 110: [`BeginTurnSnapshot`](Self::BeginTurnSnapshot) answered
+    /// with a [`ProjectMemoryTurnManifest`] instead of both trees.
+    BeginTurnManifest {
+        absorbed: Option<String>,
+        head_version: TreeVersion,
+    },
+    /// Protocol 110: contents of the frozen turn snapshot, by digest.
+    ReadTurnBlobs {
+        id: String,
+        digests: Vec<String>,
+    },
     ReadSnapshotPage {
         transfer_id: u64,
         offset: u64,
@@ -281,8 +335,18 @@ pub enum ProjectMemoryTransferAction {
 )]
 pub enum ProjectMemoryUploadKind {
     InstallSnapshot,
-    ReplaceTree { expected_replica: TreeVersion },
-    Deliver { id: String, version: TreeVersion },
+    ReplaceTree {
+        expected_replica: TreeVersion,
+    },
+    Deliver {
+        id: String,
+        version: TreeVersion,
+    },
+    /// Protocol 110: the upload is a [`ProjectMemoryDeliverDelta`].
+    DeliverDelta {
+        id: String,
+        version: TreeVersion,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +457,37 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
         "snapshot transfer envelope leaves no room for a chunk"
     );
     Ok(capacity)
+}
+
+/// Most digests a protocol-110 `ReadTurnBlobs` request can carry, from the
+/// exact serialized envelope overhead and the frame budget. Each digest adds
+/// 64 characters, two quotes and a comma.
+pub fn project_memory_read_blobs_max_digests(
+    protocol_version: u32,
+    request_id: &str,
+    handout_id: &str,
+) -> Result<usize> {
+    const DIGEST_BYTES: usize = 64 + 3;
+    let envelope = RelayRequestEnvelope {
+        request_id: request_id.to_owned(),
+        protocol_version,
+        request: RelayRequest::ProjectMemoryTransfer {
+            action: ProjectMemoryTransferAction::ReadTurnBlobs {
+                id: handout_id.to_owned(),
+                digests: Vec::new(),
+            },
+        },
+    };
+    let overhead = serde_json::to_vec(&envelope)?.len().saturating_add(1);
+    let max = MAX_FRAME_BYTES
+        .checked_sub(overhead)
+        .context("blob request envelope exceeds relay frame budget")?
+        / DIGEST_BYTES;
+    anyhow::ensure!(
+        max >= 1,
+        "blob request envelope leaves no room for a digest"
+    );
+    Ok(max)
 }
 
 /// A request on the new controller-to-relay boundary. ACP payloads remain ACP
@@ -1018,6 +1113,15 @@ impl RelayRequest {
             }
             Self::ProjectMemorySnapshot | Self::InstallProjectMemorySnapshot { .. } => 4,
             Self::ReplaceProjectMemoryTree { .. } => super::RELAY_PROJECT_MEMORY_REPLACE_PROTOCOL,
+            Self::ProjectMemoryTransfer {
+                action:
+                    ProjectMemoryTransferAction::BeginTurnManifest { .. }
+                    | ProjectMemoryTransferAction::ReadTurnBlobs { .. }
+                    | ProjectMemoryTransferAction::BeginUpload {
+                        kind: ProjectMemoryUploadKind::DeliverDelta { .. },
+                        ..
+                    },
+            } => super::RELAY_PROJECT_MEMORY_DELTA_PROTOCOL,
             Self::ProjectMemoryTransfer {
                 action:
                     ProjectMemoryTransferAction::BeginTurnSnapshot { .. }
@@ -2209,5 +2313,103 @@ mod stacked_review_protocol_tests {
                 .get("stacked")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod project_memory_delta_tests {
+    use super::*;
+
+    #[test]
+    fn delta_transfer_requests_need_protocol_110_and_blob_requests_fill_exactly_one_frame() {
+        use super::super::{
+            RELAY_PROJECT_MEMORY_DELTA_PROTOCOL as DELTA, RELAY_PROJECT_MEMORY_TURN_SYNC_PROTOCOL,
+        };
+        let transfer = |action| RelayRequest::ProjectMemoryTransfer { action };
+        let version = TreeVersion("v".into());
+        for delta in [
+            transfer(ProjectMemoryTransferAction::BeginTurnManifest {
+                absorbed: None,
+                head_version: version.clone(),
+            }),
+            transfer(ProjectMemoryTransferAction::ReadTurnBlobs {
+                id: "h".into(),
+                digests: Vec::new(),
+            }),
+            transfer(ProjectMemoryTransferAction::BeginUpload {
+                kind: ProjectMemoryUploadKind::DeliverDelta {
+                    id: "h".into(),
+                    version: version.clone(),
+                },
+                total_bytes: 0,
+            }),
+        ] {
+            assert_eq!(delta.minimum_protocol(), DELTA);
+            assert!(!delta.supported_at(DELTA - 1));
+            assert!(delta.supported_at(DELTA));
+        }
+        // The whole-tree turn sync older workers speak keeps its version.
+        for legacy in [
+            transfer(ProjectMemoryTransferAction::BeginTurnSnapshot {
+                absorbed: None,
+                head_version: version.clone(),
+            }),
+            transfer(ProjectMemoryTransferAction::BeginUpload {
+                kind: ProjectMemoryUploadKind::Deliver {
+                    id: "h".into(),
+                    version,
+                },
+                total_bytes: 0,
+            }),
+        ] {
+            assert_eq!(
+                legacy.minimum_protocol(),
+                RELAY_PROJECT_MEMORY_TURN_SYNC_PROTOCOL
+            );
+        }
+
+        let (request_id, handout) = ("relay-0123456789abcdef-18446744073709551615", "handout-1");
+        let most = project_memory_read_blobs_max_digests(DELTA, request_id, handout).unwrap();
+        assert!(most > 1000, "{most}");
+        let frame_with = |count: usize| {
+            let digest = "f".repeat(64);
+            let envelope = RelayRequestEnvelope {
+                request_id: request_id.into(),
+                protocol_version: DELTA,
+                request: transfer(ProjectMemoryTransferAction::ReadTurnBlobs {
+                    id: handout.into(),
+                    digests: vec![digest; count],
+                }),
+            };
+            serde_json::to_vec(&envelope).unwrap().len() + 1
+        };
+        assert!(frame_with(most) <= MAX_FRAME_BYTES);
+        assert!(frame_with(most + 1) > MAX_FRAME_BYTES);
+    }
+
+    #[test]
+    fn gzip_json_roundtrips_past_a_pipe_buffer_and_rejects_truncation() {
+        let batch = ProjectMemoryBlobBatch {
+            blobs: (0..64)
+                .map(|index| {
+                    let content = format!("memory note {index}\n").repeat(500);
+                    (
+                        crate::project_memory::file_content_digest(&content),
+                        content,
+                    )
+                })
+                .collect(),
+        };
+        assert!(serde_json::to_vec(&batch).unwrap().len() > 64 * 1024);
+        let bytes = encode_gzip_json(&batch).unwrap();
+        assert!(bytes.len() < serde_json::to_vec(&batch).unwrap().len() / 4);
+        assert_eq!(
+            decode_gzip_json::<ProjectMemoryBlobBatch>(&bytes).unwrap(),
+            batch
+        );
+        decode_gzip_json::<ProjectMemoryBlobBatch>(&bytes[..bytes.len() - 20])
+            .expect_err("a truncated stream must not decode");
+        decode_gzip_json::<ProjectMemoryDeliverDelta>(&bytes)
+            .expect_err("a different shape must not decode");
     }
 }

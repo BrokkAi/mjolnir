@@ -234,6 +234,16 @@ pub(crate) fn duplex_relay_client(
     controller: tokio::io::DuplexStream,
     session_id: &str,
 ) -> RelayClient {
+    duplex_relay_client_at(controller, session_id, RELAY_PROTOCOL_VERSION)
+}
+
+/// A duplex client that negotiated `protocol_version`.
+#[cfg(test)]
+pub(crate) fn duplex_relay_client_at(
+    controller: tokio::io::DuplexStream,
+    session_id: &str,
+    protocol_version: u32,
+) -> RelayClient {
     let (output, input) = tokio::io::split(controller);
     RelayClient {
         bulk_spec: None,
@@ -244,7 +254,7 @@ pub(crate) fn duplex_relay_client(
         abandoned: None,
         next_request: 1,
         connection_nonce: 1,
-        protocol_version: RELAY_PROTOCOL_VERSION,
+        protocol_version,
         session_id: session_id.into(),
         relay_version: "duplex-test-peer".into(),
         worker_build: None,

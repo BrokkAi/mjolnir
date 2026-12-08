@@ -12,9 +12,11 @@ pub(crate) enum QuiescedRequest {
 pub(crate) fn project_memory_transfer_mutates(action: &ProjectMemoryTransferAction) -> bool {
     match action {
         ProjectMemoryTransferAction::CommitUpload { .. }
-        | ProjectMemoryTransferAction::BeginTurnSnapshot { .. } => true,
+        | ProjectMemoryTransferAction::BeginTurnSnapshot { .. }
+        | ProjectMemoryTransferAction::BeginTurnManifest { .. } => true,
         ProjectMemoryTransferAction::BeginSnapshot
         | ProjectMemoryTransferAction::ReadSnapshotPage { .. }
+        | ProjectMemoryTransferAction::ReadTurnBlobs { .. }
         | ProjectMemoryTransferAction::BeginUpload { .. }
         | ProjectMemoryTransferAction::AppendUpload { .. }
         | ProjectMemoryTransferAction::Abort { .. } => false,

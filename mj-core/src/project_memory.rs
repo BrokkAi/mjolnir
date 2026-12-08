@@ -5,7 +5,7 @@
 
 use crate::confined_path::{ConfinedDir, EntryKind, Publish};
 use crate::hex::lower_hex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::fs::OpenOptions;
@@ -94,68 +94,323 @@ pub fn merge_trees(
         .chain(replica.files.keys())
         .cloned()
         .collect::<BTreeSet<_>>();
+    // Whole texts identify themselves, so equality is a text comparison.
+    fn side<'a>(files: &'a BTreeMap<String, String>, path: &str) -> Option<MergeSide<'a>> {
+        files.get(path).map(|text| MergeSide {
+            id: text,
+            text: Some(text),
+        })
+    }
+    merge_paths(
+        paths,
+        |path| {
+            [
+                side(&base.files, path),
+                side(&canonical.files, path),
+                side(&replica.files, path),
+            ]
+        },
+        |path| replica.files.contains_key(path),
+    )
+    .expect("merge_trees supplies the text of every side")
+}
+
+/// One side of a three-way merge at a path. `id` decides whether two sides are
+/// equal: the whole text for an in-memory merge, its digest for a manifest
+/// merge. `text` is needed only for the outcomes that read it.
+#[derive(Clone, Copy)]
+struct MergeSide<'a> {
+    id: &'a str,
+    text: Option<&'a str>,
+}
+
+/// What the three-way rules do with one path. The single source of truth for
+/// both the merge and the choice of which worker contents a merge needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathMerge {
+    /// The canonical side wins (it may be absent, which deletes the path).
+    Canonical,
+    /// The replica side wins (it may be absent).
+    Replica,
+    /// Both sides added the path with different content; the replica wins and
+    /// the file is reported as a conflict.
+    AddAdd,
+    /// All three sides exist and differ: merge line by line.
+    ThreeWay,
+    /// Nothing survives.
+    Absent,
+}
+
+fn decide_path(base: Option<&str>, canonical: Option<&str>, replica: Option<&str>) -> PathMerge {
+    if canonical == replica || base == replica {
+        PathMerge::Canonical
+    } else if base == canonical {
+        PathMerge::Replica
+    } else {
+        match (base, canonical, replica) {
+            (None, Some(_), Some(_)) => PathMerge::AddAdd,
+            (Some(_), None, Some(_)) => PathMerge::Replica,
+            (Some(_), Some(_), None) => PathMerge::Canonical,
+            (Some(_), Some(_), Some(_)) => PathMerge::ThreeWay,
+            // These cases are covered by the unchanged-side rules above.
+            (None, None, None)
+            | (None, None, Some(_))
+            | (None, Some(_), None)
+            | (Some(_), None, None) => PathMerge::Absent,
+        }
+    }
+}
+
+fn merge_paths<'a>(
+    paths: BTreeSet<String>,
+    sides: impl Fn(&str) -> [Option<MergeSide<'a>>; 3],
+    replica_has: impl Fn(&str) -> bool,
+) -> Result<TreeMerge> {
     let mut tree = ProjectMemorySnapshot::default();
     let mut conflicts = Vec::new();
-
     for path in paths {
-        let base_content = base.files.get(&path);
-        let canonical_content = canonical.files.get(&path);
-        let replica_content = replica.files.get(&path);
-        let merged = if canonical_content == replica_content {
-            canonical_content.cloned()
-        } else if base_content == canonical_content {
-            replica_content.cloned()
-        } else if base_content == replica_content {
-            canonical_content.cloned()
-        } else {
-            match (base_content, canonical_content, replica_content) {
-                (None, Some(canonical_text), Some(replica_text)) => {
+        let [base, canonical, replica] = sides(&path);
+        let text = |side: Option<MergeSide<'a>>| -> Result<Option<&'a str>> {
+            side.map(|side| {
+                side.text
+                    .with_context(|| format!("project-memory content for {path} is unavailable"))
+            })
+            .transpose()
+        };
+        let merged = match decide_path(
+            base.map(|side| side.id),
+            canonical.map(|side| side.id),
+            replica.map(|side| side.id),
+        ) {
+            PathMerge::Canonical => text(canonical)?.map(str::to_owned),
+            PathMerge::Replica => text(replica)?.map(str::to_owned),
+            PathMerge::AddAdd => {
+                let (canonical_text, replica_text) = (text(canonical)?, text(replica)?);
+                let (Some(canonical_text), Some(replica_text)) = (canonical_text, replica_text)
+                else {
+                    unreachable!("an add/add path has both sides");
+                };
+                conflicts.push(ConflictedFile {
+                    path: path.clone(),
+                    base: None,
+                    canonical: canonical_text.to_owned(),
+                    replica: replica_text.to_owned(),
+                    replica_wins: replica_text.to_owned(),
+                });
+                Some(replica_text.to_owned())
+            }
+            PathMerge::ThreeWay => {
+                let (Some(base_text), Some(canonical_text), Some(replica_text)) =
+                    (text(base)?, text(canonical)?, text(replica)?)
+                else {
+                    unreachable!("a three-way path has every side");
+                };
+                let (replica_wins, conflicted) =
+                    merge_file_lines(base_text, canonical_text, replica_text);
+                if conflicted {
                     conflicts.push(ConflictedFile {
                         path: path.clone(),
-                        base: None,
-                        canonical: canonical_text.clone(),
-                        replica: replica_text.clone(),
-                        replica_wins: replica_text.clone(),
+                        base: Some(base_text.to_owned()),
+                        canonical: canonical_text.to_owned(),
+                        replica: replica_text.to_owned(),
+                        replica_wins: replica_wins.clone(),
                     });
-                    Some(replica_text.clone())
                 }
-                (Some(_), None, Some(replica_text)) => Some(replica_text.clone()),
-                (Some(_), Some(canonical_text), None) => Some(canonical_text.clone()),
-                (Some(base_text), Some(canonical_text), Some(replica_text)) => {
-                    let (replica_wins, conflicted) =
-                        merge_file_lines(base_text, canonical_text, replica_text);
-                    if conflicted {
-                        conflicts.push(ConflictedFile {
-                            path: path.clone(),
-                            base: Some(base_text.clone()),
-                            canonical: canonical_text.clone(),
-                            replica: replica_text.clone(),
-                            replica_wins: replica_wins.clone(),
-                        });
-                    }
-                    Some(replica_wins)
-                }
-                // These cases are covered by the unchanged-side rules above.
-                (None, None, None)
-                | (None, None, Some(_))
-                | (None, Some(_), None)
-                | (Some(_), None, None) => None,
+                Some(replica_wins)
             }
+            PathMerge::Absent => None,
         };
-
         if let Some(content) = merged.filter(|content| is_memory_document(content)) {
             tree.files.insert(path, content);
         }
     }
+    resolve_path_collisions(&mut tree, replica_has);
+    Ok(TreeMerge { tree, conflicts })
+}
 
-    resolve_path_collisions(&mut tree, replica);
-    TreeMerge { tree, conflicts }
+/// Lowercase SHA-256 of one file's text.
+pub fn file_content_digest(content: &str) -> String {
+    lower_hex(Sha256::digest(content.as_bytes()))
+}
+
+/// Paths of a tree with the digest of each file's content.
+pub type ProjectMemoryManifest = BTreeMap<String, String>;
+
+pub fn validate_file_digest(digest: &str) -> Result<()> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        bail!("project-memory file digest must be 64 lowercase hexadecimal characters");
+    }
+    Ok(())
+}
+
+/// Fail closed on a path a replica could not hold or a malformed digest.
+pub fn validate_manifest(manifest: &ProjectMemoryManifest) -> Result<()> {
+    for (path, digest) in manifest {
+        validate_virtual_path(path)
+            .with_context(|| format!("invalid project-memory manifest path {path:?}"))?;
+        validate_file_digest(digest)
+            .with_context(|| format!("invalid project-memory digest for {path:?}"))?;
+    }
+    Ok(())
+}
+
+/// Version of a manifest, standing in for [`ProjectMemorySnapshot::version`]
+/// where only the manifest is known.
+pub fn manifest_version(manifest: &ProjectMemoryManifest) -> TreeVersion {
+    let mut hash = Sha256::new();
+    hash.update(b"mj-project-memory-manifest-v1\0");
+    hash.update((manifest.len() as u64).to_be_bytes());
+    for (path, digest) in manifest {
+        hash.update((path.len() as u64).to_be_bytes());
+        hash.update(path.as_bytes());
+        hash.update(digest.as_bytes());
+    }
+    TreeVersion(lower_hex(hash.finalize()))
+}
+
+/// Every blob must hash to the digest it is filed under.
+pub fn verify_blob_batch(blobs: &BTreeMap<String, String>) -> Result<()> {
+    for (digest, content) in blobs {
+        validate_file_digest(digest)?;
+        if file_content_digest(content) != *digest {
+            bail!("project-memory blob does not match its digest {digest}");
+        }
+    }
+    Ok(())
+}
+
+/// Rebuild a tree from its manifest and the contents behind its digests.
+pub fn reconstruct_snapshot<'a>(
+    manifest: &ProjectMemoryManifest,
+    lookup: impl Fn(&str) -> Option<&'a str>,
+) -> Result<ProjectMemorySnapshot> {
+    validate_manifest(manifest)?;
+    let mut files = BTreeMap::new();
+    for (path, digest) in manifest {
+        let content = lookup(digest)
+            .with_context(|| format!("project-memory content for {path:?} is missing"))?;
+        files.insert(path.clone(), content.to_owned());
+    }
+    Ok(ProjectMemorySnapshot { files })
+}
+
+impl ProjectMemorySnapshot {
+    pub fn manifest(&self) -> ProjectMemoryManifest {
+        self.files
+            .iter()
+            .map(|(path, content)| (path.clone(), file_content_digest(content)))
+            .collect()
+    }
+
+    /// Distinct file contents keyed by their digest.
+    pub fn content_blobs(&self) -> HashMap<String, String> {
+        self.files
+            .values()
+            .map(|content| (file_content_digest(content), content.clone()))
+            .collect()
+    }
+}
+
+/// The digests of worker-held contents that [`merge_trees_with_manifests`]
+/// reads and that are not in `available`. Never includes a content only the
+/// canonical side or a rule that discards the worker's side would use.
+pub fn missing_turn_merge_digests(
+    base: &ProjectMemoryManifest,
+    canonical: &ProjectMemoryManifest,
+    replica: &ProjectMemoryManifest,
+    available: &HashSet<String>,
+) -> Vec<String> {
+    let mut missing = BTreeSet::new();
+    let mut need = |digest: Option<&String>| {
+        if let Some(digest) = digest
+            && !available.contains(digest)
+        {
+            missing.insert(digest.clone());
+        }
+    };
+    for path in base.keys().chain(canonical.keys()).chain(replica.keys()) {
+        let (b, c, r) = (base.get(path), canonical.get(path), replica.get(path));
+        match decide_path(
+            b.map(String::as_str),
+            c.map(String::as_str),
+            r.map(String::as_str),
+        ) {
+            PathMerge::Replica | PathMerge::AddAdd => need(r),
+            PathMerge::ThreeWay => {
+                need(b);
+                need(r);
+            }
+            PathMerge::Canonical | PathMerge::Absent => {}
+        }
+    }
+    missing.into_iter().collect()
+}
+
+/// [`merge_trees`] where the base and the replica are known by manifest and
+/// only the contents the merge reads are supplied in `blobs`. Contents the
+/// canonical tree holds are found there.
+pub fn merge_trees_with_manifests(
+    base: &ProjectMemoryManifest,
+    canonical: &ProjectMemorySnapshot,
+    canonical_manifest: &ProjectMemoryManifest,
+    replica: &ProjectMemoryManifest,
+    blobs: &HashMap<String, String>,
+) -> Result<TreeMerge> {
+    let canonical_by_digest = canonical_manifest
+        .iter()
+        .filter_map(|(path, digest)| {
+            canonical
+                .files
+                .get(path)
+                .map(|text| (digest.as_str(), text.as_str()))
+        })
+        .collect::<HashMap<_, _>>();
+    let by_digest = |digest: &str| {
+        blobs
+            .get(digest)
+            .map(String::as_str)
+            .or_else(|| canonical_by_digest.get(digest).copied())
+    };
+    let paths = base
+        .keys()
+        .chain(canonical_manifest.keys())
+        .chain(replica.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    fn held<'a>(
+        manifest: &'a ProjectMemoryManifest,
+        path: &str,
+        by_digest: &impl Fn(&str) -> Option<&'a str>,
+    ) -> Option<MergeSide<'a>> {
+        manifest.get(path).map(|digest| MergeSide {
+            id: digest,
+            text: by_digest(digest),
+        })
+    }
+    merge_paths(
+        paths,
+        |path| {
+            [
+                held(base, path, &by_digest),
+                canonical_manifest.get(path).map(|digest| MergeSide {
+                    id: digest,
+                    text: canonical.files.get(path).map(String::as_str),
+                }),
+                held(replica, path, &by_digest),
+            ]
+        },
+        |path| replica.contains_key(path),
+    )
 }
 
 /// A file/descendant collision cannot be installed as a tree. Keep the
 /// colliding path present in the replica; if both or neither are present,
 /// retain the ancestor as a deterministic tie-break.
-fn resolve_path_collisions(tree: &mut ProjectMemorySnapshot, replica: &ProjectMemorySnapshot) {
+fn resolve_path_collisions(tree: &mut ProjectMemorySnapshot, replica_has: impl Fn(&str) -> bool) {
     let mut retained = BTreeSet::new();
     for path in tree.files.keys() {
         let Some(ancestor) = first_retained_ancestor(path, &retained) else {
@@ -163,8 +418,8 @@ fn resolve_path_collisions(tree: &mut ProjectMemorySnapshot, replica: &ProjectMe
             continue;
         };
 
-        let ancestor_is_replica = replica.files.contains_key(&ancestor);
-        let path_is_replica = replica.files.contains_key(path);
+        let ancestor_is_replica = replica_has(&ancestor);
+        let path_is_replica = replica_has(path);
         if path_is_replica && !ancestor_is_replica {
             retained.remove(&ancestor);
             retained.insert(path.clone());
@@ -2633,5 +2888,240 @@ mod tests {
                 && line.contains("project memory render failed after the commit")),
             "{warnings:?}"
         );
+    }
+
+    fn snapshot_of(files: &[(&str, &str)]) -> ProjectMemorySnapshot {
+        ProjectMemorySnapshot {
+            files: files
+                .iter()
+                .map(|(path, content)| (path.to_string(), content.to_string()))
+                .collect(),
+        }
+    }
+
+    /// The merge a daemon runs for a worker known only by manifest: it asks
+    /// for the contents `missing_turn_merge_digests` names and nothing else.
+    fn merge_by_manifests(
+        base: &ProjectMemorySnapshot,
+        canonical: &ProjectMemorySnapshot,
+        replica: &ProjectMemorySnapshot,
+    ) -> (TreeMerge, BTreeSet<String>) {
+        let (base_manifest, canonical_manifest, replica_manifest) =
+            (base.manifest(), canonical.manifest(), replica.manifest());
+        let available = canonical_manifest.values().cloned().collect();
+        let missing = missing_turn_merge_digests(
+            &base_manifest,
+            &canonical_manifest,
+            &replica_manifest,
+            &available,
+        );
+        let mut held_by_worker = base.content_blobs();
+        held_by_worker.extend(replica.content_blobs());
+        let blobs = missing
+            .iter()
+            .map(|digest| (digest.clone(), held_by_worker[digest].clone()))
+            .collect::<HashMap<_, _>>();
+        let merged = merge_trees_with_manifests(
+            &base_manifest,
+            canonical,
+            &canonical_manifest,
+            &replica_manifest,
+            &blobs,
+        )
+        .unwrap();
+        let texts = missing
+            .iter()
+            .map(|digest| held_by_worker[digest].clone())
+            .collect();
+        (merged, texts)
+    }
+
+    #[test]
+    fn manifest_merge_equals_the_tree_merge_and_reads_only_needed_worker_contents() {
+        // (base, canonical, replica, the only worker contents the merge may read)
+        let cases: Vec<(
+            ProjectMemorySnapshot,
+            ProjectMemorySnapshot,
+            ProjectMemorySnapshot,
+            &[&str],
+        )> = vec![
+            // Pure pull: the worker edited nothing, so it sends nothing.
+            (
+                snapshot_of(&[("/a.md", "a"), ("/b.md", "b"), ("/c.md", "c")]),
+                snapshot_of(&[("/a.md", "a2"), ("/c.md", "c"), ("/d.md", "d")]),
+                snapshot_of(&[("/a.md", "a"), ("/b.md", "b"), ("/c.md", "c")]),
+                &[],
+            ),
+            // One local edit among many unrelated canonical edits and a
+            // canonical deletion: only the edited file crosses.
+            (
+                snapshot_of(&[
+                    ("/a.md", "a"),
+                    ("/b.md", "b"),
+                    ("/c.md", "c"),
+                    ("/d.md", "d"),
+                ]),
+                snapshot_of(&[("/a.md", "a2"), ("/b.md", "b2"), ("/d.md", "d")]),
+                snapshot_of(&[
+                    ("/a.md", "a"),
+                    ("/b.md", "b"),
+                    ("/c.md", "c"),
+                    ("/d.md", "d local"),
+                ]),
+                &["d local"],
+            ),
+            // Both sides edited different lines: base and replica are read.
+            (
+                snapshot_of(&[("/n.md", "one\ntwo\nthree\n")]),
+                snapshot_of(&[("/n.md", "ONE\ntwo\nthree\n")]),
+                snapshot_of(&[("/n.md", "one\ntwo\nTHREE\n")]),
+                &["one\ntwo\nthree\n", "one\ntwo\nTHREE\n"],
+            ),
+            // Both sides edited the same line: a conflict, replica wins.
+            (
+                snapshot_of(&[("/n.md", "one\ntwo\n")]),
+                snapshot_of(&[("/n.md", "one\ncanonical\n")]),
+                snapshot_of(&[("/n.md", "one\nreplica\n")]),
+                &["one\ntwo\n", "one\nreplica\n"],
+            ),
+            // Both sides added the same path differently.
+            (
+                snapshot_of(&[]),
+                snapshot_of(&[("/n.md", "canonical")]),
+                snapshot_of(&[("/n.md", "replica")]),
+                &["replica"],
+            ),
+            // Edit over delete: the replica's text survives a canonical
+            // deletion; a canonical edit survives a replica deletion without
+            // the worker sending anything.
+            (
+                snapshot_of(&[("/x.md", "x"), ("/y.md", "y")]),
+                snapshot_of(&[("/y.md", "y2")]),
+                snapshot_of(&[("/x.md", "x local"), ("/y.md", "y")]),
+                &["x local"],
+            ),
+            (
+                snapshot_of(&[("/x.md", "x")]),
+                snapshot_of(&[("/x.md", "x2")]),
+                snapshot_of(&[]),
+                &[],
+            ),
+            // Blank documents are dropped, as in the whole-tree merge.
+            (
+                snapshot_of(&[("/x.md", "x")]),
+                snapshot_of(&[("/x.md", "x"), ("/blank.md", "  \n")]),
+                snapshot_of(&[("/x.md", "  "), ("/y.md", "")]),
+                &["  ", ""],
+            ),
+            // A file and a descendant cannot both be installed.
+            (
+                snapshot_of(&[]),
+                snapshot_of(&[("/a", "canonical parent")]),
+                snapshot_of(&[("/a/b.md", "replica child")]),
+                &["replica child"],
+            ),
+            (
+                snapshot_of(&[("/a", "base parent"), ("/a/b.md", "base child")]),
+                snapshot_of(&[("/a", "canonical parent")]),
+                snapshot_of(&[("/a/b.md", "replica child")]),
+                &["replica child"],
+            ),
+        ];
+        for (index, (base, canonical, replica, reads)) in cases.iter().enumerate() {
+            let (merged, read) = merge_by_manifests(base, canonical, replica);
+            assert_eq!(
+                merged,
+                merge_trees(base, canonical, replica),
+                "case {index}"
+            );
+            assert_eq!(
+                read,
+                reads.iter().map(|text| text.to_string()).collect(),
+                "case {index} read other worker contents than it needs"
+            );
+        }
+
+        // Hundreds of files change on canonical while the worker edits one.
+        let files = (0..300)
+            .map(|index| {
+                (
+                    format!("/note-{index:03}.md"),
+                    format!("note {index}\n").repeat(40),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let base = ProjectMemorySnapshot { files };
+        let mut canonical = base.clone();
+        for index in 0..250 {
+            canonical.files.insert(
+                format!("/note-{index:03}.md"),
+                format!("canonical {index}\n"),
+            );
+        }
+        let mut replica = base.clone();
+        replica
+            .files
+            .insert("/note-299.md".into(), "local edit\n".into());
+        let (merged, read) = merge_by_manifests(&base, &canonical, &replica);
+        assert_eq!(merged, merge_trees(&base, &canonical, &replica));
+        assert_eq!(read, BTreeSet::from(["local edit\n".to_owned()]));
+    }
+
+    #[test]
+    fn manifests_and_blob_batches_fail_closed() {
+        let digest = file_content_digest("x");
+        assert_eq!(digest.len(), 64);
+        for path in ["/ok.md", "/dir/ok.md", "/with space.md"] {
+            validate_manifest(&[(path.to_owned(), digest.clone())].into()).unwrap();
+        }
+        for path in [
+            "relative.md",
+            "/../escape.md",
+            "/dir/../escape.md",
+            "/.hidden/x.md",
+            "/skills/x.md",
+            "/dir/",
+            "/",
+            "/back\\slash.md",
+            "/control\u{7}.md",
+        ] {
+            validate_manifest(&[(path.to_owned(), digest.clone())].into())
+                .expect_err(&format!("{path:?} must be refused"));
+        }
+        for digest in [
+            "",
+            "abc",
+            &digest.to_uppercase(),
+            &format!("{}g", &digest[1..]),
+            &format!("{digest}0"),
+        ] {
+            validate_manifest(&[("/ok.md".to_owned(), digest.to_owned())].into())
+                .expect_err(&format!("{digest:?} must be refused"));
+        }
+
+        let mut blobs = BTreeMap::from([(digest.clone(), "x".to_owned())]);
+        verify_blob_batch(&blobs).unwrap();
+        blobs.insert(digest.clone(), "tampered".to_owned());
+        verify_blob_batch(&blobs).expect_err("content must match its digest");
+
+        let manifest = [("/ok.md".to_owned(), digest.clone())].into();
+        let tree =
+            reconstruct_snapshot(&manifest, |wanted| (wanted == digest).then_some("x")).unwrap();
+        assert_eq!(tree, snapshot_of(&[("/ok.md", "x")]));
+        reconstruct_snapshot(&manifest, |_| None).expect_err("missing content must fail");
+
+        // A merge that needs a content nobody supplied fails instead of
+        // guessing.
+        let base = snapshot_of(&[("/n.md", "one\ntwo\n")]);
+        let canonical = snapshot_of(&[("/n.md", "ONE\ntwo\n")]);
+        let replica = snapshot_of(&[("/n.md", "one\nTWO\n")]);
+        merge_trees_with_manifests(
+            &base.manifest(),
+            &canonical,
+            &canonical.manifest(),
+            &replica.manifest(),
+            &HashMap::new(),
+        )
+        .expect_err("a three-way merge without worker contents must fail");
     }
 }
