@@ -4373,13 +4373,11 @@ PRAGMA user_version=171;"#)?;
         transaction.commit()?;
     }
     // Breaking, O(1): an older writer's `/clear` and session removal would not
-    // delete query subscriptions, and an older feed writer would leave item
-    // facets stale, so matches would be decided against the wrong state.
+    // delete query subscriptions.
     if version < GITHUB_QUERY_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute_batch(&format!(r#"
-            CREATE TABLE github_seen_item_facets(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, updated_at TEXT NOT NULL, state TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, PRIMARY KEY(owner, repo, number)) STRICT;
             CREATE TABLE github_query_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner TEXT NOT NULL, repo TEXT NOT NULL, follow INTEGER NOT NULL, clear_ordinal INTEGER NOT NULL, created_at TEXT NOT NULL, query TEXT NOT NULL) STRICT;
             CREATE INDEX github_query_subscriptions_session ON github_query_subscriptions(session_id);
             CREATE INDEX github_query_subscriptions_repo ON github_query_subscriptions(owner, repo);
@@ -5377,7 +5375,7 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
 }
 
 /// Rewinds revision 188 in a current-schema database: the query subscription
-/// and facet tables and the widened session triggers.
+/// table and the widened session triggers.
 /// Does nothing to a store that already has that shape.
 #[cfg(test)]
 pub(super) fn restore_pre188_github_query(connection: &Connection) {
@@ -5397,8 +5395,7 @@ pub(super) fn restore_pre188_github_query(connection: &Connection) {
         .execute_batch(
             "DROP TRIGGER IF EXISTS session_rows_deleted;
              DROP TRIGGER IF EXISTS session_rows_destroyed;
-             DROP TABLE github_query_subscriptions;
-             DROP TABLE IF EXISTS github_seen_item_facets;",
+             DROP TABLE github_query_subscriptions;",
         )
         .unwrap();
     if table_exists("github_watch_subscriptions") {
@@ -7928,8 +7925,8 @@ mod reader_tests {
         );
     }
 
-    /// Revision 188 is breaking: a revision-186 daemon is refused, and the new
-    /// tables leave existing rows alone.
+    /// Revision 188 is breaking: a revision-187 daemon is refused, and the new
+    /// table leaves existing rows alone.
     #[test]
     fn revision_188_adds_github_query_state_beside_existing_watch_rows() {
         let directory = tempfile::tempdir().unwrap();
@@ -7948,7 +7945,11 @@ mod reader_tests {
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
-        assert!(state.ensure_supported_by(CLOSE_KIND_REVISION).is_err());
+        assert!(
+            state
+                .ensure_supported_by(WINDOWS_SSH_TARGET_REVISION)
+                .is_err()
+        );
         let title: String = connection
             .query_row(
                 "SELECT title FROM github_seen_items WHERE number = 7",
@@ -7957,14 +7958,16 @@ mod reader_tests {
             )
             .unwrap();
         assert_eq!(title, "kept");
-        for table in ["github_seen_item_facets", "github_query_subscriptions"] {
-            let rows: i64 = connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(rows, 0, "{table}");
-        }
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT count(*) FROM github_query_subscriptions",
+                    [],
+                    |row| { row.get::<_, i64>(0) }
+                )
+                .unwrap(),
+            0
+        );
         // The session-removal triggers carry the new rows away with the session.
         connection
             .execute(

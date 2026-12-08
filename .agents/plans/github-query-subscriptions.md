@@ -31,7 +31,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 - [x] (2026-12-07) Milestone 7: simplified to the user's chosen design (own repositories, items created after subscribing); `author:app/<slug>` fixed.
 - [x] (2026-12-07) Review rounds 4 and 5 fixes: follow registers once, first-poll cursor and reconciliation boundary, credential-less sessions, eligibility for sessions newer than the snapshot.
 - [x] (2026-12-08) Review round 6 was not clean; second design check with the user; the user chose the recommended option (Decision Log, first entry). Issue #1858 filed; the round-6 repository-scope finding was overridden with that reason.
-- [ ] Milestone 8: merge `origin/master` (schema revision becomes 188), then take the cutoff from the feed cursor inside the insert transaction and remove the insert scan, the facets table, the reconciliation rewind, and `QueryEligibility`.
+- [x] (2026-12-08) Milestone 8: merge `origin/master` (schema revision becomes 188), then take the cutoff from the feed cursor inside the insert transaction and remove the insert scan, the facets table, the reconciliation rewind, and `QueryEligibility`.
 - [ ] Milestone 6: review; compile; push to `origin/master`.
 
 

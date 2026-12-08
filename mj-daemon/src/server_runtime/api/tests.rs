@@ -269,7 +269,6 @@ impl ExportRuntime for RecordingExports {
                     "session": session,
                     "query": query,
                     "follow": follow,
-                    "requested_at_ms": requested_at_ms,
                 }),
             })
         })
@@ -706,7 +705,7 @@ async fn github_query_subscription_dispatch_forwards_subscribe_list_and_unsubscr
     assert!(!is_error, "{message}");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&message).unwrap(),
-        serde_json::json!({"session":"parent-1", "query":"is:issue label:bug", "follow": true, "requested_at_ms": 1_700_000_000_123i64})
+        serde_json::json!({"session":"parent-1", "query":"is:issue label:bug", "follow": true})
     );
     let (is_error, message) = call(SubagentToolAction::ListGithubSubscriptions).await;
     assert!(!is_error, "{message}");

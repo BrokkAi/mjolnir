@@ -613,12 +613,8 @@ impl ExportRuntime for RuntimeState {
                     .await?,
                 )?,
                 GithubSubscription::Query { query, follow } => serde_json::to_value(
-                    mj_github_watch::service::subscribe_session_query_at(
-                        &self,
-                        &session,
-                        &query,
-                        follow,
-                        requested_at_ms,
+                    mj_github_watch::service::subscribe_session_query(
+                        &self, &session, &query, follow,
                     )
                     .await?,
                 )?,
