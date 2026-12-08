@@ -1,0 +1,965 @@
+// Port of mj-controller/src/controller/move_session.rs: Move results, unfenced and fenced in-place reconciliation.
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+func moveFinishPtr[T any](value T) *T { return &value }
+
+// Rust drops a `ControllerRelayLease` that was never released: a managed
+// lease drops its connection (which cancels any relay barrier it opened) and a
+// standalone connection is retired.
+func moveFinishDropRelayLease(lease controllerRelayLease) {
+	switch lease := lease.(type) {
+	case controllerRelayLeaseManaged:
+		if lease.lease != nil {
+			lease.lease.Close()
+		}
+	case controllerRelayLeaseStandalone:
+		lease.value.Close()
+	}
+}
+
+// Rust: the `worker liveness` match of an `alive`, `dead` or unknown answer.
+func moveFinishLivenessAnswer(output core.CommandOutput) string {
+	return strings.TrimSpace(core.LossyUTF8(output.Stdout))
+}
+
+func (c *Controller) moveKeepSelection(source *core.SessionRecord, selection *core.MoveSelection, executor core.CommandExecutor) (core.MoveKeep, error) {
+	if source.Target == nil {
+		return core.MoveKeep{}, errors.New("Move source target is missing")
+	}
+	backend, err := targets.BackendLocator(source.Target, source, &c.Config)
+	if err != nil {
+		return core.MoveKeep{}, err
+	}
+	directory, err := c.moveSourceKeepDir(source, &backend, executor)
+	if err != nil {
+		return core.MoveKeep{}, err
+	}
+	return core.NewMoveKeep(directory, selection.SkipKeepPaths)
+}
+
+// FinishMoveResult has no context, so a prepared-destination cleanup it runs
+// cannot find the caller's worker permit; a caller that holds one calls
+// finishMoveResult with the context that carries it.
+func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result sessionruntime.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+	return c.finishMoveResult(context.Background(), operation, result, executor)
+}
+
+func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result sessionruntime.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+	id := operation.Selection.SessionID
+	latest, err := store.LoadSessionRecord(id)
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	if latest == nil {
+		return core.MoveOutcome{}, errors.New("Move session disappeared")
+	}
+	record := c.State.Sessions.GetMut(id)
+	if record == nil {
+		return core.MoveOutcome{}, errors.New("Move session missing from controller")
+	}
+	record.State = latest.State
+	committedParkedBoot := operation.Phase == core.MovePhaseDestinationStarting &&
+		latest.State == core.SessionStateRunning
+	record.ResourceAllocation = latest.ResourceAllocation
+	record.AdditionalMounts = latest.AdditionalMounts
+	if result.Err != nil &&
+		((!operation.InPlace &&
+			(executor.ShutdownInterrupted() || !core.UpgradeGate().IsOpen())) ||
+			(operation.InPlace &&
+				(operation.Phase == core.MovePhaseCapturing || operation.Phase == core.MovePhaseDestinationStarting) &&
+				(executor.ShutdownInterrupted() || !core.UpgradeGate().IsOpen()))) {
+		// Handoff cancellation is not user cancellation. Leave the durable
+		// phase active so the next daemon resumes the accepted Move.
+		return outcome(
+			operation.OperationID,
+			&operation.Selection,
+			"interrupted",
+			nil,
+			moveFinishPtr("Move will continue after the daemon upgrade"),
+		), nil
+	}
+	saved, err := store.LoadMoveOperation(operation.Selection.SessionID)
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	if saved != nil && saved.OperationID == operation.OperationID {
+		operation.PreparedDestination = saved.PreparedDestination
+		operation.CancellationRequested = operation.CancellationRequested || saved.CancellationRequested
+	}
+	if result.Err != nil &&
+		operation.InPlace &&
+		(operation.InPlaceState.IsFenced() || committedParkedBoot) &&
+		operation.Phase != core.MovePhaseDispatchReleased &&
+		operation.Phase != core.MovePhaseFailed {
+		message := alternateErrorText(result.Err)
+		operation.UpdatedAt = now()
+		recorded := message
+		operation.Error = &recorded
+		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+			return core.MoveOutcome{}, err
+		}
+		return outcome(
+			operation.OperationID,
+			&operation.Selection,
+			"interrupted",
+			&message,
+			moveFinishPtr("Move is awaiting its worker's reload outcome; retry to reconnect"),
+		), nil
+	}
+	hasGeneration := false
+	if result.Err != nil {
+		generation, err := store.LoadSuspendGeneration(id)
+		if err != nil {
+			return core.MoveOutcome{}, err
+		}
+		hasGeneration = generation != nil
+	}
+	if result.Err != nil {
+		awaiting := core.MoveAwaitsSourceStopReconciliation(
+			operation.InPlace,
+			operation.Phase,
+			operation.QueueAdmissionStarted,
+			latest.State,
+			operation.RecoverySession != nil,
+			operation.CheckpointRetained(),
+			hasGeneration,
+		)
+		if core.FailedSourceCutOutcomeOf(false, awaiting) == core.FailedSourceCutOutcomeAwaitStopReconciliation {
+			operation.Phase = core.MovePhaseCapturing
+			cancellationRequested := executor.CancellationRequested()
+			operation.CancellationRequested = operation.CancellationRequested || cancellationRequested
+			var message string
+			if operation.Error != nil {
+				message = *operation.Error
+			} else {
+				message = alternateErrorText(result.Err)
+			}
+			recorded := message
+			operation.Error = &recorded
+			operation.UpdatedAt = now()
+			if err := store.SaveMoveOperation(operation); err != nil {
+				return core.MoveOutcome{}, err
+			}
+			return outcome(
+				operation.OperationID,
+				&operation.Selection,
+				"interrupted",
+				&message,
+				moveFinishPtr("Move source stop is still pending; recovery will reconcile when the source is reachable."),
+			), nil
+		}
+	}
+	settledReloadError := operation.InPlace &&
+		operation.Phase == core.MovePhaseFailed &&
+		c.State.Sessions.Index(operation.Selection.SessionID).State == core.SessionStateError &&
+		!operation.InPlaceState.IsFenced()
+	resultErr := result.Err
+	if resultErr != nil &&
+		!operation.QueueAdmissionStarted &&
+		operation.PreparedDestination != nil &&
+		operation.PreparedDestination.OwnsResource() {
+		if err := executor.BeginResumableWork(); err != nil {
+			return core.MoveOutcome{}, err
+		}
+		cleaned := c.CleanupPreparedMoveDestination(ctx, operation, executor)
+		if err := executor.EndResumableWork("Move control transition"); err != nil {
+			return core.MoveOutcome{}, err
+		}
+		if cleaned != nil {
+			resultErr = fmt.Errorf("EC2 destination cleanup is pending and will retry automatically: %s: %w",
+				alternateErrorText(cleaned), resultErr)
+		}
+	}
+	sessionID := operation.Selection.SessionID
+	var settledCancellation *string
+	var settled *settledMoveCancellation
+	if resultErr != nil && errors.As(resultErr, &settled) {
+		settledCancellation = moveFinishPtr(settled.message)
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.MoveOutcome{}, errors.New("Move outcome session is missing")
+	}
+	failClosingSource := core.OutcomeFailsClosingSource(
+		operation,
+		session.State,
+		resultErr != nil,
+		settledCancellation != nil,
+	)
+	var lastError *string
+	if session.LastError != nil {
+		lastError = moveFinishPtr(*session.LastError)
+	}
+	var releasedHandoffs []string
+	var status string
+	var errorText, recovery *string
+	if resultErr == nil {
+		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCompleted})
+		if lastError != nil && strings.HasPrefix(*lastError, core.MoveFailurePrefix) {
+			lastError = nil
+		}
+		status = "completed"
+	} else if settledCancellation != nil {
+		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSettledCancellation})
+		if lastError != nil && strings.HasPrefix(*lastError, core.MoveFailurePrefix) {
+			lastError = nil
+		}
+		status = "cancelled"
+		errorText = moveFinishPtr(*settledCancellation)
+	} else {
+		var phase string
+		switch operation.Phase {
+		case core.MovePhaseCapturing:
+			phase = "capturing the source snapshot"
+		case core.MovePhaseTransferring:
+			phase = "transferring the snapshot"
+		case core.MovePhaseRestoring:
+			phase = "restoring the destination"
+		case core.MovePhaseDestinationStarting:
+			phase = "starting the destination worker"
+		case core.MovePhaseDestinationOwns:
+			phase = "retiring the source"
+		case core.MovePhaseSourceRetired:
+			phase = "admitting the destination queue"
+		case core.MovePhaseQueueAdmitted:
+			phase = "settling the move"
+		case core.MovePhaseDispatchReleased:
+			phase = "releasing in-place dispatch"
+		case core.MovePhaseCompleted, core.MovePhaseFailed, core.MovePhaseCancelled:
+			phase = "recovering the move"
+		}
+		cancelled := !settledReloadError &&
+			(executor.CancellationRequested() || operation.CancellationRequested)
+		// `DispatchReleased` is post-commit for an in-place Move: keep
+		// its durable phase when the worker is disconnected so later
+		// recovery (and fresh worker attach) retries releasing the hold.
+		core.MoveMachineStep(operation, core.MoveMachineEventFailed(cancelled))
+		sourceLive := false
+		if current := c.State.Sessions.GetShared(sessionID); current != nil {
+			sourceLive = current.State == core.SessionStateRunning || current.State == core.SessionStateDisconnected
+		}
+		releasedHandoffs, _ = forgetUnsealedMoveArchives(operation, sourceLive)
+		generation, err := store.LoadSuspendGeneration(sessionID)
+		if err != nil {
+			return core.MoveOutcome{}, err
+		}
+		recoveryText := failedMoveRecovery(operation, &c.State, generation != nil)
+		errorMessage := alternateErrorText(resultErr)
+		slog.Warn("session move did not finish",
+			"session_id", sessionID,
+			"reference", operation.OperationID,
+			"phase", phase,
+			"cancelled", cancelled,
+			"error", errorMessage,
+		)
+		if !settledReloadError {
+			lastError = moveFinishPtr(failedMoveMessage(&phase, cancelled, recoveryText, operation.OperationID))
+		}
+		operation.Error = moveFinishPtr(errorMessage)
+		if cancelled {
+			status = "cancelled"
+		} else {
+			status = "failed"
+		}
+		errorText = moveFinishPtr(errorMessage)
+		recovery = &recoveryText
+	}
+	operation.UpdatedAt = now()
+	if operation.Phase == core.MovePhaseCancelled &&
+		!operation.InPlace &&
+		!operation.QueueAdmissionStarted &&
+		operation.RecoverySession == nil &&
+		(operation.PreparedDestination == nil || !operation.PreparedDestination.OwnsResource()) &&
+		!hasGeneration &&
+		(latest.State == core.SessionStateRunning || latest.State == core.SessionStateDisconnected) {
+		operation.QueueAdmissionFinished = true
+	}
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, failClosingSource)
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	// Every terminal result releases the process-local queue hold before
+	// `MoveMutationGuard::drop` can turn it back into a pending hold.
+	RestoreMoveQueueHold(operation)
+	if !operation.IsActive() && len(operation.GrantedKeys) > 0 {
+		SpawnMoveKeyCleanupBackground()
+	}
+	// The record no longer names these files, so nothing can restore them.
+	for _, path := range releasedHandoffs {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("could not remove the stale handoff of a Move that never sealed its source",
+				"session_id", sessionID,
+				"path", path,
+				"error", err.Error(),
+			)
+		}
+	}
+	record = c.State.Sessions.GetMut(sessionID)
+	if record == nil {
+		return core.MoveOutcome{}, errors.New("Move outcome session")
+	}
+	record.LastError = lastError
+	record.UpdatedAt = operation.UpdatedAt
+	if failedClosingSource {
+		record.State = core.SessionStateError
+	}
+	var publicError *string
+	if message, ok := record.PublicError(); ok {
+		publicError = &message
+	}
+	finished := outcome(operation.OperationID, &operation.Selection, status, errorText, recovery)
+	// Carry the sentence published with the failed Move: a queued turn
+	// starting on the retained worker may clear the session's last_error
+	// before the daemon records the failure notice. Raw worker diagnostics,
+	// such as a settled post-commit reload failure, are not published.
+	finished.PublicError = publicError
+	return finished, nil
+}
+
+// Whether the session's worker exposes the durable sub-agent request
+// queue, which every top-level session does.
+func (c *Controller) SourceHasRequestQueue(id string) bool {
+	session := c.State.Sessions.GetShared(id)
+	if session == nil {
+		return false
+	}
+	var policy core.SubagentPolicy
+	if session.Subagents != nil {
+		policy = *session.Subagents
+	}
+	var handbackTool *bool
+	if child := c.State.Subagents.GetShared(id); child != nil {
+		value := child.HandbackTool
+		handbackTool = &value
+	}
+	return sessionruntime.WorkerSubagentQueueEnabled(&policy, session.HarnessKind, handbackTool, true)
+}
+
+func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result sessionruntime.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+	finished, err := c.finishMoveResult(ctx, operation, result, executor)
+	if err != nil {
+		return core.MoveOutcome{}, err
+	}
+	if !operation.InPlace ||
+		(operation.Phase != core.MovePhaseFailed && operation.Phase != core.MovePhaseCancelled) {
+		return finished, nil
+	}
+	sessionID := operation.Selection.SessionID
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return finished, nil
+	}
+	if (session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected) ||
+		!c.SourceHasRequestQueue(sessionID) {
+		return finished, nil
+	}
+
+	// A failed reply is ambiguous: the worker may already have persisted
+	// `open=true`. Retry through a fresh actor lease once so the retry uses
+	// the next relay connection if the first one was abandoned.
+	for attempt := 1; attempt <= 2; attempt++ {
+		reopened, err := moveSourceRelaySetSubagentAdmissionViaManager(ctx, admission, manager, sessionID, true)
+		if err == nil {
+			if reopened && attempt > 1 {
+				slog.Info("reopened sub-agent requests on a replacement relay connection",
+					"session_id", sessionID)
+			}
+			break
+		}
+		slog.Warn("could not reopen sub-agent requests after the in-place Move left its source running",
+			"session_id", sessionID,
+			"attempt", attempt,
+			"error", err.Error(),
+		)
+		if attempt == 1 {
+			runtime.Gosched()
+		}
+	}
+	return finished, nil
+}
+
+// Revoke any ephemeral direct-transfer SSH credentials (`authorized_keys`
+// entries and staged private-key/`known_hosts` files) still recorded on
+// `operation.granted_keys`, and persist the updated key list when entries
+// are cleared.
+func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, executor core.CommandExecutor) {
+	if len(operation.GrantedKeys) == 0 {
+		return
+	}
+	id := operation.Selection.SessionID
+	var sessionTarget core.TargetLocator
+	if session := c.State.Sessions.GetShared(id); session != nil {
+		sessionTarget = session.Target
+	}
+	var candidates []core.TargetLocator
+	if operation.SourceTarget != nil {
+		candidates = append(candidates, operation.SourceTarget)
+	}
+	if operation.DestinationTarget != nil {
+		candidates = append(candidates, operation.DestinationTarget)
+	}
+	if sessionTarget != nil {
+		candidates = append(candidates, sessionTarget)
+	}
+	var backendTargets []*core.TargetsTargetLocator
+	for _, locator := range candidates {
+		session := c.State.Sessions.GetShared(id)
+		if session == nil {
+			continue
+		}
+		backend, err := targets.BackendLocator(locator, session, &c.Config)
+		if err != nil {
+			continue
+		}
+		backendTargets = append(backendTargets, &backend)
+	}
+	remaining := cleanupInterruptedMoveCredentials(
+		operation.OperationID,
+		operation.GrantedKeys,
+		backendTargets,
+		executor,
+	)
+	if len(remaining) != len(operation.GrantedKeys) {
+		var revoked []core.GrantedMoveKey
+		for _, key := range operation.GrantedKeys {
+			if !slices.ContainsFunc(remaining, func(kept core.GrantedMoveKey) bool {
+				return reflect.DeepEqual(kept, key)
+			}) {
+				revoked = append(revoked, key)
+			}
+		}
+		operation.GrantedKeys = remaining
+		timestamp := now()
+		operation.UpdatedAt = timestamp
+		// Rust: `let _ = ...`; a failed removal leaves the keys for the next
+		// cleanup pass.
+		_ = store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp)
+	}
+}
+
+func (c *Controller) reopenUnfencedMoveAdmission(ctx context.Context, admission *core.SessionAdmission, id string, state core.SessionState, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {
+	var relay controllerRelayLease
+	if state == core.SessionStateRunning || state == core.SessionStateDisconnected || state == core.SessionStateCheckpointing {
+		source, err := moveSourceRelayLease(ctx, admission, manager, id)
+		if err != nil {
+			slog.Warn("cannot lease unfenced Move relay", "session_id", id, "error", err.Error())
+		} else {
+			relay = source.take()
+			source.Drop()
+		}
+	} else {
+		handle, err := manager.FindSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		if handle != nil {
+			lease, err := handle.LeaseConnection(ctx, admission)
+			if err != nil {
+				slog.Warn("cannot lease unfenced Move relay", "session_id", id, "error", err.Error())
+			} else {
+				relay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
+			}
+		}
+	}
+	if relay != nil {
+		conn := controllerRelayLeaseConnectionMut(&relay)
+		if status, err := conn.Client.Status(ctx); err == nil {
+			if !status.CheckpointOnly &&
+				core.RelayRequestSupportedAt(core.RelayRequestSetSubagentAdmission{Open: true}, conn.ProtocolVersion()) {
+				if err := conn.SetSubagentAdmission(ctx, true); err != nil {
+					moveFinishDropRelayLease(relay)
+					return err
+				}
+			}
+			controllerRelayLeaseRelease(relay)
+			return nil
+		}
+	}
+	if relay != nil {
+		moveFinishDropRelayLease(relay)
+	}
+	backend, workerRoot, err := c.workerPlacement(ctx, id)
+	if err != nil {
+		return err
+	}
+	liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, id, workerRoot)
+	if err != nil {
+		return err
+	}
+	if liveness.Status != 0 {
+		return errors.New("worker liveness probe failed")
+	}
+	switch answer := moveFinishLivenessAnswer(liveness); answer {
+	case "dead":
+		return nil
+	case "alive":
+		owner, err := store.WorkerPermitAcquire(ctx, id, admission)
+		if err != nil {
+			return err
+		}
+		defer owner.Release()
+		plan, err := targets.ReconnectPlan(&backend, id)
+		if err != nil {
+			return err
+		}
+		if len(plan.Commands) == 0 {
+			return errors.New("reconnect plan is empty")
+		}
+		reconnect := plan.Commands[0]
+		scoped := owner.Scope(ctx)
+		conn, err := sessionruntime.ConnectCommand(scoped, &reconnect, id)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		status, err := conn.Client.Status(scoped)
+		if err != nil {
+			return err
+		}
+		if !status.CheckpointOnly &&
+			core.RelayRequestSupportedAt(core.RelayRequestSetSubagentAdmission{Open: true}, conn.ProtocolVersion()) {
+			if err := conn.SetSubagentAdmission(scoped, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown worker liveness: %s", answer)
+	}
+}
+
+func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error {
+	id := operation.Selection.SessionID
+	session := c.State.Sessions.GetShared(id)
+	failClosingSource := !operation.QueueAdmissionStarted &&
+		session != nil &&
+		session.State == core.SessionStateClosing
+	var lastError *string
+	if session != nil && session.LastError != nil {
+		lastError = moveFinishPtr(*session.LastError)
+	}
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, failClosingSource)
+	if err != nil {
+		return err
+	}
+	// A finished queue admission owns no process-local hold, whichever
+	// path settled it; `MoveMutationGuard::drop` must not revive it.
+	RestoreMoveQueueHold(operation)
+	if failedClosingSource {
+		if session := c.State.Sessions.GetMut(id); session != nil {
+			session.State = core.SessionStateError
+			session.UpdatedAt = operation.UpdatedAt
+		}
+	}
+	return nil
+}
+
+// Rust: the `drain_retired_logins` call that follows a release of the hold. A
+// failed drain is logged and retried during credential sync; failing to read
+// the pending logins fails the caller.
+func (c *Controller) drainMoveRetiredLogins(ctx context.Context, id string, operation *core.MoveOperation, conn *sessionruntime.StandaloneSession) error {
+	pending, err := store.PendingRetiredLogins(id)
+	if err != nil {
+		return err
+	}
+	_, err = sessionruntime.DrainRetiredLogins(
+		ctx,
+		conn.Client,
+		pending,
+		func(profileID string) (*core.HarnessProfile, bool) {
+			profile, ok := c.Config.Profiles[profileID]
+			if !ok {
+				return nil, false
+			}
+			return &profile, true
+		},
+		func(operationID string) error {
+			return store.ClearPendingRetiredLogin(id, operationID)
+		},
+		func(operationID string) (bool, error) {
+			if operationID == operation.OperationID {
+				return true, nil
+			}
+			active, err := store.RetiredLoginMoveActive(id, operationID)
+			if err != nil {
+				return false, err
+			}
+			return !active, nil
+		},
+	)
+	if err != nil {
+		slog.Warn("Move retired login adoption will retry during credential sync",
+			"session_id", id, "error", err.Error())
+	}
+	return nil
+}
+
+// Release a committed in-place dispatch hold and finish the Move.
+//
+// At `DispatchReleased` the worker already applied the destination. A
+// retry or recovery may find either side of the crash boundary: the
+// release may or may not have happened. The release is idempotent against
+// the store that recorded the fence. A recreated relay store proves the
+// old hold is gone but may still carry this operation's hold; then it is
+// released against the live store. Otherwise there is nothing to release.
+func (c *Controller) finishInPlaceDispatchReleasedOnRelay(ctx context.Context, operation *core.MoveOperation, conn *sessionruntime.StandaloneSession) error {
+	id := operation.Selection.SessionID
+	status, err := conn.Client.Status(ctx)
+	if err != nil {
+		return err
+	}
+	var expectedStoreID *string
+	if expected, ok := operation.InPlaceState.ExpectedStoreIDOf(); ok {
+		expectedStoreID = &expected
+	}
+	releaseStoreID := core.DispatchReleaseStore(expectedStoreID, status.StoreID, status.InPlaceMoveHold, operation.OperationID)
+	if releaseStoreID != nil {
+		if err := conn.Client.ReleaseInPlaceMoveDispatch(ctx, operation.OperationID, *releaseStoreID); err != nil {
+			return err
+		}
+	}
+	if c.SourceHasRequestQueue(id) &&
+		!status.CheckpointOnly &&
+		core.RelayRequestSupportedAt(core.RelayRequestSetSubagentAdmission{Open: true}, conn.ProtocolVersion()) {
+		if err := reopenSubagentAdmissionToleratingLegacy(ctx, conn); err != nil {
+			slog.Warn("could not reopen sub-agent requests after in-place Move dispatch release",
+				"session_id", id, "error", err.Error())
+		}
+	}
+	if err := c.drainMoveRetiredLogins(ctx, id, operation, conn); err != nil {
+		return err
+	}
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseCompleted})
+	operation.UpdatedAt = now()
+	if err := store.SaveMoveOperation(operation); err != nil {
+		return err
+	}
+	RestoreMoveQueueHold(operation)
+	return nil
+}
+
+func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, allowCheckpointOnlyReopen bool) (InPlaceMoveReconciliation, error) {
+	id := operation.Selection.SessionID
+	repair := func() InPlaceMoveReconciliation {
+		return InPlaceMoveReconciliationNeedsRepair{Value: sessiontypes.LifecycleFailureReasonUnsealedMoveSource}
+	}
+	if !operation.InPlaceState.IsFenced() {
+		if operation.InPlaceState.DestinationCommitted() {
+			return repair(), nil
+		}
+		if _, found, err := c.committedInPlaceLaunch(operation, executor); err != nil || found {
+			return repair(), nil
+		}
+		if state, ok := core.UnfencedCancelReopenState(c.SourceHasRequestQueue(id), c.State.Sessions.GetShared(id)); ok {
+			if err := c.reopenUnfencedMoveAdmission(ctx, admission, id, state, executor, manager); err != nil {
+				slog.Warn("cannot reopen admission for cancelled unfenced Move",
+					"session_id", id, "error", err.Error())
+				return repair(), nil
+			}
+		}
+		if err := store.ClearPendingRetiredLogin(id, operation.OperationID); err != nil {
+			return nil, err
+		}
+		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindUnfencedCancellationSettled})
+		operation.UpdatedAt = now()
+		message := "in-place Move was cancelled before holding dispatch or committing a launch"
+		recorded := message
+		operation.Error = &recorded
+		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+			return nil, err
+		}
+		return InPlaceMoveReconciliationResolved{Message: message}, nil
+	}
+	result, err := func() (InPlaceMoveReconciliation, error) {
+		relay, err := moveSourceRelayLease(ctx, admission, manager, id)
+		if err != nil {
+			if !allowCheckpointOnlyReopen {
+				return nil, err
+			}
+			slog.Warn("could not lease relay for cancelled Move", "session_id", id, "error", err.Error())
+			permit, err := store.WorkerPermitAcquire(ctx, id, admission)
+			if err != nil {
+				return nil, err
+			}
+			held := admission.Clone()
+			relay = MoveSourceRelay{v0: nil, v1: permit, v2: &held}
+		}
+		defer relay.Drop()
+		if relay.v0 != nil {
+			connection := controllerRelayLeaseConnectionMut(&relay.v0)
+			if _, err := connection.Client.Status(ctx); err != nil {
+				slog.Warn("cancelled Move relay status unavailable", "session_id", id, "error", err.Error())
+				moveFinishDropRelayLease(relay.v0)
+				relay.v0 = nil
+			}
+		}
+		reopenedCheckpointOnly := relay.v0 == nil
+		if reopenedCheckpointOnly {
+			if !allowCheckpointOnlyReopen {
+				return nil, errors.New("in-place Move cancellation requires a live worker")
+			}
+			backend, workerRoot, err := c.workerPlacement(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, id, workerRoot)
+			if err != nil {
+				return nil, err
+			}
+			if !(liveness.Status == 0 && moveFinishLivenessAnswer(liveness) == "dead") {
+				return nil, errors.New("worker is not confirmed dead")
+			}
+			plan, err := targets.ReconnectPlan(&backend, id)
+			if err != nil {
+				return nil, err
+			}
+			if len(plan.Commands) == 0 {
+				return nil, errors.New("reconnect plan is empty")
+			}
+			reconnect := plan.Commands[0]
+			_, pending, err := readWire[core.PendingInPlaceReload](&backend, id, workerRoot, core.PendingReloadFile, executor)
+			if err != nil {
+				return nil, err
+			}
+			if pending {
+				return nil, fmt.Errorf("cannot reopen dead Move worker in checkpoint-only mode while %s is pending roll-forward", core.PendingReloadFile)
+			}
+			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, "launch.json", executor)
+			if err != nil {
+				return nil, err
+			}
+			var installed *core.WorkerLaunchConfig
+			if found {
+				installed = &recordedLaunch
+			}
+			owner := relay.v1
+			if owner == nil {
+				return nil, errors.New("missing worker ownership")
+			}
+			connection, err := c.restartWorkerForCheckpointOnlyWithLaunch(owner.Scope(ctx), id, executor, &backend, workerRoot, &reconnect, installed)
+			if err != nil {
+				return nil, err
+			}
+			adopted, err := adoptRestartedCheckpointRelay(ctx, admission, id, manager, connection)
+			if err != nil {
+				return nil, err
+			}
+			relay.v0 = adopted
+		}
+		if relay.v0 == nil {
+			return nil, errors.New("missing relay")
+		}
+		conn := controllerRelayLeaseConnectionMut(&relay.v0)
+		return c.reconcileInPlaceMoveOnRelay(ctx, operation, conn, executor, core.MovePhaseCancelled)
+	}()
+	if err != nil {
+		slog.Warn("could not reconcile cancelled in-place Move", "session_id", id, "error", err.Error())
+		return repair(), nil
+	}
+	return result, nil
+}
+
+// Settle one fenced in-place Move against its connected relay.
+//
+// The live store is authoritative. A recorded fence that names another
+// store proves the hold was discarded with that store; the committed
+// launch on disk then decides whether the destination was applied. A
+// `FailedAfterCommit` reload settles the session on the destination and
+// releases the hold unchecked. `terminal_phase` is the phase the settled
+// row records (`Cancelled` for a person's cancel, `Failed` when recovery
+// only needs to clear the fence).
+func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation *core.MoveOperation, conn *sessionruntime.StandaloneSession, executor core.CommandExecutor, terminalPhase core.MovePhase) (InPlaceMoveReconciliation, error) {
+	id := operation.Selection.SessionID
+	expectedStoreID, fenced := operation.InPlaceState.ExpectedStoreIDOf()
+	if !fenced {
+		return nil, errors.New("in-place Move reconciliation requires a store fence")
+	}
+	status, err := waitForCommittedInPlaceReload(ctx, conn, operation.OperationID, executor)
+	if err != nil {
+		return nil, err
+	}
+	release := core.HoldReleaseStoreOf(operation.OperationID, expectedStoreID, status.StoreID, status.InPlaceMoveHold)
+	if release.Foreign {
+		return nil, errors.New("in-place Move hold belongs to another operation")
+	}
+	releaseStoreID := release.Store
+	hold := status.InPlaceMoveHold
+	reconciliation := core.ReloadReconciliationOf(operation, hold)
+	if reconciliation.Kind == core.ReloadReconciliationFailedAfterCommit {
+		launch, found, err := c.committedInPlaceLaunch(operation, executor)
+		if err != nil {
+			return nil, err
+		}
+		var awsProfile *string
+		if found {
+			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
+				awsProfile = &profile
+			}
+		}
+		if err := c.settleInPlaceReloadFailure(operation, committedReloadFailure{
+			message:    reconciliation.Message,
+			awsProfile: awsProfile,
+		}); err != nil {
+			return nil, err
+		}
+		RestoreMoveQueueHold(operation)
+		if releaseStoreID != nil {
+			if err := conn.Client.ReleaseInPlaceMoveDispatchChecked(ctx, operation.OperationID, *releaseStoreID, nil); err != nil {
+				return nil, err
+			}
+		}
+		if core.ReconciliationReopensChildAdmission(c.SourceHasRequestQueue(id), status.CheckpointOnly) {
+			if err := reopenSubagentAdmissionToleratingLegacy(ctx, conn); err != nil {
+				return nil, err
+			}
+		}
+		return InPlaceMoveReconciliationFailedAfterCommit{Message: reconciliation.Message}, nil
+	}
+	var started bool
+	switch reconciliation.Kind {
+	case core.ReloadReconciliationStarting:
+		return nil, errors.New("in-place harness reload is still starting; retry to reconnect")
+	case core.ReloadReconciliationStarted:
+		started = true
+	case core.ReloadReconciliationInspectLaunch:
+		_, found, err := c.committedInPlaceLaunch(operation, executor)
+		if err != nil {
+			return nil, err
+		}
+		started = found
+	case core.ReloadReconciliationNotStarted:
+		started = false
+	default:
+		panic("unreachable reload reconciliation")
+	}
+	reopenAdmission := core.ReconciliationReopensChildAdmission(c.SourceHasRequestQueue(id), status.CheckpointOnly)
+	if started {
+		destinationID := operation.SourceProfileID
+		if operation.Selection.ProfileID != nil {
+			destinationID = *operation.Selection.ProfileID
+		}
+		nativeContinuity, err := c.moveNativeContinuity(operation)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.applyInPlaceDestination(operation); err != nil {
+			return nil, err
+		}
+		launch, found, err := c.committedInPlaceLaunch(operation, executor)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			session := c.State.Sessions.GetMut(id)
+			if session == nil {
+				return nil, errors.New("Move session missing from controller")
+			}
+			session.StagedAwsProfile = nil
+			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
+				session.StagedAwsProfile = &profile
+			}
+		}
+		if err := store.SaveResumedSession(c.State.Sessions.Index(id), nil); err != nil {
+			return nil, err
+		}
+		if !nativeContinuity && !operation.InPlaceState.DestinationCommitted() {
+			// The destination launch is applied; persist that fact before
+			// installing the cross-harness handoff so a crash cannot lose it.
+			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadCommitted})
+			operation.UpdatedAt = now()
+			if err := store.SaveMoveOperation(operation); err != nil {
+				return nil, err
+			}
+		}
+		if !nativeContinuity && !operation.InPlaceState.HandoffComplete() {
+			materialized, err := store.LoadMaterializedSession(id)
+			if err != nil {
+				return nil, err
+			}
+			if materialized == nil {
+				return nil, errors.New("in-place Move session projection is missing")
+			}
+			snapshot, err := transcript.CanonicalSessionFromMaterializedOwned(*materialized)
+			if err != nil {
+				return nil, err
+			}
+			profile, err := c.Config.NamedProfile(destinationID)
+			if err != nil {
+				return nil, err
+			}
+			budget := mjimport.ProfileHandoffBytes(&profile)
+			handoff := mjimport.RenderRecentSnapshot(&snapshot, budget)
+			if err := conn.Client.InstallPromptContext(ctx, handoff); err != nil {
+				return nil, err
+			}
+		}
+		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
+		operation.UpdatedAt = now()
+		if err := store.SaveMoveOperation(operation); err != nil {
+			return nil, err
+		}
+	}
+	// Cancellation preserves existing queued work. No new continuation is
+	// admitted and no queued prompt is discarded.
+	if !started {
+		if err := store.ClearPendingRetiredLogin(id, operation.OperationID); err != nil {
+			return nil, err
+		}
+	}
+	if releaseStoreID != nil {
+		startedValue := started
+		if err := conn.Client.ReleaseInPlaceMoveDispatchChecked(ctx, operation.OperationID, *releaseStoreID, &startedValue); err != nil {
+			return nil, err
+		}
+	}
+	if reopenAdmission {
+		if err := reopenSubagentAdmissionToleratingLegacy(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
+	if started {
+		if err := c.drainMoveRetiredLogins(ctx, id, operation, conn); err != nil {
+			return nil, err
+		}
+	}
+	core.MoveMachineStep(operation, core.MoveMachineEventFencedOutcomeSettled(terminalPhase))
+	operation.UpdatedAt = now()
+	if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+		return nil, err
+	}
+	var message string
+	switch {
+	case terminalPhase == core.MovePhaseCancelled && started:
+		message = "in-place Move was cancelled after switching to destination profile; destination retained"
+	case terminalPhase == core.MovePhaseCancelled:
+		message = "in-place Move was cancelled; dispatch hold released"
+	case started:
+		message = "in-place Move failed after switching to destination profile; destination retained"
+	default:
+		message = "in-place Move failed; dispatch hold released"
+	}
+	return InPlaceMoveReconciliationResolved{Message: message}, nil
+}

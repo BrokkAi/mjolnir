@@ -4358,6 +4358,20 @@ PRAGMA user_version=171;"#)?;
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
         transaction.commit()?;
     }
+    // Breaking, O(1): a Windows SSH host's `os` lives in the serialized
+    // runtime settings (`environment_workers.runtime_json`), which an older
+    // daemon rewrites without it, so the session would then run POSIX commands
+    // on a Windows host. No stored row changes.
+    if version < WINDOWS_SSH_TARGET_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!(
+            "UPDATE schema_compatibility SET minimum_compatible_version = {WINDOWS_SSH_TARGET_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({WINDOWS_SSH_TARGET_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={WINDOWS_SSH_TARGET_REVISION};"
+        ))?;
+        transaction.commit()?;
+    }
     // Breaking, O(1): an older writer's `/clear` and session removal would not
     // delete query subscriptions, and an older feed writer would leave item
     // facets stale, so matches would be decided against the wrong state.
@@ -4376,7 +4390,7 @@ PRAGMA user_version=171;"#)?;
             UPDATE schema_compatibility SET minimum_compatible_version = {GITHUB_QUERY_REVISION} WHERE singleton = 1;
             INSERT INTO schema_migrations(version, applied_at) VALUES ({GITHUB_QUERY_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             PRAGMA user_version={GITHUB_QUERY_REVISION};
-        "#, deleted = gone_session_rows_v187_sql("OLD"), destroyed = gone_session_rows_v187_sql("NEW")))?;
+        "#, deleted = gone_session_rows_v188_sql("OLD"), destroyed = gone_session_rows_v188_sql("NEW")))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -4438,9 +4452,9 @@ fn gone_session_rows_v167_sql(gone: &str) -> String {
         DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number);")
 }
 
-/// Revision 187 adds the session's GitHub query subscriptions to the rows a
+/// Revision 188 adds the session's GitHub query subscriptions to the rows a
 /// gone session leaves behind.
-fn gone_session_rows_v187_sql(gone: &str) -> String {
+fn gone_session_rows_v188_sql(gone: &str) -> String {
     format!(
         "{} DELETE FROM github_query_subscriptions WHERE session_id = {gone}.session_id;",
         gone_session_rows_v167_sql(gone)
@@ -5286,7 +5300,7 @@ pub(super) fn drop_session_row_triggers(connection: &Connection) {
 
 #[cfg(test)]
 pub(super) fn restore_github_v166_schema(connection: &Connection) {
-    restore_pre187_github_query(connection);
+    restore_pre188_github_query(connection);
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_watch_subscriptions')", [], |row| row.get(0)).unwrap();
     if !exists {
         return;
@@ -5362,11 +5376,11 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
         .unwrap();
 }
 
-/// Rewinds revision 187 in a current-schema database: the query subscription
+/// Rewinds revision 188 in a current-schema database: the query subscription
 /// and facet tables and the widened session triggers.
 /// Does nothing to a store that already has that shape.
 #[cfg(test)]
-pub(super) fn restore_pre187_github_query(connection: &Connection) {
+pub(super) fn restore_pre188_github_query(connection: &Connection) {
     let table_exists = |name: &str| -> bool {
         connection
             .query_row(
@@ -5401,7 +5415,7 @@ pub(super) fn restore_pre187_github_query(connection: &Connection) {
 
 #[cfg(test)]
 pub(super) fn restore_pre186_close_kind(connection: &Connection) {
-    restore_pre187_github_query(connection);
+    restore_pre188_github_query(connection);
     if legacy_schema::table_has_column(connection, "sessions", "close_kind").unwrap() {
         connection
             .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
@@ -6718,7 +6732,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("170.sqlite3");
         let connection = open_writer(&path).unwrap();
-        restore_pre187_github_query(&connection);
+        restore_pre188_github_query(&connection);
         connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
@@ -6833,13 +6847,99 @@ mod reader_tests {
         );
     }
 
+    // Breaking: a daemon older than revision 187 rewrites a session's runtime
+    // without `os`, and the session would then run POSIX commands on a
+    // Windows host.
+    #[test]
+    fn windows_target_migration_refuses_older_daemons_and_the_hosts_system_stays_in_the_runtime() {
+        use mj_core::config::{PermissionMode, SshConnection, SshHostOs, TargetTemplate};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("windows-target.sqlite3");
+        let template = |os| TargetTemplate::SshBare {
+            ssh: SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os,
+            },
+            permissions: PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        };
+        for (id, os) in [
+            ("posix-session", SshHostOs::Posix),
+            ("windows-session", SshHostOs::Windows),
+        ] {
+            let mut record = super::super::tests::session(id, "project");
+            record.target_runtime = Some((&template(os)).into());
+            record.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+                host: "win.test".into(),
+                // Each host spells its workspace its own way.
+                workspace: std::path::PathBuf::from(if os.is_windows() {
+                    format!(r".local\share\hel\workspaces\{id}")
+                } else {
+                    format!(".local/share/hel/workspaces/{id}")
+                }),
+                worker_id: None,
+            }));
+            save_session_to(&path, &record).unwrap();
+        }
+        stamp_schema_version(&path, CLOSE_KIND_REVISION);
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            read_schema_state(&connection).unwrap().revision,
+            CLOSE_KIND_REVISION
+        );
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(WINDOWS_SSH_TARGET_REVISION, 187);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(state.ensure_supported_by(CLOSE_KIND_REVISION).is_err());
+        assert!(state.ensure_supported_by(SCHEMA_VERSION).is_ok());
+
+        // The system is in the stored runtime of the session and of its
+        // environment worker; a POSIX one stores nothing new.
+        for (id, expected) in [("posix-session", false), ("windows-session", true)] {
+            for query in [
+                "SELECT target_runtime_json FROM sessions WHERE session_id=?1",
+                "SELECT runtime_json FROM environment_workers WHERE worker_session_id=?1",
+            ] {
+                let stored: String = connection.query_row(query, [id], |row| row.get(0)).unwrap();
+                assert_eq!(
+                    stored.contains(r#""os":"windows""#),
+                    expected,
+                    "{id}: {stored}"
+                );
+                assert!(!stored.contains(r#""os":"posix""#));
+            }
+        }
+        let loaded = load_state_from(&path).unwrap();
+        assert_eq!(
+            loaded.sessions["windows-session"]
+                .target_runtime
+                .as_deref()
+                .unwrap()
+                .host_os(),
+            SshHostOs::Windows
+        );
+        assert_eq!(
+            loaded.sessions["posix-session"]
+                .target_runtime
+                .as_deref()
+                .unwrap()
+                .host_os(),
+            SshHostOs::Posix
+        );
+    }
+
     #[test]
     fn migration_168_preserves_sessions_and_refuses_revision_167() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("168.sqlite3");
         save_session_to(&path, &super::super::tests::session("kept", "project")).unwrap();
         let connection = Connection::open(&path).unwrap();
-        restore_pre187_github_query(&connection);
+        restore_pre188_github_query(&connection);
         connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
@@ -7828,10 +7928,10 @@ mod reader_tests {
         );
     }
 
-    /// Revision 187 is breaking: a revision-186 daemon is refused, and the new
+    /// Revision 188 is breaking: a revision-186 daemon is refused, and the new
     /// tables leave existing rows alone.
     #[test]
-    fn revision_187_adds_github_query_state_beside_existing_watch_rows() {
+    fn revision_188_adds_github_query_state_beside_existing_watch_rows() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
         save_session_to(&path, &super::super::tests::session("owner", "project")).unwrap();
@@ -8515,7 +8615,7 @@ mod reader_tests {
         }
         let connection = Connection::open(path).unwrap();
         if version < GITHUB_QUERY_REVISION {
-            restore_pre187_github_query(&connection);
+            restore_pre188_github_query(&connection);
         }
         if version < CLOSE_KIND_REVISION {
             restore_pre186_close_kind(&connection);

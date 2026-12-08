@@ -10027,6 +10027,70 @@ async fn oversized_response_reports_its_size_and_keeps_connection_usable() {
     sender.await.unwrap();
 }
 
+/// A plain Suspend and a Resume of a Windows session say what they are before
+/// any admission or host probe, whose answers would read as transient.
+#[tokio::test]
+async fn suspend_and_resume_of_a_windows_session_are_refused_before_any_probe() {
+    const NAME: &str = "suspend_and_resume_of_a_windows_session_are_refused_before_any_probe";
+    const CHILD: &str = "MJ_TEST_WINDOWS_SUSPEND_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(module_path!(), NAME),
+        )
+        .env(CHILD, "1")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Windows gates").unwrap();
+    let mut session = runtime_test_session("windows-gates", &workspace.id, SessionState::Running);
+    session.target_runtime = Some(
+        mj_core::state::TargetRuntimeSettings::from(&mj_core::config::TargetTemplate::SshBare {
+            ssh: mj_core::config::SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os: mj_core::config::SshHostOs::Windows,
+            },
+            permissions: mj_core::config::PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        })
+        .into(),
+    );
+    mj_controller::database::save_session(&session).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    let suspend = state.suspend_session(session.id.clone()).await;
+    assert!(
+        suspend
+            .unwrap_err()
+            .to_string()
+            .ends_with("suspend is not yet supported on Windows targets")
+    );
+    let resume = state
+        .resume_session(mj_client::daemon::ResumeSessionRequest {
+            session_id: session.id.clone(),
+            workspace_id: workspace.id.clone(),
+            profile_id: session.last_profile.clone(),
+            target_template_id: session.target_template_id.clone(),
+            additional_mounts: None,
+            resource_allocation: None,
+            discard_queue: false,
+            repository_preflight: None,
+        })
+        .await;
+    assert!(
+        resume
+            .unwrap_err()
+            .to_string()
+            .ends_with("resume is not yet supported on Windows targets")
+    );
+    let stored = mj_controller::database::load_state().unwrap();
+    assert_eq!(stored.sessions[&session.id].state, SessionState::Running);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn suspension_intent_survives_restart_and_missing_worker_reports_failure() {
@@ -18531,6 +18595,7 @@ async fn superseded_machine_completion_closes_connection_and_reaps_ssh() {
                 "-o".into(),
                 "ControlPath=none".into(),
             ],
+            os: Default::default(),
         },
         workspace_prefix: "work".into(),
         build_cache: None,
@@ -22581,6 +22646,7 @@ async fn container_settings_mount_probe_is_cancellable_without_upgrade_admission
                     "-o".into(),
                     "ControlPath=none".into(),
                 ],
+                os: Default::default(),
             },
             container: serde_json::from_value(serde_json::json!({})).unwrap(),
         },
@@ -23711,7 +23777,9 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             .unwrap();
         resume.notify_one();
     }
-    let error = tokio::time::timeout(Duration::from_secs(10), pending)
+    // The refusal runs a full suspend preflight, including an untracked
+    // inventory; on the macOS nightly lane that took longer than ten seconds.
+    let error = tokio::time::timeout(Duration::from_secs(30), pending)
         .await
         .unwrap()
         .unwrap()

@@ -2,6 +2,8 @@ package core
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -60,13 +62,17 @@ func TestTOML11SyntaxIsRefusedWhereToml08RefusesIt(t *testing.T) {
 		if document != nil {
 			t.Fatalf("%q decoded %v before the refusal", refusal.text, document)
 		}
+		// The toml_edit grammar port reports the same message at the same
+		// byte, in the text toml prints.
+		text, offset, refusedByGrammar := rustTOMLParse(refusal.text)
+		if !refusedByGrammar || offset != refusal.from || !strings.HasSuffix(text, refusal.message+"\n") {
+			t.Fatalf("%q: the grammar port says %q at offset %d (refused %v)", refusal.text, text, offset, refusedByGrammar)
+		}
 	}
-	// toml 0.8.2's Display adds the source line and a caret under the
-	// column after the position line ("  |\n1 | a = 07:32\n  |          ^");
-	// the Go text keeps only the position and the message, a known
-	// difference.
+	// toml 0.8.2's Display: the position, the source line, a caret under the
+	// column, and the message.
 	_, err := TOMLTableFromStr("a = 07:32\n")
-	if err == nil || err.Error() != "TOML parse error at line 1, column 10\ninvalid time" {
+	if err == nil || err.Error() != "TOML parse error at line 1, column 10\n  |\n1 | a = 07:32\n  |          ^\ninvalid time\n" {
 		t.Fatalf("%v", err)
 	}
 	if offset, ok := TOMLErrorOffset(err); !ok || offset != 9 {
@@ -121,6 +127,12 @@ func TestAnEarlierTOMLErrorIsReportedAheadOfTOML11Syntax(t *testing.T) {
 		}
 		if document != nil {
 			t.Fatalf("%q decoded %v", c.text, document)
+		}
+		// The grammar port is what prints toml's text, and it reads in
+		// document order too.
+		text, _, refusedByGrammar := rustTOMLParse(c.text)
+		if !refusedByGrammar || !strings.HasPrefix(text, fmt.Sprintf("TOML parse error at line %d,", c.line)) {
+			t.Fatalf("%q: the grammar port says %q (refused %v), want line %d", c.text, text, refusedByGrammar, c.line)
 		}
 	}
 }

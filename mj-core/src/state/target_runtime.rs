@@ -51,6 +51,15 @@ impl TargetRuntimeSettings {
         Ok(environment)
     }
 
+    /// The operating system of the SSH host these settings reach; `Posix` for
+    /// every other connection.
+    pub fn host_os(&self) -> crate::config::SshHostOs {
+        match &self.connection {
+            TargetConnection::Ssh { ssh } => ssh.os,
+            TargetConnection::Local | TargetConnection::Aws { .. } => Default::default(),
+        }
+    }
+
     /// Whether the harness runs without approvals here: the recorded
     /// execution policy the worker launch enforces, so containers and SSH
     /// bare targets with `permissions = "yolo"` both qualify. The recorded

@@ -221,7 +221,7 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 		return false, err
 	}
 	session := *c.State.Sessions.Index(sessionID)
-	outcome, outcomeErr := c.stopTargetAndSettle(sessionID, &session, executor, cloneRetirementPrerequisiteNone, store.SaveLifecycleSession)
+	outcome, outcomeErr := c.stopTargetAndSettle(ctx, sessionID, &session, executor, cloneRetirementPrerequisiteNone, store.SaveLifecycleSession)
 	if relay != nil {
 		controllerRelayLeaseRelease(relay)
 		relay = nil

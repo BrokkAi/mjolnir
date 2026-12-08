@@ -27,12 +27,12 @@ import (
 const remoteTestModule = "mj_daemon::pollers::remote::expired_tail_cursor_tests"
 
 // startTestDashboardAPIOn is `crate::daemon::tests::start_test_dashboard_http_api_on`:
-// the daemon's dashboard HTTP API over listener, answering for state. daemon/tests.rs
-// has no Go port yet, so a test that needs it skips with that reason.
+// the daemon's dashboard HTTP API over listener, answering for state
+// (startTestDashboardHTTPAPIOn, in daemon_tests_fixtures_test.go).
 func startTestDashboardAPIOn(t *testing.T, state *RuntimeState, listener net.Listener) (shutdown context.CancelFunc, stopped <-chan error) {
 	t.Helper()
-	t.Skip("needs daemon/tests.rs start_test_dashboard_http_api_on (not yet ported)")
-	return nil, nil
+	api := startTestDashboardHTTPAPIOn(t, state, listener)
+	return api.Shutdown, api.stopped
 }
 
 // answerIdentity is `answer_identity`: the reply a fake daemon gives the

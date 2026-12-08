@@ -374,7 +374,12 @@ pub fn stage_worker_files_for(
         launch.subtle_subagents,
     )?;
     apply_staged_execution_setting(profile.kind, launch.execution_policy, &profile_stage)?;
-    if let Some(reviewer) = &launch.reviewer_launch
+    // A Windows worker binds no Mjolnir helper sockets, so a staged profile
+    // that names one (review MCP, mailbox hook, history MCP) would point the
+    // harness at a server that is not there. The launch file says the same.
+    let mjolnir_tools = !backend.host_os().is_windows();
+    if mjolnir_tools
+        && let Some(reviewer) = &launch.reviewer_launch
         && mj_core::worker_launch::ReviewMcpDelivery::for_harness(profile.kind)
             == mj_core::worker_launch::ReviewMcpDelivery::HarnessProfile
     {
@@ -383,7 +388,7 @@ pub fn stage_worker_files_for(
     // The `mj-agents` registration is not staged here: the worker writes
     // it on every start, because an upgrade or recovery replaces the
     // launch configuration without restaging this profile.
-    if profile.kind == mj_core::config::HarnessKind::Claude {
+    if mjolnir_tools && profile.kind == mj_core::config::HarnessKind::Claude {
         configure_claude_mailbox_hook(&profile_stage, worker_root)?;
     }
     let mut shared_paths: Vec<&Path> = shared_profile_paths(profile.kind);
@@ -404,7 +409,8 @@ pub fn stage_worker_files_for(
     }
     // A session without project memory gets no replica, no baseline and
     // no history server: nothing of the workspace's memory reaches it.
-    if let Some(project_memory) = &project_memory
+    if mjolnir_tools
+        && let Some(project_memory) = &project_memory
         && project_memory.mcp_delivery == ProjectMemoryMcpDelivery::HarnessProfile
     {
         configure_kimi_history_mcp(
@@ -500,7 +506,11 @@ pub fn stage_worker_files_for(
         // A shared symlink stays live across boot. Only a copied login
         // identifies the credentials staged for this specific launch.
         staged_profile.login = if preparation == WorkerFilePreparation::RefreshProfileOnly
-            && profile.auth_scheme().uses_native_login_file()
+            && mj_core::credentials::custody_machine::copied_login_custody(
+                profile.kind,
+                (&profile.auth_scheme()).into(),
+            )
+            .holds_pullable_copy()
             && shared_login.is_none()
         {
             mj_core::credentials::LoginFingerprint::read_file(
@@ -967,7 +977,7 @@ fn session_launch_config_with_source(
         pinned_memory_key.as_deref(),
     )?;
     launch.github_subscribe = github_subscribe_enabled(config, session, subagent);
-    launch.reviewer_launch = if subagent.is_some() {
+    launch.reviewer_launch = if subagent.is_some() && !backend.host_os().is_windows() {
         crate::database::load_subagent(session_id)?
             .context("sub-agent launch record is missing")?
             .reviewer_launch
@@ -1022,13 +1032,21 @@ fn session_launch_config_with_source(
             .environment
             .remove(mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV);
         // This controller grants the message-only server to every
-        // top-level session; the worker trusts only this marker.
-        launch.environment.insert(
-            mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV.into(),
-            "1".into(),
-        );
+        // top-level session; the worker trusts only this marker. A Windows
+        // worker serves no Mjolnir MCP tools, so it gets none.
+        if backend.host_os().is_windows() {
+            launch
+                .environment
+                .remove(mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV);
+        } else {
+            launch.environment.insert(
+                mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV.into(),
+                "1".into(),
+            );
+        }
     }
     if subagent.is_none()
+        && !backend.host_os().is_windows()
         && matches!(checkout, mj_core::state::Checkout::Attached { .. })
         && !session
             .project
@@ -1048,7 +1066,7 @@ fn session_launch_config_with_source(
             .remove(mj_core::worker_launch::SESSION_RAW_LAUNCH_RECORD_ENV);
     }
     apply_jev_settings(&mut launch, &config.jev);
-    launch.agent_mailboxes_enabled = true;
+    launch.agent_mailboxes_enabled = !backend.host_os().is_windows();
     let subagent_view = subagent.map(|child| child.to_record_view());
     launch.subagents = session
         .subagents
@@ -1668,6 +1686,276 @@ mod tests {
             std::fs::read(Path::new(&home).join("config.toml")).unwrap(),
             b"live profile"
         );
+    }
+
+    /// A Windows host answers the platform probe, accepts every command, and
+    /// keeps the profile archive `tar.exe` would unpack.
+    struct WindowsHost {
+        commands: std::sync::Mutex<Vec<String>>,
+        archive: std::sync::Mutex<Option<Vec<u8>>>,
+        launch: std::sync::Mutex<Option<Vec<u8>>>,
+    }
+
+    impl CommandExecutor for WindowsHost {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> Result<mj_core::targets::CommandOutput> {
+            // The controller host's Keychain is not the fake target. Answer a
+            // login read as an absent item (security's exit status 44) so
+            // staging takes the no-login path instead of failing on whatever
+            // the machine running the tests holds.
+            if command.program == "security" {
+                return Ok(mj_core::targets::CommandOutput {
+                    status: 44,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                });
+            }
+            let line = command.args.last().cloned().unwrap_or_default();
+            let script = mj_core::targets::decode_powershell_command(&line).unwrap_or_default();
+            self.commands.lock().unwrap().push(if script.is_empty() {
+                line
+            } else {
+                script.clone()
+            });
+            Ok(mj_core::targets::CommandOutput {
+                status: 0,
+                stdout: if script.contains("DefaultShell") {
+                    b"Windows AMD64".to_vec()
+                } else {
+                    Vec::new()
+                },
+                stderr: Vec::new(),
+            })
+        }
+
+        fn execute_with_stdin(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> Result<mj_core::targets::CommandOutput> {
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes)?;
+            let line = command.args.last().cloned().unwrap_or_default();
+            // Both uploads are PowerShell scripts that run `tar.exe` on stdin.
+            let script = mj_core::targets::decode_powershell_command(&line).unwrap_or(line);
+            if script.contains("& $tar -xf - -C $d") {
+                // The worker's private files, as a plain tar.
+                *self.launch.lock().unwrap() = Some(bytes);
+            } else if script.contains("& $tar -xzf - -C $d") {
+                // The profile, as a gzipped tar (a worker upload is `-C $up`).
+                *self.archive.lock().unwrap() = Some(bytes);
+            }
+            self.execute(command)
+        }
+    }
+
+    // A Windows worker binds no helper sockets, so a staged profile must
+    // not name any: the mailbox hook, the review MCP and the Kimi history MCP
+    // would each point the harness at a server that is not there.
+    #[test]
+    fn a_windows_session_stages_no_mjolnir_hooks_or_mcp_servers_for_claude_or_kimi() {
+        const TEST: &str =
+            "a_windows_session_stages_no_mjolnir_hooks_or_mcp_servers_for_claude_or_kimi";
+        const MARKER: &str = "MJ_TEST_WINDOWS_STAGING";
+        if std::env::var_os(MARKER).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(module_path!(), TEST))
+                .env(MARKER, "1")
+                .isolated_store(dir.path())
+                .run();
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        for (index, kind) in [HarnessKind::Claude, HarnessKind::Kimi]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let profile_home = dir.path().join("profile");
+            std::fs::create_dir_all(&profile_home).unwrap();
+            // The user's own settings and server list, which staging keeps.
+            std::fs::write(profile_home.join("settings.json"), r#"{"model":"mine"}"#).unwrap();
+            std::fs::write(
+                profile_home.join("mcp.json"),
+                r#"{"mcpServers":{"mine":{}}}"#,
+            )
+            .unwrap();
+            let mut config = Config::default().with_local_targets();
+            config
+                .profiles
+                .insert("agent".into(), HarnessProfile::new(kind, &profile_home));
+            let ssh = mj_core::config::SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os: mj_core::config::SshHostOs::Windows,
+            };
+            let template = TargetTemplate::SshBare {
+                ssh: ssh.clone(),
+                permissions: mj_core::config::PermissionMode::Guardian,
+                workspace_prefix: ".local/share/hel/workspaces".into(),
+            };
+            config.targets.insert("winbox".into(), template.clone());
+            let id = format!("{index:0>2}666666666666666666666666666666");
+            let workspace = targets::workspace_for(
+                &targets::TargetTemplate::SshBare {
+                    ssh: (&ssh).into(),
+                    workspace_prefix: ".local/share/hel/workspaces".into(),
+                },
+                &id,
+            )
+            .unwrap();
+            let mut session = crate::database::test_fixtures::checkpoint_test_session(&id);
+            session.last_profile = "agent".into();
+            session.harness_kind = kind;
+            session.native_session_id = None;
+            session.project_directory = Some(PathBuf::from(r"C:\Users\dev\repo"));
+            session.target_template_id = "winbox".into();
+            session.target_runtime =
+                Some(mj_core::state::TargetRuntimeSettings::from(&template).into());
+            session.target = Some(Box::new(TargetLocator::SshBare {
+                host: "win.test".into(),
+                workspace: PathBuf::from(&workspace),
+                worker_id: None,
+            }));
+            crate::database::save_session(&session).unwrap();
+            let state = crate::database::load_state().unwrap();
+            let backend = targets::TargetLocator::SshBare {
+                ssh: (&ssh).into(),
+                workspace,
+                worker_id: None,
+            };
+            let root = targets::worker_root(&backend, &id).unwrap();
+            let host = WindowsHost {
+                commands: Default::default(),
+                archive: Default::default(),
+                launch: Default::default(),
+            };
+            crate::database::test_fixtures::worker_test_scope(&id, || {
+                prepare_worker_files(
+                    &config,
+                    &state,
+                    &id,
+                    &backend,
+                    &root,
+                    &host,
+                    LaunchHistory::Stored,
+                )
+                .unwrap();
+            });
+
+            // The profile arrives as one archive, unpacked into the session's profile home.
+            let archive = host
+                .archive
+                .lock()
+                .unwrap()
+                .take()
+                .expect("a profile archive");
+            let unpacked = dir.path().join("unpacked");
+            std::fs::create_dir_all(&unpacked).unwrap();
+            let archive_path = dir.path().join("profile.tar.gz");
+            std::fs::write(&archive_path, archive).unwrap();
+            assert!(
+                std::process::Command::new("tar")
+                    .arg("-xzf")
+                    .arg(&archive_path)
+                    .arg("-C")
+                    .arg(&unpacked)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let staged =
+                |name: &str| std::fs::read_to_string(unpacked.join(name)).unwrap_or_default();
+            for text in [staged("settings.json"), staged("mcp.json")] {
+                for helper in [
+                    "mailbox-hook",
+                    "memory-mcp",
+                    "MJOLNIR_MAILBOX_HOOK",
+                    "hel.exe",
+                    "control.sock",
+                ] {
+                    assert!(!text.contains(helper), "{kind:?} staged {helper}: {text}");
+                }
+            }
+            assert!(
+                staged(if kind == HarnessKind::Claude {
+                    "settings.json"
+                } else {
+                    "mcp.json"
+                })
+                .contains("mine")
+            );
+            // The launch file says the same, in Windows spelling.
+            let launch_path = dir.path().join("launch.json");
+            let private = dir.path().join("private.tar");
+            std::fs::write(
+                &private,
+                host.launch.lock().unwrap().take().expect("a launch file"),
+            )
+            .unwrap();
+            let extracted = std::process::Command::new("tar")
+                .arg("-xOf")
+                .arg(&private)
+                .arg("launch.json")
+                .output()
+                .unwrap();
+            assert!(extracted.status.success());
+            std::fs::write(&launch_path, extracted.stdout).unwrap();
+            let launch = WorkerLaunchConfig::read(&launch_path).unwrap();
+            assert!(!launch.agent_mailboxes_enabled && launch.reviewer_launch.is_none());
+            assert!(launch.project_memory.is_none());
+            // The harness's own executable on `PATH`, never `sh -c`.
+            let (command, args) = if kind == HarnessKind::Claude {
+                ("claude-agent-acp", Vec::new())
+            } else {
+                ("kimi", vec!["acp".to_owned()])
+            };
+            assert_eq!(launch.bridge_command, Path::new(command), "{kind:?}");
+            assert_eq!(launch.bridge_args, args, "{kind:?}");
+            // No Mjolnir MCP server or launch record exists to mark.
+            for name in [
+                mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV,
+                mj_core::worker_launch::SESSION_RAW_LAUNCH_RECORD_ENV,
+            ] {
+                assert!(!launch.environment.contains_key(name), "{name}");
+            }
+            assert_eq!(
+                launch.harness_runtime,
+                mj_core::worker_launch::HarnessRuntimePolicy::Ambient
+            );
+            assert_eq!(launch.cwd, Path::new(r"C:\Users\dev\repo"));
+            assert_eq!(
+                launch.harness_home,
+                Path::new(&format!(r".local\share\hel\profiles\{id}"))
+            );
+        }
     }
 
     #[test]

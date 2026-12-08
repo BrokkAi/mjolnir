@@ -4099,6 +4099,7 @@ mod direct_peer_route {
         SshTarget {
             destination: destination.into(),
             ssh_args: vec![],
+            os: Default::default(),
         }
     }
 
@@ -5729,6 +5730,7 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
             user: None,
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         },
         permissions: mj_core::config::PermissionMode::Guardian,
         workspace_prefix: "/remote".into(),

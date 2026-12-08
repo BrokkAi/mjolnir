@@ -197,6 +197,11 @@ func billingCatalog(t *testing.T, shutdown context.Context, path string, reports
 	catalog.SetQuotaReports(reports)
 	config := loadConfig(t, path)
 	config.Review = core.ReviewConfigLegacyDefault()
+	// These tests drive the upgrade themselves. Sync would otherwise start
+	// its own retry in the background, which can still be writing the config
+	// when t.TempDir removes the directory (the Go builder keeps no handle
+	// to join it).
+	catalog.legacyReviewUpgradeStarted.Store(true)
 	catalog.Sync(&config)
 	return catalog
 }

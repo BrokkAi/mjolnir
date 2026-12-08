@@ -789,6 +789,9 @@ func TestLoginProbeDeadlineFitsInsideTheWorkerStartupCeiling(t *testing.T) {
 	}
 }
 
+// Hard-won: #1853: an attempt started at the deadline was still pending when
+// the final probe settled, so the failure named a timeout instead of the last
+// refused attempt.
 func TestStartupConnectGivesUpWithTheLastErrorAfterTheDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer settleBubble()

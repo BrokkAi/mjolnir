@@ -1496,15 +1496,33 @@ pub fn spawn_detached(command: &mut Command, log_path: &Path) -> Result<u32> {
     }
 }
 
+/// Start `command` detached from this process, its job and its console, with
+/// stdin on `NUL` and stdout and stderr appended to `log_path`.
+///
+/// The child inherits exactly those two handles
+/// (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) and nothing else this process holds.
+/// A launcher run by an SSH server holds inheritable duplicates of the
+/// session's pipes, and a child that inherited one would keep the SSH session
+/// open for as long as it lives. `Command` cannot express a handle list, so the
+/// process is created here; only the program, arguments, working directory and
+/// environment changes of `command` are used.
 #[cfg(windows)]
 pub fn spawn_detached_worker_windows(command: &mut Command, log_path: &Path) -> Result<u32> {
-    use std::os::windows::process::CommandExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Foundation::ERROR_ACCESS_DENIED,
+        Foundation::{
+            ERROR_ACCESS_DENIED, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        },
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
         System::Threading::{
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, UpdateProcThreadAttribute,
         },
     };
+
     if let Some(parent) = log_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1512,17 +1530,258 @@ pub fn spawn_detached_worker_windows(command: &mut Command, log_path: &Path) -> 
         .create(true)
         .append(true)
         .open(log_path)?;
-    let stderr = log.try_clone()?;
-    command.stdin(Stdio::null()).stdout(log).stderr(stderr);
-    disinherit_standard_handles();
-    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-    match spawn_child(command) {
-        Ok(child) => Ok(child.id()),
-        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => anyhow::bail!(
-            "enclosing Windows Job Object does not allow CREATE_BREAKAWAY_FROM_JOB: {error}"
-        ),
-        Err(error) => Err(error).context("spawn detached worker"),
+    // SAFETY: the handle is the open log file this function owns.
+    if unsafe {
+        SetHandleInformation(
+            log.as_raw_handle() as HANDLE,
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error()).context("make the worker log inheritable");
     }
+    let nul_name = wide("NUL");
+    let inheritable = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    // SAFETY: the name is NUL-terminated and the attributes outlive the call.
+    let nul = unsafe {
+        CreateFileW(
+            nul_name.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &inheritable,
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if nul as isize == -1 {
+        return Err(std::io::Error::last_os_error()).context("open NUL for the worker");
+    }
+    // SAFETY: CreateFileW returned a new handle that nothing else owns.
+    let nul = unsafe { OwnedHandle::from_raw_handle(nul as _) };
+
+    let mut command_line = windows_command_line(command)?;
+    let environment = windows_environment_block(command);
+    let directory = command
+        .get_current_dir()
+        .map(|dir| wide_os(dir.as_os_str()));
+
+    let mut handles: [HANDLE; 2] = [nul.as_raw_handle() as HANDLE, log.as_raw_handle() as HANDLE];
+    let mut attributes = ProcThreadAttributeList::new(1)?;
+    // SAFETY: `handles` outlives the process creation below, which is the only
+    // use of the attribute list.
+    if unsafe {
+        UpdateProcThreadAttribute(
+            attributes.0.as_mut_ptr().cast(),
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            handles.as_mut_ptr().cast(),
+            std::mem::size_of_val(&handles),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error())
+            .context("list the handles the worker inherits");
+    }
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[1];
+    startup.lpAttributeList = attributes.0.as_mut_ptr().cast();
+    let mut flags = EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_NO_WINDOW
+        | CREATE_NEW_PROCESS_GROUP
+        | CREATE_BREAKAWAY_FROM_JOB;
+    if environment.is_some() {
+        flags |= CREATE_UNICODE_ENVIRONMENT;
+    }
+    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: every pointer is valid for the call: the command line is a
+    // mutable NUL-terminated buffer, and the environment block and directory
+    // are NUL-terminated (or null).
+    let created = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            command_line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            flags,
+            environment
+                .as_ref()
+                .map_or(std::ptr::null(), |block| block.as_ptr().cast()),
+            directory
+                .as_ref()
+                .map_or(std::ptr::null(), |directory| directory.as_ptr()),
+            &startup.StartupInfo,
+            &mut process,
+        )
+    };
+    if created == 0 {
+        let error = std::io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+            Err(anyhow::anyhow!(
+                "enclosing Windows Job Object does not allow CREATE_BREAKAWAY_FROM_JOB: {error}"
+            ))
+        } else {
+            Err(error).context("spawn detached worker")
+        };
+    }
+    // SAFETY: CreateProcessW returned both handles to this process.
+    drop(unsafe { OwnedHandle::from_raw_handle(process.hProcess as _) });
+    drop(unsafe { OwnedHandle::from_raw_handle(process.hThread as _) });
+    Ok(process.dwProcessId)
+}
+
+/// Frees a `PROC_THREAD_ATTRIBUTE_LIST` when it goes out of scope.
+#[cfg(windows)]
+struct ProcThreadAttributeList(Vec<usize>);
+
+#[cfg(windows)]
+impl ProcThreadAttributeList {
+    fn new(attributes: u32) -> Result<Self> {
+        use windows_sys::Win32::System::Threading::InitializeProcThreadAttributeList;
+        let mut size = 0usize;
+        // SAFETY: a null list asks only for the required size.
+        unsafe {
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), attributes, 0, &mut size)
+        };
+        anyhow::ensure!(size > 0, "Windows reported no attribute list size");
+        let mut list = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        // SAFETY: the buffer holds at least `size` bytes, aligned to a pointer.
+        if unsafe {
+            InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), attributes, 0, &mut size)
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error())
+                .context("initialize the process attribute list");
+        }
+        Ok(Self(list))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcThreadAttributeList {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialized in `new` and is deleted once.
+        unsafe {
+            windows_sys::Win32::System::Threading::DeleteProcThreadAttributeList(
+                self.0.as_mut_ptr().cast(),
+            )
+        };
+    }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    wide_os(std::ffi::OsStr::new(text))
+}
+
+/// `text` as NUL-terminated UTF-16.
+#[cfg(windows)]
+fn wide_os(text: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// The program and arguments of `command` as one NUL-terminated command line,
+/// quoted so `CommandLineToArgvW` (and the MSVC runtime) read the arguments back.
+#[cfg(windows)]
+fn windows_command_line(command: &Command) -> Result<Vec<u16>> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let mut line: Vec<u16> = Vec::new();
+    for (index, argument) in std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .enumerate()
+    {
+        let units: Vec<u16> = argument.encode_wide().collect();
+        anyhow::ensure!(
+            !units.contains(&0),
+            "a command line argument contains a NUL: {:?}",
+            std::ffi::OsString::from_wide(&units)
+        );
+        if index > 0 {
+            line.push(u16::from(b' '));
+        }
+        let plain = !units.is_empty()
+            && !units
+                .iter()
+                .any(|unit| matches!(*unit, 0x20 | 0x09 | 0x0A | 0x0B | 0x22));
+        if plain {
+            line.extend(units);
+            continue;
+        }
+        line.push(u16::from(b'"'));
+        let mut backslashes = 0usize;
+        for unit in units {
+            if unit == u16::from(b'\\') {
+                backslashes += 1;
+                continue;
+            }
+            if unit == u16::from(b'"') {
+                // Backslashes before a quote are doubled, and the quote escaped.
+                line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes * 2 + 1));
+            } else {
+                line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes));
+            }
+            backslashes = 0;
+            line.push(unit);
+        }
+        // Backslashes before the closing quote are doubled.
+        line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes * 2));
+        line.push(u16::from(b'"'));
+    }
+    line.push(0);
+    Ok(line)
+}
+
+/// The child's environment as a Unicode block, or `None` when `command` changes
+/// nothing and the child inherits this process's.
+#[cfg(windows)]
+fn windows_environment_block(command: &Command) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    // No change at all: the child inherits this process's environment.
+    command.get_envs().next()?;
+    // Names compare case-insensitively on Windows; the sorted order the block
+    // requires follows from the map.
+    let mut variables: std::collections::BTreeMap<
+        String,
+        (std::ffi::OsString, std::ffi::OsString),
+    > = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.to_str()?.to_ascii_uppercase(), (name, value))))
+        .collect();
+    for (name, value) in command.get_envs() {
+        let key = name.to_string_lossy().to_ascii_uppercase();
+        match value {
+            Some(value) => {
+                variables.insert(key, (name.to_owned(), value.to_owned()));
+            }
+            None => {
+                variables.remove(&key);
+            }
+        }
+    }
+    let mut block: Vec<u16> = Vec::new();
+    for (name, value) in variables.into_values() {
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    if block.len() == 1 {
+        block.push(0);
+    }
+    Some(block)
 }
 
 /// Keep this process's standard handles out of every child that is not
@@ -3340,6 +3599,114 @@ sys.exit(23)
             assert_eq!(
                 unsafe { WaitForSingleObject(process.as_raw_handle() as _, 5_000) },
                 WAIT_OBJECT_0
+            );
+        }
+
+        // A detached worker must not hold an inheritable handle of its launcher:
+        // an SSH server's pipe would keep the SSH session open until it exits.
+        #[test]
+        fn detached_worker_inherits_no_handle_it_is_not_given() {
+            use std::io::Read;
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{
+                Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT},
+                System::{
+                    JobObjects::*,
+                    Threading::{
+                        GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                        TerminateProcess, WaitForSingleObject,
+                    },
+                },
+            };
+            const ROLE: &str = "MJ_INHERIT_TEST_ROLE";
+            const TEST: &str = "subprocess::tests::windows_job_tests::detached_worker_inherits_no_handle_it_is_not_given";
+            match std::env::var(ROLE).as_deref() {
+                Ok("sleeper") => {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    return;
+                }
+                Ok("launcher") => {
+                    // A job that allows breakaway, as the SSH server's does.
+                    // SAFETY: null attributes and name create an owned anonymous job.
+                    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+                    assert!(!job.is_null());
+                    // SAFETY: the limit structure is plain data and the handle is valid.
+                    unsafe {
+                        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+                        assert_ne!(
+                            SetInformationJobObject(
+                                job,
+                                JobObjectExtendedLimitInformation,
+                                &limits as *const _ as *const _,
+                                std::mem::size_of_val(&limits) as u32
+                            ),
+                            0
+                        );
+                        assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
+                    }
+                    let (mut reader, writer) = std::io::pipe().unwrap();
+                    // SAFETY: the handle is the open write end of the pipe.
+                    assert_ne!(
+                        unsafe {
+                            SetHandleInformation(
+                                writer.as_raw_handle() as HANDLE,
+                                HANDLE_FLAG_INHERIT,
+                                HANDLE_FLAG_INHERIT,
+                            )
+                        },
+                        0
+                    );
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut command = Command::new(std::env::current_exe().unwrap());
+                    command
+                        .args(["--exact", TEST, "--nocapture"])
+                        .env(ROLE, "sleeper");
+                    let pid =
+                        spawn_detached_worker_windows(&mut command, &dir.path().join("worker.log"))
+                            .unwrap();
+                    drop(writer);
+                    // With the write end closed here, only a child that
+                    // inherited it could keep the read end from EOF.
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let mut byte = [0u8; 1];
+                        sender
+                            .send(reader.read(&mut byte).map_err(|e| e.to_string()))
+                            .ok();
+                    });
+                    let read = receiver
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .expect("the pipe stayed open: the worker inherited its write end");
+                    assert_eq!(read, Ok(0));
+                    // SAFETY: OpenProcess receives a valid PID and no pointers.
+                    let process =
+                        unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+                    assert!(!process.is_null(), "the worker is gone");
+                    // SAFETY: the handle is a newly opened process handle.
+                    let alive = unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
+                    // SAFETY: as above; the process is ours to stop.
+                    unsafe {
+                        TerminateProcess(process, 1);
+                        windows_sys::Win32::Foundation::CloseHandle(process);
+                    }
+                    assert!(alive, "the worker exited before the pipe was checked");
+                    return;
+                }
+                _ => {}
+            }
+            let output = run_with_input(
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(ROLE, "launcher"),
+                &[],
+            )
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "launcher: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
             );
         }
 

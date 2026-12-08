@@ -1,0 +1,1334 @@
+// Port of mj-daemon/src/daemon/process.rs: `run_daemon_process` and
+// `run_daemon_runtime`.
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+	"weak"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
+	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// RunDaemonProcess runs the daemon until it is asked to stop. ctx is the
+// process's runtime: it bounds the startup waits, and never the shutdown ones,
+// which always finish (the writer commits what it accepted before it stops).
+func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) error {
+	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
+		slog.Warn(core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
+	}
+	// Checked before the store is locked so a bad value fails fast and leaves
+	// no daemon state behind.
+	ownerPID, hasOwner, err := ownerPIDToWatch()
+	if err != nil {
+		return err
+	}
+	var owner *uint32
+	if hasOwner {
+		owner = &ownerPID
+	}
+	cancellation := newCancellationToken(targets.CoordinatorInstall().Token())
+	opening := time.Now()
+	layout := core.CurrentDataLayout()
+	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
+		return err
+	}
+	fence, err := core.AcquireFileLockBlocking(layout.DaemonStoreFenceLock())
+	if err != nil {
+		return fmt.Errorf("acquire daemon store fence: %w", err)
+	}
+	defer fence.Drop()
+	if err := checkLaunchAdmission(&layout, launchID); err != nil {
+		return err
+	}
+	guard, err := controller.ControllerStoreGuardAcquire()
+	if err != nil {
+		var owned *controller.StoreAlreadyOwnedError
+		if errors.As(err, &owned) {
+			switch core.DaemonAtFence(core.DaemonFenceStoreBusy) {
+			case core.DaemonDecisionExitStoreOwned:
+				return err
+			default:
+				panic("store-busy decision")
+			}
+		}
+		return err
+	}
+	defer guard.Drop()
+	// Reopen by path: unlinking admission while the store was being acquired
+	// must supersede this launch before it can serve.
+	if err := checkLaunchAdmission(&layout, launchID); err != nil {
+		guard.Drop()
+		fence.Drop()
+		return err
+	}
+	switch core.DaemonAtFence(core.DaemonFenceAdmitted) {
+	case core.DaemonDecisionStart:
+	default:
+		panic("admitted launch decision")
+	}
+	fence.Drop()
+	sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
+	var previousLaunch *core.DaemonLaunch
+	switch bytes, readErr := os.ReadFile(sidecar); {
+	case readErr == nil:
+		var launch core.DaemonLaunch
+		if err := json.Unmarshal(bytes, &launch); err != nil {
+			slog.Warn("could not read previous daemon launch identity", "error", err)
+		} else {
+			previousLaunch = &launch
+		}
+	case errors.Is(readErr, fs.ErrNotExist):
+	default:
+		slog.Warn("could not read previous daemon launch identity", "error", readErr)
+	}
+	// Preserve the predecessor's identity until its crash has been reported.
+	reportUncleanPreviousDaemon(previousLaunch)
+	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
+	databaseWriter, err := guard.StartDatabaseWriter()
+	if err != nil {
+		return err
+	}
+	logStartupPhase("open the store", opening)
+	var epilogueStarted atomic.Bool
+	outcome := sessionruntime.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogueStarted, owner, cancellation, launchID)}
+	cancelToken(cancellation)
+	if !epilogueStarted.Load() {
+		// Initialization failed before the runtime-owned epilogue existed.
+		// The same process-level bound still applies to closing the writer.
+		spawnShutdownWatchdog(nil)
+	}
+	// The writer commits every write it accepted before it stops, so this is
+	// the one wait after the epilogue that durability requires. Timed, so a
+	// slow exit says whether the writer or the runtime held it.
+	writerStarted := time.Now()
+	writerResult, joinErr := core.SpawnBlocking(func() error { return databaseWriter.Shutdown() }).Join(context.Background())
+	writerShutdown := sessionruntime.Result[struct{}]{Err: writerResult}
+	if joinErr != nil {
+		writerShutdown.Err = fmt.Errorf("database writer shutdown task panicked: %w", joinErr)
+	}
+	if took := time.Since(writerStarted); took >= epilogueClockLoggedStep {
+		slog.Info("database writer shut down", "duration_ms", took.Milliseconds())
+	}
+	recordDaemonCleanup(&outcome, "shut down database writer", writerShutdown)
+	if outcome.Err == nil && launchID != nil {
+		sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
+		maintainDaemonLaunchSidecar(sidecar, nil, nil)
+	}
+	return outcome.Err
+}
+
+// listenerAddress is `listener.local_addr()`.
+func listenerAddress(listener net.Listener) (netip.AddrPort, error) {
+	tcp, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return netip.AddrPort{}, fmt.Errorf("%s is not a TCP address", listener.Addr())
+	}
+	return netip.AddrPortFrom(tcp.AddrPort().Addr().Unmap(), uint16(tcp.Port)), nil
+}
+
+// joinTask is `handle.await.map_err(anyhow::Error::new)`.
+func joinTask(handle *core.JoinHandle[struct{}]) sessionruntime.Result[struct{}] {
+	_, err := handle.Join(context.Background())
+	return sessionruntime.Result[struct{}]{Err: err}
+}
+
+// errorResult is a cleanup step's `Result<()>`.
+func errorResult(err error) sessionruntime.Result[struct{}] {
+	return sessionruntime.Result[struct{}]{Err: err}
+}
+
+// serviceResult is `match outcome { Some(result) => result, None =>
+// task.await.context(what).and_then(identity) }`: the result the serving loop
+// already collected, or the task's own.
+func serviceResult(recorded *sessionruntime.Result[struct{}], collected bool, task *core.JoinHandle[sessionruntime.Result[struct{}]], what string) sessionruntime.Result[struct{}] {
+	if collected {
+		return *recorded
+	}
+	result, err := task.Join(context.Background())
+	if err != nil {
+		return sessionruntime.Result[struct{}]{Err: fmt.Errorf("%s: %w", what, err)}
+	}
+	return result
+}
+
+// resultTask runs work as a task whose result is a `Result<()>`.
+func resultTask(work func() error) *core.JoinHandle[sessionruntime.Result[struct{}]] {
+	return core.Spawn(func() sessionruntime.Result[struct{}] {
+		return sessionruntime.Result[struct{}]{Err: work()}
+	})
+}
+
+// startupOwnership is what the bootstrap's recovery of interrupted work
+// settled: the Move sessions, the sessions a lifecycle owns again, and the
+// sessions whose Move was closing them.
+type startupOwnership struct {
+	moveSessions   map[string]struct{}
+	lifecycleOwned map[string]struct{}
+	moveCloses     map[string]struct{}
+}
+
+func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPID *uint32, cancellation context.Context, launchID *string) error {
+	uploads := core.CurrentDataLayout().UploadsDir()
+	if _, err := os.Stat(uploads); err == nil {
+		if err := os.RemoveAll(uploads); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	progress, err := daemonProgressMonitorStart()
+	if err != nil {
+		return err
+	}
+	defer progress.Drop()
+	startupBegan := time.Now()
+	// Before this daemon can start a checkpoint, so every checkpoint file older
+	// than this belongs to a checkpoint that no longer runs.
+	started := time.Now()
+	startupWork, err := core.UpgradeStartupRecovery()
+	if err != nil {
+		return err
+	}
+	defer startupWork.Release()
+	// Freeze worker sources before any session can be created or upgraded.
+	// Copying binaries belongs on a blocking task, never the runtime event loop.
+	if _, err := blockingTask(ctx, "worker source snapshot task failed", func() (struct{}, error) {
+		return struct{}{}, workerstaging.PinWorkerBinarySources()
+	}); err != nil {
+		return err
+	}
+	// Lock files outlive the SSH masters they guarded (launch finding R3-11).
+	if _, err := blockingTask(ctx, "SSH master lock cleanup task failed", func() (struct{}, error) {
+		core.SshSessionsRemoveStaleMasterLocks()
+		return struct{}{}, nil
+	}); err != nil {
+		return err
+	}
+	if _, err := controller.ControllerRecoverConfigIDRename(); err != nil {
+		return err
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return err
+	}
+	// Records written before secret references were stored as references hold
+	// the resolved values. Rewrite them before anything reads or serves them.
+	if _, err := store.ScrubResolvedTargetSecrets(&config); err != nil {
+		return fmt.Errorf("remove resolved secrets from recorded target settings: %w", err)
+	}
+	if _, err := store.RecoverInterruptedCheckpointingSessions(time.Now().UTC().Format("2006-01-02T15:04:05Z")); err != nil {
+		return err
+	}
+	if _, err := controller.ReconcileManagedCheckpointArchives(); err != nil {
+		return err
+	}
+
+	loading := time.Now()
+	type loadedSessions struct {
+		controller controller.Controller
+		retiredIDs map[string]struct{}
+	}
+	loadedState, err := blockingTask(ctx, "prepare persisted daemon sessions", func() (loadedSessions, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return loadedSessions{}, err
+		}
+		if err := loaded.PreparePersistedSessions(); err != nil {
+			return loadedSessions{}, err
+		}
+		retired, err := store.LoadRetiredHarnessSessions()
+		if err != nil {
+			return loadedSessions{}, err
+		}
+		var outstanding []string
+		for index := range retired {
+			session := &retired[index]
+			if session.OwnedEnvironment != nil && session.OwnedEnvironment.Phase != store.EnvironmentPhaseReclaimed {
+				outstanding = append(outstanding, fmt.Sprintf("%s (%s)", session.SessionID, session.HarnessKind))
+			}
+		}
+		if len(outstanding) > 0 {
+			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
+				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
+		}
+		retiredIDs := map[string]struct{}{}
+		for index := range retired {
+			retiredIDs[retired[index].SessionID] = struct{}{}
+		}
+		return loadedSessions{controller: loaded, retiredIDs: retiredIDs}, nil
+	})
+	if err != nil {
+		return err
+	}
+	loaded, retiredIDs := loadedState.controller, loadedState.retiredIDs
+	startupConfig := core.DeepClone(loaded.Config)
+	if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
+		syncRoleAssignments(&startupConfig)
+		return struct{}{}
+	}).Join(ctx); err != nil {
+		slog.Warn("role assignment sync task failed", "error", err)
+	}
+	logStartupPhase("load persisted sessions", loading)
+	// A local session an earlier release started from a profile home keeps
+	// running from it until it is next staged. The link has to be in place
+	// before any launch configuration is refreshed or any credential sync runs.
+	{
+		linkState := loaded.State
+		if _, err := blockingTask(ctx, "earlier sessions' profile home link task failed", func() (struct{}, error) {
+			workerlaunch.LinkProfileHomesOfEarlierSessions(&linkState)
+			return struct{}{}, nil
+		}); err != nil {
+			return err
+		}
+	}
+	// A container launcher chooses the endpoint and token, because it
+	// publishes the port and writes `daemon.json` itself; otherwise the daemon
+	// picks both.
+	listen := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)
+	if address, set := core.EnvOverride("DAEMON_LISTEN"); set {
+		parsed, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return fmt.Errorf("MJ_DAEMON_LISTEN is not an address: %s: %w", core.RustDebugString(address), err)
+		}
+		listen = parsed
+	}
+	listener, err := net.Listen("tcp", listen.String())
+	if err != nil {
+		return fmt.Errorf("bind the Mjolnir daemon endpoint %s: %w", listen, err)
+	}
+	defer listener.Close()
+	var token string
+	if override, set := core.EnvOverride("DAEMON_TOKEN"); set && override != "" {
+		token = override
+	} else if token, err = randomHex(32); err != nil {
+		return err
+	}
+	listenerAddr, err := listenerAddress(listener)
+	if err != nil {
+		return err
+	}
+	instanceID, err := randomHex(16)
+	if err != nil {
+		return err
+	}
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         listenerAddr,
+		Token:           token,
+		StartedAt:       time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		// The version, with the revision and build times as semver build
+		// metadata that older clients ignore; see `mj_client::build_identity`.
+		BuildVersion: client.ThisBuild().Published(),
+		// This is the daemon's own answer to "which start are you": a fresh
+		// random value every time the process starts, so a client can tell a
+		// replacement from the daemon it was talking to without a PID.
+		InstanceID: instanceID,
+		// Keeping this answer in the daemon means clients no longer read
+		// `/proc`.
+		Placement: placement(),
+	}
+	workspaces, err := blockingTask(ctx, "daemon workspace load task panicked", store.ListWorkspaces)
+	if err != nil {
+		return err
+	}
+	materializedSeed, err := blockingTask(ctx, "daemon materialized session seed task panicked", loadMaterializedSeed)
+	if err != nil {
+		return err
+	}
+	// Start the primary manager after store preparation. Bootstrap failures
+	// below have an awaited epilogue just like failures in the serving loop.
+	delegationTx, delegationUpdates := sessionruntime.DelegationChannel()
+	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx)
+	if err != nil {
+		return err
+	}
+	loadedConfig := core.DeepClone(loaded.Config)
+	manager.Control.UpdateModelPolicies(&loadedConfig, &loaded.State)
+	managerTargets := manager.Targets
+	managerUpdates := manager.Updates
+	managerControl := manager.Control
+	managerShutdown := manager.Shutdown
+	sessionGate := managerControl.SessionGate
+	// Worker upgrades share admission with foreground lifecycle operations.
+	workerUpgrades := WorkerUpgradeCoordinatorSpawn(managerControl, sessionGate)
+	state := newRuntimeState(
+		managerControl,
+		controller.Controller{Config: core.DeepClone(loaded.Config), State: loaded.State},
+		sessionGate,
+		workerUpgrades.Observer(),
+		workspaces,
+	)
+	state.launchID = launchID
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.seedMaterialized(materializedSeed)
+		return struct{}{}
+	})
+	syncRuntime := weak.Make(state)
+	managerControl.InstallSyncRepositoryProvider(func(id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+		runtime := syncRuntime.Value()
+		if runtime == nil {
+			return sessionruntime.SyncInputs{}, errors.New("daemon stopped before repository resolution")
+		}
+		synced := withOwner(runtime, func(owner *runtimeStateOwner) controller.Controller {
+			source := owner.controller()
+			return controller.Controller{Config: core.DeepClone(source.Config), State: source.State}
+		})
+		return synced.LiveSyncInputs(id, core.ProcessExecutor{}, repositories)
+	})
+	failureRuntime := weak.Make(state)
+	managerControl.InstallHarnessFailureHandler(func(ctx context.Context, id string, failure sessionruntime.HarnessStartupFailure) (bool, error) {
+		runtime := failureRuntime.Value()
+		if runtime == nil {
+			return false, errors.New("daemon stopped before readiness failure could be applied")
+		}
+		return runtime.failUnreadySession(ctx, id, failure)
+	})
+	guardianClassifier := githubrelevance.NewGuardianClassifier(
+		core.CurrentDataLayout().Root(),
+		loaded.Config.Guardian.UseGPU,
+		loaded.Config.Guardian.GpuDevice,
+	)
+	defer guardianClassifier.Drop()
+	managerControl.InstallGuardianStatsRecorder(func(record core.GuardianReviewRecord) {
+		core.SpawnBlocking(func() struct{} {
+			if err := store.RecordGuardianReview(&record); err != nil {
+				slog.Warn("could not record Guardian review", "error", err)
+			}
+			return struct{}{}
+		})
+	})
+	managerControl.InstallGuardianStage1(&wolfGuardianStage1{value: guardianClassifier})
+	if !state.reviewerRuntime.Set(state) {
+		panic("reviewer runtime installed once")
+	}
+	// Fires once the startup start of Apple's container service has finished,
+	// however it ended, so the image refresher's first look sees the service
+	// as startup left it instead of mid-start.
+	appleContainerSettled := newCancellationToken(context.Background())
+	appleTargetConfigured := false
+	for _, target := range config.Targets {
+		if _, apple := target.(core.TargetTemplateAppleContainer); apple {
+			appleTargetConfigured = true
+			break
+		}
+	}
+	appleContainerStartup := spawnAppleContainerStartup(state, cancellation, appleContainerSettled, appleTargetConfigured)
+	// Bootstrap already owns live managers. Capture its error so those owners
+	// are shut down before the process-level writer can be closed.
+	bootstrapping := time.Now()
+	ownership, bootstrapErr := func() (startupOwnership, error) {
+		type moveRecovery struct {
+			operations []core.MoveOperation
+			closes     map[string]struct{}
+		}
+		recovery, err := blocking(ctx, func() (moveRecovery, error) {
+			operations, closes, err := store.LoadMoveRecovery()
+			return moveRecovery{operations, closes}, err
+		})
+		if err != nil {
+			return startupOwnership{}, err
+		}
+		moveOperations := slices.DeleteFunc(recovery.operations, func(operation core.MoveOperation) bool {
+			_, retired := retiredIDs[operation.Selection.SessionID]
+			return retired
+		})
+		moves := len(moveOperations)
+		moveSessions := map[string]struct{}{}
+		for index := range moveOperations {
+			moveSessions[moveOperations[index].Selection.SessionID] = struct{}{}
+		}
+		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, retiredIDs)
+		if err != nil {
+			return startupOwnership{}, err
+		}
+		lifecycleOwned := moveOwners.moves
+		restartIntents, err := blocking(ctx, store.LoadSessionRestarts)
+		if err != nil {
+			return startupOwnership{}, err
+		}
+		restartIntents = slices.DeleteFunc(restartIntents, func(intent store.SessionRestartIntent) bool {
+			_, retired := retiredIDs[intent.SessionID]
+			return retired
+		})
+		restarts := len(restartIntents)
+		for index := range restartIntents {
+			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
+		}
+		restarted, err := state.recoverRestarts(ctx, restartIntents)
+		if err != nil {
+			return startupOwnership{}, err
+		}
+		maps.Copy(lifecycleOwned, restarted)
+		createIntents, err := blocking(ctx, store.LoadSessionCreateIntents)
+		if err != nil {
+			return startupOwnership{}, err
+		}
+		createIntents = slices.DeleteFunc(createIntents, func(intent store.SessionCreateIntent) bool {
+			_, retired := retiredIDs[intent.SessionID]
+			return retired
+		})
+		creates := len(createIntents)
+		created, err := state.recoverCreates(ctx, createIntents)
+		if err != nil {
+			return startupOwnership{}, err
+		}
+		maps.Copy(lifecycleOwned, created)
+		type cleanupCounts struct{ retained, startup int }
+		counts := withOwner(state, func(owner *runtimeStateOwner) cleanupCounts {
+			var counts cleanupCounts
+			for session := range owner.controller().State.Sessions.Values() {
+				if session.State == core.SessionStateStopped && session.Target != nil {
+					counts.retained++
+				}
+				if session.State == core.SessionStateStartupCleanup {
+					counts.startup++
+				}
+			}
+			return counts
+		})
+		state.resumeRetainedCleanups(ctx)
+		state.resumeStartupCleanups(ctx, true)
+		slog.Info("daemon startup: recovery of moves, restarts and cleanups queued",
+			"moves", moves, "restarts", restarts, "creates", creates,
+			"retained_cleanups", counts.retained, "startup_cleanups", counts.startup)
+		if err := state.restoreStartupDeliveries(ctx, cancellation); err != nil {
+			return startupOwnership{}, err
+		}
+		if err := restorePendingSessionNotices(ctx, state); err != nil {
+			return startupOwnership{}, err
+		}
+		return startupOwnership{moveSessions: moveSessions, lifecycleOwned: lifecycleOwned, moveCloses: moveOwners.closes}, nil
+	}()
+	logStartupPhase("recover moves and startup deliveries", bootstrapping)
+	if bootstrapErr != nil {
+		epilogueStarted.Store(true)
+		spawnShutdownWatchdog(nil)
+		cancelToken(cancellation)
+		outcome := sessionruntime.Result[struct{}]{Err: bootstrapErr}
+		if appleContainerStartup != nil {
+			recordDaemonCleanup(&outcome, "join Apple container startup after bootstrap failure", joinTask(appleContainerStartup))
+		}
+		background := context.Background()
+		recordDaemonCleanup(&outcome, "shut down bootstrap worker upgrade coordinator", errorResult(workerUpgrades.Shutdown(background)))
+		recordDaemonCleanup(&outcome, "shut down code review host after bootstrap failure", errorResult(state.ReviewHost().Shutdown(background)))
+		recordDaemonCleanup(&outcome, "cancel bootstrap lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
+		recordDaemonCleanup(&outcome, "drain bootstrap startup deliveries", errorResult(state.cancelAndJoinStartupPrompts(background)))
+		recordDaemonCleanup(&outcome, "shut down bootstrap session manager", errorResult(managerShutdown.Shutdown(background)))
+		return outcome.Err
+	}
+	moveSessions, moveOwned, moveCloses := ownership.moveSessions, ownership.lifecycleOwned, ownership.moveCloses
+	// Checkpoint files that a cancelled or interrupted checkpoint left in a
+	// local worker root. Deleting them can take minutes after a long leak, so
+	// this runs beside the daemon rather than before it serving. It stops at
+	// shutdown, and the next start finishes it.
+	checkpointSweep := core.SpawnBlocking(func() struct{} {
+		controller.SweepLocalCheckpointLeftovers(core.NewBoundedProcessExecutor(15*time.Second), started, func() bool { return cancellation.Err() != nil })
+		return struct{}{}
+	})
+	mirrorSweepCancellation := newCancellationToken(cancellation)
+	mirrorSweep := core.SpawnBlocking(func() struct{} {
+		finished, err := func() (bool, error) {
+			snapshot, err := store.ReadSessionMirrorSweepSnapshot()
+			if err != nil {
+				return false, err
+			}
+			sessions := map[string]struct{}{}
+			for _, id := range snapshot.Sessions {
+				sessions[id] = struct{}{}
+			}
+			builds := map[mirrorBuild]struct{}{}
+			for _, build := range snapshot.Builds {
+				builds[mirrorBuild{build.SessionID, build.BuildDir}] = struct{}{}
+			}
+			layout := core.CurrentDataLayout()
+			path := layout.SessionMirrorBuildDir("", "")
+			swept, err := sweepSessionMirrors(path, started, sessions, builds, mirrorSweepCancellation)
+			if err != nil || !swept {
+				return false, err
+			}
+			return sweepMirrorArchives(layout.MirrorArchiveTempDir(), started, mirrorSweepCancellation)
+		}()
+		switch {
+		case err != nil:
+			slog.Warn("session mirror sweep failed", "error", alternateText(err))
+		case !finished:
+			slog.Debug("session mirror sweep cancelled; it will resume next start")
+		}
+		return struct{}{}
+	})
+	// Host snapshot cache 48-hour expiry sweep and timer. Holds no daemon
+	// handoff admission; stops on cancellation and rebuilds from SQLite rows
+	// at the next daemon startup.
+	hostSnapshotCacheExpiry := core.Spawn(func() struct{} {
+		wakeup := controller.HostSnapshotCacheWakeup()
+		const backoff = 900 * time.Second
+		for {
+			if cancellation.Err() != nil {
+				return struct{}{}
+			}
+			core.SpawnBlocking(func() struct{} {
+				controller.SweepExpiredHostSnapshotCache(core.NewBoundedProcessExecutor(15*time.Second), time.Now().UTC(), func() bool { return cancellation.Err() != nil })
+				return struct{}{}
+			}).Join(context.Background())
+			if cancellation.Err() != nil {
+				return struct{}{}
+			}
+			var sleepFor *time.Duration
+			earliest, joinErr := core.SpawnBlocking(func() sessionruntime.Result[*string] {
+				written, err := store.EarliestHostSnapshotCacheWrittenAt()
+				return sessionruntime.Result[*string]{Value: written, Err: err}
+			}).Join(context.Background())
+			switch {
+			case joinErr != nil:
+				slog.Warn("host_snapshot_cache expiry query task failed; retrying after backoff", "error", joinErr)
+				delay := backoff
+				sleepFor = &delay
+			case earliest.Err != nil:
+				slog.Warn("host_snapshot_cache expiry query failed; retrying after backoff", "error", alternateText(earliest.Err))
+				delay := backoff
+				sleepFor = &delay
+			case earliest.Value == nil:
+			default:
+				written, err := time.Parse(time.RFC3339, *earliest.Value)
+				if err != nil {
+					slog.Warn("invalid host_snapshot_cache written_at timestamp; retrying expiry sweep after backoff", "ts", *earliest.Value, "error", err)
+					delay := backoff
+					sleepFor = &delay
+				} else if remaining := time.Until(written.Add(controller.HostSnapshotCacheTtl)); remaining <= 0 {
+					// Overdue row remained (e.g. unreachable host); retry after backoff.
+					delay := backoff
+					sleepFor = &delay
+				} else {
+					sleepFor = &remaining
+				}
+			}
+			waitCtx, stopWaiting := context.WithCancel(context.Background())
+			woken := make(chan struct{})
+			go func() {
+				defer close(woken)
+				_ = wakeup.Notified(waitCtx)
+			}()
+			var timeout <-chan time.Time
+			var timer *time.Timer
+			if sleepFor != nil {
+				timer = time.NewTimer(*sleepFor)
+				timeout = timer.C
+			}
+			select {
+			case <-cancellation.Done():
+				stopWaiting()
+				<-woken
+				if timer != nil {
+					timer.Stop()
+				}
+				return struct{}{}
+			case <-woken:
+			case <-timeout:
+			}
+			stopWaiting()
+			<-woken
+			if timer != nil {
+				timer.Stop()
+			}
+		}
+	})
+	activityCleanup := core.Spawn(func() struct{} {
+		if err := activityCleanupRun(ctx, cancellation); err != nil {
+			slog.Warn("API activity cleanup stopped; the next daemon will retry", "error", alternateText(err))
+		}
+		return struct{}{}
+	})
+	delegationServices, delegationTask := delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
+	placementArg := metadata.Placement
+	apiOverride, apiOverrideSet := core.EnvOverride("DAEMON_API_LISTEN")
+	var apiOverridePtr *string
+	if apiOverrideSet {
+		apiOverridePtr = &apiOverride
+	}
+	apiListen, err := parseAPIListenAddress(apiOverridePtr, &placementArg)
+	if err != nil {
+		return err
+	}
+	apiListener, err := net.Listen("tcp", apiListen)
+	if err != nil {
+		return fmt.Errorf("bind the Mjolnir HTTP API endpoint %s: %w", apiListen, err)
+	}
+	apiAddress, err := listenerAddress(apiListener)
+	if err != nil {
+		return err
+	}
+	var apiTokenOverride *string
+	if override, set := core.EnvOverride("DAEMON_API_TOKEN"); set {
+		apiTokenOverride = &override
+	}
+	apiTokenValue, err := apiToken(apiTokenOverride)
+	if err != nil {
+		return err
+	}
+	apiEndpoint := client.APIEndpointMetadata{
+		Address:         apiAddress,
+		Token:           apiTokenValue,
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: metadata.ProtocolVersion,
+	}
+	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices)
+	if err != nil {
+		return err
+	}
+	var apiOutcome sessionruntime.Result[struct{}]
+	apiCollected := false
+	// Reviewer prewarm holds no admission: it is cancelled with the daemon
+	// and planned again from the session records by the next one.
+	reviewerPrewarm := prewarmSpawn(state, cancellation)
+	// Recovery can inspect the initial turn immediately. Install the quota
+	// owner and its current profile identities before starting that reader.
+	feed := continuationSpawn(state, *managerUpdates, cancellation)
+
+	// CPU publication is bounded and reconstructed from workers. It holds no
+	// admission during handoff and exits with the daemon's cancellation token.
+	cpuPublication := core.Spawn(func() struct{} {
+		receiver := manager.SessionCPU
+		nextPublication := time.Now()
+		for {
+			select {
+			case <-cancellation.Done():
+				return struct{}{}
+			case <-receiver.ChangedReady():
+				if err := receiver.Changed(cancellation); err != nil {
+					if cancellation.Err() == nil {
+						slog.Error("session CPU publication channel closed")
+					}
+					return struct{}{}
+				}
+			}
+			// Publish the first update promptly, then coalesce other actors'
+			// updates. A separate polling phase adds a needless ten seconds.
+			wait := time.NewTimer(time.Until(nextPublication))
+			select {
+			case <-cancellation.Done():
+				wait.Stop()
+				return struct{}{}
+			case <-wait.C:
+			}
+			receiver.BorrowAndUpdate()
+			state.publishRevision()
+			nextPublication = time.Now().Add(10 * time.Second)
+		}
+	})
+	projectCatalog := core.Spawn(func() struct{} {
+		state.projects().Run(newCancellationToken(cancellation))
+		return struct{}{}
+	})
+	// Before the web viewer starts: it shows this service's readings.
+	capacityService := spawnCapacityService(state, cancellation)
+	availabilityTask := resultTask(func() error { return run(ctx, state, cancellation) })
+	var availabilityOutcome sessionruntime.Result[struct{}]
+	availabilityCollected := false
+	notificationPruning := resultTask(func() error { return pruneReadNotifications(ctx, state, cancellation) })
+	jevNotices := core.Spawn(func() struct{} {
+		publishNotices(ctx, state, cancellation)
+		return struct{}{}
+	})
+
+	// The first publication uses the same owner-filtered inputs as every
+	// refresh, after bootstrap re-admits interrupted lifecycle work.
+	targetRefresh := spawnManagerTargetRefresher(managerTargets, cancellation, state)
+	compatibilityWatch := spawnStoreCompatibilityWatch(cancellation)
+	// Holds no admission: handoff cancels it (see the spawn's own comment).
+	var quotaHarnessPrewarm *core.JoinHandle[struct{}]
+	if runtime.GOOS != "windows" {
+		// Rust: #[cfg(unix)]
+		quotaHarnessPrewarm = SpawnQuotaHarnessPrewarm(WithConfigOf(state, EnabledQuotaProfiles), cancellation)
+	}
+	imageRefresh := SpawnImageRefresher(
+		func() core.Config {
+			return WithConfigOf(state, func(config *core.Config) core.Config { return core.DeepClone(*config) })
+		},
+		func(report ImageRefreshReport) {
+			// A background download is the daemon's own work, not a session's,
+			// so these notices carry an empty session id and reach every
+			// workspace.
+			var text string
+			switch report := report.(type) {
+			case ImageRefreshReportStarted:
+				text = fmt.Sprintf("Downloading image %s for %s…", report.Image, report.Host)
+			case ImageRefreshReportPulled:
+				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
+			case ImageRefreshReportFailed:
+				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+			}
+			state.pushNotice("", text)
+		},
+		appleContainerSettled,
+		cancellation,
+	)
+	_, exitWhenIdle := core.EnvOverrideOS("DAEMON_EXIT_WHEN_IDLE")
+	idleTick, stopIdleTick := startInterval(100 * time.Millisecond)
+	defer stopIdleTick()
+	ownerTick, stopOwnerTick := startInterval(500 * time.Millisecond)
+	defer stopOwnerTick()
+	recoveryTick, stopRecoveryTick := startInterval(250 * time.Millisecond)
+	defer stopRecoveryTick()
+	backgroundPolicyTick, stopBackgroundPolicyTick := startInterval(time.Second)
+	defer stopBackgroundPolicyTick()
+	// How often the harness readiness wait is looked at. The wait itself is
+	// minutes long, so this only bounds how late a failure is noticed, and it
+	// reads in-memory state rather than the store.
+	progressTick, stopProgressTick := startInterval(time.Second)
+	defer stopProgressTick()
+	interruptedClose := core.NewUnbounded[LifecycleUpdate]()
+	var interruptedCloseTasks []*core.JoinHandle[struct{}]
+	interruptedCloseIDs := map[string]struct{}{}
+	for _, id := range InterruptedSuspendSessionIDs(&loaded) {
+		interruptedCloseIDs[id] = struct{}{}
+	}
+	maps.Copy(interruptedCloseIDs, moveCloses)
+	for _, sessionID := range slices.Sorted(maps.Keys(interruptedCloseIDs)) {
+		if _, owned := moveOwned[sessionID]; owned {
+			continue
+		}
+		recoveryState := state
+		recoveryShutdown := cancellation
+		updates := interruptedClose
+		// A child's durable close is resumed by every daemon. Its worker
+		// connection may be unavailable for minutes and must not hold startup
+		// admission after the daemon begins serving.
+		// An accepted origin-delta suspend waits on its worker, which owns the
+		// durable stop request; the next daemon resumes that wait.
+		var upgradeWork *core.UpgradeWork
+		if !loaded.State.Subagents.ContainsKey(sessionID) && !loaded.SuspendWaitIsWorkerOwned(sessionID) {
+			upgradeWork = startupWork.Clone()
+		}
+		id := sessionID
+		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
+			defer upgradeWork.Release()
+			recoverCtx, stopRecovering := context.WithCancel(ctx)
+			defer stopRecovering()
+			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
+			recovered := recoveryState.recoverSuspension(recoverCtx, id)
+			if recovered != nil && recoveryShutdown.Err() != nil && recoverCtx.Err() != nil {
+				return struct{}{}
+			}
+			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
+			if recovered != nil {
+				update.Result = sessionruntime.Result[LifecycleSuccess]{Err: recovered}
+			} else {
+				update.Result = sessionruntime.Result[LifecycleSuccess]{Value: LifecycleSuccessClosed{}}
+			}
+			if err := updates.Send(update); err != nil {
+				slog.Debug("suspension recovery receiver stopped")
+			}
+			return struct{}{}
+		}))
+	}
+	interruptedCloses := len(interruptedCloseTasks)
+	// A destroy that failed left its record in `Error` with the target still
+	// present; it is finished the way `mj destroy` finishes it. The branch is
+	// kept, because whether to delete it was that command's choice and is not
+	// recorded.
+	for _, sessionID := range InterruptedDestroySessionIDs(&loaded) {
+		recoveryState := state
+		recoveryShutdown := cancellation
+		updates := interruptedClose
+		upgradeWork := startupWork.Clone()
+		id := sessionID
+		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
+			defer upgradeWork.Release()
+			recoverCtx, stopRecovering := context.WithCancel(ctx)
+			defer stopRecovering()
+			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
+			recovered := recoveryState.recoverDestruction(recoverCtx, id)
+			if recovered != nil && recoveryShutdown.Err() != nil && recoverCtx.Err() != nil {
+				return struct{}{}
+			}
+			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
+			if recovered != nil {
+				update.Result = sessionruntime.Result[LifecycleSuccess]{Err: recovered}
+			} else {
+				update.Result = sessionruntime.Result[LifecycleSuccess]{Value: LifecycleSuccessForceDestroyed{}}
+			}
+			_ = updates.Send(update)
+			return struct{}{}
+		}))
+	}
+	interruptedDestroys := len(interruptedCloseTasks) - interruptedCloses
+	slog.Info("daemon startup: interrupted closes and destroys resumed",
+		"interrupted_closes", interruptedCloses, "interrupted_destroys", interruptedDestroys)
+	// Whatever is still in an in-flight lifecycle state now has no owner: the
+	// moves, the interrupted closes, and the checkpointing rows above are
+	// every operation that legitimately resumes. The list comes from the
+	// startup snapshot, so a session created after this cannot be caught by
+	// it, and the writes run off this path because they touch the database.
+	var reconciliation *core.JoinHandle[struct{}]
+	{
+		owned := maps.Clone(moveOwned)
+		maps.Copy(owned, moveSessions)
+		unowned := UnownedInterruptedLifecycles(&loaded, owned)
+		slog.Info("daemon startup: interrupted lifecycles to mark failed", "sessions", len(unowned))
+		if len(unowned) > 0 {
+			upgradeWork := startupWork.Clone()
+			reconciliation = core.Spawn(func() struct{} {
+				defer upgradeWork.Release()
+				reconciled, joinErr := core.SpawnBlocking(func() sessionruntime.Result[int] {
+					loadedAgain, err := controller.ControllerLoad()
+					if err != nil {
+						return sessionruntime.Result[int]{Err: err}
+					}
+					count := 0
+					for _, entry := range unowned {
+						sessionID, cause := entry.V0, entry.V1
+						switch failed, err := loadedAgain.FailInterruptedLifecycle(sessionID, cause); {
+						case err != nil:
+							slog.Warn("could not reconcile an interrupted lifecycle state", "session_id", sessionID, "error", alternateText(err))
+						case failed:
+							slog.Warn("session left in flight by a daemon restart marked failed", "session_id", sessionID, "cause", cause)
+							count++
+						}
+					}
+					return sessionruntime.Result[int]{Value: count}
+				}).Join(context.Background())
+				switch {
+				case joinErr != nil:
+					slog.Warn("interrupted lifecycle reconciliation task failed", "error", joinErr)
+				case reconciled.Err != nil:
+					slog.Warn("could not load the controller to reconcile interrupted lifecycles", "error", alternateText(reconciled.Err))
+				case reconciled.Value != 0:
+					refreshRuntimeController(ctx, state)
+				}
+				return struct{}{}
+			})
+		}
+	}
+	// Rows left as tombstones by an older build, or by a discard that could
+	// not finish before the daemon stopped. The list comes from the startup
+	// snapshot, so a session that becomes lost after this is handled by the
+	// view watcher instead.
+	var tombstoneSweep *core.JoinHandle[struct{}]
+	{
+		tombstones := tombstoneSessionIDs(&loaded)
+		slog.Info("daemon startup: tombstones to discard", "sessions", len(tombstones))
+		if len(tombstones) > 0 {
+			upgradeWork := startupWork.Clone()
+			tombstoneSweep = core.Spawn(func() struct{} {
+				defer upgradeWork.Release()
+				for _, sessionID := range tombstones {
+					state.discardLostSession(ctx, sessionID)
+				}
+				return struct{}{}
+			})
+		}
+	}
+	var phoneTask *core.JoinHandle[struct{}]
+	if config.Phone.Enabled {
+		phoneTask = spawnPhoneServer(config.Phone, cancellation, state, apiOptions)
+	} else {
+		state.setPhoneStatus(client.WebViewerStatusDisabled{})
+		state.WebViewer.Publish(client.WebViewerAccessUnavailable{Message: "Web access is disabled. Enable [phone].enabled in your configuration, then restart the daemon."})
+	}
+	daemonMetadataPath := client.MetadataPath()
+	clientTasks := sessionruntime.NewJoinSet[struct{}]()
+	var delegationOutcome sessionruntime.Result[struct{}]
+	delegationCollected := false
+	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation) })
+	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
+	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
+	var alertOutcome, mailboxOutcome, githubWatchOutcome sessionruntime.Result[struct{}]
+	alertCollected, mailboxCollected, githubWatchCollected := false, false, false
+
+	// Everything a client can use is initialized before this atomic
+	// publication. From here on every exit, including an error from the test
+	// hook or the event loop, flows through the same bounded epilogue.
+	toolDetailBackfill := core.Spawn(func() struct{} {
+		backfillToolDetails(ctx, cancellation)
+		return struct{}{}
+	})
+	turnSelectionBackfill := core.Spawn(func() struct{} {
+		reconcileTurnSelections(ctx, cancellation)
+		return struct{}{}
+	})
+	autoAFK := spawn(state, cancellation)
+	var autoAFKOutcome sessionruntime.Result[struct{}]
+	autoAFKCollected := false
+	outcome := sessionruntime.Result[struct{}]{Err: func() error {
+		if err := client.WriteAPIEndpoint(&apiEndpoint); err != nil {
+			return err
+		}
+		if err := writeMetadata(daemonMetadataPath, metadata); err != nil {
+			return err
+		}
+		if err := reachTestHook(ctx, "daemon_metadata_before_listening"); err != nil {
+			return err
+		}
+		slog.Info("daemon startup recovery finished",
+			"elapsed_ms", time.Since(startupBegan).Milliseconds(),
+			"resumed_close_and_destroy_tasks", len(interruptedCloseTasks))
+		slog.Info("the daemon is serving")
+		startupWork.Release()
+
+		// The serving loop's blocking waits each run on a goroutine that
+		// delivers its result to the loop: a connection to accept, and the
+		// next update of the session manager. A result that arrives while
+		// another event is handled waits for the next pass, as the future a
+		// `select!` leaves pending would.
+		loopCtx, stopLoop := context.WithCancel(ctx)
+		defer stopLoop()
+		type acceptance struct {
+			connection net.Conn
+			err        error
+		}
+		accepted := make(chan acceptance)
+		acceptStopped := make(chan struct{})
+		acceptExited := make(chan struct{})
+		go func() {
+			defer close(acceptExited)
+			for {
+				connection, err := listener.Accept()
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					return
+				}
+				select {
+				case accepted <- acceptance{connection: connection, err: err}:
+				case <-acceptStopped:
+					if connection != nil {
+						connection.Close()
+					}
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		type feedUpdate struct {
+			update sessionruntime.SessionManagerUpdate
+			found  bool
+			err    error
+		}
+		feedUpdates := make(chan feedUpdate, 1)
+		feedPending := false
+		defer func() {
+			// Stop both waits before the epilogue touches what they use. The
+			// listener stays open until the function returns, as Rust's does:
+			// a connection that arrives meanwhile is never served.
+			stopLoop()
+			close(acceptStopped)
+			if tcp, ok := listener.(*net.TCPListener); ok {
+				_ = tcp.SetDeadline(time.Now())
+			}
+			<-acceptExited
+			if feedPending {
+				<-feedUpdates
+			}
+		}()
+		supervise := func(name string, task *core.JoinHandle[sessionruntime.Result[struct{}]], recorded *sessionruntime.Result[struct{}], collected *bool) error {
+			*collected = true
+			return superviseService(ctx, task, recorded, cancellation, name)
+		}
+		for {
+			progress.servingTick()
+			if !feedPending {
+				feedPending = true
+				go func() {
+					update, found, err := feed.next(loopCtx)
+					feedUpdates <- feedUpdate{update: update, found: found, err: err}
+				}()
+			}
+			var idle <-chan struct{}
+			if exitWhenIdle && state.everAttached.Load() {
+				idle = idleTick
+			}
+			var owner <-chan struct{}
+			if ownerPID != nil {
+				owner = ownerTick
+			}
+			var clientTasksReady <-chan struct{}
+			if !clientTasks.IsEmpty() {
+				clientTasksReady = clientTasks.Ready()
+			}
+			select {
+			case <-cancellation.Done():
+				return nil
+			case <-progressTick:
+			case <-apiTask.Done():
+				return supervise("loopback HTTP API", apiTask, &apiOutcome, &apiCollected)
+			case <-autoAFK.Done():
+				return supervise("auto AFK service", autoAFK, &autoAFKOutcome, &autoAFKCollected)
+			case <-alertTask.Done():
+				return supervise("notification service", alertTask, &alertOutcome, &alertCollected)
+			case <-availabilityTask.Done():
+				return supervise("availability service", availabilityTask, &availabilityOutcome, &availabilityCollected)
+			case <-mailboxTask.Done():
+				return supervise("mailbox outbox service", mailboxTask, &mailboxOutcome, &mailboxCollected)
+			case <-githubWatchTask.Done():
+				return supervise("GitHub watch service", githubWatchTask, &githubWatchOutcome, &githubWatchCollected)
+			case <-delegationTask.Done():
+				return supervise("delegation coordinator", delegationTask, &delegationOutcome, &delegationCollected)
+			case <-idle:
+				progress.phase(servingPhaseIdleCheck)
+				state.pruneDeadClients()
+				attachments := state.attachments()
+				empty := len(*attachments) == 0
+				state.attachmentsField.Unlock()
+				if empty {
+					return nil
+				}
+			case <-owner:
+				progress.phase(servingPhaseOwnerCheck)
+				if !client.ProcessIsAlive(*ownerPID) {
+					slog.Info("daemon owner process exited; shutting down", "owner_pid", *ownerPID)
+					return nil
+				}
+			case <-recoveryTick:
+				progress.phase(servingPhaseRecovery)
+				publishBackgroundResults(state, func(yield func(WorkerUpgradeResult) bool) {
+					for {
+						result, ok := workerUpgrades.TryResult()
+						if !ok || !yield(result) {
+							return
+						}
+					}
+				})
+			case <-backgroundPolicyTick:
+				progress.phase(servingPhaseBackgroundPolicy)
+				state.refreshBackgroundPolicies()
+				state.resumeStartupCleanups(ctx, false)
+			case <-interruptedClose.Ready():
+				progress.phase(servingPhaseSuspensionRecovery)
+				completed, received, _ := interruptedClose.TryRecv()
+				if !received {
+					break
+				}
+				recovered := completed.Result.Err == nil
+				if completed.Result.Err != nil {
+					slog.Warn("daemon could not resume interrupted close", "session_id", completed.SessionID, "error", alternateText(completed.Result.Err))
+				}
+				refreshRuntimeController(ctx, state)
+				if recovered && completed.DeferredCleanup {
+					cleanup, err := state.startDeferredCleanup(ctx, completed.SessionID)
+					if err != nil {
+						slog.Warn("could not continue cleanup after interrupted close", "session_id", completed.SessionID, "error", alternateText(err))
+						state.pushNotice(completed.SessionID, fmt.Sprintf("Could not continue container storage cleanup: %s", alternateText(err)))
+					} else {
+						cleanup.Close()
+					}
+				}
+			case arrival := <-accepted:
+				progress.phase(servingPhaseClient)
+				if arrival.err != nil {
+					return fmt.Errorf("accept Mjolnir daemon client: %w", arrival.err)
+				}
+				peer, _ := arrival.connection.RemoteAddr().(*net.TCPAddr)
+				if peer == nil || !peer.IP.IsLoopback() {
+					slog.Warn("rejected non-loopback daemon client", "peer", arrival.connection.RemoteAddr())
+					arrival.connection.Close()
+					continue
+				}
+				connection, metadataCopy := arrival.connection, metadata
+				clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
+					if err := serveClient(taskCtx, connection, metadataCopy, state, cancellation); err != nil {
+						slog.Debug("daemon client disconnected", "error", alternateText(err))
+					}
+					return struct{}{}
+				})
+			case <-clientTasksReady:
+				if completed, joined := clientTasks.TryJoinNext(); joined && completed.Err != nil {
+					slog.Warn("daemon client task failed", "error", completed.Err)
+				}
+			case delivered := <-feedUpdates:
+				feedPending = false
+				progress.phase(servingPhaseSessionUpdate)
+				// The feed says why it ended. A shutdown also stops the
+				// continuation service and closes this channel, so a
+				// closed channel is not evidence of a failure.
+				if delivered.err != nil {
+					return delivered.err
+				}
+				if !delivered.found {
+					return nil
+				}
+				update := delivered.update
+				if raw := update.RawObservation; raw != nil && raw.Get().NativeSessionIsReady() &&
+					update.View.Snapshot != nil && update.View.Snapshot.WorkerBuild != nil {
+					build := *update.View.Snapshot.WorkerBuild
+					type observation struct {
+						profile string
+						check   profilecatalog.ObservationCheck
+					}
+					found, observed := withOwner2(state, func(owner *runtimeStateOwner) (observation, bool) {
+						session := owner.controller().State.Sessions.GetShared(update.SessionID)
+						if session == nil || session.Target == nil {
+							return observation{}, false
+						}
+						check, ok := profilecatalog.ObservationCheckFor(session.Target)
+						if !ok {
+							return observation{}, false
+						}
+						return observation{profile: session.LastProfile, check: check}, true
+					})
+					if observed {
+						profile, check, snapshot := found.profile, found.check, *raw
+						clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
+							activity, err := core.UpgradeActivity("profile choice cache")
+							if err != nil {
+								return struct{}{}
+							}
+							defer activity.Release()
+							switch changed, err := profilecatalog.Observe(taskCtx, profile, build, snapshot, check); {
+							case err != nil:
+								slog.Warn("could not cache observed profile choices", "error", err)
+							case changed:
+								if backend := state.quotaReportBackend(); backend != nil {
+									backend.profileCatalogField.RereadFailed(profile)
+								}
+							}
+							return struct{}{}
+						})
+					}
+				}
+				if detail, observedUpdatedAt, missing := state.missingTargetRecord(update.SessionID, &update.View); missing {
+					sessionID := update.SessionID
+					clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
+						// Shutdown cancels this task. An uncommitted write
+						// is rediscovered from the next daemon's actor.
+						state.persistMissingTarget(taskCtx, sessionID, detail, observedUpdatedAt)
+						return struct{}{}
+					})
+				}
+				// Every session's view passes here whether or not anything is
+				// attached, which is exactly what an automatic review needs to
+				// see: the turn that just finished.
+				// The continuation completion gate has already notified review.
+				if err := state.publishSession(ctx, update.SessionID, update.View); err != nil {
+					return err
+				}
+				// State is published before waking the delivery owner, so
+				// its readiness check observes the same session update.
+				store.NotifyMailboxOutboxChanged()
+			}
+		}
+	}()}
+
+	progress.phase(servingPhaseShutdown)
+	epilogue := epilogueClockStart()
+	epilogueStarted.Store(true)
+	spawnShutdownWatchdog(&apiEndpoint)
+	// Idle exit and fallible loop exits do not arrive through the termination
+	// coordinator. Stop every daemon-owned task before closing the sole writer.
+	cancelToken(cancellation)
+	background := context.Background()
+	if _, err := toolDetailBackfill.Join(background); err != nil {
+		slog.Warn("tool detail backfill task failed", "error", err)
+	}
+	if _, err := turnSelectionBackfill.Join(background); err != nil {
+		slog.Warn("turn selection reconciliation task failed", "error", err)
+	}
+	epilogue.record(&outcome, "join auto AFK timer", serviceResult(&autoAFKOutcome, autoAFKCollected, autoAFK, "auto AFK task panicked"))
+	epilogue.record(&outcome, "join API activity cleanup", joinTask(activityCleanup))
+	epilogue.record(&outcome, "join mailbox outbox service", serviceResult(&mailboxOutcome, mailboxCollected, mailboxTask, "mailbox outbox service failed"))
+	epilogue.record(&outcome, "shut down Wolf Guardian classifier", errorResult(guardianClassifier.Shutdown(background)))
+	epilogue.record(&outcome, "join GitHub watch service", serviceResult(&githubWatchOutcome, githubWatchCollected, githubWatchTask, "GitHub watch service failed"))
+	epilogue.record(&outcome, "join notification service", serviceResult(&alertOutcome, alertCollected, alertTask, "notification service failed"))
+	// Worker upgrade preparation does not hold up a handoff and may still be
+	// running. Stop it first; the next daemon starts it again.
+	// Closing the shared gate also cancels other background holders.
+	epilogue.record(&outcome, "shut down worker upgrade coordinator", errorResult(workerUpgrades.Shutdown(background)))
+	epilogue.record(&outcome, "join continuation service", errorResult(feed.join(background)))
+	epilogue.record(&outcome, "join delegation coordinator", func() sessionruntime.Result[struct{}] {
+		if delegationCollected {
+			return delegationOutcome
+		}
+		result, err := delegationTask.Join(background)
+		if err != nil {
+			return errorResult(err)
+		}
+		return result
+	}())
+	interruptedClose.Close()
+	epilogue.record(&outcome, "remove daemon metadata", errorResult(removeDaemonMetadata(daemonMetadataPath)))
+	epilogue.record(&outcome, "remove HTTP API metadata", errorResult(removeOwnedAPIEndpoint(&apiEndpoint)))
+	epilogue.record(&outcome, "shut down code review host", errorResult(state.ReviewHost().Shutdown(background)))
+	epilogue.record(&outcome, "join CPU publication", joinTask(cpuPublication))
+	recordDaemonCleanup(&outcome, "join project discovery", joinTask(projectCatalog))
+	epilogue.record(&outcome, "join controller target refresher", joinTask(targetRefresh))
+	epilogue.record(&outcome, "join store compatibility watch", joinTask(compatibilityWatch))
+	epilogue.record(&outcome, "join reviewer prewarm", joinTask(reviewerPrewarm))
+	if quotaHarnessPrewarm != nil {
+		epilogue.record(&outcome, "join quota harness prewarm", joinTask(quotaHarnessPrewarm))
+	}
+	epilogue.record(&outcome, "join container image refresher", joinTask(imageRefresh))
+	if appleContainerStartup != nil {
+		epilogue.record(&outcome, "join Apple container startup", joinTask(appleContainerStartup))
+	}
+	epilogue.record(&outcome, "join capacity service", joinTask(capacityService))
+	epilogue.record(&outcome, "join availability service", serviceResult(&availabilityOutcome, availabilityCollected, availabilityTask, "availability service failed"))
+	epilogue.record(&outcome, "join notification pruning", func() sessionruntime.Result[struct{}] {
+		result, err := notificationPruning.Join(background)
+		if err != nil {
+			return errorResult(fmt.Errorf("notification pruning task panicked: %w", err))
+		}
+		return result
+	}())
+	epilogue.record(&outcome, "join Jev notice publisher", joinTask(jevNotices))
+	epilogue.record(&outcome, "join loopback HTTP API", serviceResult(&apiOutcome, apiCollected, apiTask, "loopback HTTP API task failed"))
+	if phoneTask != nil {
+		epilogue.record(&outcome, "join phone server", joinTask(phoneTask))
+	}
+
+	clientTasks.AbortAll()
+	for {
+		result, joined := clientTasks.JoinNext(background)
+		if !joined {
+			break
+		}
+		if result.Err != nil && !errors.Is(result.Err, sessionruntime.ErrAborted) {
+			recordDaemonCleanup(&outcome, "join daemon client task", errorResult(result.Err))
+		}
+	}
+	epilogue.record(&outcome, "join daemon client tasks", sessionruntime.Result[struct{}]{})
+	epilogue.record(&outcome, "cancel daemon lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
+	epilogue.record(&outcome, "drain startup prompts", errorResult(state.cancelAndJoinStartupPrompts(background)))
+	if reconciliation != nil {
+		epilogue.record(&outcome, "join interrupted lifecycle reconciliation", joinTask(reconciliation))
+	}
+	if tombstoneSweep != nil {
+		epilogue.record(&outcome, "join lost-session discard sweep", joinTask(tombstoneSweep))
+	}
+	cancelToken(mirrorSweepCancellation)
+	epilogue.record(&outcome, "join session mirror sweep", joinTask(mirrorSweep))
+	epilogue.record(&outcome, "join checkpoint leftover sweep", joinTask(checkpointSweep))
+	epilogue.record(&outcome, "join host snapshot cache expiry", joinTask(hostSnapshotCacheExpiry))
+	for _, task := range interruptedCloseTasks {
+		epilogue.record(&outcome, "join interrupted close recovery", joinTask(task))
+	}
+	epilogue.record(&outcome, "shut down controller daemon session manager", errorResult(managerShutdown.Shutdown(background)))
+	epilogue.record(&outcome, "drain role assignment sync", errorResult(state.shutdownRoleSync(background)))
+	epilogue.finish()
+	return outcome.Err
+}

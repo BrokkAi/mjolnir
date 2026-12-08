@@ -94,6 +94,21 @@ pub fn select_sibling_worker(
     is_file: impl Fn(&Path) -> bool,
 ) -> Option<(PathBuf, &'static str)> {
     let directory = controller.parent()?;
+    if triple.ends_with("-pc-windows-msvc") {
+        // A Windows worker is its own `.exe`. The controller's own file names
+        // below are POSIX executables and must never stand in for it.
+        let mut candidates = vec![(
+            directory.join(format!("mj-worker-{triple}.exe")),
+            "beside the mj binary",
+        )];
+        if let (Some(profile), Some(target_dir)) = (directory.file_name(), directory.parent()) {
+            candidates.push((
+                target_dir.join(triple).join(profile).join("mj-worker.exe"),
+                "development Windows worker",
+            ));
+        }
+        return candidates.into_iter().find(|(path, _)| is_file(path));
+    }
     let names = worker_sibling_names(controller);
     let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
     // Packaged worker beside the controller, named for the target triple.
@@ -151,6 +166,8 @@ pub fn select_sibling_worker(
 pub enum WorkerBinaryRequirement {
     PortableLinux,
     Darwin,
+    /// `mj-worker.exe` for a Windows SSH host, installed there as `hel.exe`.
+    Windows,
     LocalHost,
 }
 
@@ -159,12 +176,14 @@ impl WorkerBinaryRequirement {
         match os {
             targets::TargetOs::Linux => Self::PortableLinux,
             targets::TargetOs::Darwin => Self::Darwin,
+            targets::TargetOs::Windows => Self::Windows,
         }
     }
 
     pub fn triple(self, arch: &str) -> String {
         match self {
             Self::Darwin => format!("{arch}-apple-darwin"),
+            Self::Windows => format!("{arch}-pc-windows-msvc"),
             Self::LocalHost if cfg!(target_os = "macos") => format!("{arch}-apple-darwin"),
             _ => format!("{arch}-unknown-linux-musl"),
         }
@@ -187,6 +206,8 @@ impl WorkerBinarySourceSnapshot {
             ("aarch64", WorkerBinaryRequirement::PortableLinux),
             ("x86_64", WorkerBinaryRequirement::Darwin),
             ("aarch64", WorkerBinaryRequirement::Darwin),
+            ("x86_64", WorkerBinaryRequirement::Windows),
+            ("aarch64", WorkerBinaryRequirement::Windows),
         ];
         let resolved: Vec<_> = std::thread::scope(|scope| {
             let resolve = &resolve;
@@ -654,6 +675,7 @@ fn build_pin_entry(
         }
         WorkerBinaryRequirement::PortableLinux => "portable-linux",
         WorkerBinaryRequirement::Darwin => "darwin",
+        WorkerBinaryRequirement::Windows => "windows",
     };
     key.update(requirement_key.as_bytes());
     cache_root
@@ -1093,6 +1115,16 @@ pub(super) fn worker_binary_prerequisite_with_cache(
             "MJ_WORKER_DIR",
         ));
         candidates.push((directory.join(&triple).join("hel"), "MJ_WORKER_DIR"));
+        if triple.ends_with("-pc-windows-msvc") {
+            candidates.push((
+                directory.join(format!("mj-worker-{triple}.exe")),
+                "MJ_WORKER_DIR",
+            ));
+            candidates.push((
+                directory.join(&triple).join("mj-worker.exe"),
+                "MJ_WORKER_DIR",
+            ));
+        }
         if triple.ends_with("-apple-darwin") {
             candidates.push((
                 packaged_worker_binary_path(&directory, "universal-apple-darwin"),

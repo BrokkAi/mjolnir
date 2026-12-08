@@ -84,7 +84,10 @@ fn copy_source_origin_refs_preserves_only_valid_origin_head() {
             assert_eq!(output.status, 1, "target={target:?}");
         }
     }
-    #[cfg(unix)]
+    // APFS rejects non-UTF-8 file names with EILSEQ, so this fixture can only
+    // be laid down on Unix filesystems that store names as bytes. Linux
+    // covers the byte-preserving ref copy this exercises.
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStringExt;
         let refs_dir = source.path().join(".git/refs/remotes/origin");
@@ -4946,4 +4949,252 @@ fn history_only_archive_preserves_conversation_and_restores_fresh_clone_despite_
         "base\n"
     );
     assert!(external.exists());
+}
+
+/// A Windows host answering the Git questions a direct checkout asks, and
+/// keeping the notices it is told.
+struct WindowsGitHost {
+    notices: RefCell<Vec<String>>,
+    scripts: RefCell<Vec<String>>,
+}
+
+impl CommandExecutor for WindowsGitHost {
+    fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+        mj_core::targets::DeadlinePause::none()
+    }
+
+    fn cancellation_requested_without_deadline(&self) -> bool {
+        false
+    }
+
+    fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+        self.execute(command)
+    }
+
+    fn execute_with_stdin_without_deadline(
+        &self,
+        command: &CommandSpec,
+        _input: &mut (dyn std::io::Read + Send),
+    ) -> Result<CommandOutput> {
+        self.execute(command)
+    }
+
+    fn notify_notice(&self, notice: &str) {
+        self.notices.borrow_mut().push(notice.to_owned());
+    }
+
+    fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+        // Nothing but a Windows command line may reach the host.
+        command.refuse_unsupported_host(mj_core::targets::SshHostOs::Windows)?;
+        let line = command.args.last().cloned().unwrap_or_default();
+        let script = mj_core::targets::decode_powershell_command(&line).unwrap_or(line);
+        self.scripts.borrow_mut().push(script.clone());
+        let (status, stdout) = if script.contains("$env:USERPROFILE } else { $HOME }") {
+            (0, "C:\\Users\\Jörg\n".trim_end())
+        } else if script.contains(r#""branch" "--show-current""#) {
+            (0, "main\n")
+        } else if script.contains(r#""remote" "get-url""#) {
+            (0, "https://github.com/acme/repo.git\n")
+        } else if script.contains(r#""config" "--get" "branch.main.remote""#) {
+            (0, "origin\n")
+        } else if script.contains(r#""config" "--get""#) {
+            (1, "")
+        } else if script.contains(r#""remote""#) {
+            (0, "origin\n")
+        } else {
+            (0, "")
+        };
+        Ok(CommandOutput {
+            status,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        })
+    }
+}
+
+// A Windows session has one checkout, the selected one: the notice says what
+// that costs, once, and nothing is cloned.
+#[test]
+fn a_windows_session_runs_in_the_selected_checkout_and_says_what_that_lacks_once() {
+    let mut config = Config::default();
+    config.targets.insert(
+        "winbox".into(),
+        TargetTemplate::SshBare {
+            ssh: mj_core::config::SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os: mj_core::config::SshHostOs::Windows,
+            },
+            permissions: mj_core::config::PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        },
+    );
+    let session = raw_session_on("winbox", r"C:\Users\dev\repo");
+    let mut state = State::default();
+    state.sessions.insert(session.id.clone(), session.clone());
+    state
+        .environment_owners
+        .insert(session.id.clone(), session.id.clone());
+    let mut controller = Controller { config, state };
+    let host = WindowsGitHost {
+        notices: RefCell::default(),
+        scripts: RefCell::default(),
+    };
+    assert!(
+        !controller
+            .plan_managed_raw_worktree(&session.id, &host)
+            .unwrap()
+            .is_some()
+    );
+    // The notice is not an executor notice: registration returns it.
+    assert!(host.notices.borrow().is_empty());
+    let notice = direct_checkout_notice(&controller.config.targets["winbox"]).unwrap();
+    for lacking in [
+        "selected checkout",
+        "pre-push review gate",
+        "git sandbox",
+        "MCP tools",
+    ] {
+        assert!(notice.contains(lacking), "{lacking}: {notice}");
+    }
+    assert!(direct_checkout_notice(&TargetTemplate::LocalBare).is_none());
+    // The project is checked on the host, with Git run
+    // through PowerShell because its environment is set.
+    let scripts = host.scripts.borrow();
+    assert!(scripts[0].contains(r"Test-Path -LiteralPath 'C:\Users\dev\repo'"));
+    assert!(
+        scripts
+            .iter()
+            .any(|script| script.contains("$env:GIT_TERMINAL_PROMPT = '0'"))
+    );
+    drop(scripts);
+
+    // A starting branch or base needs a clone, so a session that carries one
+    // is refused, not run in the wrong revision.
+    for (branch, base) in [(Some("topic"), None), (None, Some("main"))] {
+        let record = controller.state.sessions.get_mut(&session.id).unwrap();
+        record.launch_branch = branch.map(str::to_owned);
+        record.launch_base = base.map(str::to_owned);
+        let error = controller
+            .plan_managed_raw_worktree(&session.id, &host)
+            .err()
+            .expect("a starting revision is refused")
+            .to_string();
+        assert!(error.contains("`branch` and `base`"), "{error}");
+    }
+    let record = controller.state.sessions.get_mut(&session.id).unwrap();
+    record.launch_branch = None;
+    record.launch_base = None;
+
+    // An explicit managed clone is refused, naming the issue.
+    controller
+        .state
+        .sessions
+        .get_mut(&session.id)
+        .unwrap()
+        .create_managed_worktree = Some(true);
+    let error = controller
+        .plan_managed_raw_worktree(&session.id, &host)
+        .err()
+        .expect("a managed clone is refused")
+        .to_string();
+    assert!(error.contains("#1791"), "{error}");
+}
+
+// The dashboard asks these two questions before it creates the session. On a
+// Windows host both run only Windows commands, and the answer is the direct
+// checkout that creation accepts.
+#[test]
+fn a_windows_project_preflight_offers_only_the_direct_checkout() {
+    let mut config = Config::default();
+    config.targets.insert(
+        "winbox".into(),
+        TargetTemplate::SshBare {
+            ssh: mj_core::config::SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os: mj_core::config::SshHostOs::Windows,
+            },
+            permissions: mj_core::config::PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        },
+    );
+    let controller = Controller {
+        config,
+        state: State::default(),
+    };
+    let host = WindowsGitHost {
+        notices: RefCell::default(),
+        scripts: RefCell::default(),
+    };
+    let directory = Path::new(r"C:\Users\dev\repo");
+    // `~` expands to the host's login home, and the result is the project path
+    // the rest of the preflight takes.
+    let expanded = controller
+        .resolve_input_path("winbox", Path::new("~/dir/repo"), &host)
+        .unwrap();
+    assert_eq!(expanded, Path::new(r"C:\Users\Jörg\dir\repo"));
+    let preflight = controller
+        .preflight_new_session("", "winbox", Some(Path::new("~/dir/repo")), &host)
+        .unwrap();
+    assert_eq!(
+        preflight.project_directory.as_deref(),
+        Some(Path::new(r"C:\Users\Jörg\dir\repo"))
+    );
+    // Completion has no Windows listing: no candidates, and no command sent.
+    let before = host.scripts.borrow().len();
+    let completion = controller
+        .complete_path(
+            &mj_core::path_completion::CompletionHost::Target("winbox".into()),
+            "~/dir/",
+            mj_core::path_completion::CompletionKind::Directories,
+            &host,
+        )
+        .unwrap();
+    assert!(completion.candidates.is_empty());
+    assert_eq!(host.scripts.borrow().len(), before);
+    host.scripts.borrow_mut().clear();
+    let options = controller
+        .managed_worktree_options("winbox", directory, &host)
+        .unwrap();
+    assert!(!options.available && !options.default_create, "{options:?}");
+
+    let preflight = controller
+        .preflight_new_session("", "winbox", Some(directory), &host)
+        .unwrap();
+    assert_eq!(preflight.managed_worktree, options);
+    assert_eq!(preflight.project_directory.as_deref(), Some(directory));
+    // The project was checked on the host, and nothing else ran there.
+    let scripts = host.scripts.borrow();
+    assert!(
+        scripts
+            .iter()
+            .any(|script| script.contains(r"Test-Path -LiteralPath 'C:\Users\dev\repo'")),
+        "{scripts:?}"
+    );
+    assert!(host.notices.borrow().is_empty());
+    drop(scripts);
+
+    // What the dashboard submits for these options creates a session.
+    let mut session = raw_session_on("winbox", r"C:\Users\dev\repo");
+    session.create_managed_worktree = Some(options.available && options.default_create);
+    let mut state = State::default();
+    state.sessions.insert(session.id.clone(), session.clone());
+    state
+        .environment_owners
+        .insert(session.id.clone(), session.id.clone());
+    let mut controller = Controller {
+        config: controller.config,
+        state,
+    };
+    assert!(
+        controller
+            .plan_managed_raw_worktree(&session.id, &host)
+            .unwrap()
+            .is_none()
+    );
 }

@@ -1033,15 +1033,6 @@ jobs:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
-      - name: Verify publishing credentials
-        if: inputs.preflight_tag != '' || needs.verify-version.outputs.publish_release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh auth status --hostname github.com
-          gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true' | grep -Fx true
-
       - name: Stage preflight evidence
         if: inputs.preflight_tag
         env:
