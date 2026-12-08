@@ -1,6 +1,6 @@
 use super::*;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Claude Code's switch for its auto-memory directory and memory reminder.
 pub const CLAUDE_DISABLE_AUTO_MEMORY_ENV: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
@@ -129,13 +129,44 @@ fi
     };
 }
 
-/// Step 1, with the tar on stdin: sweep earlier staging directories, extract
-/// into `$2` and check the stream was whole. Never touches `$1`.
+/// Refuses an attempt that a newer publication of this daemon already
+/// overtook. `.memory-seed.lock` holds `<boot> <seq>` of the last publication,
+/// written in place (never unlinked). `$3` is this daemon's boot id and `$4`
+/// the attempt's sequence number: ordering needs no clock, only that a daemon's
+/// attempts count up. A lock file that is empty or malformed overtakes nothing.
+macro_rules! seed_attempt_guard {
+    () => {
+        r#"prev_boot=
+prev_seq=
+read -r prev_boot prev_seq < "$lock" || true
+case "$prev_seq" in ''|*[!0-9]*) prev_boot=; prev_seq= ;; esac
+if [ "$prev_boot" = "$3" ] && [ "$4" -lt "$prev_seq" ]; then
+    echo "project memory seed attempt was superseded by a newer publication" >&2
+    exit 1
+fi
+"#
+    };
+}
+
+/// Step 1, with the tar on stdin: extract into `$2` and check the stream was
+/// whole. Sweeps only this daemon's older attempts (`$3` boot, `$4` sequence),
+/// so a delayed stage of an overtaken or earlier-daemon attempt can never
+/// delete the staged tree of the attempt that is about to publish. Never
+/// touches `$1`.
 const STAGE_SCRIPT: &str = concat!(
     seed_lock_prelude!(),
-    r#"for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    seed_attempt_guard!(),
+    r#"for stale in "${parent%/}"/.memory-seed-stage-*; do
     [ -e "$stale" ] || [ -L "$stale" ] || continue
-    rm -rf -- "$stale"
+    rest=${stale##*/}
+    rest=${rest#.memory-seed-stage-}
+    case "$rest" in *-*) ;; *) continue ;; esac
+    eb=${rest%-*}
+    es=${rest##*-}
+    case "$es" in ''|*[!0-9]*) continue ;; esac
+    if [ "$eb" = "$3" ] && [ "$es" -lt "$4" ]; then
+        rm -rf -- "$stale"
+    fi
 done
 tmp="${parent%/}/$2"
 mkdir -- "$tmp"
@@ -150,9 +181,11 @@ trap - EXIT HUP INT TERM"#
 );
 
 /// Step 2: replace `$1` with the staged `$2`, if it is still the staged,
-/// complete tree.
+/// complete tree and no newer attempt of this daemon published. Records the
+/// publication and sweeps staging directories that are not a newer attempt's.
 const PUBLISH_SCRIPT: &str = concat!(
     seed_lock_prelude!(),
+    seed_attempt_guard!(),
     r#"tmp="${parent%/}/$2"
 if [ ! -d "$tmp" ] || [ ! -f "$tmp/.memory-seed-complete" ]; then
     echo "project memory seed staging was superseded or removed before publication" >&2
@@ -160,11 +193,58 @@ if [ ! -d "$tmp" ] || [ ! -f "$tmp/.memory-seed-complete" ]; then
 fi
 rm -f -- "$tmp/.memory-seed-complete"
 rm -rf -- "$1"
-mv -- "$tmp" "$1""#
+mv -- "$tmp" "$1"
+printf '%s %s\n' "$3" "$4" > "$lock"
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    [ -e "$stale" ] || [ -L "$stale" ] || continue
+    name=${stale##*/}
+    case "$name" in
+        .memory-seed-stage-*)
+            rest=${name#.memory-seed-stage-}
+            case "$rest" in
+                *-*)
+                    eb=${rest%-*}
+                    es=${rest##*-}
+                    case "$es" in
+                        ''|*[!0-9]*) ;;
+                        *) if [ "$eb" = "$3" ] && [ "$es" -gt "$4" ]; then continue; fi ;;
+                    esac
+                    ;;
+            esac
+            ;;
+    esac
+    rm -rf -- "$stale"
+done"#
 );
 
 /// Discards this attempt's own staging directory, whatever its state.
 const DISCARD_SCRIPT: &str = concat!(seed_lock_prelude!(), r#"rm -rf -- "${parent%/}/$2""#);
+
+/// The seed as a tar stream whose last entry proves it is whole. `tar -x`
+/// accepts a stream that ends between entries, so a cut stream would stage
+/// part of the tree; only a complete one reaches the marker.
+fn seed_archive(seed: &Path) -> Result<Vec<u8>> {
+    let mut archive = tar::Builder::new(Vec::new());
+    archive.append_dir_all(".", seed)?;
+    let mut marker = tar::Header::new_gnu();
+    marker.set_size(0);
+    marker.set_mode(0o600);
+    archive.append_data(&mut marker, SEED_COMPLETE_MARKER, std::io::empty())?;
+    Ok(archive.into_inner()?)
+}
+
+/// Random identity of this process for the target's attempt ordering. It has no
+/// `-`, which the scripts use to split a staging name.
+fn seed_boot_id() -> Result<&'static str> {
+    static BOOT: OnceLock<String> = OnceLock::new();
+    if let Some(boot) = BOOT.get() {
+        return Ok(boot);
+    }
+    let mut bytes = [0_u8; 8];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| anyhow::anyhow!("generate the project memory seed boot id: {error}"))?;
+    Ok(BOOT.get_or_init(|| mj_core::hex::lower_hex(bytes)))
+}
 
 /// Transfer the seed independently of the profile overlay.
 ///
@@ -172,9 +252,12 @@ const DISCARD_SCRIPT: &str = concat!(seed_lock_prelude!(), r#"rm -rf -- "${paren
 /// extracts the stream into a private directory and reports success only after
 /// the whole stream, including the gzip trailer an SSH link adds, was
 /// accepted. Publish then swaps that directory in, and refuses unless it is
-/// still the complete staged tree: a later attempt's stage sweeps every
-/// earlier staging directory, so a stale attempt can never replace a newer
-/// seed. A failed attempt discards its own directory.
+/// still the complete staged tree. Attempts are ordered by `(boot, sequence)`,
+/// not by time: a stage removes only this daemon's earlier attempts and
+/// refuses to run after a newer one published, so a delayed command of an
+/// abandoned attempt can never delete the directory its retry is about to
+/// publish, and publish never installs an overtaken attempt. A failed attempt
+/// discards its own directory.
 pub fn install_memory_seed(
     executor: &impl CommandExecutor,
     locator: &targets::TargetLocator,
@@ -184,25 +267,10 @@ pub fn install_memory_seed(
 ) -> Result<()> {
     static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    let mut archive = tar::Builder::new(Vec::new());
-    archive.append_dir_all(".", seed)?;
-    // `tar -x` accepts a stream that ends between entries, so a cut stream
-    // would stage part of the tree. Only a complete stream reaches this last
-    // entry, which stage and publish check.
-    let mut marker = tar::Header::new_gnu();
-    marker.set_size(0);
-    marker.set_mode(0o600);
-    archive.append_data(&mut marker, SEED_COMPLETE_MARKER, std::io::empty())?;
-    let bytes = archive.into_inner()?;
-    let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let staging_name = format!(
-        ".memory-seed-stage-{}-{counter}-{nonce}",
-        std::process::id()
-    );
+    let bytes = seed_archive(seed)?;
+    let boot = seed_boot_id()?;
+    let sequence = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    let staging_name = format!(".memory-seed-stage-{boot}-{sequence}");
     // The lock serializes stage, publish and discard. The local
     // `worker_lifecycle` owner does not cover a cancelled or disconnected SSH
     // command that is still finishing on the target: a retry could otherwise
@@ -223,6 +291,8 @@ pub fn install_memory_seed(
                 "mj-memory-seed".into(),
                 destination.to_string_lossy().into_owned(),
                 staging_name.clone(),
+                boot.to_owned(),
+                sequence.to_string(),
             ],
             purpose,
         )
@@ -1159,6 +1229,231 @@ fi
         );
         assert!(!destination.join("note.md").exists());
         assert!(staging_names(&parent).is_empty());
+    }
+
+    /// One target command of an attempt, run directly: `(succeeded, stderr)`.
+    fn run_seed_script(
+        script: &str,
+        destination: &Path,
+        name: &str,
+        boot: &str,
+        sequence: u64,
+        stdin: &[u8],
+    ) -> (bool, String) {
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(scratch.path().join("stdin"), stdin).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", script, "mj-memory-seed"])
+            .arg(destination)
+            .args([name, boot, &sequence.to_string()])
+            .stdin(std::fs::File::open(scratch.path().join("stdin")).unwrap())
+            .stderr(std::fs::File::create(scratch.path().join("stderr")).unwrap())
+            .status()
+            .unwrap();
+        (
+            status.success(),
+            std::fs::read_to_string(scratch.path().join("stderr")).unwrap(),
+        )
+    }
+
+    fn stage_name(boot: &str, sequence: u64) -> String {
+        format!(".memory-seed-stage-{boot}-{sequence}")
+    }
+
+    /// A seed stream holding `files`, and the same cut after `keep` bytes.
+    fn seed_stream(files: &[(&str, &str)]) -> Vec<u8> {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, content) in files {
+            std::fs::write(directory.path().join(name), content).unwrap();
+        }
+        seed_archive(directory.path()).unwrap()
+    }
+
+    /// A destination holding `kept.md` under a fresh parent.
+    fn seed_target() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("kept.md"), "kept").unwrap();
+        (temp, parent, destination)
+    }
+
+    #[test]
+    fn a_delayed_cancelled_stage_cannot_delete_its_retrys_staged_tree() {
+        let (_temp, parent, destination) = seed_target();
+        let newer = seed_stream(&[("new.md", "newer")]);
+        let abandoned = seed_stream(&[("old-attempt.md", &"x".repeat(4096))]);
+
+        // The retry (sequence 2) staged; the cancelled first attempt's stage
+        // now reaches the lock and fails on its cut stream.
+        let (staged, error) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 2),
+            "aaaa",
+            2,
+            &newer,
+        );
+        assert!(staged, "{error}");
+        let (stale_ok, _) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 1),
+            "aaaa",
+            1,
+            &abandoned[..700],
+        );
+        assert!(!stale_ok);
+        assert_eq!(staging_names(&parent), [stage_name("aaaa", 2)]);
+        assert!(
+            parent
+                .join(stage_name("aaaa", 2))
+                .join(SEED_COMPLETE_MARKER)
+                .exists()
+        );
+
+        let (published, error) = run_seed_script(
+            PUBLISH_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 2),
+            "aaaa",
+            2,
+            &[],
+        );
+        assert!(published, "{error}");
+        assert_eq!(
+            std::fs::read_to_string(destination.join("new.md")).unwrap(),
+            "newer"
+        );
+        assert!(!destination.join("kept.md").exists());
+        assert!(staging_names(&parent).is_empty());
+    }
+
+    #[test]
+    fn a_zombie_stage_of_an_earlier_daemon_cannot_delete_the_current_daemons_staged_tree() {
+        let (_temp, parent, destination) = seed_target();
+        let newer = seed_stream(&[("new.md", "newer")]);
+        let zombie = seed_stream(&[("zombie.md", &"z".repeat(4096))]);
+
+        // A third daemon's completed, never-published stage is left over.
+        let (left, error) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("dead", 9),
+            "dead",
+            9,
+            &zombie,
+        );
+        assert!(left, "{error}");
+        let (staged, error) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("new0", 5),
+            "new0",
+            5,
+            &newer,
+        );
+        assert!(staged, "{error}");
+        // Another stage of the earlier daemon arrives late, with a higher
+        // sequence than the current daemon's, and fails.
+        let (late_ok, _) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("old0", 10),
+            "old0",
+            10,
+            &zombie[..700],
+        );
+        assert!(!late_ok);
+        assert_eq!(
+            staging_names(&parent),
+            [stage_name("dead", 9), stage_name("new0", 5)],
+            "no other daemon's stage deletes the current daemon's, or each other's"
+        );
+
+        let (published, error) = run_seed_script(
+            PUBLISH_SCRIPT,
+            &destination,
+            &stage_name("new0", 5),
+            "new0",
+            5,
+            &[],
+        );
+        assert!(published, "{error}");
+        assert_eq!(
+            std::fs::read_to_string(destination.join("new.md")).unwrap(),
+            "newer"
+        );
+        assert!(!destination.join("zombie.md").exists());
+        assert!(
+            staging_names(&parent).is_empty(),
+            "publication reclaims the earlier daemon's leftovers"
+        );
+    }
+
+    #[test]
+    fn an_attempt_overtaken_by_a_newer_publication_neither_stages_nor_publishes() {
+        let (_temp, parent, destination) = seed_target();
+        let newer = seed_stream(&[("new.md", "newer")]);
+        let older = seed_stream(&[("older.md", "older")]);
+
+        // Sequence 1 staged, then sequence 2 staged and published.
+        let (ok, error) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 1),
+            "aaaa",
+            1,
+            &older,
+        );
+        assert!(ok, "{error}");
+        let (ok, error) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 2),
+            "aaaa",
+            2,
+            &newer,
+        );
+        assert!(ok, "{error}");
+        assert_eq!(staging_names(&parent), [stage_name("aaaa", 2)]);
+        let (ok, error) = run_seed_script(
+            PUBLISH_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 2),
+            "aaaa",
+            2,
+            &[],
+        );
+        assert!(ok, "{error}");
+
+        // The first attempt's delayed commands arrive after that publication.
+        let (staged, error) = run_seed_script(
+            STAGE_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 1),
+            "aaaa",
+            1,
+            &older,
+        );
+        assert!(!staged);
+        assert!(error.contains("superseded"), "{error}");
+        let (published, error) = run_seed_script(
+            PUBLISH_SCRIPT,
+            &destination,
+            &stage_name("aaaa", 1),
+            "aaaa",
+            1,
+            &[],
+        );
+        assert!(!published);
+        assert!(error.contains("superseded"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(destination.join("new.md")).unwrap(),
+            "newer"
+        );
+        assert!(staging_names(&parent).is_empty(), "no staging debris");
     }
 
     #[test]
