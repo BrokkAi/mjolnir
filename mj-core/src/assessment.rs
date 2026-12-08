@@ -368,6 +368,12 @@ impl TurnAssessment {
     pub fn current(&self) -> bool {
         !matches!(self.status, Status::Consumed | Status::Superseded)
     }
+    /// A failure reason no retry can fix: no classifier exists, or it refused
+    /// this evidence for good. Such an assessment is finished, and its stored
+    /// `reason` is how a later worker recognizes that.
+    pub fn final_failure(reason: &str) -> bool {
+        matches!(reason, "classifier_unavailable" | "classifier_rejected")
+    }
     pub fn inferred_question(&self) -> Option<InferredQuestion> {
         (self.current() && self.action == Some(Action::AwaitInput)).then(|| InferredQuestion {
             turn_id: self.turn_id.clone(),
@@ -544,7 +550,7 @@ impl ContextHistory {
             .sum()
     }
 
-    fn user_count(&self) -> usize {
+    pub fn user_count(&self) -> usize {
         self.messages.iter().filter(|m| m.role == "user").count()
     }
 

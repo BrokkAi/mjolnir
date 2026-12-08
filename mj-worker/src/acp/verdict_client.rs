@@ -734,7 +734,12 @@ impl VerdictClient {
     ) -> Result<reqwest::Response> {
         // Stored evidence can predate the proxy's entry cap; every request
         // starts within it, by the history's own rule.
+        let users = history.user_count();
         history.fit_wire_cap();
+        anyhow::ensure!(
+            !keep_instructions || history.user_count() == users,
+            "the stored history is over the entry cap; fitting it would drop the parent's instructions"
+        );
         let mut body = serde_json::to_vec(&project(&history)?)?;
         loop {
             let response = self
@@ -993,7 +998,13 @@ mod tests {
     #[tokio::test]
     async fn stored_history_over_the_entry_cap_is_fitted_before_it_is_sent() {
         use mj_core::assessment::MAX_MESSAGES;
-        for handback in [false, true] {
+        // A turn request drops the oldest entries. A handback only drops
+        // replies: fitting that would drop an instruction ends it unchecked.
+        for (case, handback) in [
+            ("turn", false),
+            ("handback", true),
+            ("handback_replies", true),
+        ] {
             let answer = if handback {
                 serde_json::json!({"probabilities":{"unfinished":0.0,"needs_parent_input":0.0,"blocked":0.0,"permitted_stop":0.0,"finished":1.0,"unclear":0.0}})
             } else {
@@ -1002,24 +1013,20 @@ mod tests {
             let (client, server) = hosted_server(answer.to_string()).await;
             let mut completed = evidence();
             completed.phase = TurnPhase::Replied;
-            let messages: Vec<_> = (0..=MAX_MESSAGES)
-                .map(|i| EvidenceMessage {
-                    id: format!("user:u{i}"),
-                    role: "user".into(),
+            let entry = |i: usize| {
+                let user = case != "handback_replies" || i.is_multiple_of(2);
+                EvidenceMessage {
+                    id: format!("{}:m{i}", if user { "user" } else { "agent" }),
+                    role: if user { "user" } else { "assistant" }.into(),
                     text: "step".into(),
-                })
-                .collect();
+                }
+            };
             completed.authorization = Some(ContextHistory {
-                messages,
+                messages: (0..=MAX_MESSAGES).map(entry).collect(),
                 ..Default::default()
             });
-            if handback {
-                client
-                    .ask_handback_logged("isolated", 1, &completed)
-                    .await
-                    .1
-                    .unwrap();
-            } else {
+            let users = completed.authorization.as_ref().unwrap().user_count();
+            if case == "turn" {
                 client
                     .ask_glide_turn(
                         &completed,
@@ -1029,11 +1036,38 @@ mod tests {
                     )
                     .await
                     .unwrap();
+            } else if case == "handback" {
+                let error = client
+                    .ask_handback_logged("isolated", 1, &completed)
+                    .await
+                    .1
+                    .unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("drop the parent's instructions"),
+                    "{error:#}"
+                );
+                // Nothing reaches the proxy.
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(200), server)
+                        .await
+                        .is_err()
+                );
+                continue;
+            } else {
+                client
+                    .ask_handback_logged("isolated", 1, &completed)
+                    .await
+                    .1
+                    .unwrap();
             }
             let (_, request) = server.await.unwrap();
             let sent = request["authorization"]["messages"].as_array().unwrap();
-            assert_eq!(sent.len(), MAX_MESSAGES);
-            assert_eq!(sent.last().unwrap()["id"], format!("user:u{MAX_MESSAGES}"));
+            assert_eq!(sent.len(), MAX_MESSAGES, "{case}");
+            assert_eq!(sent.last().unwrap()["id"], format!("user:m{MAX_MESSAGES}"));
+            if case == "handback_replies" {
+                let sent_users = sent.iter().filter(|m| m["role"] == "user").count();
+                assert_eq!(sent_users, users);
+            }
         }
     }
 

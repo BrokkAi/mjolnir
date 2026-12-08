@@ -643,11 +643,11 @@ fn a_failed_background_refresh_never_applies_the_old_judgment_to_the_new_process
             assert_eq!(failed.status, Status::Failed);
             assert!(failed.retry_at_ms.is_some());
         } else {
-            // A refusal for good keeps the action and its reason, and leaves
-            // the new inventory unjudged.
+            // A refusal for good keeps the action and records its reason, and
+            // leaves the new inventory unjudged.
             assert_eq!(failed.status, Status::Assessed);
             assert_eq!(failed.action, answered.action);
-            assert_eq!(failed.reason, answered.reason);
+            assert_eq!(failed.reason, "classifier_rejected");
             assert_eq!(failed.retry_at_ms, None);
             assert!(failed.glide.is_none());
         }
@@ -658,6 +658,24 @@ fn a_failed_background_refresh_never_applies_the_old_judgment_to_the_new_process
             assert!(relay.pending_replied_verdict().is_none());
             assert_eq!(relay.activity_facts().background_needed, None);
             assert!(!relay.operational_state().quiet().is_yes());
+        }
+        if reason == "classifier_rejected" {
+            // A restart forgets which turn was asked. The stored reason says the
+            // refusal was final, so the turn's decision is neither cleared nor
+            // asked again.
+            drop(relay);
+            let mut relay = open(root.path());
+            relay
+                .set_air_tasks(vec![task("first"), task("second")])
+                .unwrap();
+            relay.prepare_pending_assessment().unwrap();
+            let after = relay.snapshot.assessment.as_deref().cloned().unwrap();
+            assert_eq!(after.action, answered.action);
+            assert_eq!(after.attention, answered.attention);
+            assert_eq!(after.question_message, answered.question_message);
+            assert_eq!(after.reason, "classifier_rejected");
+            assert_eq!(after.status, Status::Assessed);
+            assert!(relay.pending_replied_verdict().is_none());
         }
     }
 }
