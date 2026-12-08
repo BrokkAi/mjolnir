@@ -33,6 +33,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -40,6 +41,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -1255,7 +1257,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
 		panic("internal command runs before anything else starts")
 	case commandMigrate:
-		return runMigrate(parsed.args)
+		return runMigrate(ctx, parsed.args)
 	case commandAcp:
 		return fmt.Errorf("mj acp: %w", errNotPorted)
 	case commandEc2:
@@ -1276,7 +1278,17 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandSetup:
 		return printSetupInstructions(parsed.args.command)
 	case commandImport:
-		return fmt.Errorf("mj import: %w", errNotPorted)
+		workspaceID, err := resolveStoreWorkspace(ctx, parsed.args.workspace().or(requestedWorkspace))
+		if err != nil {
+			return err
+		}
+		imported, err := core.SpawnBlocking(func() error {
+			return importCommand(parsed.args, workspaceID)
+		}).Join(ctx)
+		if err != nil {
+			return fmt.Errorf("import task panicked: %w", err)
+		}
+		return imported
 	case commandRecover:
 		return runRecover(ctx, parsed.args)
 	case commandUpgradeContainer:
@@ -2924,11 +2936,24 @@ func daemonForwardedArgs() []string {
 // fingerprints before and after so it can tell the operator whether anything
 // changed.
 //
-// The daemon-local login installs mj-controller's termination coordinator
-// and runs mj-controller's harness_login, neither of which the Go build has
-// yet.
+// The daemon-local login installs the termination coordinator for login, so
+// a signal cancels the login's preparation instead of ending the process.
 func login(ctx context.Context, args loginArgs) error {
-	return loginInner(ctx, args)
+	cancellation := context.Background()
+	var coordinator *targets.Coordinator
+	if args.daemonLocal {
+		coordinator = targets.CoordinatorInstallLogin()
+		cancellation = coordinator.Token()
+	}
+	// with_preparation_cancellation owns the token: it is cancelled when the
+	// login ends, whatever the outcome.
+	token, endPreparation := context.WithCancel(cancellation)
+	err := loginInner(core.WithPreparationCancellation(ctx, token), args)
+	endPreparation()
+	if coordinator != nil {
+		coordinator.FinishLogin()
+	}
+	return err
 }
 
 // loginInner signs in with only the configuration and the profile's own
@@ -2943,10 +2968,22 @@ func loginInner(ctx context.Context, args loginArgs) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := config.Profiles[profileID]; !ok {
+	profile, ok := config.Profiles[profileID]
+	if !ok {
 		return fmt.Errorf("unknown profile %s; configured profiles: %s", core.RustDebugString(profileID), profileIDs(&config))
 	}
-	return fmt.Errorf("mj login: signing in runs mj-controller's harness login: %w", errNotPorted)
+	status, err := accounts.Login(ctx, profileID, &profile, accounts.LoginOptions{
+		SetupToken: args.setupToken,
+		CLI:        args.cli,
+		Method:     args.method,
+	})
+	if err != nil {
+		return err
+	}
+	if status != 0 {
+		os.Exit(status)
+	}
+	return nil
 }
 
 // profileIDs is the enabled profiles' ids, comma separated.
