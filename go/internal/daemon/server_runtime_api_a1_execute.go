@@ -577,7 +577,7 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, prepar
 		// The live view knows the running turn first; the store
 		// catches up a moment later.
 		var liveTurn *core.MaterializedTurn
-		handle, found, err := a.SessionHandle(ctx, childID)
+		handle, found, err := a.sessionHandleOf(ctx, childID)
 		if err != nil {
 			return nil, err
 		}
