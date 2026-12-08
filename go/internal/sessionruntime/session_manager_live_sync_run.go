@@ -370,17 +370,35 @@ func awaitProjectionRendezvous(ctx context.Context, projection *core.Unbounded[P
 	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Reply: reply}); err != nil {
 		return errors.New("session actor stopped before projection rendezvous")
 	}
+	return recvProjectionRendezvous(ctx, applied)
+}
+
+func recvProjectionRendezvous(ctx context.Context, applied *OneshotReceiver[error]) error {
 	result, err := applied.Recv(ctx)
-	switch {
-	case err != nil && errors.Is(err, ErrChannelClosed):
-		return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
-	case err != nil:
+	if err != nil {
+		if errors.Is(err, ErrChannelClosed) {
+			return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
+		}
+		// Cancellation ended the wait; if the actor already delivered a failure
+		// or dropped the reply, report that failure instead of a quiet preemption.
+		if delivered, pending, tryErr := applied.TryRecv(); !pending {
+			if tryErr != nil {
+				return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: tryErr}
+			}
+			if delivered != nil {
+				return delivered
+			}
+		}
 		return errSyncCancelled
-	case result != nil:
-		return result
-	default:
-		return nil
 	}
+	if result != nil {
+		return result
+	}
+	// A successful catch-up must not enter PublishGeneration after preemption.
+	if err := syncCancelled(ctx); err != nil {
+		return err
+	}
+	return nil
 }
 
 // liveSyncMeasurement counts the bytes and time a test sync moved.

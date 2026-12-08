@@ -825,6 +825,35 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 		if !isSyncCancelled(err) {
 			t.Fatalf("cancelled rendezvous error = %v, want SyncCancelled", err)
 		}
+
+		// When both the projection reply and cancellation are already ready,
+		// failures win over quiet preemption and preemption still blocks
+		// publication after a successful reply.
+		for range 32 {
+			ctxErr, cancelErr := context.WithCancel(context.Background())
+			replyErr, appliedErr := NewOneshot[error]()
+			replyErr.Send(projErr)
+			cancelErr()
+			if got := recvProjectionRendezvous(ctxErr, appliedErr); !errors.Is(got, projErr) || isSyncCancelled(got) {
+				t.Fatalf("simultaneous failure+cancel = %v, want %v", got, projErr)
+			}
+
+			ctxDrop, cancelDrop := context.WithCancel(context.Background())
+			replyDrop, appliedDrop := NewOneshot[error]()
+			replyDrop.Drop()
+			cancelDrop()
+			if got := recvProjectionRendezvous(ctxDrop, appliedDrop); !errors.Is(got, ErrChannelClosed) || isSyncCancelled(got) {
+				t.Fatalf("simultaneous drop+cancel = %v, want ErrChannelClosed", got)
+			}
+
+			ctxOk, cancelOk := context.WithCancel(context.Background())
+			replyOk, appliedOk := NewOneshot[error]()
+			replyOk.Send(nil)
+			cancelOk()
+			if got := recvProjectionRendezvous(ctxOk, appliedOk); !isSyncCancelled(got) {
+				t.Fatalf("simultaneous success+cancel = %v, want SyncCancelled", got)
+			}
+		}
 	})
 
 	t.Run("relaySource Read distinguishes cancellation from relay rejection", func(t *testing.T) {
