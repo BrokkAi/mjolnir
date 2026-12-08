@@ -61,6 +61,7 @@ enum Mutant {
     None,
     SkipLookup,
     IgnoreActive,
+    Stall,
 }
 struct Orchestrator {
     mutant: Mutant,
@@ -192,6 +193,9 @@ impl Model for Orchestrator {
                         ChildEffect::Remind | ChildEffect::EnqueueReport | ChildEffect::Park
                     )
                 });
+                if acts && self.mutant == Mutant::Stall {
+                    return None;
+                }
                 if acts {
                     n.finished = true;
                     n.report_after_descendants |= !s.active;
@@ -280,4 +284,22 @@ fn skipping_descendant_lookup_mutant() {
 #[test]
 fn ignoring_active_descendants_mutant() {
     caught(Mutant::IgnoreActive)
+}
+
+#[test]
+fn settlement_stalls_after_descendants_mutant() {
+    let c = Orchestrator {
+        mutant: Mutant::Stall,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    for p in c.model().properties() {
+        if p.expectation == stateright::Expectation::Sometimes
+            && matches!(p.name, "daemon_crash" | "worker_crash" | "query_reply_loss")
+        {
+            c.assert_any_discovery(p.name);
+        }
+    }
+    c.assert_any_discovery("settled_after_descendants");
 }

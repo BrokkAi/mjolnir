@@ -299,6 +299,7 @@ impl Model for Gate {
 fn parent_facts_gate_parking() {
     let now = std::time::Instant::now();
     let m = Gate { mutant: false };
+    crate::model_check::assert_acyclic(&m);
     let c = m.checker().spawn_bfs().join();
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
