@@ -3215,6 +3215,7 @@ if owner == 'login':
                     }
                 }
                 if disconnect {
+                    note(format!("fixture mode {mode}: prompt seen; reading the harness child's pid"));
                     let child: i32 = fs::read_to_string(home.join("child"))
                         .unwrap()
                         .parse()
@@ -3222,12 +3223,15 @@ if owner == 'login':
                     if mode == 1 {
                         // Fill the PTY input while the harness is not reading;
                         // disconnect must still reach the process-group owner.
+                        note(format!("fixture mode {mode}: sending 128 KiB of input the harness does not read"));
                         terminal.send_input(TerminalInput::Bytes(vec![b'x'; 131072]))
                         .await
                         .unwrap();
                     }
                     if mode == 2 {
+                        note(format!("fixture mode {mode}: preparing the daemon upgrade"));
                         prepare_upgrade(&metadata).await;
+                        note(format!("fixture mode {mode}: upgrade prepared; waiting for the terminal to end"));
                         loop {
                             match terminal.next_output().await {
                                 Ok(TerminalOutput::Failed(message)) => {
@@ -3247,6 +3251,7 @@ if owner == 'login':
                     }
                     let input = terminal.input();
                     drop(terminal);
+                    note(format!("fixture mode {mode}: terminal dropped; waiting for harness child {child} to die"));
                     loop {
                         #[cfg(target_os = "linux")]
                         let alive = fs::read_to_string(format!("/proc/{child}/stat"))
@@ -3259,6 +3264,7 @@ if owner == 'login':
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     if mode == 1 {
+                        note(format!("fixture mode {mode}: child gone; checking the closed terminal refuses input"));
                         let error = input.send_input(TerminalInput::Bytes(vec![b'x'])).await.unwrap_err();
                         assert_eq!(error.downcast::<HttpApiError>().unwrap().status, 404);
                     }
@@ -3307,11 +3313,18 @@ if owner == 'login':
             // Everything under the daemon, with what each process waits on:
             // the stalled one is the login's harness or a helper, and a
             // process listing by name would miss the harness.
-            let listing = Command::new("ps")
-                .args(["-axo", "pid=,ppid=,pgid=,stat=,wchan:20=,command="])
-                .output()
-                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-                .unwrap_or_default();
+            let ps = Command::new("ps")
+                .args(["-axo", "pid=,ppid=,pgid=,stat=,wchan=,command="])
+                .output();
+            let (listing, ps_problem) = match &ps {
+                Ok(output) => (
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    // A ps that rejects a column says so here; the listing
+                    // alone would not show that it is incomplete.
+                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                ),
+                Err(error) => (String::new(), format!("could not run ps: {error}")),
+            };
             let rows: Vec<(u32, u32, &str)> = listing
                 .lines()
                 .filter_map(|line| {
@@ -3344,7 +3357,7 @@ if owner == 'login':
             );
             let processes = processes.join("\n");
             panic!(
-                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses under the daemon (pid ppid pgid stat wchan command):\n{processes}",
+                "daemon login integration timed out in ending {ending} while: {}\nhelpers started:\n{}\nprocesses under the daemon (pid ppid pgid stat wchan command):\n{processes}\nps stderr: {ps_problem}",
                 progress.lock().unwrap(),
                 fs::read_to_string(&helper_trace).unwrap_or_default()
             )
