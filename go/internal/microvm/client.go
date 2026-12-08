@@ -150,8 +150,9 @@ func (c *MicrovmClient) accepted() (uint32, error) {
 		return accepted.Pid, nil
 	case MicrovmFrameKindError:
 		return 0, microvmErrorText(frame.Payload)
+	default:
+		return 0, fmt.Errorf("expected an accepted frame, received %s", frame.Kind)
 	}
-	return 0, fmt.Errorf("expected an accepted frame, received %s", frame.Kind)
 }
 
 // Start starts the container's main process.
@@ -261,8 +262,9 @@ func (c *MicrovmClient) expectExit() error {
 		return nil
 	case MicrovmFrameKindError:
 		return microvmErrorText(frame.Payload)
+	default:
+		return fmt.Errorf("unexpected %s frame after a copy", frame.Kind)
 	}
-	return fmt.Errorf("unexpected %s frame after a copy", frame.Kind)
 }
 
 // CopyIn copies a host file or directory into the guest at destination.

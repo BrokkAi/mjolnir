@@ -103,8 +103,9 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 			message = *record.LastError
 		}
 		return CreateEndFailed{Message: message}, nil
+	default:
+		return CreateEndFinished{}, nil
 	}
-	return CreateEndFinished{}, nil
 }
 
 func HasSessionCreateIntent(sessionID string) (bool, error) {

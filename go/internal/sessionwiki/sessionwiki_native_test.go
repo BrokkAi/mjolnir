@@ -108,9 +108,10 @@ func nativeTestWriteSession(t testing.TB, kind core.HarnessKind, home string, cw
 		must(err)
 		must(database.Close())
 		return path
+	default:
+		t.Fatalf("fixture only covers the extracted native adapters: %s", kind)
+		return ""
 	}
-	t.Fatalf("fixture only covers the extracted native adapters: %s", kind)
-	return ""
 }
 
 // nativeTestSeedLegacyRow is Rust's `seed_legacy_row`: the former mj

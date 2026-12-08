@@ -173,10 +173,13 @@ func CacheHostForTarget(target *core.TargetsTargetTemplate) (CacheHost, bool) {
 		core.TargetsTargetTemplateSshAppleContainer:
 		ssh := target.SSH.Clone()
 		return CacheHost{SSH: &ssh}, true
-	}
 	// The host's caches are directories a container mounts; a sandbox is a
 	// VM and cannot, so it has no cache host. Bare targets have none either.
-	return CacheHost{}, false
+	case core.TargetsTargetTemplateSshNitro, core.TargetsTargetTemplateLocalBare,
+		core.TargetsTargetTemplateSshBare:
+		return CacheHost{}, false
+	}
+	panic(fmt.Sprintf("unclassified target template kind %v", target.Kind))
 }
 
 // CacheHostForMachine is the host a configured machine is, or false for a
@@ -189,8 +192,10 @@ func CacheHostForMachine(machine core.Machine) (CacheHost, bool) {
 	case core.MachineSsh:
 		ssh := core.SshTargetFromSshConnection(&machine.SSH)
 		return CacheHost{SSH: &ssh}, true
+	case core.MachineAwsEc2:
+		return CacheHost{}, false
 	}
-	return CacheHost{}, false
+	panic(fmt.Sprintf("unclassified machine %T", machine))
 }
 
 // CacheHostForPathTarget is the host that owns a path a target's runtime
@@ -209,9 +214,11 @@ func CacheHostForPathTarget(target core.TargetTemplate) (CacheHost, error) {
 		return cacheHostForSSHInput(target.SSH)
 	case core.TargetTemplateSshNitro:
 		return cacheHostForSSHInput(target.SSH)
+	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker,
+		core.TargetTemplateAppleContainer, core.TargetTemplateAwsEc2:
+		return CacheHost{}, nil
 	}
-	// Local bare, Podman, Docker, Apple container and EC2.
-	return CacheHost{}, nil
+	panic(fmt.Sprintf("unclassified target template %T", target))
 }
 
 // CacheHostForPathMachine is the host that owns a path on a configured

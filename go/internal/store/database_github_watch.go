@@ -815,8 +815,9 @@ func setRecipient(body core.MailboxEventBody, role GithubSubscriptionRole) core.
 	case core.MailboxEventBodyGithubPullRequestLifecycle:
 		b.Recipient = value
 		return b
+	default:
+		return body
 	}
-	return body
 }
 
 // githubEarlier compares two timestamps as instants, or as text when either

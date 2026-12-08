@@ -62,6 +62,7 @@ func prepareUpgrade(ctx context.Context, t testing.TB, metadata client.DaemonMet
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
+		default:
 		}
 		blockers, err := request(client.DaemonActionUpgradeBlockers{})
 		if err != nil {

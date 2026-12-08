@@ -169,6 +169,7 @@ func CheckpointRepositoryCaptureExportProtocolVersion(repositories []CheckpointR
 		case CheckpointRepositoryCaptureOriginDelta, CheckpointRepositoryCaptureOriginDeltaRaw,
 			CheckpointRepositoryCaptureOriginDeltaCutoff:
 			return CheckpointOriginDeltaExportProtocolVersion
+		default:
 		}
 	}
 	return CheckpointExportProtocolVersion
@@ -1069,6 +1070,7 @@ func checkpointParent(path string) (string, bool) {
 	switch components[len(components)-1].kind {
 	case checkpointComponentNormal, checkpointComponentCurDir, checkpointComponentParentDir:
 		return checkpointJoinComponents(components[:len(components)-1]), true
+	default:
 	}
 	return "", false
 }

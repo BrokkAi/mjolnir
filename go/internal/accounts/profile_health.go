@@ -69,8 +69,10 @@ func (f ProfileFault) describe() string {
 		return "rate-limited"
 	case ProfileFaultQuotaExhausted:
 		return "out of quota"
+	case ProfileFaultProviderError:
+		return "failing at the provider"
 	}
-	return "failing at the provider"
+	panic(fmt.Sprintf("unclassified profile fault %d", f))
 }
 
 // TurnHealth is what a finished turn shows about its profile and model:

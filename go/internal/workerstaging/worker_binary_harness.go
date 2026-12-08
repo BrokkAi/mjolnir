@@ -83,6 +83,7 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 		managed = core.LocalHarnessRuntime() == core.HarnessRuntimePolicyManaged
 	case core.TargetTemplateSshBare:
 		managed = true
+	default:
 	}
 	if !managed {
 		return nil
@@ -110,6 +111,10 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 			command = targets.SSHLoginScript(&ssh, script)
 		}
 		destination = ssh.Destination
+	case core.TargetTemplateAppleContainer, core.TargetTemplateAwsEc2, core.TargetTemplateLocalDocker,
+		core.TargetTemplateLocalPodman, core.TargetTemplateSshAppleContainer, core.TargetTemplateSshDocker,
+		core.TargetTemplateSshNitro, core.TargetTemplateSshPodman:
+		panic("unreachable: only bare targets reach the managed Node.js preflight")
 	}
 	command = command.WithPurpose("preflight managed harness Node.js")
 	output, err := executor.Execute(&command)
@@ -208,6 +213,7 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 		// Stage only the SDK composition patch, never sessions or credentials.
 		// Mjolnir owns the separate home-level patch for subagent policy.
 		entries = []profileConfigurationEntry{{"dsh-home/profiles/sdk/cordis.patch.yml", false}}
+	case core.HarnessKindMcode:
 	}
 	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})
 	for _, directory := range harness.SyncedSkillDirs() {
@@ -243,6 +249,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 		paths = append(paths, StagedCatalogFile)
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		paths = append(paths, museModelCatalog)
+	default:
 	}
 	return paths
 }

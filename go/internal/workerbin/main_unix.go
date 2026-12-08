@@ -68,6 +68,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		config = launch.config
 	case workerCommandPrepareHarness:
 		config = launch.config
+	default:
 	}
 	if config != "" {
 		launch, err := core.WorkerLaunchConfigRead(config)

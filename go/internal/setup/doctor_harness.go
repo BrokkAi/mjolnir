@@ -377,8 +377,10 @@ func profileQuotaSource(profile *core.HarnessProfile) string {
 		case core.CodexQuotaSourceUnreadable:
 			return fmt.Sprintf("its Codex config.toml could not be read (%s)", source.Value)
 		}
+		panic("unclassified Codex quota source")
+	default:
+		return fmt.Sprintf("quota as %s reports it", profile.Kind.DisplayName())
 	}
-	return fmt.Sprintf("quota as %s reports it", profile.Kind.DisplayName())
 }
 
 // The secrets file's permissions, and credentials written into `config.toml`
