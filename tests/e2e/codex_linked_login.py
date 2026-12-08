@@ -163,7 +163,11 @@ def resolve_node():
 
 
 def child_env():
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX", "OPENAI", "MJ_"))}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("CODEX", "OPENAI", "MJ_"))
+           # A host proxy would carry the loopback stub traffic to a proxy the sandbox blocks.
+           and k.upper() not in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}
+    env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
     if NODE_BIN:
         env["PATH"] = f"{NODE_BIN}{os.pathsep}{env.get('PATH', '')}"
     return env
@@ -395,6 +399,16 @@ def assert_link_intact(lab, home):
     assert (lab.login.stat().st_mode & 0o777) == 0o600, oct(lab.login.stat().st_mode)
 
 
+def warm_up(lab, server, name):
+    """Make `server` load the original login: an authenticated request the stub must record with its bearer."""
+    old_access = json.loads(lab.login.read_text())["tokens"]["access_token"]
+    server.request("account/read", {"refreshToken": False})
+    with lab.endpoint.lock:
+        seen = [auth for path, auth in lab.endpoint.backend_requests if path.startswith(f"/{name}/")]
+    assert f"Bearer {old_access}" in seen, (
+        f"{name} sent no authenticated request with the original login before rotation: {seen}")
+
+
 def linked_refresh_survives(launcher):
     """Check 1, and the lock location (check 4a), and the reload (check 2)."""
     def body(lab):
@@ -402,12 +416,7 @@ def linked_refresh_survives(launcher):
         first, second = lab.start(launcher, first_home), lab.start(launcher, second_home)
         # The second process must hold the original login before the first rotates the file: a Codex
         # that loads auth lazily would otherwise read the rotated file and adopt it without a stale cache.
-        old_access = json.loads(lab.login.read_text())["tokens"]["access_token"]
-        second.request("account/read", {"refreshToken": False})
-        with lab.endpoint.lock:
-            warmup = [auth for path, auth in lab.endpoint.backend_requests if path.startswith("/session-b/")]
-        assert f"Bearer {old_access}" in warmup, (
-            f"second process sent no authenticated request with the original login before rotation: {warmup}")
+        warm_up(lab, second, "session-b")
         with lab.login.open("rb") as old_file:
             original = old_file.read()
             inode_before = os.fstat(old_file.fileno()).st_ino
@@ -448,6 +457,10 @@ def concurrent_refresh(launcher):
     def body(lab):
         homes = [lab.staged_home("session-a"), lab.staged_home("session-b")]
         servers = [lab.start(launcher, home) for home in homes]
+        # Both must hold the original login before the race, or a lazily loading Codex could
+        # legitimately adopt the winner's rotated login and rotate again.
+        for server, name in zip(servers, ("session-a", "session-b")):
+            warm_up(lab, server, name)
         ids = [server.start("account/read", {"refreshToken": True}) for server in servers]
         for server, request_id in zip(servers, ids):
             server.wait(request_id)
@@ -455,8 +468,12 @@ def concurrent_refresh(launcher):
         reached = sum(1 for token, _ in sent if token == "refresh-0")
         for home in homes:
             assert_link_intact(lab, home)
-        assert lab.stored() == "refresh-rotated-1", f"profile file does not hold the winner's tokens: {lab.stored()}"
-        json.loads(lab.login.read_text())  # whole document, never torn
+        document = json.loads(lab.login.read_text())  # whole document, never torn
+        assert lab.endpoint.rotations >= 1, "no refresh was accepted"
+        # The file holds a login descended from refresh-0: the endpoint's latest rotation, never refresh-0 itself.
+        assert lab.stored() == lab.endpoint.current != "refresh-0", (
+            f"profile file does not hold the latest rotated login: {lab.stored()} (endpoint {lab.endpoint.current})")
+        assert document["tokens"]["refresh_token"].startswith("refresh-rotated-"), document["tokens"]
         print(f"  check 3 (observation): {reached} of 2 concurrent forced refreshes sent the same "
               f"refresh token to the endpoint; endpoint saw {sent}")
         if reached == 2:
