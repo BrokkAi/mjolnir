@@ -6,6 +6,10 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -91,15 +95,81 @@ type checkpointWorkerUpgradeFailure struct{}
 
 // Rust: `Display::fmt`.
 func (c *checkpointWorkerUpgradeFailure) Error() string {
-	panic("unported: mj-controller/src/controller/lifecycle.rs CheckpointWorkerUpgradeFailure::fmt")
+	return "checkpoint worker upgrade failed"
+}
+
+// checkpointWorkerUpgradeContext is `error.context(CheckpointWorkerUpgradeFailure)`:
+// the marker over the failure, which stays on the chain.
+type checkpointWorkerUpgradeContext struct {
+	source error
+}
+
+func (c *checkpointWorkerUpgradeContext) Error() string {
+	return (&checkpointWorkerUpgradeFailure{}).Error() + ": " + c.source.Error()
+}
+
+func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
+	return []error{&checkpointWorkerUpgradeFailure{}, c.source}
 }
 
 func checkpointWorkerUpgradeError(errorArg error, checkpointing bool) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs checkpoint_worker_upgrade_error")
+	if checkpointing {
+		return core.RefusalPrecondition(
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+		).Wrap(&checkpointWorkerUpgradeContext{source: errorArg})
+	}
+	return errorArg
 }
 
+// hasLifecycleFailureReason is Rust's
+// `error.downcast_ref::<LifecycleFailureReason>() == Some(&reason)`.
+func hasLifecycleFailureReason(errorArg error, reason sessiontypes.LifecycleFailureReason) bool {
+	var found sessiontypes.LifecycleFailureReason
+	return errors.As(errorArg, &found) && found == reason
+}
+
+// The first result is the failure to continue with and the third is the
+// failure of the classification itself; exactly one of them is set.
 func classifyPostStopError(errorArg error, shutdownOrCancelled bool, quotaUnrequested bool, probe func() (core.WorkerRunMode, bool, error)) (error, core.PostStopErrorDecision, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs classify_post_stop_error")
+	pending := hasLifecycleFailureReason(errorArg, sessiontypes.LifecycleFailureReasonSuspendPending)
+	var upgradeMarker *checkpointWorkerUpgradeFailure
+	upgrade := errors.As(errorArg, &upgradeMarker)
+	deferred := CheckpointWasDeferred(errorArg)
+	if core.PostStopError(
+		shutdownOrCancelled,
+		pending,
+		upgrade,
+		deferred,
+		quotaUnrequested,
+		core.PostStopWorkerModeUnchecked,
+	) == core.PostStopErrorDecisionReturnError {
+		return nil, 0, errorArg
+	}
+	var mode core.PostStopWorkerMode
+	var probeError error
+	worker, present, err := probe()
+	switch {
+	case err != nil:
+		mode, probeError = core.PostStopWorkerModeProbeFailed, err
+	case !present:
+		mode = core.PostStopWorkerModeAbsent
+	case worker == core.WorkerRunModeCheckpointOnly:
+		mode = core.PostStopWorkerModeCheckpointOnly
+	default:
+		mode = core.PostStopWorkerModeHarness
+	}
+	decision := core.PostStopError(
+		shutdownOrCancelled,
+		pending,
+		upgrade,
+		deferred,
+		quotaUnrequested,
+		mode,
+	)
+	if decision == core.PostStopErrorDecisionProbeFailed {
+		return nil, 0, fmt.Errorf("could not establish worker liveness after failed suspend stop: %s: %w", alternateErrorText(probeError), errorArg)
+	}
+	return errorArg, decision, nil
 }
 
 type finalCheckpoint struct {
@@ -571,8 +641,17 @@ const (
 	destroyCleanupBestEffort
 )
 
-func (d *DestroyOutcome) cleanup(result sessionruntime.Result[struct{}], session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs DestroyOutcome::cleanup")
+func (d *DestroyOutcome) cleanup(result error, session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor) (bool, error) {
+	if result == nil {
+		return true, nil
+	}
+	if policy == destroyCleanupRequired || executor.CancellationRequested() {
+		return false, result
+	}
+	slog.Warn("Destroy is proceeding after cleanup failed; target resources may remain",
+		"session_id", session.ID, "target_id", session.TargetTemplateID, "resource", resource, "error", alternateErrorText(result))
+	d.Warnings = append(d.Warnings, fmt.Sprintf("Cleanup of the %s on target %s failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", resource, session.TargetTemplateID, session.ID))
+	return false, nil
 }
 
 // The durable disposition of a session stopped by the close machinery.
@@ -580,15 +659,36 @@ type SuspendSettlement int
 
 const (
 	SuspendSettlementSuspend SuspendSettlement = iota
+	SuspendSettlementPermanentClose
 	SuspendSettlementTemporaryStop
 )
 
-func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs SuspendSettlement::without_checkpoint")
+// Rust: `SuspendSettlement::is_suspend_like`.
+func (s SuspendSettlement) isSuspendLike() bool {
+	return s == SuspendSettlementSuspend || s == SuspendSettlementPermanentClose
 }
 
+// GAP: Rust records the close kind (`close_kind()`: `Close` for
+// `PermanentClose`, `Suspend` otherwise) through
+// `save_suspended_session_with_close_kind`, which the Go store lacks (it has
+// no `close_kind` column, `core.CloseKind` or `SessionState` projection of
+// it). Until it lands, the kind-less writers below run and the kind is not
+// persisted.
+func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
+	switch s {
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return store.SaveSuspendedSession(record)
+	}
+	return store.SaveLifecycleSession(record)
+}
+
+// GAP: see `withoutCheckpoint`; Rust uses `save_closed_session_with_close_kind`.
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs SuspendSettlement::with_checkpoint")
+	switch s {
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return store.SaveClosedSession(record)
+	}
+	return store.SaveTemporaryClose(record)
 }
 
 // Whether an owning session has no workspace to archive. A record still
@@ -598,19 +698,59 @@ func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
 // from at all. Every other state may hold work and must take the graceful
 // close's checkpoint.
 func HasNothingToCheckpoint(session *core.SessionRecord) bool {
-	panic("unported: mj-controller/src/controller/lifecycle.rs has_nothing_to_checkpoint")
+	switch session.State {
+	case core.SessionStateProvisioning, core.SessionStateStartupCleanup:
+		return true
+	case core.SessionStateParked,
+		core.SessionStateClosing,
+		core.SessionStateDestroying,
+		core.SessionStateError,
+		core.SessionStateLost:
+		return session.Target == nil
+	}
+	return false
 }
 
-func holdLiveSyncOnBlockingThread(owner *store.WorkerPermit) (core.ProjectMemorySyncGuard, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs hold_live_sync_on_blocking_thread")
+// The slot is taken on the caller's goroutine, which blocks until the
+// checkpoint holder before it lets go (Rust blocks on a runtime handle or
+// a futures executor); ctx ends the wait.
+func holdLiveSyncOnBlockingThread(ctx context.Context, owner *store.WorkerPermit) (*core.ProjectMemorySyncGuard, error) {
+	admission := owner.Admission()
+	gate, sessionID := admission.GateAndSession()
+	slot := gate.ProjectMemorySyncSlot(sessionID)
+	return slot.Checkpoint(ctx)
 }
 
 func removeSessionMirrorData(sessionID string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs remove_session_mirror_data")
+	path := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("remove session mirror %s: %w", path, err)
+	}
+	return nil
 }
 
 func finishRetiredSessionDestroy(sessionID string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs finish_retired_session_destroy")
+	checkpoint, err := store.LoadSessionCheckpoint(sessionID)
+	if err != nil {
+		return err
+	}
+	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, checkpoint); err != nil {
+		return err
+	}
+	if err := removeSessionMirrorData(sessionID); err != nil {
+		return err
+	}
+	attachments, err := core.AttachmentStoreController(sessionID)
+	if err != nil {
+		return err
+	}
+	if err := attachments.RemoveSessionData(); err != nil {
+		return fmt.Errorf("remove retired-harness session image attachments: %w", err)
+	}
+	if _, err := store.DeleteRetiredHarnessSession(sessionID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Stop access to a placed environment and report whether retirement was deferred.
@@ -622,12 +762,21 @@ func teardownStoppingSession(session *core.SessionRecord, config *core.Config, e
 // preserved. Retire the intent before publishing a different placement. A
 // sub-agent's teardown removes only its own worker and private state, which
 // is all its intent covers.
-func retireWorkerRestartIntent(sessionID string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs retire_worker_restart_intent")
+func retireWorkerRestartIntent(ctx context.Context, sessionID string) error {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return err
+	}
+	if intent != nil {
+		return store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+	}
+	return nil
 }
 
 func applyCloseCheckpointStarted(record *core.SessionRecord, updatedAt string) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs apply_close_checkpoint_started")
+	record.State = core.SessionStateClosing
+	record.UpdatedAt = updatedAt
+	record.LastCheckpointError = nil
 }
 
 // Record a close whose checkpoint failed.
@@ -639,7 +788,23 @@ func applyCloseCheckpointStarted(record *core.SessionRecord, updatedAt string) {
 // Neither can a close running on a worker started without its harness, which
 // failed to open (`harness_failure`): nothing there can run a turn.
 func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.SessionRecord, errorArg error, updatedAt string, harnessFailure *core.WorkerHarnessStartupFailure) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs apply_close_checkpoint_failure")
+	detail := alternateErrorText(errorArg)
+	if harnessFailure != nil {
+		record.State = core.SessionStateError
+		text := fmt.Sprintf("the harness failed to open the session (%s), and the close could not save "+
+			"the session without it; resume to retry the harness, or explicitly destroy it "+
+			"with mj destroy: %s", harnessFailure.Error(), detail)
+		record.LastError = &text
+	} else if WorkerRestartLeftNoWorkerMarks(errorArg) {
+		record.State = core.SessionStateError
+		text := fmt.Sprintf("close failed and left the session without a live worker; retry the close, "+
+			"resume from its checkpoint, or explicitly destroy it with mj destroy: %s", detail)
+		record.LastError = &text
+	} else {
+		record.State = stateAfterUnsealedClose(previous)
+	}
+	record.LastCheckpointError = &detail
+	record.UpdatedAt = updatedAt
 }
 
 // The state a session goes back to when its close stops before sealing the
@@ -647,9 +812,23 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 // interrupted before it sealed the relay, and the relay is still open, so the
 // session is running.
 func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
-	panic("unported: mj-controller/src/controller/lifecycle.rs state_after_unsealed_close")
+	if previous.State == core.SessionStateClosing {
+		return core.SessionStateRunning
+	}
+	return previous.State
 }
 
 func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, updatedAt string) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs apply_interrupted_close_error")
+	destroying := record.State == core.SessionStateDestroying
+	if !destroying {
+		record.State = core.SessionStateClosing
+	}
+	record.UpdatedAt = updatedAt
+	var text string
+	if destroying {
+		text = "target cleanup is safely retryable from its verified checkpoint: " + alternateErrorText(errorArg)
+	} else {
+		text = "close is safely resumable from its verified checkpoint: " + alternateErrorText(errorArg)
+	}
+	record.LastError = &text
 }
