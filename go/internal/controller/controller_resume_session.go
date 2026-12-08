@@ -1016,13 +1016,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	// The sync slot remains held and no destination worker exists yet.
-	// Pending re-offers are safe if resume fails: workers dedupe keys.
-	if mirrorMailbox != nil {
-		if err := store.ReofferMirrorMailboxEvents(sessionID, &mirrorMailbox.V0, mirrorMailbox.V1); err != nil {
-			return none, err
-		}
-	}
-
 	record := c.State.Sessions.GetMut(sessionID)
 	if record == nil {
 		return none, fmt.Errorf("unknown session %s", sessionID)
@@ -1489,6 +1482,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				MoveTransfer:              moveTransfer,
 				UtilityHandoff:            utilityHandoff,
 				ProjectionBuild:           projectionBuild,
+				MirrorMailbox:             mirrorMailbox,
 				ResumeNotices:             resumeNotices,
 				IncludeInPlaceSubagents:   false,
 				InstallAttachedResources:  true,

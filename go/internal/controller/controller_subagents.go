@@ -582,6 +582,12 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		ownsEnvironment,
 		&maximum,
 	); err != nil {
+		// The registration write counted the live children itself; its
+		// refusal names exactly those, not what this older view remembers.
+		var refusal store.SlotsFullRefusal
+		if errors.As(err, &refusal) {
+			return core.SubagentRecord{}, errors.New(slotRefusal(refusal.Live, refusal.Maximum))
+		}
 		return core.SubagentRecord{}, err
 	}
 	if registration != nil {
@@ -621,17 +627,17 @@ func ensureSubagentSlotAvailable(state *core.StateState, parentSessionID string,
 }
 
 // The live children a cap refusal names.
-func liveSubagents(state *core.StateState, ids []string) []liveSubagent {
-	var live []liveSubagent
+func liveSubagents(state *core.StateState, ids []string) []store.LiveSubagent {
+	var live []store.LiveSubagent
 	for _, id := range ids {
 		session := state.Sessions.GetShared(id)
 		if session == nil {
 			continue
 		}
-		live = append(live, liveSubagent{
-			childSessionID: id,
-			title:          session.MessageName(),
-			state:          liveSubagentState(session),
+		live = append(live, store.LiveSubagent{
+			ChildSessionID: id,
+			Title:          session.MessageName(),
+			State:          store.LiveSubagentState(session),
 		})
 	}
 	return live
@@ -693,42 +699,12 @@ func initialStartupDeliveries(relation *core.SubagentRecord, fastMode bool) ([]s
 
 // One child that holds processes on its parent's target, as a cap refusal
 // names it.
-type liveSubagent struct {
-	childSessionID string
-	title          string
-	state          string
-}
-
-// The word a cap refusal uses for a live child's state. An idle child is
-// told apart from a working one, because only an idle child can be closed
-// without losing work.
-func liveSubagentState(session *core.SessionRecord) string {
-	switch session.State {
-	case core.SessionStateProvisioning:
-		return "starting"
-	case core.SessionStateCheckpointing:
-		return "checkpointing"
-	case core.SessionStateClosing, core.SessionStateDestroying, core.SessionStateStartupCleanup:
-		return "stopping"
-	case core.SessionStateDisconnected:
-		return "disconnected"
-	default:
-		summary, err := store.LoadMaterializedSessionSummary(session.ID)
-		if err == nil && summary != nil {
-			if _, idle := summary.Execution.(core.MaterializedExecutionStateIdle); idle {
-				return "idle"
-			}
-		}
-		return "running"
-	}
-}
-
 // The refusal a parent model reads when it asks for one child too many: how
 // many are live, the maximum, which ones they are, and how a slot frees up.
-func slotRefusal(live []liveSubagent, maximum int) string {
+func slotRefusal(live []store.LiveSubagent, maximum int) string {
 	entries := make([]string, 0, len(live))
 	for _, child := range live {
-		entries = append(entries, fmt.Sprintf("%s \"%s\" (%s)", core.ShortID(child.childSessionID), child.title, child.state))
+		entries = append(entries, fmt.Sprintf("%s \"%s\" (%s)", core.ShortID(child.ChildSessionID), child.Title, child.State))
 	}
 	listed := strings.Join(entries, ", ")
 	return fmt.Sprintf("this session already has %d live sub-agents and the maximum is %d. "+
