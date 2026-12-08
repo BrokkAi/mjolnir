@@ -503,9 +503,23 @@ pub enum SubagentToolAction {
         ls: bool,
     },
     ListProfiles,
+    /// Follow one issue or pull request (`target`), or every new item that
+    /// matches a GitHub search (`query`, with `follow` also following each match).
+    /// Exactly one of `target` and `query` is set.
     SubscribeGithub {
-        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow: bool,
     },
+    /// Cancel one of the session's GitHub query subscriptions.
+    UnsubscribeGithub {
+        subscription_id: String,
+    },
+    /// List the session's GitHub query subscriptions.
+    ListGithubSubscriptions,
     /// Review the worktrees in `paths` together. Empty means the repository
     /// that contains the session's working directory.
     RequestReview {
@@ -610,8 +624,17 @@ enum SubagentToolActionWire {
     },
     ListProfiles,
     SubscribeGithub {
-        target: String,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        follow: bool,
     },
+    UnsubscribeGithub {
+        subscription_id: String,
+    },
+    ListGithubSubscriptions,
     RequestReview {
         #[serde(default)]
         paths: Vec<String>,
@@ -708,6 +731,8 @@ impl SubagentToolAction {
             Self::Fetch { .. } => "fetch",
             Self::ListProfiles => "list_profiles",
             Self::SubscribeGithub { .. } => "gh_subscribe",
+            Self::UnsubscribeGithub { .. } => "gh_unsubscribe",
+            Self::ListGithubSubscriptions => "gh_subscriptions",
             Self::RequestReview { .. } => "request_review",
             Self::AskOracle { .. } => "ask_oracle",
             Self::OverrideReview { .. } => "override_review",
@@ -733,6 +758,7 @@ impl SubagentToolAction {
         matches!(
             self,
             Self::SubscribeGithub { .. }
+                | Self::UnsubscribeGithub { .. }
                 | Self::Spawn { .. }
                 | Self::SpawnOrchestrator { .. }
                 | Self::RequestReview { .. }
@@ -788,7 +814,19 @@ impl<'de> Deserialize<'de> for SubagentToolAction {
                 ls,
             },
             SubagentToolActionWire::ListProfiles => Self::ListProfiles,
-            SubagentToolActionWire::SubscribeGithub { target } => Self::SubscribeGithub { target },
+            SubagentToolActionWire::SubscribeGithub {
+                target,
+                query,
+                follow,
+            } => Self::SubscribeGithub {
+                target,
+                query,
+                follow,
+            },
+            SubagentToolActionWire::UnsubscribeGithub { subscription_id } => {
+                Self::UnsubscribeGithub { subscription_id }
+            }
+            SubagentToolActionWire::ListGithubSubscriptions => Self::ListGithubSubscriptions,
             SubagentToolActionWire::RequestReview {
                 mut paths,
                 path,
@@ -2412,6 +2450,50 @@ pub fn build_completed_worker_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Persisted queues and older workers write the item form; the query form
+    // adds fields only when it uses them.
+    #[test]
+    fn subscribe_github_keeps_the_item_encoding_and_adds_the_query_form() {
+        let old = r##"{"action":"subscribe_github","params":{"target":"#42"}}"##;
+        let item: SubagentToolAction = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            item,
+            SubagentToolAction::SubscribeGithub {
+                target: Some("#42".into()),
+                query: None,
+                follow: false
+            }
+        );
+        assert_eq!(serde_json::to_string(&item).unwrap(), old);
+        let query = SubagentToolAction::SubscribeGithub {
+            target: None,
+            query: Some("is:issue".into()),
+            follow: true,
+        };
+        let json = serde_json::to_string(&query).unwrap();
+        assert_eq!(
+            json,
+            r#"{"action":"subscribe_github","params":{"query":"is:issue","follow":true}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<SubagentToolAction>(&json).unwrap(),
+            query
+        );
+        for action in [
+            SubagentToolAction::UnsubscribeGithub {
+                subscription_id: "ghq-1".into(),
+            },
+            SubagentToolAction::ListGithubSubscriptions,
+        ] {
+            let json = serde_json::to_string(&action).unwrap();
+            assert_eq!(
+                serde_json::from_str::<SubagentToolAction>(&json).unwrap(),
+                action
+            );
+        }
+    }
+
     #[test]
     fn request_review_path_preserves_legacy_encoding() {
         let old = r#"{"action":"request_review","params":{}}"#;

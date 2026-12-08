@@ -74,11 +74,13 @@ fn serve<R: io::BufRead, W: io::Write + Send + Sync + 'static>(
 
 #[cfg(unix)]
 fn request(socket: &Path, request: &UtilMcpRpcRequest) -> Result<UtilMcpRpcResponse> {
-    // Web fetch has a 30s HTTP deadline; gh_subscribe shares the sub-agent
-    // worker/daemon reply budget (120s) so the worker's own deadline fires
-    // first. Local control calls answer immediately.
+    // Web fetch has a 30s HTTP deadline; the GitHub subscription tools share
+    // the sub-agent worker/daemon reply budget (120s) so the worker's own
+    // deadline fires first. Local control calls answer immediately.
     let timeout = match request.tool.as_str() {
-        "gh_subscribe" => crate::subagent_mcp::REPLY_TIMEOUT,
+        "gh_subscribe" | "gh_unsubscribe" | "gh_subscriptions" => {
+            crate::subagent_mcp::REPLY_TIMEOUT
+        }
         "web_fetch" => std::time::Duration::from_secs(60),
         _ => std::time::Duration::from_secs(15),
     };
@@ -94,9 +96,23 @@ fn request(_: &Path, _: &UtilMcpRpcRequest) -> Result<UtilMcpRpcResponse> {
 fn definition(name: &str) -> Value {
     let (description, properties, required) = match name {
         "gh_subscribe" => (
-            "Subscribe this session to future comments, reviews, and pull request state changes (merged, closed, reopened) on a GitHub issue or pull request — the same notifications delivered for items this session creates.",
-            json!({"target":{"type":"string","description":"GitHub issue or pull request URL (e.g. https://github.com/owner/repo/pull/123), owner/repo#123, or #123 when this session has a single GitHub repository."}}),
-            vec!["target"],
+            "Subscribe this session to GitHub activity. Give exactly one of `target` or `query`. With `target`, you are notified of future comments, reviews, and pull request state changes (merged, closed, reopened) on that issue or pull request — the same notifications delivered for items this session creates. With `query`, you are notified once for each issue or pull request created after you subscribe, the first time it matches a GitHub search of one of this session's GitHub repositories (a new issue that gains a matching label later is reported then); items that existed when you subscribed are never reported, and other repositories are refused. A query supports repo:owner/name, is:issue, is:pr, is:open, is:closed, author:, -author:, assignee:, -assignee:, no:assignee, label: (repeat for all, or comma-separate for any), -label:, no:label, in:title, in:body, plain words and \"quoted phrases\" matched as whole words in the title and body; anything else, including org:, milestone:, created:, OR and comment text, is refused. With `follow`, each reported item is also followed for comments as `target` would. A query subscription lasts until you cancel it with gh_unsubscribe; gh_subscriptions lists them.",
+            json!({
+                "target":{"type":"string","description":"GitHub issue or pull request URL (e.g. https://github.com/owner/repo/pull/123), owner/repo#123, or #123 when this session has a single GitHub repository."},
+                "query":{"type":"string","description":"GitHub issue search text such as `is:issue label:bug crash`, or a github.com issues or pulls search URL copied from the browser. Uses repo:owner/name naming one of this session's GitHub repositories, or the session's single GitHub repository when omitted."},
+                "follow":{"type":"boolean","default":false,"description":"With `query`: also follow each reported item for comments and state changes."}
+            }),
+            vec![],
+        ),
+        "gh_unsubscribe" => (
+            "Cancel a GitHub query subscription made with gh_subscribe(query).",
+            json!({"subscription_id":{"type":"string","description":"The subscription id, such as ghq-1, returned by gh_subscribe or listed by gh_subscriptions."}}),
+            vec!["subscription_id"],
+        ),
+        "gh_subscriptions" => (
+            "List this session's GitHub query subscriptions.",
+            json!({}),
+            vec![],
         ),
         "web_fetch" => (
             "Fetch an HTTP(S) URL as Markdown, text, or raw content with character paging.",
@@ -158,9 +174,13 @@ fn definition(name: &str) -> Value {
     };
     let schema = json!({"type":"object","properties":properties,"required":required});
     let mut definition = json!({"name":name,"description":description,"inputSchema":schema});
-    if name == "gh_subscribe" {
-        definition["annotations"] =
-            json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true});
+    match name {
+        "gh_subscribe" | "gh_unsubscribe" => {
+            definition["annotations"] =
+                json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true});
+        }
+        "gh_subscriptions" => definition["annotations"] = json!({"readOnlyHint":true}),
+        _ => {}
     }
     definition
 }
@@ -221,21 +241,37 @@ mod tests {
         let disabled =
             exchange_with_github(&socket, HarnessKind::Claude, false, "tools/list", json!({}));
         assert!(disabled["result"]["tools"].as_array().unwrap().is_empty());
-        let rejected = exchange_with_github(
-            &socket,
-            HarnessKind::Claude,
-            false,
-            "tools/call",
-            json!({"name":"gh_subscribe", "arguments":{"target":"#1"}}),
-        );
-        assert_eq!(rejected["result"]["isError"], true);
+        for tool in ["gh_subscribe", "gh_unsubscribe", "gh_subscriptions"] {
+            let rejected = exchange_with_github(
+                &socket,
+                HarnessKind::Claude,
+                false,
+                "tools/call",
+                json!({"name":tool, "arguments":{"target":"#1", "subscription_id":"ghq-1"}}),
+            );
+            assert_eq!(rejected["result"]["isError"], true, "{tool}");
+        }
         let enabled =
             exchange_with_github(&socket, HarnessKind::Claude, true, "tools/list", json!({}));
-        assert_eq!(enabled["result"]["tools"][0]["name"], "gh_subscribe");
+        let tools = enabled["result"]["tools"].as_array().unwrap();
         assert_eq!(
-            enabled["result"]["tools"][0]["annotations"],
+            tools
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["gh_subscribe", "gh_unsubscribe", "gh_subscriptions"]
+        );
+        assert_eq!(
+            tools[0]["annotations"],
             json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true})
         );
+        // Either of target or query, so neither is required by the schema.
+        assert_eq!(tools[0]["inputSchema"]["required"], json!([]));
+        assert_eq!(
+            tools[1]["inputSchema"]["required"],
+            json!(["subscription_id"])
+        );
+        assert_eq!(tools[2]["annotations"], json!({"readOnlyHint":true}));
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();

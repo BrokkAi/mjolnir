@@ -78,7 +78,22 @@ func NewShutdownState() *ShutdownState {
 }
 
 // runtimeShutdown is the process's one shutdown state (Rust's SHUTDOWN).
-var runtimeShutdown = NewShutdownState()
+var runtimeShutdown atomic.Pointer[ShutdownState]
+
+func init() { runtimeShutdown.Store(NewShutdownState()) }
+
+// UseShutdownStateForTest makes state the process's shutdown state until the
+// returned function puts the previous one back. A test that runs lifecycle
+// work in a `testing/synctest` bubble installs a state it created inside the
+// bubble: a goroutine waiting on the process's own state, whose channel is
+// created outside every bubble, is never durably blocked, so the bubble's
+// clock would stop while that work runs. Rust's paused tokio clock has no
+// such boundary. It is compiled unconditionally because the daemon package's
+// tests need it, as `store.InstallIsolatedTestWriter` is.
+func UseShutdownStateForTest(state *ShutdownState) (restore func()) {
+	previous := runtimeShutdown.Swap(state)
+	return func() { runtimeShutdown.Store(previous) }
+}
 
 // signalledChan is closed once shutdown has been signalled, whether before
 // or after the caller starts waiting.
@@ -243,7 +258,7 @@ func (g inFlightGuard) release() {
 // cancellation. Errors with "runtime is shutting down" when the process has
 // begun shutting its runtime down before or while the future runs.
 func BlockOn[T any](future func(ctx context.Context) T) (T, error) {
-	return BlockOnWith(runtimeShutdown, future)
+	return BlockOnWith(runtimeShutdown.Load(), future)
 }
 
 // Runtime stands in for the tokio runtime Rust shuts down: it owns the
@@ -275,7 +290,7 @@ func OffAsyncWorker[R any](work func() R) R { return work() }
 // before the goroutine starts. The result is an error when the runtime
 // begins shutting down before the future finishes.
 func SpawnOffAsyncWorkers[T any](future func(ctx context.Context) T) *JoinHandle[T] {
-	return spawnOffAsyncWorkersWith(runtimeShutdown, future)
+	return spawnOffAsyncWorkersWith(runtimeShutdown.Load(), future)
 }
 
 func spawnOffAsyncWorkersWith[T any](s *ShutdownState, future func(ctx context.Context) T) *JoinHandle[T] {
@@ -360,7 +375,7 @@ func SpawnBlockingOn[T any](runtime *Runtime, work func() T) *JoinHandle[T] {
 // callers safe: raise the shutdown signal, wait up to grace for every
 // in-flight BlockOn to return, then shut the runtime down.
 func Shutdown(runtime *Runtime, work BlockingWork, grace time.Duration) ShutdownReport {
-	return runtimeShutdown.ShutdownWith(runtime, work, grace)
+	return runtimeShutdown.Load().ShutdownWith(runtime, work, grace)
 }
 
 // JoinHandle is the result of a spawned task. A task that panics reports the

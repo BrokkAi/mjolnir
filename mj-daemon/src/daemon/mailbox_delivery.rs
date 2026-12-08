@@ -1063,6 +1063,45 @@ mod tests {
     }
 
     #[test]
+    fn a_github_query_match_reaches_older_workers_as_escaped_text() {
+        let event = mj_core::mailbox::MailboxEvent {
+            key: "github-query:1:acme/widgets#7:2026-12-07T10:00:00Z:session".into(),
+            source: "github".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::GithubQueryMatch {
+                subscription_id: "ghq-1".into(),
+                query: "repo:acme/widgets is:issue label:bug".into(),
+                item_kind: mj_core::github_item::GithubItemKind::Issue,
+                number: 7,
+                title: "Crash in <widget>".into(),
+                author: "alice".into(),
+                body: "It crashes.".into(),
+                repo: None,
+            },
+        };
+        let current = mj_core::relay::RELAY_GITHUB_QUERY_MATCH_PROTOCOL;
+        for protocol in [current - 1, current] {
+            let mut delivered = event.clone();
+            super::prepare_review_or_report(&mut delivered, protocol);
+            if protocol < current {
+                let wire = serde_json::to_value(&delivered).unwrap();
+                assert_eq!(wire["body"]["type"], "plain_text");
+                let text = wire["body"]["text"].as_str().unwrap();
+                assert!(
+                    text.contains(
+                        "New issue #7 matches your GitHub query ghq-1: \"Crash in ‹widget›\""
+                    ) && text.contains("Opened by alice.")
+                        && text.contains("gh_unsubscribe(\"ghq-1\")"),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(delivered, event);
+            }
+        }
+    }
+
+    #[test]
     fn a_report_with_observed_facts_reaches_older_workers_as_text_with_the_same_facts() {
         let mut report: mj_core::mailbox::SubagentFinishedReport =
             serde_json::from_value(serde_json::json!({

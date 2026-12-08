@@ -255,16 +255,43 @@ impl ExportRuntime for RecordingExports {
     fn subscribe_github(
         self: Arc<Self>,
         session: String,
-        target: String,
+        subscription: GithubSubscription,
         requested_at_ms: i64,
     ) -> BoxFuture<'static, Result<serde_json::Value>> {
         Box::pin(async move {
-            Ok(serde_json::json!({
-                "session": session,
-                "target": target,
-                "requested_at_ms": requested_at_ms,
-            }))
+            Ok(match subscription {
+                GithubSubscription::Item { target } => serde_json::json!({
+                    "session": session,
+                    "target": target,
+                    "requested_at_ms": requested_at_ms,
+                }),
+                GithubSubscription::Query {
+                    query,
+                    follow,
+                    request_id,
+                } => serde_json::json!({
+                    "session": session,
+                    "query": query,
+                    "follow": follow,
+                    "request_id": request_id,
+                }),
+            })
         })
+    }
+    fn unsubscribe_github(
+        self: Arc<Self>,
+        session: String,
+        subscription_id: String,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move {
+            Ok(serde_json::json!({"session": session, "unsubscribed": subscription_id}))
+        })
+    }
+    fn list_github_subscriptions(
+        self: Arc<Self>,
+        session: String,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move { Ok(serde_json::json!({"session": session, "subscriptions": []})) })
     }
     fn set_review_baseline(
         &self,
@@ -638,7 +665,9 @@ async fn subscribe_dispatch_forwards_session_and_target() {
                 request_id: "subscribe".into(),
                 created_at_ms: 1_700_000_000_123,
                 action: mj_core::subagent::SubagentToolAction::SubscribeGithub {
-                    target: "acme/repo#42".into(),
+                    target: Some("acme/repo#42".into()),
+                    query: None,
+                    follow: false,
                 },
             },
         )
@@ -649,6 +678,64 @@ async fn subscribe_dispatch_forwards_session_and_target() {
         value,
         serde_json::json!({"session":"parent-1", "target":"acme/repo#42", "requested_at_ms": 1_700_000_000_123i64})
     );
+}
+
+#[tokio::test]
+async fn github_query_subscription_dispatch_forwards_subscribe_list_and_unsubscribe() {
+    use mj_core::subagent::SubagentToolAction;
+    let (backend, _) = selection_backend(SAME_MODELS, None).await;
+    let call = |action| {
+        let backend = backend.clone();
+        async move {
+            let result = backend
+                .execute_subagent_tool(
+                    "parent-1".into(),
+                    mj_core::subagent::SubagentToolRequest {
+                        originating_command_id: None,
+                        request_id: "github-query".into(),
+                        created_at_ms: 1_700_000_000_123,
+                        action,
+                    },
+                )
+                .await;
+            (result.is_error, result.message)
+        }
+    };
+    let (is_error, message) = call(SubagentToolAction::SubscribeGithub {
+        target: None,
+        query: Some("is:issue label:bug".into()),
+        follow: true,
+    })
+    .await;
+    assert!(!is_error, "{message}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&message).unwrap(),
+        serde_json::json!({"session":"parent-1", "query":"is:issue label:bug", "follow": true, "request_id": "github-query"})
+    );
+    let (is_error, message) = call(SubagentToolAction::ListGithubSubscriptions).await;
+    assert!(!is_error, "{message}");
+    let (is_error, message) = call(SubagentToolAction::UnsubscribeGithub {
+        subscription_id: "ghq-1".into(),
+    })
+    .await;
+    assert!(!is_error, "{message}");
+    assert!(message.contains("ghq-1"), "{message}");
+    // The tool takes one of target and query, whatever sent the request.
+    for (target, query) in [
+        (None, None),
+        (Some("#1".to_owned()), Some("is:issue".to_owned())),
+    ] {
+        let (is_error, message) = call(SubagentToolAction::SubscribeGithub {
+            target,
+            query,
+            follow: false,
+        })
+        .await;
+        assert!(
+            is_error && message.contains("exactly one of target or query"),
+            "{message}"
+        );
+    }
 }
 
 #[tokio::test]

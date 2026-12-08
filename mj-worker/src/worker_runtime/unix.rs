@@ -8407,7 +8407,9 @@ mod preparation_tests {
         let pending = mj_core::runtime::spawn(async move {
             caller
                 .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
-                    target: "#42".into(),
+                    target: Some("#42".into()),
+                    query: None,
+                    follow: false,
                 })
                 .await
         });

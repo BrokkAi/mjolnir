@@ -288,7 +288,10 @@ pub const RELAY_CUT_CHECKED_QUIESCE_PROTOCOL: u32 = 107;
 /// Stacked push-review bases and scoped review receipts.
 pub const RELAY_STACKED_REVIEW_PROTOCOL: u32 = 108;
 pub const RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL: u32 = 109;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL;
+/// 110 adds the `GithubQueryMatch` mailbox body. Older workers get the match as
+/// text rendered by the daemon.
+pub const RELAY_GITHUB_QUERY_MATCH_PROTOCOL: u32 = 110;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_GITHUB_QUERY_MATCH_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 

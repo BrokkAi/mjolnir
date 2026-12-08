@@ -39,3 +39,17 @@ You can inspect the session conversation and agent response to see whether the e
 GitHub Watch polls the configured GitHub API (`api_base`) using the daemon's GitHub credentials; when a [GitHub App](/github-app/) is configured, installation lookup and token minting also contact `https://api.github.com`. No GitHub item text or session conversation is sent to Jev or GLiDE. Disable `[github.watch].enabled` to stop GitHub event polling. See [Security](/security/) for the full data-flow table and [Configuration](/configuration/) for the settings reference.
 
 Sessions can call the `mj-util` tool `gh_subscribe` to follow an existing issue or pull request. Give it a GitHub URL, `owner/repo#number`, or `#number` when the session has a single GitHub repository. Future comments, reviews, and pull request state changes arrive as GitHub Watch notifications.
+
+## Subscribe to a search
+
+`gh_subscribe` also takes a `query` instead of a `target`: GitHub issue search text such as `repo:owner/name is:issue label:bug crash`, or a search URL copied from the browser (`https://github.com/owner/repo/issues?q=...` or `/pulls?q=...`). The session is notified once for each issue or pull request created after it subscribed, the first time Mjolnir sees it match. An item that does not match when it is opened but gains a matching label shortly after is reported at that point. With `follow: true`, each reported item is also followed for comments, as with `target`.
+
+The tool returns a subscription id such as `ghq-1` and a plain-English reading of the query. `gh_subscriptions` lists the session's query subscriptions, and `gh_unsubscribe` cancels one. A query subscription lasts until it is cancelled, the session is cleared with `/clear`, or the session is deleted.
+
+Limits:
+
+- A query covers one of the session's own GitHub repositories (those of its project). A query naming another repository is refused with the list of repositories the session has; start a session on that repository to watch it. Like item subscriptions, a query subscription is not removed when the session's repositories change (tracked in #1858).
+- A session started with `--no-github-credentials` cannot subscribe to queries, because the feed is read with Mjolnir's own credentials; `gh_subscribe(target)` still works for public items.
+- Items that existed when you subscribed are never reported, even if they later gain a matching label or are edited. Only items created after the subscription are. GitHub timestamps have one-second precision, so an issue opened in the same second as the subscription may be reported. The cutoff is taken when the subscription is saved: the later of the current time and the repository's feed position, so a repository the watcher has not read for a while does not report items that already existed.
+- Matching uses the repository's issues feed, which the watcher already reads with the session's credentials, so it costs no search API requests and makes no request when you subscribe.
+- Supported terms: `repo:`, `is:issue`, `is:pr`, `is:open`, `is:closed`, `type:`, `state:`, `author:`, `-author:` (`app/<name>` matches the bot login `<name>[bot]`), `assignee:`, `-assignee:`, `no:assignee`, `label:` (repeat for all labels, or comma-separate for any), `-label:`, `no:label`, `in:title`, `in:body`, and plain words or quoted phrases, which must appear as whole words in the title or body. Other GitHub search terms, `OR`, parentheses, and matching text in comments are refused with a message that names the term.
