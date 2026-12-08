@@ -47,8 +47,8 @@ func closeTestWaiter(release <-chan struct{}) func(context.Context, *RuntimeStat
 	}
 }
 
-// receiveWithin reads one value from ch, or fails the test after the bound.
-func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
+// closeTestReceive reads one value from ch, or fails the test after the bound.
+func closeTestReceive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {
 	case value := <-ch:
@@ -88,7 +88,7 @@ func TestACancelAfterTheCloseCommitsIsRefusedAndTheTeardownFinishes(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	control := receiveWithin(t, reached, "the close to commit")
+	control := closeTestReceive(t, reached, "the close to commit")
 	if control.RequestCancel("phone cancellation after commit") {
 		t.Fatal("a cancel was accepted after the close committed")
 	}
@@ -132,7 +132,7 @@ func TestACancelBeforeTheCloseCommitsLeavesTheSessionRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	control := receiveWithin(t, reached, "the close to start")
+	control := closeTestReceive(t, reached, "the close to start")
 	if !control.RequestCancel("phone cancellation before commit") {
 		t.Fatal("a cancel before the commit was refused")
 	}
@@ -299,7 +299,7 @@ func TestAWaitingClosePreservesTheIntentOfReservedRestartTeardown(t *testing.T) 
 	if _, err := runtimeStateWaitLifecycleResult(ctx, operation); err != nil {
 		t.Fatal(err)
 	}
-	if err := receiveWithin(t, closing, "the close"); err != nil {
+	if err := closeTestReceive(t, closing, "the close"); err != nil {
 		t.Fatal(err)
 	}
 	assertRestartIntents(t, nil)
