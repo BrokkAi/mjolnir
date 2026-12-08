@@ -1202,6 +1202,13 @@ impl Controller {
             )
             .map_err(|error| mj_core::refusal::Refusal::unusable(error.to_string()))?;
         }
+        if template.ssh_host_os().is_windows() && (branch.is_some() || launch_base.is_some()) {
+            return Err(mj_core::refusal::Refusal::unusable(
+                "a Windows target runs in the selected checkout (managed clones are not yet \
+                 supported, #1791), so `branch` and `base` cannot choose its starting revision",
+            )
+            .into());
+        }
         if create_managed_worktree == Some(true) && template.ssh_host_os().is_windows() {
             return Err(mj_core::refusal::Refusal::unusable(
                 "a managed clone is not yet supported on Windows targets (#1791); \

@@ -330,11 +330,8 @@ fn resolve_directory_roots(
         roots.next().is_none(),
         "Git returned unexpected project roots: {text:?}"
     );
-    let root = if common.file_name() == Some(std::ffi::OsStr::new(".git")) {
-        common
-            .parent()
-            .context("Git common directory has no parent")?
-            .to_path_buf()
+    let root = if crate::target_path::project_file_name(&common).as_deref() == Some(".git") {
+        crate::target_path::project_parent(&common).context("Git common directory has no parent")?
     } else {
         checkout_root.clone()
     };
@@ -863,6 +860,10 @@ mod tests {
     #[test]
     fn remote_directory_resolution_supports_subdirectories_and_linked_checkouts() {
         for (selected, output, checkout, repository) in [
+            // A repository at a drive root keeps the root.
+            ("D:/", "D:/\nD:/.git\n", "D:/", "D:/"),
+            (r"D:\", "D:/\nD:\\.git\n", "D:/", r"D:\"),
+            ("D:/sub", "D:/\nD:/.git\n", "D:/", "D:/"),
             // A Windows host's Git prints drive paths with `/`.
             (
                 r"C:\work\repo\sub",
