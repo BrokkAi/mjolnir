@@ -143,18 +143,22 @@ async fn run_admitted_mutation<T: Send + 'static>(
     label: &'static str,
     work: impl Future<Output = Result<T, ApiFailure>> + Send + 'static,
 ) -> Result<T, ApiFailure> {
+    use tracing::Instrument as _;
     let admission = state
         .upgrade_gate
         .enter_unless_draining(label)
         .map_err(|_| ApiFailure::handoff())?;
-    mj_core::runtime::spawn(async move {
-        let _admission = admission;
-        let result = work.await;
-        if let Err(error) = &result {
-            tracing::debug!(label, %error, "daemon HTTP mutation failed");
+    mj_core::runtime::spawn(
+        async move {
+            let _admission = admission;
+            let result = work.await;
+            if let Err(error) = &result {
+                tracing::debug!(label, %error, "daemon HTTP mutation failed");
+            }
+            result
         }
-        result
-    })
+        .in_current_span(),
+    )
     .await
     .context(label)?
 }

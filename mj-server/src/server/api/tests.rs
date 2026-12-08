@@ -61,10 +61,12 @@ async fn terminal_suspend_internal_failure_is_logged_with_request_context() {
     let refused = app
         .clone()
         .oneshot(
-            Request::post("/api/v1/sessions/refused/lifecycle/suspend")
+            Request::post("/api/v1/sessions/lifecycle/start")
                 .header(AUTHORIZATION, "Bearer terminal-token")
                 .header(CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(
+                    r#"{"operation":"suspend","options":{"session_id":"refused"}}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -72,11 +74,14 @@ async fn terminal_suspend_internal_failure_is_logged_with_request_context() {
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert!(log.lock().unwrap().is_empty());
     let response = app
+        .clone()
         .oneshot(
-            Request::post("/api/v1/sessions/session-1/lifecycle/suspend")
+            Request::post("/api/v1/sessions/lifecycle/start")
                 .header(AUTHORIZATION, "Bearer terminal-token")
                 .header(CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(
+                    r#"{"operation":"suspend","options":{"session_id":"session-1"}}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -86,18 +91,58 @@ async fn terminal_suspend_internal_failure_is_logged_with_request_context() {
         json_body(response).await["error"],
         "list structural Git state: not a directory"
     );
+    let wait = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/lifecycle/wait")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"session_id":"session-2","operation_id":"operation-1"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wait.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let sync = app
+        .oneshot(
+            Request::post("/api/v1/sessions/session-3/sync")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
-    assert_eq!(log.matches("HTTP API internal error").count(), 1, "{log}");
+    assert_eq!(log.matches("HTTP API internal error").count(), 3, "{log}");
     for expected in [
         "WARN",
         "POST",
-        "/api/v1/sessions/session-1/lifecycle/suspend",
-        "session-1",
+        "/api/v1/sessions/lifecycle/start",
+        "session_id=\"session-1\"",
         "500",
         "list structural Git state: not a directory",
     ] {
         assert!(log.contains(expected), "missing {expected}: {log}");
     }
+    let wait_line = log
+        .lines()
+        .find(|line| line.contains("/api/v1/sessions/lifecycle/wait"))
+        .unwrap();
+    assert!(
+        wait_line.contains("session_id=\"session-2\""),
+        "{wait_line}"
+    );
+    let sync_line = log
+        .lines()
+        .find(|line| line.contains("sync fixture failed"))
+        .unwrap();
+    assert!(
+        sync_line.contains("/api/v1/sessions/session-3/sync"),
+        "{sync_line}"
+    );
 }
 
 #[tokio::test]

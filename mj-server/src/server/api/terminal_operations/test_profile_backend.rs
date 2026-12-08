@@ -90,7 +90,7 @@ impl TerminalOperations for ProfileBackend {
         self: Arc<Self>,
         session_id: String,
     ) -> BoxFuture<'static, AnyResult<()>> {
-        unimplemented!()
+        Box::pin(async { Err(anyhow::anyhow!("sync fixture failed")) })
     }
     fn terminal_respond_elicitation(
         self: Arc<Self>,
@@ -111,13 +111,20 @@ impl TerminalOperations for ProfileBackend {
         self: Arc<Self>,
         request: SessionLifecycleRequest,
     ) -> BoxFuture<'static, AnyResult<LifecycleReceipt>> {
-        unimplemented!()
+        Box::pin(async move {
+            if request.session_id() == "refused" {
+                return Err(mj_core::refusal::Refusal::precondition("suspend refused").into());
+            }
+            Err(anyhow::anyhow!("not a directory").context("list structural Git state"))
+        })
     }
     fn terminal_wait_session_lifecycle(
         self: Arc<Self>,
         request: LifecycleReceipt,
     ) -> BoxFuture<'static, AnyResult<LifecycleCompletion>> {
-        unimplemented!()
+        Box::pin(async {
+            Err(anyhow::anyhow!("not a directory").context("list structural Git state"))
+        })
     }
     fn terminal_suspend_preflight(
         self: Arc<Self>,
@@ -131,12 +138,7 @@ impl TerminalOperations for ProfileBackend {
         session_id: String,
         request: SuspendConsent,
     ) -> BoxFuture<'static, AnyResult<()>> {
-        Box::pin(async move {
-            if session_id == "refused" {
-                return Err(mj_core::refusal::Refusal::precondition("suspend refused").into());
-            }
-            Err(anyhow::anyhow!("not a directory").context("list structural Git state"))
-        })
+        unimplemented!()
     }
     fn terminal_restart_session_with_ack(
         self: Arc<Self>,

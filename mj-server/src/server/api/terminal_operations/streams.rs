@@ -61,6 +61,7 @@ async fn adopt_recovery(
     State(state): State<ServerState>,
     Json(request): Json<RecoveryAdoptionRequest>,
 ) -> Result<Response, ApiFailure> {
+    crate::server::routes::record_request_session(&request.session_id);
     let stream = dashboard_backend(&state)?.terminal_adopt_recovery(
         request,
         state.shutdown.clone(),

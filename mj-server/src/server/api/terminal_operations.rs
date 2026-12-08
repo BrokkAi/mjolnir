@@ -358,6 +358,7 @@ async fn start_session_lifecycle(
     State(state): State<ServerState>,
     Json(request): Json<SessionLifecycleRequest>,
 ) -> Result<Json<LifecycleReceipt>, ApiFailure> {
+    crate::server::routes::record_request_session(request.session_id());
     let backend = dashboard_backend(&state)?;
     Ok(Json(
         backend.terminal_start_session_lifecycle(request).await?,
@@ -368,6 +369,7 @@ async fn wait_session_lifecycle(
     State(state): State<ServerState>,
     Json(request): Json<LifecycleReceipt>,
 ) -> Result<Json<LifecycleCompletion>, ApiFailure> {
+    crate::server::routes::record_request_session(&request.session_id);
     let backend = dashboard_backend(&state)?;
     Ok(Json(
         tokio::select! { result = backend.terminal_wait_session_lifecycle(request) => result?, _ = state.shutdown.cancelled() => return Err(ApiFailure::shutdown(&state)), },
@@ -442,6 +444,7 @@ async fn resume_session(
             "session id differs from request path",
         ));
     }
+    crate::server::routes::record_request_session(&request.session_id);
     let backend = dashboard_backend(&state)?;
     backend.terminal_resume_session(request).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -457,6 +460,7 @@ async fn move_session(
             "session id differs from request path",
         ));
     }
+    crate::server::routes::record_request_session(&request.preparation.selection.session_id);
     let backend = dashboard_backend(&state)?;
     Ok(Json(backend.terminal_move_session(request).await?))
 }

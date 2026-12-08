@@ -966,6 +966,7 @@ pub(super) async fn preflight_resume(
     State(state): State<ServerState>,
     Json(request): Json<PreflightResumeRequest>,
 ) -> Result<Json<PreflightResume>, ApiError> {
+    super::routes::record_request_session(&request.session_id);
     if !state
         .snapshot_rx
         .borrow()
