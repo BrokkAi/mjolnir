@@ -664,11 +664,19 @@ type Prepared struct {
 }
 
 // release is Rust dropping a Prepared that never became a review: its
-// background hold is released.
+// background hold is released, and so are the placements reserved for its
+// reviewers and brief writer, whose children were never registered. Nothing
+// else holds those reviewers yet, so no registration can be committing one.
 func (p *Prepared) release() {
 	if p.Background != nil {
 		p.Background.Release()
 		p.Background = nil
+	}
+	for index := range p.Reviewers {
+		p.Reviewers[index].Reservation.Release()
+	}
+	if p.BriefWriter != nil {
+		p.BriefWriter.Reservation.Release()
 	}
 }
 

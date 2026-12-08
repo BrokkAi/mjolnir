@@ -8,6 +8,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -164,6 +165,82 @@ func spawnWith() core.SubagentToolRequest {
 			Context:             nil,
 			Files:               nil,
 		},
+	}
+}
+
+// sameModels is `SAME_MODELS`: `parent` and `codex-high` offer the same models,
+// and `deepseek`, which is pay-per-use, offers another.
+var sameModels = map[string][]string{
+	"parent":     {"luna", "nova"},
+	"codex-high": {"luna", "nova"},
+	"deepseek":   {"flash"},
+}
+
+// Hard-won: 435b4ed9: model selection sent a child to a nearly exhausted profile despite an enabled profile with quota.
+func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := selectionBackend(t, sameModels)
+
+	request := spawnWith()
+	captured := *request.Action.(core.SubagentToolActionSpawn).SpawnWorktree
+	expectedCapture := &captured
+	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, false)
+
+	if !strings.Contains(result.Message, "registration recorded") {
+		t.Errorf("%s", result.Message)
+	}
+	registered := exports.registeredRequest(t)
+	if registered.ProfileID != "codex-high" {
+		t.Errorf("the spawn chose profile %q, want codex-high: the parent's own profile has no quota left and the pay-per-use one lacks the model", registered.ProfileID)
+	}
+	if !reflect.DeepEqual(registered.SpawnWorktree, expectedCapture) {
+		t.Errorf("the registration carries the capture %+v, want %+v", registered.SpawnWorktree, expectedCapture)
+	}
+	if registered.Model == nil || *registered.Model != "luna" {
+		t.Errorf("model = %v, want luna", registered.Model)
+	}
+	if registered.Effort == nil || *registered.Effort != "low" {
+		t.Errorf("effort = %v, want low", registered.Effort)
+	}
+
+	// The same MCP spawn must use published paid balances after every
+	// subscription is empty, without mistaking reset grants for paid funds.
+	func() {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		for id, publication := range *reports {
+			report := *publication.Report
+			report.Windows = append([]client.QuotaWindow(nil), report.Windows...)
+			for index := range report.Windows {
+				none := uint8(0)
+				report.Windows[index].RemainingPercent = &none
+			}
+			switch id {
+			case "parent":
+				banked := uint64(100)
+				report.BankedResets = &banked
+				report.PaidCredits = client.NewPaidCreditsLimited(0.0)
+			case "codex-high":
+				report.PaidCredits = client.NewPaidCreditsLimited(12.75)
+			}
+			publication.Report = &report
+			(*reports)[id] = publication
+		}
+	}()
+	// Spending a subscription's paid credits is the profile's own opt-in.
+	config := selectionConfig()
+	profile := config.Profiles["codex-high"]
+	profile.LoadBalancingMayConsumeCredits = true
+	config.Profiles["codex-high"] = profile
+	backend.profileCatalogField.SyncNow(t.Context(), &config)
+	result = backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, false)
+	if !strings.Contains(result.Message, "registration recorded") {
+		t.Errorf("%s", result.Message)
+	}
+	if got := exports.registeredRequest(t).ProfileID; got != "codex-high" {
+		t.Errorf("the spawn over paid balances chose profile %q, want codex-high", got)
 	}
 }
 

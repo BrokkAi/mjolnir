@@ -58,7 +58,24 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 			pinnedProfile = review.Legacy.Profile
 		}
 	}
+	return resolveReviewers(ctx, backend, choices, pinnedProfile, autoconfigured)
+}
+
+// resolveReviewers resolves each choice to a profile, reserving a placement
+// for it. A choice that cannot be resolved ends the resolution, and the
+// placements reserved for the choices before it go back: Rust drops the
+// vector of them, and a Go slice has no drop. The one deferred release
+// covers every exit that does not hand the reviewers on, a panic included.
+func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
 	selections := make([]core.ResolvedReviewSettings, 0, len(choices))
+	handedOn := false
+	defer func() {
+		if !handedOn {
+			for index := range selections {
+				selections[index].Reservation.Release()
+			}
+		}
+	}()
 	for _, choice := range choices {
 		var selected server.SubagentSelection
 		var selectErr error
@@ -82,6 +99,7 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 			Autoconfigured: autoconfigured,
 		})
 	}
+	handedOn = true
 	return selections, nil
 }
 
