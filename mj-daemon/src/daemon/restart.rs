@@ -54,29 +54,37 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, control, session_admission| async move {
                     let _workspace_admission = _workspace_admission;
-                    state.request_close(&session_id);
-                    let result = async {
-                        let controller = blocking(Controller::load).await?;
-                        ensure!(
-                            mj_core::state::worker_restart_machine::admission(
-                                mj_controller::database::load_move_operation(&session_id)?
+                    let controller = blocking(Controller::load).await?;
+                    ensure!(
+                        mj_core::state::worker_restart_machine::admission(
+                            mj_controller::database::load_move_operation(&session_id)?
                                 .as_ref()
-                                .is_some_and(mj_core::state::MoveOperation::holds_source_environment), false)
-                                == mj_core::state::worker_restart_machine::Effect::WriteIntent,
-                            "a Move still owns this environment; retry Move on its recorded destination"
-                        );
-                        let executor = DaemonStageReportingExecutor::new(
-                            control.executor(), state.clone(), session_id.clone(),
-                        );
-                        controller.restart_session_worker(
-                            &session_admission, &session_id, &executor, &state.session_manager,
-                            true, || { accepted.send_replace(Some(Ok(()))); },
-                        ).await?;
-                        state.reload_controller().await?;
-                        Ok(DaemonLifecycleResult::Done)
-                    }.await;
-                    state.clear_close_request(&session_id);
-                    result
+                                .is_some_and(
+                                    mj_core::state::MoveOperation::holds_source_environment
+                                ),
+                            false
+                        ) == mj_core::state::worker_restart_machine::Effect::WriteIntent,
+                        "a Move still owns this environment; retry Move on its recorded destination"
+                    );
+                    let executor = DaemonStageReportingExecutor::new(
+                        control.executor(),
+                        state.clone(),
+                        session_id.clone(),
+                    );
+                    controller
+                        .restart_session_worker(
+                            &session_admission,
+                            &session_id,
+                            &executor,
+                            &state.session_manager,
+                            true,
+                            || {
+                                accepted.send_replace(Some(Ok(())));
+                            },
+                        )
+                        .await?;
+                    state.reload_controller().await?;
+                    Ok(DaemonLifecycleResult::Done)
                 },
             )
             .await?;
@@ -195,14 +203,7 @@ impl RuntimeState {
         control: LifecycleControl,
         intent: mj_controller::database::SessionRestartIntent,
     ) -> Result<DaemonLifecycleResult> {
-        if intent.container_upgrade.is_none() {
-            self.request_close(&session_id);
-        }
-        let result =
-            Box::pin(self.restart_admitted_inner(session_admission, &session_id, control, intent))
-                .await;
-        self.clear_close_request(&session_id);
-        result
+        Box::pin(self.restart_admitted_inner(session_admission, &session_id, control, intent)).await
     }
 
     async fn restart_admitted_inner(

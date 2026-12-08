@@ -1,0 +1,163 @@
+// Tests of the terminal operation routes that Go adds to the ported ones: each
+// route's path arguments reach the operation it names, a body larger than a
+// pipe buffer is read whole, and a startup prompt whose identity conflicts is
+// the 409 with its code.
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// terminalRecorder records the session-scoped terminal operations it is asked.
+type terminalRecorder struct {
+	*profileBackend
+	calls recorder[string]
+	// queueFailure is what TerminalQueueStartupPrompt answers.
+	queueFailure error
+}
+
+func (b *terminalRecorder) note(format string, args ...any) {
+	b.calls.Add(fmt.Sprintf(format, args...))
+}
+
+func (b *terminalRecorder) TerminalRefreshImportedSession(ctx context.Context) {
+	b.note("refresh_imported_session")
+}
+
+func (b *terminalRecorder) TerminalInterruptAll(ctx context.Context, sessionID string) (client.InterruptAllResult, error) {
+	b.note("interrupt_all(%s)", sessionID)
+	return client.InterruptAllResult{Requested: 2}, nil
+}
+
+func (b *terminalRecorder) TerminalSubmitSessionCommand(ctx context.Context, sessionID string, request client.SessionCommandRequest) (uint64, error) {
+	b.note("submit_session_command(%s,%s)", sessionID, request.CommandID)
+	return 41, nil
+}
+
+func (b *terminalRecorder) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error {
+	b.note("queue_startup_prompt(%s,%s,%s)", sessionID, request.CommandID, request.Text)
+	return b.queueFailure
+}
+
+func (b *terminalRecorder) TerminalWithdrawStartupPrompt(ctx context.Context, sessionID, commandID string) (bool, error) {
+	b.note("withdraw_startup_prompt(%s,%s)", sessionID, commandID)
+	return true, nil
+}
+
+func (b *terminalRecorder) TerminalSyncSession(ctx context.Context, sessionID string) error {
+	b.note("sync_session(%s)", sessionID)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalRespondElicitation(ctx context.Context, sessionID, elicitationID string, request core.ElicitationResponse) error {
+	b.note("respond_elicitation(%s,%s)", sessionID, elicitationID)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalRecordAbandonedPrompt(ctx context.Context, sessionID string, request client.AbandonedPromptRequest) error {
+	b.note("record_abandoned_prompt(%s,%s,%s)", sessionID, request.BundleID, request.Text)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalCancelLifecycle(ctx context.Context, sessionID string) error {
+	b.note("cancel_lifecycle(%s)", sessionID)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalDestroyStoppedSession(ctx context.Context, sessionID string) error {
+	b.note("destroy_stopped_session(%s)", sessionID)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalForceDestroySession(ctx context.Context, sessionID string) error {
+	b.note("force_destroy_session(%s)", sessionID)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalWaitCreateSession(ctx context.Context, sessionID string) error {
+	b.note("wait_create_session(%s)", sessionID)
+	return nil
+}
+
+func (b *terminalRecorder) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
+	b.note("transcription_available(%s)", preferredProfile)
+	return true, nil
+}
+
+func (b *terminalRecorder) TerminalTranscribeAudio(ctx context.Context, preferredProfile string, audio []byte) (string, error) {
+	b.note("transcribe_audio(%s,%d)", preferredProfile, len(audio))
+	return "heard", nil
+}
+
+func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdentityConflict(t *testing.T) {
+	recorded := &terminalRecorder{profileBackend: &profileBackend{}}
+	backend := &FakeBackend{dashboardBackend: recorded}
+	server := apiOptionsWithClientState(t, backend, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	terminal := map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}
+	// Audio larger than a pipe buffer: the body is read whole.
+	audio := strings.Repeat("a", 3*64*1024+1)
+	for _, route := range []struct {
+		method, path, body string
+		status             int
+		answer             string
+		call               string
+	}{
+		{"POST", "/sessions/session-1/interrupt-all", "", 200, `{"requested":2,"failures":[]}`, "interrupt_all(session-1)"},
+		{"POST", "/sessions/session-1/commands", `{"command_id":"id","command":{"type":"clear_queued_prompts"}}`, 200, "41", "submit_session_command(session-1,id)"},
+		{"POST", "/sessions/session-1/startup-prompts", `{"command_id":"id","text":"text","prompt":[],"encoded_draft":"text"}`, 204, "", "queue_startup_prompt(session-1,id,text)"},
+		{"DELETE", "/sessions/session-1/startup-prompts/id-2", "", 200, "true", "withdraw_startup_prompt(session-1,id-2)"},
+		{"POST", "/sessions/session-1/sync", "", 204, "", "sync_session(session-1)"},
+		{"POST", "/sessions/session-1/elicitations/elicitation-1/respond", `{"action":"cancel"}`, 204, "", "respond_elicitation(session-1,elicitation-1)"},
+		{"POST", "/sessions/session-1/abandoned-prompts", `{"bundle_id":"id","text":"draft"}`, 204, "", "record_abandoned_prompt(session-1,id,draft)"},
+		{"POST", "/sessions/session-1/lifecycle/cancel", "", 204, "", "cancel_lifecycle(session-1)"},
+		{"POST", "/sessions/session-1/lifecycle/destroy-stopped", "", 204, "", "destroy_stopped_session(session-1)"},
+		{"POST", "/sessions/session-1/lifecycle/force-destroy", "", 204, "", "force_destroy_session(session-1)"},
+		{"POST", "/sessions/session-1/create/wait", "", 204, "", "wait_create_session(session-1)"},
+		{"GET", "/audio/transcription-available?preferred_profile=codex", "", 200, "true", "transcription_available(codex)"},
+		{"POST", "/audio/transcribe?preferred_profile=codex", audio, 200, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
+	} {
+		before := recorded.calls.Len()
+		response := request(app, route.method, "/api/v1"+route.path, terminal, route.body)
+		if response.Code != route.status {
+			t.Fatalf("%s %s: status = %d, want %d: %s", route.method, route.path, response.Code, route.status, response.Body.String())
+		}
+		if route.answer != "" && strings.TrimSpace(response.Body.String()) != route.answer {
+			t.Fatalf("%s %s: body = %s, want %s", route.method, route.path, response.Body.String(), route.answer)
+		}
+		if calls := recorded.calls.All()[before:]; !reflect.DeepEqual(calls, []string{route.call}) {
+			t.Fatalf("%s %s: backend calls = %v, want %q", route.method, route.path, calls, route.call)
+		}
+	}
+
+	// An id the startup prompt was already queued under with a different
+	// payload is a conflict the client tells apart by its code.
+	recorded.queueFailure = fmt.Errorf("queue: %w", client.StartupPromptIdentityConflict{})
+	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/startup-prompts", terminal,
+		`{"command_id":"id","text":"other","prompt":[],"encoded_draft":"other"}`)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["code"]; got != client.StartupPromptIdentityConflictCode {
+		t.Fatalf("code = %v", got)
+	}
+	recorded.queueFailure = nil
+
+	// Audio over the transcription limit is refused whole.
+	tooLarge := bytes.Repeat([]byte{0}, 25*1024*1024+1)
+	response = request(app, http.MethodPost, "/api/v1/audio/transcribe?preferred_profile=codex", terminal, string(tooLarge))
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", response.Code)
+	}
+}

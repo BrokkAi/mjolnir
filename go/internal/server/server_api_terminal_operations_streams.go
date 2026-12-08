@@ -4,7 +4,9 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -57,27 +59,131 @@ type TerminalStreams interface {
 
 // runtimeChanges: Json<client.RuntimeChangesRequest>.
 func runtimeChanges(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/streams.rs runtime_changes")
+	request, err := ExtractJSON[client.RuntimeChangesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	frame, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.RuntimeFrame, error) {
+		return backend.TerminalRuntimeChanges(ctx, request)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, frame), nil
 }
 
 // adoptRecovery: Json<client.RecoveryAdoptionRequest>; the response streams
 // NDJSON.
 func adoptRecovery(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/streams.rs adopt_recovery")
+	request, err := ExtractJSON[client.RecoveryAdoptionRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return ndjsonResponse(ctx, backend.TerminalAdoptRecovery(request, state.shutdown, state.upgradeGate)), nil
 }
 
 // openLoginTerminal: Json<client.LoginTerminalRequest>; the response carries
 // the terminal id in the `LOGIN_TERMINAL_ID_HEADER` header and streams NDJSON.
 func openLoginTerminal(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/streams.rs open_login_terminal")
+	request, err := ExtractJSON[client.LoginTerminalRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	id, stream, err := backend.TerminalOpenLogin(request, state.shutdown)
+	if err != nil {
+		return nil, err
+	}
+	response := ndjsonResponse(ctx, stream)
+	response.Header.Set(client.LoginTerminalIDHeader, id)
+	return response, nil
 }
 
 // sendLoginInput: Path<String>, Json<client.TerminalInput>.
 func sendLoginInput(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/streams.rs send_login_input")
+	id := r.PathValue("terminal_id")
+	input, err := extractJSONWith(r, client.UnmarshalTerminalInputJSON)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.TerminalSendLoginInput(ctx, id, input); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
-// ndjsonResponse is a streaming response over a terminal stream.
-func ndjsonResponse(stream TerminalStream) *Response {
-	panic("unported: mj-server/src/server/api/terminal_operations/streams.rs ndjson")
+// terminalStreamBody is the response body over a terminal stream: each chunk
+// the stream yields is written as it arrives, and an error chunk ends the
+// body with that error. Closing it (the response ended or the client left)
+// closes the stream, which cancels the work behind it.
+type terminalStreamBody struct {
+	stream  TerminalStream
+	ctx     context.Context
+	cancel  context.CancelFunc
+	pending []byte
+	err     error
+	once    sync.Once
+}
+
+func (b *terminalStreamBody) Read(p []byte) (int, error) {
+	for len(b.pending) == 0 {
+		if b.err != nil {
+			return 0, b.err
+		}
+		chunk, ok := b.stream.Next(b.ctx)
+		if !ok {
+			b.err = io.EOF
+			return 0, io.EOF
+		}
+		if chunk.Err != nil {
+			b.err = chunk.Err
+			return 0, chunk.Err
+		}
+		b.pending = chunk.Bytes
+	}
+	count := copy(p, b.pending)
+	b.pending = b.pending[count:]
+	return count, nil
+}
+
+func (b *terminalStreamBody) Close() error {
+	b.once.Do(func() {
+		b.cancel()
+		b.stream.Close()
+	})
+	return nil
+}
+
+// ndjsonResponse is a streaming response over a terminal stream; the stream is
+// closed when the response ends or ctx (the request) does.
+func ndjsonResponse(ctx context.Context, stream TerminalStream) *Response {
+	// Compression can buffer progress and release an admission-owning chunk
+	// before its contents reach the connection writer.
+	response := NewResponse(http.StatusOK)
+	response.Header.Set("Content-Type", "application/x-ndjson")
+	response.Header.Set("Content-Encoding", "identity")
+	body := &terminalStreamBody{stream: stream}
+	// A client that goes away ends the request context, which wakes the body
+	// waiting for the stream: dropping the Rust response body is what ends the
+	// work behind it.
+	body.ctx, body.cancel = context.WithCancel(ctx)
+	response.Body = body
+	response.Stream = true
+	response.AbortOnReadError = true
+	return response
 }

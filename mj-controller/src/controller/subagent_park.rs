@@ -19,6 +19,10 @@ use anyhow::{Context, Result, ensure};
 
 use mj_core::relay::WorkerHarnessStartupFailureKind;
 use mj_core::state::SessionState;
+use mj_core::state::child_park_machine::{
+    self, BarrierOutcome, Liveness, ParkDecision, ParkInput, UnparkDecision, park_decision,
+    unpark_decision,
+};
 
 use super::worker_binary::{
     probe_worker_liveness, refresh_installed_worker_binary, start_worker_durably,
@@ -47,18 +51,7 @@ const RESTART_FROM_PARKED: WorkerRestartMessages = WorkerRestartMessages {
     native_session: "wait for the parked sub-agent's harness to load its conversation",
 };
 
-/// How one park attempt ended. Only [`ParkOutcome::Parked`] changed anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParkOutcome {
-    /// The worker was stopped and the record says `Parked`.
-    Parked,
-    /// The child had work in flight or queued, such as a prompt its parent
-    /// sent after the turn ended, so it was left running.
-    Busy,
-    /// The child is not a running sub-agent any more (it is closing, already
-    /// parked, or gone), so there was nothing to park.
-    NotRunning,
-}
+pub use mj_core::state::child_park_machine::ParkOutcome;
 
 /// An executor for stopping what a failed unpark started. The unpark's own
 /// executor may be the reason it failed, cancelled by a close of the child.
@@ -202,59 +195,83 @@ impl Controller {
                 self.state.subagents.contains_key(session_id),
                 "session {session_id} is not a sub-agent"
             );
-            let Some(session) = self.state.sessions.get(session_id) else {
-                return Ok(ParkOutcome::NotRunning);
+            let record = self.state.sessions.get(session_id);
+            let mut input = ParkInput {
+                failure: failure.is_some(),
+                record: record.map(|session| session.state),
+                barrier: BarrierOutcome::NotYet,
             };
-            if failure.is_some() && session.state == SessionState::Error {
-                if session.target.is_some() {
-                    let (backend, worker_root) = self.worker_placement(session_id)?;
-                    let liveness =
-                        probe_worker_liveness(executor, &backend, session_id, &worker_root)?;
-                    if liveness.status != 0
-                        || String::from_utf8_lossy(&liveness.stdout).trim() != "dead"
-                    {
-                        stop_worker_after_target_recovery(
-                            executor,
-                            &backend,
-                            session_id,
-                            &worker_root,
+            match park_decision(&input) {
+                ParkDecision::StopFailedWorker => {
+                    let session = record.context("a failed-start stop has its record")?;
+                    if session.target.is_some() {
+                        let (backend, worker_root) = self.worker_placement(session_id)?;
+                        let liveness =
+                            probe_worker_liveness(executor, &backend, session_id, &worker_root)?;
+                        if !Liveness::from_probe(
+                            liveness.status,
+                            &String::from_utf8_lossy(&liveness.stdout),
                         )
-                        .context("stop the failed sub-agent's worker")?;
+                        .is_dead()
+                        {
+                            stop_worker_after_target_recovery(
+                                executor,
+                                &backend,
+                                session_id,
+                                &worker_root,
+                            )
+                            .context("stop the failed sub-agent's worker")?;
+                        }
+                        remove_daemon_return_notice(executor, &backend, &worker_root);
                     }
-                    remove_daemon_return_notice(executor, &backend, &worker_root);
+                    return Ok(ParkOutcome::Parked);
                 }
-                return Ok(ParkOutcome::Parked);
+                ParkDecision::TakeBarrier => {}
+                decision => {
+                    return Ok(decision
+                        .outcome()
+                        .expect("a decision before the barrier is an outcome"));
+                }
             }
-            if session.state != SessionState::Running {
-                return Ok(ParkOutcome::NotRunning);
-            }
+            let session = record.context("a running sub-agent has its record")?;
             let (backend, worker_root) = self.worker_placement(session_id)?;
             let handle = manager
                 .wait_for_session(session_id, PARK_ACTOR_TIMEOUT)
                 .await?;
-            let Some(mut lease) = IdleWorkspaceLease::acquire_for_replacement(
+            let leased = match IdleWorkspaceLease::acquire_for_replacement(
                 admission,
                 &handle,
                 session.harness_kind,
                 mj_core::activity::WorkerReplacement::Other,
             )
             .await?
-            else {
-                return Ok(ParkOutcome::Busy);
-            };
-            let Some(snapshot) = lease.reserved_snapshot().await? else {
-                return Ok(ParkOutcome::Busy);
-            };
-            if let Some(ordinal) = quota_ordinal
-                && !snapshot.operational.assessment.as_ref().is_some_and(|a| {
-                    use mj_core::assessment::{Action, Status};
-                    a.status == Status::Deferred
-                        && a.action == Some(Action::RecoverQuota)
-                        && a.completed_ordinal == ordinal
-                })
             {
-                return Ok(ParkOutcome::Busy);
+                Some(mut lease) => lease
+                    .reserved_snapshot()
+                    .await?
+                    .map(|snapshot| (lease, snapshot)),
+                None => None,
+            };
+            input.barrier = match &leased {
+                None => BarrierOutcome::Refused,
+                Some((_, snapshot)) => BarrierOutcome::Reached {
+                    quota_declined: quota_ordinal.is_some_and(|ordinal| {
+                        !snapshot.operational.assessment.as_ref().is_some_and(|a| {
+                            use mj_core::assessment::{Action, Status};
+                            a.status == Status::Deferred
+                                && a.action == Some(Action::RecoverQuota)
+                                && a.completed_ordinal == ordinal
+                        })
+                    }),
+                },
+            };
+            let decision = park_decision(&input);
+            if decision != ParkDecision::Stop {
+                return Ok(decision
+                    .outcome()
+                    .expect("a decision at the barrier is an outcome"));
             }
+            let (lease, snapshot) = leased.expect("a reached barrier holds its lease");
             stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
                 .context("stop the sub-agent's worker")?;
             // Only after the worker exited: a live worker owns this file, and
@@ -301,7 +318,10 @@ impl Controller {
     }
 
     /// Adopt a copied native login after its writer has stopped. Shared links
-    /// and push-only exports are excluded by the core login descriptor.
+    /// and push-only exports are excluded by the core login descriptor, and
+    /// every skip is [`harvest_decision`]'s.
+    ///
+    /// [`harvest_decision`]: mj_core::credentials::custody_machine::harvest_decision
     pub(in crate::controller) async fn harvest_stopped_login(
         &self,
         session_id: &str,
@@ -309,81 +329,123 @@ impl Controller {
         backend: &targets::TargetLocator,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<bool> {
+        use mj_core::credentials::custody_machine::{
+            CopyReading, Harvest, HarvestFacts, ProfileState, SkipReason, harvest_decision,
+            harvest_skip_before_copy, harvest_skip_before_read,
+        };
         #[derive(serde::Deserialize)]
         struct StagedOwnershipProfile {
             profile_id: String,
         }
 
-        if matches!(
-            session.target.as_deref(),
-            Some(mj_core::state::TargetLocator::SshHostBare { .. })
-        ) && !super::local_profile_homes::session_has_a_staged_home_on_target(
-            session,
-            &self.config,
-            executor,
-        ) {
-            return Ok(false);
-        }
+        // The skip before any read of the login; a home staged for another
+        // profile is reported, with both profiles, as it always was.
+        let skips_before_copy = |facts: &HarvestFacts<'_>| -> bool {
+            let Some(reason) = harvest_skip_before_copy(facts) else {
+                return false;
+            };
+            if reason == SkipReason::OwnershipNamesAnotherProfile {
+                tracing::warn!(
+                    session_id,
+                    expected_profile = %facts.expected_profile,
+                    staged_profile = ?facts.ownership_profile,
+                    "skipping staged native login pull because ownership.json names another profile"
+                );
+            }
+            true
+        };
         let kind = session.harness_kind;
-        let Some(relative_login) = mj_core::credentials::copied_login_relative_path(kind) else {
-            return Ok(false);
+        let profile = self.config.profiles.get(&session.last_profile);
+        let mut facts = HarvestFacts {
+            kind,
+            custody: profile.map_or(
+                mj_core::credentials::custody_machine::Custody::NotALogin,
+                |profile| {
+                    mj_core::credentials::custody_machine::copied_login_custody(
+                        profile.kind,
+                        (&profile.auth_scheme()).into(),
+                    )
+                },
+            ),
+            staged_home_owned: !matches!(
+                session.target.as_deref(),
+                Some(mj_core::state::TargetLocator::SshHostBare { .. })
+            ) || super::local_profile_homes::session_has_a_staged_home_on_target(
+                session,
+                &self.config,
+                executor,
+            ),
+            ownership_profile: None,
+            expected_profile: &session.last_profile,
+            profile: if profile.is_some() {
+                ProfileState::Present
+            } else {
+                ProfileState::Missing
+            },
+            staged_is_profile_file: false,
+            // The caller stopped the worker before it asks.
+            writer_gone: true,
+            // The park holds the worker at its barrier: no reload is pending.
+            reload_commit_pending: false,
+            copy: CopyReading::Absent,
         };
-        let Some(profile) = self.config.profiles.get(&session.last_profile) else {
-            return Ok(false);
-        };
-        if !profile.auth_scheme().uses_native_login_file() {
+        if harvest_skip_before_read(&facts).is_some() {
             return Ok(false);
         }
+        let Some(profile) = profile else {
+            return Ok(false);
+        };
+        let relative_login = mj_core::credentials::copied_login_relative_path(kind)
+            .expect("a harvestable harness has a copied login path");
         let launch = self
             .current_worker_launch_config(session_id, backend)
             .context("resolve launch config to pull staged native login")?;
         let worker_root = crate::targets::worker_root(backend, session_id)?;
         let canonical_marker = profile.authentication_marker();
-        let expected_profile = session.last_profile.clone();
-        let bytes = match backend {
+        let (ownership_profile, bytes) = match backend {
             targets::TargetLocator::LocalBare { .. } => {
                 let ownership_path = std::path::PathBuf::from(&worker_root).join("ownership.json");
                 let staged_path =
                     mj_core::config::harness_authentication_marker(kind, &launch.harness_home);
-                if staged_path == canonical_marker {
+                facts.staged_is_profile_file = staged_path == canonical_marker;
+                if harvest_skip_before_read(&facts).is_some() {
                     return Ok(false);
                 }
-                let expected = expected_profile.clone();
-                let maybe_bytes =
-                    mj_core::runtime::spawn_blocking(move || -> Result<Option<Vec<u8>>> {
+                let ownership =
+                    mj_core::runtime::spawn_blocking(move || -> Result<Option<String>> {
                         match std::fs::read(&ownership_path) {
                             Ok(ownership_bytes) => {
-                                let ownership: StagedOwnershipProfile =
-                                    serde_json::from_slice(&ownership_bytes).with_context(|| {
-                                        format!(
-                                            "parse worker ownership {}",
-                                            ownership_path.display()
-                                        )
-                                    })?;
-                                if ownership.profile_id != expected {
-                                    tracing::warn!(
-                                        expected_profile = %expected,
-                                        staged_profile = %ownership.profile_id,
-                                        "skipping staged native login pull because ownership.json names another profile"
-                                    );
-                                    return Ok(None);
-                                }
+                                let ownership: StagedOwnershipProfile = serde_json::from_slice(
+                                    &ownership_bytes,
+                                )
+                                .with_context(|| {
+                                    format!("parse worker ownership {}", ownership_path.display())
+                                })?;
+                                Ok(Some(ownership.profile_id))
                             }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(error) => {
-                                return Err(error).with_context(|| {
-                                    format!("read worker ownership {}", ownership_path.display())
-                                });
-                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                            Err(error) => Err(error).with_context(|| {
+                                format!("read worker ownership {}", ownership_path.display())
+                            }),
                         }
-                        mj_core::credentials::read_harvestable_copied_login(kind, &launch.harness_home)
                     })
                     .await
-                    .context("staged native login read task failed")??;
-                match maybe_bytes {
-                    Some(bytes) => bytes,
-                    None => return Ok(false),
+                    .context("staged worker ownership read task failed")??;
+                // A home staged for another profile is not read: its login is
+                // not this profile's, and reading it can only fail.
+                let named = HarvestFacts {
+                    ownership_profile: ownership.as_deref(),
+                    ..facts
+                };
+                if skips_before_copy(&named) {
+                    return Ok(false);
                 }
+                let copy = mj_core::runtime::spawn_blocking(move || {
+                    mj_core::credentials::read_copied_login(kind, &launch.harness_home)
+                })
+                .await
+                .context("staged native login read task failed")??;
+                (ownership, copy)
             }
             _ => {
                 let ownership_path =
@@ -423,29 +485,39 @@ impl Controller {
                 };
                 let ownership_bytes = &output.stdout[..sep];
                 let auth_bytes = &output.stdout[sep + 1..];
-                if !ownership_bytes.is_empty() {
+                let ownership = if ownership_bytes.is_empty() {
+                    None
+                } else {
                     let ownership: StagedOwnershipProfile = serde_json::from_slice(ownership_bytes)
                         .context("parse remote worker ownership.json")?;
-                    if ownership.profile_id != expected_profile {
-                        tracing::warn!(
-                            session_id,
-                            expected_profile = %expected_profile,
-                            staged_profile = %ownership.profile_id,
-                            "skipping staged native login pull because ownership.json names another profile"
-                        );
-                        return Ok(false);
-                    }
-                }
-                if auth_bytes.is_empty() {
-                    return Ok(false);
-                }
-                auth_bytes.to_vec()
+                    Some(ownership.profile_id)
+                };
+                (
+                    ownership,
+                    (!auth_bytes.is_empty()).then(|| auth_bytes.to_vec()),
+                )
             }
         };
-        if !mj_core::credentials::harvestable_login_bytes(kind, &bytes)? {
+        facts.ownership_profile = ownership_profile.as_deref();
+        if skips_before_copy(&facts) {
             return Ok(false);
         }
-        crate::worker_client::adopt_copied_login(profile, &bytes).await
+        facts.copy = match &bytes {
+            None => CopyReading::Absent,
+            Some(bytes) => CopyReading::Present {
+                harvestable: mj_core::credentials::harvestable_login_bytes(kind, bytes)?,
+            },
+        };
+        match harvest_decision(&facts) {
+            Harvest::Skip(reason) => {
+                tracing::debug!(session_id, ?reason, "no staged native login to pull");
+                Ok(false)
+            }
+            Harvest::Adopt => {
+                let bytes = bytes.expect("a decision to adopt follows a copy");
+                crate::worker_client::adopt_copied_login(profile, &bytes).await
+            }
+        }
     }
 
     /// Pull a refreshed native login from a stopped sub-agent's staged home back
@@ -595,14 +667,14 @@ impl Controller {
                 .sessions
                 .get(session_id)
                 .with_context(|| format!("unknown session {session_id}"))?;
-            if session.state == SessionState::Running {
-                return Ok(());
+            match unpark_decision(session.state, false, None) {
+                UnparkDecision::AlreadyRunning => return Ok(()),
+                UnparkDecision::Refuse(state) => anyhow::bail!(
+                    "sub-agent {session_id} is {} and cannot be started again",
+                    state.as_str()
+                ),
+                _ => {}
             }
-            ensure!(
-                session.state == SessionState::Parked,
-                "sub-agent {session_id} is {} and cannot be started again",
-                session.state.as_str()
-            );
             let (backend, worker_root) = self.worker_placement(session_id)?;
             let reconnect = targets::reconnect_plan(&backend, session_id)?
                 .commands
@@ -611,18 +683,25 @@ impl Controller {
                 .context("reconnect plan is empty")?;
             // An older failed wake may have left a parked record and boot
             // intent. Only proved death permits retiring that intent.
-            if crate::database::load_worker_restart(session_id)?.is_some() {
+            let intent = crate::database::load_worker_restart(session_id)?.is_some();
+            let mut decision = unpark_decision(session.state, intent, None);
+            if decision == UnparkDecision::ProbeLiveness {
                 let output = super::worker_binary::probe_worker_liveness(executor, &backend, session_id, &worker_root)?;
-                ensure!(
-                    output.status == 0 && String::from_utf8_lossy(&output.stdout).trim() == "dead",
-                    "parked sub-agent still has a live worker boot"
-                );
-                owner.settle_dead_restart(
+                let liveness =
+                    Liveness::from_probe(output.status, &String::from_utf8_lossy(&output.stdout));
+                decision = unpark_decision(session.state, intent, Some(liveness));
+            }
+            match decision {
+                UnparkDecision::RetireDeadIntent => owner.settle_dead_restart(
                     session
                         .target
                         .as_ref()
                         .context("parked child has no target")?,
-                )?;
+                )?,
+                UnparkDecision::RefuseLiveBoot => {
+                    anyhow::bail!("parked sub-agent still has a live worker boot")
+                }
+                _ => {}
             }
             // Prepare using a local view of the chosen profile. The record
             // still names the source if staging fails or is interrupted.
@@ -711,11 +790,13 @@ impl Controller {
                 // Probe liveness first: after the worker releases its root
                 // lock its exit record is final. A failed connection alone
                 // cannot authorize a retry.
-                let liveness = super::worker_binary::probe_worker_liveness(executor, &backend, session_id, &worker_root).context("check whether the failed unpark worker exited")?;
+                let probe = super::worker_binary::probe_worker_liveness(executor, &backend, session_id, &worker_root).context("check whether the failed unpark worker exited")?;
+                let liveness =
+                    Liveness::from_probe(probe.status, &String::from_utf8_lossy(&probe.stdout));
                 // The working-directory failure is written before the relay
                 // opens. If the marker is already present while the worker is
                 // still exiting, it is safe to settle without waiting for death.
-                if liveness.status == 0 && String::from_utf8_lossy(&liveness.stdout).trim() == "dead"
+                if liveness.is_dead()
                     && let Some((_, parked)) = move_destination.as_ref()
                 {
                     let marker = format!("parked-move:{}", parked.operation_id);
@@ -735,41 +816,48 @@ impl Controller {
                 let exited = executor.execute(&command)
                     .and_then(|output| mj_core::targets::checked_command_output(&command, output))
                     .and_then(|output| super::worker_binary::read_worker_exit_record(&output.stdout));
-                match exited {
-                    Ok(Some(exit)) => {
-                        if let Some(failure) = exit.harness_startup_failure
-                            && failure.kind == Some(WorkerHarnessStartupFailureKind::WorkingDirectoryUnavailable)
-                        {
-                            crate::database::fail_subagent_unpark(
-                                session_id,
-                                owner.operation_id(),
-                                SubagentUnparkFailure::WorkingDirectoryUnavailable(&failure.message),
-                            )?;
-                            return Err(anyhow::Error::new(failure)
-                                .context(mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE));
-                        }
+                let missing_directory = match exited {
+                    Ok(Some(exit)) => exit.harness_startup_failure.filter(|failure| {
+                        failure.kind
+                            == Some(WorkerHarnessStartupFailureKind::WorkingDirectoryUnavailable)
+                    }),
+                    Ok(None) => None,
+                    Err(probe_error) => {
+                        tracing::warn!(
+                            session_id,
+                            error = format!("{probe_error:#}"),
+                            "could not read the failed wake's worker exit record"
+                        );
+                        None
                     }
-                    Ok(None) => {}
-                    Err(probe_error) => tracing::warn!(
-                        session_id,
-                        error = format!("{probe_error:#}"),
-                        "could not read the failed wake's worker exit record"
-                    ),
-                }
-                if liveness.status == 0 && String::from_utf8_lossy(&liveness.stdout).trim() == "dead" {
-                    let detail = format!("{error:#}");
-                    let evidence = staged.login
-                        .filter(|_| mj_core::credentials::text_reports_auth_failure(&detail))
-                        .map(|staged_login| mj_core::subagent::WakeFailure::Authentication {
-                            profile_id: staging.state.sessions[session_id].last_profile.clone(),
-                            staged_login,
-                        });
-                    crate::database::fail_subagent_unpark_with_rollback(
-                        session_id, owner.operation_id(),
-                        SubagentUnparkFailure::Retryable { detail: &detail, evidence: evidence.as_ref() },
-                        move_destination.as_ref().map(|_| &previous_session),
-                    )?;
-                    anyhow::bail!("{detail}");
+                };
+                match child_park_machine::wake_failure(liveness, missing_directory.is_some()) {
+                    child_park_machine::WakeFailure::MarkError => {
+                        let failure = missing_directory.expect("the decision named the failure");
+                        crate::database::fail_subagent_unpark(
+                            session_id,
+                            owner.operation_id(),
+                            SubagentUnparkFailure::WorkingDirectoryUnavailable(&failure.message),
+                        )?;
+                        return Err(anyhow::Error::new(failure)
+                            .context(mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE));
+                    }
+                    child_park_machine::WakeFailure::RollbackToParked => {
+                        let detail = format!("{error:#}");
+                        let evidence = staged.login
+                            .filter(|_| mj_core::credentials::text_reports_auth_failure(&detail))
+                            .map(|staged_login| mj_core::subagent::WakeFailure::Authentication {
+                                profile_id: staging.state.sessions[session_id].last_profile.clone(),
+                                staged_login,
+                            });
+                        crate::database::fail_subagent_unpark_with_rollback(
+                            session_id, owner.operation_id(),
+                            SubagentUnparkFailure::Retryable { detail: &detail, evidence: evidence.as_ref() },
+                            move_destination.as_ref().map(|_| &previous_session),
+                        )?;
+                        anyhow::bail!("{detail}");
+                    }
+                    child_park_machine::WakeFailure::LeaveForActor => {}
                 }
                 return Err(error);
             }
@@ -2754,6 +2842,33 @@ pub(in crate::controller) mod tests {
                 .harvest_stopped_login(LATCH_RELAY_SESSION, &stopped, &backend, &executor)
                 .await
                 .unwrap()
+        );
+        assert_eq!(std::fs::read(&canonical).unwrap(), refreshed);
+        // A home staged for another profile (a Move half way through) is
+        // skipped before its login is read or validated, even when that login
+        // is not one this profile's harness could parse.
+        let worker_root = crate::targets::worker_root(&backend, LATCH_RELAY_SESSION).unwrap();
+        std::fs::write(
+            std::path::Path::new(&worker_root).join("ownership.json"),
+            br#"{"profile_id":"codex-b"}"#,
+        )
+        .unwrap();
+        std::fs::write(&staged, b"not a login").unwrap();
+        let log = crate::test_log::CapturedLog::default();
+        let subscriber = tracing::subscriber::set_default(log.clone());
+        assert!(
+            !controller
+                .harvest_stopped_login(LATCH_RELAY_SESSION, &stopped, &backend, &executor)
+                .await
+                .unwrap()
+        );
+        drop(subscriber);
+        let warnings = log.at(tracing::Level::WARN).join("\n");
+        assert!(
+            warnings.contains("ownership.json names another profile")
+                && warnings.contains("codex-a")
+                && warnings.contains("codex-b"),
+            "the skip names both profiles: {warnings}"
         );
         assert_eq!(std::fs::read(canonical).unwrap(), refreshed);
         let _targets = refresher.await.unwrap();

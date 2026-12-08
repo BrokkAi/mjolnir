@@ -5,9 +5,25 @@
 package controller
 
 import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // The persisted checkout intent; materialization may run alongside worker setup.
@@ -17,70 +33,605 @@ type preparedManagedCheckout struct {
 }
 
 func (p *preparedManagedCheckout) Execute(executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/worktree.rs PreparedManagedCheckout::execute")
+	return createManagedWorktree(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean)
 }
 
 // Keep recovery data when neither the checkout nor its retained branch
 // can hold the session's work. Run under archive lifecycle ownership.
 func (c *Controller) GuardStoppedArchiveRecovery(sessionID string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::guard_stopped_archive_recovery")
+	checkoutRecord, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return err
+	}
+	checkout := checkoutRecord.Effective()
+	check := func() (*string, error) {
+		worktree := checkout.ManagedWorktree()
+		if worktree == nil || !worktree.Kind.Equal(core.ManagedCheckoutKindWorktree) {
+			return nil, nil
+		}
+		hasCheckout, err := archiveHasSessionCheckout(executor, worktree)
+		if err != nil {
+			return nil, err
+		}
+		if hasCheckout {
+			return nil, nil
+		}
+		sourceExists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
+		if err != nil {
+			return nil, err
+		}
+		unavailable := !sourceExists
+		if !unavailable {
+			_, isRepository, err := resolveGitRoot(worktree.Target, worktree.SourceRepository, executor)
+			if err != nil {
+				return nil, err
+			}
+			unavailable = !isRepository
+		}
+		if !unavailable {
+			branchExists, err := managedWorktreeBranchExists(executor, worktree)
+			if err != nil {
+				return nil, err
+			}
+			unavailable = !branchExists
+		}
+		if !unavailable {
+			return nil, nil
+		}
+		message := fmt.Sprintf("Archive kept this session and its recovery data because its managed worktree is unavailable and source repository %s does not contain branch %s. Restore the repository and branch; automatic archive retries on the next pass. Once its work is preserved elsewhere, you can explicitly destroy the session.", worktree.SourceRepository, worktree.Branch)
+		return &message, nil
+	}
+	message, err := check()
+	if err != nil {
+		text := fmt.Sprintf("Archive kept this session and its recovery data because the recovery check failed: %v", err)
+		message = &text
+	}
+	record := c.State.Sessions.GetMut(sessionID)
+	if record == nil {
+		panic("session record vanished while guarding archive recovery")
+	}
+	if message != nil {
+		if record.LastError == nil || *record.LastError != *message {
+			slog.Warn("archive recovery refused", "session_id", sessionID, "message", *message)
+			text := *message
+			record.LastError = &text
+			if err := store.SaveLifecycleSession(record); err != nil {
+				return err
+			}
+		} else {
+			slog.Debug("archive recovery still refused", "session_id", sessionID, "message", *message)
+		}
+		return core.RefusalPrecondition(*message).WithCode(ArchiveRecoveryRefusal)
+	}
+	if record.LastError != nil && IsArchiveRecoveryRefusal(*record.LastError) {
+		record.LastError = nil
+		if err := store.SaveLifecycleSession(record); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Inspect in a supervised worker, never on a UI event loop.
 func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, executor core.CommandExecutor) (core.ManagedWorktreeOptions, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::managed_worktree_options")
+	template, ok := c.Config.Targets[targetID]
+	if !ok {
+		return core.ManagedWorktreeOptions{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	}
+	if !core.IsBareProjectTarget(template) {
+		return core.ManagedWorktreeOptions{}, nil
+	}
+	target, err := client.ManagedWorktreeTarget(template)
+	if err != nil {
+		return core.ManagedWorktreeOptions{}, err
+	}
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		_, found, err := LocalProjectRepository(directory, executor)
+		if err != nil {
+			return core.ManagedWorktreeOptions{}, err
+		}
+		if !found {
+			return core.ManagedWorktreeOptions{}, nil
+		}
+	}
+	inspection, err := inspectRawProject(executor, target, directory)
+	if err != nil {
+		return core.ManagedWorktreeOptions{}, err
+	}
+	return core.ManagedWorktreeOptions{
+		Available:     true,
+		DefaultCreate: inspection.primaryCheckout,
+	}, nil
 }
 
 // Resolve first so validation, review, and launch use the same path.
 func (c *Controller) ResolveProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::resolve_project_directory")
+	resolved, _, err := c.ResolveAndClassifyProjectDirectory(targetID, directory, executor)
+	return resolved, err
 }
 
 // [`Self::resolve_project_directory`], also saying whether the directory
 // is a plain folder without Git commits rather than a committed checkout.
 func (c *Controller) ResolveAndClassifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::resolve_and_classify_project_directory")
+	if err := core.ValidateAbsoluteInput(directory); err != nil {
+		return "", false, err
+	}
+	resolved, err := c.ResolveInputPath(targetID, directory, executor)
+	if err != nil {
+		return "", false, err
+	}
+	plainDirectory, err := c.classifyProjectDirectory(targetID, resolved, executor)
+	if err != nil {
+		return "", false, err
+	}
+	return resolved, plainDirectory, nil
 }
 
 // Verify a bare project before leaving the project-directory dialog.
 func (c *Controller) ValidateProjectDirectory(targetID string, directory string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::validate_project_directory")
+	_, err := c.classifyProjectDirectory(targetID, directory, executor)
+	return err
 }
 
 // Validate an existing host-bare checkout on its actual SSH host; it may
 // be a plain directory, just like the original local-bare checkout.
 func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecord, targetID string, directory string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::validate_existing_project_directory")
+	if locator, ok := session.Target.(core.TargetLocatorSshHostBare); ok && targetID == session.TargetTemplateID {
+		backend, err := targets.BackendLocator(locator, session, &c.Config)
+		if err != nil {
+			return err
+		}
+		command, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			&backend,
+			session.ID,
+			[]string{"test", "-d", core.Text(directory)},
+			"check retained project directory",
+		)
+		if err != nil {
+			return err
+		}
+		_, err = targets.ExecuteChecked(executor, command)
+		return err
+	}
+	return c.ValidateProjectDirectory(targetID, directory, executor)
 }
 
 // Verify a bare project, and say whether it is a plain folder. Only a
 // local target accepts one; a remote bare project must be a repository.
 func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::classify_project_directory")
+	target, ok := c.Config.Targets[targetID]
+	if !ok {
+		return false, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	}
+	switch template := target.(type) {
+	case core.TargetTemplateLocalBare:
+		if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+			return false, errors.New("project directory does not exist or is not a directory")
+		}
+		// This also accepts a plain folder, a repository without its
+		// first commit, and a host where Git is not installed.
+		resolved, err := core.ResolveLocalDirectory(directory, executor)
+		if err != nil {
+			return false, err
+		}
+		return resolved.PlainDirectory, nil
+	case core.TargetTemplateSshBare:
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		if err := core.ValidateBareProjectDirectory(&ssh, directory, executor); err != nil {
+			return false, err
+		}
+		if _, err := core.ResolveLocalRepository(directory, &targets.RemoteGitExecutor{
+			Executor: executor,
+			SSH:      core.SshTargetFromSshConnection(&template.SSH),
+		}); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return false, errors.New("project directory validation requires a bare target")
 }
 
 // Resolves a session's canonical project without doing process work on a
 // UI loop. Raw checkouts use their Git origin when available, then their
 // canonical Git root or local directory.
 func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core.CommandExecutor) (core.ProjectSourceIdentity, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::resolve_session_project_source")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.ProjectSourceIdentity{}, fmt.Errorf("unknown session %s", sessionID)
+	}
+	if session.Project != nil {
+		return session.ProjectSource(&c.Config), nil
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return core.ProjectSourceIdentity{}, err
+	}
+	directory, ok := checkout.ProjectDirectory()
+	if !ok {
+		return session.ProjectSource(&c.Config), nil
+	}
+	var target core.ManagedWorktreeTarget
+	var originDirectory string
+	switch effective := checkout.Effective().(type) {
+	case core.CheckoutManagedWorktree:
+		// The source repository is the durable owner of a linked
+		// worktree's shared Git configuration and remains available while
+		// a stopped session's checkout is retired.
+		target = effective.Worktree.Target
+		originDirectory = effective.Worktree.SourceRepository
+	case core.CheckoutAttached:
+		template, ok := c.Config.Targets[session.TargetTemplateID]
+		if !ok {
+			return core.ProjectSourceIdentity{}, fmt.Errorf("session %s target %s is no longer configured", sessionID, core.RustDebugString(session.TargetTemplateID))
+		}
+		target, err = client.ManagedWorktreeTarget(template)
+		if err != nil {
+			return core.ProjectSourceIdentity{}, err
+		}
+		originDirectory = directory
+	case core.CheckoutManagedWorkspace:
+		return session.ProjectSource(&c.Config), nil
+	default:
+		panic("effective checkout resolves borrowing")
+	}
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		originDirectory,
+		[]string{"config", "--get", "remote.origin.url"},
+		"resolve project Git origin",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return core.ProjectSourceIdentity{}, err
+	}
+	switch output.Status {
+	case 0:
+		origin, err := stringFromUTF8(output.Stdout)
+		if err != nil {
+			return core.ProjectSourceIdentity{}, fmt.Errorf("project Git origin was not UTF-8: %w", err)
+		}
+		if identity := core.ProjectSourceIdentityGitRemote(strings.TrimSpace(origin), core.ShorthandRejected); identity != nil {
+			return *identity, nil
+		}
+	// Git uses 1 when no origin is configured.
+	case 1:
+	default:
+		return core.ProjectSourceIdentity{}, fmt.Errorf("resolve project Git origin failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	root, found, err := resolveGitRoot(target, originDirectory, executor)
+	if err != nil {
+		return core.ProjectSourceIdentity{}, err
+	}
+	if !found {
+		root = originDirectory
+	}
+	var remote *string
+	if ssh, isSSH := target.(core.ManagedWorktreeTargetSsh); isSSH {
+		destination := ssh.Destination
+		remote = &destination
+	}
+	return core.ProjectSourceIdentityPath(root, remote), nil
 }
 
 // Resolve the checkout a bundle session is moving into, and check that it
 // is free, before the session record names it.
 func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID string, originDelta bool, executor core.CommandExecutor) (workspaceToRawConversion, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::plan_workspace_to_raw")
+	bundle := session.ProjectBundle(&c.Config)
+	if bundle == nil {
+		return workspaceToRawConversion{}, errors.New("session bundle is missing")
+	}
+	if len(bundle.Repositories) != 1 {
+		return workspaceToRawConversion{}, errors.New("a checkout holds exactly one repository")
+	}
+	repository := &bundle.Repositories[0]
+	if repository.Local == nil {
+		return workspaceToRawConversion{}, errors.New("only a repository already on this machine can become a checkout")
+	}
+	source := *repository.Local
+	if err := c.ValidateProjectDirectory(targetID, source, executor); err != nil {
+		return workspaceToRawConversion{}, fmt.Errorf("this session's repository is unavailable: %w", err)
+	}
+	template, ok := c.Config.Targets[targetID]
+	if !ok {
+		return workspaceToRawConversion{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	}
+	target, err := client.ManagedWorktreeTarget(template)
+	if err != nil {
+		return workspaceToRawConversion{}, err
+	}
+	branch := "mj/" + session.ID
+	worktree := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindWorktree,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           core.Join(source, filepath.Join(".mj", "worktrees", session.ID)),
+		Branch:                 branch,
+		Target:                 target,
+		BaseCommit:             nil,
+	}
+	reuseExistingBranch := false
+	if !originDelta {
+		reuseExistingBranch, err = retainedManagedWorktreeBranchAvailable(executor, &worktree)
+		if err != nil {
+			return workspaceToRawConversion{}, err
+		}
+	}
+	if originDelta {
+		worktree.Kind = core.ManagedCheckoutKindClone
+		worktree.WorktreeRoot = core.Join(source, filepath.Join(".mj", "clones", session.ID))
+		worktree.Branch = "mj/" + session.ID
+		worktree.BaseCommit = nil
+	} else if !reuseExistingBranch {
+		// The archived delta restored into this clone needs the session's
+		// base, which the network remote served after the host's last fetch.
+		if err := refreshSourceOrigin(executor, worktree.Target, source); err != nil {
+			return workspaceToRawConversion{}, err
+		}
+		branch, remoteBranch, err := managedCloneStartingBranch(executor, worktree.Target, source, session.LaunchBranch)
+		if err != nil {
+			return workspaceToRawConversion{}, err
+		}
+		worktree.Kind = core.ManagedCheckoutKindClone
+		worktree.WorktreeRoot = core.Join(source, filepath.Join(".mj", "clones", session.ID))
+		worktree.Branch = branch
+		reference := "refs/heads/" + branch
+		if remoteBranch {
+			reference = "refs/remotes/origin/" + branch
+		}
+		base, err := managedGitStdout(
+			executor,
+			worktree.Target,
+			source,
+			[]string{"rev-parse", "--verify", reference + "^{commit}"},
+			"resolve converted checkout source commit",
+		)
+		if err != nil {
+			return workspaceToRawConversion{}, err
+		}
+		worktree.BaseCommit = &base
+	}
+	if !reuseExistingBranch {
+		if err := ensureManagedWorktreeAvailable(executor, &worktree); err != nil {
+			return workspaceToRawConversion{}, err
+		}
+	}
+	return workspaceToRawConversion{
+		worktree:            worktree,
+		reuseExistingBranch: reuseExistingBranch,
+	}, nil
 }
 
 func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor) (preparedManagedCheckout, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs Controller::plan_managed_raw_worktree")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return preparedManagedCheckout{}, false, fmt.Errorf("unknown session %s", sessionID)
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	attached, isAttached := checkout.(core.CheckoutAttached)
+	if !isAttached {
+		return preparedManagedCheckout{}, false, nil
+	}
+	selected := attached.Path
+	if session.CreateManagedWorktree != nil && !*session.CreateManagedWorktree {
+		return preparedManagedCheckout{}, false, nil
+	}
+	template, ok := c.Config.Targets[session.TargetTemplateID]
+	if !ok {
+		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
+	}
+	if _, isSSHBare := template.(core.TargetTemplateSshBare); isSSHBare {
+		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+	}
+	target, err := client.ManagedWorktreeTarget(template)
+	if err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	hostBarePlain := false
+	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare {
+		backend, err := targets.BackendLocator(locator, session, &c.Config)
+		if err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID,
+			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && git -C \"$1\" rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
+			"check whether retained project is a Git checkout")
+		if err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		if output.Status != 0 && output.Status != 1 {
+			return preparedManagedCheckout{}, false, fmt.Errorf("could not inspect retained project: %s", strings.TrimSpace(lossyText(output.Stderr)))
+		}
+		hostBarePlain = output.Status == 1
+	}
+	if !hostBarePlain {
+		if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+			_, found, err := LocalProjectRepository(selected, executor)
+			if err != nil {
+				return preparedManagedCheckout{}, false, err
+			}
+			hostBarePlain = !found
+		}
+	}
+	if hostBarePlain {
+		// A requested launch base asks for the same worktree an explicit
+		// request does, so it must fail here rather than launch without
+		// one and silently ignore the base.
+		if (session.CreateManagedWorktree != nil && *session.CreateManagedWorktree) || session.LaunchBase != nil {
+			return preparedManagedCheckout{}, false, errors.New("managed worktree creation requires a Git project")
+		}
+		return preparedManagedCheckout{}, false, nil
+	}
+	inspection, err := inspectRawProject(executor, target, selected)
+	if err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	if !inspection.primaryCheckout &&
+		(session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree) &&
+		session.LaunchBase == nil {
+		return preparedManagedCheckout{}, false, nil
+	}
+	if !core.PathStartsWith(inspection.sourceProjectDirectory, inspection.sourceRepository) {
+		return preparedManagedCheckout{}, false, errors.New("raw project directory is outside its repository")
+	}
+	worktreeRoot := core.Join(inspection.sourceRepository, filepath.Join(".mj", "clones", sessionID))
+	if err := refreshSourceOrigin(executor, target, inspection.sourceRepository); err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	// The worktree branch is created from the repository's HEAD, or from
+	// the requested launch base, so record that commit as the session base
+	// rather than rediscovering it later.
+	branch, remoteBranch, err := managedCloneStartingBranch(executor, target, inspection.sourceRepository, session.LaunchBranch)
+	if err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	var baseCommit string
+	if session.LaunchBase != nil {
+		stdout, err := managedGitStdout(
+			executor,
+			target,
+			inspection.sourceRepository,
+			[]string{"rev-parse", "--verify", "--end-of-options", *session.LaunchBase + "^{commit}"},
+			"resolve the launch base",
+		)
+		if err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		baseCommit = strings.TrimSpace(stdout)
+	} else {
+		reference := "refs/heads/" + branch
+		if remoteBranch {
+			reference = "refs/remotes/origin/" + branch
+		}
+		baseCommit, err = managedGitStdout(
+			executor,
+			target,
+			inspection.sourceRepository,
+			[]string{"rev-parse", "--verify", reference + "^{commit}"},
+			"resolve selected branch tip",
+		)
+		if err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+	}
+	managed := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: inspection.sourceProjectDirectory,
+		SourceRepository:       inspection.sourceRepository,
+		WorktreeRoot:           worktreeRoot,
+		Branch:                 branch,
+		Target:                 target,
+		BaseCommit:             &baseCommit,
+	}
+	if err := ensureManagedWorktreeAvailable(executor, &managed); err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	record := c.State.Sessions.GetMut(sessionID)
+	if record == nil {
+		panic("session record vanished while planning its managed worktree")
+	}
+	// The checkout path derives from the descriptor; the source directory
+	// the record held while planning is no longer needed.
+	record.ProjectDirectory = nil
+	recorded := managed
+	record.ManagedWorktree = &recorded
+	record.UpdatedAt = now()
+	if err := c.persistSessionState(sessionID); err != nil {
+		return preparedManagedCheckout{}, false, err
+	}
+	return preparedManagedCheckout{worktree: managed, upstream: inspection.upstream}, true, nil
 }
 
 // A directory alone is not a checkout: it may have been recreated empty, or
 // Git may walk upward into an unrelated repository. Verify both its root and
 // its checked-out branch before treating it as recovery data.
 func archiveHasSessionCheckout(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs archive_has_session_checkout")
+	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	args := []string{"-C", worktree.WorktreeRoot, "rev-parse", "--show-toplevel"}
+	var command core.CommandSpec
+	switch worktree.Target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		command = core.NewCommandSpec("git", args)
+		command.Env["LC_ALL"] = "C"
+	default:
+		command = targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			"env",
+			append([]string{"LC_ALL=C", "git"}, args...),
+		)
+	}
+	command = command.WithPurpose("verify archive checkout root")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		if output.Status == 128 && strings.HasPrefix(lossyText(output.Stderr), "fatal: not a git repository") {
+			return false, nil
+		}
+		return false, fmt.Errorf("verify archive checkout root failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	stdout, err := stringFromUTF8(output.Stdout)
+	if err != nil {
+		return false, err
+	}
+	root := strings.TrimRight(stdout, "\r\n")
+	var matchesRoot bool
+	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+		canonicalRoot, err := core.Canonicalize(root)
+		if err != nil {
+			return false, err
+		}
+		canonicalWorktree, err := core.Canonicalize(worktree.WorktreeRoot)
+		if err != nil {
+			return false, err
+		}
+		matchesRoot = core.HostPathEqual(canonicalRoot, canonicalWorktree)
+	} else {
+		matchesRoot = core.HostPathEqual(root, worktree.WorktreeRoot)
+	}
+	if !matchesRoot {
+		return false, nil
+	}
+	branchCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.WorktreeRoot,
+		[]string{"symbolic-ref", "--quiet", "HEAD"},
+		"verify archive checkout branch",
+	)
+	branch, err := executor.Execute(&branchCommand)
+	if err != nil {
+		return false, err
+	}
+	switch branch.Status {
+	case 0:
+		text, err := stringFromUTF8(branch.Stdout)
+		if err != nil {
+			return false, err
+		}
+		return strings.TrimSpace(text) == "refs/heads/"+worktree.Branch, nil
+	case 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("verify archive checkout branch failed with status %d: %s", branch.Status, strings.TrimSpace(lossyText(branch.Stderr)))
 }
 
 type rawProjectInspection struct {
@@ -91,7 +642,145 @@ type rawProjectInspection struct {
 }
 
 func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected *string) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_clone_starting_branch")
+	if selected != nil {
+		branch := *selected
+		formatCommand := managedGitCommand(
+			core.SshTrafficClassControl,
+			target,
+			repository,
+			[]string{"check-ref-format", "--branch", branch},
+			"validate selected branch",
+		)
+		format, err := executor.Execute(&formatCommand)
+		if err != nil {
+			return "", false, err
+		}
+		if format.Status != 0 {
+			return "", false, fmt.Errorf("invalid selected Git branch %s", core.RustDebugString(branch))
+		}
+		for _, candidate := range []struct {
+			reference string
+			remote    bool
+		}{
+			{"refs/heads/" + branch, false},
+			{"refs/remotes/origin/" + branch, true},
+		} {
+			presentCommand := managedGitCommand(
+				core.SshTrafficClassControl,
+				target,
+				repository,
+				[]string{"show-ref", "--verify", "--quiet", candidate.reference},
+				"find selected branch",
+			)
+			present, err := executor.Execute(&presentCommand)
+			if err != nil {
+				return "", false, err
+			}
+			switch present.Status {
+			case 0:
+				return branch, candidate.remote, nil
+			case 1:
+			default:
+				return "", false, fmt.Errorf("find selected branch failed with status %d", present.Status)
+			}
+		}
+		return "", false, fmt.Errorf("selected branch %s is unavailable in the source repository", core.RustDebugString(branch))
+	}
+	remoteHead := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		repository,
+		[]string{"symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"},
+		"resolve origin default branch",
+	)
+	output, err := executor.Execute(&remoteHead)
+	if err != nil {
+		return "", false, err
+	}
+	switch output.Status {
+	case 0:
+		reference, err := stringFromUTF8(output.Stdout)
+		if err != nil {
+			return "", false, err
+		}
+		branch, ok := strings.CutPrefix(strings.TrimSpace(reference), "origin/")
+		if !ok {
+			return "", false, errors.New("origin/HEAD does not name an origin branch")
+		}
+		if branch == "" {
+			return "", false, errors.New("origin/HEAD has no branch")
+		}
+		return branch, true, nil
+	case 1:
+		originCommand := managedGitCommand(
+			core.SshTrafficClassControl,
+			target,
+			repository,
+			[]string{"config", "--get", "remote.origin.url"},
+			"inspect origin remote",
+		)
+		origin, err := executor.Execute(&originCommand)
+		if err != nil {
+			return "", false, err
+		}
+		if origin.Status == 0 {
+			remote, err := originNetworkGitStdout(
+				core.SshTrafficClassControl,
+				executor,
+				target,
+				repository,
+				strings.TrimSpace(lossyText(origin.Stdout)),
+				[]string{"ls-remote", "--symref", "origin", "HEAD"},
+				"resolve remote default branch",
+			)
+			if err != nil {
+				return "", false, err
+			}
+			var branch string
+			found := false
+			for _, line := range rustLines(remote) {
+				if rest, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+					if name, ok := strings.CutSuffix(rest, "\tHEAD"); ok {
+						branch, found = name, true
+						break
+					}
+				}
+			}
+			if !found {
+				return "", false, errors.New("origin did not advertise a default branch")
+			}
+			cachedCommand := managedGitCommand(
+				core.SshTrafficClassControl,
+				target,
+				repository,
+				[]string{"show-ref", "--verify", "--quiet", "refs/remotes/origin/" + branch},
+				"find remote default branch in source",
+			)
+			cached, err := executor.Execute(&cachedCommand)
+			if err != nil {
+				return "", false, err
+			}
+			if cached.Status != 0 {
+				return "", false, fmt.Errorf("origin default branch %s is not in the source repository; fetch it before starting a session", core.RustDebugString(branch))
+			}
+			return branch, true, nil
+		}
+		if origin.Status != 1 {
+			return "", false, fmt.Errorf("inspect origin remote failed with status %d", origin.Status)
+		}
+		branch, err := managedGitStdout(
+			executor,
+			target,
+			repository,
+			[]string{"symbolic-ref", "--quiet", "--short", "HEAD"},
+			"resolve source checkout branch",
+		)
+		if err != nil {
+			return "", false, fmt.Errorf("source checkout is detached; select a starting branch explicitly: %w", err)
+		}
+		return branch, false, nil
+	}
+	return "", false, fmt.Errorf("resolve origin default branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
 // Bring the source's cached `origin` branches up to date before a new clone
@@ -99,7 +788,50 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 // The fetch lands in the source repository rather than the clone because
 // clone recovery requires the session's base commit there.
 func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) error {
-	panic("unported: mj-controller/src/controller/worktree.rs refresh_source_origin")
+	originCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		repository,
+		[]string{"config", "--get", "remote.origin.url"},
+		"inspect origin remote",
+	)
+	origin, err := executor.Execute(&originCommand)
+	if err != nil {
+		return err
+	}
+	switch origin.Status {
+	case 0:
+	// Without origin the clone starts from the source's own branch.
+	case 1:
+		return nil
+	default:
+		return fmt.Errorf("inspect origin remote failed with status %d: %s", origin.Status, strings.TrimSpace(lossyText(origin.Stderr)))
+	}
+	// Sessions provision concurrently, and two fetches into one repository
+	// race on its ref locks. One fetch at a time per repository.
+	lock, releaseLock := sourceFetchLock(target, repository)
+	defer releaseLock()
+	for !lock.TryLock() {
+		if executor.CancellationRequested() {
+			return errors.New("operation cancelled while waiting to fetch origin")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	defer lock.Unlock()
+	purpose := "fetch origin"
+	_, err = originNetworkGitStdout(
+		core.SshTrafficClassBulk,
+		executor,
+		target,
+		repository,
+		strings.TrimSpace(lossyText(origin.Stdout)),
+		[]string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin"},
+		purpose,
+	)
+	if err != nil {
+		return fmt.Errorf("could not update origin in %s to find the latest starting commit: %w", repository, err)
+	}
+	return nil
 }
 
 // Run a network Git command against `origin`. A host can hold an HTTPS
@@ -107,52 +839,222 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 // sessions there push over HTTPS. So when a GitHub SSH origin fails, the
 // command runs once more over HTTPS with the host's own credential helpers.
 func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, args []string, purpose string) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs origin_network_git_stdout")
+	command := managedNetworkGitCommand(class, target, repository, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", err
+	}
+	stdout, sshError := commandStdout(output, purpose)
+	if sshError == nil {
+		return stdout, nil
+	}
+	if !core.UsesGithubSSHRewritePrefix(originURL) {
+		return "", sshError
+	}
+	var httpsArgs []string
+	for _, prefix := range core.GithubSSHRewritePrefixes {
+		httpsArgs = append(httpsArgs, "-c", "url.https://github.com/.insteadOf="+prefix)
+	}
+	httpsArgs = append(httpsArgs, args...)
+	httpsPurpose := purpose + " over HTTPS"
+	httpsCommand := managedNetworkGitCommand(class, target, repository, httpsArgs, httpsPurpose)
+	httpsOutput, err := executor.Execute(&httpsCommand)
+	if err != nil {
+		return "", err
+	}
+	stdout, httpsError := commandStdout(httpsOutput, httpsPurpose)
+	if httpsError != nil {
+		return "", fmt.Errorf("%v; %v", sshError, httpsError)
+	}
+	return stdout, nil
 }
 
-func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) *Mutex[struct{}] {
-	panic("unported: mj-controller/src/controller/worktree.rs source_fetch_lock")
+// sourceFetchLockLocks is the `static LOCKS` nested in `source_fetch_lock`
+// in Rust: the lock of each source repository. Rust keeps a weak reference
+// and drops an entry once no one holds or waits for its lock; Go counts the
+// holders instead.
+var sourceFetchLockLocks = struct {
+	mu    sync.Mutex
+	slots map[string]*sourceFetchLockSlot
+}{slots: map[string]*sourceFetchLockSlot{}}
+
+type sourceFetchLockSlot struct {
+	lock    sync.Mutex
+	holders int
 }
 
-// Nested in `source_fetch_lock` in Rust.
-var sourceFetchLockLocks sessionruntime.OnceLock[Mutex[map[string]*Mutex[struct{}]]]
+// sourceFetchLock is the lock one fetch into `repository` on `target` takes,
+// and the function that gives the lock up as a holder (after Unlock).
+func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) (*sync.Mutex, func()) {
+	var key string
+	switch target := target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		key = "local|" + repository
+	case core.ManagedWorktreeTargetSsh:
+		key = "ssh|" + target.Destination + "|" + repository
+	default:
+		panic(fmt.Sprintf("unknown managed worktree target %T", target))
+	}
+	sourceFetchLockLocks.mu.Lock()
+	defer sourceFetchLockLocks.mu.Unlock()
+	slot := sourceFetchLockLocks.slots[key]
+	if slot == nil {
+		slot = &sourceFetchLockSlot{}
+		sourceFetchLockLocks.slots[key] = slot
+	}
+	slot.holders++
+	return &slot.lock, func() {
+		sourceFetchLockLocks.mu.Lock()
+		defer sourceFetchLockLocks.mu.Unlock()
+		slot.holders--
+		if slot.holders == 0 {
+			delete(sourceFetchLockLocks.slots, key)
+		}
+	}
+}
 
 // A Git command that contacts the remote, which must fail rather than wait
 // for credentials no one is present to give. Over SSH the far side has no
 // terminal, so Git cannot prompt there.
 func managedNetworkGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_network_git_command")
+	command := managedGitCommand(class, target, directory, args, purpose)
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		core.UnattendedGitEnvironment(&command)
+	}
+	return command
 }
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_git_command")
+	commandArgs := append([]string{"-C", directory}, args...)
+	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
 func commandStdout(output core.CommandOutput, purpose string) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs command_stdout")
+	if output.Status != 0 {
+		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	stdout, err := stringFromUTF8(output.Stdout)
+	if err != nil {
+		return "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
+	}
+	return strings.TrimRight(stdout, "\r\n"), nil
 }
 
 func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_git_stdout")
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", err
+	}
+	return commandStdout(output, purpose)
 }
 
 // An absolute path Git printed on `target`: canonical on this machine, so it
 // compares equal to every other local repository path, and kept as POSIX
 // text on a remote one.
 func gitOutputPath(target core.ManagedWorktreeTarget, path string) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs git_output_path")
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		return core.CanonicalGitOutputPath(path)
+	}
+	return path, nil
+}
+
+// lossyText is Rust's `String::from_utf8_lossy`.
+func lossyText(bytes []byte) string {
+	if utf8.Valid(bytes) {
+		return string(bytes)
+	}
+	var text strings.Builder
+	for len(bytes) > 0 {
+		r, size := utf8.DecodeRune(bytes)
+		if r == utf8.RuneError && size == 1 {
+			text.WriteRune(utf8.RuneError)
+		} else {
+			text.Write(bytes[:size])
+		}
+		bytes = bytes[size:]
+	}
+	return text.String()
 }
 
 // Resolve a checkout's stable repository root, collapsing linked worktrees
-// onto the main worktree when Git exposes the shared `.git` directory.
+// onto the main worktree when Git exposes the shared `.git` directory. The
+// boolean is false when the directory is not in a repository.
 func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executor core.CommandExecutor) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs resolve_git_root")
+	// The expected non-repository diagnostic must be stable across locales;
+	// every other Git failure remains an error.
+	args := []string{"-C", directory, "rev-parse", "--show-toplevel"}
+	var command core.CommandSpec
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		command = core.NewCommandSpec("git", args)
+		command.Env["LC_ALL"] = "C"
+	} else {
+		command = targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			target,
+			"env",
+			append([]string{"LC_ALL=C", "git"}, args...),
+		)
+	}
+	command = command.WithPurpose("resolve project Git root")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", false, err
+	}
+	if output.Status != 0 {
+		if output.Status == 128 && strings.HasPrefix(lossyText(output.Stderr), "fatal: not a git repository") {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("resolve project Git root failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	stdout, err := stringFromUTF8(output.Stdout)
+	if err != nil {
+		return "", false, fmt.Errorf("project Git root was not UTF-8: %w", err)
+	}
+	root := strings.TrimRight(stdout, "\r\n")
+	// A local project's root is a host path; a remote one is POSIX.
+	if !core.IsAbsoluteOnHostOrTarget(root) {
+		return "", false, fmt.Errorf("resolve project Git root returned a non-absolute path: %s", root)
+	}
+	commonOutput, err := managedGitStdout(
+		executor,
+		target,
+		directory,
+		[]string{"rev-parse", "--path-format=absolute", "--git-common-dir"},
+		"resolve project Git common directory",
+	)
+	if err != nil {
+		return "", false, err
+	}
+	common, err := core.ResolveGitPath(root, commonOutput)
+	if err != nil {
+		return "", false, err
+	}
+	repository := root
+	if mainRoot, ok := core.HostPathParent(common); ok {
+		if name, ok := core.HostPathFileName(common); ok && name == ".git" {
+			repository = mainRoot
+		}
+	}
+	repository, err = gitOutputPath(target, repository)
+	if err != nil {
+		return "", false, err
+	}
+	return repository, true, nil
 }
 
 // Inspect a local launch directory using the same Git error handling and
-// linked-worktree identity as existing sessions.
+// linked-worktree identity as existing sessions. The boolean is false for a
+// plain folder or a repository without commits.
 func LocalProjectRepository(directory string, executor core.CommandExecutor) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs local_project_repository")
+	resolved, err := core.ResolveLocalDirectory(directory, executor)
+	if err != nil {
+		return "", false, err
+	}
+	if resolved.PlainDirectory {
+		return "", false, nil
+	}
+	return resolved.RepositoryRoot, true, nil
 }
 
 // Which checkout each still-empty target repository is seeded from, or `None`
@@ -160,7 +1062,59 @@ func LocalProjectRepository(directory string, executor core.CommandExecutor) (st
 // session's own checkout; every other seed comes from the bundle's local path.
 // Reshape a raw session's record for the workspace target it is moving into.
 func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceConversion) error {
-	panic("unported: mj-controller/src/controller/worktree.rs apply_raw_to_workspace")
+	project := record.Project
+	if project == nil {
+		copied := conversion.project
+		project = &copied
+		record.Project = project
+	}
+	if !projectBundlesEqual(&project.Bundle, &conversion.project.Bundle) ||
+		!projectIdentitiesEqual(project.Identities, conversion.project.Identities) {
+		return errors.New("the accepted project changed while preparing the checkout transition")
+	}
+	// Copy on write: the snapshot may be shared with the conversion.
+	updated := *project
+	updated.NetworkSources = make(map[string]core.NetworkGitSource, len(project.NetworkSources)+1)
+	for id, source := range project.NetworkSources {
+		updated.NetworkSources[id] = source
+	}
+	updated.NetworkSources[conversion.repositoryID] = conversion.source
+	record.Project = &updated
+	record.ProjectDirectory = nil
+	record.ManagedWorktree = nil
+	return nil
+}
+
+func projectBundlesEqual(a *core.ProjectBundle, b *core.ProjectBundle) bool {
+	return a.PrimaryRepo == b.PrimaryRepo &&
+		slices.EqualFunc(a.Repositories, b.Repositories, func(left, right core.ProjectRepository) bool {
+			return left.ID == right.ID &&
+				optionalStringsEqual(left.Github, right.Github) &&
+				optionalStringsEqual(left.MbxNamespace, right.MbxNamespace) &&
+				optionalStringsEqual(left.Local, right.Local) &&
+				core.HostPathEqual(left.Destination, right.Destination) &&
+				optionalStringsEqual(left.GitRef, right.GitRef)
+		})
+}
+
+func optionalStringsEqual(a *string, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func projectIdentitiesEqual(a map[string]core.RepositoryIdentity, b map[string]core.RepositoryIdentity) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, identity := range a {
+		other, ok := b[id]
+		if !ok || identity != other {
+			return false
+		}
+	}
+	return true
 }
 
 // A resume that changes how a session is represented, resolved before the
@@ -180,12 +1134,19 @@ func (resumeConversionWorkspaceToRaw) isResumeConversion() {}
 
 // Rust: `ResumeConversion::raw_to_workspace`.
 func worktreeResumeConversionRawToWorkspace(self resumeConversion) *rawToWorkspaceConversion {
-	panic("unported: mj-controller/src/controller/worktree.rs ResumeConversion::raw_to_workspace")
+	if conversion, ok := self.(resumeConversionRawToWorkspace); ok {
+		return conversion.value
+	}
+	return nil
 }
 
 // Rust: `ResumeConversion::workspace_to_raw`.
 func worktreeResumeConversionWorkspaceToRaw(self resumeConversion) *workspaceToRawConversion {
-	panic("unported: mj-controller/src/controller/worktree.rs ResumeConversion::workspace_to_raw")
+	if conversion, ok := self.(resumeConversionWorkspaceToRaw); ok {
+		value := conversion.value
+		return &value
+	}
+	return nil
 }
 
 // Everything a workspace-to-raw resume needs. The worktree does not exist yet:
@@ -202,7 +1163,9 @@ type workspaceToRawConversion struct {
 // Reshape a bundle session's record for the checkout it is moving into. The
 // bundle stays: it still describes the repository the checkout came from.
 func applyWorkspaceToRaw(record *core.SessionRecord, conversion *workspaceToRawConversion) {
-	panic("unported: mj-controller/src/controller/worktree.rs apply_workspace_to_raw")
+	record.ProjectDirectory = nil
+	worktree := conversion.worktree
+	record.ManagedWorktree = &worktree
 }
 
 // Everything a raw-to-workspace transition needs before the session record
@@ -229,41 +1192,359 @@ type rawToWorkspaceConversion struct {
 
 // Explain why a recorded remote checkout cannot be converted yet.
 func remoteRawRecoveryRefusal(session *core.SessionRecord, checkout core.Checkout, reason string) string {
-	panic("unported: mj-controller/src/controller/worktree.rs remote_raw_recovery_refusal")
+	var host *string
+	if target, _, found, err := lossPlacement(session); err == nil && found {
+		switch locator := target.(type) {
+		case core.TargetLocatorSshBare:
+			host = &locator.Host
+		case core.TargetLocatorSshHostBare:
+			host = &locator.Host
+		}
+	}
+	if host == nil && session.MachineID != nil {
+		machine := session.MachineID.String()
+		host = &machine
+	}
+	hostText := ""
+	if host != nil {
+		hostText = " (" + *host + ")"
+	}
+	directory := "its checkout"
+	if path, ok := checkout.ProjectDirectory(); ok {
+		directory = path
+	}
+	return fmt.Sprintf("this session opens %s on an SSH host%s; %s", directory, hostText, reason)
 }
 
 // Plan a raw-to-workspace transition from an `OriginDelta` archive without
 // touching the (possibly retired or deleted) local checkout on disk.
 func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManifest *core.ArchiveManifest, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs plan_raw_to_workspace_from_origin_delta")
+	if len(archiveManifest.Repositories) != 1 {
+		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository archive")
+	}
+	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
 func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.RepositoryMetadata, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs plan_raw_to_workspace_from_metadata")
+	originDeltaOnly := metadata.OriginDelta != nil && !metadata.OriginDelta.HistoryCutoff
+	historyOnly := metadata.OriginDelta == nil && metadata.ReviewRefsMetadataOnly
+	if !originDeltaOnly && !historyOnly {
+		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
+	}
+	if metadata.Origin == "" {
+		return rawToWorkspaceConversion{}, errors.New("This raw session has no Git origin remote and can only be resumed on its original target.")
+	}
+	if metadata.CheckoutSubdirectory != nil {
+		return rawToWorkspaceConversion{}, errors.New("only a whole checkout can move into a target")
+	}
+	if err := core.ValidateNetworkURL(metadata.Origin); err != nil {
+		return rawToWorkspaceConversion{}, fmt.Errorf("archived origin %s is not a network Git URL that an isolated target can clone; resume this session on its original target: %w", core.RustDebugString(metadata.Origin), err)
+	}
+	// Older attached sessions may have neither an accepted project snapshot
+	// nor a reachable configured directory. The archive's network origin is
+	// the identity available after host loss; never inspect the missing path.
+	var project core.ProjectBundleSnapshot
+	if session.Project != nil {
+		project = *session.Project
+	} else {
+		var bundle core.ProjectBundle
+		if existing := session.ProjectBundle(config); existing != nil {
+			bundle = *existing
+		} else {
+			var local *string
+			if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
+				local = &directory
+			}
+			bundle = core.ProjectBundle{
+				PrimaryRepo: metadata.ID,
+				Repositories: []core.ProjectRepository{{
+					ID:           metadata.ID,
+					Github:       nil,
+					Local:        local,
+					Destination:  metadata.RelativeDestination,
+					GitRef:       nil,
+					MbxNamespace: nil,
+				}},
+			}
+		}
+		if len(bundle.Repositories) != 1 {
+			return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+		}
+		identity := core.RepositoryIdentityFromRemote(metadata.Origin)
+		if identity == nil {
+			return rawToWorkspaceConversion{}, errors.New("archived origin has no network identity")
+		}
+		project = core.ProjectBundleSnapshot{
+			Identities:       map[string]core.RepositoryIdentity{bundle.PrimaryRepo: identity},
+			Bundle:           bundle,
+			NetworkSources:   map[string]core.NetworkGitSource{},
+			PlainDirectories: nil,
+		}
+	}
+	if project.PrimaryIsPlainDirectory() {
+		return rawToWorkspaceConversion{}, errors.New("a directory project without a committed Git checkout cannot move into a target")
+	}
+	if len(project.Bundle.Repositories) != 1 {
+		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+	}
+	if _, err := project.Key(); err != nil {
+		return rawToWorkspaceConversion{}, err
+	}
+	var repository *core.ProjectRepository
+	for i := range project.Bundle.Repositories {
+		if project.Bundle.Repositories[i].ID == project.Bundle.PrimaryRepo {
+			repository = &project.Bundle.Repositories[i]
+			break
+		}
+	}
+	if repository == nil {
+		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
+	}
+	archiveSource := core.NetworkGitSource{
+		FetchURL: metadata.Origin,
+		PushURLs: metadata.PushURLs,
+	}
+	source := archiveSource
+	if repository.Github != nil {
+		configured, err := core.ResolveRepository(repository, executor)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
+		configuredID := core.RepositoryIdentityFromRemote(configured.FetchURL)
+		archiveID := core.RepositoryIdentityFromRemote(archiveSource.FetchURL)
+		if configuredID != nil && configuredID == archiveID {
+			source = configured
+		}
+	}
+	var retire *core.ManagedWorktree
+	if worktree := session.ManagedWorktree; worktree != nil {
+		exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
+		if exists {
+			cloned := *worktree
+			retire = &cloned
+		}
+	}
+	checkout := metadata.RelativeDestination
+	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
+		checkout = directory
+	}
+	return rawToWorkspaceConversion{
+		checkout:     checkout,
+		repositoryID: repository.ID,
+		destination:  repository.Destination,
+		project:      project,
+		source:       source,
+		retire:       retire,
+	}, nil
 }
 
 // Resolve a history-only mirror's recorded network source without probing its checkout.
 func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, repositoryID string) (core.NetworkGitSource, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs history_only_mirror_source")
+	bundle := session.ProjectBundle(config)
+	if bundle == nil {
+		return core.NetworkGitSource{}, false, errors.New("session bundle is missing")
+	}
+	var repository *core.ProjectRepository
+	for i := range bundle.Repositories {
+		if bundle.Repositories[i].ID == repositoryID {
+			repository = &bundle.Repositories[i]
+			break
+		}
+	}
+	if repository == nil {
+		return core.NetworkGitSource{}, false, errors.New("session repository is missing")
+	}
+	if session.Project != nil {
+		if source, ok := session.Project.NetworkSources[repository.ID]; ok {
+			return source, true, nil
+		}
+	}
+	if repository.Github != nil {
+		source, err := core.ResolveRepository(repository, core.ProcessExecutor{})
+		if err != nil {
+			return core.NetworkGitSource{}, false, err
+		}
+		return source, true, nil
+	}
+	return core.NetworkGitSource{}, false, nil
 }
 
 // Plan a fresh workspace from the recorded origin of a history-only mirror.
 func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs plan_raw_history_only_mirror")
+	const lostCheckout = "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+	bundle := session.ProjectBundle(config)
+	if bundle == nil {
+		return rawToWorkspaceConversion{}, errors.New(lostCheckout)
+	}
+	if len(bundle.Repositories) != 1 {
+		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+	}
+	var repository *core.ProjectRepository
+	for i := range bundle.Repositories {
+		if bundle.Repositories[i].ID == bundle.PrimaryRepo {
+			repository = &bundle.Repositories[i]
+			break
+		}
+	}
+	if repository == nil {
+		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
+	}
+	source, found, err := historyOnlyMirrorSource(session, config, repository.ID)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
+	}
+	if !found {
+		return rawToWorkspaceConversion{}, errors.New(lostCheckout)
+	}
+	if checkpoint.OriginContainsCredentials(source.FetchURL) {
+		return rawToWorkspaceConversion{}, errors.New("recorded origin contains credentials")
+	}
+	metadata := core.RepositoryMetadata{
+		ID:                     repository.ID,
+		RelativeDestination:    repository.Destination,
+		CheckoutSubdirectory:   nil,
+		Origin:                 source.FetchURL,
+		PushURLs:               source.PushURLs,
+		RemoteWorkspace:        false,
+		PlainDirectory:         false,
+		BaseCommit:             "",
+		HeadCommit:             "",
+		Branch:                 nil,
+		ReviewRefsMetadataOnly: true,
+		ReviewBaselineRef:      nil,
+		SavedRefs:              nil,
+		StashStack:             nil,
+		GitOperation:           nil,
+		OriginDelta:            nil,
+	}
+	return planRawToWorkspaceFromMetadata(session, &metadata, config, executor)
 }
 
 // Resolve a raw session's accepted project and plan its checkout transition.
 // Reads Git; changes neither the record nor configuration.
 func planRawToWorkspaceForSession(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs plan_raw_to_workspace_for_session")
+	project, err := acceptedProjectSnapshot(session, config, executor)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
+	}
+	return planRawToWorkspaceWithCheckout(checkout, &project, executor)
 }
 
 func acceptedProjectSnapshot(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (core.ProjectBundleSnapshot, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs accepted_project_snapshot")
+	if session.Project != nil {
+		return *session.Project, nil
+	}
+	bundle := session.ProjectBundle(config)
+	if bundle == nil {
+		return core.ProjectBundleSnapshot{}, errors.New("raw session has no accepted project bundle")
+	}
+	return mjimport.Snapshot(bundle, executor, false)
 }
 
 func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.ProjectBundleSnapshot, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs plan_raw_to_workspace_with_checkout")
+	projectDirectory, ok := checkout.ProjectDirectory()
+	if !ok {
+		return rawToWorkspaceConversion{}, errors.New("a raw session has no project directory")
+	}
+	// A plain folder has no repository to clone from and no commits to carry,
+	// so it cannot become a bundle workspace. Say so instead of letting Git
+	// answer for a checkout that does not exist.
+	if project.PrimaryIsPlainDirectory() {
+		return rawToWorkspaceConversion{}, fmt.Errorf("%s is a directory project without a committed Git checkout, so it cannot move into a target", projectDirectory)
+	}
+	// The checkpoint describes the session's directory as if it were the
+	// repository root, so only a whole checkout can move. Each branch checks
+	// this against paths from one domain: the record's own paths for a managed
+	// worktree, Git's canonical paths for an inspected checkout — the record
+	// may reach the same checkout through a symlink (macOS temp directories).
+	var checkoutPath string
+	var sourceRepository string
+	var retire *core.ManagedWorktree
+	switch resolved := checkout.(type) {
+	case core.CheckoutManagedWorktree:
+		worktree := resolved.Worktree
+		if !core.HostPathEqual(worktree.WorktreeRoot, projectDirectory) {
+			return rawToWorkspaceConversion{}, fmt.Errorf("%s is a subdirectory of its checkout; only a whole checkout can move into a target", projectDirectory)
+		}
+		repository, err := core.CanonicalRepository(worktree.SourceRepository)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
+		checkoutPath = worktree.WorktreeRoot
+		sourceRepository = repository
+		cloned := *worktree
+		retire = &cloned
+	case core.CheckoutAttached, core.CheckoutBorrowed:
+		inspection, err := inspectRawProject(executor, core.ManagedWorktreeTargetLocal{}, projectDirectory)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
+		if !core.HostPathEqual(inspection.sourceProjectDirectory, inspection.sourceRepository) {
+			return rawToWorkspaceConversion{}, fmt.Errorf("%s is a subdirectory of its checkout; only a whole checkout can move into a target", projectDirectory)
+		}
+		repository, err := core.CanonicalRepository(inspection.sourceRepository)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
+		checkoutPath = inspection.sourceProjectDirectory
+		sourceRepository = repository
+	case core.CheckoutManagedWorkspace:
+		return rawToWorkspaceConversion{}, errors.New("a bundle workspace cannot be converted as a raw checkout")
+	default:
+		return rawToWorkspaceConversion{}, fmt.Errorf("unknown checkout %T", checkout)
+	}
+	if len(project.Bundle.Repositories) != 1 {
+		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+	}
+	if _, err := project.Key(); err != nil {
+		return rawToWorkspaceConversion{}, err
+	}
+	var repository *core.ProjectRepository
+	for i := range project.Bundle.Repositories {
+		if project.Bundle.Repositories[i].ID == project.Bundle.PrimaryRepo {
+			repository = &project.Bundle.Repositories[i]
+			break
+		}
+	}
+	if repository == nil {
+		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
+	}
+	var source core.NetworkGitSource
+	var err error
+	if repository.Github != nil {
+		source, err = core.ResolveRepository(repository, executor)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
+	} else {
+		source, err = core.ResolveLocalRepository(checkoutPath, executor)
+		if err != nil {
+			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
+		}
+	}
+	sourceIdentity := core.RepositoryIdentityFromRemote(source.FetchURL)
+	if sourceIdentity == nil {
+		return rawToWorkspaceConversion{}, errors.New("resolved checkout source has no repository identity")
+	}
+	acceptedIdentity, ok := project.Identities[repository.ID]
+	if !ok {
+		return rawToWorkspaceConversion{}, errors.New("accepted project repository identity is missing")
+	}
+	local, isLocal := acceptedIdentity.(core.RepositoryIdentityLocal)
+	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
+		return rawToWorkspaceConversion{}, fmt.Errorf("resolved checkout source does not match repository %s in the accepted bundle", core.RustDebugString(repository.ID))
+	}
+	return rawToWorkspaceConversion{
+		checkout:     checkoutPath,
+		repositoryID: repository.ID,
+		destination:  repository.Destination,
+		project:      *project,
+		source:       source,
+		retire:       retire,
+	}, nil
 }
 
 type legacyRawConversionSnapshot struct {
@@ -272,30 +1553,206 @@ type legacyRawConversionSnapshot struct {
 	packDir        string
 }
 
+// cleanup removes the temporary directory that holds the snapshot's pack.
+// Rust removes it when the snapshot is dropped, so whoever is done with the
+// snapshot calls this once.
+func (s *legacyRawConversionSnapshot) cleanup() error {
+	if s.packDir == "" {
+		return nil
+	}
+	err := os.RemoveAll(s.packDir)
+	s.packDir = ""
+	return err
+}
+
 // Capture an untouched legacy raw checkout using Milestone 1's
 // `capture_workspace_snapshot` (`CheckoutOwnership::Raw { launch: None }`,
 // `UntrackedConsent::Any`). Returns the origin-delta `RepositorySnapshot`
 // (whose pack file lives in `_pack_dir`) and the list of untracked paths that
 // remain in the untouched raw checkout for the resume notice.
-func captureLegacyRawCheckoutSnapshot(checkout string, repositoryID string, source *core.NetworkGitSource, destination string, git checkpoint.GitCommandRunner) (legacyRawConversionSnapshot, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs capture_legacy_raw_checkout_snapshot")
+func captureLegacyRawCheckoutSnapshot(checkoutPath string, repositoryID string, source *core.NetworkGitSource, destination string, git checkpoint.GitCommandRunner) (legacyRawConversionSnapshot, error) {
+	packDir, err := os.MkdirTemp("", ".tmp*")
+	if err != nil {
+		return legacyRawConversionSnapshot{}, fmt.Errorf("create temporary directory for raw snapshot: %w", err)
+	}
+	result, err := captureLegacyRawCheckoutSnapshotIn(packDir, checkoutPath, repositoryID, source, destination, git)
+	if err != nil {
+		if removeErr := os.RemoveAll(packDir); removeErr != nil {
+			return legacyRawConversionSnapshot{}, errors.Join(err, removeErr)
+		}
+		return legacyRawConversionSnapshot{}, err
+	}
+	return result, nil
+}
+
+func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, repositoryID string, source *core.NetworkGitSource, destination string, git checkpoint.GitCommandRunner) (legacyRawConversionSnapshot, error) {
+	packPath := filepath.Join(packDir, repositoryID+".pack")
+	origin := source.FetchURL
+	repoInput := checkpoint.RepositoryInput{
+		ID:             repositoryID,
+		Checkout:       checkoutPath,
+		Ownership:      checkpoint.CheckoutOwnershipRaw(nil),
+		OriginOverride: &origin,
+		PackPath:       packPath,
+		Exclusions:     checkpoint.ExclusionSource{Kind: checkpoint.ExclusionSourceRemote, Remote: source.FetchURL},
+		KeepDir:        nil,
+	}
+	inputs := []checkpoint.RepositoryInput{repoInput}
+
+	inventory, err := checkpoint.SessionInventory(git, inputs)
+	if err != nil {
+		return legacyRawConversionSnapshot{}, fmt.Errorf("inspect untracked files in %s: %w", checkoutPath, err)
+	}
+	var untrackedPaths []string
+	if repository, ok := inventory[repositoryID]; ok {
+		for _, item := range repository.Untracked {
+			untrackedPaths = append(untrackedPaths, item.Path)
+		}
+	}
+	slices.SortFunc(untrackedPaths, core.ComparePaths)
+
+	consent := checkpoint.SessionCaptureConsent{Repositories: map[string]core.CaptureConsent{
+		repositoryID: {
+			MoveKeep:   nil,
+			Untracked:  core.UntrackedConsent{Kind: core.ConsentAny},
+			Operations: core.OperationConsent{Kind: core.ConsentNone},
+		},
+	}}
+	captured, err := checkpoint.CaptureSessionSnapshot(git, inputs, consent)
+	if err != nil {
+		return legacyRawConversionSnapshot{}, fmt.Errorf("capture raw checkout snapshot at %s: %w", checkoutPath, err)
+	}
+	snapshot, ok := captured.Repositories[repositoryID]
+	if !ok {
+		return legacyRawConversionSnapshot{}, errors.New("raw checkout snapshot missing captured repository")
+	}
+
+	redactedOrigin, err := checkpoint.RedactOriginCredentials(source.FetchURL)
+	if err != nil {
+		return legacyRawConversionSnapshot{}, err
+	}
+	var branch *string
+	if snapshot.Metadata.Head.Kind == core.SnapshotHeadBranch {
+		name := snapshot.Metadata.Head.Name
+		branch = &name
+	}
+	headCommit := snapshot.Metadata.Head.Commit
+	originDelta := snapshot.Metadata
+	repository := checkpoint.RepositorySnapshot{
+		OriginDeltaPack: snapshot.Pack,
+		Metadata: core.RepositoryMetadata{
+			ID:                     repositoryID,
+			RelativeDestination:    destination,
+			CheckoutSubdirectory:   nil,
+			Origin:                 redactedOrigin,
+			PushURLs:               []string{},
+			RemoteWorkspace:        false,
+			PlainDirectory:         false,
+			BaseCommit:             "",
+			HeadCommit:             headCommit,
+			Branch:                 branch,
+			ReviewRefsMetadataOnly: false,
+			ReviewBaselineRef:      nil,
+			SavedRefs:              nil,
+			StashStack:             []core.SavedStashEntry{},
+			GitOperation:           nil,
+			OriginDelta:            &originDelta,
+		},
+		CommittedBundle:   []byte{},
+		StagedPatch:       []byte{},
+		UnstagedPatch:     []byte{},
+		UntrackedTar:      []byte{},
+		OperationPayloads: nil,
+		LinkedWorktrees:   []checkpoint.LinkedWorktreeSnapshot{},
+	}
+	return legacyRawConversionSnapshot{
+		repository:     repository,
+		untrackedPaths: untrackedPaths,
+		packDir:        packDir,
+	}, nil
 }
 
 func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor) (core.RawConversionPreview, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs raw_conversion_preview_with_checkout")
+	checkoutPath := conversion.checkout
+	// A dirty submodule cannot be captured, so say so now rather than failing
+	// after the session has been stopped.
+	git := executorGitLocal(executor)
+	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	defaultBranch, err := core.DefaultBranch(&conversion.source, executor)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	position, err := readCheckoutPosition(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath, false)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	unpushedCommits, err := unpushedCommitCount(executor, checkoutPath)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	// A raw session has no container, so the move builds it one and the
+	// checkout lands in the per-session workspace this preview names. A session
+	// that predates per-session workspaces and still records none keeps the
+	// shared one only if it already has a container, which a raw session never
+	// does.
+	var containerWorkspace string
+	if session.ContainerWorkspace != nil {
+		containerWorkspace = *session.ContainerWorkspace
+	} else {
+		containerWorkspace, err = core.NewContainerWorkspace(session.ID)
+		if err != nil {
+			return core.RawConversionPreview{}, err
+		}
+	}
+	untracked, err := untrackedBytes(executor, checkoutPath)
+	if err != nil {
+		return core.RawConversionPreview{}, err
+	}
+	return core.RawConversionPreview{
+		Checkout:             checkoutPath,
+		Destination:          core.Join(containerWorkspace, conversion.destination),
+		Branch:               position.branch,
+		FetchURL:             conversion.source.FetchURL,
+		PushURLs:             slices.Clone(conversion.source.PushURLs),
+		DefaultBranch:        defaultBranch,
+		UnpushedCommits:      unpushedCommits,
+		StagedFiles:          dirty.stagedFiles,
+		UnstagedFiles:        dirty.unstagedFiles,
+		UntrackedFiles:       dirty.untrackedFiles,
+		UntrackedBytes:       untracked,
+		HostCheckoutRetained: conversion.retire == nil,
+		CaptureDescription:   nil,
+	}, nil
 }
 
 // The conversion snapshot carries each gitlink as the commit it points to,
 // so uncommitted work in a submodule would not arrive. A gitlink with no
 // `.gitmodules` entry never blocks the move; it is logged because its files
 // stay behind.
-func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkout string) error {
-	panic("unported: mj-controller/src/controller/worktree.rs reject_dirty_submodules_for_move")
+func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath string) error {
+	inspection, err := checkpoint.InspectSubmodules(git, checkoutPath)
+	if err != nil {
+		return fmt.Errorf("checkout %s: %w", checkoutPath, err)
+	}
+	for _, gitlink := range inspection.Unregistered {
+		slog.Warn("gitlink has no .gitmodules entry; the move carries the commit it points to, not its files",
+			"checkout", checkoutPath, "gitlink", gitlink)
+	}
+	if dirty, ok := inspection.DirtySummary(); ok {
+		return fmt.Errorf("%s: %s, which cannot move into a target; commit or stash them first", checkoutPath, dirty)
+	}
+	return nil
 }
 
 // Runs checkpoint Git policy through the owning command executor, retaining
 // cancellation and the source target's filesystem namespace.
-type executorGit[E any] struct {
+type executorGit[E core.CommandExecutor] struct {
 	executor E
 	location executorGitLocation
 }
@@ -313,33 +1770,172 @@ func (executorGitLocationLocal) isExecutorGitLocation()   {}
 func (executorGitLocationSession) isExecutorGitLocation() {}
 
 // Rust: `ExecutorGit::local`.
-func executorGitLocal[E any](executor E) executorGit[E] {
-	panic("unported: mj-controller/src/controller/worktree.rs ExecutorGit::local")
+func executorGitLocal[E core.CommandExecutor](executor E) executorGit[E] {
+	return executorGit[E]{executor: executor, location: executorGitLocationLocal{}}
 }
 
 // Rust: `ExecutorGit::for_session`.
-func executorGitForSession[E any](executor E, backend *core.TargetsTargetLocator, id string) executorGit[E] {
-	panic("unported: mj-controller/src/controller/worktree.rs ExecutorGit::for_session")
+func executorGitForSession[E core.CommandExecutor](executor E, backend *core.TargetsTargetLocator, id string) executorGit[E] {
+	return executorGit[E]{executor: executor, location: executorGitLocationSession{backend: backend, id: id}}
 }
 
 // Rust: `GitCommandRunner::run`.
 func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs ExecutorGit::run")
+	_, local := e.location.(executorGitLocationLocal)
+	if !local && (len(command.Stdin) != 0 || len(command.Env) != 0) {
+		return checkpoint.GitOutput{}, errors.New("a target Git command takes no standard input or extra environment")
+	}
+	environment := make([][2]string, 0, len(checkpoint.NonInteractiveGitEnv)+1)
+	for _, entry := range checkpoint.NonInteractiveGitEnv {
+		environment = append(environment, entry)
+	}
+	// Git on this computer inherits an operator's command exactly; Git on
+	// a target receives it as text.
+	runsHere := local
+	if session, ok := e.location.(executorGitLocationSession); ok {
+		runsHere = session.backend.Kind == core.TargetsTargetLocatorLocalBare
+	}
+	if runsHere {
+		if sshCommand, ok := core.LocalGitSSHCommand(); ok {
+			environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
+		}
+	} else {
+		sshCommand, err := core.RemoteGitSSHCommand()
+		if err != nil {
+			return checkpoint.GitOutput{}, err
+		}
+		environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
+	}
+	args := append([]string{"git", "-C", repository}, command.Arguments...)
+	var spec core.CommandSpec
+	switch location := e.location.(type) {
+	case executorGitLocationLocal:
+		spec = core.NewCommandSpec("git", args[1:]).WithPurpose("inspect local Git checkout")
+		for _, entry := range environment {
+			spec.Env[entry[0]] = entry[1]
+		}
+		for _, entry := range command.Env {
+			if !utf8.ValidString(entry[0]) {
+				return checkpoint.GitOutput{}, errors.New("Git environment name is not UTF-8")
+			}
+			if !utf8.ValidString(entry[1]) {
+				return checkpoint.GitOutput{}, errors.New("Git environment value is not UTF-8")
+			}
+			spec.Env[entry[0]] = entry[1]
+		}
+		if len(command.Stdin) != 0 {
+			spec = spec.WithSensitiveStdin(slices.Clone(command.Stdin))
+		}
+	case executorGitLocationSession:
+		if location.backend.Kind == core.TargetsTargetLocatorLocalBare {
+			built, err := core.CommandOnLocator(
+				core.SshTrafficClassControl,
+				location.backend,
+				location.id,
+				args,
+				"inspect source checkout base",
+			)
+			if err != nil {
+				return checkpoint.GitOutput{}, err
+			}
+			if built.Env == nil {
+				built.Env = map[string]string{}
+			}
+			for _, entry := range environment {
+				built.Env[entry[0]] = entry[1]
+			}
+			spec = built
+		} else {
+			// Environment belongs to Git on the target, not to the local
+			// SSH/container transport process.
+			remote := []string{"env"}
+			for _, entry := range environment {
+				remote = append(remote, entry[0]+"="+entry[1])
+			}
+			remote = append(remote, args...)
+			built, err := core.CommandOnLocator(
+				core.SshTrafficClassControl,
+				location.backend,
+				location.id,
+				remote,
+				"inspect source checkout base",
+			)
+			if err != nil {
+				return checkpoint.GitOutput{}, err
+			}
+			spec = built
+		}
+	}
+	output, err := e.executor.Execute(&spec)
+	if err != nil {
+		return checkpoint.GitOutput{}, err
+	}
+	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
 }
 
 // Commits the conversion archive has to carry. A checkout whose origin refs
 // are missing even after a repair fetch reports nothing rather than counting
 // its entire history as unpushed.
-func unpushedCommitCount(executor core.CommandExecutor, checkout string) (uint64, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs unpushed_commit_count")
+func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
+	available, err := originRefsAvailable(executor, checkoutPath)
+	if err != nil {
+		return 0, err
+	}
+	if !available {
+		return 0, nil
+	}
+	counted, err := managedGitStdout(
+		executor,
+		core.ManagedWorktreeTargetLocal{},
+		checkoutPath,
+		[]string{"rev-list", "--count", "HEAD", "--not", "--remotes=origin"},
+		"count commits outside origin",
+	)
+	if err != nil {
+		return 0, err
+	}
+	count, err := strconv.ParseUint(strings.TrimSpace(counted), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse the commit count %s: %w", core.RustDebugString(counted), err)
+	}
+	return count, nil
 }
 
-func originRefsAvailable(executor core.CommandExecutor, checkout string) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs origin_refs_available")
+func originRefsAvailable(executor core.CommandExecutor, checkoutPath string) (bool, error) {
+	listed, err := originRefsListed(executor, checkoutPath)
+	if err != nil {
+		return false, err
+	}
+	if listed {
+		return true, nil
+	}
+	// A checkout that has never fetched has no origin refs yet. Try once; a
+	// remote that cannot be reached leaves the count unreported, not failed.
+	fetch := managedNetworkGitCommand(
+		core.SshTrafficClassBulk,
+		core.ManagedWorktreeTargetLocal{},
+		checkoutPath,
+		[]string{"fetch", "origin"},
+		"fetch origin refs",
+	)
+	if _, err := executor.Execute(&fetch); err != nil {
+		return false, err
+	}
+	return originRefsListed(executor, checkoutPath)
 }
 
-func originRefsListed(executor core.CommandExecutor, checkout string) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs origin_refs_listed")
+func originRefsListed(executor core.CommandExecutor, checkoutPath string) (bool, error) {
+	refs, err := managedGitStdout(
+		executor,
+		core.ManagedWorktreeTargetLocal{},
+		checkoutPath,
+		[]string{"for-each-ref", "--format=%(objectname)", "refs/remotes/origin"},
+		"list origin refs",
+	)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(refs) != "", nil
 }
 
 // Rust derives: Debug, Default, Clone, Copy, PartialEq, Eq
@@ -349,17 +1945,100 @@ type dirtyFileCounts struct {
 	untrackedFiles uint64
 }
 
+// splitNonEmptyNUL is Rust's `bytes.split(|byte| *byte == 0).filter(|record| !record.is_empty())`.
+func splitNonEmptyNUL(data []byte) [][]byte {
+	var records [][]byte
+	start := 0
+	for i := 0; i <= len(data); i++ {
+		if i == len(data) || data[i] == 0 {
+			if i > start {
+				records = append(records, data[start:i])
+			}
+			start = i + 1
+		}
+	}
+	return records
+}
+
 // Count what `git status` reports, one entry per path. A rename's second
 // record names the original path, so it is consumed rather than counted.
-func worktreeDirtyFileCounts(executor core.CommandExecutor, checkout string) (dirtyFileCounts, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs dirty_file_counts")
+func worktreeDirtyFileCounts(executor core.CommandExecutor, checkoutPath string) (dirtyFileCounts, error) {
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		core.ManagedWorktreeTargetLocal{},
+		checkoutPath,
+		[]string{"status", "--porcelain=v1", "-z"},
+		"read checkout status",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return dirtyFileCounts{}, err
+	}
+	if output.Status != 0 {
+		return dirtyFileCounts{}, fmt.Errorf("read checkout status failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	var counts dirtyFileCounts
+	records := splitNonEmptyNUL(output.Stdout)
+	for i := 0; i < len(records); i++ {
+		record := records[i]
+		if len(record) < 2 {
+			return dirtyFileCounts{}, errors.New("git status produced a record shorter than its status field")
+		}
+		index, worktree := record[0], record[1]
+		if index == '?' && worktree == '?' {
+			counts.untrackedFiles++
+			continue
+		}
+		if index != ' ' && index != '?' {
+			counts.stagedFiles++
+		}
+		if worktree != ' ' && worktree != '?' {
+			counts.unstagedFiles++
+		}
+		if index == 'R' || index == 'C' || worktree == 'R' || worktree == 'C' {
+			i++
+		}
+	}
+	return counts, nil
 }
 
 // How much untracked content the conversion archive has to carry. `git status`
 // collapses an untracked directory into one entry, so the bytes come from the
 // file list instead.
-func untrackedBytes(executor core.CommandExecutor, checkout string) (uint64, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs untracked_bytes")
+func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		core.ManagedWorktreeTargetLocal{},
+		checkoutPath,
+		[]string{"ls-files", "--others", "--exclude-standard", "-z"},
+		"list untracked files",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return 0, err
+	}
+	if output.Status != 0 {
+		return 0, fmt.Errorf("list untracked files failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	var total uint64
+	for _, record := range splitNonEmptyNUL(output.Stdout) {
+		relative, err := core.FromGitBytes(record)
+		if err != nil {
+			return 0, err
+		}
+		path := filepath.Join(checkoutPath, relative)
+		// Do not follow links, and tolerate a file the agent removed between
+		// the listing and this read.
+		info, err := os.Lstat(path)
+		switch {
+		case err == nil:
+			total += uint64(info.Size())
+		case errors.Is(err, os.ErrNotExist):
+		default:
+			return 0, fmt.Errorf("measure %s: %w", path, err)
+		}
+	}
+	return total, nil
 }
 
 // Where a checkout stands: its head commit and, unless detached, its branch.
@@ -369,7 +2048,46 @@ type checkoutPosition struct {
 }
 
 func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, fullBranchRef bool) (checkoutPosition, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs read_checkout_position")
+	headCommit, err := managedGitStdout(
+		executor,
+		target,
+		directory,
+		[]string{"rev-parse", "HEAD"},
+		"resolve checkout head commit",
+	)
+	if err != nil {
+		return checkoutPosition{}, err
+	}
+	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
+	if fullBranchRef {
+		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
+	}
+	branchCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		directory,
+		branchArgs,
+		"resolve checkout branch",
+	)
+	branchOutput, err := executor.Execute(&branchCommand)
+	if err != nil {
+		return checkoutPosition{}, err
+	}
+	var branch *string
+	switch branchOutput.Status {
+	case 0:
+		text, err := stringFromUTF8(branchOutput.Stdout)
+		if err != nil {
+			return checkoutPosition{}, fmt.Errorf("checkout branch was not UTF-8: %w", err)
+		}
+		trimmed := strings.TrimSpace(text)
+		branch = &trimmed
+	// A detached head reports no branch rather than failing.
+	case 1, 128:
+	default:
+		return checkoutPosition{}, fmt.Errorf("resolve checkout branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+	}
+	return checkoutPosition{headCommit: headCommit, branch: branch}, nil
 }
 
 // The commit the session branch was created at, as the base for diffs and
@@ -378,11 +2096,73 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 // in mj-checkpoint. A reflog that has expired leaves only the live head,
 // which yields an empty bundle rather than a failed checkpoint.
 func managedWorktreeBaseCommit(worktree *core.ManagedWorktree, executor core.CommandExecutor) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_worktree_base_commit")
+	if worktree.BaseCommit != nil {
+		return *worktree.BaseCommit, nil
+	}
+	reference := "refs/heads/" + worktree.Branch
+	reflogCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"reflog", "show", "--format=%H", reference},
+		"read the session branch reflog",
+	)
+	reflogOutput, err := executor.Execute(&reflogCommand)
+	if err != nil {
+		return "", err
+	}
+	if reflogOutput.Status == 0 {
+		text, err := stringFromUTF8(reflogOutput.Stdout)
+		if err != nil {
+			return "", fmt.Errorf("the session branch reflog was not UTF-8: %w", err)
+		}
+		// The oldest entry is the branch's creation, so it is where the session
+		// started.
+		lines := rustLines(text)
+		for i := len(lines) - 1; i >= 0; i-- {
+			if strings.TrimSpace(lines[i]) != "" {
+				return strings.TrimSpace(lines[i]), nil
+			}
+		}
+	}
+	head, err := readCheckoutPosition(executor, worktree.Target, worktree.WorktreeRoot, false)
+	if err != nil {
+		return "", err
+	}
+	slog.Warn("the reflog for this session branch is gone, so its checkpoint bundle will carry no commits",
+		"branch", worktree.Branch)
+	return head.headCommit, nil
 }
 
 func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.Checkout, config *core.Config, projectDirectory string, fullBranchRef bool, executor core.CommandExecutor) (checkoutPosition, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs raw_checkout_position_with_checkout")
+	var target core.ManagedWorktreeTarget
+	switch effective := checkout.Effective().(type) {
+	case core.CheckoutManagedWorktree:
+		target = effective.Worktree.Target
+	case core.CheckoutAttached:
+		runtime, err := session.TargetRuntimeSettings(config)
+		if err != nil {
+			return checkoutPosition{}, err
+		}
+		switch connection := runtime.Connection.(type) {
+		case core.TargetConnectionLocal:
+			if runtime.Kind != "local-bare" {
+				return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
+			}
+			target = core.ManagedWorktreeTargetLocal{}
+		case core.TargetConnectionSsh:
+			if runtime.Kind != "ssh-bare" && runtime.Kind != "ssh-host-bare" {
+				return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
+			}
+			ssh := core.SshTargetFromSshConnection(&connection.SSH)
+			target = core.ManagedWorktreeTargetSsh{Destination: ssh.Destination, SSHArgs: ssh.SSHArgs}
+		default:
+			return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
+		}
+	default:
+		return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
+	}
+	return readCheckoutPosition(executor, target, projectDirectory, fullBranchRef)
 }
 
 // One conversation line for a raw session whose checkout moved on while the
@@ -391,11 +2171,30 @@ func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.
 //
 // This reports; it never reconciles. The working tree is the truth.
 func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMetadata, live *checkoutPosition) (string, bool) {
-	panic("unported: mj-controller/src/controller/worktree.rs raw_checkout_divergence_notice")
+	if recorded == nil {
+		return "", false
+	}
+	if recorded.HeadCommit == "" ||
+		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
+		return "", false
+	}
+	return fmt.Sprintf("The working tree at %s moved from %s to %s while this session was stopped.",
+		directory,
+		checkoutPositionText(recorded.HeadCommit, recorded.Branch),
+		checkoutPositionText(live.headCommit, live.branch),
+	), true
 }
 
 func checkoutPositionText(headCommit string, branch *string) string {
-	panic("unported: mj-controller/src/controller/worktree.rs checkout_position_text")
+	// `str::get(..12)` fails when byte 12 is not a character boundary.
+	short := headCommit
+	if len(headCommit) > 12 && utf8.RuneStart(headCommit[12]) {
+		short = headCommit[:12]
+	}
+	if branch != nil {
+		return short + " (" + *branch + ")"
+	}
+	return short + " (detached)"
 }
 
 // Everything [`inspect_raw_project`] asks of a remote project, in one SSH
@@ -413,7 +2212,93 @@ exit 0
 `
 
 func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs inspect_raw_project_over_ssh")
+	command := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		target,
+		"sh",
+		[]string{"-c", targets.ProbeHelperSh + rawProjectProbes, "mj-inspect-raw-project", selected},
+	).WithPurpose(inspectRawProjectOverSSHPurpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	// The script exits 0 whatever its probes did, so another status means the
+	// shell or the connection failed before the probes could speak.
+	if output.Status != 0 {
+		return rawProjectInspection{}, fmt.Errorf("%s failed with status %d: %s", inspectRawProjectOverSSHPurpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
+	stdout := func(name string, purpose string) (string, error) {
+		answer, err := inspectRawProjectOverSSHAnswer(probes, name, purpose)
+		if err != nil {
+			return "", err
+		}
+		return commandStdout(answer, purpose)
+	}
+	toplevel, err := stdout("toplevel", "resolve raw project repository root")
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	repository, err := gitOutputPath(target, toplevel)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	prefix, err := stdout("prefix", "resolve raw project relative directory")
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	gitDirText, err := stdout("git_dir", "resolve raw project Git directory")
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	gitDir, err := gitOutputPath(target, gitDirText)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	commonText, err := stdout("common_git_dir", "resolve raw project common Git directory")
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	resolvedCommon, err := core.ResolveGitPath(repository, commonText)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	commonGitDir, err := gitOutputPath(target, resolvedCommon)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	branch, err := inspectRawProjectOverSSHAnswer(probes, "branch", "resolve raw project branch")
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	namedBranch := false
+	switch branch.Status {
+	case 0:
+		text, err := stringFromUTF8(branch.Stdout)
+		if err != nil {
+			return rawProjectInspection{}, fmt.Errorf("raw project branch was not UTF-8: %w", err)
+		}
+		namedBranch = strings.TrimSpace(text) != ""
+	case 1, 128:
+	default:
+		return rawProjectInspection{}, fmt.Errorf("resolve raw project branch failed with status %d: %s", branch.Status, strings.TrimSpace(lossyText(branch.Stderr)))
+	}
+	var upstream *string
+	if namedBranch {
+		value, err := stdout("upstream", "resolve raw project upstream")
+		if err != nil {
+			return rawProjectInspection{}, err
+		}
+		if value != "" {
+			upstream = &value
+		}
+	}
+	return rawProjectInspection{
+		sourceProjectDirectory: core.Join(repository, prefix),
+		sourceRepository:       repository,
+		primaryCheckout:        gitDir == commonGitDir,
+		upstream:               upstream,
+	}, nil
 }
 
 // Nested in `inspect_raw_project_over_ssh` in Rust.
@@ -421,22 +2306,213 @@ const inspectRawProjectOverSSHPurpose = "inspect raw project Git state"
 
 // Nested in `inspect_raw_project_over_ssh` in Rust.
 func inspectRawProjectOverSSHAnswer(probes map[string]core.CommandOutput, name string, purpose string) (core.CommandOutput, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs inspect_raw_project_over_ssh::answer")
+	answer, ok := probes[name]
+	if !ok {
+		return core.CommandOutput{}, fmt.Errorf("%s returned no answer", purpose)
+	}
+	delete(probes, name)
+	return answer, nil
 }
 
 func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs inspect_raw_project")
+	if _, ssh := target.(core.ManagedWorktreeTargetSsh); ssh {
+		return inspectRawProjectOverSSH(executor, target, selected)
+	}
+	toplevel, err := managedGitStdout(
+		executor,
+		target,
+		selected,
+		[]string{"rev-parse", "--show-toplevel"},
+		"resolve raw project repository root",
+	)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	repository, err := gitOutputPath(target, toplevel)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	prefix, err := managedGitStdout(
+		executor,
+		target,
+		selected,
+		[]string{"rev-parse", "--show-prefix"},
+		"resolve raw project relative directory",
+	)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	gitDirText, err := managedGitStdout(
+		executor,
+		target,
+		selected,
+		[]string{"rev-parse", "--absolute-git-dir"},
+		"resolve raw project Git directory",
+	)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	gitDir, err := gitOutputPath(target, gitDirText)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	commonText, err := managedGitStdout(
+		executor,
+		target,
+		selected,
+		[]string{"rev-parse", "--path-format=absolute", "--git-common-dir"},
+		"resolve raw project common Git directory",
+	)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	resolvedCommon, err := core.ResolveGitPath(repository, commonText)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	commonGitDir, err := gitOutputPath(target, resolvedCommon)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	branchCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		selected,
+		[]string{"symbolic-ref", "--quiet", "--short", "HEAD"},
+		"resolve raw project branch",
+	)
+	branchOutput, err := executor.Execute(&branchCommand)
+	if err != nil {
+		return rawProjectInspection{}, err
+	}
+	var branch *string
+	switch branchOutput.Status {
+	case 0:
+		text, err := stringFromUTF8(branchOutput.Stdout)
+		if err != nil {
+			return rawProjectInspection{}, fmt.Errorf("raw project branch was not UTF-8: %w", err)
+		}
+		trimmed := strings.TrimSpace(text)
+		branch = &trimmed
+	case 1, 128:
+	default:
+		return rawProjectInspection{}, fmt.Errorf("resolve raw project branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+	}
+	var upstream *string
+	if branch != nil {
+		upstreamText, err := managedGitStdout(
+			executor,
+			target,
+			selected,
+			[]string{"for-each-ref", "--format=%(upstream:short)", "refs/heads/" + *branch},
+			"resolve raw project upstream",
+		)
+		if err != nil {
+			return rawProjectInspection{}, err
+		}
+		if upstreamText != "" {
+			upstream = &upstreamText
+		}
+	}
+	return rawProjectInspection{
+		sourceProjectDirectory: core.Join(repository, prefix),
+		sourceRepository:       repository,
+		primaryCheckout:        gitDir == commonGitDir,
+		upstream:               upstream,
+	}, nil
 }
 
 // Whether the checkout lives under its source repository, where the exclusion
 // of `.mj/clones/` belongs. A checkout built elsewhere (an export's scratch
 // directory) must leave the user's repository configuration alone.
 func managedCheckoutIsInsideSource(checkout *core.ManagedWorktree) bool {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_checkout_is_inside_source")
+	return core.PathStartsWith(checkout.WorktreeRoot, checkout.SourceRepository)
 }
 
 func ensureManagedWorktreeExcluded(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, kind core.ManagedCheckoutKind) error {
-	panic("unported: mj-controller/src/controller/worktree.rs ensure_managed_worktree_excluded")
+	path, entry := ".mj/worktrees/", "/.mj/worktrees/"
+	if kind == core.ManagedCheckoutKindClone {
+		path, entry = ".mj/clones/", "/.mj/clones/"
+	}
+	check := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		repository,
+		[]string{"check-ignore", "--quiet", "--no-index", "--", path},
+		"check managed worktree exclusion",
+	)
+	output, err := executor.Execute(&check)
+	if err != nil {
+		return err
+	}
+	switch output.Status {
+	case 0:
+		return nil
+	case 1:
+	default:
+		return fmt.Errorf("check managed worktree exclusion failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	excludeOutput, err := managedGitStdout(
+		executor,
+		target,
+		repository,
+		[]string{"rev-parse", "--path-format=absolute", "--git-path", "info/exclude"},
+		"resolve repository-local exclude file",
+	)
+	if err != nil {
+		return err
+	}
+	excludePath, err := core.ResolveGitPath(repository, excludeOutput)
+	if err != nil {
+		return err
+	}
+	switch target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		existing := ""
+		content, err := os.ReadFile(excludePath)
+		switch {
+		case err == nil:
+			existing, err = stringFromUTF8(content)
+			if err != nil {
+				return err
+			}
+		case errors.Is(err, os.ErrNotExist):
+		default:
+			return err
+		}
+		for _, line := range rustLines(existing) {
+			if strings.TrimSpace(line) == entry {
+				return nil
+			}
+		}
+		if parent, ok := core.HostPathParent(excludePath); ok {
+			if err := os.MkdirAll(parent, 0o777); err != nil {
+				return err
+			}
+		}
+		file, err := os.OpenFile(excludePath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", excludePath, err)
+		}
+		text := "# Mjolnir managed checkouts\n" + entry + "\n"
+		if existing != "" && !strings.HasSuffix(existing, "\n") {
+			text = "\n" + text
+		}
+		if _, err := file.WriteString(text); err != nil {
+			file.Close()
+			return err
+		}
+		return file.Close()
+	default:
+		command := targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			target,
+			"sh",
+			[]string{"-c", ensureManagedWorktreeExcludedScript, "hel-exclude", excludePath, entry},
+		).WithPurpose("update remote repository-local exclude file")
+		_, err := targets.ExecuteChecked(executor, command)
+		return err
+	}
 }
 
 // Nested in `ensure_managed_worktree_excluded` in Rust.
@@ -451,7 +2527,7 @@ if ! grep -Fqx "$entry" "$exclude"; then
 fi`
 
 func managedWorktreeCheckoutExists(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_worktree_checkout_exists")
+	return targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
 }
 
 // Whether a managed worktree's checkout holds work that removing it would
@@ -460,7 +2536,24 @@ func managedWorktreeCheckoutExists(executor core.CommandExecutor, worktree *core
 // This asks the session's own worktree the porcelain question
 // [`create_managed_worktree`] asks of the primary checkout.
 func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_worktree_checkout_is_dirty")
+	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	status, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.WorktreeRoot,
+		[]string{"status", "--porcelain=v1", "--untracked-files=all"},
+		"inspect managed worktree changes",
+	)
+	if err != nil {
+		return false, err
+	}
+	return status != "", nil
 }
 
 // Whether a new managed worktree needs the primary checkout to be clean.
@@ -477,7 +2570,71 @@ const (
 )
 
 func createManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement) error {
-	panic("unported: mj-controller/src/controller/worktree.rs create_managed_worktree")
+	if err := ensureManagedWorktreeExcluded(executor, worktree.Target, worktree.SourceRepository, worktree.Kind); err != nil {
+		return err
+	}
+	if worktree.Kind == core.ManagedCheckoutKindClone {
+		return createManagedClone(executor, worktree)
+	}
+	if requirement == primaryCheckoutRequirementClean {
+		status, err := managedGitStdout(
+			executor,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"status", "--porcelain=v1", "--untracked-files=all"},
+			"inspect primary checkout changes",
+		)
+		if err != nil {
+			return err
+		}
+		if status != "" {
+			lines := rustLines(status)
+			if len(lines) > 20 {
+				lines = lines[:20]
+			}
+			return fmt.Errorf("primary checkout has uncommitted changes; commit or stash them before creating a raw session worktree:\n  %s", strings.Join(lines, "\n  "))
+		}
+	}
+	parent, ok := core.HostPathParent(worktree.WorktreeRoot)
+	if !ok {
+		return errors.New("managed worktree root has no parent")
+	}
+	mkdir := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		"mkdir",
+		[]string{"-p", parent},
+	).WithPurpose("create managed worktree directory")
+	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+		return err
+	}
+	base := "HEAD"
+	if worktree.BaseCommit != nil {
+		base = *worktree.BaseCommit
+	}
+	add := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"worktree", "add", "-b", worktree.Branch, worktree.WorktreeRoot, base},
+		"create managed raw-session worktree",
+	)
+	if _, err := targets.ExecuteChecked(executor, add); err != nil {
+		return err
+	}
+	if upstream != nil {
+		setUpstream := managedGitCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			worktree.WorktreeRoot,
+			[]string{"branch", "--set-upstream-to", *upstream, worktree.Branch},
+			"set managed worktree branch upstream",
+		)
+		if _, err := targets.ExecuteChecked(executor, setUpstream); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type cloneSeedMode interface{ isCloneSeedMode() }
@@ -504,22 +2661,45 @@ func (cloneSeedModeRemoteSnapshot) isCloneSeedMode() {}
 
 // Rust: `CloneSeedMode::snapshot_object_format`.
 func cloneSeedModeSnapshotObjectFormat(self cloneSeedMode) (string, bool) {
-	panic("unported: mj-controller/src/controller/worktree.rs CloneSeedMode::snapshot_object_format")
+	switch mode := self.(type) {
+	case cloneSeedModeLocalSnapshot:
+		return mode.snapshot.Metadata.ObjectFormat, true
+	case cloneSeedModeRemoteSnapshot:
+		return mode.objectFormat, true
+	}
+	return "", false
 }
 
 // Rust: `CloneSeedMode::snapshot_origin_url`.
 func cloneSeedModeSnapshotOriginURL(self cloneSeedMode) (string, bool) {
-	panic("unported: mj-controller/src/controller/worktree.rs CloneSeedMode::snapshot_origin_url")
+	switch mode := self.(type) {
+	case cloneSeedModeLocalSnapshot:
+		if mode.snapshot.Metadata.OriginURL != nil {
+			return *mode.snapshot.Metadata.OriginURL, true
+		}
+	case cloneSeedModeRemoteSnapshot:
+		if mode.originURL != nil {
+			return *mode.originURL, true
+		}
+	}
+	return "", false
 }
 
 // Rust: `CloneSeedMode::local_snapshot`.
 func worktreeCloneSeedModeLocalSnapshot(self cloneSeedMode) (*checkpoint.WorkspaceSnapshot, checkpoint.GitCommandRunner, bool) {
-	panic("unported: mj-controller/src/controller/worktree.rs CloneSeedMode::local_snapshot")
+	if mode, ok := self.(cloneSeedModeLocalSnapshot); ok {
+		return mode.snapshot, mode.git, true
+	}
+	return nil, nil, false
 }
 
 // Rust: `CloneSeedMode::is_fresh_branch`.
 func cloneSeedModeIsFreshBranch(self cloneSeedMode) bool {
-	panic("unported: mj-controller/src/controller/worktree.rs CloneSeedMode::is_fresh_branch")
+	switch self.(type) {
+	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
+		return true
+	}
+	return false
 }
 
 type managedCloneRestoreOutcome interface{ isManagedCloneRestoreOutcome() }
@@ -536,52 +2716,602 @@ type managedCloneRestoreOutcomeSeededForRemoteRestore struct{}
 func (managedCloneRestoreOutcomeRestoredLocally) isManagedCloneRestoreOutcome()        {}
 func (managedCloneRestoreOutcomeSeededForRemoteRestore) isManagedCloneRestoreOutcome() {}
 
+// withExtension is Rust's `Path::with_extension`: the path with its file
+// name's extension replaced by (or extended with) extension. A path with no
+// file name is returned unchanged.
+func withExtension(path string, extension string) string {
+	name, ok := core.HostPathFileName(path)
+	if !ok {
+		return path
+	}
+	stem := name
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		stem = name[:dot]
+	}
+	trimmed := strings.TrimRight(path, "/")
+	if os.PathSeparator != '/' {
+		trimmed = strings.TrimRight(trimmed, string(os.PathSeparator))
+	}
+	return trimmed[:len(trimmed)-len(name)] + stem + "." + extension
+}
+
 // Move's keep stream arrives before the clone exists. Its sibling staging
 // path belongs to the same checkout and is reclaimed with it on rollback.
 func managedCloneMoveKeepStage(worktree *core.ManagedWorktree) string {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_clone_move_keep_stage")
+	return withExtension(worktree.WorktreeRoot, "move-keep")
 }
 
 func publishManagedCloneMoveKeep(worktree *core.ManagedWorktree, sessionID string) error {
-	panic("unported: mj-controller/src/controller/worktree.rs publish_managed_clone_move_keep")
+	checkoutPath := worktree.WorktreeRoot
+	keep, err := checkpoint.SessionKeepDir(checkoutPath, sessionID)
+	if err != nil {
+		return err
+	}
+	relative, ok := core.PathStripPrefix(keep, checkoutPath)
+	if !ok {
+		return fmt.Errorf("prefix not found")
+	}
+	parent, ok := core.HostPathParent(relative)
+	if !ok {
+		return errors.New("keep directory has no parent")
+	}
+	root, err := core.ConfinedDirOpenRoot(checkoutPath)
+	if err != nil {
+		return err
+	}
+	if root == nil {
+		return errors.New("restored clone is missing")
+	}
+	defer root.Close()
+	created, err := root.CreateDirAll(parent)
+	if err != nil {
+		return err
+	}
+	if err := created.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(managedCloneMoveKeepStage(worktree), keep); err != nil {
+		return fmt.Errorf("publish Move keep directory %s: %w", keep, err)
+	}
+	return nil
 }
 
 func createManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree) error {
-	panic("unported: mj-controller/src/controller/worktree.rs create_managed_clone")
+	_, err := createManagedCloneWithSnapshot(executor, checkout, cloneSeedModeFreshBranch{})
+	return err
 }
 
 func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *core.ManagedWorktree, mode cloneSeedMode) ([]string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs create_managed_clone_with_snapshot")
+	parent, ok := core.HostPathParent(checkout.WorktreeRoot)
+	if !ok {
+		return nil, errors.New("managed clone has no parent")
+	}
+	staging := withExtension(checkout.WorktreeRoot, "provisioning")
+	stagingExists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, staging)
+	if err != nil {
+		return nil, err
+	}
+	occupied := stagingExists
+	if !occupied {
+		occupied, err = targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.WorktreeRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if occupied {
+		return nil, fmt.Errorf("managed clone path is already occupied: %s", checkout.WorktreeRoot)
+	}
+	mkdir := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		"mkdir",
+		[]string{"-p", parent},
+	).WithPurpose("create managed clone parent")
+	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+		return nil, err
+	}
+	published := false
+	seedFromSource := true
+	if expectedObjectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
+		seedFromSource, err = targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.SourceRepository)
+		if err != nil {
+			return nil, err
+		}
+		if seedFromSource {
+			formatCommand := managedGitCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				checkout.SourceRepository,
+				[]string{"rev-parse", "--show-object-format"},
+				"check source repository object format before seeding clone",
+			)
+			output, err := executor.Execute(&formatCommand)
+			seedFromSource = err == nil && output.Status == 0 &&
+				strings.TrimSpace(lossyText(output.Stdout)) == expectedObjectFormat
+		}
+	}
+	create := func() ([]string, error) {
+		if seedFromSource {
+			clone := targets.ManagedTargetCommand(
+				core.SshTrafficClassBulk,
+				checkout.Target,
+				"git",
+				[]string{
+					"clone",
+					// `--local` is intentionally omitted: Git already
+					// hardlinks local objects by default and falls back to
+					// copying on EXDEV, while an explicit `--local` makes
+					// the EXDEV link attempt fatal for cross-device linked
+					// worktrees.
+					"--dissociate",
+					"--no-checkout",
+					"--",
+					checkout.SourceRepository,
+					staging,
+				},
+			).WithPurpose("seed independent managed clone")
+			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+				return nil, err
+			}
+			originCommand := managedGitCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				checkout.SourceRepository,
+				[]string{"config", "--get", "remote.origin.url"},
+				"read source origin URL",
+			)
+			origin, err := executor.Execute(&originCommand)
+			if err != nil {
+				return nil, err
+			}
+			removeOrigin := managedGitCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				staging,
+				[]string{"remote", "remove", "origin"},
+				"discard local seed as clone remote",
+			)
+			if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
+				return nil, err
+			}
+			switch origin.Status {
+			case 0:
+				url, err := stringFromUTF8(origin.Stdout)
+				if err != nil {
+					return nil, err
+				}
+				addOrigin := managedGitCommand(
+					core.SshTrafficClassControl,
+					checkout.Target,
+					staging,
+					[]string{"remote", "add", "origin", strings.TrimSpace(url)},
+					"set clone fetch and push remote",
+				)
+				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
+					return nil, err
+				}
+				if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
+					return nil, err
+				}
+				if err := copySourceOriginRefs(executor, checkout, staging); err != nil {
+					return nil, err
+				}
+			case 1:
+			default:
+				return nil, fmt.Errorf("read source origin URL failed with status %d: %s", origin.Status, strings.TrimSpace(lossyText(origin.Stderr)))
+			}
+			if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
+				return nil, err
+			}
+			if cloneSeedModeIsFreshBranch(mode) {
+				var start string
+				if _, freshHead := mode.(cloneSeedModeFreshHead); freshHead {
+					start = "HEAD"
+				} else {
+					if checkout.BaseCommit == nil {
+						return nil, errors.New("managed clone has no launch commit")
+					}
+					start = *checkout.BaseCommit
+				}
+				switchBranch := managedGitCommand(
+					core.SshTrafficClassControl,
+					checkout.Target,
+					staging,
+					[]string{"switch", "--no-track", "-C", checkout.Branch, start},
+					"select managed clone starting branch",
+				)
+				if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
+					return nil, err
+				}
+				if origin.Status == 0 {
+					remote := managedGitCommand(
+						core.SshTrafficClassControl,
+						checkout.Target,
+						staging,
+						[]string{"config", "--local", "branch." + checkout.Branch + ".remote", "origin"},
+						"set clone branch push remote",
+					)
+					if _, err := targets.ExecuteChecked(executor, remote); err != nil {
+						return nil, err
+					}
+					merge := managedGitCommand(
+						core.SshTrafficClassControl,
+						checkout.Target,
+						staging,
+						[]string{"config", "--local", "branch." + checkout.Branch + ".merge", "refs/heads/" + checkout.Branch},
+						"set clone branch tracking name",
+					)
+					if _, err := targets.ExecuteChecked(executor, merge); err != nil {
+						return nil, err
+					}
+				}
+			}
+		} else {
+			origin, ok := cloneSeedModeSnapshotOriginURL(mode)
+			if !ok {
+				return nil, errors.New("origin-seeded managed clone requires a snapshot origin URL")
+			}
+			clone := targets.ManagedTargetCommand(
+				core.SshTrafficClassBulk,
+				checkout.Target,
+				"git",
+				[]string{"clone", "--no-checkout", "--", origin, staging},
+			).WithPurpose("seed independent managed clone from origin")
+			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+				return nil, err
+			}
+		}
+		var notices []string
+		snapshot, git, local := worktreeCloneSeedModeLocalSnapshot(mode)
+		if local {
+			notices = slices.Clone(snapshot.Metadata.Notices)
+			// Restore runs Git fetches; keep them off the async workers.
+			restored, err := checkpoint.RestoreWorkspaceSnapshot(git, *snapshot, staging)
+			if err != nil {
+				return nil, err
+			}
+			notices = append(notices, restored...)
+		} else {
+			notices = []string{}
+		}
+		publish := targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			"mv",
+			[]string{"--", staging, checkout.WorktreeRoot},
+		).WithPurpose("publish managed clone checkout")
+		if _, err := targets.ExecuteChecked(executor, publish); err != nil {
+			return nil, err
+		}
+		published = true
+		if local {
+			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, checkout.WorktreeRoot); err != nil {
+				return nil, err
+			}
+		}
+		return notices, nil
+	}
+	notices, createErr := create()
+	cleanup := staging
+	if published {
+		cleanup = checkout.WorktreeRoot
+	}
+	if createErr != nil {
+		cleanupExists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, cleanup)
+		if err != nil {
+			return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
+		}
+		if cleanupExists {
+			remove := targets.ManagedTargetCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				"rm",
+				[]string{"-rf", "--", cleanup},
+			).WithPurpose("remove failed managed clone staging directory")
+			if _, err := targets.ExecuteChecked(executor, remove); err != nil {
+				return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
+			}
+		}
+		return nil, createErr
+	}
+	return notices, nil
 }
 
 func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	panic("unported: mj-controller/src/controller/worktree.rs copy_clone_push_configuration")
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		checkout.SourceRepository,
+		[]string{"config", "--local", "--get-all", "remote.origin.pushurl"},
+		"read source push destinations",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return err
+	}
+	switch output.Status {
+	case 0:
+		text, err := stringFromUTF8(output.Stdout)
+		if err != nil {
+			return err
+		}
+		for _, url := range rustLines(text) {
+			if url == "" {
+				continue
+			}
+			setURL := managedGitCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				staging,
+				[]string{"remote", "set-url", "--push", "--add", "origin", url},
+				"preserve clone push destination",
+			)
+			if _, err := targets.ExecuteChecked(executor, setURL); err != nil {
+				return err
+			}
+		}
+	case 1:
+	default:
+		return fmt.Errorf("read source push destinations failed with status %d", output.Status)
+	}
+	return nil
 }
 
 func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	panic("unported: mj-controller/src/controller/worktree.rs copy_source_origin_refs")
+	refs, err := managedGitStdout(
+		executor,
+		checkout.Target,
+		checkout.SourceRepository,
+		[]string{"for-each-ref", "--format=%(refname)", "refs/remotes/origin"},
+		"read cached origin branches",
+	)
+	if err != nil {
+		return err
+	}
+	sourceOnly := false
+	for _, name := range rustLines(refs) {
+		if name != "refs/remotes/origin/HEAD" {
+			sourceOnly = true
+			break
+		}
+	}
+	if sourceOnly {
+		// Dissociation copies objects reachable from the clone's own refs, not
+		// source-only remote refs whose objects live in an alternate store.
+		// Fetch their objects and refs together from the trusted local seed.
+		fetch := managedGitCommand(
+			core.SshTrafficClassBulk,
+			checkout.Target,
+			staging,
+			[]string{
+				"fetch",
+				"--no-write-fetch-head",
+				"--no-tags",
+				"--no-recurse-submodules",
+				"--",
+				checkout.SourceRepository,
+				"+refs/remotes/origin/*:refs/remotes/origin/*",
+				"^refs/remotes/origin/HEAD",
+			},
+			"preserve cached origin branches",
+		)
+		if _, err := targets.ExecuteChecked(executor, fetch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
+// removeDirectoryIfEmpty is Rust's `std::fs::remove_dir`, which leaves a
+// missing directory and a directory with something in it alone, and refuses
+// anything that is not a directory (`os.Remove` would delete a file).
+func removeDirectoryIfEmpty(directory string) error {
+	info, err := os.Lstat(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return &os.PathError{Op: "remove", Path: directory, Err: errNotADirectory}
+	}
+	if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
+		return err
+	}
+	return nil
+}
+
+var errNotADirectory = errors.New("not a directory")
+
 func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	panic("unported: mj-controller/src/controller/worktree.rs copy_clone_local_git_preferences")
+	listCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		checkout.SourceRepository,
+		[]string{"config", "--local", "--null", "--list"},
+		"read source Git preferences",
+	)
+	config, err := executor.Execute(&listCommand)
+	if err != nil {
+		return err
+	}
+	if config.Status != 0 {
+		return fmt.Errorf("read source Git preferences failed with status %d", config.Status)
+	}
+	for _, entry := range splitNonEmptyNUL(config.Stdout) {
+		split := slices.Index(entry, '\n')
+		if split < 0 {
+			return errors.New("source Git configuration contains a malformed entry")
+		}
+		key, err := stringFromUTF8(entry[:split])
+		if err != nil {
+			return err
+		}
+		if !cloneLocalPreference(key) {
+			continue
+		}
+		value, err := stringFromUTF8(entry[split+1:])
+		if err != nil {
+			return err
+		}
+		add := managedGitCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			staging,
+			[]string{"config", "--local", "--add", key, value},
+			"preserve Git identity and local preferences",
+		)
+		if _, err := targets.ExecuteChecked(executor, add); err != nil {
+			return err
+		}
+	}
+	sourceExcludeOutput, err := managedGitStdout(
+		executor,
+		checkout.Target,
+		checkout.SourceRepository,
+		[]string{"rev-parse", "--path-format=absolute", "--git-path", "info/exclude"},
+		"locate source Git exclusions",
+	)
+	if err != nil {
+		return err
+	}
+	sourceExclude, err := core.ResolveGitPath(checkout.SourceRepository, sourceExcludeOutput)
+	if err != nil {
+		return err
+	}
+	exists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, sourceExclude)
+	if err != nil {
+		return err
+	}
+	if exists {
+		cloneExcludeOutput, err := managedGitStdout(
+			executor,
+			checkout.Target,
+			staging,
+			[]string{"rev-parse", "--path-format=absolute", "--git-path", "info/exclude"},
+			"locate clone Git exclusions",
+		)
+		if err != nil {
+			return err
+		}
+		cloneExclude, err := core.ResolveGitPath(staging, cloneExcludeOutput)
+		if err != nil {
+			return err
+		}
+		copyCommand := targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			"cp",
+			[]string{"--", sourceExclude, cloneExclude},
+		).WithPurpose("preserve source Git exclusions")
+		if _, err := targets.ExecuteChecked(executor, copyCommand); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func cloneLocalPreference(key string) bool {
-	panic("unported: mj-controller/src/controller/worktree.rs clone_local_preference")
+	for _, prefix := range []string{"user.", "commit.", "gpg.", "credential.", "url.", "push."} {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	switch key {
+	case "core.hookspath", "core.excludesfile", "core.attributesfile", "core.sshcommand":
+		return true
+	}
+	return false
+}
+
+// sourceRepositoryHoldsGit is whether `source_repository` exists on the
+// target and is a Git repository: the question that decides whether the
+// clone exclusion can still be written there. A failing probe command
+// answers no, as Rust's `is_ok_and` does.
+func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
+	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
+	if err != nil || !exists {
+		return false, err
+	}
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"rev-parse", "--git-dir"},
+		"check whether source repository is a Git repository",
+	)
+	output, err := executor.Execute(&command)
+	return err == nil && output.Status == 0, nil
 }
 
 // Recreate a retired checkout from the session branch. Returns whether this
 // call created it, so a failed resume can put the session back into its
 // stopped, checkout-free state.
 func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest) (managedCloneRestoreOutcome, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs restore_managed_clone_origin_delta")
+	if worktree.Kind != core.ManagedCheckoutKindClone {
+		return nil, errors.New("origin delta resume requires an independent managed clone")
+	}
+	if len(manifest.Repositories) != 1 {
+		return nil, errors.New("origin delta resume requires exactly one repository")
+	}
+	repository := &manifest.Repositories[0]
+	holdsGit, err := sourceRepositoryHoldsGit(executor, worktree)
+	if err != nil {
+		return nil, err
+	}
+	if holdsGit && managedCheckoutIsInsideSource(worktree) {
+		if err := ensureManagedWorktreeExcluded(executor, worktree.Target, worktree.SourceRepository, worktree.Kind); err != nil {
+			return nil, err
+		}
+	}
+	switch worktree.Target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		spooled, err := checkpoint.SpoolOriginDeltaSnapshotUnless(archive, manifest, repository, executor.CancellationRequested)
+		if err != nil {
+			return nil, err
+		}
+		if spooled == nil {
+			return nil, errors.New("origin delta metadata is missing")
+		}
+		defer spooled.Close()
+		snapshot := spooled.Snapshot()
+		git := executorGitLocal(executor)
+		notices, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeLocalSnapshot{
+			snapshot: &snapshot,
+			git:      &git,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return managedCloneRestoreOutcomeRestoredLocally{value: notices}, nil
+	default:
+		// Seed the empty clone on the SSH host; `restore_into_target` then
+		// invokes `mj-worker worker restore-checkpoint` with
+		// `restore_repositories = true` so the snapshot is unpacked and
+		// applied directly on the SSH host.
+		metadata := repository.Metadata.OriginDelta
+		if metadata == nil {
+			return nil, errors.New("origin delta metadata is missing")
+		}
+		if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeRemoteSnapshot{
+			objectFormat: metadata.ObjectFormat,
+			originURL:    metadata.OriginURL,
+		}); err != nil {
+			return nil, err
+		}
+		return managedCloneRestoreOutcomeSeededForRemoteRestore{}, nil
+	}
 }
 
 // Upgrade a legacy linked-worktree record to a fresh independent managed clone
 // under `<source_repository>/.mj/clones/<session_id>`. The project's
 // subdirectory follows from the descriptor, so the record stores no path.
 func upgradeLegacyWorktreeToClone(worktree *core.ManagedWorktree, sessionID string) core.ManagedWorktree {
-	panic("unported: mj-controller/src/controller/worktree.rs upgrade_legacy_worktree_to_clone")
+	upgraded := *worktree
+	upgraded.WorktreeRoot = core.Join(worktree.SourceRepository, filepath.Join(".mj", "clones", sessionID))
+	upgraded.Kind = core.ManagedCheckoutKindClone
+	return upgraded
 }
 
 // Resume a legacy `ManagedCheckoutKind::Worktree` archive into a fresh
@@ -592,19 +3322,374 @@ func upgradeLegacyWorktreeToClone(worktree *core.ManagedWorktree, sessionID stri
 //  3. Apply the archived legacy delta and check out the saved commit on the
 //     saved branch name, or as a detached HEAD (with a notice) on collision.
 func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest, cancel checkpoint.ArchivePurgeCancel) ([]string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs restore_legacy_worktree_as_managed_clone")
+	if checkout.Kind != core.ManagedCheckoutKindClone {
+		return nil, errors.New("legacy worktree resume requires an upgraded managed clone target")
+	}
+	if _, local := checkout.Target.(core.ManagedWorktreeTargetLocal); !local {
+		return nil, errors.New("legacy worktree resume into a fresh clone currently requires a local target")
+	}
+	if len(manifest.Repositories) != 1 {
+		return nil, errors.New("legacy worktree resume requires exactly one archived repository")
+	}
+	repository := &manifest.Repositories[0]
+	holdsGit, err := sourceRepositoryHoldsGit(executor, checkout)
+	if err != nil {
+		return nil, err
+	}
+	if holdsGit && managedCheckoutIsInsideSource(checkout) {
+		if err := ensureManagedWorktreeExcluded(executor, checkout.Target, checkout.SourceRepository, checkout.Kind); err != nil {
+			return nil, err
+		}
+	}
+
+	parent, ok := core.HostPathParent(checkout.WorktreeRoot)
+	if !ok {
+		return nil, errors.New("managed clone has no parent")
+	}
+	staging := withExtension(checkout.WorktreeRoot, "provisioning")
+	stagingExists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, staging)
+	if err != nil {
+		return nil, err
+	}
+	occupied := stagingExists
+	if !occupied {
+		occupied, err = targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.WorktreeRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if occupied {
+		return nil, fmt.Errorf("managed clone path is already occupied: %s", checkout.WorktreeRoot)
+	}
+	mkdir := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		"mkdir",
+		[]string{"-p", parent},
+	).WithPurpose("create managed clone parent")
+	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+		return nil, err
+	}
+
+	// verifies is whether `cat-file -e` finds the archive's base commit in the
+	// fresh clone; a command that fails to run answers no, as in Rust.
+	hasCommit := func(base string, purpose string) bool {
+		command := managedGitCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			staging,
+			[]string{"cat-file", "-e", base + "^{commit}"},
+			purpose,
+		)
+		output, err := executor.Execute(&command)
+		return err == nil && output.Status == 0
+	}
+	movedToDestination := false
+	create := func() ([]string, error) {
+		origin := strings.TrimSpace(repository.Metadata.Origin)
+		if origin != "" {
+			clone := targets.ManagedTargetCommand(
+				core.SshTrafficClassBulk,
+				checkout.Target,
+				"git",
+				[]string{"clone", "--no-checkout", "--", origin, staging},
+			).WithPurpose("clone origin for legacy worktree resume")
+			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+				return nil, err
+			}
+		} else {
+			exists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.SourceRepository)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				return nil, fmt.Errorf("managed worktree source repository is unavailable: %s", checkout.SourceRepository)
+			}
+			clone := targets.ManagedTargetCommand(
+				core.SshTrafficClassBulk,
+				checkout.Target,
+				"git",
+				[]string{
+					"clone",
+					// `--local` is intentionally omitted: Git already
+					// hardlinks local objects by default and falls back to
+					// copying on EXDEV, while an explicit `--local` makes
+					// the EXDEV link attempt fatal for cross-device linked
+					// worktrees.
+					"--dissociate",
+					"--no-checkout",
+					"--",
+					checkout.SourceRepository,
+					staging,
+				},
+			).WithPurpose("clone local source repository for originless legacy worktree resume")
+			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+				return nil, err
+			}
+		}
+
+		baseCommit := strings.TrimSpace(repository.Metadata.BaseCommit)
+		if baseCommit != "" {
+			hasBase := hasCommit(baseCommit, "check whether archive base commit is present in fresh clone")
+			if !hasBase {
+				exists, err := targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.SourceRepository)
+				if err != nil {
+					return nil, err
+				}
+				if !exists {
+					return nil, fmt.Errorf("archive base commit %s is missing from origin and source repository %s is unavailable", baseCommit, checkout.SourceRepository)
+				}
+				// The fetches are attempts: the verification below decides
+				// whether the base commit arrived, so their failures are not
+				// errors by themselves.
+				fetchHeads := managedGitCommand(
+					core.SshTrafficClassBulk,
+					checkout.Target,
+					staging,
+					[]string{
+						"fetch",
+						"--no-tags",
+						"--",
+						checkout.SourceRepository,
+						"+refs/heads/*:refs/mj-legacy-source/*",
+						"+HEAD:refs/mj-legacy-source/HEAD",
+					},
+					"fetch missing base commit from source repository",
+				)
+				if _, err := executor.Execute(&fetchHeads); err != nil {
+					slog.Debug("fetching the source heads for the archive base commit failed", "error", err)
+				}
+				if !hasCommit(baseCommit, "recheck archive base commit after fetching source heads") {
+					fetchBase := managedGitCommand(
+						core.SshTrafficClassBulk,
+						checkout.Target,
+						staging,
+						[]string{"fetch", "--no-tags", "--", checkout.SourceRepository, baseCommit},
+						"fetch archive base commit directly from source repository",
+					)
+					if _, err := executor.Execute(&fetchBase); err != nil {
+						slog.Debug("fetching the archive base commit directly failed", "error", err)
+					}
+				}
+				listRefs := managedGitCommand(
+					core.SshTrafficClassControl,
+					checkout.Target,
+					staging,
+					[]string{"for-each-ref", "--format=%(refname)", "refs/mj-legacy-source/"},
+					"list temporary legacy source refs",
+				)
+				if refs, err := executor.Execute(&listRefs); err == nil && refs.Status == 0 {
+					for _, refname := range rustLines(lossyText(refs.Stdout)) {
+						refname = strings.TrimSpace(refname)
+						if refname == "" {
+							continue
+						}
+						remove := managedGitCommand(
+							core.SshTrafficClassControl,
+							checkout.Target,
+							staging,
+							[]string{"update-ref", "-d", refname},
+							"remove temporary legacy source ref",
+						)
+						if _, err := executor.Execute(&remove); err != nil {
+							slog.Debug("removing a temporary legacy source ref failed", "ref", refname, "error", err)
+						}
+					}
+				}
+				verify := managedGitCommand(
+					core.SshTrafficClassControl,
+					checkout.Target,
+					staging,
+					[]string{"cat-file", "-e", baseCommit + "^{commit}"},
+					"verify archive base commit after fetching from source repository",
+				)
+				if _, err := targets.ExecuteChecked(executor, verify); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		git := executorGitLocal(executor)
+		notices, err := checkpoint.RestoreSingleRepositoryIntoClone(archive, staging, &git, cancel)
+		if err != nil {
+			return nil, err
+		}
+		publish := targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			"mv",
+			[]string{staging, checkout.WorktreeRoot},
+		).WithPurpose("publish resumed legacy managed clone")
+		if _, err := targets.ExecuteChecked(executor, publish); err != nil {
+			return nil, err
+		}
+		movedToDestination = true
+		if len(repository.LinkedWorktrees) != 0 {
+			args := []string{"worktree", "repair"}
+			for _, nested := range repository.LinkedWorktrees {
+				args = append(args, core.Join(checkout.WorktreeRoot, nested.Metadata.Path))
+			}
+			repair := managedGitCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				checkout.WorktreeRoot,
+				args,
+				"repair nested linked worktrees after publishing legacy managed clone",
+			)
+			if _, err := targets.ExecuteChecked(executor, repair); err != nil {
+				return nil, err
+			}
+		}
+		return notices, nil
+	}
+	notices, createErr := create()
+	if createErr != nil {
+		cleanupPath := staging
+		if movedToDestination {
+			cleanupPath = checkout.WorktreeRoot
+		}
+		remove := targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			"rm",
+			[]string{"-rf", cleanupPath},
+		).WithPurpose("remove failed legacy managed clone")
+		if _, err := executor.Execute(&remove); err != nil {
+			return nil, fmt.Errorf("%w (removing the failed legacy managed clone also failed: %v)", createErr, err)
+		}
+		return nil, createErr
+	}
+	return notices, nil
 }
 
 func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs restore_managed_clone_fresh_head")
+	exists, err := managedWorktreeCheckoutExists(executor, worktree)
+	if err != nil {
+		return "", false, err
+	}
+	if exists {
+		return "", false, nil
+	}
+	if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeFreshHead{}); err != nil {
+		return "", false, err
+	}
+	head, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.WorktreeRoot,
+		[]string{"rev-parse", "--verify", "HEAD"},
+		"read fresh managed clone HEAD",
+	)
+	if err != nil {
+		return "", false, err
+	}
+	return head, true, nil
 }
 
 func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs restore_managed_worktree")
+	exists, err := managedWorktreeCheckoutExists(executor, worktree)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
+	}
+	if worktree.Kind == core.ManagedCheckoutKindClone {
+		if err := createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementAny); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	sourceExists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
+	if err != nil {
+		return false, err
+	}
+	if !sourceExists {
+		return false, fmt.Errorf("managed worktree source repository is unavailable: %s", worktree.SourceRepository)
+	}
+	branchRef := "refs/heads/" + worktree.Branch
+	check := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"show-ref", "--verify", "--quiet", branchRef},
+		"check retired managed worktree branch",
+	)
+	output, err := executor.Execute(&check)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+	case 1:
+		return false, fmt.Errorf("managed worktree branch is unavailable: %s", worktree.Branch)
+	default:
+		return false, fmt.Errorf("check retired managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	if _, remote := worktree.Target.(core.ManagedWorktreeTargetSsh); remote {
+		// A remote bare target may already have removed the checkout directory
+		// without unregistering the worktree. Clean up only this worktree's
+		// stale admin registration before adding the retained branch again.
+		if err := removeMissingLinkedWorktreeAdmin(executor, worktree); err != nil {
+			return false, err
+		}
+	}
+	parent, ok := core.HostPathParent(worktree.WorktreeRoot)
+	if !ok {
+		return false, errors.New("managed worktree root has no parent")
+	}
+	mkdir := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		"mkdir",
+		[]string{"-p", parent},
+	).WithPurpose("recreate managed worktree directory")
+	if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+		return false, err
+	}
+	add := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"worktree", "add", "--", worktree.WorktreeRoot, worktree.Branch},
+		"restore managed raw-session worktree",
+	)
+	if _, err := targets.ExecuteChecked(executor, add); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func ensureManagedWorktreeAvailable(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
-	panic("unported: mj-controller/src/controller/worktree.rs ensure_managed_worktree_available")
+	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return fmt.Errorf("managed worktree path already exists: %s", worktree.WorktreeRoot)
+	}
+	if worktree.Kind == core.ManagedCheckoutKindClone {
+		return nil
+	}
+	branchRef := "refs/heads/" + worktree.Branch
+	check := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"show-ref", "--verify", "--quiet", branchRef},
+		"check managed worktree branch availability",
+	)
+	output, err := executor.Execute(&check)
+	if err != nil {
+		return err
+	}
+	switch output.Status {
+	case 0:
+		return fmt.Errorf("managed worktree branch already exists: %s", worktree.Branch)
+	case 1:
+		return nil
+	}
+	return fmt.Errorf("check managed worktree branch availability failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
 // Check whether the deterministic branch left by this session's earlier
@@ -612,14 +3697,113 @@ func ensureManagedWorktreeAvailable(executor core.CommandExecutor, worktree *cor
 // session-owned, but an active checkout elsewhere is still a collision: the
 // restore must not make one branch belong to two worktrees.
 func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs retained_managed_worktree_branch_available")
+	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return false, fmt.Errorf("managed worktree path already exists: %s", worktree.WorktreeRoot)
+	}
+	branchRef := "refs/heads/" + worktree.Branch
+	check := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"show-ref", "--verify", "--quiet", branchRef},
+		"check retained managed worktree branch",
+	)
+	output, err := executor.Execute(&check)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 1:
+		return false, nil
+	case 0:
+		// Git 2.31 has no `worktree list -z`. A branch line holds a ref
+		// name, which cannot contain a newline.
+		worktrees, err := managedGitStdout(
+			executor,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"worktree", "list", "--porcelain"},
+			"check retained managed worktree checkout",
+		)
+		if err != nil {
+			return false, err
+		}
+		branchField := "branch " + branchRef
+		for _, field := range rustLines(worktrees) {
+			if field == branchField {
+				return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
+			}
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("check retained managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
 // Preserve the ref that a return-to-local restore is about to reset. The
 // retained `mj/<session>` branch is the source-recovery point; keeping a
 // second ref makes a later commit on that branch recoverable as well.
 func preserveRetainedManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs preserve_retained_managed_worktree_branch")
+	sessionID, ok := strings.CutPrefix(worktree.Branch, "mj/")
+	if !ok {
+		return "", errors.New("managed worktree branch is not session-owned")
+	}
+	branchRef := "refs/heads/" + worktree.Branch
+	tip, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"rev-parse", "--verify", branchRef},
+		"read retained managed worktree branch tip",
+	)
+	if err != nil {
+		return "", err
+	}
+	recoveryRef := "refs/mj/recovery/" + sessionID + "/" + tip
+	existing := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"show-ref", "--verify", "--quiet", recoveryRef},
+		"check retained managed worktree recovery ref",
+	)
+	output, err := executor.Execute(&existing)
+	if err != nil {
+		return "", err
+	}
+	switch output.Status {
+	case 0:
+		existingTip, err := managedGitStdout(
+			executor,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"rev-parse", "--verify", recoveryRef},
+			"verify retained managed worktree recovery ref",
+		)
+		if err != nil {
+			return "", err
+		}
+		if existingTip != tip {
+			return "", fmt.Errorf("retained managed worktree recovery ref %s points to %s, expected %s", recoveryRef, existingTip, tip)
+		}
+		return recoveryRef, nil
+	case 1:
+		update := managedGitCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"update-ref", recoveryRef, tip},
+			"preserve retained managed worktree branch",
+		)
+		if _, err := targets.ExecuteChecked(executor, update); err != nil {
+			return "", err
+		}
+		return recoveryRef, nil
+	}
+	return "", fmt.Errorf("check retained managed worktree recovery ref failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
 // Whether retiring a managed clone still depends on its launch commit in
@@ -639,7 +3823,24 @@ const (
 )
 
 func cloneRetirementPrerequisiteForCheckpoint(checkpointArg *core.CheckpointMetadata) cloneRetirementPrerequisite {
-	panic("unported: mj-controller/src/controller/worktree.rs clone_retirement_prerequisite_for_checkpoint")
+	if manifest, err := checkpoint.ReadCheckpointManifest(checkpointArg.ArchivePath); err == nil &&
+		len(manifest.Repositories) != 0 &&
+		allRepositoriesKeepTheirCheckout(manifest.Repositories) {
+		return cloneRetirementPrerequisiteNone
+	}
+	if usesOriginDelta, err := checkpoint.CheckpointArchiveUsesOriginDelta(checkpointArg.ArchivePath); err == nil && usesOriginDelta {
+		return cloneRetirementPrerequisiteNone
+	}
+	return cloneRetirementPrerequisiteLegacySourceCommit
+}
+
+func allRepositoriesKeepTheirCheckout(repositories []core.RepositoryManifest) bool {
+	for _, repository := range repositories {
+		if !repository.Metadata.ReviewRefsMetadataOnly && !repository.Metadata.PlainDirectory {
+			return false
+		}
+	}
+	return true
 }
 
 // Remove a managed worktree's checkout and keep its branch.
@@ -649,7 +3850,22 @@ func cloneRetirementPrerequisiteForCheckpoint(checkpointArg *core.CheckpointMeta
 // depend on be collected. The checkout itself is dirty by design; its dirty
 // state has already been carried into the target.
 func retireManagedWorktree(authority *checkoutRemoval, executor core.CommandExecutor, worktree *core.ManagedWorktree, prerequisite cloneRetirementPrerequisite) error {
-	panic("unported: mj-controller/src/controller/worktree.rs retire_managed_worktree")
+	if worktree.Kind == core.ManagedCheckoutKindClone && prerequisite == cloneRetirementPrerequisiteLegacySourceCommit {
+		if worktree.BaseCommit == nil {
+			return errors.New("managed clone has no source commit")
+		}
+		verify := managedGitCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"cat-file", "-e", *worktree.BaseCommit + "^{commit}"},
+			"verify clone recovery prerequisite in source repository",
+		)
+		if _, err := targets.ExecuteChecked(executor, verify); err != nil {
+			return fmt.Errorf("verify clone recovery prerequisite in source repository: %w", err)
+		}
+	}
+	return cleanupManagedWorktree(authority, executor, worktree, BranchDispositionKeep)
 }
 
 // Remove the checkout and its own registration without pruning sibling
@@ -659,7 +3875,74 @@ func retireManagedWorktree(authority *checkoutRemoval, executor core.CommandExec
 // is gone nothing can build in it again, and mbx is told to drop its build
 // state for that path.
 func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs remove_managed_worktree_checkout")
+	release := func() {
+		release := buildcache.BuildStateReleaseManagedCheckout(targets.ManagedTargetSSH(worktree.Target), worktree.WorktreeRoot)
+		release.Run(executor)
+	}
+	if worktree.Kind == core.ManagedCheckoutKindClone {
+		// Unlinking files requires write permission on their parent.
+		// A stopped clone can contain owner-read-only directories. Make
+		// those directories writable, without following symlinks or
+		// changing file modes, before removing the owned tree.
+		removeCloneDir := func(directory string) (bool, error) {
+			exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, directory)
+			if err != nil || !exists {
+				return false, err
+			}
+			command := targets.ManagedTargetCommand(
+				core.SshTrafficClassControl,
+				worktree.Target,
+				"sh",
+				[]string{"-c", removeManagedWorktreeCheckoutRemoveClone, "mj-remove-clone", directory},
+			).WithPurpose("remove managed clone after its worker stopped")
+			if _, err := targets.ExecuteChecked(executor, command); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+			if _, err := removeCloneDir(managedCloneMoveKeepStage(worktree)); err != nil {
+				return false, err
+			}
+		}
+		removed, err := removeCloneDir(worktree.WorktreeRoot)
+		if err != nil {
+			return false, err
+		}
+		if removed {
+			release()
+		}
+		return true, nil
+	}
+	sourceExists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
+	if err != nil {
+		return false, err
+	}
+	if !sourceExists {
+		return false, nil
+	}
+	rootExists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil {
+		return false, err
+	}
+	if rootExists {
+		// Use a single `--force` so Git removes dirty checkouts while still
+		// refusing locked registrations (a second `--force` would override the lock).
+		remove := managedGitCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"worktree", "remove", "--force", "--", worktree.WorktreeRoot},
+			"remove managed raw-session worktree",
+		)
+		if _, err := targets.ExecuteChecked(executor, remove); err != nil {
+			return false, err
+		}
+		release()
+	} else if err := removeMissingLinkedWorktreeAdmin(executor, worktree); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Nested in `remove_managed_worktree_checkout` in Rust.
@@ -672,14 +3955,112 @@ find -P "$1" -type d -user "$owner" ! -perm -0200 -exec chmod -- u+w {} + &&
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
 // symlinked parents (such as `/var` vs `/private/var`) compare equal.
 func canonicalizeMissingPath(path string) string {
-	panic("unported: mj-controller/src/controller/worktree.rs canonicalize_missing_path")
+	existing := path
+	var suffix []string
+	for {
+		if _, err := os.Stat(existing); err == nil {
+			break
+		}
+		name, ok := core.HostPathFileName(existing)
+		if !ok {
+			break
+		}
+		suffix = append(suffix, name)
+		parent, ok := core.HostPathParent(existing)
+		if !ok {
+			break
+		}
+		existing = parent
+	}
+	resolved := existing
+	if canonical, err := core.Canonicalize(existing); err == nil {
+		resolved = canonical
+	}
+	for i := len(suffix) - 1; i >= 0; i-- {
+		resolved = core.Join(resolved, suffix[i])
+	}
+	return resolved
 }
 
 // Remove only the single `<common_dir>/worktrees/<name>` admin directory whose
 // `gitdir` points at `worktree.worktree_root/.git`, without running
 // repository-wide `git worktree prune`. Keeps locked registrations untouched.
 func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
-	panic("unported: mj-controller/src/controller/worktree.rs remove_missing_linked_worktree_admin")
+	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+		commonRaw, err := managedGitStdout(
+			executor,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"rev-parse", "--git-common-dir"},
+			"locate managed worktree git common directory",
+		)
+		if err != nil {
+			return err
+		}
+		commonDir := commonRaw
+		if !filepath.IsAbs(commonRaw) {
+			commonDir = core.Join(worktree.SourceRepository, commonRaw)
+		}
+		worktreesDir := core.Join(commonDir, "worktrees")
+		if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
+			return nil
+		}
+		targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
+		entries, err := os.ReadDir(worktreesDir)
+		if err != nil {
+			return fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
+		}
+		for _, entry := range entries {
+			adminDir := filepath.Join(worktreesDir, entry.Name())
+			if info, err := os.Stat(adminDir); err != nil || !info.IsDir() {
+				continue
+			}
+			content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
+			if err != nil || !utf8.Valid(content) {
+				continue
+			}
+			trimmed := strings.TrimSpace(string(content))
+			if trimmed == "" {
+				continue
+			}
+			resolvedGitdir := trimmed
+			if !filepath.IsAbs(trimmed) {
+				resolvedGitdir = core.Join(adminDir, trimmed)
+			}
+			checkoutRoot, ok := core.HostPathParent(resolvedGitdir)
+			if !ok {
+				continue
+			}
+			if !core.HostPathEqual(canonicalizeMissingPath(checkoutRoot), targetRoot) {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
+				slog.Warn("keeping locked managed worktree registration after checkout removal",
+					"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
+				return nil
+			}
+			if err := core.RemoveDirAllChecked(adminDir); err != nil {
+				return fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
+			}
+			return nil
+		}
+		return nil
+	}
+	command := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		"sh",
+		[]string{"-c", removeMissingLinkedWorktreeAdminScript, "--", worktree.SourceRepository, worktree.WorktreeRoot},
+	).WithPurpose("remove missing managed worktree registration")
+	output, err := targets.ExecuteChecked(executor, command)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(lossyText(output.Stdout)) == "LOCKED" {
+		slog.Warn("keeping locked remote managed worktree registration after checkout removal",
+			"worktree_root", worktree.WorktreeRoot)
+	}
+	return nil
 }
 
 // Nested in `remove_missing_linked_worktree_admin` in Rust.
@@ -731,18 +4112,60 @@ done
 `
 
 // Whether the session branch is contained in a branch that is not a Mjolnir
-// session branch, so deleting it loses no commits. `Ok(None)` means the
-// source repository is gone and there is nothing to answer about.
+// session branch, so deleting it loses no commits. The second result is false
+// when the source repository is gone and there is nothing to answer about
+// (Rust's `Ok(None)`).
 //
 // This is git's own meaning of "merged": the branch tip is an ancestor of
 // another ref. A squash merge or a rebase rewrites the commits, so it does
 // not count and the branch is kept.
 func managedBranchIsMerged(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_branch_is_merged")
+	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
+	if err != nil {
+		return false, false, err
+	}
+	if !exists {
+		return false, false, nil
+	}
+	branchRef := "refs/heads/" + worktree.Branch
+	refs, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"for-each-ref", "--contains", branchRef, "--format=%(refname)", "refs/heads", "refs/remotes"},
+		"list the branches containing a managed worktree branch",
+	)
+	if err != nil {
+		return false, false, err
+	}
+	for _, reference := range rustLines(refs) {
+		if containingRefIsNotASession(reference) {
+			return true, true, nil
+		}
+	}
+	return false, true, nil
 }
 
 func managedWorktreeBranchExists(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	panic("unported: mj-controller/src/controller/worktree.rs managed_worktree_branch_exists")
+	branchRef := "refs/heads/" + worktree.Branch
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"show-ref", "--verify", "--quiet", branchRef},
+		"check managed worktree branch",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("check managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
 // A ref that proves the session branch's commits live somewhere else: any
@@ -750,22 +4173,117 @@ func managedWorktreeBranchExists(executor core.CommandExecutor, worktree *core.M
 // work merged upstream and fetched is merged. A remote's symbolic `HEAD` is
 // not a branch of its own and never counts.
 func containingRefIsNotASession(reference string) bool {
-	panic("unported: mj-controller/src/controller/worktree.rs containing_ref_is_not_a_session")
+	reference = strings.TrimSpace(reference)
+	remoteHead := strings.HasPrefix(reference, "refs/remotes/") && strings.HasSuffix(reference, "/HEAD")
+	return reference != "" && !strings.HasPrefix(reference, "refs/heads/mj/") && !remoteHead
 }
 
 // Remove a managed worktree's checkout, and its branch only when the caller
 // asks for that. The branch can hold work the user still wants, so deleting
 // it is always an explicit decision; see [`BranchDisposition`].
 func cleanupManagedWorktree(authority *checkoutRemoval, executor core.CommandExecutor, worktree *core.ManagedWorktree, branch BranchDisposition) error {
-	panic("unported: mj-controller/src/controller/worktree.rs cleanup_managed_worktree")
+	if err := authority.Covers(worktree); err != nil {
+		return err
+	}
+	present, err := removeManagedWorktreeCheckout(executor, worktree)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
+	if worktree.Kind == core.ManagedCheckoutKindClone {
+		return removeEmptyManagedWorktreeDirectories(executor, worktree)
+	}
+	if branch == BranchDispositionKeep {
+		return removeEmptyManagedWorktreeDirectories(executor, worktree)
+	}
+	if err := cleanupManagedWorktreeBranch(executor, worktree, branch); err != nil {
+		return err
+	}
+	return removeEmptyManagedWorktreeDirectories(executor, worktree)
 }
 
 // Retained branch metadata is independent of a reclaimed checkout path.
 // Git refuses deleting a branch which a replacement checkout has in use.
 func cleanupManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.ManagedWorktree, branch BranchDisposition) error {
-	panic("unported: mj-controller/src/controller/worktree.rs cleanup_managed_worktree_branch")
+	if worktree.Kind == core.ManagedCheckoutKindClone || branch == BranchDispositionKeep {
+		return nil
+	}
+	sourceExists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
+	if err != nil {
+		return err
+	}
+	if !sourceExists {
+		return nil
+	}
+	present, err := managedWorktreeBranchExists(executor, worktree)
+	if err != nil {
+		return err
+	}
+	var deleteBranch bool
+	switch branch {
+	case BranchDispositionDelete:
+		deleteBranch = present
+	case BranchDispositionDeleteIfMerged:
+		if present {
+			merged, known, err := managedBranchIsMerged(executor, worktree)
+			if err != nil {
+				return err
+			}
+			deleteBranch = known && merged
+			reason := "its repository is gone"
+			switch {
+			case known && merged:
+				reason = "another branch already contains its commits"
+			case known:
+				reason = "it holds commits no other branch contains"
+			}
+			slog.Info("archiving decided what to do with a session branch",
+				"branch", worktree.Branch, "delete", deleteBranch, "reason", reason)
+		}
+	}
+	if deleteBranch {
+		command := managedGitCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			worktree.SourceRepository,
+			[]string{"branch", "-D", "--", worktree.Branch},
+			"delete managed raw-session branch",
+		)
+		if _, err := targets.ExecuteChecked(executor, command); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func removeEmptyManagedWorktreeDirectories(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
-	panic("unported: mj-controller/src/controller/worktree.rs remove_empty_managed_worktree_directories")
+	hel := core.Join(worktree.SourceRepository, ".mj")
+	kind := "worktrees"
+	if worktree.Kind == core.ManagedCheckoutKindClone {
+		kind = "clones"
+	}
+	worktrees := core.Join(hel, kind)
+	switch worktree.Target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		for _, directory := range []string{worktrees, hel} {
+			if err := removeDirectoryIfEmpty(directory); err != nil {
+				return err
+			}
+		}
+	default:
+		command := targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			worktree.Target,
+			"rmdir",
+			[]string{"--", worktrees, hel},
+		).WithPurpose("remove empty managed worktree directories")
+		// A directory that still holds something fails `rmdir`, which is the
+		// answer; only a command that cannot run is an error.
+		if _, err := executor.Execute(&command); err != nil {
+			return err
+		}
+	}
+	return nil
 }

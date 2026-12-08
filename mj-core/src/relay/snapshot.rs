@@ -1462,23 +1462,33 @@ impl RelayOperationalState {
         self.safe_to_replace_for(harness, WorkerReplacement::Other)
     }
 
+    /// [`Self::idle_for`] at the current time, for a caller with no instant of
+    /// its own.
     #[must_use]
     pub fn safe_to_replace_for(
         &self,
         harness: HarnessKind,
         replacement: WorkerReplacement,
     ) -> bool {
-        if self.harness_preparation_failed() {
-            // This process can never start its harness. Accepted commands stay
-            // in the journal; independently running processes must still settle.
-            return self.checkpoint_barrier.is_none()
-                && self.active_user_shells.is_empty()
-                && self.active_agent_terminals.is_empty()
-                && self.background_commands.is_empty()
-                && self.native_agent_count == 0
-                && self.tools_in_flight.is_empty();
-        }
-        crate::activity::safe_to_replace_for(&self.facts(), harness, replacement)
+        self.idle_for(
+            &crate::activity::IdleContext::new(harness, replacement),
+            crate::clock::epoch_millis(),
+        )
+        .is_idle()
+    }
+
+    /// The idle verdict for this snapshot at the caller's instant. This is the
+    /// only place the snapshot's terminal-preparation-failure state enters the
+    /// verdict, so `context.preparation_failed` is set here, not by callers.
+    #[must_use]
+    pub fn idle_for(
+        &self,
+        context: &crate::activity::IdleContext,
+        now_ms: i64,
+    ) -> crate::activity::IdleVerdict {
+        let mut context = *context;
+        context.preparation_failed = self.harness_preparation_failed();
+        crate::activity::idle_for(&self.facts(), &context, now_ms)
     }
 
     /// Move's purpose-specific interruption decision.

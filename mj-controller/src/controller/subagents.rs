@@ -3,10 +3,12 @@
 use mj_core::targets::SshTrafficClass;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use crate::database::{LiveSubagent, SlotsFullRefusal, live_subagent_state};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::{Controller, now};
 use mj_core::config::HarnessKind;
+use mj_core::state::borrow_machine::{BorrowRefusal, WorkspaceDurable, slot_available};
 use mj_core::state::{SessionRecord, SessionState, State, new_session_id};
 use mj_core::subagent::{SubagentKind, SubagentPolicy, SubagentRecord};
 use mj_store::database::subagent_has_handed_back;
@@ -336,12 +338,10 @@ impl Controller {
         if !reviewer && !oracle {
             ensure_parent_may_delegate(&parent)?;
         }
-        ensure!(
-            parent.state != SessionState::StartupCleanup,
-            "parent startup cleanup is pending"
-        );
-        ensure!(parent.state.is_active(), "parent session is not active");
-        ensure!(parent.target.is_some(), "parent session has no live target");
+        mj_core::state::borrow_machine::admit_parent_snapshot(
+            parent.state,
+            parent.target.is_some(),
+        )?;
         let parent_subagent = crate::database::load_subagent(&parent.id)?;
         mj_core::subagent::validate_subagent_parent(
             parent_subagent.as_ref(),
@@ -575,18 +575,14 @@ impl Controller {
             report_dir.as_deref(),
             Some(request.category.as_str()),
             owns_environment,
-            move |state, relation| {
-                if relation.kind == SubagentKind::Worker {
-                    ensure_subagent_slot_available(
-                        state,
-                        &relation.parent_session_id,
-                        None,
-                        maximum,
-                    )?;
-                }
-                Ok(())
-            },
-        )?;
+            Some(maximum),
+        )
+        // The registration write counted the live children itself; its
+        // refusal names exactly those, not what this older view remembers.
+        .map_err(|error| match error.downcast_ref::<SlotsFullRefusal>() {
+            Some(refusal) => anyhow!(slot_refusal(&refusal.live, refusal.maximum)),
+            _ => error,
+        })?;
         if let Some(registration) = registration {
             registration.publish()?;
         }
@@ -625,38 +621,28 @@ fn ensure_subagent_slot_available(
     starting: Option<&str>,
     maximum: usize,
 ) -> Result<()> {
-    let owner_id = state
-        .environment_owner_id(parent_session_id)
-        .unwrap_or(parent_session_id);
-    let borrowed_workers = state.active_borrowers(owner_id).into_iter().filter(|id| {
-        state
-            .subagents
-            .get(id)
-            .is_some_and(|meta| meta.kind == SubagentKind::Worker)
-    });
-    let owned_orchestrators = state
-        .direct_owned_child_ids(owner_id)
-        .into_iter()
-        .filter(|id| {
-            state
-                .subagents
-                .get(id)
-                .is_some_and(|meta| meta.orchestrator)
-        });
-    let live: Vec<_> = borrowed_workers
-        .chain(owned_orchestrators)
-        .filter(|id| Some(id.as_str()) != starting)
+    let durable = WorkspaceDurable::of(state, parent_session_id, maximum);
+    match slot_available(&durable, SubagentKind::Worker, starting) {
+        Err(BorrowRefusal::SlotsFull { live, maximum }) => {
+            bail!("{}", slot_refusal(&live_subagents(state, &live), maximum))
+        }
+        Err(other) => Err(other.into()),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// The live children a cap refusal names.
+fn live_subagents(state: &State, ids: &[String]) -> Vec<LiveSubagent> {
+    ids.iter()
         .filter_map(|id| {
-            let session = state.sessions.get(&id)?;
-            session.state.has_live_worker().then(|| LiveSubagent {
-                child_session_id: id,
+            let session = state.sessions.get(id)?;
+            Some(LiveSubagent {
+                child_session_id: id.clone(),
                 title: session.message_name(),
                 state: live_subagent_state(session),
             })
         })
-        .collect();
-    ensure!(live.len() < maximum, "{}", slot_refusal(&live, maximum));
-    Ok(())
+        .collect()
 }
 
 /// Older daemons registered children before saving their initial input. A
@@ -710,39 +696,6 @@ fn initial_startup_deliveries(
     .collect()
 }
 
-/// One child that holds processes on its parent's target, as a cap refusal
-/// names it.
-struct LiveSubagent {
-    child_session_id: String,
-    title: String,
-    state: &'static str,
-}
-
-/// The word a cap refusal uses for a live child's state. An idle child is
-/// told apart from a working one, because only an idle child can be closed
-/// without losing work.
-fn live_subagent_state(session: &SessionRecord) -> &'static str {
-    match session.state {
-        SessionState::Provisioning => "starting",
-        SessionState::Checkpointing => "checkpointing",
-        SessionState::Closing | SessionState::Destroying | SessionState::StartupCleanup => {
-            "stopping"
-        }
-        SessionState::Disconnected => "disconnected",
-        _ => match crate::database::load_materialized_session_summary(&session.id) {
-            Ok(Some(summary))
-                if matches!(
-                    summary.execution,
-                    mj_core::state::MaterializedExecutionState::Idle
-                ) =>
-            {
-                "idle"
-            }
-            _ => "running",
-        },
-    }
-}
-
 /// The refusal a parent model reads when it asks for one child too many: how
 /// many are live, the maximum, which ones they are, and how a slot frees up.
 fn slot_refusal(live: &[LiveSubagent], maximum: usize) -> String {
@@ -782,6 +735,16 @@ pub fn stopped_subagent(
         .sessions
         .get(child_session_id)
         .map_or_else(|| relation.task_name.clone(), SessionRecord::message_name);
+    stopped_subagent_titled(child_session_id, title, liveness)
+}
+
+/// [`stopped_subagent`] for a child the caller's snapshot does not hold: the
+/// title comes from the child's durable record.
+pub fn stopped_subagent_titled(
+    child_session_id: &str,
+    title: String,
+    liveness: &mj_core::subagent::Liveness,
+) -> Result<mj_core::subagent::StoppedSubagent> {
     let report_dir = crate::database::load_subagent_report(child_session_id)?.report_dir;
     let launch = crate::database::load_subagent(child_session_id)?
         .context("sub-agent launch record is missing")?;
@@ -1739,6 +1702,18 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("the maximum is 2"), "{error:#}");
+        // The refusal names what the write counted, including the child that
+        // won, not what the stale controller remembered.
+        assert!(
+            error.to_string().contains("already has 2 live sub-agents"),
+            "{error:#}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains(mj_core::state::short_id(&owner.child_session_id)),
+            "{error:#}"
+        );
         let stored = crate::database::load_state().unwrap();
         let owner_record = &stored.sessions[&owner.child_session_id];
         assert_eq!(stored.owns_environment(&owner.child_session_id), Some(true));

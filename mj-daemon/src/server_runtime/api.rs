@@ -17,6 +17,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
+use mj_core::state::child_park_machine::ChildLife;
 use mj_core::state::{MaterializedExecutionState, SessionState};
 use mj_core::subagent::{ReportState, bounded_report};
 
@@ -338,8 +339,15 @@ pub trait ExportRuntime: Send + Sync {
     /// of the session before it writes `Closing`, so between admission and that
     /// write the record still says whatever it said. A backend without a daemon
     /// has no close in flight.
-    fn close_is_requested(&self, _session_id: &str) -> bool {
-        false
+    fn in_progress_close_kind(
+        &self,
+        _session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        None
+    }
+
+    fn close_is_requested(&self, session_id: &str) -> bool {
+        self.in_progress_close_kind(session_id).is_some()
     }
 
     fn workspace_session(
@@ -385,17 +393,17 @@ pub trait ExportRuntime: Send + Sync {
         Box::pin(async { anyhow::bail!("sub-agent close is unavailable") })
     }
 
-    /// Whether a park of this child is still running. A backend without a
-    /// daemon parks nothing.
-    fn subagent_park_running(&self, _session_id: &str) -> bool {
-        false
-    }
-
+    /// The child's record and whether it is parked or parking, read together.
+    /// A backend without a daemon parks nothing.
     fn child_park_snapshot(
         &self,
         session_id: &str,
-    ) -> (Option<mj_core::state::SessionRecord>, bool) {
-        (self.session_record(session_id), false)
+    ) -> Option<(
+        mj_core::state::SessionRecord,
+        mj_core::state::child_park_machine::ChildLife,
+    )> {
+        self.session_record(session_id)
+            .map(|record| crate::daemon::child_park_view(record, false, false))
     }
 
     /// Stop an idle child's worker and keep everything else, once its parent
@@ -866,8 +874,11 @@ impl ExportRuntime for RuntimeState {
         self.runtime_publication().map(Some)
     }
 
-    fn close_is_requested(&self, session_id: &str) -> bool {
-        RuntimeState::close_is_requested(self, session_id)
+    fn in_progress_close_kind(
+        &self,
+        session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        RuntimeState::in_progress_close_kind(self, session_id)
     }
 
     fn workspace_session(
@@ -918,14 +929,13 @@ impl ExportRuntime for RuntimeState {
         Box::pin(async move { self.suspend_session(session_id).await })
     }
 
-    fn subagent_park_running(&self, session_id: &str) -> bool {
-        RuntimeState::subagent_park_running(self, session_id)
-    }
-
     fn child_park_snapshot(
         &self,
         session_id: &str,
-    ) -> (Option<mj_core::state::SessionRecord>, bool) {
+    ) -> Option<(
+        mj_core::state::SessionRecord,
+        mj_core::state::child_park_machine::ChildLife,
+    )> {
         RuntimeState::child_park_snapshot(self, session_id)
     }
 
@@ -1134,7 +1144,7 @@ pub struct ApiBackend {
 
 struct ChildObservation {
     record: Option<mj_core::state::SessionRecord>,
-    parking: bool,
+    life: Option<ChildLife>,
     active: bool,
     view: Option<mj_client::session::ManagedSessionView>,
 }
@@ -1465,7 +1475,7 @@ impl ApiBackend {
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
-        self.execute_subagent_tool_durable_with_peer(parent, request, false)
+        self.execute_subagent_tool_durable_with_peer(parent, request, false, None)
             .await
     }
 
@@ -1480,8 +1490,10 @@ impl ApiBackend {
         self: &Arc<Self>,
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_event_key: Option<String>,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
+        let peer_accepted = peer_accepted.into();
         let stored = blocking("load delegation effect", {
             let parent = parent.clone();
             let id = request.request_id.clone();
@@ -1495,7 +1507,14 @@ impl ApiBackend {
             )
         {
             let result = self
-                .execute_subagent_tool_prepared(parent, request, None, None, peer_accepted)
+                .execute_subagent_tool_prepared(
+                    parent,
+                    request,
+                    None,
+                    None,
+                    peer_accepted,
+                    peer_event_key,
+                )
                 .await;
             return Ok(crate::daemon::delegation::DelegationResult {
                 result,
@@ -1573,6 +1592,7 @@ impl ApiBackend {
                 Some(&prepared),
                 handback_review,
                 peer_accepted,
+                peer_event_key,
             )
             .await;
         let stored_result = mj_controller::database::StoredDelegationResult {
@@ -1668,6 +1688,7 @@ impl ApiBackend {
             None,
             handback_review,
             false,
+            None,
         )
         .await
     }
@@ -1720,8 +1741,10 @@ impl ApiBackend {
         request: mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_event_key: Option<String>,
     ) -> mj_core::subagent::SubagentToolResult {
+        let peer_accepted = peer_accepted.into();
         let outcome = self
             .execute_subagent_tool_inner(
                 &parent_session_id,
@@ -1729,6 +1752,7 @@ impl ApiBackend {
                 prepared,
                 handback_review,
                 peer_accepted,
+                peer_event_key,
             )
             .await;
         let child_id = match &request.action {
@@ -1799,7 +1823,8 @@ impl ApiBackend {
         request: &mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
-        peer_accepted: bool,
+        peer_accepted: mj_core::mailbox::delivery_machine::PeerEvidence,
+        peer_event_key: Option<String>,
     ) -> Result<serde_json::Value> {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;
@@ -2274,13 +2299,14 @@ impl ApiBackend {
                 message,
             } => {
                 let delivery = self
-                    .deliver_session_message(
+                    .deliver_session_message_with_peer_event_key(
                         parent_session_id.to_owned(),
                         child_session_id.clone(),
                         message.clone(),
                         request.request_id.clone(),
                         request_created_at_ms,
                         peer_accepted,
+                        peer_event_key,
                     )
                     .await?;
                 subagent_message_result(delivery, &request.request_id).await
@@ -2440,9 +2466,8 @@ impl ApiBackend {
     async fn unpark_child(&self, child_id: &str) -> Result<bool> {
         let parked = self
             .exports
-            .session_record(child_id)
-            .is_some_and(|record| record.state == SessionState::Parked)
-            || self.exports.subagent_park_running(child_id);
+            .child_park_snapshot(child_id)
+            .is_some_and(|(_, life)| life.wants_wake());
         if !parked {
             return Ok(false);
         }
@@ -2525,7 +2550,10 @@ impl ApiBackend {
         // alive, so each child's liveness is read before its report is judged.
         let mut observations = Vec::with_capacity(ids.len());
         for id in &ids {
-            let (record, parking) = self.exports.child_park_snapshot(id);
+            let (record, life) = match self.exports.child_park_snapshot(id) {
+                Some((record, life)) => (Some(record), Some(life)),
+                None => (None, None),
+            };
             let active = record
                 .as_ref()
                 .is_some_and(|r| record_may_be_running(r.state));
@@ -2546,7 +2574,7 @@ impl ApiBackend {
                 .await?;
             observations.push(ChildObservation {
                 record,
-                parking,
+                life,
                 active,
                 view,
             });
@@ -2674,17 +2702,15 @@ impl ApiBackend {
             (id, _, progress),
             ChildObservation {
                 record,
-                parking,
+                life,
                 active,
                 view,
             },
         ) in children.iter_mut().zip(observations)
         {
-            if parking
-                && record
-                    .as_ref()
-                    .is_some_and(|record| record.state == SessionState::Parked)
-            {
+            if record.as_ref().is_some_and(|record| {
+                record.state == SessionState::Parked && life == Some(ChildLife::Parking)
+            }) {
                 progress.state = ChildState::WaitingForWorker;
                 continue;
             }
@@ -3134,13 +3160,17 @@ impl ApiBackend {
                 let handback_pending = child.identity.is_some()
                     && child.relation.reported_finish.as_ref() != child.identity.as_ref()
                     && self.child_handback_pending(&id).await?;
-                match &child.identity {
-                    _ if handback_pending => ChildDisposition::NotFinished,
-                    None => ChildDisposition::NotFinished,
-                    Some(identity) if child.relation.reported_finish.as_ref() == Some(identity) => {
-                        ChildDisposition::Reported
-                    }
-                    Some(_) => {
+                use mj_core::state::handback_machine::{FinishDisposition, finish_disposition};
+                match finish_disposition(
+                    child.identity.is_some(),
+                    child.identity.as_ref().is_some_and(|identity| {
+                        child.relation.reported_finish.as_ref() == Some(identity)
+                    }),
+                    handback_pending,
+                ) {
+                    FinishDisposition::NotFinished => ChildDisposition::NotFinished,
+                    FinishDisposition::Reported => ChildDisposition::Reported,
+                    FinishDisposition::Ready => {
                         ready.push(child);
                         continue;
                     }
@@ -3470,18 +3500,11 @@ impl ApiBackend {
         in_flight: &[String],
         turn_imminent_until_ms: Option<i64>,
     ) -> Result<ReportNudge> {
-        // A prompt already queued or running is the child's next task; its
-        // report supersedes this turn's. A queued hold follow-up stays judged:
-        // if the queue drops it, the next observation sends it again.
-        if handback_tool
-            && in_flight
-                .iter()
-                .any(|id| mj_core::subagent::hold_follow_up_of(id).is_some())
-        {
-            return Ok(ReportNudge::FollowUpSent);
-        }
-        if !handback_tool || !in_flight.is_empty() {
-            return Ok(ReportNudge::NotOwed);
+        use mj_core::state::handback_machine::{ReminderAdmission, reminder_admission};
+        match reminder_admission(handback_tool, in_flight) {
+            ReminderAdmission::FollowUpSent => return Ok(ReportNudge::FollowUpSent),
+            ReminderAdmission::NotOwed => return Ok(ReportNudge::NotOwed),
+            ReminderAdmission::InspectReport => {}
         }
         let report = blocking("load sub-agent report", {
             let child_id = child_session_id.to_owned();
@@ -3497,60 +3520,32 @@ impl ApiBackend {
             &[],
             now_ms,
         );
-        let (command_id, command) = match state {
-            ReportState::Pending { remind: true } => (
+        use mj_core::state::handback_machine::{ReminderDecision, reminder_step};
+        let (command_id, command) = match reminder_step(&state, now_ms, turn_imminent_until_ms) {
+            ReminderDecision::Remind => (
                 mj_core::subagent::handback_reminder_command_id(last_turn.completed_ordinal),
                 RelayCommand::HandbackReminder {
                     completed_command_id: last_turn.command_id.clone(),
                     completed_ordinal: last_turn.completed_ordinal,
-                    // Only a worker that knows the field may be sent it.
                     running: self
                         .reminder_running_lines(child_session_id, last_turn)
                         .await,
                 },
             ),
-            ReportState::Pending { remind: false } => return Ok(ReportNudge::Pending),
-            ReportState::Held {
-                give_up_at_ms,
-                follow_up: None,
-                ..
-            } => {
-                return Ok(ReportNudge::Holding {
-                    recheck_at_ms: give_up_at_ms,
-                });
+            ReminderDecision::Pending => return Ok(ReportNudge::Pending),
+            ReminderDecision::Hold { recheck_at_ms } => {
+                return Ok(ReportNudge::Holding { recheck_at_ms });
             }
-            ReportState::Held {
-                waiting_on,
-                follow_up: Some(kind),
-                ..
-            } => {
-                // A background task settled and the harness may already be
-                // starting the turn it answers with. A prompt sent now would
-                // race that turn: Kimi answers one with an empty EndTurn and
-                // runs its text only after its own turn, so the child would be
-                // woken twice and late. Wait for the turn to open, or for the
-                // window to end if it never does; the next observation, or
-                // the recheck the caller schedules, judges the hold again.
-                if kind == mj_core::subagent::HoldFollowUpKind::ProcessesExited
-                    && let Some(recheck_at_ms) = turn_imminent_until_ms
-                    && now_ms < recheck_at_ms
-                {
-                    return Ok(ReportNudge::Holding { recheck_at_ms });
-                }
-                (
-                    mj_core::subagent::hold_follow_up_command_id(kind, last_turn.completed_ordinal),
-                    RelayCommand::HoldFollowUp {
-                        completed_command_id: last_turn.command_id.clone(),
-                        completed_ordinal: last_turn.completed_ordinal,
-                        kind,
-                        running: match kind {
-                            mj_core::subagent::HoldFollowUpKind::ProcessesExited => Vec::new(),
-                            mj_core::subagent::HoldFollowUpKind::GiveUp => waiting_on,
-                        },
-                    },
-                )
-            }
-            ReportState::Delivered(_) | ReportState::Fallback => return Ok(ReportNudge::NotOwed),
+            ReminderDecision::FollowUp { kind, running } => (
+                mj_core::subagent::hold_follow_up_command_id(kind, last_turn.completed_ordinal),
+                RelayCommand::HoldFollowUp {
+                    completed_command_id: last_turn.command_id.clone(),
+                    completed_ordinal: last_turn.completed_ordinal,
+                    kind,
+                    running,
+                },
+            ),
+            ReminderDecision::NotOwed => return Ok(ReportNudge::NotOwed),
         };
         let follow_up_kind = match &command {
             RelayCommand::HoldFollowUp { kind, .. } => Some(*kind),
@@ -3568,9 +3563,34 @@ impl ApiBackend {
         .await;
         let child_id = child_session_id.to_owned();
         let for_command_id = last_turn.command_id.clone();
-        match submitted {
-            Ok(_) if is_follow_up => Ok(ReportNudge::FollowUpSent),
-            Ok(_) => {
+        use mj_core::state::handback_machine::{ReminderSubmission, reminder_submission};
+        let error = submitted.err();
+        let unconfirmed = error.as_ref().is_some_and(|error| {
+            error
+                .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
+                .is_some()
+        });
+        let refused = error.as_ref().is_some_and(|error| {
+            error
+                .downcast_ref::<mj_client::session::Refused>()
+                .is_some()
+        });
+        let imminent = if unconfirmed
+            && follow_up_kind == Some(mj_core::subagent::HoldFollowUpKind::ProcessesExited)
+        {
+            self.live_turn_imminent_until_ms(child_session_id).await
+        } else {
+            None
+        };
+        match reminder_submission(
+            error.is_none(),
+            is_follow_up,
+            unconfirmed,
+            refused,
+            imminent,
+        ) {
+            ReminderSubmission::FollowUpSent => Ok(ReportNudge::FollowUpSent),
+            ReminderSubmission::RecordReminder => {
                 let reminder = mj_core::subagent::HandbackReminder {
                     command_id: command_id.clone(),
                     for_command_id,
@@ -3582,63 +3602,32 @@ impl ApiBackend {
                 .await?;
                 Ok(ReportNudge::Pending)
             }
-            Err(error) => {
-                // The worker rechecks a processes-exited wake against its own
-                // task inventory; the observation that decided the wake can
-                // predate the settle it answers. When the wake was refused as
-                // "not now" (unconfirmed, so not a definite stale refusal) and
-                // the worker's live view still expects its own turn, wait for
-                // the window to end instead of retrying on a failure timer.
-                if follow_up_kind == Some(mj_core::subagent::HoldFollowUpKind::ProcessesExited)
-                    && error
-                        .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
-                        .is_some()
-                    && let Some(recheck_at_ms) =
-                        self.live_turn_imminent_until_ms(child_session_id).await
-                {
-                    return Ok(ReportNudge::Holding { recheck_at_ms });
-                }
-                if error
-                    .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
-                    .is_some()
-                {
-                    // Retry the same guarded command and retained receipt. A lost
-                    // acknowledgement does not prove the prompt was refused.
-                    return Err(error);
-                }
+            ReminderSubmission::Hold(recheck_at_ms) => Ok(ReportNudge::Holding { recheck_at_ms }),
+            ReminderSubmission::Retry => Err(error.expect("retry requires a submit error")),
+            ReminderSubmission::RetryFollowUp => Err(error
+                .expect("retry requires a submit error")
+                .context("could not prompt a held sub-agent")),
+            ReminderSubmission::RecordFailed => {
+                let error = error.expect("failed reminder requires a submit error");
                 if is_follow_up {
-                    // Only the worker's own refusal says the completion is no
-                    // longer current. Anything else (a worker that cannot take
-                    // a prompt right now, a session that is not running, a
-                    // transport error) did not decide anything: the child stays
-                    // held and the loop retries with backoff.
-                    if error
-                        .downcast_ref::<mj_client::session::Refused>()
-                        .is_none()
-                    {
-                        return Err(error.context("could not prompt a held sub-agent"));
-                    }
                     tracing::info!(
                         child_session_id,
                         error = format!("{error:#}"),
                         "a held sub-agent moved on before its follow-up; its last turn is reported"
                     );
-                    blocking("record refused hold follow-up", move || {
-                        mj_controller::database::record_handback_reminder_failed(
-                            &child_id,
-                            &for_command_id,
-                        )
-                    })
-                    .await?;
-                    return Ok(ReportNudge::NotOwed);
+                } else {
+                    tracing::warn!(
+                        child_session_id,
+                        error = format!("{error:#}"),
+                        "could not prompt a sub-agent to hand back its report"
+                    );
                 }
-                tracing::warn!(
-                    child_session_id,
-                    error = format!("{error:#}"),
-                    "could not prompt a sub-agent to hand back its report"
-                );
-                // Its last message stands as its report when the reminder fails.
-                blocking("record failed handback reminder", move || {
+                let label = if is_follow_up {
+                    "record refused hold follow-up"
+                } else {
+                    "record failed handback reminder"
+                };
+                blocking(label, move || {
                     mj_controller::database::record_handback_reminder_failed(
                         &child_id,
                         &for_command_id,
@@ -3877,21 +3866,7 @@ fn report_turn_ended(
     accepted_ordinal: Option<u64>,
     parent: Option<&mj_core::state::ManagedSessionSnapshot>,
 ) -> bool {
-    let (Some(accepted), Some(snapshot)) = (accepted_ordinal, parent) else {
-        return false;
-    };
-    snapshot.operational.latest_ordinal >= accepted
-        && !snapshot
-            .operational
-            .undelivered_mailbox_event_keys
-            .iter()
-            .any(|undelivered| undelivered == key)
-        && matches!(
-            snapshot.materialized.execution,
-            MaterializedExecutionState::Idle
-        )
-        && snapshot.materialized.active_turn.is_none()
-        && snapshot.materialized.queued_prompts.is_empty()
+    mj_core::state::handback_machine::report_turn_ended(key, accepted_ordinal, parent)
 }
 
 /// What a child owes before its report can go to the parent, after the prompt
@@ -3975,49 +3950,39 @@ fn failed_delivery_notice(
     })
 }
 
-/// What makes a child's finish new for its parent. A failed message delivery
-/// is not part of it: it keeps the child's own state (#1381) and is told by a
-/// notice of its own (#1459), so a failure never hides, moves or repeats a
-/// finish.
+fn status_progress(progress: &ChildProgress) -> mj_core::subagent::status::Progress<'_> {
+    use mj_core::subagent::status::{Progress, ReportView};
+    let report_view = match &progress.report_view {
+        ChildReportSelection::Unloaded => ReportView::Unloaded,
+        ChildReportSelection::Selected(None) => ReportView::Absent,
+        ChildReportSelection::Selected(Some(view)) => {
+            ReportView::Present(view.final_message.as_deref())
+        }
+    };
+    Progress {
+        finished_span: progress.finished_span,
+        last_completed_ordinal: progress.last_completed_ordinal,
+        report: &progress.report,
+        awaited_ordinal: progress.awaited_ordinal,
+        answer: progress.answer.as_ref(),
+        waiting_for_worker: matches!(
+            progress.state,
+            ChildState::WaitingForWorker | ChildState::Deciding | ChildState::RetryOwed
+        ),
+        failure: progress.state.failure_output(),
+        wake_error: progress.wake_error.is_some(),
+        report_view,
+    }
+}
+
 fn finish_identity(
     state: &str,
     output: Option<&str>,
     progress: &ChildProgress,
 ) -> mj_core::subagent::SubagentFinishIdentity {
-    if progress.wake_error.is_none()
-        && let Some((start_position, completed_ordinal)) = progress.finished_span
-    {
-        return mj_core::subagent::SubagentFinishIdentity::Turn {
-            start_position,
-            completed_ordinal,
-            state: state.to_owned(),
-        };
-    }
-    mj_core::subagent::SubagentFinishIdentity::Terminal {
-        state: state.to_owned(),
-        detail: output.map(str::to_owned),
-        last_completed_ordinal: progress.last_completed_ordinal,
-    }
+    mj_core::subagent::status::finish_identity(state, output, &status_progress(progress))
 }
 
-/// Classify a child session and choose the output its parent reads.
-///
-/// `finished_turn_message` is what the child's last finished turn answered.
-/// A finished child reports that, not the newest agent message anywhere in its
-/// session: a harness records messages outside any turn — a resume notice, for
-/// one — and those would otherwise stand in for the child's report. It falls
-/// back to the session-wide message only for a child with no recorded turn
-/// span, which has no report of its own to lose. A running child keeps showing
-/// its newest message, which is the point of looking at a running child.
-///
-/// `closing` says a close the daemon admitted is still running for this child.
-/// A close is not instant: it cancels whatever owned the session, persists its
-/// final conversation, seals the relay and tears the child's process tree down.
-/// The record only says `Closing` once that is under way. Without this, a child whose turn had
-/// finished reported `completed` the moment its close was admitted, so a parent
-/// that closed a child and spawned its replacement stacked the two process
-/// trees inside one container (#1087). This is the projection the daemon's own
-/// viewer applies, down to leaving a record that already says `Stopped` alone.
 fn subagent_status(
     record: Option<&mj_core::state::SessionRecord>,
     summary: Option<&mj_core::state::MaterializedSessionSummary>,
@@ -4026,123 +3991,20 @@ fn subagent_status(
     closing: bool,
     progress: &ChildProgress,
 ) -> (String, Option<String>, bool) {
-    // A close the daemon admitted owns this child until it finishes, the same
-    // rule `resolve_wait` applies to a session-level wait: a close ends
-    // nothing. It is read before anything else for the same reason it is there,
-    // so a child that had finished — or had failed to start — is not reported
-    // as something the parent is done with while its teardown is still running.
-    // A record that already settled to `Stopped` is left alone, exactly as the
-    // daemon's viewer projection leaves it.
-    if record.is_some_and(|record| record.state == SessionState::StartupCleanup) {
-        return (
-            "stopping".into(),
-            record.and_then(|record| record.last_error.clone()),
-            false,
-        );
-    }
-    if closing && record.is_some_and(|record| record.state != SessionState::Stopped) {
-        return ("stopping".into(), None, false);
-    }
-    // A closed child is stopped, whatever its first prompt did. The close
-    // cleared the launch failure from the record, so a failed first prompt's
-    // message would otherwise replace it, keep the child `error`, and reach
-    // the parent as a second failure (#1321). A stopped record that holds an
-    // error is a failed resume, which still reports below.
-    if record.is_some_and(mj_core::state::SessionRecord::is_cleanly_stopped) {
-        return ("stopped".into(), None, true);
-    }
-    // A record that failed to start holds the cause; the follow-up's own
-    // message only says that the session would not take a prompt, which is
-    // the symptom. Prefer the cause when there is one, and keep the follow-up
-    // message for a session whose record is fine and whose first prompt or
-    // selector was the thing that failed.
-    let recorded_cause = record
-        .filter(|record| record.state == SessionState::Error)
-        .and_then(|record| record.last_error.clone());
-    if let Some(StartStatus::Failed { message }) = start {
-        return (
-            "error".into(),
-            Some(recorded_cause.unwrap_or_else(|| message.clone())),
-            true,
-        );
-    }
-    // A failed wake owns the output even when an earlier turn delivered a report.
-    if record.is_some_and(|record| record.state == SessionState::Parked)
-        && progress.wake_error.is_some()
-        && let Some((state, reason)) = progress.state.failure_output()
-    {
-        return (state.into(), Some(reason), true);
-    }
-    let start_pending = matches!(start, Some(StartStatus::Pending));
-    let lifecycle = record.map(|record| record.state);
-    // A parked child's worker was stopped only once it was idle, and nothing
-    // can move its stored projection until it is started again, so it is
-    // idle whatever that projection last said.
-    let idle = |summary: &mj_core::state::MaterializedSessionSummary| {
-        lifecycle == Some(SessionState::Parked)
-            || matches!(summary.execution, MaterializedExecutionState::Idle)
-    };
-    match lifecycle {
-        Some(SessionState::Error) => ("error".into(), recorded_cause, true),
-        Some(SessionState::Lost) => ("lost".into(), None, true),
-        Some(SessionState::Stopped | SessionState::DestroyedWithDataLoss) | None => {
-            ("stopped".into(), None, true)
-        }
-        Some(SessionState::Closing | SessionState::Destroying) => ("stopping".into(), None, false),
-        Some(SessionState::Provisioning) if summary.is_none() || start_pending => {
-            ("preparing".into(), None, false)
-        }
-        _ if start_pending => ("running".into(), None, false),
-        _ => match summary {
-            // An idle child is not done while the parent's newest prompt is
-            // unanswered, which is how it looks until the store catches up
-            // with a prompt just given, or while it still owes its report and
-            // Mjolnir is reminding it.
-            Some(summary)
-                if idle(summary)
-                    && (matches!(
-                        progress.state,
-                        ChildState::WaitingForWorker | ChildState::Deciding | ChildState::RetryOwed
-                    ) || progress.awaiting_prompt(match start {
-                        Some(StartStatus::Submitted { turn_id }) => Some(*turn_id),
-                        _ => None,
-                    }) || matches!(
-                        progress.report,
-                        ReportState::Pending { .. } | ReportState::Held { .. }
-                    )) =>
-            {
-                ("running".into(), summary.last_agent_message.clone(), false)
-            }
-            Some(summary) if idle(summary) => {
-                if matches!(
-                    progress.report_view,
-                    ChildReportSelection::Selected(Some(_))
-                ) && let Some((state, reason)) = progress.state.failure_output()
-                {
-                    (state.into(), Some(reason), true)
-                } else if let ReportState::Delivered(message) = &progress.report {
-                    ("completed".into(), Some(message.clone()), true)
-                } else if let Some((state, reason)) = progress.state.failure_output() {
-                    (state.into(), Some(reason), true)
-                } else {
-                    (
-                        "completed".into(),
-                        match &progress.report_view {
-                            ChildReportSelection::Selected(view) => {
-                                view.as_ref().and_then(|view| view.final_message.clone())
-                            }
-                            ChildReportSelection::Unloaded => finished_turn_message
-                                .map(str::to_owned)
-                                .or_else(|| summary.last_agent_message.clone()),
-                        },
-                        true,
-                    )
-                }
-            }
-            Some(summary) => ("running".into(), summary.last_agent_message.clone(), false),
-            None => ("preparing".into(), None, false),
-        },
-    }
+    use mj_core::subagent::status::Start;
+    let start = start.map(|start| match start {
+        StartStatus::Pending => Start::Pending,
+        StartStatus::Submitted { turn_id } => Start::Submitted(*turn_id),
+        StartStatus::Failed { message } => Start::Failed(message),
+    });
+    mj_core::subagent::status::subagent_status(
+        record,
+        summary,
+        start,
+        finished_turn_message,
+        closing,
+        &status_progress(progress),
+    )
 }
 
 /// A child's turns as the readers see them (the committed snapshot, or the
@@ -4280,6 +4142,11 @@ impl ChildState {
 }
 
 impl ChildProgress {
+    #[cfg(test)]
+    fn awaiting_prompt(&self, submitted: Option<u64>) -> bool {
+        status_progress(self).awaiting_prompt(submitted)
+    }
+
     /// A child whose last turn answered everything asked and ended normally,
     /// with this report.
     #[cfg(test)]
@@ -4297,23 +4164,6 @@ impl ChildProgress {
             failure_message: None,
             report_dir: None,
         }
-    }
-
-    /// Whether the child still owes its initial answer or the parent's newest
-    /// prompt. Registration publishes an idle child before startup or prompt
-    /// acceptance exists; only a recorded finished turn can end that wait.
-    /// `submitted` is the first prompt's ordinal while startup remembers it.
-    fn awaiting_prompt(&self, submitted: Option<u64>) -> bool {
-        self.last_completed_ordinal.is_none()
-            || self
-                .awaited_ordinal
-                .into_iter()
-                .chain(submitted)
-                .any(|ordinal| {
-                    self.answer
-                        .as_ref()
-                        .is_none_or(|turn| !turn.answers(ordinal))
-                })
     }
 
     fn report_span(&self) -> Option<(u64, u64)> {
@@ -7241,16 +7091,23 @@ async fn subagent_message_result(
     request_id: &str,
 ) -> Result<serde_json::Value> {
     let event_key = (delivery.via == "mailbox").then(|| {
-        format!(
-            "{}-{request_id}",
-            if delivery.managed_child {
-                "subagent-message"
-            } else {
-                "session-message"
-            }
-        )
+        delivery.event_key.clone().unwrap_or_else(|| {
+            format!(
+                "{}-{request_id}",
+                if delivery.managed_child {
+                    "subagent-message"
+                } else {
+                    "session-message"
+                }
+            )
+        })
     });
-    let (accepted, uncertainty) = if let Some(key) = &event_key {
+    let (accepted, uncertainty) = if let Some(reason) = &delivery.uncertain_reason {
+        (
+            mj_controller::database::MailboxDeliveryState::Pending,
+            Some(reason.clone()),
+        )
+    } else if let Some(key) = &event_key {
         let session = delivery.session_id.clone();
         let key = key.clone();
         blocking("read mailbox receipt", move || {

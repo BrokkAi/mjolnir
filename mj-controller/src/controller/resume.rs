@@ -1947,6 +1947,7 @@ pub(super) struct RestoreIntoTarget<'a> {
     /// prompt context. Required whenever `native_continuity` is false.
     pub utility_handoff: Option<String>,
     pub projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
+    pub mirror_mailbox: Option<&'a (mj_core::archive::CanonicalMailbox, u64)>,
     /// Conversation lines to record once the destination answers.
     pub resume_notices: Vec<String>,
     /// Refresh the retained-child roster immediately before prompt context and
@@ -2028,16 +2029,18 @@ async fn restore_archive_projection(
     projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
     discard_queued_prompts: bool,
     preserve_move_queue: bool,
+    mirror_mailbox: Option<&(mj_core::archive::CanonicalMailbox, u64)>,
 ) -> Result<()> {
     let build = match projection_build {
         Some(build) => Some(build),
         None => {
             let queue = (discard_queued_prompts && !preserve_move_queue).then_some(&[][..]);
-            if crate::database::advance_projection_generation_if_frontier(
+            if crate::database::advance_projection_generation_if_frontier_with_mirror(
                 session_id,
                 canonical_session.event_frontier,
                 &canonical_session.event_frontier_digest,
                 queue,
+                mirror_mailbox.map(|(mailbox, ordinal)| (mailbox, *ordinal)),
             )? {
                 None
             } else {
@@ -2057,11 +2060,11 @@ async fn restore_archive_projection(
         if discard_queued_prompts && !preserve_move_queue {
             restored_projection.queued_prompts.clear();
         }
-        if preserve_move_queue {
-            crate::database::save_move_materialized_session(&restored_projection)?;
-        } else {
-            crate::database::save_materialized_session(&restored_projection)?;
-        }
+        crate::database::save_restored_materialized_session(
+            &restored_projection,
+            preserve_move_queue,
+            mirror_mailbox.map(|(mailbox, ordinal)| (mailbox, *ordinal)),
+        )?;
     }
     Ok(())
 }
@@ -2092,6 +2095,7 @@ impl Controller {
                 mut move_transfer,
                 utility_handoff,
                 projection_build,
+                mirror_mailbox,
                 mut resume_notices,
                 include_in_place_subagents,
                 install_attached_resources: should_install_attached_resources,
@@ -2576,6 +2580,7 @@ impl Controller {
                 projection_build,
                 discard_queued_prompts,
                 suppress_move_queue.is_some(),
+                mirror_mailbox,
             )
             .await?;
             // Restore imports only the archived delta; its origin configuration
@@ -4014,11 +4019,6 @@ impl Controller {
             None
         };
         // The sync slot remains held and no destination worker exists yet.
-        // Pending re-offers are safe if resume fails: workers dedupe keys.
-        if let Some((mailbox, fields_ordinal)) = &mirror_mailbox {
-            crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *fields_ordinal)?;
-        }
-
         let record = self.state.sessions.get_mut(session_id).unwrap();
         if record.container_workspace.is_none() && moving_into_first_container {
             record.container_workspace = Some(targets::new_container_workspace(session_id)?);
@@ -4478,6 +4478,7 @@ impl Controller {
                     move_transfer,
                     utility_handoff,
                     projection_build,
+                    mirror_mailbox: mirror_mailbox.as_ref(),
                     resume_notices,
                     include_in_place_subagents: false,
                     install_attached_resources: true,
@@ -4599,7 +4600,15 @@ impl Controller {
         // start can already be serving work, so its files are no longer a
         // disposable archive reconstruction, even before Running is published.
         let missing_native_history = is_missing_native_history_error(&error);
-        let detail = if missing_native_history {
+        let refusal = if missing_native_history {
+            repair::harness_startup_refusal_line(&error)
+        } else {
+            None
+        };
+        let detail = if let Some(refusal) = &refusal {
+            // The worker's own refusal, not the relay error that surfaced it.
+            refusal.clone()
+        } else if missing_native_history {
             // The worker kept the session, checkout, and transcript. Retrying
             // Resume cannot restore a native conversation the harness no
             // longer has, so keep the operator instruction whole.
@@ -4619,6 +4628,11 @@ impl Controller {
         record.updated_at = now();
         record.last_error = Some(detail.clone());
         crate::database::save_lifecycle_session(record)?;
+        if refusal.is_some() {
+            return Ok(anyhow::Error::new(repair::MissingNativeHistoryError::new(
+                detail,
+            )));
+        }
         if missing_native_history {
             return Ok(error);
         }

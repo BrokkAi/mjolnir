@@ -1,0 +1,347 @@
+// Tests of mj-controller/src/controller/resume/tests.rs that call only the
+// environment code of this unit (classify_resume_environment,
+// resume_checkout_available and target_availability).
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// appleEngine is the test's `AppleEngine`: a retained Apple container that
+// Resume must start before it probes the worker inside.
+type appleEngine struct {
+	ctlTestExecutor
+	container string
+	remote    bool
+	mu        sync.Mutex
+	running   bool
+	failStart bool
+	commands  []string
+}
+
+func newAppleEngine(container string, remote bool, running bool, failStart bool) *appleEngine {
+	engine := &appleEngine{container: container, remote: remote, running: running, failStart: failStart}
+	engine.execute = engine.run
+	return engine
+}
+
+func (e *appleEngine) run(command *core.CommandSpec) (core.CommandOutput, error) {
+	if (command.Program == "ssh") != e.remote {
+		panic(fmt.Sprintf("assertion failed: %q ran with remote=%v", command.Program, e.remote))
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.commands = append(e.commands, command.Purpose)
+	var status int
+	var stdout string
+	switch command.Purpose {
+	case "check retained Apple container":
+		status, stdout = 0, e.container+"\n"
+	case "list running Apple containers":
+		status = 0
+		if e.running {
+			stdout = e.container + "\n"
+		}
+	case "start retained Apple container":
+		if e.failStart {
+			status = 1
+		} else {
+			e.running = true
+		}
+	case "probe retained environment directory":
+		status, stdout = 0, "present\n"
+	case "probe Mjolnir worker root":
+		if e.running {
+			status, stdout = 0, "recoverable\n"
+		} else {
+			status = 1
+		}
+	case "probe Mjolnir worker daemon liveness":
+		if !e.running {
+			panic("worker probe ran inside a stopped container")
+		}
+		status, stdout = 0, "dead\n"
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unexpected operation %s", command.Purpose)
+	}
+	return core.CommandOutput{Status: status, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+}
+
+func (e *appleEngine) takeCommands() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	commands := e.commands
+	e.commands = nil
+	return commands
+}
+
+func (e *appleEngine) isRunning() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
+}
+
+func (e *appleEngine) setRunning(running bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.running = running
+}
+
+func (e *appleEngine) ran(purposeContains string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.ContainsFunc(e.commands, func(name string) bool { return strings.Contains(name, purposeContains) })
+}
+
+// Hard-won: c77d71fc3 review: an intact stopped Apple container was never started by Resume.
+func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.T) {
+	if !isolatedResumeChild(t, "MJ_RESUME_APPLE_START_TEST", "controller::resume::tests") {
+		return
+	}
+	id := "0123456789abcdef0123456789abcdef"
+	for _, remote := range []bool{false, true} {
+		for _, mode := range []struct{ running, failStart bool }{{false, false}, {true, false}, {false, true}} {
+			running, failStart := mode.running, mode.failStart
+			config := ResumeCompatibilityConfig()
+			config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(os.Getenv("MJ_DATA_DIR"), "codex"))
+			container := config.Targets["podman"].(core.TargetTemplateLocalPodman).ContainerTemplate
+			if remote {
+				config.Targets["apple"] = core.TargetTemplateSshAppleContainer{
+					ContainerTemplate: container,
+					SSH:               core.SshConnection{Host: "apple.invalid"},
+				}
+			} else {
+				config.Targets["apple"] = core.TargetTemplateAppleContainer{ContainerTemplate: container}
+			}
+			containerID, err := core.ResourceName(id)
+			requireNoError(t, err)
+			session := store.CheckpointTestSession(id)
+			session.State = core.SessionStateError
+			session.TargetTemplateID = "apple"
+			if remote {
+				session.Target = core.TargetLocatorSshAppleContainer{Host: "apple.invalid", ContainerID: containerID}
+			} else {
+				session.Target = core.TargetLocatorAppleContainer{ContainerID: containerID}
+			}
+			controller := &Controller{Config: config}
+			controller.State.EnvironmentOwners.Insert(id, id)
+			controller.State.Sessions.Insert(id, session)
+			engine := newAppleEngine(containerID, remote, running, failStart)
+			ctx := context.Background()
+
+			checkout, err := resumeCheckoutAvailable(ctx, controller, id, engine)
+			if running {
+				requireNoError(t, err)
+				if !checkout {
+					t.Fatalf("remote=%v running=%v failStart=%v: the checkout was not found", remote, running, failStart)
+				}
+			} else if err == nil || err.Error() != "cannot inspect pending checkout recovery" {
+				t.Fatalf("remote=%v running=%v failStart=%v: %v", remote, running, failStart, err)
+			}
+			commands := engine.takeCommands()
+			if commands[0] != "check retained Apple container" {
+				t.Fatalf("%v", commands)
+			}
+			if slices.Contains(commands, "start retained Apple container") {
+				t.Fatalf("a read-only probe started the container: %v", commands)
+			}
+			if engine.isRunning() != running {
+				t.Fatalf("a read-only probe changed the container's state")
+			}
+
+			restart, err := TargetAvailability(controller, id, engine)
+			if failStart {
+				if err == nil {
+					t.Fatalf("a failed start was reachable")
+				}
+			} else {
+				requireNoError(t, err)
+				if restart != targets.TargetAvailabilityReachable {
+					t.Fatalf("%v", restart)
+				}
+			}
+			commands = engine.takeCommands()
+			if commands[0] != "check retained Apple container" {
+				t.Fatalf("%v", commands)
+			}
+			if slices.Contains(commands, "start retained Apple container") != !running {
+				t.Fatalf("remote=%v running=%v failStart=%v: %v", remote, running, failStart, commands)
+			}
+			if engine.isRunning() != !failStart {
+				t.Fatalf("remote=%v running=%v failStart=%v: the container is running=%v", remote, running, failStart, engine.isRunning())
+			}
+
+			// Exercise Resume independently from the Restart probe.
+			engine.setRunning(running)
+			condition := classifyResumeEnvironment(ctx, controller, id, engine)
+			if failStart {
+				if _, unknown := condition.(resumeEnvironmentUnknown); !unknown {
+					t.Fatalf("%#v", condition)
+				}
+				if engine.ran("worker daemon liveness") {
+					t.Fatal("the worker was probed inside a container that did not start")
+				}
+			} else if _, missing := condition.(resumeEnvironmentWorkerMissing); !missing {
+				t.Fatalf("remote=%v running=%v: %#v", remote, running, condition)
+			}
+			if engine.ran("start retained Apple container") != !running {
+				t.Fatalf("remote=%v running=%v failStart=%v", remote, running, failStart)
+			}
+		}
+	}
+}
+
+// isolatedResumeChild runs the calling test alone in a child with its own
+// store and reports whether this is that child.
+func isolatedResumeChild(t *testing.T, marker string, module string) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(marker); ok {
+		return true
+	}
+	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(module, t.Name())).
+		Env(marker, "1").
+		IsolatedStore(t.TempDir()))
+	return false
+}
+
+// hostShell executes the actual listing and liveness scripts. The SSH host
+// shell is run locally so both its quoting and its home-relative root are
+// exercised.
+type hostShell struct {
+	ctlTestExecutor
+	home string
+}
+
+func newHostShell(home string) *hostShell {
+	shell := &hostShell{home: home}
+	shell.execute = shell.run
+	return shell
+}
+
+func (h *hostShell) run(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "probe retained target before Restart",
+		"probe Mjolnir worker root",
+		"probe Mjolnir worker daemon liveness",
+		"probe retained environment directory":
+	default:
+		panic(fmt.Sprintf("unexpected operation %q", command.Purpose))
+	}
+	var local core.CommandSpec
+	if command.Program == "ssh" {
+		local = core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+	} else {
+		local = *command
+	}
+	home := h.home
+	local.Cwd = &home
+	return core.ProcessExecutor{}.Execute(&local)
+}
+
+// Hard-won: 4c7ea3e31 review: a reachable bare host hid a deleted worker root from archive recovery.
+func TestResumeDistinguishesAbsentBareRootsFromEmptyOrUnknownRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	if !isolatedResumeChild(t, "MJ_RESUME_BARE_ROOT_TEST", "controller::resume::tests") {
+		return
+	}
+	id := "0123456789abcdef0123456789abcdef"
+	for _, remote := range []bool{false, true} {
+		home := t.TempDir()
+		var relative string
+		if remote {
+			relative = filepath.Join(".local/share/hel/workers", id)
+		} else {
+			relative = filepath.Join("worker's retained roots", id)
+		}
+		root := filepath.Join(home, relative)
+		requireNoError(t, os.MkdirAll(root, 0o777))
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateError
+		session.NativeSessionID = nil
+		checkout := filepath.Join(home, "current-checkout")
+		requireNoError(t, os.MkdirAll(checkout, 0o777))
+		session.ProjectDirectory = &checkout
+		if remote {
+			session.TargetTemplateID = "ssh-bare"
+			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: filepath.Join(home, "workspace", id)}
+		} else {
+			session.TargetTemplateID = "local-bare"
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+		}
+		config := ResumeCompatibilityConfig()
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(home, "profile-config"))
+		controller := &Controller{Config: config}
+		controller.State.EnvironmentOwners.Insert(id, id)
+		controller.State.Sessions.Insert(id, session)
+		executor := newHostShell(home)
+		ctx := context.Background()
+		classified := func() resumeEnvironment {
+			return classifyResumeEnvironment(ctx, controller, id, executor)
+		}
+		switch condition := classified().(type) {
+		case resumeEnvironmentWorkerMissing:
+		case resumeEnvironmentUnknown:
+			t.Fatalf("remote=%v: %v", remote, condition.value)
+		default:
+			t.Fatalf("remote=%v: empty root was not classified for repair", remote)
+		}
+		backend, workerRoot, err := controller.workerPlacement(ctx, id)
+		requireNoError(t, err)
+		if recovery := workerstaging.WorkerRecoveryOf(executor, &backend, id, workerRoot); recovery != workerstaging.WorkerRecoveryNothingToRecover {
+			t.Fatalf("remote=%v: %v", remote, recovery)
+		}
+		retained := "retained-native"
+		controller.State.Sessions.IndexMut(id).NativeSessionID = &retained
+		// Hard-won: 98a60381e: an old bootstrap seed cannot establish current relay state.
+		staleSeed := filepath.Join(root, core.RestoredRelaySeedFile)
+		requireNoError(t, os.WriteFile(staleSeed, []byte("old bootstrap input"), 0o666))
+		if recovery := workerstaging.WorkerRecoveryOf(executor, &backend, id, workerRoot); recovery != workerstaging.WorkerRecoveryNothingToRecover {
+			t.Fatalf("remote=%v: %v", remote, recovery)
+		}
+		requireNoError(t, os.Remove(staleSeed))
+		requireNoError(t, os.Remove(root))
+		if _, ok := classified().(resumeEnvironmentParentDataMissing); !ok {
+			t.Fatalf("remote=%v: a removed root with a native session was not parent data missing", remote)
+		}
+		// Missing ancestors prove runtime absence, never checkout loss.
+		requireNoError(t, os.RemoveAll(filepath.Dir(root)))
+		if _, ok := classified().(resumeEnvironmentParentDataMissing); !ok {
+			t.Fatalf("remote=%v: missing ancestors were not parent data missing", remote)
+		}
+		requireNoError(t, os.RemoveAll(checkout))
+		if _, ok := classified().(resumeEnvironmentAbsent); !ok {
+			t.Fatalf("remote=%v: a missing checkout and root were not absent", remote)
+		}
+		requireNoError(t, os.MkdirAll(filepath.Dir(root), 0o777))
+		// The other caller keeps its existing no-relay recovery semantics.
+		if recovery := workerstaging.WorkerRecoveryOf(executor, &backend, id, workerRoot); recovery != workerstaging.WorkerRecoveryNothingToRecover {
+			t.Fatalf("remote=%v: %v", remote, recovery)
+		}
+		// A present non-directory is evidence of an unusable lookup, not loss.
+		requireNoError(t, os.WriteFile(root, []byte("keep this unexpected file"), 0o666))
+		if _, ok := classified().(resumeEnvironmentUnknown); !ok {
+			t.Fatalf("remote=%v: a file at the root was not unknown", remote)
+		}
+		kept, err := os.ReadFile(root)
+		requireNoError(t, err)
+		if string(kept) != "keep this unexpected file" {
+			t.Fatalf("remote=%v: %q", remote, kept)
+		}
+	}
+}

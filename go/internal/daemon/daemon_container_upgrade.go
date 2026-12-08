@@ -4,26 +4,309 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"slices"
+	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func retainedUpgradePreview(plan *targets.RetainedContainer, session core.SessionRecord) core.ContainerUpgradePreview {
-	panic("unported: mj-daemon/src/daemon/container_upgrade.rs retained_upgrade_preview")
+	if plan.ReplacesSettings() {
+		return plan.SettingsPreview(session.ID, core.ContainerSettingsChange{
+			ResourceAllocation: session.ResourceAllocation,
+			Mounts:             session.AdditionalMounts,
+			MountHistory:       nil,
+		})
+	}
+	return plan.Preview(session.ID)
+}
+
+// containerUpgradePreviewsEqual is Rust's derived `==` on the two previews:
+// an absent list is an empty one, as `Vec` makes it, and an absent option is
+// not an empty one.
+func containerUpgradePreviewsEqual(a, b *core.ContainerUpgradePreview) bool {
+	if a.SessionID != b.SessionID || a.SourceContainerID != b.SourceContainerID ||
+		a.CurrentImage != b.CurrentImage || a.CurrentImageID != b.CurrentImageID ||
+		a.TargetImage != b.TargetImage || a.Available != b.Available || a.Warning != b.Warning ||
+		!slices.Equal(a.RetainedMounts, b.RetainedMounts) {
+		return false
+	}
+	if (a.TargetImageID == nil) != (b.TargetImageID == nil) || (a.TargetImageID != nil && *a.TargetImageID != *b.TargetImageID) {
+		return false
+	}
+	if (a.Settings == nil) != (b.Settings == nil) {
+		return false
+	}
+	if a.Settings == nil {
+		return true
+	}
+	left, right := a.Settings, b.Settings
+	if !reflect.DeepEqual(left.ResourceAllocation, right.ResourceAllocation) || !slices.Equal(left.Mounts, right.Mounts) {
+		return false
+	}
+	if (left.MountHistory == nil) != (right.MountHistory == nil) {
+		return false
+	}
+	return left.MountHistory == nil || slices.Equal(*left.MountHistory, *right.MountHistory)
 }
 
 // Save deferred settings or return the confirmation for applying them now.
 func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
-	panic("unported: mj-daemon/src/daemon/container_upgrade.rs RuntimeState::set_container_settings")
+	if err := r.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
+		return core.ContainerUpgradePreview{}, false, err
+	}
+	cancelled := new(atomic.Bool)
+	executor := core.NewCancellableProcessExecutor(cancelled)
+	// Host checks can be cancelled with the request: the preparation stops
+	// when this function returns for any reason, as Rust's guard drops.
+	cancelPreparation := executor.CancelOnDrop()
+	defer cancelPreparation.Cancel()
+	type prepared struct {
+		plan *targets.RetainedContainer
+		err  error
+	}
+	preparing := core.SpawnBlockingIn(ctx, func() prepared {
+		if sessionruntime.MoveOwnsSession(sessionID) {
+			return prepared{err: errors.New("session is moving; change container settings after Move finishes")}
+		}
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return prepared{err: err}
+		}
+		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor)
+		if err != nil {
+			return prepared{err: err}
+		}
+		if !replaces {
+			return prepared{err: loaded.ValidateSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, executor)}
+		}
+		return prepared{plan: &plan}
+	})
+	outcome, err := preparing.Join(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return core.ContainerUpgradePreview{}, false, ctx.Err()
+		}
+		return core.ContainerUpgradePreview{}, false, fmt.Errorf("container settings preparation task panicked: %w", err)
+	}
+	if outcome.err != nil {
+		return core.ContainerUpgradePreview{}, false, outcome.err
+	}
+	if outcome.plan != nil {
+		return outcome.plan.SettingsPreview(sessionID, settings), true, nil
+	}
+
+	// Host checks can be cancelled with the request. Once we accept the
+	// local save, finish its publication even if the requester leaves.
+	admission, err := core.UpgradeActivityUnlessDraining("save deferred container settings")
+	if err != nil {
+		return core.ContainerUpgradePreview{}, false, err
+	}
+	saving := core.Spawn(func() error {
+		defer admission.Release()
+		background := context.Background()
+		persisted, err := core.SpawnBlocking(func() error {
+			if sessionruntime.MoveOwnsSession(sessionID) {
+				return errors.New("session is moving; change container settings after Move finishes")
+			}
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return err
+			}
+			return loaded.SaveValidatedSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, settings.MountHistory)
+		}).Join(background)
+		if err != nil {
+			return fmt.Errorf("container settings persistence task panicked: %w", err)
+		}
+		if persisted != nil {
+			return persisted
+		}
+		return r.ReloadController(background)
+	})
+	saved, err := saving.Join(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			// The save goes on without its requester.
+			return core.ContainerUpgradePreview{}, false, ctx.Err()
+		}
+		return core.ContainerUpgradePreview{}, false, fmt.Errorf("container settings save task panicked: %w", err)
+	}
+	return core.ContainerUpgradePreview{}, false, saved
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {
-	panic("unported: mj-daemon/src/daemon/container_upgrade.rs RuntimeState::preview_container_upgrade")
+	return blocking(ctx, func() (core.ContainerUpgradePreview, error) {
+		intent, session, found, err := store.LoadRestartAndSession(sessionID)
+		if err != nil {
+			return core.ContainerUpgradePreview{}, err
+		}
+		if found && intent.ContainerUpgrade != nil {
+			return retainedUpgradePreview(intent.ContainerUpgrade, session), nil
+		}
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return core.ContainerUpgradePreview{}, err
+		}
+		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", core.ProcessExecutor{})
+		if err != nil {
+			return core.ContainerUpgradePreview{}, err
+		}
+		return plan.Preview(sessionID), nil
+	})
 }
 
 // Acceptance returns only after the selection is durable. The lifecycle
 // continues independently of the caller and of daemon handoff while idle.
 func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.ContainerUpgradeRequest) error {
-	panic("unported: mj-daemon/src/daemon/container_upgrade.rs RuntimeState::upgrade_container")
+	if !request.AcknowledgeWritableLayerLoss {
+		return errors.New("container upgrade requires acknowledgment that writable-layer state may be lost")
+	}
+	sessionID := request.Selection.SessionID
+	encodedSelection, err := core.SerdeJSON(request.Selection)
+	if err != nil {
+		return err
+	}
+	requestKey := string(encodedSelection)
+	type loadedRestart struct {
+		intent  store.SessionRestartIntent
+		session core.SessionRecord
+		found   bool
+	}
+	loaded, err := blocking(ctx, func() (loadedRestart, error) {
+		intent, session, found, err := store.LoadRestartAndSession(sessionID)
+		return loadedRestart{intent: intent, session: session, found: found}, err
+	})
+	if err != nil {
+		return err
+	}
+	var settings *core.ContainerSettingsChange
+	if request.Selection.Settings != nil {
+		copied := *request.Selection.Settings
+		settings = &copied
+	}
+	var existing *store.SessionRestartIntent
+	if loaded.found {
+		selection := request.Selection
+		if selection.Settings != nil {
+			unconfirmed := *selection.Settings
+			unconfirmed.MountHistory = nil
+			selection.Settings = &unconfirmed
+		}
+		owned := loaded.intent.ContainerUpgrade != nil
+		var retained core.ContainerUpgradePreview
+		if owned {
+			retained = retainedUpgradePreview(loaded.intent.ContainerUpgrade, loaded.session)
+		}
+		if !owned || !containerUpgradePreviewsEqual(&retained, &selection) {
+			return errors.New("another Restart or upgrade already owns this environment")
+		}
+		running := withOwner(r, func(owner *runtimeStateOwner) bool {
+			active, ok := owner.lifecycle[sessionID]
+			return ok && active.kind == lifecycleKindUpgradeContainer && active.isRunning()
+		})
+		if running {
+			return nil
+		}
+		existing = &loaded.intent
+	}
+	var phase lifecyclePhase = lifecyclePhaseExecuting{}
+	if existing != nil && existing.Phase == store.SessionRestartPhaseRecreatingContainer {
+		phase = lifecyclePhaseRetiringContainer{}
+	}
+	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	start := lifecycleStartRequest(requestKey, nil, nil)
+	start.phase = phase
+	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindUpgradeContainer, start, acceptance,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+			// The acceptance sender ends with the work: a callback that fails
+			// before acceptance publishes its failure through the lifecycle's
+			// result watch.
+			defer accepted.Close()
+			cancelled := control.Cancelled
+			if settings != nil {
+				if err := state.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
+					return nil, err
+				}
+			}
+			intent, err := blocking(ctx, func() (store.SessionRestartIntent, error) {
+				if existing != nil {
+					return *existing, nil
+				}
+				operationID, err := core.NewCommandID("container-upgrade")
+				if err != nil {
+					return store.SessionRestartIntent{}, err
+				}
+				current, err := controller.ControllerLoad()
+				if err != nil {
+					return store.SessionRestartIntent{}, err
+				}
+				executor := control.executor()
+				if settings != nil {
+					plan, replaces, err := current.PlanContainerSettingsReplacement(sessionID, operationID, settings, executor)
+					if err != nil {
+						return store.SessionRestartIntent{}, err
+					}
+					if !replaces {
+						return store.SessionRestartIntent{}, errors.New("container settings or preservation preflight changed; review settings again")
+					}
+					if preview := plan.SettingsPreview(sessionID, *settings); !containerUpgradePreviewsEqual(&preview, &request.Selection) {
+						return store.SessionRestartIntent{}, errors.New("container or settings changed since confirmation; review settings again")
+					}
+					if template, ok := current.Config.Targets[current.State.Sessions.Index(sessionID).TargetTemplateID]; ok {
+						if host, hosted := core.MountHistoryHost(template); hosted {
+							if settings.MountHistory != nil {
+								if err := store.ReplaceMountHistory(host, *settings.MountHistory); err != nil {
+									return store.SessionRestartIntent{}, err
+								}
+							}
+							if err := store.RememberMountSources(host, settings.Mounts); err != nil {
+								return store.SessionRestartIntent{}, err
+							}
+						}
+					}
+					return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, settings)
+				}
+				plan, err := current.PlanContainerUpgrade(sessionID, operationID, executor)
+				if err != nil {
+					return store.SessionRestartIntent{}, err
+				}
+				if preview := plan.Preview(sessionID); !containerUpgradePreviewsEqual(&preview, &request.Selection) {
+					return store.SessionRestartIntent{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
+				}
+				if !request.Selection.Available {
+					return store.SessionRestartIntent{}, errors.New("this container already uses the selected image")
+				}
+				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, nil)
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := state.bindRestartIntent(sessionID, intent.OperationID); err != nil {
+				return nil, err
+			}
+			accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+			return state.restartAdmitted(ctx, &sessionAdmission, sessionID, control, intent)
+		})
+	if err != nil {
+		return err
+	}
+	runtime := r
+	result := operation.result.Clone()
+	goLogged("container upgrade result", func() {
+		defer result.Close()
+		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
+			slog.Warn("container upgrade retained its environment and recovery intent", "error", errorChainText(err))
+		}
+		runtime.removeCompletedLifecycle(result)
+	})
+	_, err = operation.confirmAcceptance(ctx)
+	return err
 }

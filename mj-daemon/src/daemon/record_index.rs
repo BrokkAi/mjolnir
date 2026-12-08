@@ -11,6 +11,7 @@ pub(super) struct RecordIndexes {
     pub(super) pollable: Members,
     pub(super) active: Members,
     pub(super) running: Members,
+    pub(super) closing: Members,
     pub(super) workspaces: Groups,
     pub(super) profiles: Groups,
     pub(super) targets: Groups,
@@ -95,6 +96,22 @@ impl RecordIndexes {
             before.is_some_and(|record| record.state == SessionState::Running),
             after.is_some_and(|record| record.state == SessionState::Running),
         );
+        change_member(
+            &mut self.closing,
+            id,
+            before.is_some_and(|record| {
+                matches!(
+                    record.state,
+                    SessionState::Closing | SessionState::Destroying
+                )
+            }),
+            after.is_some_and(|record| {
+                matches!(
+                    record.state,
+                    SessionState::Closing | SessionState::Destroying
+                )
+            }),
+        );
         change_group(
             &mut self.workspaces,
             id,
@@ -170,6 +187,48 @@ fn change_group(groups: &mut Groups, id: &str, before: Option<&str>, after: Opti
 mod tests {
     use super::super::tests::runtime_test_session;
     use super::*;
+
+    #[test]
+    fn closing_membership_tracks_bootstrap_and_transitions() {
+        let mut before = State::default();
+        for (id, state) in [
+            ("closing", SessionState::Closing),
+            ("destroying", SessionState::Destroying),
+            ("running", SessionState::Running),
+        ] {
+            before
+                .sessions
+                .insert(id.into(), runtime_test_session(id, "workspace", state));
+        }
+        let mut indexes = RecordIndexes::bootstrap(&before);
+        assert_eq!(
+            indexes
+                .closing
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["closing", "destroying"]
+        );
+        let mut after = before.clone();
+        after.sessions.get_mut("closing").unwrap().state = SessionState::Stopped;
+        after.sessions.get_mut("destroying").unwrap().state = SessionState::Running;
+        after.sessions.get_mut("running").unwrap().state = SessionState::Closing;
+        after.sessions.insert(
+            "new".into(),
+            runtime_test_session("new", "workspace", SessionState::Destroying),
+        );
+        indexes.apply(&before, &after);
+        assert_eq!(
+            indexes
+                .closing
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["new", "running"]
+        );
+        indexes.apply(&after, &State::default());
+        assert!(indexes.closing.is_empty());
+    }
 
     #[test]
     fn transitions_move_membership_and_deletion_removes_every_reference() {

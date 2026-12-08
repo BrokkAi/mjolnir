@@ -12,9 +12,17 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -51,7 +59,38 @@ var embeddedAssets = sync.OnceValue(loadEmbeddedAssets)
 // build.rs generates. It panics when `index.html` is missing, as the Rust
 // build fails.
 func loadEmbeddedAssets() []embeddedAsset {
-	panic("unported: mj-server/build.rs main")
+	var files []string
+	err := fs.WalkDir(webDist, webDistRoot, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			files = append(files, strings.TrimPrefix(name, webDistRoot+"/"))
+		}
+		return nil
+	})
+	if err != nil {
+		panic("cannot read the embedded web application: " + err.Error())
+	}
+	sort.Strings(files)
+	if !slices.Contains(files, "index.html") {
+		panic("data/web/dist/index.html is missing: build the web application first (cd web && npm run build)")
+	}
+	assets := make([]embeddedAsset, 0, len(files))
+	for _, file := range files {
+		body, err := webDist.ReadFile(webDistRoot + "/" + file)
+		if err != nil {
+			panic("cannot read the embedded web asset " + file + ": " + err.Error())
+		}
+		urlPath := "/" + file
+		assets = append(assets, embeddedAsset{
+			path:        urlPath,
+			contentType: assetContentType(file),
+			cache:       assetCachePolicy(urlPath),
+			body:        body,
+		})
+	}
+	return assets
 }
 
 // lookupAsset is the embedded asset served at path (`/assets/index-....js`),
@@ -109,7 +148,11 @@ func assetCachePolicy(urlPath string) assetCache {
 // assetETags maps each embedded asset's path to its strong ETag, computed on
 // first use.
 var assetETags = sync.OnceValue(func() map[string]string {
-	panic("unported: mj-server/src/server/assets.rs ASSET_ETAGS")
+	etags := map[string]string{}
+	for _, asset := range embeddedAssets() {
+		etags[asset.path] = strongETag(asset.body)
+	}
+	return etags
 })
 
 // encodedETags caches the ETag of an asset in a compressed representation,
@@ -140,56 +183,77 @@ const contentSecurityPolicy = "default-src 'none'; " +
 	"frame-ancestors 'none'"
 
 func viewer(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs viewer")
+	return embeddedResponse("/index.html"), nil
 }
 
 // hashedAsset serves content-hashed bundles under `/assets/`: present in this
 // binary or not at all, so a miss is a plain 404 rather than a stale-file
 // fallback. The path is the `{path}` wildcard.
 func hashedAsset(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs hashed_asset")
+	if asset := lookupAsset("/assets/" + r.PathValue("path")); asset != nil {
+		return assetResponse(asset), nil
+	}
+	return StatusResponse(http.StatusNotFound), nil
 }
 
 func manifest(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs manifest")
+	return embeddedResponse("/manifest.webmanifest"), nil
 }
 
 func serviceWorker(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs service_worker")
+	return embeddedResponse("/service-worker.js"), nil
 }
 
 func pushSyncJS(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs push_sync_js")
+	return embeddedResponse("/push-sync.js"), nil
 }
 
 func icon(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs icon")
+	return embeddedResponse("/icon.svg"), nil
 }
 
 func icon192(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs icon_192")
+	return embeddedResponse("/icon-192.png"), nil
 }
 
 func icon512(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs icon_512")
+	return embeddedResponse("/icon-512.png"), nil
 }
 
 func maskable512(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs maskable_512")
+	return embeddedResponse("/maskable-512.png"), nil
 }
 
 func appleTouchIcon(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs apple_touch_icon")
+	return embeddedResponse("/apple-touch-icon.png"), nil
 }
 
 // embeddedResponse is a root asset the build always ships; the build fails
 // when `index.html` is missing, and the application references the rest.
 func embeddedResponse(urlPath string) *Response {
-	panic("unported: mj-server/src/server/assets.rs embedded_response")
+	asset := lookupAsset(urlPath)
+	if asset == nil {
+		panic("data/web/dist is missing " + urlPath + "; rebuild the web application")
+	}
+	return assetResponse(asset)
 }
 
 func assetResponse(asset *embeddedAsset) *Response {
-	panic("unported: mj-server/src/server/assets.rs asset_response")
+	var cacheControl string
+	switch asset.cache {
+	case assetCacheImmutable:
+		cacheControl = "public, max-age=31536000, immutable"
+	case assetCacheNoCache:
+		cacheControl = "no-cache"
+	case assetCacheNoStore:
+		cacheControl = "no-store"
+	}
+	response := NewResponse(http.StatusOK)
+	response.Body = newBytesBody(asset.body)
+	response.Header.Set("Content-Type", asset.contentType)
+	response.Header.Set("Cache-Control", cacheControl)
+	response.Header.Set("Etag", assetETags()[asset.path])
+	return response
 }
 
 // finalizeStaticETag: compression changes the representation bytes, so the
@@ -197,21 +261,130 @@ func assetResponse(asset *embeddedAsset) *Response {
 // compression layer. Only static responses carry ETags; streaming events and
 // live JSON pass through.
 func finalizeStaticETag(state *serverState, r *http.Request, next Next) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs finalize_static_etag")
+	requestHeaders := r.Header.Clone()
+	response := next(r)
+	if response.Status != http.StatusOK {
+		return response, nil
+	}
+	rawETag := response.Header.Get("Etag")
+	if rawETag == "" {
+		return response, nil
+	}
+	if encodings := response.Header.Values("Content-Encoding"); len(encodings) > 0 {
+		encoding := encodings[0]
+		if !visibleASCII(encoding) {
+			slog.Warn("invalid content encoding on a static asset", "error", "the content encoding is not visible ASCII")
+			closeResponseBody(response)
+			return StatusResponse(http.StatusInternalServerError), nil
+		}
+		key := [2]string{rawETag, encoding}
+		encodedETags.mu.Lock()
+		cached, ok := encodedETags.entries[key]
+		encodedETags.mu.Unlock()
+		if ok {
+			response.Header.Set("Etag", cached)
+			if ifNoneMatch(requestHeaders, cached) {
+				markNotModified(response)
+			}
+			return response, nil
+		}
+
+		bytes, err := readBoundedBody(response.Body, maxStaticAssetBytes)
+		closeResponseBody(response)
+		if err != nil {
+			slog.Warn("failed to buffer compressed static asset for its ETag", "error", err)
+			return StatusResponse(http.StatusInternalServerError), nil
+		}
+		encodedETags.mu.Lock()
+		etag, ok := encodedETags.entries[key]
+		if !ok {
+			etag = strongETag(bytes)
+			encodedETags.entries[key] = etag
+		}
+		encodedETags.mu.Unlock()
+		response.Header.Set("Etag", etag)
+		if ifNoneMatch(requestHeaders, etag) {
+			markNotModified(response)
+		} else {
+			response.Body = newBytesBody(bytes)
+		}
+		return response, nil
+	}
+
+	response.Header.Set("Etag", rawETag)
+	if ifNoneMatch(requestHeaders, rawETag) {
+		markNotModified(response)
+	}
+	return response, nil
+}
+
+// readBoundedBody is `axum::body::to_bytes(body, limit)`: the whole body, or an
+// error when it is longer than limit.
+func readBoundedBody(body io.Reader, limit int) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, errors.New("length limit exceeded")
+	}
+	return data, nil
+}
+
+func closeResponseBody(response *Response) {
+	if response.Body != nil {
+		response.Body.Close()
+	}
 }
 
 func markNotModified(response *Response) {
-	panic("unported: mj-server/src/server/assets.rs mark_not_modified")
+	closeResponseBody(response)
+	response.Status = http.StatusNotModified
+	response.Header.Del("Content-Encoding")
+	response.Header.Del("Content-Length")
+	response.Body = nil
 }
 
 // strongETag is the quoted hex SHA-256 of the body.
 func strongETag(body []byte) string {
-	panic("unported: mj-server/src/server/assets.rs strong_etag")
+	digest := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(digest[:]) + `"`
+}
+
+// visibleASCII is whether `HeaderValue::to_str` accepts the value: only
+// visible ASCII and tabs.
+func visibleASCII(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c != '\t' && (c < 32 || c > 126) {
+			return false
+		}
+	}
+	return true
 }
 
 // ifNoneMatch reports whether the request's `If-None-Match` names the ETag.
 func ifNoneMatch(requestHeaders http.Header, etag string) bool {
-	panic("unported: mj-server/src/server/assets.rs if_none_match")
+	if !visibleASCII(etag) {
+		return false
+	}
+	for _, value := range requestHeaders.Values("If-None-Match") {
+		if !visibleASCII(value) {
+			continue
+		}
+		for _, candidate := range strings.Split(value, ",") {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "*" {
+				return true
+			}
+			if strings.TrimPrefix(candidate, "W/") == etag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // securityHeaders are the headers every response carries, applied once as a
@@ -222,5 +395,14 @@ func ifNoneMatch(requestHeaders http.Header, etag string) bool {
 // handler, so a handler-set header is missing from exactly the responses that
 // are least worth storing.
 func securityHeaders(state *serverState, r *http.Request, next Next) (*Response, error) {
-	panic("unported: mj-server/src/server/assets.rs security_headers")
+	path := r.URL.EscapedPath()
+	live := strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/auth/")
+	response := next(r)
+	response.Header.Set("Content-Security-Policy", contentSecurityPolicy)
+	response.Header.Set("X-Content-Type-Options", "nosniff")
+	response.Header.Set("Referrer-Policy", "no-referrer")
+	if live {
+		response.Header.Set("Cache-Control", "no-store")
+	}
+	return response, nil
 }

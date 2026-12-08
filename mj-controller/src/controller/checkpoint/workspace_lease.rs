@@ -1,5 +1,5 @@
 use super::*;
-use mj_core::activity::WorkerReplacement;
+use mj_core::activity::{IdleContext, WorkerReplacement};
 
 // Preserve the existing upgrade handshake deadline for both connection owners.
 const IDLE_WORKER_RESERVATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -75,9 +75,11 @@ impl IdleWorkspaceLease {
         replacement: WorkerReplacement,
     ) -> Result<Option<(String, RelayCursor)>> {
         tokio::time::timeout(IDLE_WORKER_RESERVATION_TIMEOUT, async {
+            let context = IdleContext::new(harness, replacement);
             if !connection
                 .operational()
-                .safe_to_replace_for(harness, replacement)
+                .idle_for(&context, mj_core::clock::epoch_millis())
+                .is_idle()
             {
                 return Ok(None);
             }
@@ -109,7 +111,7 @@ impl IdleWorkspaceLease {
                     .await?;
             }
             loop {
-                let mut snapshot = connection.sync().await?;
+                let snapshot = connection.sync().await?;
                 let ready = checkpoint_barrier_is_ready(&snapshot, &command_id);
                 let ready_cursor = if ready {
                     let cursor = snapshot
@@ -129,10 +131,10 @@ impl IdleWorkspaceLease {
                 } else {
                     None
                 };
-                snapshot.operational.checkpoint_barrier = None;
                 if !snapshot
                     .operational
-                    .safe_to_replace_for(harness, replacement)
+                    .idle_for(&context.holding_barrier(), mj_core::clock::epoch_millis())
+                    .is_idle()
                 {
                     // Dropping the connection releases the barrier even if its
                     // acknowledgement was lost. No worker is stopped.
@@ -219,11 +221,16 @@ impl IdleWorkspaceLease {
             }
             return Err(error);
         }
-        snapshot.operational.checkpoint_barrier = None;
-        Ok(snapshot
+        let idle = snapshot
             .operational
-            .safe_to_replace_for(harness, replacement)
-            .then_some(snapshot))
+            .idle_for(
+                &IdleContext::new(harness, replacement).holding_barrier(),
+                mj_core::clock::epoch_millis(),
+            )
+            .is_idle();
+        // The caller reads the worker's facts, not the barrier that holds them.
+        snapshot.operational.checkpoint_barrier = None;
+        Ok(idle.then_some(snapshot))
     }
 
     pub(in crate::controller) fn finish_replacement(mut self, connection: StandaloneSession) {
@@ -242,7 +249,13 @@ impl IdleWorkspaceLease {
             let mut lease = handle.lease_connection(admission).await?;
             let snapshot = lease.connection_mut().sync().await?;
             ensure!(
-                snapshot.operational.safe_to_replace(harness),
+                snapshot
+                    .operational
+                    .idle_for(
+                        &IdleContext::new(harness, WorkerReplacement::Other),
+                        mj_core::clock::epoch_millis(),
+                    )
+                    .is_idle(),
                 "session must be live and idle with no queued or background work"
             );
             let command_id = new_command_id("workspace-write")?;
@@ -281,7 +294,10 @@ impl IdleWorkspaceLease {
                 // not caught up with. The lease already holds the barrier, so
                 // ask whether anything *else* is running.
                 ensure!(
-                    !snapshot.operational.has_work_in_flight(),
+                    !mj_core::activity::has_work_in_flight_at(
+                        &snapshot.operational.facts(),
+                        mj_core::clock::epoch_millis()
+                    ),
                     "session started work before the file barrier was ready"
                 );
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -292,14 +308,18 @@ impl IdleWorkspaceLease {
     }
 
     pub async fn verify(&mut self) -> Result<()> {
-        let mut snapshot = self.lease.connection_mut().sync().await?;
+        let snapshot = self.lease.connection_mut().sync().await?;
         validate_checkpoint_barrier_snapshot(&snapshot, &self.command_id, &self.ready_cursor)?;
-        snapshot.operational.checkpoint_barrier = None;
         // Commands may queue behind this barrier, but cannot begin until it
         // releases. Their arrival does not invalidate an in-progress write.
-        snapshot.operational.queued_prompts.clear();
+        let context = IdleContext::new(self.harness, WorkerReplacement::Other)
+            .holding_barrier()
+            .tolerating_queued_prompts();
         ensure!(
-            snapshot.operational.safe_to_replace(self.harness),
+            snapshot
+                .operational
+                .idle_for(&context, mj_core::clock::epoch_millis())
+                .is_idle(),
             "session is no longer idle for the file write"
         );
         Ok(())

@@ -130,7 +130,7 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 	snapshot := anySnapshot()
 	snapshot.ProfileCapabilities = core.NewSharedSnapshot(capabilities)
 	app := serve(newTestServer(t, snapshot).options)
-	cookie := signedInCookie(t, app)
+	cookie := loginCookie(t, app)
 
 	for _, target := range []struct{ method, uri string }{
 		{http.MethodGet, "/api/v1/settings"},
@@ -344,7 +344,7 @@ func TestSettingsSaveRefusesAStaleDraftWithoutWriting(t *testing.T) {
 		"version = %d\n\n[targets.lab]\nkind = \"podman\"\nimage = \"example.test/lab:1\"\n\n"+
 			"[targets.lab.environment]\nLAB_TOKEN = \"first-literal\"\n", core.ConfigVersion))
 	app := serve(newTestServer(t, anySnapshot()).options)
-	cookie := signedInCookie(t, app)
+	cookie := loginCookie(t, app)
 	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
 	opened := mustParse(t, body)
 	edit := jsonvalue.Object{
@@ -421,7 +421,7 @@ func TestSettingsReviewAutoconfigureReturnsPresetDraftWithoutSaving(t *testing.T
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&viewerTestBackend{settingsReview: true})
 	app := serve(server.options)
-	cookie := signedInCookie(t, app)
+	cookie := loginCookie(t, app)
 	status, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
 	if status != http.StatusOK {
 		t.Fatalf("%d %s", status, body)
@@ -459,7 +459,7 @@ func TestSettingsGuardianPageInjectsDetectedGpus(t *testing.T) {
 	server := newTestServer(t, anySnapshot())
 	server.options.SetSubagentBackend(&viewerTestBackend{guardianGPUs: []core.GuardianGpuDevice{{Index: 2, Name: "Test GPU"}}})
 	app := serve(server.options)
-	cookie := signedInCookie(t, app)
+	cookie := loginCookie(t, app)
 	_, draft := client.DraftOpen(&core.Config{})
 	page := mustMarshal(t, jsonvalue.Object{
 		{Key: "path", Value: []any{"guardian"}},

@@ -376,6 +376,7 @@ pub enum ReconcileAction {
 pub struct SubmitFailure {
     pub failure: mj_client::session::SubmitFailure,
     pub code: Option<mj_core::relay::RelayErrorCode>,
+    pub(super) submission_fenced: bool,
 }
 impl std::ops::Deref for SubmitFailure {
     type Target = mj_client::session::SubmitFailure;
@@ -388,6 +389,7 @@ impl From<mj_client::session::SubmitFailure> for SubmitFailure {
         Self {
             failure,
             code: None,
+            submission_fenced: false,
         }
     }
 }

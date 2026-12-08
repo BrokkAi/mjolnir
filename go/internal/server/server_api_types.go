@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -79,8 +83,8 @@ type GithubTokenResponse struct {
 // more stable shape than the viewer's own session projection, which changes
 // whenever the browser needs something new.
 //
-// PendingElicitations is written through v1_elicitations (the call ID of a
-// permission form removed): an encoder still to port.
+// PendingElicitations is written through v1Elicitations (the call ID of a
+// permission form removed), by ApiSession's MarshalJSON.
 type ApiSession struct {
 	// LiveCheckpointPublishedAt is the time at which the daemon published the
 	// latest live checkpoint.
@@ -425,8 +429,8 @@ func RelayHealthFrom(view *client.ManagedSessionView) RelayHealth {
 
 // WaitResponse answers `POST /sessions/{id}/wait`.
 //
-// PendingElicitations is written through v1_elicitations, as on
-// ApiSession: an encoder still to port.
+// PendingElicitations is written through v1Elicitations, as on ApiSession, by
+// WaitResponse's MarshalJSON.
 type WaitResponse struct {
 	Diagnostic          *core.TurnDiagnostic       `json:"diagnostic,omitempty" serde:"default"`
 	PendingElicitations []core.ElicitationRequest  `json:"pending_elicitations,omitempty" serde:"default"`
@@ -810,15 +814,43 @@ type LaunchDefault struct {
 
 // toV1Elicitation: HTTP API v1 clients reject the call ID in a permission
 // form, so the API writes it removed.
+//
+// The permission form is replaced by a copy without the call ID rather than
+// edited in place, because the requests of a Go snapshot share their forms.
 func toV1Elicitation(request *core.ElicitationRequest) {
-	panic("unported: mj-server/src/server/api/types.rs to_v1_elicitation")
+	if request.ToolPermission == nil {
+		return
+	}
+	form := *request.ToolPermission
+	form.ToolCallID = nil
+	request.ToolPermission = &form
 }
 
 // v1Elicitations is the requests as the API writes them (`serialize_with =
 // "serialize_v1_elicitations"` on ApiSession and WaitResponse): each through
 // toV1Elicitation, on a copy.
 func v1Elicitations(requests []core.ElicitationRequest) []core.ElicitationRequest {
-	panic("unported: mj-server/src/server/api/types.rs v1_elicitations")
+	copied := slices.Clone(requests)
+	for i := range copied {
+		toV1Elicitation(&copied[i])
+	}
+	return copied
+}
+
+// MarshalJSON writes PendingElicitations through v1Elicitations
+// (`serialize_with = "serialize_v1_elicitations"`).
+func (s ApiSession) MarshalJSON() ([]byte, error) {
+	type plain ApiSession
+	s.PendingElicitations = v1Elicitations(s.PendingElicitations)
+	return core.SerdeJSON(plain(s))
+}
+
+// MarshalJSON writes PendingElicitations through v1Elicitations, as ApiSession
+// does.
+func (w WaitResponse) MarshalJSON() ([]byte, error) {
+	type plain WaitResponse
+	w.PendingElicitations = v1Elicitations(w.PendingElicitations)
+	return core.SerdeJSON(plain(w))
 }
 
 // GithubTokenQuery selects the GitHub App installation whose token should be
@@ -838,7 +870,55 @@ type DiffOptions struct {
 
 // ApiSessionFromViewer is `From<&ViewerSession> for ApiSession`.
 func ApiSessionFromViewer(session *ViewerSession) ApiSession {
-	panic("unported: mj-server/src/server/api/types.rs ApiSession::from")
+	var turnControls *core.TurnControls
+	if session.TurnControls != nil {
+		controls := *session.TurnControls
+		turnControls = &controls
+	}
+	var activityState *core.ActivityState
+	if session.ActivityState != nil {
+		state := *session.ActivityState
+		activityState = &state
+	}
+	return ApiSession{
+		LiveCheckpointPublishedAt: nil,
+		Attention:                 session.Attention,
+		BackgroundTasks:           slices.Clone(session.BackgroundTasks),
+		Assessment:                nil,
+		Subagents:                 session.Subagents,
+		BackgroundWork:            nil,
+		At:                        session.At,
+		Branch:                    session.Branch,
+		Base:                      session.Base,
+		NoLaterHistory:            session.NoLaterHistory,
+		ID:                        session.ID,
+		WorkspaceID:               session.WorkspaceID,
+		Title:                     session.Title,
+		HarnessKind:               session.HarnessKind,
+		ProfileID:                 session.ProfileID,
+		TargetID:                  session.TargetID,
+		BundleID:                  session.BundleID,
+		State:                     session.State,
+		Lifecycle:                 session.Lifecycle,
+		ChatPhase:                 session.ChatPhase,
+		IsIdle:                    session.IsIdle,
+		SubtreeIdle:               session.IsIdle && !session.Verdict.Working,
+		WorkingSubagents:          session.Verdict.WorkingDescendants,
+		ActivityState:             activityState,
+		Operation:                 nil,
+		Relay:                     nil,
+		HasError:                  session.HasError,
+		Error:                     session.LaunchError,
+		StorageProblem:            session.StorageProblem,
+		ProfileLoginError:         nil,
+		CreatedAt:                 session.CreatedAt,
+		UpdatedAt:                 session.UpdatedAt,
+		LastTurnOutcome:           nil,
+		LastTurnDiagnostic:        nil,
+		ConfigOptions:             slices.Clone(session.ConfigOptions),
+		TurnControls:              turnControls,
+		PendingElicitations:       slices.Clone(session.PendingElicitations),
+	}
 }
 
 // SpawnSubagentRequest is the body of a sub-agent spawn. Rust:
@@ -890,8 +970,98 @@ type TranscriptQuery struct {
 
 // UnmarshalQuery reads the query pairs as Rust's hand-written
 // `Deserialize for TranscriptQuery` does.
+//
+// The values read as serde_urlencoded gives them to the visitor: `role` once
+// per occurrence, each of `finished_only`, `after_seq` and `limit` parsed
+// before a repeat of it is refused as a duplicate field, and any other name
+// ignored without being read.
 func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
-	panic("unported: mj-server/src/server/api/types.rs TranscriptQuery::deserialize")
+	query := TranscriptQuery{Role: []core.TranscriptRole{}}
+	var finishedSeen, afterSeen, limitSeen bool
+	for _, pair := range pairs {
+		name, text := pair[0], pair[1]
+		switch name {
+		case "role":
+			role, err := parseTranscriptRole(text)
+			if err != nil {
+				return err
+			}
+			query.Role = append(query.Role, role)
+		case "finished_only":
+			value, err := parseQueryValue[bool](text)
+			if err != nil {
+				return err
+			}
+			if finishedSeen {
+				return fmt.Errorf("duplicate field `finished_only`")
+			}
+			finishedSeen = true
+			query.FinishedOnly = value
+		case "after_seq":
+			value, err := parseQueryUint(text)
+			if err != nil {
+				return err
+			}
+			if afterSeen {
+				return fmt.Errorf("duplicate field `after_seq`")
+			}
+			afterSeen = true
+			query.AfterSeq = &value
+		case "limit":
+			value, err := parseQueryUint(text)
+			if err != nil {
+				return err
+			}
+			if limitSeen {
+				return fmt.Errorf("duplicate field `limit`")
+			}
+			limitSeen = true
+			// A usize that does not fit an int is above every ceiling.
+			limit := int(min(value, uint64(math.MaxInt)))
+			query.Limit = &limit
+		}
+	}
+	*q = query
+	return nil
+}
+
+// parseQueryValue reads one query value as a query member of type T.
+func parseQueryValue[T any](text string) (T, error) {
+	var value T
+	err := setQueryValue(reflect.ValueOf(&value).Elem(), text)
+	return value, err
+}
+
+// parseQueryUint is Rust's `u64::from_str` as serde_urlencoded reads a number:
+// decimal numerals with an optional leading `+`.
+func parseQueryUint(text string) (uint64, error) {
+	numerals := text
+	if len(numerals) > 1 && numerals[0] == '+' {
+		numerals = numerals[1:]
+	}
+	value, err := strconv.ParseUint(numerals, 10, 64)
+	if err != nil {
+		return 0, queryNumberError(text, err)
+	}
+	return value, nil
+}
+
+// parseTranscriptRole is the serde read of a TranscriptRole from a query
+// value: an exact snake_case name.
+func parseTranscriptRole(text string) (core.TranscriptRole, error) {
+	roles := []core.TranscriptRole{
+		core.TranscriptRoleUser, core.TranscriptRoleAgent, core.TranscriptRoleMessage,
+		core.TranscriptRoleThought, core.TranscriptRoleTool, core.TranscriptRoleTerminal,
+		core.TranscriptRolePlan, core.TranscriptRolePlanProposal, core.TranscriptRoleSystem,
+	}
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		if string(role) == text {
+			return role, nil
+		}
+		names[i] = "`" + string(role) + "`"
+	}
+	return "", fmt.Errorf("unknown variant `%s`, expected one of %s", text, strings.Join(names, ", "))
 }
 
 // TurnState is where a session stands turn by turn, read from the durable
@@ -932,7 +1102,13 @@ func (e ExportErrorFailed) Unwrap() error  { return e.Err }
 
 // ApiFailureFromExportError is `From<ExportError> for ApiFailure`.
 func ApiFailureFromExportError(err ExportError) *ApiFailure {
-	panic("unported: mj-server/src/server/api/types.rs From<ExportError> for ApiFailure")
+	switch err := err.(type) {
+	case ExportErrorRefused:
+		return ApiFailureConflict(err.Message)
+	case ExportErrorFailed:
+		return ApiFailureFromError(err.Err)
+	}
+	return ApiFailureFromError(err)
 }
 
 // FileQuery says which path on the session's target to read or list.
@@ -954,12 +1130,12 @@ type FinishedReviewQuery struct {
 // WikiSearchQuery is the query of the wiki search. Rust: deny_unknown_fields.
 type WikiSearchQuery struct {
 	Q     *string `json:"q" serde:"default"`
-	Limit *int    `json:"limit" serde:"default"`
+	Limit *uint   `json:"limit" serde:"default"`
 }
 
 // WikiBriefQuery is the query of the wiki brief. Rust: deny_unknown_fields.
 type WikiBriefQuery struct {
-	MaxChars *int `json:"max_chars" serde:"default"`
+	MaxChars *uint `json:"max_chars" serde:"default"`
 }
 
 // WikiBriefResponse is a session briefing.
@@ -971,6 +1147,6 @@ type WikiBriefResponse struct {
 // session. Rust: deny_unknown_fields.
 type WikiHitsQuery struct {
 	Q               string `json:"q"`
-	ContextMessages *int   `json:"context_messages" serde:"default"`
-	PerMessageChars *int   `json:"per_message_chars" serde:"default"`
+	ContextMessages *uint  `json:"context_messages" serde:"default"`
+	PerMessageChars *uint  `json:"per_message_chars" serde:"default"`
 }

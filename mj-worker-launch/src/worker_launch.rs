@@ -506,7 +506,11 @@ pub fn stage_worker_files_for(
         // A shared symlink stays live across boot. Only a copied login
         // identifies the credentials staged for this specific launch.
         staged_profile.login = if preparation == WorkerFilePreparation::RefreshProfileOnly
-            && profile.auth_scheme().uses_native_login_file()
+            && mj_core::credentials::custody_machine::copied_login_custody(
+                profile.kind,
+                (&profile.auth_scheme()).into(),
+            )
+            .holds_pullable_copy()
             && shared_login.is_none()
         {
             mj_core::credentials::LoginFingerprint::read_file(

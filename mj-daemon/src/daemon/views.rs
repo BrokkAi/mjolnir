@@ -299,15 +299,11 @@ impl RuntimeState {
     /// clone of every record, which is what a poll wants.
     pub fn session_state(&self, session_id: &str) -> Option<mj_core::state::SessionState> {
         let owner = self.owner();
-        if owner.close_requested.contains(session_id) {
-            return Some(SessionState::Closing);
-        }
-        owner
-            .controller()
-            .state
-            .sessions
-            .get(session_id)
-            .map(|record| record.state)
+        let state = owner.controller().state.sessions.get(session_id)?.state;
+        Some(super::owner::projected_session_state(
+            state,
+            owner.in_progress_close_kind(session_id),
+        ))
     }
 
     /// One in-memory session record, or `None` when the daemon holds none.

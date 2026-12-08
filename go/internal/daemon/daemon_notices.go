@@ -6,7 +6,12 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
+	"sort"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // How long one delivery opportunity waits for a worker replacement. A notice
@@ -22,19 +27,91 @@ const maxBackoff time.Duration = 2 * time.Second
 // of times: command IDs are stable, the relay deduplicates them, and deleting
 // an already-delivered row succeeds.
 func spawnPendingNoticeDelivery(state *RuntimeState, sessionID string) {
-	panic("unported: mj-daemon/src/daemon/notices.rs spawn_pending_notice_delivery")
+	goLogged("pending notice delivery", func() {
+		deliverPendingNoticesWith(context.Background(), state, sessionID, deliveryAttempts)
+	})
 }
 
 // Record every notice this session still owes the conversation. The session
 // manager is absent while the session is stopped, suspended, or between
 // workers; the attempt then leaves the rows untouched for a later round.
 func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, sessionID string, attempts int) {
-	panic("unported: mj-daemon/src/daemon/notices.rs deliver_pending_notices_with")
+	backoff := initialBackoff
+	// pause is the sleep between rounds; it ends early with the context.
+	pause := func() bool {
+		select {
+		case <-time.After(backoff):
+			backoff = min(backoff*2, maxBackoff)
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	for attempt := 0; attempt < max(attempts, 1); attempt++ {
+		notices, err := blocking(ctx, func() ([]store.SessionNotice, error) { return store.LoadSessionNotices(sessionID) })
+		if err != nil {
+			slog.Warn("could not load pending session notices", "session_id", sessionID, "error", err)
+			return
+		}
+		if len(notices) == 0 {
+			return
+		}
+		// Wait for the session actor instead of giving up after a fixed
+		// window: a running session can attach its worker on demand long
+		// after the daemon's bootstrap flush. A suspended session has no
+		// desired actor, so this returns an error and the row waits for the
+		// Resume completion to start another round.
+		session, err := state.sessionManager.WaitForSessionReady(ctx, sessionID)
+		if err != nil {
+			if attempt+1 < attempts && !pause() {
+				return
+			}
+			continue
+		}
+		remaining := 0
+		for _, notice := range notices {
+			commandID := notice.CommandID
+			if _, err := session.Submit(ctx, commandID, core.RelayCommandRecordNotice{Text: notice.Text}); err != nil {
+				slog.Debug("session notice is waiting for its worker", "session_id", sessionID, "error", err)
+				remaining++
+				continue
+			}
+			if _, err := blocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.DeleteSessionNotice(commandID)
+			}); err != nil {
+				slog.Warn("notice was recorded but its store row remains", "session_id", sessionID, "error", err)
+			}
+		}
+		if remaining == 0 {
+			return
+		}
+		if attempt+1 < deliveryAttempts && !pause() {
+			return
+		}
+	}
+	slog.Debug("session notices remain for the next lifecycle operation", "session_id", sessionID)
 }
 
 // Resume delivery for notices left by an earlier daemon. Workers reattach
 // asynchronously after startup; each session's bounded rounds cover that
 // window and leave the rest to the next lifecycle completion.
 func restorePendingSessionNotices(ctx context.Context, state *RuntimeState) error {
-	panic("unported: mj-daemon/src/daemon/notices.rs restore_pending_session_notices")
+	notices, err := blocking(ctx, store.LoadAllSessionNotices)
+	if err != nil {
+		return err
+	}
+	seen := map[string]struct{}{}
+	var sessions []string
+	for _, notice := range notices {
+		if _, duplicate := seen[notice.SessionID]; !duplicate {
+			seen[notice.SessionID] = struct{}{}
+			sessions = append(sessions, notice.SessionID)
+		}
+	}
+	// Rust collects the ids in a BTreeSet, which visits them in order.
+	sort.Strings(sessions)
+	for _, sessionID := range sessions {
+		spawnPendingNoticeDelivery(state, sessionID)
+	}
+	return nil
 }

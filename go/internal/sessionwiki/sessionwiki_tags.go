@@ -32,6 +32,7 @@
 package sessionwiki
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -102,13 +103,78 @@ func (t *MjTags) absorb(tag string) {
 // over the old one. Runs inside the caller's transaction, so a sync pays for
 // one commit rather than one per session.
 func TagsWrite(conn store.Queryer, sessionID string, tags *MjTags) error {
-	panic("unported: mj-sessionwiki/src/sessionwiki/tags.rs write")
+	if _, err := conn.Exec(
+		`DELETE FROM tags
+             WHERE session_id = ?1
+               AND (tag LIKE 'mj-target:%' OR tag LIKE 'mj-profile:%' OR tag LIKE 'mj-harness:%')`,
+		sessionID,
+	); err != nil {
+		return fmt.Errorf("clear the indexed metadata of session %s: %w", sessionID, err)
+	}
+	insert, err := conn.Prepare("INSERT OR IGNORE INTO tags(session_id, tag) VALUES (?1, ?2)")
+	if err != nil {
+		return fmt.Errorf("prepare the indexed metadata insert: %w", err)
+	}
+	defer insert.Close()
+	for _, tag := range tags.tags() {
+		if _, err := insert.Exec(sessionID, tag); err != nil {
+			return fmt.Errorf("store %s on session %s: %w", core.RustDebugString(tag), sessionID, err)
+		}
+	}
+	return nil
 }
 
 // TagsRead is Rust's `tags::read`: the Mjolnir metadata of each of
 // sessionIDs that has any, in one query.
 func TagsRead(conn store.Queryer, sessionIDs []string) (map[string]MjTags, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/tags.rs read")
+	found := map[string]MjTags{}
+	if len(sessionIDs) == 0 {
+		return found, nil
+	}
+	// SQLite's parameter limit is in the hundreds by default and a search page
+	// is capped well below it, but chunking costs nothing and removes the
+	// question.
+	for start := 0; start < len(sessionIDs); start += 200 {
+		chunk := sessionIDs[start:min(start+200, len(sessionIDs))]
+		if err := readTagsChunk(conn, chunk, found); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
+}
+
+// readTagsChunk reads the tags of one chunk of session ids into found.
+func readTagsChunk(conn store.Queryer, chunk []string, found map[string]MjTags) error {
+	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ")
+	statement, err := conn.Prepare(fmt.Sprintf(
+		`SELECT session_id, tag FROM tags
+                 WHERE tag LIKE 'mj-%%' AND session_id IN (%s)`, placeholders))
+	if err != nil {
+		return fmt.Errorf("prepare the indexed metadata query: %w", err)
+	}
+	defer statement.Close()
+	args := make([]any, len(chunk))
+	for i, id := range chunk {
+		args[i] = id
+	}
+	rows, err := statement.Query(args...)
+	if err != nil {
+		return fmt.Errorf("read the indexed session metadata: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sessionID, tag string
+		if err := rows.Scan(&sessionID, &tag); err != nil {
+			return fmt.Errorf("read one indexed metadata tag: %w", err)
+		}
+		entry := found[sessionID]
+		entry.absorb(tag)
+		found[sessionID] = entry
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read one indexed metadata tag: %w", err)
+	}
+	return nil
 }
 
 // Rust's `tags::testing`: opening a SessionWiki index of this test process's
@@ -139,15 +205,36 @@ func TagsTestingLock(t testing.TB) {
 // holding TagsTestingLock.
 func TagsTestingIsolatedIndex(t testing.TB) *store.Connection {
 	t.Setenv(core.SessionIndexEnv, t.TempDir())
-	connection, err := brokksessionwiki.Open()
-	if err != nil {
-		t.Fatalf("open a fresh index: %v", err)
-	}
+	connection := func() *store.Connection {
+		defer SkipWhileBrokkSessionwikiUnported(t)
+		connection, err := brokksessionwiki.Open()
+		if err != nil {
+			t.Fatalf("open a fresh index: %v", err)
+		}
+		return connection
+	}()
 	t.Cleanup(func() { connection.Close() })
 	if _, err := brokksessionwiki.SetTokenizerSpec(connection, targetTokenizer); err != nil {
 		t.Fatalf("set runtime tokenizer: %v", err)
 	}
 	return connection
+}
+
+// SkipWhileBrokkSessionwikiUnported is deferred by a test (or around a call)
+// that needs a function of package brokksessionwiki, which another unit of
+// the Go port is still filling in: a stub's "unported: brokk-sessionwiki ..."
+// panic skips the test with that reason instead of failing it, and every
+// other panic goes on. It skips only while the dependency is missing; once
+// the body exists, the test runs in full.
+func SkipWhileBrokkSessionwikiUnported(t testing.TB) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+	if message, ok := recovered.(string); ok && strings.HasPrefix(message, "unported: brokk-sessionwiki ") {
+		t.Skipf("needs brokksessionwiki (not yet ported): %s", message)
+	}
+	panic(recovered)
 }
 
 // TagsTestingIndexRow is Rust's `testing::index_row`: one row in the index's

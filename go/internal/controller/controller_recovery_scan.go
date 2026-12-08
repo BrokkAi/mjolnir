@@ -5,11 +5,27 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type AdoptionControl struct {
@@ -44,7 +60,62 @@ type AdoptionInstall struct {
 // instance's identity are listed: a QA instance sharing a host with a
 // production instance must never see the production workers as its own.
 func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstances bool) core.RecoveryScan {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::scan_orphan_workers")
+	scan := core.RecoveryScan{Candidates: []core.RecoveryCandidate{}, Warnings: []string{}}
+	identity, err := store.OwnershipIdentity()
+	if err != nil {
+		scan.Warnings = append(scan.Warnings, fmt.Sprintf("cannot resolve this daemon's ownership identity: %s", err))
+		return scan
+	}
+	scan.InstanceID = identity.String()
+	moves, err := store.LoadMoveOperations()
+	if err != nil {
+		scan.Warnings = append(scan.Warnings, fmt.Sprintf("cannot read Move resource ownership: %s", err))
+		return scan
+	}
+	// The configured targets are a sorted map in Rust; warnings follow its order.
+	for _, targetID := range slices.Sorted(maps.Keys(c.Config.Targets)) {
+		template := c.Config.Targets[targetID]
+		candidates, err := scanTargetWorkers(targetID, template, executor)
+		if err != nil {
+			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: %s", targetID, err))
+			continue
+		}
+		for _, candidate := range candidates {
+			moveOwned := slices.ContainsFunc(moves, func(operation core.MoveOperation) bool {
+				destination := operation.PreparedDestination
+				if operation.Selection.SessionID != candidate.SessionID || destination == nil || !destination.OwnsResource() {
+					return false
+				}
+				ec2, isEc2 := candidate.Locator.(core.TargetLocatorAwsEc2)
+				if !isEc2 {
+					return false
+				}
+				owned, known := destination.InstanceID()
+				return !known || owned == ec2.InstanceID
+			})
+			if moveOwned || c.stateRepresents(&candidate) {
+				continue
+			}
+			if record := c.State.Sessions.GetShared(candidate.SessionID); record != nil {
+				state := record.State
+				candidate.TrackedSession = &state
+			}
+			scan.Candidates = append(scan.Candidates, candidate)
+		}
+	}
+	slices.SortStableFunc(scan.Candidates, func(left, right core.RecoveryCandidate) int {
+		if order := strings.Compare(left.SessionID, right.SessionID); order != 0 {
+			return order
+		}
+		return strings.Compare(left.TargetTemplateID, right.TargetTemplateID)
+	})
+	scan.Candidates = slices.CompactFunc(scan.Candidates, func(right, left core.RecoveryCandidate) bool {
+		return left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
+	})
+	if !allInstances {
+		restrictToInstance(&scan)
+	}
+	return scan
 }
 
 // Whether the controller's own state still stands for this resource, so
@@ -61,80 +132,829 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 // writing that locator, so a record in one of those states is taken as
 // representing its resource whatever the locator says at this instant.
 func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::state_represents")
+	if record := c.State.Sessions.GetShared(candidate.SessionID); record != nil {
+		_, bare := record.Target.(core.TargetLocatorSshHostBare)
+		if locatorInFlight(record.State) || bare {
+			return true
+		}
+	}
+	for record := range c.State.Sessions.Values() {
+		if record.Target != nil && sameResource(record.Target, candidate.Locator) {
+			return true
+		}
+	}
+	return false
+}
+
+// adoptionStop is which of the two outside events, if any, ended a raced
+// piece of an adoption.
+type adoptionStop int
+
+const (
+	adoptionNotStopped adoptionStop = iota
+	adoptionStopCancelled
+	adoptionStopDraining
+)
+
+var (
+	errAdoptionCancelled = errors.New("adoption cancelled")
+	errAdoptionDraining  = errors.New("daemon handoff began")
+)
+
+// raceAdoptionStops is `tokio::select! { biased; control.cancelled; the
+// handoff drain; work }`. A stop that has already happened wins before work
+// starts; one that happens during work ends the context work runs under, and
+// work's failure then reads as the stop.
+func raceAdoptionStops[T any](ctx context.Context, control *AdoptionControl, work func(ctx context.Context) (T, error)) (T, error, adoptionStop) {
+	var zero T
+	cancelled := control.Cancelled
+	if cancelled == nil {
+		cancelled = context.Background()
+	}
+	if cancelled.Err() != nil {
+		return zero, nil, adoptionStopCancelled
+	}
+	if core.UpgradeIsDraining() {
+		return zero, nil, adoptionStopDraining
+	}
+	raced, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stopCancelled := context.AfterFunc(cancelled, func() { cancel(errAdoptionCancelled) })
+	defer stopCancelled()
+	watching, stopWatching := context.WithCancel(ctx)
+	watcher := make(chan struct{})
+	go func() {
+		defer close(watcher)
+		// The wait ends with the drain, which stops the work, or with the
+		// context, which only tells the watcher to go.
+		if core.UpgradeGate().WaitUntilDraining(watching) == nil {
+			cancel(errAdoptionDraining)
+		}
+	}()
+	value, err := work(raced)
+	stopWatching()
+	<-watcher
+	if err != nil {
+		switch context.Cause(raced) {
+		case errAdoptionCancelled:
+			return zero, nil, adoptionStopCancelled
+		case errAdoptionDraining:
+			return zero, nil, adoptionStopDraining
+		}
+		return zero, err, adoptionNotStopped
+	}
+	return value, nil, adoptionNotStopped
+}
+
+// adoptionRace is raceAdoptionStops for work whose failure is the failure of
+// the adoption: each stop is an error that says why.
+func adoptionRace[T any](ctx context.Context, control *AdoptionControl, cancelledMessage string, drainingMessage string, work func(ctx context.Context) (T, error)) (T, error) {
+	value, err, stop := raceAdoptionStops(ctx, control, work)
+	switch stop {
+	case adoptionStopCancelled:
+		var zero T
+		return zero, errors.New(cancelledMessage)
+	case adoptionStopDraining:
+		var zero T
+		return zero, errors.New(drainingMessage)
+	}
+	return value, err
 }
 
 func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor, control AdoptionControl) AdoptionOutcome {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::adopt_orphan_worker_controlled")
+	sessionID := request.SessionID
+	var admission *AdoptionInstall
+	var failureOwner *core.SessionRecord
+	result := c.adoptOrphanWorkerInner(ctx, request, executor, &control, &admission, &failureOwner)
+	stopped := control.Cancelled != nil && control.Cancelled.Err() != nil
+	if result != nil && admission == nil && !stopped && !core.UpgradeIsDraining() && failureOwner != nil {
+		expected := failureOwner
+		var cancelled atomic.Bool
+		owner, enterErr, stop := raceAdoptionStops(ctx, &control, func(ctx context.Context) (*core.ForegroundAdmission, error) {
+			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption failure", core.LifecycleOriginPerson, &cancelled, executor)
+		})
+		if stop == adoptionNotStopped {
+			var work *core.UpgradeWork
+			if enterErr == nil {
+				work, enterErr = core.UpgradeActivityUnlessDraining("adoption install")
+				if enterErr != nil {
+					owner.Release()
+				}
+			}
+			if enterErr == nil {
+				admission = &AdoptionInstall{session: owner, handoff: work}
+				result = c.recordAdoptionFailure(expected, result)
+			} else {
+				result = fmt.Errorf("could not retain adoption failure: %s: %w", enterErr, result)
+			}
+		}
+	}
+	return AdoptionOutcome{Result: sessionruntime.Result[struct{}]{Err: result}, Admission: admission}
 }
 
-func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor, control *AdoptionControl, installAdmission *AdoptionInstall, failureOwner *core.SessionRecord) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::adopt_orphan_worker_inner")
+func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor, control *AdoptionControl, installAdmission **AdoptionInstall, failureOwner **core.SessionRecord) error {
+	sessionID := request.SessionID
+	targetID := request.TargetID
+	profileOverride := request.Profile
+	bundleOverride := request.Bundle
+	allInstances := request.AllInstances
+	var record core.SessionRecord
+	var newlyAdopted bool
+	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
+		// Adoption records its session before projection attachment, so a
+		// failed attachment leaves a tracked session that never connected. That
+		// record is the one to finish, not a reason to refuse the retry.
+		unfinished, err := adoptionUnfinished(&existing, targetID)
+		if err != nil {
+			return err
+		}
+		if !unfinished {
+			// A leftover resource whose session id is still taken cannot be
+			// adopted: the id would have to name two sessions. Destroying it
+			// is the whole of what recovery can offer for such a resource.
+			return fmt.Errorf("session %s is already tracked in state %s; use `recover destroy` to remove a resource it left behind", sessionID, existing.State.AsStr())
+		}
+		for _, check := range []struct {
+			flag      string
+			requested *string
+			adopted   string
+		}{
+			{"profile", profileOverride, existing.LastProfile},
+			{"bundle", bundleOverride, existing.BundleID},
+		} {
+			if check.requested != nil && *check.requested != check.adopted {
+				return fmt.Errorf("session %s was already adopted with %s %q; retry without --%s", sessionID, check.flag, check.adopted, check.flag)
+			}
+		}
+		// Only a request that passed the target/profile/bundle checks
+		// can publish a diagnostic on this provisional resource owner.
+		owner := existing
+		*failureOwner = &owner
+		record, newlyAdopted = existing, false
+	} else {
+		scan := c.ScanOrphanWorkers(executor, true)
+		index := slices.IndexFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
+			return candidate.SessionID == sessionID && candidate.TargetTemplateID == targetID
+		})
+		if index < 0 {
+			return fmt.Errorf("no managed orphan %s was found on target %q", sessionID, targetID)
+		}
+		candidate := scan.Candidates[index]
+		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
+			return err
+		}
+		var profileID string
+		switch {
+		case profileOverride != nil:
+			profileID = *profileOverride
+		case candidate.Ownership != nil:
+			profileID = candidate.Ownership.ProfileID
+		default:
+			return errors.New("orphan has no ownership marker; pass --profile")
+		}
+		var bundleID string
+		switch {
+		case bundleOverride != nil:
+			bundleID = *bundleOverride
+		case candidate.Ownership != nil:
+			bundleID = candidate.Ownership.BundleID
+		default:
+			return errors.New("orphan has no ownership marker; pass --bundle")
+		}
+		profile, ok := c.Config.Profiles[profileID]
+		if !ok {
+			return fmt.Errorf("unknown profile %q", profileID)
+		}
+		canonical, saved, found, err := store.SavedProject(bundleID)
+		if err != nil {
+			return err
+		}
+		var project core.ProjectBundleSnapshot
+		if found {
+			bundleID, project = canonical, saved
+		} else {
+			bundle, ok := c.Config.Bundles[bundleID]
+			if !ok {
+				return fmt.Errorf("unknown project %q", bundleID)
+			}
+			project, err = mjimport.Snapshot(&bundle, executor, false)
+			if err != nil {
+				return err
+			}
+		}
+		workspaceID := core.DefaultWorkspaceID
+		if candidate.Ownership != nil {
+			workspaceID = candidate.Ownership.WorkspaceID
+		}
+		var containerWorkspace *string
+		if template, ok := c.Config.Targets[targetID]; ok {
+			if backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID); err == nil {
+				if workspace, ok := adoptedContainerWorkspace(&backend, sessionID, executor); ok {
+					containerWorkspace = &workspace
+				}
+			}
+		}
+		noGithubCredentials := !c.Config.Github.SessionCredentials
+		if candidate.Ownership != nil {
+			noGithubCredentials = candidate.Ownership.NoGithubCredentials
+		}
+		record = adoptedSessionRecord(sessionID, targetID, profileID, profile.Kind, bundleID, workspaceID, candidate.Locator)
+		settings, err := record.TargetRuntimeSettings(&c.Config)
+		if err != nil {
+			return err
+		}
+		runtime := *settings
+		record.TargetRuntime = &runtime
+		// The adoption template was validated against the locator,
+		// so its machine is the placement's.
+		record.MachineID = nil
+		if machine, ok := c.Config.TemplateMachineID(targetID); ok {
+			record.MachineID = &machine
+		}
+		record.NoGithubCredentials = noGithubCredentials
+		record.ContainerWorkspace = containerWorkspace
+		record.Project = &project
+		newlyAdopted = true
+	}
+	// Capture the definition used to discover/build this record. A built-in
+	// name can reappear with a different implicit definition after rename.
+	targetDefinition, hasTargetDefinition := c.Config.Targets[record.TargetTemplateID]
+	locator := record.Target
+	if locator == nil {
+		return errors.New("adopted session has no target locator")
+	}
+	backend, err := targets.BackendLocator(locator, &record, &c.Config)
+	if err != nil {
+		return err
+	}
+	plan, err := targets.ReconnectPlan(&backend, sessionID)
+	if err != nil {
+		return err
+	}
+	if len(plan.Commands) == 0 {
+		return errors.New("reconnect plan is empty")
+	}
+	spec := plan.Commands[0]
+	generation, generationPresent, err := store.ReadProjectionGenerationIfPresent(sessionID)
+	if err != nil {
+		return fmt.Errorf("read adoption projection generation: %w", err)
+	}
+	var expectedProjectionGeneration *uint64
+	if generationPresent {
+		expectedProjectionGeneration = &generation
+	}
+	relay, err := adoptionRace(ctx, control, "adoption cancelled; the worker continues running; rerun recover adopt", "adoption cancelled for daemon handoff; rerun recover adopt",
+		func(ctx context.Context) (*sessionruntime.RelayClient, error) {
+			relay, err := sessionruntime.PrepareAdoption(ctx, &spec, sessionID)
+			if err != nil {
+				return nil, fmt.Errorf("orphan relay could not attach: %w", err)
+			}
+			return relay, nil
+		})
+	if err != nil {
+		return err
+	}
+	// The preparation connection is closed on every exit; the attachment
+	// detaches it first when it gets that far.
+	defer relay.Close()
+	operational, err := adoptionRace(ctx, control, "adoption cancelled; the worker continues running", "adoption cancelled for daemon handoff",
+		func(ctx context.Context) (core.RelayOperationalState, error) {
+			return relay.Status(ctx)
+		})
+	if err != nil {
+		return err
+	}
+	if err := ensureAdoptableWorker(&operational); err != nil {
+		return err
+	}
+	relay.SetAdoptionWaitProgress(control.Progress)
+	var cancelled atomic.Bool
+	needsCut, cutErr, stop := raceAdoptionStops(ctx, control, func(ctx context.Context) (bool, error) {
+		return sessionruntime.AdoptionNeedsCut(ctx, relay, sessionID)
+	})
+	switch stop {
+	case adoptionStopCancelled:
+		return errors.New("adoption cancelled; worker continues running")
+	case adoptionStopDraining:
+		return errors.New("adoption cancelled for daemon handoff; rerun recover adopt")
+	}
+	var baseline *core.LiveSessionBaseline
+	if cutErr == nil {
+		if needsCut {
+			read, err := adoptionRace(ctx, control, "adoption cancelled while waiting; the worker continues running; rerun recover adopt", "adoption cancelled for daemon handoff while waiting; rerun recover adopt",
+				func(ctx context.Context) (core.LiveSessionBaseline, error) {
+					return relay.LiveSessionBaseline(ctx)
+				})
+			if err != nil {
+				return err
+			}
+			baseline = &read
+		}
+	} else {
+		var unsupported sessionruntime.LiveBaselineUnsupported
+		if !errors.As(cutErr, &unsupported) {
+			return cutErr
+		}
+		identity, err := store.OwnershipIdentity()
+		if err != nil {
+			return err
+		}
+		var created *string
+		if template, ok := c.Config.Targets[targetID]; ok {
+			if candidates, err := scanTargetWorkers(targetID, template, executor); err == nil {
+				for _, candidate := range candidates {
+					if sameResource(locator, candidate.Locator) {
+						created = candidate.InstanceID
+						break
+					}
+				}
+			}
+		}
+		needsAllInstances := created == nil || *created != identity.String()
+		unsupportedError := unsupportedOrphanAdoption(sessionID, targetID, needsAllInstances)
+		if !newlyAdopted {
+			owner, err := adoptionRace(ctx, control, "adoption cancelled", "adoption cancelled for daemon handoff",
+				func(ctx context.Context) (*core.ForegroundAdmission, error) {
+					return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption refusal", core.LifecycleOriginPerson, &cancelled, executor)
+				})
+			if err != nil {
+				return err
+			}
+			handoff, err := core.UpgradeActivityUnlessDraining("adoption install")
+			if err != nil {
+				owner.Release()
+				return err
+			}
+			*installAdmission = &AdoptionInstall{session: owner, handoff: handoff}
+			if err := c.revalidateAdoptionResource(&record); err != nil {
+				return err
+			}
+			current, err := store.RefuseAdoptionIfCurrent(&record, fmt.Sprintf("orphan adoption failed: %s", unsupportedError), now())
+			if err != nil {
+				return err
+			}
+			c.State.Sessions.Insert(sessionID, current)
+		}
+		return unsupportedError
+	}
+	var cut *store.AdoptionCut
+	if baseline != nil {
+		if _, err := adoptionRace(ctx, control, "adoption cancelled; cut discarded", "daemon handoff began; cut discarded; rerun recover adopt",
+			func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, sessionruntime.CacheBaselineAttachments(ctx, relay, baseline)
+			}); err != nil {
+			return err
+		}
+		projection, err := transcript.MaterializedSessionFromLiveBaseline(baseline)
+		if err != nil {
+			return err
+		}
+		cut = &store.AdoptionCut{Projection: projection, Baseline: *baseline}
+	}
+	if core.TestHooksEnabled() {
+		if err := core.ReachTestHook("adoption_cut_before_install"); err != nil {
+			return err
+		}
+	}
+	// The wait owns no handoff admission. The cut is discarded if a drain
+	// or another lifecycle won before this single install decision.
+	installOwner, err := adoptionRace(ctx, control, "adoption cancelled before install; cut discarded", "daemon handoff began before adoption install; cut discarded; rerun recover adopt",
+		func(ctx context.Context) (*core.ForegroundAdmission, error) {
+			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption install", core.LifecycleOriginPerson, &cancelled, executor)
+		})
+	if err != nil {
+		return err
+	}
+	// The install owner and the configuration owner go with every exit that
+	// has not handed them to the writer.
+	var configOwner *core.ConfigReadGuard
+	handedToWriter := false
+	defer func() {
+		if !handedToWriter {
+			installOwner.Release()
+			closeConfigReadGuard(configOwner)
+		}
+	}()
+	if err := c.revalidateAdoptionResource(&record); err != nil {
+		return err
+	}
+	operational, err = adoptionRace(ctx, control, "adoption cancelled before install; cut discarded", "daemon handoff began during the worker probe; cut discarded; rerun recover adopt",
+		func(ctx context.Context) (core.RelayOperationalState, error) {
+			state, err := relay.Status(ctx)
+			if err != nil {
+				return core.RelayOperationalState{}, fmt.Errorf("worker disappeared before adoption install; cut discarded: %w", err)
+			}
+			return state, nil
+		})
+	if err != nil {
+		return err
+	}
+	if err := ensureAdoptableWorker(&operational); err != nil {
+		return err
+	}
+	// No remote work runs under this owner. A rename either sees this new
+	// row in its migration, or completes first and invalidates this lookup.
+	type lockedConfig struct {
+		config core.Config
+		owner  *core.ConfigReadGuard
+	}
+	locked, err := adoptionRace(ctx, control, "adoption cancelled before configuration validation", "daemon handoff began before configuration validation",
+		func(ctx context.Context) (lockedConfig, error) {
+			config, owner, err := core.ConfigLoadLocked()
+			if err != nil {
+				return lockedConfig{}, fmt.Errorf("read current adoption configuration: %w", err)
+			}
+			return lockedConfig{config: config, owner: owner}, nil
+		})
+	if err != nil {
+		return err
+	}
+	configOwner = locked.owner
+	durable, err := store.ReadDurableSessionRecord(sessionID)
+	if err != nil {
+		return fmt.Errorf("read durable adoption owner: %w", err)
+	}
+	alreadyInstalled := durable != nil
+	// The lifecycle holder protects row ownership, and the config owner
+	// serializes renames through installation. A tracked retry already has
+	// its harness/access metadata and must not depend on deleted templates.
+	if !alreadyInstalled {
+		if _, ok := locked.config.Profiles[record.LastProfile]; !ok {
+			return fmt.Errorf("profile %q is no longer configured; worker continues running; retry recover adopt with --profile selecting a configured profile", record.LastProfile)
+		}
+		currentTemplate, stillConfigured := locked.config.Targets[record.TargetTemplateID]
+		if !hasTargetDefinition || !stillConfigured || !reflect.DeepEqual(currentTemplate, targetDefinition) {
+			return fmt.Errorf("target template %q changed or is no longer configured; worker continues running; retry recover adopt selecting its current target template", record.TargetTemplateID)
+		}
+	}
+	handoff, err := core.UpgradeActivityUnlessDraining("adoption install")
+	if err != nil {
+		return err
+	}
+	holders := adoptionInstallHolders{install: AdoptionInstall{session: installOwner, handoff: handoff}, config: configOwner}
+	handedToWriter = true
+	accepted, err := adoptionRace(ctx, control, "adoption cancelled before writer acceptance; cut discarded", "daemon handoff began before writer acceptance; cut discarded; rerun recover adopt",
+		func(ctx context.Context) (*store.AcceptedDatabaseWrite[core.SessionRecord, adoptionInstallHolders], error) {
+			return store.EnqueueAdoptedSession(ctx, record, cut, expectedProjectionGeneration, now(), holders)
+		})
+	if err != nil {
+		holders.release()
+		return err
+	}
+	// Acceptance owns the guard until the writer answers; a writer that
+	// stops without answering leaves it with this frame.
+	reply, err := accepted.Finish()
+	if err != nil {
+		holders.release()
+		return err
+	}
+	closeConfigReadGuard(reply.Guard.config)
+	if reply.Err != nil {
+		install := reply.Guard.install
+		*installAdmission = &install
+		return reply.Err
+	}
+	current := reply.Value
+	c.State.Sessions.Insert(sessionID, current)
+	owner := current
+	*failureOwner = &owner
+	if err := c.finishAdoptionAttachment(ctx, struct {
+		V0 *core.CommandSpec
+		V1 *sessionruntime.RelayClient
+	}{V0: &spec, V1: relay}, current, reply.Guard.install, executor, control, installAdmission); err != nil {
+		return fmt.Errorf("worker adopted; reattaching failed: %w", err)
+	}
+	return nil
+}
+
+// adoptionInstallHolders is what an accepted adoption write carries until the
+// writer answers: the install admission and the configuration owner that
+// serializes renames through installation.
+type adoptionInstallHolders struct {
+	install AdoptionInstall
+	config  *core.ConfigReadGuard
+}
+
+func (h adoptionInstallHolders) release() {
+	h.install.Release()
+	closeConfigReadGuard(h.config)
+}
+
+// closeConfigReadGuard gives up a configuration owner, which Rust drops.
+func closeConfigReadGuard(guard *core.ConfigReadGuard) {
+	if guard == nil {
+		return
+	}
+	if err := guard.Close(); err != nil {
+		slog.Warn("could not release the configuration lock held by an adoption", "error", err.Error())
+	}
 }
 
 func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared struct {
 	V0 *core.CommandSpec
 	V1 *sessionruntime.RelayClient
-}, expected core.SessionRecord, guard AdoptionInstall, executor core.CommandExecutor, control *AdoptionControl, publicationAdmission *AdoptionInstall) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::finish_adoption_attachment")
+}, expected core.SessionRecord, guard AdoptionInstall, executor core.CommandExecutor, control *AdoptionControl, publicationAdmission **AdoptionInstall) error {
+	spec, relay := prepared.V0, prepared.V1
+	// The preparation connection is closed on every exit; detaching it below
+	// closes it first.
+	defer relay.Close()
+	sessionID := expected.ID
+	installed := control.Installed
+	control.Installed = nil
+	if installed != nil {
+		acknowledged, notice := sessionruntime.NewOneshot[struct{}]()
+		if !installed.Send(AdoptionPublication{Admission: guard, Acknowledged: acknowledged}) {
+			guard.Release()
+			acknowledged.Drop()
+			return errors.New("worker adopted; reattaching interrupted before installed notice")
+		}
+		if _, err := notice.Recv(ctx); err != nil {
+			return fmt.Errorf("worker adopted; reattaching interrupted before installed notice: %w", err)
+		}
+	} else {
+		guard.Release()
+	}
+	if err := relay.Detach(ctx); err != nil {
+		return fmt.Errorf("worker adopted; could not close preparation connection: %w", err)
+	}
+	connection, err := adoptionRace(ctx, control, "attachment interrupted", "attachment interrupted for daemon handoff",
+		func(ctx context.Context) (*sessionruntime.StandaloneSession, error) {
+			connection, err := sessionruntime.ConnectCommand(ctx, spec, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			keep := false
+			defer func() {
+				if !keep {
+					connection.Close()
+				}
+			}()
+			if err := ensureAdoptableWorker(connection.OperationalState()); err != nil {
+				return nil, err
+			}
+			// This shared wait retains the controller-owned startup deadline
+			// for pre-66 workers; current workers decide their own expiry.
+			if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, expected.HarnessKind); err != nil {
+				return nil, err
+			}
+			if err := ensureAdoptableWorker(connection.OperationalState()); err != nil {
+				return nil, err
+			}
+			keep = true
+			return connection, nil
+		})
+	if err != nil {
+		return fmt.Errorf("worker adopted; reattaching failed: %w", err)
+	}
+	native := connection.OperationalState().NativeSessionID
+	if native != nil {
+		copied := *native
+		native = &copied
+	}
+	// Close this ordinary connection before another actor attaches.
+	if err := connection.Detach(ctx); err != nil {
+		return fmt.Errorf("worker adopted; detaching attachment probe failed: %w", err)
+	}
+	var cancelled atomic.Bool
+	owner, err := adoptionRace(ctx, control, "worker adopted; reattaching interrupted before publication", "worker adopted; reattaching interrupted for daemon handoff",
+		func(ctx context.Context) (*core.ForegroundAdmission, error) {
+			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption connected publication", core.LifecycleOriginPerson, &cancelled, executor)
+		})
+	if err != nil {
+		return err
+	}
+	handoff, err := core.UpgradeActivityUnlessDraining("adoption connected publication")
+	if err != nil {
+		owner.Release()
+		return err
+	}
+	publication := AdoptionInstall{session: owner, handoff: handoff}
+	accepted, err := adoptionRace(ctx, control, "worker adopted; reattaching interrupted before publication", "worker adopted; reattaching interrupted for daemon handoff",
+		func(ctx context.Context) (*store.AcceptedDatabaseWrite[core.SessionRecord, AdoptionInstall], error) {
+			return store.EnqueueAdoptionConnected(ctx, expected, native, now(), publication)
+		})
+	if err != nil {
+		publication.Release()
+		return err
+	}
+	reply, err := accepted.Finish()
+	if err != nil {
+		publication.Release()
+		return err
+	}
+	// Acceptance owns the definitive reply even when its writer rejects a
+	// stale publication. Handoff cannot race a second admission attempt.
+	held := reply.Guard
+	*publicationAdmission = &held
+	if reply.Err != nil {
+		return reply.Err
+	}
+	c.State.Sessions.Insert(sessionID, reply.Value)
+	// The short connected-publication holder spans runtime refresh and
+	// the final reply; ordinary catch-up above owns no lifecycle holder.
+	return nil
 }
 
 func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::revalidate_adoption_resource")
+	state, err := store.LoadState()
+	if err != nil {
+		return err
+	}
+	if expected.Target == nil {
+		return errors.New("adoption has no worker locator")
+	}
+	for current := range state.Sessions.Values() {
+		if current.Target == nil || !sameResource(current.Target, expected.Target) {
+			continue
+		}
+		unfinished, err := false, error(nil)
+		if current.ID == expected.ID {
+			unfinished, err = adoptionUnfinished(current, expected.TargetTemplateID)
+			if err != nil {
+				return err
+			}
+		}
+		if !(current.ID == expected.ID && unfinished && reflect.DeepEqual(current.Target, expected.Target) &&
+			current.LastProfile == expected.LastProfile && current.BundleID == expected.BundleID) {
+			return fmt.Errorf("worker is already named by session %s in state %s; adoption cut discarded", current.ID, current.State.AsStr())
+		}
+	}
+	if current := state.Sessions.GetShared(expected.ID); current != nil {
+		unfinished, err := adoptionUnfinished(current, expected.TargetTemplateID)
+		if err != nil {
+			return err
+		}
+		if !(unfinished && reflect.DeepEqual(current.Target, expected.Target)) {
+			return fmt.Errorf("session %s changed before adoption; cut discarded", expected.ID)
+		}
+	}
+	c.State = state
+	return nil
 }
 
 func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorArg error) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::record_adoption_failure")
+	current, err := store.RecordAdoptionFailureIfCurrent(expected, fmt.Sprintf("orphan adoption failed: %s", errorArg), now())
+	switch {
+	case err != nil:
+		return fmt.Errorf("could not record the adoption failure: %s: %w", err, errorArg)
+	case current != nil:
+		c.State.Sessions.Insert(expected.ID, *current)
+	default:
+		c.State.Sessions.Remove(expected.ID)
+	}
+	return errorArg
 }
 
-func (c *Controller) DestroyOrphanWorker(sessionID string, targetID string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::destroy_orphan_worker")
+// DestroyOrphanWorker takes the context carrying the session's worker permit
+// (Rust: the caller's worker-lifecycle scope), which its blocking work runs under.
+func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
+	if confirmation != sessionID {
+		return errors.New("refusing destructive recovery: --confirm must exactly match the session ID")
+	}
+	scan := c.ScanOrphanWorkers(executor, true)
+	index := slices.IndexFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
+		return candidate.SessionID == sessionID && candidate.TargetTemplateID == targetID
+	})
+	if index < 0 {
+		return fmt.Errorf("no managed orphan %s was found on target %q", sessionID, targetID)
+	}
+	candidate := scan.Candidates[index]
+	if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
+		return err
+	}
+	template, ok := c.Config.Targets[targetID]
+	if !ok {
+		return fmt.Errorf("target %q is not configured", targetID)
+	}
+	backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (struct{}, error) {
+		environments, err := store.WorkerEnvironments(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		var owned []store.EnvironmentRecord
+		for _, environment := range environments {
+			if environment.OwnerSessionID == sessionID && environment.Placement.Target != nil &&
+				environment.Placement.Target.SameResource(candidate.Locator) {
+				owned = append(owned, environment)
+			}
+		}
+		if len(owned) == 0 {
+			root, err := core.WorkerRoot(&backend, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			owner, err := store.Require(ctx, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if err := workerstaging.StopWorker(owner, executor, &backend, root); err != nil {
+				return struct{}{}, err
+			}
+			executor.NotifyNotice("Worker stopped. Files were retained because complete shared-environment ownership is unavailable.")
+			return struct{}{}, nil
+		}
+		for _, environment := range owned {
+			if _, _, err := retireOwnedEnvironment(ctx, environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func unsupportedOrphanAdoption(sessionID string, target string, allInstances bool) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs unsupported_orphan_adoption")
+	return fmt.Errorf("the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s",
+		RecoveryDestroyCommand(sessionID, target, allInstances))
 }
 
 // Choose advice from the current durable owner, including provisional retries.
 func AdoptionDestroyCommand(sessionID string, target string, allInstances bool) (string, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs adoption_destroy_command")
+	record, err := store.ReadDurableSessionRecord(sessionID)
+	if err != nil {
+		return "", err
+	}
+	if record != nil && record.Target != nil && record.TargetTemplateID == target {
+		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
+	}
+	return RecoveryDestroyCommand(sessionID, target, allInstances), nil
 }
 
 func recoveryCLIPrefix() string {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs recovery_cli_prefix")
+	instance := ""
+	if name, ok := core.InstanceName(); ok {
+		instance = " --instance " + core.PosixQuote(name)
+	}
+	return "mj" + instance
 }
 
 func RecoveryDestroyCommand(sessionID string, target string, allInstances bool) string {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs recovery_destroy_command")
+	id := core.PosixQuote(sessionID)
+	quotedTarget := core.PosixQuote(target)
+	scope := ""
+	if allInstances {
+		scope = " --all-instances"
+	}
+	return fmt.Sprintf("%s recover destroy --session %s --target %s --confirm %s%s", recoveryCLIPrefix(), id, quotedTarget, id, scope)
 }
 
 // States in which the controller is itself writing the session's locator.
 // The record cannot be read as settled evidence about its resource then.
 func locatorInFlight(state core.SessionState) bool {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs locator_in_flight")
+	switch state {
+	case core.SessionStateProvisioning, core.SessionStateCheckpointing, core.SessionStateClosing, core.SessionStateDestroying:
+		return true
+	}
+	return false
 }
 
 // Whether two locators name the same managed resource. Only the identity
 // fields count: borrowing, workspace storage, and a discovered address say
 // how a session reaches the resource, not which resource it is.
 func sameResource(left core.TargetLocator, right core.TargetLocator) bool {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs same_resource")
+	return left.SameResource(right)
 }
 
 // Drop candidates another or an unknown instance created, counting them so
 // the user learns that `--all-instances` would show more.
 func restrictToInstance(scan *core.RecoveryScan) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs restrict_to_instance")
+	before := len(scan.Candidates)
+	instance := scan.InstanceID
+	scan.Candidates = slices.DeleteFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
+		return candidate.InstanceID == nil || *candidate.InstanceID != instance
+	})
+	scan.HiddenOtherInstances = before - len(scan.Candidates)
 }
 
 // Refuse to act on a worker that another instance created, or whose
 // instance is unknown, unless the caller widened the scope explicitly.
 func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance string, allInstances bool) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs require_instance_access")
+	if allInstances {
+		return nil
+	}
+	switch {
+	case candidate.InstanceID != nil && *candidate.InstanceID == scanInstance:
+		return nil
+	case candidate.InstanceID != nil:
+		return fmt.Errorf("worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it", candidate.SessionID, *candidate.InstanceID, scanInstance)
+	default:
+		return fmt.Errorf("worker %s has no instance stamp (created by an older build); pass --all-instances to act on it", candidate.SessionID)
+	}
 }
 
 func ensureAdoptableWorker(state *core.RelayOperationalState) error {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs ensure_adoptable_worker")
+	if failed, ok := state.HarnessPreparation.(core.HarnessPreparationFailed); ok {
+		return fmt.Errorf("worker has no runnable harness: preparation failed at %s: %s", failed.Step, failed.Error)
+	}
+	if state.CheckpointOnly || state.Execution == core.RelayExecutionStateClosing || state.Execution == core.RelayExecutionStateClosed {
+		return errors.New("worker has no runnable harness (checkpoint-only or closed relay); recover its saved checkpoint or destroy the leftover worker")
+	}
+	// A preparing worker may acquire its native identity after attachment.
+	return nil
 }
 
 // The workspace a running container actually holds. A container created
@@ -142,12 +962,57 @@ func ensureAdoptableWorker(state *core.RelayOperationalState) error {
 // adoption that cannot see `/workspace/<session id>` keeps the legacy path
 // rather than pointing the recovered harness at a directory that is not there.
 func adoptedContainerWorkspace(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) (string, bool) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs adopted_container_workspace")
+	switch backend.Kind {
+	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorAppleContainer,
+		core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer,
+		core.TargetsTargetLocatorSshNitro:
+	default:
+		return "", false
+	}
+	workspace, err := core.NewContainerWorkspace(sessionID)
+	if err != nil {
+		return "", false
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID,
+		[]string{"test", "-d", workspace}, "probe the adopted session workspace")
+	if err != nil {
+		return "", false
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		slog.Debug("could not probe the adopted session workspace; assuming the shared one", "session_id", sessionID, "error", err.Error())
+		return "", false
+	}
+	if output.Status != 0 {
+		return "", false
+	}
+	return workspace, true
 }
 
 // The session record adoption commits before it tries the relay handshake.
 func adoptedSessionRecord(sessionID string, targetID string, profileID string, harnessKind core.HarnessKind, bundleID string, workspaceID string, locator core.TargetLocator) core.SessionRecord {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs adopted_session_record")
+	timestamp := now()
+	idPrefix := sessionID
+	if len(idPrefix) > 8 {
+		idPrefix = idPrefix[:8]
+	}
+	return core.SessionRecord{
+		Oracle: true,
+		// The adopting caller probes the running container for this.
+		ContainerWorkspace: nil,
+		WorkspaceID:        workspaceID,
+		ID:                 sessionID,
+		Title:              "Recovered " + idPrefix,
+		HarnessKind:        harnessKind,
+		LastProfile:        profileID,
+		BundleID:           bundleID,
+		TargetTemplateID:   targetID,
+		AdditionalMounts:   []core.AdditionalMount{},
+		State:              core.SessionStateDisconnected,
+		Target:             locator,
+		CreatedAt:          timestamp,
+		UpdatedAt:          timestamp,
+	}
 }
 
 // Whether a tracked session is one an adoption committed and never finished:
@@ -155,41 +1020,388 @@ func adoptedSessionRecord(sessionID string, targetID string, profileID string, h
 // session has ever been observed on it. Such a record is the retry, so
 // adoption completes it instead of refusing it as already tracked.
 func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs adoption_unfinished")
+	if record.Archived || record.State != core.SessionStateDisconnected || record.NativeSessionID != nil ||
+		record.TargetTemplateID != targetID || record.Target == nil {
+		return false, nil
+	}
+	intent, err := store.HasSessionCreateIntent(record.ID)
+	if err != nil {
+		return false, err
+	}
+	return !intent, nil
 }
 
 func scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) ([]core.RecoveryCandidate, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs scan_target_workers")
+	var candidates []core.RecoveryCandidate
+	managedFilter := "label=" + core.ManagedLabel + "=true"
+	psArguments := func(engine ...string) []string {
+		return append(slices.Clone(engine), "ps", "--all", "--filter", managedFilter, "--format", "json")
+	}
+	remoteScan := func(ssh *core.SshConnection, remote []string, operation string) ([]core.RecoveryCandidate, error) {
+		output, err := executeScan(executor, sshSpec(ssh, remote), operation)
+		if err != nil {
+			return nil, err
+		}
+		return candidatesFromContainerJSON(targetID, template, output.Stdout)
+	}
+	var err error
+	switch template := template.(type) {
+	case core.TargetTemplateLocalBare:
+		// Local bare sessions persist their locator in the controller database.
+		// Do not infer an adoptable project from Hel's transient worker directory.
+		candidates = nil
+	case core.TargetTemplateLocalPodman:
+		candidates, err = scanContainerEngine(targetID, template, "podman", psArguments(), executor)
+	case core.TargetTemplateLocalDocker:
+		candidates, err = scanContainerEngine(targetID, template, "docker", psArguments(), executor)
+	case core.TargetTemplateAppleContainer:
+		candidates, err = scanContainerEngine(targetID, template, "container", []string{"list", "--all", "--format", "json"}, executor)
+	case core.TargetTemplateSshPodman:
+		candidates, err = remoteScan(&template.SSH, append([]string{"podman"}, psArguments()...), "scan remote Podman workers")
+	case core.TargetTemplateSshDocker:
+		candidates, err = remoteScan(&template.SSH, append([]string{"docker"}, psArguments()...), "scan remote Docker workers")
+	case core.TargetTemplateSshNitro:
+		// The engine lists sandboxes as Podman lists containers: `ps`
+		// with a label filter, a JSON array with a `Labels` object.
+		remote := core.WithEngineArgv(append([]string{core.MicrovmEngine}, psArguments()...))
+		candidates, err = remoteScan(&template.SSH, remote, "scan remote Nitro sandbox workers")
+	case core.TargetTemplateSshAppleContainer:
+		candidates, err = remoteScan(&template.SSH, []string{"container", "list", "--all", "--format", "json"}, "scan remote Apple container workers")
+	case core.TargetTemplateAwsEc2:
+		profile := "default"
+		if template.AWSProfile != nil {
+			profile = *template.AWSProfile
+		}
+		var output core.CommandOutput
+		output, err = executeScan(executor,
+			core.NewCommandSpec("aws", []string{
+				"--profile", profile,
+				"--region", template.Region,
+				"ec2", "describe-instances",
+				"--filters", "Name=tag:" + core.ManagedTag + ",Values=true",
+				"Name=instance-state-name,Values=pending,running,stopping,stopped",
+				"--output", "json",
+			}).WithPurpose("scan managed EC2 workers"),
+			"scan managed EC2 workers")
+		if err == nil {
+			candidates, err = candidatesFromAwsJSON(targetID, template.AddressSource, output.Stdout)
+		}
+	case core.TargetTemplateSshBare:
+		var output core.CommandOutput
+		output, err = executeScan(executor,
+			sshSpec(&template.SSH, []string{"find", ".local/share/hel/workers", "-mindepth", "2", "-maxdepth", "2", "-name", "ownership.json", "-print"}),
+			"scan bare SSH worker markers")
+		if err == nil {
+			candidates = sshBareCandidates(targetID, template, output.Stdout)
+		}
+	default:
+		err = fmt.Errorf("unsupported target template %T", template)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for index := range candidates {
+		candidate := &candidates[index]
+		if marker, ok := readRecoveryOwnership(template, candidate, executor); ok {
+			candidate.Ownership = &marker
+		} else {
+			candidate.Ownership = nil
+		}
+		// The label is authoritative; the marker only fills in when the
+		// resource carries no stamp (bare SSH workers have no labels at all).
+		if candidate.InstanceID == nil && candidate.Ownership != nil && candidate.Ownership.InstanceID != nil {
+			instance := *candidate.Ownership.InstanceID
+			candidate.InstanceID = &instance
+		}
+	}
+	return candidates, nil
+}
+
+// sshBareCandidates is the workers a bare SSH host's `ownership.json`
+// markers name. A marker path that is not valid, or from which no target
+// workspace follows, is skipped and logged.
+func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, stdout []byte) []core.RecoveryCandidate {
+	var candidates []core.RecoveryCandidate
+	for _, line := range bytes.Split(stdout, []byte{'\n'}) {
+		if !utf8.Valid(line) {
+			slog.Debug("recovery scan skipped a non-UTF-8 worker marker path", "error", "invalid UTF-8")
+			continue
+		}
+		path := strings.TrimSpace(string(line))
+		sessionID, ok := recoveryMarkerSessionID(path)
+		if !ok {
+			slog.Debug("recovery scan skipped a malformed worker marker path", "path", path)
+			continue
+		}
+		if _, err := core.ResourceName(sessionID); err != nil {
+			slog.Debug("recovery scan skipped an invalid session id", "session_id", sessionID, "error", err.Error())
+			continue
+		}
+		backend, err := backendTarget(template, nil, containerOverrides{})
+		if err != nil {
+			slog.Debug("recovery scan could not construct the target backend", "session_id", sessionID, "error", err.Error())
+			continue
+		}
+		workspace, err := core.WorkspaceFor(&backend, sessionID)
+		if err != nil {
+			slog.Debug("recovery scan could not derive the target workspace", "session_id", sessionID, "error", err.Error())
+			continue
+		}
+		candidates = append(candidates, core.RecoveryCandidate{
+			SessionID:        sessionID,
+			TargetTemplateID: targetID,
+			Locator: core.TargetLocatorSshBare{
+				Host:      template.SSH.Host,
+				Workspace: workspace,
+				// The scan reads the session id from the worker
+				// directory name and `targets::worker_root` falls
+				// back to it, so the root still resolves.
+				WorkerID: nil,
+			},
+		})
+	}
+	return candidates
+}
+
+// recoveryMarkerSessionID is the name of the directory a marker path sits in,
+// as `Path::new(path).parent().and_then(|parent| parent.file_name())` reads it.
+func recoveryMarkerSessionID(path string) (string, bool) {
+	var components []string
+	for index, part := range strings.Split(path, "/") {
+		if part == "" || (part == "." && index != 0) {
+			continue
+		}
+		components = append(components, part)
+	}
+	if len(components) < 2 {
+		return "", false
+	}
+	name := components[len(components)-2]
+	if name == ".." || name == "." {
+		return "", false
+	}
+	return name, true
 }
 
 func scanContainerEngine(targetID string, template core.TargetTemplate, engine string, args []string, executor core.CommandExecutor) ([]core.RecoveryCandidate, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs scan_container_engine")
+	output, err := executeScan(executor,
+		core.NewCommandSpec(engine, args).WithPurpose("scan managed container workers"),
+		"scan managed container workers")
+	if err != nil {
+		return nil, err
+	}
+	return candidatesFromContainerJSON(targetID, template, output.Stdout)
 }
 
 // Where a Podman session's workspace really lives, derived the same way
 // provisioning derives it: the backend container template plus the session id.
 func recoveryWorkspaceStorage(template core.TargetTemplate, sessionID string) (core.PodmanWorkspaceLocator, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs recovery_workspace_storage")
+	backend, err := backendTarget(template, nil, containerOverrides{})
+	if err != nil {
+		return nil, err
+	}
+	switch backend.Kind {
+	case core.TargetsTargetTemplateLocalPodman, core.TargetsTargetTemplateSshPodman:
+	default:
+		return nil, errors.New("target template is not a Podman target")
+	}
+	locator, err := core.PodmanWorkspaceLocatorFor(backend.Container, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(locator), nil
 }
 
 func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, stdout []byte) ([]core.RecoveryCandidate, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs candidates_from_container_json")
+	sessions, err := targets.ManagedSessionsFromContainerJSON(stdout)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []core.RecoveryCandidate
+	for _, managed := range sessions {
+		sessionID := managed.SessionID
+		generated, err := core.ResourceName(sessionID)
+		if err != nil {
+			slog.Debug("recovery scan skipped an invalid managed session id", "session_id", sessionID, "error", err.Error())
+			continue
+		}
+		// A Podman workspace may live in a volume or a host directory, and
+		// destroying the container alone would leave it behind. The storage
+		// follows from the target template and the session id, so derive it
+		// here rather than recording the container layer by default.
+		var workspaceStorage core.PodmanWorkspaceLocator = core.PodmanWorkspaceLocatorContainerLayer{}
+		switch template.(type) {
+		case core.TargetTemplateLocalPodman, core.TargetTemplateSshPodman:
+			storage, err := recoveryWorkspaceStorage(template, sessionID)
+			if err != nil {
+				slog.Debug("recovery scan could not derive the Podman workspace storage", "session_id", sessionID, "error", err.Error())
+				continue
+			}
+			workspaceStorage = storage
+		}
+		var locator core.TargetLocator
+		switch template := template.(type) {
+		case core.TargetTemplateLocalPodman:
+			locator = core.TargetLocatorLocalPodman{ContainerID: generated, WorkspaceStorage: workspaceStorage}
+		case core.TargetTemplateLocalDocker:
+			locator = core.TargetLocatorLocalDocker{ContainerID: generated}
+		case core.TargetTemplateAppleContainer:
+			locator = core.TargetLocatorAppleContainer{ContainerID: generated}
+		case core.TargetTemplateSshPodman:
+			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: generated, WorkspaceStorage: workspaceStorage}
+		case core.TargetTemplateSshDocker:
+			locator = core.TargetLocatorSshDocker{Host: template.SSH.Host, ContainerID: generated}
+		case core.TargetTemplateSshAppleContainer:
+			locator = core.TargetLocatorSshAppleContainer{Host: template.SSH.Host, ContainerID: generated}
+		case core.TargetTemplateSshNitro:
+			locator = core.TargetLocatorSshNitro{Host: template.SSH.Host, ContainerID: generated}
+		default:
+			continue
+		}
+		candidates = append(candidates, core.RecoveryCandidate{
+			SessionID:        sessionID,
+			TargetTemplateID: targetID,
+			Locator:          locator,
+			InstanceID:       managed.Instance,
+		})
+	}
+	return candidates, nil
 }
 
 func candidatesFromAwsJSON(targetID string, addressSource core.AwsAddressSource, stdout []byte) ([]core.RecoveryCandidate, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs candidates_from_aws_json")
+	var value any
+	if err := json.Unmarshal(stdout, &value); err != nil {
+		return nil, fmt.Errorf("parse AWS instance JSON: %w", err)
+	}
+	object := func(value any, key string) (any, bool) {
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		member, ok := fields[key]
+		return member, ok
+	}
+	array := func(value any, key string) []any {
+		member, _ := object(value, key)
+		items, _ := member.([]any)
+		return items
+	}
+	text := func(value any, key string) (string, bool) {
+		member, _ := object(value, key)
+		content, ok := member.(string)
+		return content, ok
+	}
+	var result []core.RecoveryCandidate
+	for _, reservation := range array(value, "Reservations") {
+		for _, instance := range array(reservation, "Instances") {
+			tags := array(instance, "Tags")
+			tag := func(key string) (string, bool) {
+				for _, candidate := range tags {
+					if name, _ := text(candidate, "Key"); name == key {
+						return text(candidate, "Value")
+					}
+				}
+				return "", false
+			}
+			if managed, ok := tag(core.ManagedTag); !ok || managed != "true" {
+				continue
+			}
+			sessionID, ok := tag(core.SessionTag)
+			if !ok {
+				continue
+			}
+			if _, err := core.ResourceName(sessionID); err != nil {
+				return nil, err
+			}
+			instanceID, ok := text(instance, "InstanceId")
+			if !ok {
+				return nil, errors.New("managed EC2 instance omitted InstanceId")
+			}
+			field := "PrivateIpAddress"
+			switch addressSource {
+			case core.AwsAddressSourcePublicDNS:
+				field = "PublicDnsName"
+			case core.AwsAddressSourcePublicIP:
+				field = "PublicIpAddress"
+			case core.AwsAddressSourcePrivateDNS:
+				field = "PrivateDnsName"
+			}
+			var address *string
+			if found, ok := text(instance, field); ok && found != "" {
+				address = &found
+			}
+			var createdBy *string
+			if instance, ok := tag(core.InstanceTag); ok {
+				createdBy = &instance
+			}
+			result = append(result, core.RecoveryCandidate{
+				SessionID:        sessionID,
+				TargetTemplateID: targetID,
+				Locator:          core.TargetLocatorAwsEc2{InstanceID: instanceID, Address: address},
+				InstanceID:       createdBy,
+			})
+		}
+	}
+	return result, nil
 }
 
 func executeScan(executor core.CommandExecutor, command core.CommandSpec, operation string) (core.CommandOutput, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs execute_scan")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	if output.Status != 0 {
+		return core.CommandOutput{}, fmt.Errorf("%s failed with status %d: %s", operation, output.Status, strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")))
+	}
+	return output, nil
 }
 
 func sshSpec(ssh *core.SshConnection, remote []string) core.CommandSpec {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs ssh_spec")
+	target := core.SshTargetFromSshConnection(ssh)
+	return core.SSHCommandOwned(core.SshTrafficClassControl, &target, remote)
 }
 
 func readRecoveryOwnership(template core.TargetTemplate, candidate *core.RecoveryCandidate, executor core.CommandExecutor) (core.WorkerOwnership, bool) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs read_recovery_ownership")
+	backend, err := recoveryBackendLocator(template, candidate.Locator, candidate.SessionID)
+	if err != nil {
+		slog.Debug("could not construct a recovery ownership probe", "session_id", candidate.SessionID, "error", err.Error())
+		return core.WorkerOwnership{}, false
+	}
+	root, err := core.WorkerRoot(&backend, candidate.SessionID)
+	if err != nil {
+		slog.Debug("could not derive a recovery worker root", "session_id", candidate.SessionID, "error", err.Error())
+		return core.WorkerOwnership{}, false
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, candidate.SessionID,
+		[]string{"cat", root + "/ownership.json"}, "read worker ownership marker")
+	if err != nil {
+		slog.Debug("could not construct a recovery ownership command", "session_id", candidate.SessionID, "error", err.Error())
+		return core.WorkerOwnership{}, false
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		slog.Debug("could not read a recovery worker ownership marker", "session_id", candidate.SessionID, "error", err.Error())
+		return core.WorkerOwnership{}, false
+	}
+	if output.Status != 0 {
+		slog.Debug("recovery worker ownership probe returned a failure", "session_id", candidate.SessionID, "status", output.Status)
+		return core.WorkerOwnership{}, false
+	}
+	var marker core.WorkerOwnership
+	if err := json.Unmarshal(output.Stdout, &marker); err != nil {
+		slog.Debug("recovery worker ownership marker was not valid JSON", "session_id", candidate.SessionID, "error", err.Error())
+		return core.WorkerOwnership{}, false
+	}
+	if marker.Version < 1 || marker.Version > core.WorkerOwnershipVersion ||
+		marker.SessionID != candidate.SessionID ||
+		marker.TargetTemplateID != candidate.TargetTemplateID {
+		slog.Debug("recovery worker ownership marker did not match the candidate",
+			"session_id", candidate.SessionID,
+			"marker_session_id", marker.SessionID,
+			"marker_target_template_id", marker.TargetTemplateID)
+		return core.WorkerOwnership{}, false
+	}
+	return marker, true
 }
 
 // The backend locator recovery uses to destroy an orphan worker.
@@ -208,5 +1420,88 @@ func readRecoveryOwnership(template core.TargetTemplate, candidate *core.Recover
 //     shared parent workspace is not discoverable from a scan, and recomputing
 //     the child's own (nonexistent) path is the safe direction for destroy.
 func recoveryBackendLocator(template core.TargetTemplate, locator core.TargetLocator, sessionID string) (core.TargetsTargetLocator, error) {
-	panic("unported: mj-controller/src/controller/recovery_scan.rs recovery_backend_locator")
+	switch template := template.(type) {
+	case core.TargetTemplateLocalBare:
+		if locator, ok := locator.(core.TargetLocatorLocalBare); ok {
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: locator.WorkerRoot}, nil
+		}
+	case core.TargetTemplateLocalPodman:
+		if locator, ok := locator.(core.TargetLocatorLocalPodman); ok {
+			return core.TargetsTargetLocator{
+				Kind:             core.TargetsTargetLocatorLocalPodman,
+				ContainerID:      locator.ContainerID,
+				WorkspaceStorage: core.TargetsPodmanWorkspaceLocatorFromPodmanWorkspaceLocator(locator.WorkspaceStorage),
+			}, nil
+		}
+	case core.TargetTemplateLocalDocker:
+		if locator, ok := locator.(core.TargetLocatorLocalDocker); ok {
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: locator.ContainerID}, nil
+		}
+	case core.TargetTemplateAppleContainer:
+		if locator, ok := locator.(core.TargetLocatorAppleContainer); ok {
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: locator.ContainerID}, nil
+		}
+	case core.TargetTemplateSshAppleContainer:
+		if locator, ok := locator.(core.TargetLocatorSshAppleContainer); ok {
+			if locator.Host != template.SSH.Host {
+				return core.TargetsTargetLocator{}, errors.New("recovery SSH Apple container host does not match target template")
+			}
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshAppleContainer, SSH: &ssh, ContainerID: locator.ContainerID}, nil
+		}
+	case core.TargetTemplateSshNitro:
+		if locator, ok := locator.(core.TargetLocatorSshNitro); ok {
+			if locator.Host != template.SSH.Host {
+				return core.TargetsTargetLocator{}, errors.New("recovery SSH Nitro host does not match target template")
+			}
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshNitro, SSH: &ssh, ContainerID: locator.ContainerID}, nil
+		}
+	case core.TargetTemplateSshPodman:
+		if locator, ok := locator.(core.TargetLocatorSshPodman); ok {
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			return core.TargetsTargetLocator{
+				Kind:             core.TargetsTargetLocatorSshPodman,
+				SSH:              &ssh,
+				ContainerID:      locator.ContainerID,
+				WorkspaceStorage: core.TargetsPodmanWorkspaceLocatorFromPodmanWorkspaceLocator(locator.WorkspaceStorage),
+			}, nil
+		}
+	case core.TargetTemplateSshDocker:
+		if locator, ok := locator.(core.TargetLocatorSshDocker); ok {
+			if locator.Host != template.SSH.Host {
+				return core.TargetsTargetLocator{}, errors.New("recovery SSH Docker host does not match target template")
+			}
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshDocker, SSH: &ssh, ContainerID: locator.ContainerID}, nil
+		}
+	case core.TargetTemplateSshBare:
+		if locator, ok := locator.(core.TargetLocatorSshBare); ok {
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh, Workspace: locator.Workspace, WorkerID: nil}, nil
+		}
+	case core.TargetTemplateAwsEc2:
+		if locator, ok := locator.(core.TargetLocatorAwsEc2); ok {
+			profile := "default"
+			if template.AWSProfile != nil {
+				profile = *template.AWSProfile
+			}
+			address := "unavailable.invalid"
+			if locator.Address != nil {
+				address = *locator.Address
+			}
+			return core.TargetsTargetLocator{
+				Kind:       core.TargetsTargetLocatorAwsEc2,
+				Profile:    profile,
+				Region:     template.Region,
+				InstanceID: locator.InstanceID,
+				SSH: &core.SshTarget{
+					Destination: fmt.Sprintf("%s@%s", template.SSHUser, address),
+					SSHArgs:     core.SSHArgsWithIdentity(template.SSHArgs, template.IdentityFile),
+				},
+				Workspace: ".local/share/hel/workspaces/" + sessionID,
+			}, nil
+		}
+	}
+	return core.TargetsTargetLocator{}, errors.New("recovery target locator does not match target template")
 }

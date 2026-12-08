@@ -1,0 +1,456 @@
+// Port of the tests of mj-sessionwiki/src/sessionwiki/top_level.rs.
+//
+// Tests that run SessionWiki's real adapters or index start with
+// `defer SkipWhileBrokkSessionwikiUnported(t)`: they skip while a function of
+// package brokksessionwiki still panics as unported, and run in full
+// afterwards.
+
+package sessionwiki
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func topLevelTestWrite(t testing.TB, path string, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// topLevelTestUnder is `relative` under `root` with this platform's
+// separators, the spelling discovery produces and the index stores as text.
+func topLevelTestUnder(root string, relative string) string {
+	path := root
+	for _, part := range strings.Split(relative, "/") {
+		path = filepath.Join(path, part)
+	}
+	return path
+}
+
+// topLevelTestJSON is serde_json's `json!(..).to_string()`: object keys come
+// out sorted.
+func topLevelTestJSON(t testing.TB, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func topLevelTestSortedSet(set map[string]struct{}) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func topLevelTestDiscovered(adapters []brokksessionwiki.Adapter) []string {
+	var files []string
+	for _, adapter := range adapters {
+		files = append(files, adapter.Discover().Files...)
+	}
+	slices.Sort(files)
+	return files
+}
+
+// Hard-won: 92ae7603: Mjolnir read compressed Codex rollout headers as plain text.
+func TestCompressedCodexRolloutsIndexParentsAndExcludeChildren(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	home := t.TempDir()
+	parentID := "019a0000-0000-7000-8000-000000000001"
+	childID := "019a0000-0000-7000-8000-000000000002"
+	parent := filepath.Join(home, "sessions", fmt.Sprintf("rollout-%s.jsonl.zst", parentID))
+	child := filepath.Join(home, "archived_sessions", fmt.Sprintf("rollout-%s.jsonl.zst", childID))
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []struct {
+		path   string
+		id     string
+		source any
+	}{
+		{parent, parentID, "cli"},
+		{child, childID, map[string]any{"subagent": map[string]any{"parent_thread_id": parentID}}},
+	} {
+		if err := os.MkdirAll(filepath.Dir(entry.path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		text := fmt.Sprintf("%s\n%s\n",
+			topLevelTestJSON(t, map[string]any{"type": "session_meta", "payload": map[string]any{"id": entry.id, "source": entry.source}}),
+			topLevelTestJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "compressed quokka"}}),
+		)
+		if err := os.WriteFile(entry.path, encoder.EncodeAll([]byte(text), nil), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache := mjimport.NewNativeScanCache()
+	adapters, excluded := topLevelPrepare(
+		[]brokksessionwiki.Adapter{brokksessionwiki.CodexInHome(home), brokksessionwiki.CodexArchivedIn(home)},
+		cache,
+	)
+	for _, adapter := range adapters {
+		if adapter.Discover().HadError {
+			t.Error("discovery reported an error")
+		}
+	}
+	if got, want := topLevelTestSortedSet(excluded), []string{child}; !slices.Equal(got, want) {
+		t.Fatalf("excluded = %q, want %q", got, want)
+	}
+	if err := brokksessionwiki.SyncWith(connection, adapters, nil); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	ownership := &topLevelSnapshot{}
+	if _, err := topLevelPrune(connection, excluded, ownership); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, false, newQueryVisibility(ownership, cache))
+	if err != nil {
+		t.Fatalf("query rows: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if rows[0].NativeID == nil || *rows[0].NativeID != parentID {
+		t.Errorf("native id = %v, want %q", rows[0].NativeID, parentID)
+	}
+}
+
+// Hard-won: 92ae7603: the native filter dropped the history adapter's store methods.
+func TestCodexHistorySurvivesPreparationAndPrunesNativeAndOwnedChildren(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	home := t.TempDir()
+	historyPath := filepath.Join(home, "thread_history_1.sqlite")
+	history, err := store.OpenConnection(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer history.Close()
+	if _, err := history.Exec(`CREATE TABLE thread_items(thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+            item_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
+            created_at_ms INTEGER NOT NULL, item_json TEXT NOT NULL,
+            item_type TEXT NOT NULL DEFAULT '', updated_at_ordinal INTEGER NOT NULL DEFAULT 0,
+            started_at_ms INTEGER, completed_at_ms INTEGER,
+            PRIMARY KEY (thread_id, turn_id, item_id));`); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := store.OpenConnection(filepath.Join(home, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	if _, err := registry.Exec(`CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL,
+            cwd TEXT NOT NULL, title TEXT NOT NULL, source TEXT NOT NULL,
+            thread_source TEXT, history_mode TEXT NOT NULL DEFAULT 'paginated');`); err != nil {
+		t.Fatal(err)
+	}
+	parent := "019a0000-0000-7000-8000-000000000001"
+	nativeChild := "019a0000-0000-7000-8000-000000000002"
+	ownedChild := "019a0000-0000-7000-8000-000000000003"
+	for _, entry := range [][2]string{{parent, "cli"}, {nativeChild, "subagent"}, {ownedChild, "cli"}} {
+		id, source := entry[0], entry[1]
+		if _, err := registry.Exec(`INSERT INTO threads(id, rollout_path, cwd, title, source, thread_source)
+                VALUES (?1, '', '/repo', 'registry title', 'cli', ?2)`, id, source); err != nil {
+			t.Fatal(err)
+		}
+		item := topLevelTestJSON(t, map[string]any{
+			"type": "userMessage", "id": "u",
+			"content": []any{map[string]any{"type": "text", "text": "history quokka"}},
+		})
+		if _, err := history.Exec(`INSERT INTO thread_items(thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json)
+                VALUES (?1, 't1', 'i1', 0, 1790000000000, ?2)`, id, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownership := &topLevelSnapshot{childNativeIDs: map[string]struct{}{ownedChild: {}}}
+	cache := mjimport.NewNativeScanCache()
+	for pass := range 2 {
+		adapters, excluded := topLevelPrepare(
+			[]brokksessionwiki.Adapter{brokksessionwiki.CodexHistoryInHome(home)},
+			cache,
+		)
+		if files := adapters[0].Discover().Files; len(files) != 0 {
+			t.Errorf("pass %d: discovered %q, want none", pass, files)
+		}
+		if err := brokksessionwiki.SyncWith(connection, adapters, nil); err != nil {
+			t.Fatalf("pass %d: sync: %v", pass, err)
+		}
+		pruned, err := topLevelPrune(connection, excluded, ownership)
+		if err != nil {
+			t.Fatalf("pass %d: prune: %v", pass, err)
+		}
+		if pruned != 2 {
+			t.Errorf("pass %d: pruned %d sessions, want 2", pass, pruned)
+		}
+		rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, false, newQueryVisibility(ownership, cache))
+		if err != nil {
+			t.Fatalf("pass %d: query rows: %v", pass, err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("pass %d: rows = %d, want 1", pass, len(rows))
+		}
+		if rows[0].NativeID == nil || *rows[0].NativeID != parent {
+			t.Errorf("pass %d: native id = %v, want %q", pass, rows[0].NativeID, parent)
+		}
+		if rows[0].Archived {
+			t.Errorf("pass %d: the row is archived", pass)
+		}
+		var path string
+		if err := connection.QueryRow("SELECT path FROM files").Scan(&path); err != nil {
+			t.Fatalf("pass %d: read the indexed path: %v", pass, err)
+		}
+		if want := fmt.Sprintf("%s\u001f%s", historyPath, parent); path != want {
+			t.Errorf("pass %d: path = %q, want %q", pass, path, want)
+		}
+	}
+}
+
+// Hard-won: 92ae7603: a history key or moved rollout made every listing fail.
+func TestMissingSourcesUseIndexedKindAndKeepClaudeSubagentPathsHidden(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	home := t.TempDir()
+	TagsTestingIndexRow(t, connection, "missing", "codex")
+	path := filepath.Join(home, "019a0000-0000-7000-8000-000000000001.jsonl")
+	if _, err := connection.Exec("UPDATE files SET path = ?1", path); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := brokksessionwiki.Recent(connection, 1, nil, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) == 0 {
+		t.Fatal("the cached row is not listed")
+	}
+	row := recent[0]
+	ownership := &topLevelSnapshot{}
+	cache := mjimport.NewNativeScanCache()
+	child, err := isChild(&row, ownership, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child {
+		t.Error("a row whose source is missing is a child")
+	}
+	row.Kind = "sub"
+	child, err = isChild(&row, ownership, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !child {
+		t.Error("a sub row is not a child")
+	}
+	row.Kind = "main"
+	row.Tool = "claude-code"
+	row.Path = filepath.Join(home, "subagents", "missing.jsonl")
+	child, err = isChild(&row, ownership, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !child {
+		t.Error("a Claude path under subagents is not a child")
+	}
+}
+
+func TestNativeDiscoveryIndexesParentsAndNeverHandsChildrenToTheParser(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	home := t.TempDir()
+	codex := filepath.Join(home, "codex")
+	claude := filepath.Join(home, "claude")
+	parent := topLevelTestUnder(codex, "sessions/rollout-parent.jsonl")
+	legacy := topLevelTestUnder(codex, "sessions/rollout-legacy.jsonl")
+	execParent := topLevelTestUnder(codex, "sessions/rollout-exec.jsonl")
+	child := topLevelTestUnder(codex, "sessions/rollout-child.jsonl")
+	nativeParent := topLevelTestUnder(claude, "projects/project/parent.jsonl")
+	sdkParent := topLevelTestUnder(claude, "projects/project/sdk-parent.jsonl")
+	sidechain := topLevelTestUnder(claude, "projects/project/sidechain.jsonl")
+	nested := topLevelTestUnder(claude, "projects/project/parent/subagents/agent-child.jsonl")
+	message := "\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"quokka transcript\"}}\n"
+	topLevelTestWrite(t, parent, `{"type":"session_meta","payload":{"id":"parent","source":"cli"}}`+message)
+	topLevelTestWrite(t, legacy, `{"type":"session_meta","payload":{"id":"legacy"}}`+message)
+	topLevelTestWrite(t, child, `{"type":"session_meta","payload":{"id":"child","source":{"subagent":{"parent_thread_id":"parent"}}}}`+message)
+	topLevelTestWrite(t, execParent, `{"type":"session_meta","payload":{"id":"exec-parent","source":"exec"}}`+message)
+	claudeMessage := "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"quokka transcript\"}}\n"
+	topLevelTestWrite(t, nativeParent, claudeMessage)
+	topLevelTestWrite(t, sdkParent, "{\"entrypoint\":\"sdk\"}\n"+claudeMessage)
+	topLevelTestWrite(t, sidechain, "{\"isSidechain\":true}\n"+claudeMessage)
+	topLevelTestWrite(t, nested, claudeMessage)
+	cache := mjimport.NewNativeScanCache()
+	adapters, excluded := topLevelPrepare(
+		[]brokksessionwiki.Adapter{brokksessionwiki.CodexInHome(codex), brokksessionwiki.ClaudeCodeInHome(claude)},
+		cache,
+	)
+	discovered := topLevelTestDiscovered(adapters)
+	wantDiscovered := []string{parent, legacy, execParent, nativeParent, sdkParent}
+	slices.Sort(wantDiscovered)
+	if !slices.Equal(discovered, wantDiscovered) {
+		t.Errorf("discovered = %q, want %q", discovered, wantDiscovered)
+	}
+	wantExcluded := []string{child, sidechain, nested}
+	slices.Sort(wantExcluded)
+	if got := topLevelTestSortedSet(excluded); !slices.Equal(got, wantExcluded) {
+		t.Errorf("excluded = %q, want %q", got, wantExcluded)
+	}
+	if err := brokksessionwiki.SyncWith(connection, adapters, nil); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	pruned, err := topLevelPrune(connection, excluded, &topLevelSnapshot{})
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if pruned != 0 {
+		t.Errorf("pruned %d sessions, want 0", pruned)
+	}
+	rows, err := connection.Query("SELECT path FROM files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var indexed []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		indexed = append(indexed, path)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(indexed)
+	if !slices.Equal(indexed, discovered) {
+		t.Errorf("indexed = %q, want %q", indexed, discovered)
+	}
+	for _, path := range []string{parent, nativeParent} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the parent %s is gone: %v", path, err)
+		}
+	}
+}
+
+func TestUnreadableNativeMetadataIsNotEvidenceToDeleteASession(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions/rollout-broken.jsonl")
+	topLevelTestWrite(t, path, "this is not JSON\n")
+	adapters, excluded := topLevelPrepare(
+		[]brokksessionwiki.Adapter{brokksessionwiki.CodexInHome(home)},
+		mjimport.NewNativeScanCache(),
+	)
+	if len(excluded) != 0 {
+		t.Errorf("excluded = %q, want none", topLevelTestSortedSet(excluded))
+	}
+	discovery := adapters[0].Discover()
+	if !discovery.HadError {
+		t.Error("the discovery reports no error")
+	}
+	if len(discovery.Files) != 0 {
+		t.Errorf("discovered %q, want none", discovery.Files)
+	}
+}
+
+func TestPruningRemovesLiveArchivedAndMisclassifiedChildrenIncludingCuration(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := connection.Exec(query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	for _, id := range []string{"parent", "child", "owned-child", "native-child", "archive-child"} {
+		TagsTestingIndexRow(t, connection, id, mjolnirTool)
+		inserted, err := connection.Exec("INSERT INTO messages(session_id, role, text) VALUES (?1, 'user', 'quokka')", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowID, err := inserted.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec("INSERT INTO msgs(rowid, text) VALUES (?1, 'quokka')", rowID)
+		exec("INSERT INTO tags VALUES (?1, 'curated')", id)
+		exec("INSERT INTO notes VALUES (?1, 'note', 'now')", id)
+		exec("INSERT INTO summaries VALUES (?1, 'summary', 'now')", id)
+	}
+	exec("UPDATE files SET kind = 'sub' WHERE session_id = 'child'")
+	// An archive can survive without its cache row, and must not rehydrate.
+	exec("INSERT INTO archive(session_id, path, mtime, size, tool, kind, transcript, touched, archived_at) VALUES ('archive-child', '/archive/child', 0, 0, 'codex', 'sub', '[]', '[]', 'now')")
+	exec("DELETE FROM files WHERE session_id = 'archive-child'")
+	excluded := map[string]struct{}{"/checkpoints/native-child": {}}
+	ownership := &topLevelSnapshot{childSessionIDs: map[string]struct{}{"owned-child": {}}}
+	for _, want := range []int{4, 0} {
+		pruned, err := topLevelPrune(connection, excluded, ownership)
+		if err != nil {
+			t.Fatalf("prune: %v", err)
+		}
+		if pruned != want {
+			t.Errorf("pruned %d sessions, want %d", pruned, want)
+		}
+	}
+	for _, table := range []string{"files", "messages", "tags", "notes", "summaries"} {
+		rows, err := connection.Query(fmt.Sprintf("SELECT session_id FROM %s", table))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		rows.Close()
+		if !slices.Equal(ids, []string{"parent"}) {
+			t.Errorf("%s: ids = %q, want [parent]", table, ids)
+		}
+	}
+	var archived int64
+	if err := connection.QueryRow("SELECT count(*) FROM archive").Scan(&archived); err != nil {
+		t.Fatal(err)
+	}
+	if archived != 0 {
+		t.Errorf("archive holds %d rows, want 0", archived)
+	}
+	hits, err := brokksessionwiki.SearchWithRoles(connection, "quokka", 10, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 {
+		t.Errorf("search found %d sessions, want 1", len(hits))
+	}
+	exec("INSERT INTO msgs(msgs, rank) VALUES ('integrity-check', 1)")
+}

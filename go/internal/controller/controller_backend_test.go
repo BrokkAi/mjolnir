@@ -244,7 +244,6 @@ func TestGithubTokenIsInheritedOnlyByManagedContainers(t *testing.T) {
 // sandbox's engine runs under it) logs every command line. Referenced values
 // reach the worker through `launch.json` instead.
 func TestAContainerLaunchGivesTheEngineOnlyLiteralEnvironmentEntries(t *testing.T) {
-	t.Skip("needs ctl-u10 provisioning::nitro_build_cache (not yet ported)")
 	resolver := core.SecretResolverFixed(map[string]string{}, map[string]string{"stored": "sk-secret-value"})
 	container := containerTarget("dev:1", core.ImagePullPolicyAuto)
 	container.BuildCache = &core.TargetBuildCache{

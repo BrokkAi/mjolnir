@@ -95,89 +95,268 @@ func setupRoutes() *Router {
 // Each handler is `Json<Request>` in, `Json<Reply>` out.
 
 func setupConfig(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs config")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.Config)
 }
 
 func firstRunSetupDue(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs first_run_setup_due")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.FirstRunSetupDue)
 }
 
 func runFirstRunSetup(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs run_first_run_setup")
+	request, err := ExtractJSON[client.RunFirstRunSetupRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	report, err := backend.RunFirstRunSetup(ctx, request, state.shutdown)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, report), nil
 }
 
 func runDoctor(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs run_doctor")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.RunDoctor)
 }
 
 func saveSetup(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs save_setup")
+	request, err := ExtractJSON[client.SaveSetupRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "setup save", func(ctx context.Context) (*Response, error) {
+		config, err := backend.SaveSetup(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, config), nil
+	})
 }
 
 func apiCredential(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs api_credential")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.APICredential)
 }
 
 func webAccess(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs web_access")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.WebAccess)
 }
 
 func recoverWebViewer(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs recover_web_viewer")
+	request, err := ExtractJSON[client.RecoverWebViewerRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "web viewer recovery", func(ctx context.Context) (*Response, error) {
+		if err := backend.RecoverWebViewer(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 func inspectWebListener(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs inspect_web_listener")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.InspectWebListener)
 }
 
 func saveSpinnerStyle(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs save_spinner_style")
+	request, err := ExtractJSON[client.SaveSpinnerStyleRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "spinner style setting", func(ctx context.Context) (*Response, error) {
+		if err := backend.SaveSpinnerStyle(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 // setQuotaPreferences accepts and ignores its body (a removed setting kept so
 // an older `mj` still gets an answer); it takes no state.
 func setQuotaPreferences(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs set_quota_preferences")
+	if _, err := ExtractJSON[client.SetQuotaPreferencesRequest](r, false); err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, nil), nil
 }
 
 func setQuotaPreferred(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs set_quota_preferred")
+	request, err := ExtractJSON[client.SetQuotaPreferredRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "quota preferred profile", func(ctx context.Context) (*Response, error) {
+		if err := backend.SetQuotaPreferred(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 func checkAvailability(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs check_availability")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (*struct{}, error) {
+		return nil, backend.CheckAvailability(ctx)
+	})
 }
 
 func hostCapacity(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs host_capacity")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, backend.HostCapacity)
 }
 
 func refreshCapacity(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs refresh_capacity")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "host capacity refresh", func(ctx context.Context) (*Response, error) {
+		if err := backend.RefreshCapacity(ctx); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 func refreshQuota(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs refresh_quota")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "quota refresh", func(ctx context.Context) (*Response, error) {
+		if err := backend.RefreshQuota(ctx); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 func probeQuotaProfiles(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs probe_quota_profiles")
+	request, err := ExtractJSON[client.ProbeQuotaProfilesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "quota profile probe", func(ctx context.Context) (*Response, error) {
+		if err := backend.ProbeQuotaProfiles(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 // setupSubagentOptions is the terminal route (Rust's private
 // `subagent_options`).
 func setupSubagentOptions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs subagent_options")
+	request, err := ExtractJSON[client.SubagentOptionsRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (core.SubagentOptions, error) {
+		return backend.SubagentOptions(ctx, request)
+	})
 }
 
 func warmProfileCapabilities(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs warm_profile_capabilities")
+	request, err := ExtractJSON[client.WarmProfileCapabilitiesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (*struct{}, error) {
+		return nil, backend.SetupWarmProfileCapabilities(ctx, request)
+	})
 }
 
 func renameProfile(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs rename_profile")
+	request, err := ExtractJSON[client.RenameProfileRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "profile rename", func(ctx context.Context) (*Response, error) {
+		if err := backend.RenameProfile(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 func renameTarget(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs rename_target")
+	request, err := ExtractJSON[client.RenameTargetRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "target rename", func(ctx context.Context) (*Response, error) {
+		if err := backend.RenameTarget(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }

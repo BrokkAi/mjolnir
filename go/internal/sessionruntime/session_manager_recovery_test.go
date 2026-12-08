@@ -185,6 +185,14 @@ func TestRecoveryReportsAMissingBareWorkspaceWithoutRestarting(t *testing.T) {
 	mustNotExist(t, restarted, "a missing workspace must not be restarted")
 }
 
+// precision-3260: the worker stopped with "No space left on device", and
+// every recovery attempt uploaded a replacement into the same full disk.
+// Recovery now reads the dead worker's exit record, tells the storage owner,
+// and restarts nothing until a later measurement finds room.
+//
+// Hard-won: 540c9202: Full-disk recovery must not upload another worker onto the same full filesystem.
+// Hard-won: e579584b9: a harness that failed to open on a full disk went to Error once space returned.
+// Hard-won: #1620: a room-for-the-worker-root sample restarted a worker whose workspace mount was still full.
 func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	skipRecoveryOnWindows(t)
 	// The storage board is per process; this host name is this test's own.

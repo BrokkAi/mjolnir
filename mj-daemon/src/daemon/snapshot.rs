@@ -297,7 +297,7 @@ impl RuntimeState {
             .lifecycle
             .get(id)
             .is_some_and(|active| active.is_running())
-            || owner.close_requested.contains(id)
+            || owner.in_progress_close_kind(id).is_some()
         {
             return None;
         }
@@ -419,19 +419,19 @@ impl RuntimeState {
                     ));
                 }
                 let replacement = WorkerReplacement::AutomaticUpgrade;
-                let upgrade_quiet = snapshot
-                    .operational
-                    .safe_to_replace_for(session.harness_kind, replacement);
+                // One verdict at one instant answers both questions: whether
+                // the worker is quiet and, when it is not, why.
+                let verdict = snapshot.operational.idle_for(
+                    &mj_core::activity::IdleContext::new(session.harness_kind, replacement),
+                    mj_core::clock::epoch_millis(),
+                );
+                let upgrade_quiet = verdict.is_idle();
                 // A busy session is not replaced, and that needs no comment.
                 // An idle one that is still not replaceable would otherwise
                 // be skipped without a trace (B-5).
                 let idle_replacement_blockers =
                     if mj_core::activity::can_submit(&facts) && !upgrade_quiet {
-                        mj_core::activity::replacement_blockers(
-                            &facts,
-                            session.harness_kind,
-                            replacement,
-                        )
+                        verdict.reasons().to_vec()
                     } else {
                         Vec::new()
                     };

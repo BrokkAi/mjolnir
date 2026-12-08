@@ -4,158 +4,396 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Rust: `SetupOperations::set_quota_preferred`.
 func (r *RuntimeState) SetQuotaPreferred(ctx context.Context, request client.SetQuotaPreferredRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::set_quota_preferred")
+	return r.setPreferredProfile(ctx, request.ProfileID, request.Preferred)
 }
 
 // Rust: `SetupOperations::config`.
 func (r *RuntimeState) Config(ctx context.Context) (core.Config, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::config")
+	return WithConfigOf(r, func(config *core.Config) core.Config { return *config }), nil
 }
 
 // Rust: `SetupOperations::first_run_setup_due`.
 func (r *RuntimeState) FirstRunSetupDue(ctx context.Context) (bool, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::first_run_setup_due")
+	return terminalBlocking(ctx, func() (bool, error) {
+		return setup.AutomaticSetupDue(core.ConfigPath(), core.CurrentDataLayout().Root())
+	})
 }
 
 // Rust: `SetupOperations::run_first_run_setup`.
 func (r *RuntimeState) RunFirstRunSetup(ctx context.Context, request client.RunFirstRunSetupRequest, shutdown context.Context) (client.FirstRunSetupReport, bool, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::run_first_run_setup")
+	return runFirstRunSetup(ctx, r, request.ProjectDirectory, shutdown)
 }
 
 // Rust: `SetupOperations::run_doctor`.
 func (r *RuntimeState) RunDoctor(ctx context.Context) ([]string, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::run_doctor")
+	// Not `blocking`: the doctor only reads, so it takes no upgrade
+	// admission, and a handoff abandons it instead of waiting for it.
+	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) ([]string, error) {
+		prerequisites := &prerequisiteExecutor{value: executor}
+		checks := setup.RunWithConfigPath(
+			core.ConfigPath(),
+			prerequisites,
+			targets.CurrentApplePlatform(prerequisites),
+			setup.DoctorOptions{Smoke: false},
+		)
+		return setup.WelcomeErrors(checks), nil
+	})
 }
 
 // Rust: `SetupOperations::save_setup`.
 func (r *RuntimeState) SaveSetup(ctx context.Context, request client.SaveSetupRequest) (core.Config, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::save_setup")
+	var capabilities *core.ProfileCapabilitiesSnapshot
+	if catalog, found := r.profileCatalog.Get(); found {
+		snapshot := catalog.Snapshot()
+		capabilities = snapshot.Get()
+	}
+	saved, err := terminalBlocking(ctx, func() (core.Config, error) {
+		sessions, err := store.LoadState()
+		if err != nil {
+			return core.Config{}, err
+		}
+		return client.SaveAtWithCapabilities(core.ConfigPath(), request.Original, request.Updated, &sessions, capabilities)
+	})
+	if err != nil {
+		return core.Config{}, err
+	}
+	refreshRuntimeController(ctx, r)
+	return saved, nil
 }
 
 // Rust: `SetupOperations::api_credential`.
 func (r *RuntimeState) APICredential(ctx context.Context) (string, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::api_credential")
+	credential, found := r.apiCredential.Get()
+	if !found {
+		return "", errors.New("the HTTP API credential is not ready")
+	}
+	return credential, nil
 }
 
 // Rust: `SetupOperations::web_access`.
 func (r *RuntimeState) WebAccess(ctx context.Context) (client.WebViewerAccess, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::web_access")
+	return r.WebViewer.Access(), nil
 }
 
 // Rust: `SetupOperations::recover_web_viewer`.
 func (r *RuntimeState) RecoverWebViewer(ctx context.Context, request client.RecoverWebViewerRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::recover_web_viewer")
+	return r.WebViewer.Recover(request.Action)
 }
 
 // Rust: `SetupOperations::inspect_web_listener`.
 func (r *RuntimeState) InspectWebListener(ctx context.Context) ([]client.WebListenerProcess, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::inspect_web_listener")
+	address, err := r.WebViewer.ConflictAddress()
+	if err != nil {
+		return nil, err
+	}
+	processes, err := processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) ([]client.WebListenerProcess, error) {
+		return inspectListenerCancellable(address, executor.CancellationFlag())
+	})
+	if err != nil {
+		return nil, err
+	}
+	current, err := r.WebViewer.ConflictAddress()
+	if err != nil {
+		return nil, err
+	}
+	if current != address {
+		return nil, errors.New("The viewer address changed. Inspect again.")
+	}
+	return processes, nil
 }
 
 // Rust: `SetupOperations::save_spinner_style`.
 func (r *RuntimeState) SaveSpinnerStyle(ctx context.Context, request client.SaveSpinnerStyleRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::save_spinner_style")
+	// Hold the configuration owner through persistence and publication:
+	// an acknowledged save must be visible to the next dashboard.
+	mutation, held := lockUnlessDone(ctx, &r.configMutation)
+	if !held {
+		return ctx.Err()
+	}
+	defer r.configMutation.Unlock()
+	config, err := terminalBlocking(ctx, func() (core.Config, error) {
+		updated, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			config.Spinner = request.Style
+			return struct{}{}, nil
+		})
+		return updated, err
+	})
+	if err != nil {
+		return err
+	}
+	r.configureInactivity(mutation, config.Advanced.AutoAfkMinutes)
+	review := r.reviewConfig.Lock()
+	*review = config.Review
+	r.reviewConfig.Unlock()
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	r.publishRevision()
+	return nil
 }
 
 // Rust: `SetupOperations::check_availability`.
 func (r *RuntimeState) CheckAvailability(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::check_availability")
+	return r.requestAvailabilityCheck()
 }
 
 // Rust: `SetupOperations::host_capacity`.
 func (r *RuntimeState) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::host_capacity")
+	feed := r.capacityFeed()
+	if feed == nil {
+		return nil, errors.New("the daemon capacity service is not running")
+	}
+	return feed.hostRows(), nil
 }
 
 // Rust: `SetupOperations::refresh_capacity`.
 func (r *RuntimeState) RefreshCapacity(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::refresh_capacity")
+	if feed := r.capacityFeed(); feed == nil || !feed.requestRefresh() {
+		return errors.New("the daemon capacity service is not running")
+	}
+	return nil
 }
 
 // Rust: `SetupOperations::refresh_quota`.
 func (r *RuntimeState) RefreshQuota(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::refresh_quota")
+	return r.requestQuotaRefresh()
 }
 
 // Rust: `SetupOperations::probe_quota_profiles`.
 func (r *RuntimeState) ProbeQuotaProfiles(ctx context.Context, request client.ProbeQuotaProfilesRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::probe_quota_profiles")
+	config := withOwner(r, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	requests := []accounts.QuotaRefreshRequest{}
+	for _, id := range request.ProfileIDs {
+		profile, found := config.Profiles[id]
+		if !found {
+			return fmt.Errorf("no profile named %s is configured", core.RustDebugString(id))
+		}
+		requests = append(requests, accounts.QuotaRefreshRequestForProfile(id, &profile, cwd))
+	}
+	return r.probeQuotaProfiles(requests, request.Forced)
 }
 
 // Rust: `SetupOperations::subagent_options`.
 func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.SubagentOptionsRequest) (core.SubagentOptions, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::subagent_options")
+	var config core.Config
+	if request.Config != nil {
+		config = *request.Config
+	} else {
+		config = r.workerControllerProjection().Config
+	}
+	catalog, found := r.profileCatalog.Get()
+	if !found {
+		return core.SubagentOptions{}, errors.New("profile catalogue unavailable")
+	}
+	return catalog.OptionsFor(ctx, &config, request.Profile, request.Model)
 }
 
 // Rust: `SetupOperations::warm_profile_capabilities`.
 func (r *RuntimeState) WarmProfileCapabilities(ctx context.Context, request client.WarmProfileCapabilitiesRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::warm_profile_capabilities")
+	catalog, found := r.profileCatalog.Get()
+	if !found {
+		return errors.New("profile catalogue unavailable")
+	}
+	catalog.Ensure(&request.Config)
+	return nil
 }
 
 // Rust: `SetupOperations::rename_profile`.
 func (r *RuntimeState) RenameProfile(ctx context.Context, request client.RenameProfileRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::rename_profile")
+	if _, held := lockUnlessDone(ctx, &r.configMutation); !held {
+		return ctx.Err()
+	}
+	defer r.configMutation.Unlock()
+	if err := ensureNoActiveLifecycle(r); err != nil {
+		return err
+	}
+	renamed, err := terminalBlocking(ctx, func() (controller.Controller, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return controller.Controller{}, err
+		}
+		if err := loaded.RenameProfileID(request.OldID, request.NewID); err != nil {
+			return controller.Controller{}, err
+		}
+		return loaded, nil
+	})
+	if err != nil {
+		return err
+	}
+	installRenamedController(r, renamed)
+	_, err = terminalBlocking(ctx, func() (struct{}, error) {
+		r.reloadPreferredProfilesFromStore()
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // Rust: `SetupOperations::rename_target`.
 func (r *RuntimeState) RenameTarget(ctx context.Context, request client.RenameTargetRequest) error {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs RuntimeState::rename_target")
+	if _, held := lockUnlessDone(ctx, &r.configMutation); !held {
+		return ctx.Err()
+	}
+	defer r.configMutation.Unlock()
+	if err := ensureNoActiveLifecycle(r); err != nil {
+		return err
+	}
+	renamed, err := terminalBlocking(ctx, func() (controller.Controller, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return controller.Controller{}, err
+		}
+		if err := loaded.RenameTargetID(request.OldID, request.NewID); err != nil {
+			return controller.Controller{}, err
+		}
+		return loaded, nil
+	})
+	if err != nil {
+		return err
+	}
+	installRenamedController(r, renamed)
+	return nil
 }
 
 func runFirstRunSetup(ctx context.Context, state *RuntimeState, projectDirectory *string, shutdown context.Context) (client.FirstRunSetupReport, bool, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs run_first_run_setup")
+	// Lock acquisition and discovery are cancellable. Only the final local
+	// save and publication keep the handoff open.
+	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(shutdown)
+	defer executor.CancelOnDrop().Cancel()
+	type setupOutcome struct {
+		report client.FirstRunSetupReport
+		found  bool
+		err    error
+	}
+	// The task finishes by itself when the request leaves: the save and its
+	// publication are not abandoned halfway.
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() setupOutcome {
+		type run struct {
+			outcome   setupOutcome
+			admission *core.UpgradeWork
+		}
+		finished, taskErr := terminalBlocking(detached, func() (run, error) {
+			var finished run
+			prerequisites := &prerequisiteExecutor{value: &executor}
+			finished.outcome.report, finished.outcome.found, finished.outcome.err = setup.RunSetup(
+				core.ConfigPath(),
+				core.CurrentDataLayout().Root(),
+				projectDirectory,
+				prerequisites,
+				executor.IsCancelledWithoutDeadline,
+				func() error {
+					admission, err := core.UpgradeGate().EnterUnlessDraining("first-run setup")
+					if err != nil {
+						return err
+					}
+					finished.admission = admission
+					return nil
+				},
+			)
+			return finished, nil
+		})
+		if taskErr != nil {
+			return setupOutcome{err: taskErr}
+		}
+		defer finished.admission.Release()
+		if finished.admission != nil {
+			refreshRuntimeController(detached, state)
+		}
+		return finished.outcome
+	}).Join(ctx)
+	if joinErr != nil {
+		if ctx.Err() != nil && errors.Is(joinErr, ctx.Err()) {
+			return client.FirstRunSetupReport{}, false, joinErr
+		}
+		return client.FirstRunSetupReport{}, false, fmt.Errorf("first-run setup task panicked: %w", joinErr)
+	}
+	return joined.report, joined.found, joined.err
 }
 
 // Preserve the prerequisite timeout for each command while sharing the
 // HTTP request's cancellation across the whole discovery pass.
 type prerequisiteExecutor struct {
+	core.CommandExecutorDefaults
 	value *core.CancellableProcessExecutor
 }
 
 func (p *prerequisiteExecutor) withProbeTimeout(command *core.CommandSpec, run func(*core.CancellableProcessExecutor) (core.CommandOutput, error)) (core.CommandOutput, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::with_probe_timeout")
+	timeout := setup.ProbeTimeout
+	executor := p.value.WithDeadline(timeout)
+	output, err := run(&executor)
+	if err != nil && executor.IsCancelled() && !executor.IsCancelledWithoutDeadline() {
+		return core.CommandOutput{}, &core.CommandTimedOut{Program: command.Program, Purpose: command.Purpose, Timeout: timeout}
+	}
+	return output, err
 }
 
 // Rust: `CommandExecutor::execute_to_file`.
 func (p *prerequisiteExecutor) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::execute_to_file")
+	return p.withProbeTimeout(command, func(executor *core.CancellableProcessExecutor) (core.CommandOutput, error) {
+		return executor.ExecuteToFile(command, output)
+	})
 }
 
 // Rust: `CommandExecutor::pause_deadline`.
-func (p *prerequisiteExecutor) PauseDeadline() core.DeadlinePause {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::pause_deadline")
+func (p *prerequisiteExecutor) PauseDeadline() *core.DeadlinePause {
+	return core.DeadlinePauseNone()
 }
 
 // Rust: `CommandExecutor::execute_without_deadline`.
 func (p *prerequisiteExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::execute_without_deadline")
+	return p.value.ExecuteWithoutDeadline(command)
 }
 
 // Rust: `CommandExecutor::execute_with_stdin_without_deadline`.
-func (p *prerequisiteExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input *io.Reader) (core.CommandOutput, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::execute_with_stdin_without_deadline")
+func (p *prerequisiteExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return p.value.ExecuteWithStdinWithoutDeadline(command, input)
 }
 
 // Rust: `CommandExecutor::cancellation_requested_without_deadline`.
 func (p *prerequisiteExecutor) CancellationRequestedWithoutDeadline() bool {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::cancellation_requested_without_deadline")
+	return p.value.IsCancelledWithoutDeadline()
 }
 
 // Rust: `CommandExecutor::execute`.
 func (p *prerequisiteExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::execute")
+	return p.withProbeTimeout(command, func(executor *core.CancellableProcessExecutor) (core.CommandOutput, error) {
+		return executor.Execute(command)
+	})
+}
+
+// The trait's default cleanup methods run the command as `execute` does.
+func (p *prerequisiteExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(command)
+}
+
+func (p *prerequisiteExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return p.ExecuteCleanup(command)
 }
 
 // Rust: `CommandExecutor::cancellation_requested`.
 func (p *prerequisiteExecutor) CancellationRequested() bool {
-	panic("unported: mj-daemon/src/daemon/terminal_setup.rs PrerequisiteExecutor::cancellation_requested")
+	return p.value.IsCancelled()
 }

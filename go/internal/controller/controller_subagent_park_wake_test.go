@@ -1,0 +1,1208 @@
+// Port of the wake tests of mj-controller/src/controller/subagent_park.rs:
+// unpark, the parked Move boot and its recovery, and readiness observation.
+//
+// Every test runs in a child with a store of its own (`subagentParkInChild`)
+// and skips, naming the stub, while a function it reaches in another unit is
+// not ported yet.
+
+package controller
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+type failedBootMarker int
+
+const (
+	failedBootMarkerAbsent failedBootMarker = iota
+	failedBootMarkerStarted
+	failedBootMarkerPresent
+	failedBootMarkerUnreadable
+	failedBootMarkerFence
+	failedBootMarkerInUse
+)
+
+type failedBootJournal struct {
+	path   string
+	marker failedBootMarker
+}
+
+// Target command boundaries are controlled; the store and relay journal
+// are real. A detached launch must already have its active record and intent.
+//
+// Rust's `assert!` inside the executor is `t.Errorf` here: the executor runs on
+// goroutines of the code under test, where a test must not call `t.Fatal`.
+type wakeTarget struct {
+	core.CommandExecutorDefaults
+	t                 *testing.T
+	cancelled         atomic.Bool
+	deadBeforeStart   atomic.Bool
+	failedBootJournal *failedBootJournal
+	purposes          Mutex[[]string]
+	admission         Mutex[*core.UpgradeWork]
+	gate              *core.Gate
+	observing         *Notify
+}
+
+func newWakeTarget(t *testing.T) *wakeTarget {
+	return &wakeTarget{t: t, gate: core.NewGate(), observing: NewNotify()}
+}
+
+func (w *wakeTarget) recordPurpose(purpose string) {
+	w.purposes.With(func(purposes *[]string) { *purposes = append(*purposes, purpose) })
+}
+
+func (w *wakeTarget) recordedPurposes() []string {
+	var copied []string
+	w.purposes.With(func(purposes *[]string) { copied = slices.Clone(*purposes) })
+	return copied
+}
+
+// Rust: `CommandExecutor::pause_deadline`.
+func (w *wakeTarget) PauseDeadline() *core.DeadlinePause {
+	return core.DeadlinePauseNone()
+}
+
+// Rust: `CommandExecutor::cancellation_requested_without_deadline`.
+func (w *wakeTarget) CancellationRequestedWithoutDeadline() bool {
+	return w.CancellationRequested()
+}
+
+// Rust: `CommandExecutor::execute_without_deadline`.
+func (w *wakeTarget) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return w.Execute(command)
+}
+
+// Rust: `CommandExecutor::execute_with_stdin_without_deadline`.
+func (w *wakeTarget) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return w.ExecuteWithStdin(command, input)
+}
+
+// Rust: the trait default of `CommandExecutor::execute_cleanup`.
+func (w *wakeTarget) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return w.Execute(command)
+}
+
+// Rust: the trait default of `CommandExecutor::execute_cleanup_with_timeout`.
+func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return w.ExecuteCleanup(command)
+}
+
+// Rust: `CommandExecutor::execute`.
+func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	w.recordPurpose(command.Purpose)
+	switch command.Purpose {
+	case "install local worker launch configuration",
+		"replace stale Mjolnir worker launch config",
+		"read parked Move worker launch config":
+		return core.ProcessExecutor{}.Execute(command)
+	}
+	if command.Purpose == "start detached Mjolnir worker" {
+		if journal := w.failedBootJournal; journal != nil {
+			snapshot := core.NewRelaySnapshot(core.LatchRelaySession)
+			if journal.marker == failedBootMarkerPresent || journal.marker == failedBootMarkerStarted {
+				receipt := "parked-move:failed-boot-move"
+				if journal.marker == failedBootMarkerStarted {
+					receipt = "parked-move-started:failed-boot-move"
+				}
+				snapshot.HandledCommands[receipt] = core.HandledRelayCommand{
+					AcceptedOrdinal:  0,
+					TerminalIdentity: nil,
+					TerminalOrdinal:  nil,
+					Outcome:          nil,
+					Failure:          nil,
+				}
+			}
+			var bytes []byte
+			if journal.marker == failedBootMarkerUnreadable {
+				bytes = []byte("unreadable")
+			} else {
+				encoded, err := core.SerdeJSON(snapshot)
+				if err != nil {
+					return core.CommandOutput{}, err
+				}
+				bytes = encoded
+			}
+			if err := os.WriteFile(journal.path, bytes, 0o666); err != nil {
+				return core.CommandOutput{}, err
+			}
+			return core.CommandOutput{}, errors.New("simulated destination harness startup failure")
+		}
+		w.deadBeforeStart.Store(false)
+		if w.gate.TryClose() {
+			w.t.Errorf("launch must hold admission")
+		}
+		state, known, err := store.LoadSessionState(core.LatchRelaySession)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if !known || state != core.SessionStateRunning {
+			w.t.Errorf("the session is %q (known: %v) at launch, want running", state, known)
+		}
+		intent, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if intent == nil {
+			w.t.Errorf("the launch has no durable restart intent")
+		}
+		if err := store.SeedSessionDraftInput(core.LatchRelaySession, "newer draft"); err != nil {
+			return core.CommandOutput{}, err
+		}
+	}
+	var stdout []byte
+	switch {
+	case command.Purpose == "inspect worker command receipts":
+		journal := w.failedBootJournal
+		if journal == nil {
+			panic("called `Option::unwrap()` on a `None` value")
+		}
+		if journal.marker == failedBootMarkerUnreadable {
+			return core.CommandOutput{}, errors.New("unreadable relay")
+		}
+		if journal.marker == failedBootMarkerFence || journal.marker == failedBootMarkerInUse {
+			output := core.CommandOutput{Status: 1, Stdout: []byte(`{"error":"unsupported_schema_version","format_version":1036}`)}
+			if journal.marker == failedBootMarkerInUse {
+				output = core.CommandOutput{Status: 42, Stdout: []byte(`{"error":"root_in_use_by_live_worker"}`)}
+			}
+			output.Stderr = []byte{}
+			return output, nil
+		}
+		encoded, err := core.SerdeJSON(map[string]any{"handled_commands": map[string]bool{
+			"parked-move:failed-boot-move":         journal.marker == failedBootMarkerPresent,
+			"parked-move-started:failed-boot-move": journal.marker == failedBootMarkerStarted,
+		}})
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		stdout = encoded
+	case command.Purpose == "detect target platform":
+		system, architecture := "Linux", runtime.GOARCH
+		if runtime.GOOS == "darwin" {
+			system = "Darwin"
+		}
+		switch architecture {
+		case "amd64":
+			architecture = "x86_64"
+		case "arm64":
+			architecture = "aarch64"
+		}
+		stdout = []byte(fmt.Sprintf("%s %s\n", system, architecture))
+	case command.Purpose == "probe Mjolnir worker daemon liveness":
+		if w.deadBeforeStart.Load() {
+			stdout = []byte("dead\n")
+		} else {
+			stdout = []byte("alive\n")
+		}
+	default:
+		stdout = []byte{}
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+// Rust: `CommandExecutor::cancellation_requested`.
+func (w *wakeTarget) CancellationRequested() bool {
+	return w.cancelled.Load()
+}
+
+// Rust: `CommandExecutor::begin_resumable_work`.
+func (w *wakeTarget) BeginResumableWork() error {
+	var held *core.UpgradeWork
+	w.admission.With(func(admission **core.UpgradeWork) {
+		held = *admission
+		*admission = nil
+	})
+	yielded := held != nil
+	if held != nil {
+		held.Release()
+	}
+	if labels := w.gate.ActiveLabels(); len(labels) != 0 {
+		w.t.Errorf("resumable observation must yield daemon admission: %v", labels)
+	}
+	w.recordPurpose("yield admission")
+	if yielded {
+		w.observing.NotifyOne()
+	}
+	return nil
+}
+
+// Rust: `CommandExecutor::end_resumable_work`.
+func (w *wakeTarget) EndResumableWork(label string) error {
+	work, err := w.gate.Enter(label)
+	if err != nil {
+		return err
+	}
+	w.admission.With(func(admission **core.UpgradeWork) { *admission = work })
+	w.recordPurpose(fmt.Sprintf("hold admission: %s", label))
+	return nil
+}
+
+// A parked child registered under its parent, its worker stand-in installed
+// as the child's `hel` and its profile staged under `root`.
+func wakingController(t *testing.T, root string, startupDelayMs uint64) Controller {
+	t.Helper()
+	registerParkChild(t, root)
+	parent, err := store.ReadDurableSessionRecord("parent-1")
+	requireNoError(t, err)
+	if parent == nil {
+		t.Fatal("the parent was not saved")
+	}
+	parent.ProjectDirectory = &root
+	parent.TargetTemplateID = "local-bare"
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "parent-1")}
+	parent.NoProjectMemory = true
+	requireNoError(t, store.SaveSession(parent))
+	child, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if child == nil {
+		t.Fatal("the child was not saved")
+	}
+	child.State = core.SessionStateParked
+	child.TargetTemplateID = "local-bare"
+	child.ProjectDirectory = &root
+	child.NoProjectMemory = true
+	requireNoError(t, store.SaveSession(child))
+	workerRoot := filepath.Join(root, core.LatchRelaySession)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, true)
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n")
+	for _, key := range slices.Sorted(maps.Keys(relay.Spec.Env)) {
+		fmt.Fprintf(&script, "export %s=%s\n", key, core.PosixQuote(relay.Spec.Env[key]))
+	}
+	fmt.Fprintf(&script, "export MJ_TEST_LATCH_STARTUP_DELAY_MS=%d\nexec %s\n",
+		startupDelayMs,
+		core.JoinRemoteCommand(append([]string{relay.Spec.Program}, relay.Spec.Args...)))
+	core.InstallScriptOnlyFake(workerRoot, "hel", script.String())
+	controller := loadedParkController(t)
+	controller.Config = ResumeCompatibilityConfig()
+	home := filepath.Join(root, "profile")
+	requireNoError(t, os.MkdirAll(home, 0o777))
+	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	return controller
+}
+
+// Hard-won: #1508: a refused unpark left a running record and endless reconnects.
+func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		target := controller.State.Sessions.Index(core.LatchRelaySession).Target
+		owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "test unpark")
+		requireNoError(t, err)
+		if owner == nil {
+			t.Fatal("no worker permit")
+		}
+		defer owner.Release()
+		ctx := owner.Scope(context.Background())
+		intent := store.WorkerRestartIntent{
+			OperationID:  owner.OperationID(),
+			Target:       target,
+			DesiredBuild: "",
+		}
+		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+		destination := previous
+		destination.LastProfile = "moved-profile"
+		destination.HarnessKind = core.HarnessKindClaude
+		destination.NativeSessionID = nil
+		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, &destination, nil))
+		detail := "workspace routing discovery unauthorized (401)"
+		evidence := core.WakeFailure{
+			Kind:        core.WakeFailureAuthentication,
+			ProfileID:   "codex",
+			StagedLogin: core.LoginFingerprintFile{Value: "staged"},
+		}
+		// A stale completion must leave the current boot and state intact.
+		if store.FailSubagentUnpark(ctx, core.LatchRelaySession, "stale-owner",
+			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: &evidence}) == nil {
+			t.Fatal("a stale completion was accepted")
+		}
+		state, known, err := store.LoadSessionState(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !known || state != core.SessionStateRunning {
+			t.Fatalf("state = %q (known: %v)", state, known)
+		}
+		requireNoError(t, store.FailSubagentUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: &evidence}, &previous))
+		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if record.State != core.SessionStateParked {
+			t.Fatalf("state = %q", record.State)
+		}
+		if record.LastProfile != previous.LastProfile {
+			t.Fatalf("last_profile = %q, want %q", record.LastProfile, previous.LastProfile)
+		}
+		if record.HarnessKind != previous.HarnessKind {
+			t.Fatalf("harness_kind = %q, want %q", record.HarnessKind, previous.HarnessKind)
+		}
+		if !reflect.DeepEqual(record.NativeSessionID, previous.NativeSessionID) {
+			t.Fatalf("native_session_id = %v, want %v", record.NativeSessionID, previous.NativeSessionID)
+		}
+		if record.LastError == nil {
+			t.Fatal("the failure was not recorded")
+		}
+		saved := *record.LastError
+		if !strings.HasPrefix(saved, detail) {
+			t.Fatalf("%s", saved)
+		}
+		decodedDetail, decodedEvidence := core.WakeFailureDecode(saved)
+		if decodedDetail != detail || !reflect.DeepEqual(decodedEvidence, &evidence) {
+			t.Fatalf("decoded (%q, %+v), want (%q, %+v)", decodedDetail, decodedEvidence, detail, evidence)
+		}
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if pending != nil {
+			t.Fatal("the failed boot's intent survived")
+		}
+		// The same child can accept a later wake after login repair.
+		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
+		state, known, err = store.LoadSessionState(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !known || state != core.SessionStateRunning {
+			t.Fatalf("state = %q (known: %v)", state, known)
+		}
+	})
+}
+
+// Hard-won: a6ad3cc3c: unpark waited for a resumed provider retry to finish and then stopped it.
+func TestUnparkAcceptsNativeReadinessWhileDurableWorkIsRunning(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		executor := newWakeTarget(t)
+		bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		err := controller.UnparkSubagentWorker(bounded, &admission, core.LatchRelaySession, nil, executor)
+		if bounded.Err() != nil {
+			t.Fatal("a running turn must not delay readiness")
+		}
+		requireNoError(t, err)
+		if !executor.gate.TryClose() {
+			t.Fatal("the unpark still holds daemon admission")
+		}
+		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if record.State != core.SessionStateRunning {
+			t.Fatalf("state = %q", record.State)
+		}
+		if record.DraftInput != "newer draft" {
+			t.Fatalf("draft_input = %q", record.DraftInput)
+		}
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if pending != nil {
+			t.Fatal("the boot intent was not released")
+		}
+		snapshot, err := worker.ReadRelaySnapshot(root)
+		requireNoError(t, err)
+		if snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != "seed-running-prompt" {
+			t.Fatalf("active prompt = %+v", snapshot.ActivePrompt)
+		}
+		if slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+			t.Fatal("the unpark stopped the worker")
+		}
+	})
+}
+
+func TestParkedMoveStartsDestinationInTheExistingEnvironment(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	parkedMoveCase(t, ParkedMoveCaseSameHarness)
+}
+
+func TestSubagentMoveParkedCrossHarnessAndBootRecovery(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	parkedMoveCase(t, ParkedMoveCaseCrossHarness)
+}
+
+type ParkedMoveCase int
+
+const (
+	ParkedMoveCaseSameHarness ParkedMoveCase = iota
+	ParkedMoveCaseCrossHarness
+	ParkedMoveCaseDeadBoot
+	ParkedMoveCaseLiveBoot
+	ParkedMoveCaseQuota
+	ParkedMoveCaseRecoveredQuota
+)
+
+// Rust: `Option::as_deref` against `then_some`: both absent, or both the
+// same text.
+func sameOptionalText(got *string, want *string) bool {
+	if got == nil || want == nil {
+		return got == nil && want == nil
+	}
+	return *got == *want
+}
+
+func parkedMoveCase(t *testing.T, kind ParkedMoveCase) {
+	t.Helper()
+	skipWhenUnported(t, func() { runParkedMoveCase(t, kind) })
+}
+
+func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
+	t.Helper()
+	crossHarness := kind == ParkedMoveCaseCrossHarness
+	pendingBoot := kind == ParkedMoveCaseDeadBoot || kind == ParkedMoveCaseLiveBoot || kind == ParkedMoveCaseRecoveredQuota
+	deadBoot := kind == ParkedMoveCaseDeadBoot || kind == ParkedMoveCaseRecoveredQuota
+	quota := kind == ParkedMoveCaseQuota || kind == ParkedMoveCaseRecoveredQuota
+	ctx := context.Background()
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingController(t, root, 0)
+	scriptPath := filepath.Join(root, core.LatchRelaySession, "hel.script")
+	script, err := os.ReadFile(scriptPath)
+	requireNoError(t, err)
+	var kept []string
+	for _, line := range strings.Split(strings.TrimSuffix(string(script), "\n"), "\n") {
+		if !strings.Contains(line, core.LatchRelayRunning) {
+			kept = append(kept, line)
+		}
+	}
+	requireNoError(t, os.WriteFile(scriptPath, []byte(strings.Join(kept, "\n")+"\n"), 0o666))
+	seed, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+	requireNoError(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{
+		NativeSessionID:               "pre-clear-thread",
+		Resumed:                       true,
+		NativeContinuityLost:          false,
+		ReplacedUnusedNativeSessionID: nil,
+	})
+	requireNoError(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	requireNoError(t, err)
+	// The child ran `/clear` before it was parked, so its journal owns a
+	// second conversation, and park recorded that one in the row.
+	seed.SetTurnVerdictHarness(core.HarnessKindCodex)
+	seed.Handle(core.RelayRequestEnvelope{
+		RequestID:       "clear-context",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestSubmit{
+			CommandID: "clear-context",
+			Command:   core.RelayCommandClearContext{},
+		},
+	})
+	claimed, err := seed.ClaimPendingCommands(true)
+	requireNoError(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands, want 1", len(claimed))
+	}
+	_, err = seed.RecordCommandCompleted("clear-context", core.RelayCommandOutcomeContextCleared{
+		NativeSessionID: "cleared-codex-thread",
+		Memory:          nil,
+	})
+	requireNoError(t, err)
+	seed.Handle(core.RelayRequestEnvelope{
+		RequestID:       "previous-assignment",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestSubmit{
+			CommandID: "previous-assignment",
+			Command: core.RelayCommandPrompt{
+				Prompt: textPrompt("Keep the previous implementation and continue its tests."),
+			},
+		},
+	})
+	claimed, err = seed.ClaimPendingCommands(true)
+	requireNoError(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands, want 1", len(claimed))
+	}
+	_, err = seed.RecordCommandCompleted("previous-assignment", core.RelayCommandOutcomePrompt{
+		WorkFacts:  nil,
+		Diagnostic: nil,
+		StopReason: "end_turn",
+		Usage:      nil,
+	})
+	requireNoError(t, err)
+	history := core.MaterializedSessionEmpty(core.LatchRelaySession)
+	events, err := seed.EventsAfter(0, core.RelayEventGenesisDigest)
+	requireNoError(t, err)
+	for i := range events {
+		projected, err := transcript.ProjectRelayEvent(&history, &events[i])
+		requireNoError(t, err)
+		requireNoError(t, transcript.ApplyCommittedProjectionEvent(&history, &events[i], projected.Mutation))
+	}
+	requireNoError(t, store.SaveMaterializedSession(&history))
+	seed.Shutdown()
+
+	cleared := "cleared-codex-thread"
+	sourceAws := "source-aws"
+	child := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	child.NativeSessionID = &cleared
+	child.StagedAwsProfile = &sourceAws
+	requireNoError(t, store.SaveSession(controller.State.Sessions.Index(core.LatchRelaySession)))
+	previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+	controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+	if crossHarness {
+		destination := controller.Config.Profiles["destination"]
+		destination.Kind = core.HarnessKindClaude
+		// The fake destination must never consult a host's Claude Keychain.
+		resolved := maps.Clone(destination.Environment.Resolved())
+		if resolved == nil {
+			resolved = map[string]string{}
+		}
+		resolved["ANTHROPIC_API_KEY"] = "test-only-key"
+		destination.Environment = core.EnvironmentFromMap(resolved)
+		controller.Config.Profiles["destination"] = destination
+	}
+	operation := SourceRecoveryOperation(&previous)
+	operation.InPlace = true
+	executor := newWakeTarget(t)
+	if quota {
+		operation.Queue = core.ResumeQueueDispositionStart
+		reason := "quota exhausted"
+		operation.QuotaStopReason = &reason
+		continuation := core.QuotaMoveContinuationPrompt
+		operation.QuotaContinuation = &continuation
+		command := "saved-quota-continuation"
+		operation.InPlaceContinuationCommandID = &command
+	}
+	if pendingBoot {
+		destination := previous
+		destination.LastProfile = "destination"
+		staged := Controller{Config: controller.Config, State: controller.State}
+		staged.State.Sessions.Insert(core.LatchRelaySession, destination)
+		backend, _, err := staged.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
+		launch, err := staged.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+		requireNoError(t, err)
+		if launch.Environment == nil {
+			launch.Environment = map[string]string{}
+		}
+		launch.Environment["AWS_PROFILE"] = "destination-aws"
+		parkedMove := core.ParkedMoveLaunch{
+			OperationID:            operation.OperationID,
+			DiscardNativeSessionID: nil,
+			PromptContext:          nil,
+			DiscardQueuedPrompts:   operation.Queue == core.ResumeQueueDispositionDiscard,
+			QuotaContinuation:      nil,
+		}
+		if quota {
+			parkedMove.QuotaContinuation = &core.InitialWorkerCommand{
+				CommandID: "saved-quota-continuation",
+				Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
+				Optional:  false,
+			}
+		}
+		launch.ParkedMove = &parkedMove
+		requireNoError(t, launch.Write(filepath.Join(root, core.LatchRelaySession, "launch.json")))
+		owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "interrupted parked Move boot")
+		requireNoError(t, err)
+		if owner == nil {
+			t.Fatal("no worker permit")
+		}
+		destinationAws := "destination-aws"
+		stagedAws := &destinationAws
+		requireNoError(t, store.BeginSubagentUnpark(owner.ScopeBlocking(ctx), core.LatchRelaySession,
+			&store.WorkerRestartIntent{
+				OperationID:  owner.OperationID(),
+				Target:       previous.Target,
+				DesiredBuild: "",
+			}, &destination, &stagedAws))
+		owner.Release()
+		state, err := store.LoadState()
+		requireNoError(t, err)
+		controller.State = state
+		operation.Phase = core.MovePhaseDestinationStarting
+		operation.RecoverySession = &previous
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		executor.deadBeforeStart.Store(deadBoot)
+		requireNoError(t, executor.EndResumableWork("recover parked Move"))
+	}
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	if pendingBoot {
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+		requireNoError(t, err)
+		if outcome.Outcome != "completed" {
+			t.Fatalf("%+v", outcome)
+		}
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if pending != nil {
+			t.Fatal("the parked Move boot intent survived")
+		}
+		events := executor.recordedPurposes()
+		starts := 0
+		for _, purpose := range events {
+			if purpose == "start detached Mjolnir worker" {
+				starts++
+			}
+		}
+		wantStarts := 0
+		if deadBoot {
+			wantStarts = 1
+		}
+		if starts != wantStarts {
+			t.Fatalf("starts = %d, want %d", starts, wantStarts)
+		}
+		yielded := slices.Index(events, "yield admission")
+		if yielded < 0 {
+			t.Fatal("readiness must release admission")
+		}
+		held := slices.Index(events, "hold admission: settle parked Move worker boot")
+		if held < 0 {
+			t.Fatal("completion must reacquire admission")
+		}
+		if yielded >= held {
+			t.Fatalf("admission was yielded at %d but held at %d", yielded, held)
+		}
+		if deadBoot {
+			started := slices.Index(events, "start detached Mjolnir worker")
+			if started >= yielded {
+				t.Fatal("only readiness observation yields; worker start holds admission")
+			}
+		}
+		aws := controller.State.Sessions.Index(core.LatchRelaySession).StagedAwsProfile
+		if aws == nil || *aws != "destination-aws" {
+			t.Fatalf("staged_aws_profile = %v", aws)
+		}
+	} else {
+		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	}
+	if executor.gate.TryClose() {
+		t.Fatal("Move completion must hold daemon admission")
+	}
+	if crossHarness {
+		events := executor.recordedPurposes()
+		yielded := slices.Index(events, "yield admission")
+		if yielded < 0 {
+			t.Fatal("handoff generation yields admission")
+		}
+		held := slices.Index(events, "hold admission: commit parked Move destination")
+		if held < 0 {
+			t.Fatal("destination commit reacquires admission")
+		}
+		started := slices.Index(events, "start detached Mjolnir worker")
+		if !(yielded < held && held < started) {
+			t.Fatalf("yielded %d, held %d, started %d", yielded, held, started)
+		}
+	}
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, core.LatchRelaySession, "launch.json"))
+	requireNoError(t, err)
+	if crossHarness && launch.Environment["ANTHROPIC_API_KEY"] != "test-only-key" {
+		t.Fatalf("ANTHROPIC_API_KEY = %q", launch.Environment["ANTHROPIC_API_KEY"])
+	}
+	parked := launch.ParkedMove
+	if parked == nil {
+		t.Fatal("parked Move launch envelope")
+	}
+	if parked.OperationID != operation.OperationID {
+		t.Fatalf("operation_id = %q, want %q", parked.OperationID, operation.OperationID)
+	}
+	var wantDiscard *string
+	if crossHarness {
+		wantDiscard = &cleared
+	}
+	if !sameOptionalText(parked.DiscardNativeSessionID, wantDiscard) {
+		t.Fatalf("the Move discards the conversation the parked child's row names: got %v, want %v",
+			parked.DiscardNativeSessionID, wantDiscard)
+	}
+	if parked.DiscardQueuedPrompts != (operation.Queue == core.ResumeQueueDispositionDiscard) {
+		t.Fatalf("discard_queued_prompts = %v", parked.DiscardQueuedPrompts)
+	}
+	if crossHarness {
+		if parked.PromptContext == nil || !strings.Contains(*parked.PromptContext, "previous implementation") {
+			t.Fatalf("prompt_context = %v", parked.PromptContext)
+		}
+	} else if parked.PromptContext != nil {
+		t.Fatalf("prompt_context = %q", *parked.PromptContext)
+	}
+	var wantContinuation *string
+	if quota {
+		id := "saved-quota-continuation"
+		wantContinuation = &id
+	}
+	var gotContinuation *string
+	if parked.QuotaContinuation != nil {
+		gotContinuation = &parked.QuotaContinuation.CommandID
+	}
+	if !sameOptionalText(gotContinuation, wantContinuation) {
+		t.Fatalf("quota continuation = %v, want %v", gotContinuation, wantContinuation)
+	}
+	if command := parked.QuotaContinuation; command != nil {
+		if !reflect.DeepEqual(command.Command, core.RelayCommandPrompt{Prompt: core.PromptBlocks()}) {
+			t.Fatalf("quota continuation command = %#v", command.Command)
+		}
+	}
+	var wantNative *string
+	if !crossHarness {
+		wantNative = &cleared
+	}
+	if !sameOptionalText(launch.NativeSessionID, wantNative) {
+		t.Fatalf("the destination continues the conversation the parked child's row names: got %v, want %v",
+			launch.NativeSessionID, wantNative)
+	}
+	if crossHarness {
+		operation.Phase = core.MovePhaseDestinationStarting
+		operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced}
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		recovery := store.SessionAdmission(core.LatchRelaySession)
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, operation, newWakeTarget(t), &channels.Control)
+		requireNoError(t, err)
+		if outcome.Outcome != "completed" {
+			t.Fatalf("%+v", outcome)
+		}
+	}
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
+	requireNoError(t, err)
+	if saved == nil || saved.Phase != core.MovePhaseCompleted {
+		t.Fatalf("the Move did not complete: %+v", saved)
+	}
+	active, err := store.LoadSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if active.LastProfile != "destination" {
+		t.Fatalf("last_profile = %q", active.LastProfile)
+	}
+	if !reflect.DeepEqual(active.Target, previous.Target) {
+		t.Fatalf("target = %#v, want %#v", active.Target, previous.Target)
+	}
+	if active.State != core.SessionStateRunning {
+		t.Fatalf("state = %q", active.State)
+	}
+}
+
+func TestFailedParkedMoveWithoutJournalMarkerRollsBackSource(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	failedParkedBootCase(t, failedBootMarkerAbsent)
+}
+
+func TestFailedParkedMoveWithJournalMarkerKeepsDestination(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	failedParkedBootCase(t, failedBootMarkerPresent)
+}
+
+func TestFailedParkedMoveWithStartedMarkerKeepsDestination(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	failedParkedBootCase(t, failedBootMarkerStarted)
+}
+
+func TestFailedParkedMoveWithUnreadableJournalKeepsDestination(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	failedParkedBootCase(t, failedBootMarkerUnreadable)
+}
+
+func TestFailedParkedMoveWithSchemaFenceKeepsDestination(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	failedParkedBootCase(t, failedBootMarkerFence)
+}
+
+func TestFailedParkedMoveWithLiveRootKeepsDestination(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	failedParkedBootCase(t, failedBootMarkerInUse)
+}
+
+func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
+	t.Helper()
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+		destination := previous
+		destination.LastProfile = "destination"
+		parked := core.ParkedMoveLaunch{
+			OperationID:            "failed-boot-move",
+			DiscardNativeSessionID: nil,
+			PromptContext:          nil,
+			DiscardQueuedPrompts:   false,
+			QuotaContinuation:      nil,
+		}
+		executor := newWakeTarget(t)
+		executor.deadBeforeStart.Store(true)
+		executor.failedBootJournal = &failedBootJournal{
+			path:   filepath.Join(root, core.LatchRelaySession, core.RelayStateFile),
+			marker: marker,
+		}
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		unparkErr := controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, &struct {
+			V0 *core.SessionRecord
+			V1 core.ParkedMoveLaunch
+		}{&destination, parked}, executor)
+		if unparkErr == nil {
+			t.Fatal("the failed boot was reported as a success")
+		}
+		if !strings.Contains(unparkErr.Error(), "simulated destination harness startup failure") {
+			t.Fatalf("%v", unparkErr)
+		}
+		active, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		rolledBack := marker == failedBootMarkerAbsent
+		wantState, wantProfile := core.SessionStateRunning, destination.LastProfile
+		if rolledBack {
+			wantState, wantProfile = core.SessionStateParked, previous.LastProfile
+		}
+		if active.State != wantState {
+			t.Fatalf("state = %q, want %q", active.State, wantState)
+		}
+		if active.LastProfile != wantProfile {
+			t.Fatalf("last_profile = %q, want %q", active.LastProfile, wantProfile)
+		}
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if (pending != nil) == rolledBack {
+			t.Fatalf("boot intent present = %v with rolled back = %v", pending != nil, rolledBack)
+		}
+		operation := SourceRecoveryOperation(&previous)
+		operation.OperationID = "failed-boot-move"
+		operation.InPlace = true
+		operation.Phase = core.MovePhaseDestinationStarting
+		outcome, err := controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: unparkErr}, executor)
+		requireNoError(t, err)
+		want := "interrupted"
+		if rolledBack {
+			want = "failed"
+		}
+		if outcome.Outcome != want {
+			t.Fatalf("outcome = %q, want %q: %+v", outcome.Outcome, want, outcome)
+		}
+	})
+}
+
+func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+		operation := SourceRecoveryOperation(&previous)
+		operation.InPlace = true
+		operation.Phase = core.MovePhaseDestinationStarting
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "transient parked Move boot")
+		requireNoError(t, err)
+		if owner == nil {
+			t.Fatal("no worker permit")
+		}
+		defer owner.Release()
+		ctx := owner.ScopeBlocking(context.Background())
+		intent := store.WorkerRestartIntent{
+			OperationID:  owner.OperationID(),
+			Target:       previous.Target,
+			DesiredBuild: "",
+		}
+		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
+		// The controller still caches Parked, while boot acceptance is durable.
+		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateParked {
+			t.Fatalf("cached state = %q", state)
+		}
+		outcome, err := controller.FinishMoveResult(&operation,
+			sessionruntime.Result[struct{}]{Err: errors.New("temporary readiness disconnect")}, newWakeTarget(t))
+		requireNoError(t, err)
+		if outcome.Outcome != "interrupted" {
+			t.Fatalf("%+v", outcome)
+		}
+		if operation.Phase != core.MovePhaseDestinationStarting {
+			t.Fatalf("phase = %q", operation.Phase)
+		}
+		saved, err := store.LoadMoveOperation(core.LatchRelaySession)
+		requireNoError(t, err)
+		if saved == nil || !saved.IsActive() {
+			t.Fatalf("the Move is not active: %+v", saved)
+		}
+		if operation.Error == nil || !strings.Contains(*operation.Error, "temporary readiness disconnect") {
+			t.Fatalf("error = %v", operation.Error)
+		}
+		requireNoError(t, store.FailSubagentUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SubagentUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}, &previous))
+		// Conversely, a stale Running cache must not retain a rolled-back boot.
+		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateRunning {
+			t.Fatalf("cached state = %q", state)
+		}
+		outcome, err = controller.FinishMoveResult(&operation,
+			sessionruntime.Result[struct{}]{Err: errors.New("worker exited")}, newWakeTarget(t))
+		requireNoError(t, err)
+		if outcome.Outcome != "failed" {
+			t.Fatalf("%+v", outcome)
+		}
+		if operation.Phase != core.MovePhaseFailed {
+			t.Fatalf("phase = %q", operation.Phase)
+		}
+		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateParked {
+			t.Fatalf("cached state = %q", state)
+		}
+		operation.Phase = core.MovePhaseDestinationStarting
+		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
+		requireNoError(t, store.FailSubagentUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}))
+		controller.State.Sessions.GetMut(core.LatchRelaySession).State = core.SessionStateRunning
+		outcome, err = controller.FinishMoveResult(&operation,
+			sessionruntime.Result[struct{}]{Err: errors.New("checkout disappeared")}, newWakeTarget(t))
+		requireNoError(t, err)
+		if outcome.Outcome != "failed" {
+			t.Fatalf("%+v", outcome)
+		}
+		if operation.Phase != core.MovePhaseFailed {
+			t.Fatalf("phase = %q", operation.Phase)
+		}
+		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateError {
+			t.Fatalf("cached state = %q", state)
+		}
+	})
+}
+
+// Hard-won: #1547: a woken child started with the login it parked with, which a renewal had revoked.
+func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		profile := controller.Config.Profiles["codex"]
+		backend, _, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+		requireNoError(t, err)
+		staged := filepath.Join(targets.TargetProfileHome(&backend, core.LatchRelaySession, &profile),
+			profile.Kind.CredentialFileName())
+		requireNoError(t, os.MkdirAll(filepath.Dir(staged), 0o777))
+		requireNoError(t, os.WriteFile(staged, []byte(`{"login":"the one the child parked with"}`), 0o666))
+		requireNoError(t, os.WriteFile(profile.AuthenticationMarker(), []byte(`{"login":"renewed while it was parked"}`), 0o666))
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		requireNoError(t, controller.UnparkSubagentWorker(context.Background(), &admission, core.LatchRelaySession, nil, newWakeTarget(t)))
+		contents, err := os.ReadFile(staged)
+		requireNoError(t, err)
+		if string(contents) != `{"login":"renewed while it was parked"}` {
+			t.Fatalf("the staged login is %s", contents)
+		}
+	})
+}
+
+// A stub reached on the unparking goroutine would crash the test binary, so
+// its panic is carried back to the test goroutine, where skipWhenUnported
+// reads it.
+type unparkResult struct {
+	err      error
+	panicked any
+}
+
+// Hard-won: a6ad3cc3c: readiness observation held daemon admission and cancellation stopped accepted worker work.
+func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		root := t.TempDir()
+		controller := wakingController(t, root, 60_000)
+		executor := newWakeTarget(t)
+		results := make(chan unparkResult, 1)
+		go func() {
+			var result unparkResult
+			defer func() {
+				result.panicked = recover()
+				results <- result
+			}()
+			admission := store.SessionAdmission(core.LatchRelaySession)
+			result.err = controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, nil, executor)
+		}()
+		waiting, cancelWaiting := context.WithTimeout(ctx, 10*time.Second)
+		defer cancelWaiting()
+		notified := make(chan error, 1)
+		go func() { notified <- executor.observing.Notified(waiting) }()
+		select {
+		case err := <-notified:
+			requireNoError(t, err)
+		case result := <-results:
+			if result.panicked != nil {
+				panic(result.panicked)
+			}
+			t.Fatalf("the unpark ended before observing readiness: %v", result.err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			snapshot, err := worker.ReadRelaySnapshot(root)
+			if err == nil && snapshot.ActivePrompt != nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the stand-in relay never reported its running prompt")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !executor.gate.TryClose() {
+			t.Fatal("harness readiness must not hold handoff")
+		}
+		executor.cancelled.Store(true)
+		var result unparkResult
+		select {
+		case result = <-results:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the cancelled unpark did not end")
+		}
+		if result.panicked != nil {
+			panic(result.panicked)
+		}
+		if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
+			t.Fatalf("%v", result.err)
+		}
+		state, known, err := store.LoadSessionState(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !known || state != core.SessionStateRunning {
+			t.Fatalf("state = %q (known: %v)", state, known)
+		}
+		phase, err := store.WorkerRestartPhaseOf(core.LatchRelaySession)
+		requireNoError(t, err)
+		if phase == nil || *phase != store.WorkerRestartPhaseAwaitingReadiness {
+			t.Fatalf("phase = %v", phase)
+		}
+		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		sourceTarget := record.Target
+		snapshot, err := worker.ReadRelaySnapshot(root)
+		requireNoError(t, err)
+		if snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != "seed-running-prompt" {
+			t.Fatalf("active prompt = %+v", snapshot.ActivePrompt)
+		}
+		target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
+		livenessProbe := core.NewCommandSpec("printf", []string{"alive\n"}).WithPurpose("probe Mjolnir worker daemon liveness")
+		plan := sessiontypes.WorkerRecoveryPlan{
+			SourceTarget:  sourceTarget,
+			Target:        nil,
+			Workspace:     nil,
+			ExitRecord:    nil,
+			LivenessProbe: targets.WorkerControlPlanFromCommandSpec(livenessProbe),
+			BinaryRefresh: nil,
+			LaunchRefresh: nil,
+			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
+				Description: "a live wake must not be restarted",
+				Commands:    []core.CommandSpec{core.NewCommandSpec("false", nil)},
+			}),
+		}
+		target.WorkerRecovery = &plan
+		executor.cancelled.Store(false)
+		sessionID := core.LatchRelaySession
+		recovered, err := sessionruntime.RecoverWorkerControlled(ctx, plan, true, &sessionID, executor)
+		requireNoError(t, err)
+		if recovered.Kind != sessionruntime.WorkerRecoveryOutcomeKindStarting {
+			t.Fatalf("recovery = %+v", recovered)
+		}
+		channels, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		requireNoError(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{target}))
+		handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
+		requireNoError(t, err)
+		requireNoError(t, handle.SyncNow(ctx))
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if pending != nil {
+			t.Fatal("the live boot's intent was not released")
+		}
+		view := handle.CurrentView()
+		if view.Snapshot == nil || !view.Snapshot.Operational.Get().NativeSessionIsReady() {
+			t.Fatal("the native session is not ready")
+		}
+		starts := 0
+		for _, purpose := range executor.recordedPurposes() {
+			if purpose == "start detached Mjolnir worker" {
+				starts++
+			}
+		}
+		if starts != 1 {
+			t.Fatalf("starts = %d, want 1", starts)
+		}
+		if slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+			t.Fatal("the live wake was stopped")
+		}
+		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	})
+}
+
+func TestFailedWakePublicationRollsBackItsBootIntent(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		connection, err := sql.Open("sqlite", store.DatabasePath())
+		requireNoError(t, err)
+		defer connection.Close()
+		_, err = connection.Exec(`CREATE TRIGGER reject_wake BEFORE UPDATE OF state ON sessions
+             WHEN NEW.state='running' AND OLD.state='parked'
+             BEGIN SELECT RAISE(ABORT, 'wake publication failed'); END;`)
+		requireNoError(t, err)
+		owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "test wake transaction")
+		requireNoError(t, err)
+		if owner == nil {
+			t.Fatal("no worker permit")
+		}
+		defer owner.Release()
+		err = store.BeginSubagentUnpark(owner.ScopeBlocking(context.Background()), core.LatchRelaySession,
+			&store.WorkerRestartIntent{
+				OperationID:  owner.OperationID(),
+				Target:       controller.State.Sessions.Index(core.LatchRelaySession).Target,
+				DesiredBuild: "",
+			}, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "wake publication failed") {
+			t.Fatalf("%v", err)
+		}
+		state, known, err := store.LoadSessionState(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !known || state != core.SessionStateParked {
+			t.Fatalf("state = %q (known: %v)", state, known)
+		}
+		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if pending != nil {
+			t.Fatal("the failed wake left its boot intent")
+		}
+	})
+}

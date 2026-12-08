@@ -175,6 +175,10 @@ pub(super) fn update(
     next.metadata.notification_cards = Some(published_cards);
 }
 
+#[cfg(test)]
+pub(super) static PRUNE_SUBMIT_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Read receipts are durable before the worker reclaims any entries. The
 /// publication filters them immediately; losing a prune only delays cleanup.
 pub(super) async fn prune_read_notifications(
@@ -185,26 +189,45 @@ pub(super) async fn prune_read_notifications(
     let mut revisions = state.revisions.subscribe();
     let mut previous_records = SnapshotMap::default();
     let mut previous_views = SnapshotMap::default();
+    let mut previous_closing = BTreeSet::new();
+    let mut retry_ids = BTreeSet::new();
+    let mut retried_fenced = BTreeMap::new();
     let mut attempted = BTreeMap::new();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         revisions.borrow_and_update();
-        let (records, views) = {
+        let (records, views, closing, changed, eligible) = {
             let owner = state.owner();
-            (
-                owner.controller().state.sessions.clone(),
-                owner.sessions.clone(),
-            )
+            let records = owner.controller().state.sessions.clone();
+            let views = owner.sessions.clone();
+            let snapshot = owner.closing_sessions();
+            let closing: BTreeSet<_> = snapshot.effective.into_keys().collect();
+            let changed_by_state: BTreeSet<_> = previous_records
+                .changes(&records)
+                .map(|(id, _)| id.clone())
+                .chain(previous_views.changes(&views).map(|(id, _)| id.clone()))
+                .chain(previous_closing.symmetric_difference(&closing).cloned())
+                .collect();
+            for id in &changed_by_state {
+                retried_fenced.remove(id);
+            }
+            let changed: BTreeSet<_> = changed_by_state
+                .into_iter()
+                .chain(std::mem::take(&mut retry_ids))
+                .collect();
+            let eligible: BTreeSet<_> = changed
+                .iter()
+                .filter(|id| {
+                    owner.allows_live_submission_with_close(id, snapshot.gate.get(*id).copied())
+                })
+                .cloned()
+                .collect();
+            (records, views, closing, changed, eligible)
         };
-        let changed: BTreeSet<_> = previous_records
-            .changes(&records)
-            .map(|(id, _)| id)
-            .chain(previous_views.changes(&views).map(|(id, _)| id))
-            .collect();
         for id in changed {
             let candidate = records
-                .get(id)
-                .zip(views.get(id))
+                .get(&id)
+                .zip(views.get(&id))
                 .and_then(|(record, view)| {
                     let live = view.operational.as_deref()?;
                     let through = record.viewed_through_event_ordinal;
@@ -212,31 +235,38 @@ pub(super) async fn prune_read_notifications(
                         entry.kind == NotificationKind::Important
                             && entry.completed_ordinal <= through
                     });
-                    (view.connected && record.state.is_active() && has_read_entry)
+                    (view.connected && has_read_entry && eligible.contains(&id))
                         .then(|| mj_controller::session_manager::notifications_read(live, through))
                         .flatten()
                 });
             let Some((command_id, command, through)) = candidate else {
-                attempted.remove(id);
+                attempted.remove(&id);
                 continue;
             };
-            if attempted.get(id) == Some(&through) {
+            if attempted.get(&id) == Some(&through) {
                 continue;
             }
             attempted.insert(id.clone(), through);
-            let id = id.clone();
             let manager = state.session_manager.clone();
+            #[cfg(test)]
+            PRUNE_SUBMIT_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tasks.spawn(async move {
                 let result = async {
                     manager.session(&id).await?.submit(command_id, command).await
                 }.await;
                 if let Err(error) = result {
+                    if mj_controller::session_manager::is_submission_fenced(&error) {
+                        tracing::debug!(session_id = %id, %error, "notification pruning fenced");
+                        return Some((id, through));
+                    }
                     tracing::warn!(session_id = %id, %error, "could not prune read notification entries");
                 }
+                None
             });
         }
         previous_records = records;
         previous_views = views;
+        previous_closing = closing;
         loop {
             tokio::select! {
                 _ = cancellation.cancelled() => {
@@ -248,7 +278,17 @@ pub(super) async fn prune_read_notifications(
                     break;
                 }
                 Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                    joined?;
+                    if let Some((id, through)) = joined? {
+                        if attempted.get(&id) == Some(&through) {
+                            attempted.remove(&id);
+                        }
+                        if state.owner().allows_live_submission(&id)
+                            && retried_fenced.insert(id.clone(), through) != Some(through)
+                        {
+                            retry_ids.insert(id);
+                            break;
+                        }
+                    }
                 }
             }
         }

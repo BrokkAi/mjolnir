@@ -8,9 +8,50 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use mj_core::file_lock::FileLock;
 
+/// Serializes every exit-record writer for one worker run (ordinary errors,
+/// clean shutdown, and panics on any thread) so only the first writer writes
+/// and no second write can overlap or clobber it.
+#[derive(Clone, Default)]
+pub struct ExitRecordGate(std::sync::Arc<std::sync::Mutex<bool>>);
+
+impl ExitRecordGate {
+    /// Run `write` under the gate if no exit record has been written yet.
+    pub fn record_once(&self, write: impl FnOnce()) -> bool {
+        let mut recorded = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *recorded {
+            return false;
+        }
+        *recorded = true;
+        write();
+        true
+    }
+
+    /// Non-blocking variant for panic hooks: serializes against ordinary exit
+    /// writes, skips if an exit record is already being written or has been
+    /// recorded (avoiding both overlap and same-thread re-entrant deadlock),
+    /// and does not permanently seal the gate so a recovered task panic can
+    /// still be superseded by the worker's actual exit record.
+    pub fn record_once_nonblocking(&self, write: impl FnOnce()) -> bool {
+        let recorded = match self.0.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        if *recorded {
+            return false;
+        }
+        write();
+        true
+    }
+}
+
 pub struct WorkerRootOwner {
     root: PathBuf,
     _file: FileLock,
+    exit_gate: ExitRecordGate,
 }
 
 const PROBE_HOLD_ALLOWANCE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -93,11 +134,32 @@ impl WorkerRootOwner {
         if mj_core::local_sockets::connect_unix_stream(&root.join("control.sock")).is_ok() {
             bail!("a worker is already running at {}", root.display());
         }
-        Ok(Self { root, _file: file })
+        Ok(Self::new(root, file))
+    }
+
+    fn new(root: PathBuf, file: FileLock) -> Self {
+        Self {
+            root,
+            _file: file,
+            exit_gate: ExitRecordGate::default(),
+        }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Shared exit-record gate for this worker run (used by panic hooks and
+    /// clean shutdown beside [`Self::record_exit_error`]).
+    pub fn exit_gate(&self) -> ExitRecordGate {
+        self.exit_gate.clone()
+    }
+
+    /// Record `error` as this worker's exit, unless an exit was already
+    /// recorded. Returns whether this call wrote it.
+    pub fn record_exit_error(&self, error: &anyhow::Error) -> bool {
+        self.exit_gate
+            .record_once(|| crate::exit_record::record_worker_error(&self.root, error))
     }
 
     /// The descriptor is inherited only by login re-exec, never by harnesses.
@@ -137,7 +199,7 @@ impl WorkerRootOwner {
         file.file()
             .try_lock()
             .context("retain inherited worker root ownership")?;
-        let owner = Self { root, _file: file };
+        let owner = Self::new(root, file);
         owner.set_reexec_inheritance(false)?;
         Ok(owner)
     }
@@ -419,5 +481,28 @@ mod process_tests {
             "owned"
         );
         assert!(WorkerRootOwner::acquire(root.path()).is_ok());
+    }
+
+    #[test]
+    fn exit_record_gate_serializes_ordinary_and_panic_writers() {
+        let gate = ExitRecordGate::default();
+        let mut writes = Vec::new();
+        assert!(gate.record_once(|| {
+            writes.push("ordinary");
+            // A panic while the gate is held must neither deadlock nor overlap.
+            assert!(!gate.record_once_nonblocking(|| writes.push("reentrant-panic")));
+        }));
+        assert!(!gate.record_once_nonblocking(|| writes.push("later-panic")));
+        assert!(!gate.record_once(|| writes.push("later-ordinary")));
+        assert_eq!(writes, ["ordinary"]);
+
+        // A recovered task panic writes if nothing final has been recorded yet,
+        // but does not block the worker's actual exit record from superseding it.
+        let panic_first = ExitRecordGate::default();
+        let mut order = Vec::new();
+        assert!(panic_first.record_once_nonblocking(|| order.push("panic")));
+        assert!(panic_first.record_once(|| order.push("ordinary")));
+        assert!(!panic_first.record_once_nonblocking(|| order.push("post-exit-panic")));
+        assert_eq!(order, ["panic", "ordinary"]);
     }
 }

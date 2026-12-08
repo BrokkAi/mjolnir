@@ -130,10 +130,12 @@ impl RuntimeState {
             reviewer_runtime.clone(),
         );
         let inactivity = auto_afk::Inactivity::new(controller.config.advanced.auto_afk_minutes);
-        let owner = Arc::new(Mutex::new(RuntimeStateOwner::new(controller, {
+        let mut runtime_owner = RuntimeStateOwner::new(controller, {
             let review_host = review_host.clone();
             Arc::new(move |child: &str, reason| review_host.child_ended(child.to_owned(), reason))
-        })));
+        });
+        runtime_owner.session_gate = session_gate.clone();
+        let owner = Arc::new(Mutex::new(runtime_owner));
         let quota_reserve_refresh = owner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2517,6 +2519,60 @@ fn spawn_role_sync(
         }
     });
     (sender, task)
+}
+
+#[cfg(test)]
+mod session_message_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn session_message_is_not_blocked_by_unfenced_restart() {
+        let state = super::super::tests::test_runtime_state();
+        state.owner().edit_sessions(|sessions| {
+            sessions.insert(
+                "target".into(),
+                super::super::tests::runtime_test_session(
+                    "target",
+                    "workspace",
+                    SessionState::Running,
+                ),
+            );
+        });
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let restart = state
+            .start_or_join_lifecycle(
+                "target".into(),
+                LifecycleKind::Restart,
+                move |_, _, _, _| async move {
+                    started.send(()).unwrap();
+                    wait.await.unwrap();
+                    Ok(DaemonLifecycleResult::Done)
+                },
+            )
+            .await
+            .unwrap();
+        ready.await.unwrap();
+        assert_eq!(state.session_gate.close_kind("target"), None);
+        assert!(!state.close_is_requested("target"));
+        assert_eq!(state.session_state("target"), Some(SessionState::Running));
+        let step = StartupStep::SessionMessage {
+            sender_id: "sender".into(),
+            sender_title: "Sender".into(),
+            text: "keep this".into(),
+            created_at_ms: 1,
+            waited_on_group: None,
+        };
+        assert_eq!(
+            state
+                .session_message_block_reason("target", &step)
+                .await
+                .unwrap(),
+            None
+        );
+        release.send(()).unwrap();
+        RuntimeState::wait_lifecycle_result(restart).await.unwrap();
+    }
 }
 
 #[cfg(test)]

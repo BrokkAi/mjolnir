@@ -26,21 +26,7 @@ func reconcileTestTarget(program string) sessiontypes.RelaySessionTarget {
 	}
 }
 
-// skipWhileUnported turns the "unported" panic of a stub another unit has not
-// filled yet into a skip that names it; any other panic stays one.
-func skipWhileUnported(t *testing.T, name string, run func()) {
-	t.Helper()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if message, ok := recovered.(string); ok && strings.HasPrefix(message, "unported:") {
-				t.Skipf("needs %s (not yet ported): %s", name, message)
-			}
-			panic(recovered)
-		}
-	}()
-	run()
-}
-
+// Hard-won: 111f6dcd: A projection-integrity failure must not be mistaken for an unreachable relay.
 func TestProjectionIntegrityFailureIsDetectedOnlyForIntegrityErrors(t *testing.T) {
 	integrity := fmt.Errorf("apply projection event: %w",
 		core.ProjectionIntegrityError(`transcript item "tool:call-1" changed immutable identity fields`))
@@ -209,6 +195,7 @@ func newRelayJobProbe(wake bool) (RelayConnectionJob, *OneshotReceiver[error]) {
 	return &relayJobProbe{reply: reply, wake: wake}, response
 }
 
+// Hard-won: post-create credential sync: aborting an unpolled actor dropped its queued jobs.
 func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -230,20 +217,18 @@ func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
 	}
 
 	t.Run("local", func(t *testing.T) {
-		skipWhileUnported(t, "RunSessionActor (sr-actor)", func() {
-			commands, receiver := NewMpsc[ActorCommand](1)
-			job, result := newRelayJobProbe(true)
-			if err := commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
-				t.Fatal(err)
-			}
-			target := reconcileTestTarget("sh")
-			_, recovery := NewWatch(target.WorkerRecovery)
-			_, retirement := NewWatch(false)
-			viewTx, _ := NewWatch(client.ManagedSessionView{})
-			updates, _ := CoalescedUpdateChannel()
-			RunSessionActor(cancelled, target, receiver, core.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
-			wantDeferred(result, "local")
-		})
+		commands, receiver := NewMpsc[ActorCommand](1)
+		job, result := newRelayJobProbe(true)
+		if err := commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
+			t.Fatal(err)
+		}
+		target := reconcileTestTarget("sh")
+		_, recovery := NewWatch(target.WorkerRecovery)
+		_, retirement := NewWatch(false)
+		viewTx, _ := NewWatch(client.ManagedSessionView{})
+		updates, _ := CoalescedUpdateChannel()
+		RunSessionActor(cancelled, target, receiver, core.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
+		wantDeferred(result, "local")
 	})
 
 	t.Run("remote", func(t *testing.T) {
@@ -258,6 +243,7 @@ func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
 	})
 }
 
+// Hard-won: #1629: waiting for a replacement actor must use the manager's readiness signal instead of a guessed 5-second timeout, and must fail promptly on removal or shutdown.
 func TestWaitForSessionReadyWakesOnRegistrationAndFailsOnRemovalOrShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

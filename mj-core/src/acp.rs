@@ -208,6 +208,11 @@ pub fn missing_config_selector_refusal(harness: Option<HarnessKind>, key: &str) 
     format!("{subject} does not offer {article} {setting} setting")
 }
 
+/// Heads the context a failed bridge's stderr tail is attached as. The tail is
+/// raw harness output, for diagnostics only: nothing a client receives
+/// carries it.
+pub const BRIDGE_STDERR_CONTEXT: &str = "ACP bridge stderr:";
+
 /// Option ids harnesses use for the effort selector when they publish no
 /// thought-level category. The canonical key is `effort`.
 pub const EFFORT_OPTION_IDS: [&str; 2] = ["effort", "reasoning_effort"];

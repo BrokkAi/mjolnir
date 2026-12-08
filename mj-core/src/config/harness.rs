@@ -985,8 +985,13 @@ impl HarnessKind {
     /// copy at a time, so copies refreshed independently make one another
     /// stale. Codex is built for one file shared by several processes: it
     /// reloads the file before it refreshes and uses a token another process
-    /// already saved, and it rewrites the file in place, which keeps a link
-    /// intact. Other harnesses are unverified and keep their copies.
+    /// already saved. It saves by writing a temporary file and renaming it
+    /// over `auth.json`, but it first resolves a symlink and renames onto the
+    /// link's target, so the link survives (verified at 0.170.0 in
+    /// `.agents/docs/login-model/codex-auth-behaviour.md`). A harness that
+    /// renamed over the link itself would leave a regular file behind, which
+    /// custody then reads as a copy (`login_custody`). Other harnesses are
+    /// unverified and keep their copies.
     pub const fn shares_local_login(self) -> bool {
         matches!(self, Self::Codex)
     }
@@ -1025,6 +1030,28 @@ impl HarnessKind {
             | Self::Dsh
             | Self::Antigravity
             | Self::Mcode => "AGENTS.md",
+        }
+    }
+
+    /// The profile-home-relative files whose contents decide what profile
+    /// discovery reports for this harness. Changing one invalidates a
+    /// discovered or failed catalog entry.
+    pub const fn catalog_input_paths(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["config.toml", "models.json"],
+            Self::Claude => &["settings.json", ".claude.json"],
+            Self::Kimi | Self::Grok => &["config.toml"],
+            Self::Muse | Self::MuseNative => &["settings.json"],
+            Self::OpenCode => &["opencode.json", "opencode.jsonc"],
+            Self::Antigravity => &[
+                "antigravity-cli/settings.json",
+                "config/projects/default-cli-project.json",
+            ],
+            Self::Dsh => &[
+                crate::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH,
+                "AGENTS.md",
+            ],
+            Self::Mcode => &[],
         }
     }
 
@@ -2408,7 +2435,8 @@ impl HarnessProfile {
         let Some(env_key) = self.kind.api_key_variable() else {
             return;
         };
-        let home = self.home.clone();
+        let home =
+            crate::path_input::expand_local(&self.home).unwrap_or_else(|_| self.home.clone());
         // A DSH file Mjolnir cannot use keeps a lower source usable: the
         // session sends only the key, so DSH's own refusal of the file does
         // not stop it. It is the reason when no source has a key.
@@ -2527,9 +2555,53 @@ impl HarnessProfile {
                     self.describe_codex_config()
                 );
             }
-            self.ensure_instructions_deliverable(None)
+            self.ensure_instructions_deliverable(None)?;
+            self.ensure_dsh_profile_patch_valid()
         };
         ready().map_err(|error| profile_refusal(id, &error))
+    }
+
+    /// dsh-acp aborts startup on a malformed SDK profile patch, with an error
+    /// only its stderr carries. Parse it here so the person is told which
+    /// file and line to fix.
+    fn ensure_dsh_profile_patch_valid(&self) -> Result<()> {
+        if self.kind != HarnessKind::Dsh {
+            return Ok(());
+        }
+        let home =
+            crate::path_input::expand_local(&self.home).unwrap_or_else(|_| self.home.clone());
+        let path = home.join(crate::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+        let unreadable = |error: std::io::Error| {
+            anyhow::anyhow!(
+                "read DSH profile patch {}: {error}; fix the file's permissions or contents",
+                path.display()
+            )
+        };
+        // Look before reading: opening a FIFO would wait for a writer.
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => bail!(
+                "DSH profile patch {} is not a regular file; replace it with a regular YAML file",
+                path.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unreadable(error)),
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unreadable(error)),
+        };
+        if let Err(error) = yaml_rust2::YamlLoader::load_from_str(&text) {
+            bail!(
+                "DSH profile patch {} is not valid YAML at line {}, column {}: {}; fix the profile configuration",
+                path.display(),
+                error.marker().line(),
+                error.marker().col() + 1,
+                error.info()
+            );
+        }
+        Ok(())
     }
 
     /// Refuse a session whose harness cannot receive the instruction file
@@ -2804,17 +2876,19 @@ impl HarnessProfile {
         {
             return None;
         }
+        use crate::credentials::custody_machine::{LoginFile, codex_login_from_file};
         let bytes = match std::fs::read(harness_authentication_marker(self.kind, &self.home)) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(_) => return Some(CodexLogin::ChatGpt),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return codex_login_from_file(LoginFile::Absent);
+            }
+            Err(_) => return codex_login_from_file(LoginFile::Unreadable),
         };
         let auth_mode = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|login| login.get("auth_mode")?.as_str().map(str::to_owned));
-        Some(match auth_mode.as_deref() {
-            Some("apikey") => CodexLogin::ApiKey,
-            _ => CodexLogin::ChatGpt,
+        codex_login_from_file(LoginFile::Present {
+            auth_mode: auth_mode.as_deref(),
         })
     }
 
@@ -2854,18 +2928,22 @@ impl HarnessProfile {
     /// Codex `AuthScheme::NativeLogin` profiles require `auth.json` at launch
     /// unless an accepted API-key/token environment variable is supplied.
     pub fn missing_native_login_reason(&self, id: &str) -> Option<String> {
-        if self.kind != HarnessKind::Codex || !self.auth_scheme().uses_native_login_file() {
+        if self.kind != HarnessKind::Codex {
             return None;
         }
         const CODEX_ENV_AUTH_VARS: [&str; 3] =
             ["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"];
-        if CODEX_ENV_AUTH_VARS
-            .iter()
-            .any(|name| self.supplies_api_key(name))
-        {
-            return None;
-        }
-        if self.authentication_marker().is_file() {
+        let custody = crate::credentials::custody_machine::copied_login_custody(
+            self.kind,
+            (&self.auth_scheme()).into(),
+        );
+        if !crate::credentials::custody_machine::native_login_missing(
+            custody,
+            self.authentication_marker().is_file(),
+            CODEX_ENV_AUTH_VARS
+                .iter()
+                .any(|name| self.supplies_api_key(name)),
+        ) {
             return None;
         }
         Some(format!(

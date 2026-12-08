@@ -556,18 +556,23 @@ fn lifecycle_owns_worker_target(kind: LifecycleKind, state: Option<SessionState>
 }
 
 /// Whether an operation admitted on a record in this durable state starts
-/// committed, so that nothing can cancel it ([`LifecycleControl`]).
-///
-/// A failed startup's teardown must finish. A close or a Restart admitted on a
-/// record that already says `Destroying` was past its point of no return
-/// before this daemon started: its checkpoint is sealed, or a child's final
-/// conversation is durable, and stopping cleanup now only strands the target.
+/// committed, so that nothing can cancel it ([`LifecycleControl`]). The rule is
+/// `move_machine::lifecycle_starts_committed`, which `admit` and the models use.
 fn lifecycle_starts_committed(kind: LifecycleKind, state: Option<SessionState>) -> bool {
-    matches!(kind, LifecycleKind::Cleanup | LifecycleKind::StartupCleanup)
-        || matches!(
-            kind,
-            LifecycleKind::Suspend | LifecycleKind::Restart | LifecycleKind::UpgradeContainer
-        ) && state == Some(SessionState::Destroying)
+    use mj_core::state::move_machine::CommitKind;
+    let kind = match kind {
+        LifecycleKind::Park => CommitKind::Park,
+        LifecycleKind::Cleanup => CommitKind::Cleanup,
+        LifecycleKind::StartupCleanup => CommitKind::StartupCleanup,
+        LifecycleKind::Suspend => CommitKind::Suspend,
+        LifecycleKind::Restart => CommitKind::Restart,
+        LifecycleKind::UpgradeContainer => CommitKind::UpgradeContainer,
+        _ => CommitKind::Other,
+    };
+    mj_core::state::move_machine::lifecycle_starts_committed(
+        kind,
+        state == Some(SessionState::Destroying),
+    )
 }
 
 /// How a stop request has to be carried out, given the durable record.
@@ -652,6 +657,7 @@ impl LifecycleProgress {
 
 struct ActiveLifecycle {
     permanent_close: bool,
+    close_hold: Option<mj_core::recovery_gate::CloseKindGuard>,
     origin: lifecycle::LifecycleOrigin,
     move_operation_id: Option<String>,
     /// Durable intent bound by Restart admission; cleanup names this exact owner.
@@ -984,6 +990,7 @@ pub(crate) mod startup_followup;
 mod state;
 pub(crate) use state::ChildReview;
 mod subagent_park;
+pub(crate) use subagent_park::child_park_view;
 mod support;
 pub(crate) mod ui_requests;
 mod views;

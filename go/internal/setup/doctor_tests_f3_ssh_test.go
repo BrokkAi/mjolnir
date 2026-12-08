@@ -1,0 +1,482 @@
+// Port of mj-setup/src/doctor/tests.rs: the SSH connectivity, host limit,
+// storage, GitHub access and remote Apple container tests.
+
+package setup
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func f3Remediation(t *testing.T, check DoctorCheck) string {
+	t.Helper()
+	if check.Remediation == nil {
+		t.Fatalf("check has no remediation: %+v", check)
+	}
+	return *check.Remediation
+}
+
+func f3Ptr[T any](value T) *T { return &value }
+
+func f3CheckIDs(checks []DoctorCheck) []string {
+	ids := []string{}
+	for _, check := range checks {
+		ids = append(ids, check.ID)
+	}
+	return ids
+}
+
+func TestHostLimitsSayADropInMayOverrideAnUnreadMaxStartups(t *testing.T) {
+	limits := parseHostLimits([]byte("keys.used=10\nkeys.quota=4096\nmaxstartups.unreadable=1\n"))
+
+	if !limits.maxStartupsUnreadable {
+		t.Fatal("max_startups_unreadable not set")
+	}
+	if limits.keyringIsUnderPressure() {
+		t.Fatal("keyring under pressure")
+	}
+	sentence := limits.maxStartupsSentence()
+	if !strings.Contains(sentence, "unreadable drop-in") {
+		t.Fatal(sentence)
+	}
+	if strings.Contains(sentence, "10:30") {
+		t.Fatal(sentence)
+	}
+
+	readableDefault := parseHostLimits([]byte("keys.used=10\nkeys.quota=4096\n"))
+	if readableDefault.maxStartupsUnreadable {
+		t.Fatal("max_startups_unreadable set")
+	}
+	if got := readableDefault.maxStartupsSentence(); got != "sshd MaxStartups is not set in sshd_config, so sshd's default applies." {
+		t.Fatal(got)
+	}
+
+	explicit := parseHostLimits([]byte("maxstartups=10:30:60\n"))
+	if got := explicit.maxStartupsSentence(); got != "sshd MaxStartups is 10:30:60." {
+		t.Fatal(got)
+	}
+
+	empty := parseHostLimits([]byte(""))
+	if !empty.isEmpty() {
+		t.Fatalf("%+v", empty)
+	}
+}
+
+// Hard-won: #1019: SSH Podman provisioning failed under load as the host keyring quota filled without a useful warning.
+func TestHostLimitsReportPressureWhenKeysReachTheQuota(t *testing.T) {
+	limits := parseHostLimits([]byte("keys.used=3300\nkeys.quota=4096\n"))
+
+	if !limits.keyringIsUnderPressure() {
+		t.Fatal("keyring not under pressure")
+	}
+	if got := limits.keyringSentence("dev@example.test"); !strings.Contains(got, "3300 of its 4096") {
+		t.Fatal(got)
+	}
+}
+
+// Hard-won: #1540: mj-made EC2 hosts kept Ubuntu's inotify default, and tests
+// starting file watchers failed with EMFILE at about 30 containers.
+func TestHostLimitsWarnWhenInotifyInstancesAreLow(t *testing.T) {
+	low := parseHostLimits([]byte("keys.used=10\nkeys.quota=4096\ninotify.max_user_instances=128\n"))
+	if low.inotifyMaxUserInstances == nil || *low.inotifyMaxUserInstances != 128 {
+		t.Fatalf("%v", low.inotifyMaxUserInstances)
+	}
+	if got := low.inotifySentence("dev@example.test"); !strings.Contains(got, "is 128") {
+		t.Fatal(got)
+	}
+	executor := newFakeExecutor(respond(output(
+		"keys.used=10\nkeys.quota=4096\ninotify.max_user_instances=128\nmaxstartups=10:30:100\n",
+	)))
+	ssh := core.SshTargetFromSshConnection(f3Ptr(sshConnection()))
+	check := sshPodmanLimitsCheck("remote-podman", &ssh, executor)
+	if check.Status != CheckStatusWarning {
+		t.Fatalf("%+v", check)
+	}
+	if !strings.Contains(check.Detail, "Too many open files") {
+		t.Fatal(check.Detail)
+	}
+	if check.Remediation == nil || !strings.Contains(*check.Remediation, "8192") {
+		t.Fatalf("%v", check.Remediation)
+	}
+
+	healthy := parseHostLimits([]byte("inotify.max_user_instances=8192\n"))
+	if healthy.inotifyMaxUserInstances != nil && *healthy.inotifyMaxUserInstances < inotifyInstancesHealthy {
+		t.Fatalf("%v", healthy.inotifyMaxUserInstances)
+	}
+}
+
+func TestSSHPodmanChecksSkipHostLimitsWhenTheHostIsUnreachable(t *testing.T) {
+	executor := newFakeExecutor(respond(failed("dev@example.test: Permission denied (publickey).")))
+	config := configWith(targetEntry{"remote", core.TargetTemplateSshPodman{
+		SSH:               sshConnection(),
+		ContainerTemplate: container("ubuntu:24.04"),
+	}})
+
+	checks := sshPodmanChecks(configStatus{Value: &config}, executor, false)
+
+	if len(checks) != 1 {
+		t.Fatalf("%+v", checks)
+	}
+	if checks[0].ID != "runtime.ssh-podman.remote" {
+		t.Fatal(checks[0].ID)
+	}
+	if checks[0].Status != CheckStatusFixable {
+		t.Fatalf("%+v", checks[0])
+	}
+	if got := len(executor.seen()); got != 1 {
+		t.Fatal(got)
+	}
+}
+
+// Known enabled, known disabled and unverified user lingering are distinct
+// durability states for a remote Podman worker.
+func TestSSHPodmanCheckExplainsWhenDurabilityCannotBeVerified(t *testing.T) {
+	ssh := core.SshTargetFromSshConnection(f3Ptr(sshConnection()))
+
+	readyExecutor := sshPodmanProbeExecutor(t, lingerProbe{0, "yes\n", ""})
+	ready, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", readyExecutor, false)
+	if ready.ID != "runtime.ssh-podman.remote" {
+		t.Fatal(ready.ID)
+	}
+	if ready.Title != "Remote Podman for target remote" {
+		t.Fatal(ready.Title)
+	}
+	if ready.Status != CheckStatusReady {
+		t.Fatalf("%+v", ready)
+	}
+	if !strings.Contains(ready.Detail, "Remote rootless Podman 5.4.2") {
+		t.Fatal(ready.Detail)
+	}
+	if !strings.Contains(ready.Detail, "dev@example.test") {
+		t.Fatal(ready.Detail)
+	}
+	commands := readyExecutor.seen()
+	if len(commands) != 2 {
+		t.Fatal(len(commands))
+	}
+	if got := commands[0].Args[len(commands[0].Args)-1]; got != "'true'" {
+		t.Fatal(got)
+	}
+	for _, command := range commands[1:] {
+		if command.Program != "ssh" {
+			t.Fatal(command.Program)
+		}
+		if !slices.Contains(command.Args, "dev@example.test") {
+			t.Fatal(command.Args)
+		}
+	}
+	if !strings.Contains(commands[1].Args[len(commands[1].Args)-1], "loginctl show-user") {
+		t.Fatal(commands[1].Args)
+	}
+
+	disabledExecutor := sshPodmanProbeExecutor(t, lingerProbe{0, "no\n", ""})
+	disabled, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", disabledExecutor, false)
+	if disabled.Status != CheckStatusWarning {
+		t.Fatalf("%+v", disabled)
+	}
+	if !AllReady([]DoctorCheck{disabled}) {
+		t.Fatalf("%+v", disabled)
+	}
+	if !strings.Contains(disabled.Detail, "Podman 5.4.2 is available") {
+		t.Fatal(disabled.Detail)
+	}
+	if !strings.Contains(disabled.Detail, "last SSH connection closes") {
+		t.Fatal(disabled.Detail)
+	}
+	if !strings.Contains(f3Remediation(t, disabled), "sudo loginctl enable-linger") {
+		t.Fatal(f3Remediation(t, disabled))
+	}
+
+	unknownExecutor := sshPodmanProbeExecutor(t, lingerProbe{127, "", "sh: loginctl: not found\n"})
+	unknown, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", unknownExecutor, false)
+	if unknown.Status != CheckStatusWarning {
+		t.Fatalf("%+v", unknown)
+	}
+	if !AllReady([]DoctorCheck{unknown}) {
+		t.Fatalf("%+v", unknown)
+	}
+	for _, expected := range []string{"durability check is unavailable", "may not use systemd", "cannot verify"} {
+		if !strings.Contains(unknown.Detail, expected) {
+			t.Fatalf("%q: %s", expected, unknown.Detail)
+		}
+	}
+	remediation := f3Remediation(t, unknown)
+	if !strings.Contains(remediation, "service manager") {
+		t.Fatal(remediation)
+	}
+	if strings.Contains(remediation, "sudo loginctl enable-linger") {
+		t.Fatal(remediation)
+	}
+}
+
+// Permission denied on the SSH connection probe stops dependent Podman
+// probes and reports the shared SSH remediation.
+func TestSSHPodmanCheckReportsTheSharedSSHRemediationBeforeProbingPodman(t *testing.T) {
+	executor := newFakeExecutor(respond(failed("dev@example.test: Permission denied (publickey).")))
+
+	ssh := core.SshTargetFromSshConnection(f3Ptr(sshConnection()))
+	check, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", executor, false)
+
+	if check.Status != CheckStatusFixable {
+		t.Fatalf("%+v", check)
+	}
+	if got := f3Remediation(t, check); got != "Install your public key on the host with `ssh-copy-id dev@example.test`." {
+		t.Fatal(got)
+	}
+	if got := len(executor.seen()); got != 1 {
+		t.Fatal(got)
+	}
+}
+
+// precision-3260 had 0 B free for its user while `df` showed ~23 GB "free"
+// behind ext4's root reserve. Doctor says so plainly, with the reserve.
+// Hard-won: 540c9202: a real full-root incident caused repeated worker replacement attempts while users saw only unreachable.
+func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
+	full := output("home=/home/dev\n" +
+		"storage=0\t491134172\t467026656\t/\t.local/share/hel/workers\n" +
+		"storage=41943040\t976762584\t900000000\t/home/dev/Projects\t/home/dev/Projects\n" +
+		"cpu.percent=3\nmemory.current=1\nmemory.max=2\nlogical.cores=8\n")
+	roomy := output("home=/home/dev\nstorage=41943040\t491134172\t100000000\t/\t/tmp\n")
+	executor := newFakeExecutor(respond(full))
+	config := sshBareConfig()
+	checks := storageChecks(configStatus{Value: &config}, executor)
+	if len(checks) != 1 {
+		t.Fatalf("%+v", checks)
+	}
+	if checks[0].ID != "storage.ssh:example.test" {
+		t.Fatal(checks[0].ID)
+	}
+	if checks[0].Status != CheckStatusFixable {
+		t.Fatalf("%+v", checks[0])
+	}
+	want := "Disk full on /: /: 0 B free, 24.69 GB reserved for root (full); " +
+		"/home/dev/Projects: 42.95 GB free, 35.66 GB reserved for root. " +
+		"Mjolnir refuses writes there, and sessions that write there wait instead of restarting."
+	if checks[0].Detail != want {
+		t.Fatalf("%q\n%q", checks[0].Detail, want)
+	}
+	// The probe measures the paths Mjolnir writes to on that host.
+	probe := executor.seen()[0]
+	remote := probe.Args[len(probe.Args)-1]
+	for _, path := range []string{
+		".local/share/hel/workers",
+		".local/share/hel/profiles",
+		".cache/mjolnir",
+		".cache/mbx",
+		"/tmp",
+	} {
+		if !strings.Contains(remote, path) {
+			t.Fatalf("%s in %s", path, remote)
+		}
+	}
+
+	executor = newFakeExecutor(respond(roomy))
+	checks = storageChecks(configStatus{Value: &config}, executor)
+	if len(checks) == 0 || checks[0].Status != CheckStatusReady {
+		t.Fatalf("%+v", checks)
+	}
+}
+
+// Hard-won: 9ef0cd60: a timed-out SSH probe was wrongly diagnosed as a missing OpenSSH installation.
+func TestSSHBareCheckProbeTimeoutRecommendsCheckingTheHostIsReachable(t *testing.T) {
+	executor := newFakeExecutor(respondErr(&core.CommandTimedOut{
+		Program: "ssh",
+		Purpose: "verify SSH connectivity",
+		Timeout: 15 * time.Second,
+	}))
+
+	config := sshBareConfig()
+	checks := sshBareChecks(configStatus{Value: &config}, executor)
+
+	if checks[0].Status != CheckStatusFixable {
+		t.Fatalf("%+v", checks[0])
+	}
+	remediation := f3Remediation(t, checks[0])
+	if !strings.Contains(remediation, "example.test is up and reachable") {
+		t.Fatal(remediation)
+	}
+	if strings.Contains(remediation, "openssh-client") {
+		t.Fatal(remediation)
+	}
+	if !strings.Contains(checks[0].Detail, "did not answer within 15 seconds") {
+		t.Fatal(checks[0].Detail)
+	}
+}
+
+// Hard-won: 9ef0cd60: OpenSSH connection-timeout output was wrongly diagnosed as a missing client instead of an unreachable host.
+func TestSSHBareCheckConnectTimeoutRecommendsCheckingTheHostIsReachable(t *testing.T) {
+	executor := newFakeExecutor(respond(failed("ssh: connect to host example.test port 22: Connection timed out")))
+
+	config := sshBareConfig()
+	checks := sshBareChecks(configStatus{Value: &config}, executor)
+
+	remediation := f3Remediation(t, checks[0])
+	if !strings.Contains(remediation, "example.test is up and reachable") {
+		t.Fatal(remediation)
+	}
+}
+
+// A host-key mismatch offers key installation only with a fingerprint check.
+func TestSSHBareCheckHostKeyFailureRecommendsKeyscanWithAFingerprintCaution(t *testing.T) {
+	executor := newFakeExecutor(respond(failed("Host key verification failed.\nNo ECDSA host key is known for example.test")))
+
+	config := sshBareConfig()
+	checks := sshBareChecks(configStatus{Value: &config}, executor)
+
+	if checks[0].Status != CheckStatusFixable {
+		t.Fatalf("%+v", checks[0])
+	}
+	remediation := f3Remediation(t, checks[0])
+	if !strings.Contains(remediation, "ssh-keyscan -H example.test >> ~/.ssh/known_hosts") {
+		t.Fatal(remediation)
+	}
+	if !strings.Contains(remediation, "Verify the fingerprint") {
+		t.Fatal(remediation)
+	}
+}
+
+// An unrecognized SSH result stays visible instead of being misreported as
+// a known reachability or installation problem.
+func TestSSHBareCheckFallsBackToQuotingAnUnrecognizedSSHFailure(t *testing.T) {
+	executor := newFakeExecutor(respond(failed("kex_exchange_identification: read: Connection reset by peer")))
+
+	config := sshBareConfig()
+	checks := sshBareChecks(configStatus{Value: &config}, executor)
+
+	remediation := f3Remediation(t, checks[0])
+	if !strings.Contains(remediation, "Connection reset by peer") {
+		t.Fatal(remediation)
+	}
+	if !strings.Contains(remediation, "Run `ssh dev@example.test true` by hand") {
+		t.Fatal(remediation)
+	}
+}
+
+// An untyped launch failure must not turn into incorrect OpenSSH install
+// advice.
+func TestSSHBareCheckOtherLaunchFailureFallsBackToRunningSSHByHand(t *testing.T) {
+	executor := newFakeExecutor(respondErr(errors.New("operation cancelled while verify SSH connectivity")))
+
+	config := sshBareConfig()
+	checks := sshBareChecks(configStatus{Value: &config}, executor)
+
+	if checks[0].Status != CheckStatusFixable {
+		t.Fatalf("%+v", checks[0])
+	}
+	remediation := f3Remediation(t, checks[0])
+	if !strings.Contains(remediation, "Run `ssh dev@example.test true` by hand") {
+		t.Fatal(remediation)
+	}
+	if strings.Contains(remediation, "openssh-client") {
+		t.Fatal(remediation)
+	}
+}
+
+func TestRemoteAppleContainerCheckReportsAStoppedDaemonAndAPresentImage(t *testing.T) {
+	ssh := core.SshTarget{Destination: "dev@mac.example.test", SSHArgs: []string{}}
+	ready := newFakeExecutor(
+		respond(output("")),
+		respond(output("Darwin arm64\n")),
+		respond(output("26.1\n")),
+		respond(output("container 1.2.3\n")),
+		respond(output(`{"status":"running"}`)),
+		respond(output("")),
+	)
+	check := sshAppleContainerCheck("mac-apple", &ssh, "example.invalid/agent:latest", ready, false)
+	if check.Status != CheckStatusReady {
+		t.Fatalf("%+v", check)
+	}
+	if check.ID != "runtime.ssh-apple-container.mac-apple" {
+		t.Fatal(check.ID)
+	}
+	if !strings.Contains(check.Detail, "1.2.3") {
+		t.Fatal(check.Detail)
+	}
+	if !strings.Contains(check.Detail, "present") {
+		t.Fatal(check.Detail)
+	}
+	for _, command := range ready.seen() {
+		if command.Program != "ssh" {
+			t.Fatal(command.Program)
+		}
+	}
+
+	stopped := newFakeExecutor(
+		respond(output("")),
+		respond(output("Darwin arm64\n")),
+		respond(output("26.1\n")),
+		respond(output("container 1.2.3\n")),
+		respond(core.CommandOutput{Status: 1, Stdout: []byte(`{"status":"unregistered"}`), Stderr: []byte{}}),
+	)
+	check = sshAppleContainerCheck("mac-apple", &ssh, "example.invalid/agent:latest", stopped, false)
+	if check.Status != CheckStatusWarning {
+		t.Fatalf("%+v", check)
+	}
+	if !strings.Contains(check.Detail, "service is stopped") {
+		t.Fatal(check.Detail)
+	}
+	if check.Remediation != nil {
+		t.Fatal(*check.Remediation)
+	}
+	commands := stopped.seen()
+	if len(commands) != 5 {
+		t.Fatal(len(commands))
+	}
+	if last := commands[4].Args[len(commands[4].Args)-1]; !strings.HasSuffix(last, "'status' '--format' 'json'") {
+		t.Fatal(last)
+	}
+}
+
+// A host that does not answer has one problem, not two: its GitHub check
+// waits for the SSH check to pass, and then runs on the host under the same
+// strict host-key checking.
+func TestSSHBareGithubCheckRunsOnlyOnAReachableHost(t *testing.T) {
+	config := sshBareConfig()
+	unreachable := newFakeExecutor(respond(failed("ssh: connect to host example.test port 22: Connection timed out")))
+	checks := sshBareChecks(configStatus{Value: &config}, unreachable)
+	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"runtime.ssh-bare.builder"}) {
+		t.Fatal(got)
+	}
+
+	reachable := newFakeExecutor(
+		respond(output("")),
+		// Git on the host rewrites neither SSH spelling, so SSH decides.
+		respond(output("git@github.com:octocat/hello-world.git")),
+		respond(output("ssh://git@github.com/octocat/hello-world.git")),
+		respond(failed("Hi octocat! You've successfully authenticated, but GitHub does not provide shell access.")),
+	)
+	checks = sshBareChecks(configStatus{Value: &config}, reachable)
+	if len(checks) < 2 {
+		t.Fatalf("%+v", checks)
+	}
+	if checks[1].ID != "github.ssh-bare.builder" {
+		t.Fatal(checks[1].ID)
+	}
+	if checks[1].Status != CheckStatusReady {
+		t.Fatalf("%+v", checks[1])
+	}
+	commands := reachable.seen()
+	if got := commands[3].Args[:2]; !slices.Equal(got, []string{"-o", "StrictHostKeyChecking=yes"}) {
+		t.Fatal(got)
+	}
+	if last := commands[3].Args[len(commands[3].Args)-1]; !strings.Contains(last, "'StrictHostKeyChecking=yes' '-o' 'ConnectTimeout=5' 'git@github.com'") {
+		t.Fatalf("%q", commands[3].Args)
+	}
+}
+
+// Hard-won: e32a6aeef: the default localhost target, not saved in config.toml, got no GitHub check.
+func TestTheDefaultLocalTargetGetsAGithubCheck(t *testing.T) {
+	if !core.HostRunsWorkers {
+		return
+	}
+	config := core.DefaultConfig()
+	checks := localBareGithubChecks(configStatus{Value: &config}, alwaysFailingExecutor())
+	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"github.local-bare.localhost"}) {
+		t.Fatal(got)
+	}
+}

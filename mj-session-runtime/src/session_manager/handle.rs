@@ -301,13 +301,16 @@ impl ManagedSessionHandle {
                     MailboxDeliveryState::Failed(reason) => {
                         Ok(MailboxEventDelivery::Failed(reason))
                     }
-                    MailboxDeliveryState::Accepted(ordinal) => {
-                        Ok(MailboxEventDelivery::Accepted(ordinal))
-                    }
-                    MailboxDeliveryState::Pending if !failure.unconfirmed && !failure.refused => {
+                    // Only the actor returns acceptance after relay catch-up;
+                    // an error may leave a pre-/clear receipt in SQLite.
+                    MailboxDeliveryState::Accepted(_) | MailboxDeliveryState::Pending
+                        if !failure.unconfirmed && !failure.refused =>
+                    {
                         Ok(MailboxEventDelivery::Pending(failure.failure.message))
                     }
-                    MailboxDeliveryState::Pending => Err(anyhow::anyhow!(failure.failure.message)),
+                    MailboxDeliveryState::Accepted(_) | MailboxDeliveryState::Pending => {
+                        Err(anyhow::anyhow!(failure.failure.message))
+                    }
                 }
             }
         }
@@ -520,9 +523,16 @@ impl RelayConnectionJob for ClaimSubagentRequestsJob {
                     .claim_subagent_requests(self.request_ids)
                     .await
                     .map(
-                        |(claimed, peer_accepted_request_ids)| SubagentRequestClaim::Claimed {
+                        |(
                             claimed,
                             peer_accepted_request_ids,
+                            peer_may_have_delivered_request_ids,
+                            peer_event_keys,
+                        )| SubagentRequestClaim::Claimed {
+                            claimed,
+                            peer_accepted_request_ids,
+                            peer_may_have_delivered_request_ids,
+                            peer_event_keys,
                         },
                     )
                     .map_err(|error| anyhow::Error::msg(format!("{error:#}")))
@@ -592,8 +602,15 @@ impl PendingRelaySubmit {
                 anyhow::Error::new(error).context(mj_client::session::DeliveryUnconfirmed)
             })?
             .map_err(|failure| {
-                let SubmitFailure { failure, code } = failure;
+                let SubmitFailure {
+                    failure,
+                    code,
+                    submission_fenced,
+                } = failure;
                 let mut error = anyhow::Error::msg(failure.message);
+                if submission_fenced {
+                    error = error.context(super::actor::SubmissionFenced);
+                }
                 if let Some(code) = code {
                     error = error.context(SubmitRefusalCode(code));
                 }

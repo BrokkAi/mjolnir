@@ -1466,6 +1466,7 @@ fn an_appended_error_is_cut_on_a_character_boundary_within_the_worker_limit() {
 fn lifecycle_entry(kind: LifecycleKind) -> ActiveLifecycle {
     let (_completed, result) = tokio::sync::watch::channel(None);
     ActiveLifecycle {
+        close_hold: None,
         permanent_close: false,
         origin: super::super::lifecycle::LifecycleOrigin::Person,
         acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,

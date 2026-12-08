@@ -1,0 +1,671 @@
+//go:build unix
+
+// Port of the `#[cfg(all(test, unix))] mod tests` in
+// mj-worker-launch/src/worker_launch.rs.
+
+package workerlaunch
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// workerLaunchMust fails the test on an error that Rust unwraps.
+func workerLaunchMust(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func workerLaunchValue[T any](t *testing.T) func(T, error) T {
+	t.Helper()
+	return func(value T, err error) T {
+		t.Helper()
+		workerLaunchMust(t, err)
+		return value
+	}
+}
+
+func workerLaunchReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func workerLaunchWriteFile(t *testing.T, path string, body string) {
+	t.Helper()
+	workerLaunchMust(t, os.WriteFile(path, []byte(body), 0o666))
+}
+
+func workerLaunchMkdirAll(t *testing.T, path string) {
+	t.Helper()
+	workerLaunchMust(t, os.MkdirAll(path, 0o777))
+}
+
+func TestGithubSubscribeIsLimitedToEnabledOwners(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Github.Watch.Enabled = true
+	session := store.CheckpointTestSession("session")
+	record := core.SubagentRecord{
+		TaskType:         nil,
+		SpawnWorktree:    nil,
+		ChildSessionID:   "child",
+		ParentSessionID:  "parent",
+		TaskName:         "task",
+		ProfileID:        "profile",
+		WorkingDirectory: "",
+		RequestKey:       "key",
+		CreatedAt:        session.CreatedAt,
+		Kind:             core.SubagentKindWorker,
+		ReviewerLaunch:   nil,
+		Model:            nil,
+		Effort:           nil,
+		InitialPrompt:    "task",
+		NoticedTurn:      nil,
+		ReportedFinish:   nil,
+		HandbackTool:     true,
+		Orchestrator:     false,
+		ResumeWithParent: false,
+	}
+	child := core.SubagentMetadataFrom(&record)
+	if !githubSubscribeEnabled(&config, &session, nil) {
+		t.Fatal("a primary session is offered the tool")
+	}
+	if githubSubscribeEnabled(&config, &session, &child) {
+		t.Fatal("a plain worker child is offered the tool")
+	}
+	child.Orchestrator = true
+	if !githubSubscribeEnabled(&config, &session, &child) {
+		t.Fatal("an orchestrator is not offered the tool")
+	}
+	child.Kind = core.SubagentKindReviewer
+	if githubSubscribeEnabled(&config, &session, &child) {
+		t.Fatal("a reviewer is offered the tool")
+	}
+	session.NoGithubEvents = true
+	if githubSubscribeEnabled(&config, &session, nil) {
+		t.Fatal("a session without GitHub events is offered the tool")
+	}
+	session.NoGithubEvents = false
+	config.Github.Watch.Enabled = false
+	if githubSubscribeEnabled(&config, &session, nil) {
+		t.Fatal("the tool is offered while GitHub events are off")
+	}
+}
+
+// A sub-agent records no checkout of its own, so its configuration must be
+// judged by its owner's: a plain project directory needs no bundle.
+func TestReconnectAcceptsABorrowedSubAgentOfABareRawSession(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "/profile")
+	session := func(id string, directory *string) core.SessionRecord {
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateRunning
+		session.TargetTemplateID = "localhost"
+		session.BundleID = "no-such-bundle"
+		session.Project = nil
+		session.ProjectDirectory = directory
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", id)}
+		return session
+	}
+	rawDirectory := "/work/raw"
+	parent := session("11111111111111111111111111111111", &rawDirectory)
+	child := session("22222222222222222222222222222222", nil)
+	state := core.NewStateState()
+	for _, record := range []*core.SessionRecord{&parent, &child} {
+		state.Sessions.Insert(record.ID, *record)
+	}
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(child.ID, parent.ID)
+	if _, err := ReconnectCommand(&config, &state, child.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStageCandidatePreservesLiveFiles(t *testing.T) {
+	const test = "TestStageCandidatePreservesLiveFiles"
+	const marker = "MJ_TEST_PRIVATE_RELOAD"
+	if _, ok := os.LookupEnv(marker); !ok {
+		dir := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
+			Env(marker, "1").
+			IsolatedStore(dir).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	workerLaunchMkdirAll(t, source)
+	workerLaunchWriteFile(t, filepath.Join(source, "config.toml"), "model = \"candidate\"\n")
+	workerLaunchWriteFile(t, filepath.Join(source, "auth.json"), `{"OPENAI_API_KEY":"test-key"}`)
+	config := core.DefaultConfig().WithLocalTargets()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, source)
+	id := "55555555555555555555555555555555"
+	root := filepath.Join(dir, id)
+	workerLaunchMkdirAll(t, root)
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	session := store.CheckpointTestSession(id)
+	session.BuildCache = &core.SessionBuildCache{
+		Host:       "localhost",
+		Directory:  filepath.Join(dir, "cache"),
+		MaxSize:    nil,
+		TargetRoot: nil,
+	}
+	session.LastProfile = "codex"
+	session.HarnessKind = core.HarnessKindCodex
+	session.NativeSessionID = nil
+	session.ProjectDirectory = &dir
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.TargetTemplateID = "localhost"
+	workerLaunchMust(t, store.SaveSession(&session))
+	codex := config.Profiles["codex"]
+	home := targets.TargetProfileHome(&backend, id, &codex)
+	workerLaunchMkdirAll(t, home)
+	workerLaunchWriteFile(t, filepath.Join(home, "config.toml"), "live profile")
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		workerLaunchWriteFile(t, filepath.Join(root, name), "live")
+	}
+	workerLaunchMkdirAll(t, filepath.Join(root, "bin"))
+	for _, name := range []string{"cargo", "mbx"} {
+		workerLaunchWriteFile(t, filepath.Join(root, "bin", name), "live shim")
+	}
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	// Candidate staging must not consult host mbx or alter live cache shims.
+	noHostMbx := filepath.Join(dir, "no-host-mbx")
+	workerLaunchMust(t, os.Mkdir(noHostMbx, 0o777))
+	// `perl` is the seed transfer's lock tool when the target has no `flock`
+	// utility, which keeps the test portable to macOS.
+	for _, utility := range []string{
+		"mkdir", "cp", "chmod", "sh", "rm", "ln", "mv", "find", "dirname", "cat", "tar", "perl",
+	} {
+		var executable string
+		for _, directory := range []string{"/usr/bin", "/bin"} {
+			candidate := filepath.Join(directory, utility)
+			if _, err := os.Stat(candidate); err == nil {
+				executable = candidate
+				break
+			}
+		}
+		if executable == "" {
+			t.Fatalf("system filesystem utility %s", utility)
+		}
+		workerLaunchMust(t, os.Symlink(executable, filepath.Join(noHostMbx, utility)))
+	}
+	t.Setenv("PATH", noHostMbx)
+	stageCandidate := func(candidateID string, protocol uint32) {
+		t.Helper()
+		store.WorkerTestScope(ctx, id, func(ctx context.Context) struct{} {
+			_, err := PrepareWorkerFilesFor(
+				ctx,
+				&config,
+				&state,
+				id,
+				&backend,
+				root,
+				core.ProcessExecutor{},
+				workerstaging.WorkerFilePreparation{
+					Kind:            workerstaging.WorkerFilePreparationStageCandidate,
+					OperationID:     "move",
+					ExpectedStoreID: "store",
+					CandidateID:     candidateID,
+					WorkerProtocol:  protocol,
+				},
+				workerstaging.LaunchHistoryStored{},
+			)
+			workerLaunchMust(t, err)
+			return struct{}{}
+		})
+	}
+	stageCandidate("candidate", core.RelayProtocolVersion)
+	for _, name := range []string{"cargo", "mbx"} {
+		if got := workerLaunchReadFile(t, filepath.Join(root, "bin", name)); string(got) != "live shim" {
+			t.Fatalf("bin/%s = %q, want the live shim", name, got)
+		}
+	}
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json")))
+	memory := launch.ProjectMemory
+	if memory == nil {
+		t.Fatal("the candidate's launch has no project memory")
+	}
+	canonical := workerstaging.CanonicalMemoryRoot(memory.ProjectKey)
+	current := workerLaunchValue[core.CanonicalMemory](t)(core.ReadCanonicalState(canonical))
+	tree := core.ProjectMemorySnapshot{Files: map[string]string{"/MEMORY.md": "staged memory"}}
+	_, err := core.CommitCanonical(canonical, &current, id, &tree, nil)
+	workerLaunchMust(t, err)
+	// Seed installation was introduced at this protocol boundary.
+	for _, step := range []struct {
+		candidateID string
+		protocol    uint32
+		legacy      bool
+	}{
+		{"old-worker", core.RelayProjectMemorySeedProtocol - 1, true},
+		{"seed-worker", core.RelayProjectMemorySeedProtocol, false},
+		{"new-worker", core.RelayProtocolVersion, false},
+	} {
+		stageCandidate(step.candidateID, step.protocol)
+		overlay := filepath.Join(root, "reload-candidates", step.candidateID, "profile")
+		for _, path := range []string{memory.Root, memory.BaselineRoot} {
+			relative, ok := core.PathStripPrefix(path, home)
+			if !ok {
+				t.Fatalf("%s is not below the profile home %s", path, home)
+			}
+			stagedTree := core.PathPush(overlay, relative)
+			if step.legacy {
+				if got := string(workerLaunchReadFile(t, filepath.Join(stagedTree, "MEMORY.md"))); got != "staged memory" {
+					t.Fatalf("%s: MEMORY.md = %q, want %q", step.candidateID, got, "staged memory")
+				}
+			} else if _, err := os.Lstat(stagedTree); err == nil {
+				t.Fatalf("%s: %s was staged", step.candidateID, stagedTree)
+			}
+		}
+	}
+	if launch.AcceptedReloadOperationID == nil || *launch.AcceptedReloadOperationID != "move" {
+		t.Fatalf("accepted reload operation = %v, want move", launch.AcceptedReloadOperationID)
+	}
+	for _, name := range []string{
+		"launch.json",
+		"ownership.json",
+		"peer.json",
+		"manifest.json",
+		"profile/config.toml",
+	} {
+		if _, err := os.Stat(filepath.Join(candidate, name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	var peer core.WorkerPeerInfo
+	workerLaunchMust(t, json.Unmarshal(workerLaunchReadFile(t, filepath.Join(candidate, "peer.json")), &peer))
+	if peer.SessionID != id {
+		t.Fatalf("peer session = %q, want %q", peer.SessionID, id)
+	}
+	if peer.ParentSessionID != nil {
+		t.Fatalf("peer parent = %q, want none", *peer.ParentSessionID)
+	}
+	if peer.Oracle {
+		t.Fatal("peer is an oracle")
+	}
+	info, err := os.Stat(filepath.Join(candidate, "peer.json"))
+	workerLaunchMust(t, err)
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("peer.json mode = %o, want 600", mode)
+	}
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		if got := workerLaunchReadFile(t, filepath.Join(root, name)); string(got) != "live" {
+			t.Fatalf("%s = %q, want the live file", name, got)
+		}
+	}
+	if got := workerLaunchReadFile(t, filepath.Join(home, "config.toml")); string(got) != "live profile" {
+		t.Fatalf("profile config.toml = %q, want the live profile", got)
+	}
+}
+
+func TestCurrentWorkerLaunchConfigPreservesStagedAwsProfile(t *testing.T) {
+	const test = "TestCurrentWorkerLaunchConfigPreservesStagedAwsProfile"
+	const marker = "MJ_TEST_STAGED_AWS_PROFILE"
+	if _, ok := os.LookupEnv(marker); !ok {
+		dir := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
+			Env(marker, "1").
+			IsolatedStore(dir).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	dir := t.TempDir()
+	config := core.DefaultConfig().WithLocalTargets()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	id := "33333333333333333333333333333333"
+	session := store.CheckpointTestSession(id)
+	session.NativeSessionID = nil
+	session.ProjectDirectory = &dir
+	workspace := workerLaunchValue[string](t)(core.NewContainerWorkspace(id))
+	session.ContainerWorkspace = &workspace
+	session.TargetTemplateID = "docker"
+	locator := core.TargetLocatorLocalDocker{ContainerID: strings.Repeat("c", 64), BorrowedFrom: nil}
+	backend := workerLaunchValue[core.TargetsTargetLocator](t)(targets.BackendLocator(locator, &session, &config))
+	session.Target = locator
+	stagedAwsProfile := "original"
+	session.StagedAwsProfile = &stagedAwsProfile
+	workerLaunchMust(t, store.SaveSession(&session))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	for _, editedProfile := range []string{"original", "changed"} {
+		workerLaunchWriteFile(t, filepath.Join(dir, "config.toml"),
+			"model_provider = \"amazon-bedrock-runtime\"\n[model_providers.amazon-bedrock-runtime.aws]\nprofile = \""+editedProfile+"\"")
+		launch := workerLaunchValue[core.WorkerLaunchConfig](t)(CurrentWorkerLaunchConfig(&config, &state, id, &backend))
+		if got := launch.Environment["AWS_PROFILE"]; got != "original" {
+			t.Fatalf("AWS_PROFILE = %q after editing the profile to %q, want original", got, editedProfile)
+		}
+		if got := launch.Environment["AWS_CONFIG_FILE"]; !strings.HasSuffix(got, "/aws-config") {
+			t.Fatalf("AWS_CONFIG_FILE = %q, want a path ending in /aws-config", got)
+		}
+	}
+}
+
+// The reviewer record holds the launch script generated when the review
+// started. After a harness pin bump the worker must still start the current
+// built-in launcher, not the saved one.
+func TestReviewerLaunchRegeneratesASavedBuiltInScriptAfterAPinBump(t *testing.T) {
+	const test = "TestReviewerLaunchRegeneratesASavedBuiltInScriptAfterAPinBump"
+	const marker = "MJ_TEST_REVIEWER_LAUNCH_REGENERATES"
+	// The launcher v2.76.0 generated for dsh-acp 0.8.0, byte for byte.
+	shipped := string(workerLaunchReadFile(t, "testdata/tests/fixtures/dsh_acp_0_8_0_launch_v2_76_0.sh"))
+	if _, ok := os.LookupEnv(marker); !ok {
+		dir := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
+			Env(marker, "1").
+			IsolatedStore(dir).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	layout := core.CurrentDataLayout()
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalBare{}
+	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(layout.Root(), "profile"))
+	policy := core.ExecutionPolicyConfiguredApprovals
+	currentCommand, currentArgs := core.FallbackLaunch(core.HarnessKindDsh, policy)
+	if slices.Equal(currentArgs, []string{"-c", shipped}) {
+		t.Fatal("the fixture must be an earlier release's script")
+	}
+	parentID := "11111111111111111111111111111111"
+	childID := "22222222222222222222222222222222"
+	parent := store.CheckpointTestSession(parentID)
+	parent.LastProfile = "dsh"
+	parent.HarnessKind = core.HarnessKindDsh
+	workerLaunchMust(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession(childID)
+	child.LastProfile = "dsh"
+	child.HarnessKind = core.HarnessKindDsh
+	childWorkspace := filepath.Join(layout.Root(), "child-workspace")
+	child.ProjectDirectory = &childWorkspace
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: layout.WorkerRoot(childID)}
+	relation := core.SubagentRecord{
+		TaskType:         nil,
+		SpawnWorktree:    nil,
+		ChildSessionID:   childID,
+		ParentSessionID:  parentID,
+		TaskName:         "review",
+		ProfileID:        "dsh",
+		WorkingDirectory: "",
+		RequestKey:       "saved-reviewer",
+		CreatedAt:        child.CreatedAt,
+		Kind:             core.SubagentKindWorker,
+		ReviewerLaunch: &core.ReviewerLaunchConfig{
+			Role:                core.ReviewChildRoleReviewer,
+			ProfileID:           "dsh",
+			Harness:             core.HarnessKindDsh,
+			BridgeCommand:       "sh",
+			BridgeArgs:          []string{"-c", shipped},
+			Environment:         map[string]string{},
+			ExcludedEnvironment: []string{},
+			ExecutionPolicy:     policy,
+			Model:               nil,
+			Effort:              nil,
+			FastMode:            nil,
+			Generation:          0,
+			MCPServers:          []core.ReviewMcpServer{},
+		},
+		Model:            nil,
+		Effort:           nil,
+		InitialPrompt:    "review",
+		NoticedTurn:      nil,
+		ReportedFinish:   nil,
+		HandbackTool:     true,
+		Orchestrator:     false,
+		ResumeWithParent: false,
+	}
+	workerLaunchMust(t, store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{}, nil, nil, true))
+	parent.State = core.SessionStateStopped
+	workerLaunchMust(t, store.SaveLifecycleSession(&parent))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	backend, _, err := WorkerPlacement(context.Background(), &config, &state, childID)
+	workerLaunchMust(t, err)
+	launch, _, _, err := SessionLaunchConfig(&config, &state, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	if launch.ReviewerLaunch == nil {
+		t.Fatal("the launch lost its reviewer record")
+	}
+	if launch.BridgeCommand != currentCommand {
+		t.Fatalf("bridge command = %q, want %q", launch.BridgeCommand, currentCommand)
+	}
+	if !slices.Equal(launch.BridgeArgs, currentArgs) {
+		t.Fatalf("bridge args = %q, want %q", launch.BridgeArgs, currentArgs)
+	}
+	if !core.IsFallbackLaunch(core.HarnessKindDsh, policy, launch.BridgeCommand, launch.BridgeArgs) {
+		t.Fatal("the launch is not the built-in fallback")
+	}
+}
+
+func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testing.T) {
+	const test = "TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement"
+	const marker = "MJ_TEST_OWNED_CHILD_LAUNCH"
+	if _, ok := os.LookupEnv(marker); !ok {
+		dir := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
+			Env(marker, "1").
+			IsolatedStore(dir).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	layout := core.CurrentDataLayout()
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(layout.Root(), "profile"))
+	choice := core.SubagentChoice{Model: "test-model", Effort: nil}
+	config.Review.Reviewers = []core.SubagentChoice{choice}
+	parentID := "11111111111111111111111111111111"
+	childID := "22222222222222222222222222222222"
+	parent := store.CheckpointTestSession(parentID)
+	parent.LastProfile = "missing-profile"
+	workerLaunchMust(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession(childID)
+	child.Oracle = true
+	oracleChoice := choice
+	child.OracleChoice = &oracleChoice
+	var review core.SessionReview = core.SessionReviewPush{Reviewers: nil}
+	child.Review = &review
+	child.Subagents = &core.SubagentPolicy{
+		Mode:            core.SubagentPolicyMjolnir,
+		Orchestrators:   false,
+		Straightforward: nil,
+		Subtle:          nil,
+	}
+	workspace := filepath.Join(layout.Root(), "child-workspace")
+	child.ProjectDirectory = &workspace
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: layout.WorkerRoot(childID)}
+	spawnModel := "codex-spawn-model"
+	relation := core.SubagentRecord{
+		TaskType:         nil,
+		SpawnWorktree:    nil,
+		ChildSessionID:   childID,
+		ParentSessionID:  parentID,
+		TaskName:         "isolated assignment",
+		ProfileID:        "codex",
+		WorkingDirectory: "relative-to-parent",
+		RequestKey:       "owned-child-launch",
+		CreatedAt:        child.CreatedAt,
+		Kind:             core.SubagentKindWorker,
+		ReviewerLaunch:   nil,
+		Model:            &spawnModel,
+		Effort:           nil,
+		InitialPrompt:    "inspect",
+		NoticedTurn:      nil,
+		ReportedFinish:   nil,
+		HandbackTool:     true,
+		Orchestrator:     true,
+		ResumeWithParent: false,
+	}
+	group := core.GeneratedPromptSubagentSpawnID(relation.Kind.StartupRequestKey(relation.RequestKey))
+	var startup []store.StartupDelivery
+	for _, step := range []struct {
+		suffix string
+		step   store.StartupStep
+	}{
+		{"model", store.StartupStepConfigure{Key: "model", Value: "codex-spawn-model", Optional: false}},
+		{"effort", store.StartupStepConfigure{Key: "effort", Value: "high", Optional: false}},
+		{"thought", store.StartupStepConfigure{Key: "thought_level", Value: "high", Optional: true}},
+		{"approval", store.StartupStepConfigure{Key: "approval-policy", Value: "never", Optional: true}},
+		{"prompt", store.StartupStepApiPrompt{Text: "inspect"}},
+	} {
+		stepJSON, err := core.SerdeJSON(step.step)
+		workerLaunchMust(t, err)
+		startup = append(startup, store.StartupDelivery{
+			SessionID:       childID,
+			CommandID:       store.StartupStepID(group, step.suffix),
+			StepJSON:        string(stepJSON),
+			Phase:           "pending",
+			GroupID:         &group,
+			AcceptedOrdinal: nil,
+			Error:           nil,
+		})
+	}
+	workerLaunchMust(t, store.RegisterSubagentWithStartup(&child, &relation, startup, nil, nil, true))
+	parent.State = core.SessionStateStopped
+	workerLaunchMust(t, store.SaveLifecycleSession(&parent))
+	report := filepath.Join(workspace, ".mj/agents", childID)
+	workerLaunchMust(t, store.RecordSubagentReportDir(childID, report))
+	ownerKey := strings.Repeat("c", 64)
+	workerLaunchMust(t, store.PinSessionMemoryKey(parentID, ownerKey))
+	pinned, err := pinnedLegacyMemoryKey(&child, &parent)
+	workerLaunchMust(t, err)
+	if pinned == nil || *pinned != ownerKey {
+		t.Fatalf("pinned legacy memory key = %v, want %q", pinned, ownerKey)
+	}
+	pinnedKey := strings.Repeat("a", 64)
+	workerLaunchMust(t, store.PinSessionMemoryKey(childID, pinnedKey))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	backend, _, err := WorkerPlacement(context.Background(), &config, &state, childID)
+	workerLaunchMust(t, err)
+	launch, memory, _, err := SessionLaunchConfig(&config, &state, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	if memory == nil || memory.ProjectKey != pinnedKey {
+		t.Fatalf("project memory = %v, want the key %q", memory, pinnedKey)
+	}
+	if launch.Cwd != workspace {
+		t.Fatalf("cwd = %q, want %q", launch.Cwd, workspace)
+	}
+	if got := launch.Environment[core.ChildReportDirEnv]; got != report {
+		t.Fatalf("%s = %q, want %q", core.ChildReportDirEnv, got, report)
+	}
+	if !launch.Oracle {
+		t.Fatal("the owning child has no oracle")
+	}
+	if !(launch.ReviewTools() && launch.ReviewGate() && launch.PreparesReview()) {
+		t.Fatalf("review tools %v, gate %v, prepares %v",
+			launch.ReviewTools(), launch.ReviewGate(), launch.PreparesReview())
+	}
+	if role, ok := launch.SubagentMCPRole(); !ok || role != core.SubagentMcpRoleOrchestrator {
+		t.Fatalf("sub-agent MCP role = %q, %v; want orchestrator", role, ok)
+	}
+	saved, err := core.SerdeJSON(&launch)
+	workerLaunchMust(t, err)
+	var fields map[string]any
+	workerLaunchMust(t, json.Unmarshal(saved, &fields))
+	if _, ok := fields["owns_environment"]; ok {
+		t.Fatalf("launch saved owns_environment: %s", saved)
+	}
+	var restored core.WorkerLaunchConfig
+	workerLaunchMust(t, json.Unmarshal(saved, &restored))
+	if !(restored.Oracle && restored.ReviewGate()) {
+		t.Fatalf("restored oracle %v, review gate %v", restored.Oracle, restored.ReviewGate())
+	}
+	if restored.SubagentKind == nil || *restored.SubagentKind != core.SubagentKindWorker {
+		t.Fatalf("restored sub-agent kind = %v, want worker", restored.SubagentKind)
+	}
+	state = workerLaunchValue[core.StateState](t)(store.LoadState())
+	launch, _, _, err = SessionLaunchConfig(&config, &state, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	if launch.InitialModel == nil || *launch.InitialModel != "codex-spawn-model" {
+		t.Fatalf("initial model = %v, want codex-spawn-model", launch.InitialModel)
+	}
+	started, err := workerstaging.PromptStarted(childID, workerstaging.LaunchHistoryStored{}, store.StartupStepID(group, "prompt"))
+	workerLaunchMust(t, err)
+	if started {
+		t.Fatal("the assignment prompt has started")
+	}
+	originalCommands := slices.Clone(launch.InitialCommands)
+	config.Profiles["same-service"] = config.Profiles["codex"]
+	sameService := state
+	sameService.Sessions.GetMut(childID).LastProfile = "same-service"
+	sameLaunch, _, _, err := SessionLaunchConfig(&config, &sameService, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	if sameLaunch.InitialModel == nil || *sameLaunch.InitialModel != "codex-spawn-model" {
+		t.Fatalf("same-service initial model = %v, want codex-spawn-model", sameLaunch.InitialModel)
+	}
+	if !reflect.DeepEqual(sameLaunch.InitialCommands, originalCommands) {
+		t.Fatalf("same-service initial commands = %v, want %v", sameLaunch.InitialCommands, originalCommands)
+	}
+
+	deepseekHome := filepath.Join(layout.Root(), "deepseek-profile")
+	workerLaunchMkdirAll(t, deepseekHome)
+	workerLaunchWriteFile(t, filepath.Join(deepseekHome, "config.toml"), `model_provider = "deepseek"
+[model_providers.deepseek]
+base_url = "https://api.deepseek.com/v1"
+env_key = "DEEPSEEK_API_KEY"
+wire_api = "responses"
+`)
+	config.Profiles["deepseek"] = core.NewHarnessProfile(core.HarnessKindCodex, deepseekHome)
+	continuity, err := config.NativeContinuity(core.HarnessKindCodex, "codex", "deepseek")
+	workerLaunchMust(t, err)
+	if continuity {
+		t.Fatal("the DeepSeek profile continues the Codex profile's native sessions")
+	}
+	differentService := state
+	differentService.Sessions.GetMut(childID).LastProfile = "deepseek"
+	differentLaunch, _, _, err := SessionLaunchConfig(&config, &differentService, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	if differentLaunch.InitialModel != nil {
+		t.Fatalf("different-service initial model = %q, want none", *differentLaunch.InitialModel)
+	}
+	var commands []core.RelayCommand
+	for _, input := range differentLaunch.InitialCommands {
+		commands = append(commands, input.Command)
+	}
+	wantCommands := []core.RelayCommand{
+		core.RelayCommandSetConfig{Key: "approval-policy", Value: "never"},
+		core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{
+			Kind: acpschema.ContentBlockKindText,
+			Text: &acpschema.TextContent{Text: "inspect"},
+		}}},
+	}
+	if !reflect.DeepEqual(commands, wantCommands) {
+		t.Fatalf("different-service commands = %#v, want %#v", commands, wantCommands)
+	}
+
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(layout.Root(), "claude"))
+	moved := state
+	movedChild := moved.Sessions.GetMut(childID)
+	movedChild.LastProfile = "claude"
+	movedChild.HarnessKind = core.HarnessKindClaude
+	movedLaunch, _, _, err := SessionLaunchConfig(&config, &moved, childID, &backend, workerstaging.LaunchHistoryStored{})
+	workerLaunchMust(t, err)
+	if movedLaunch.InitialModel != nil {
+		t.Fatalf("moved initial model = %q, want none", *movedLaunch.InitialModel)
+	}
+}

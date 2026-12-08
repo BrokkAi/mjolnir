@@ -1,5 +1,7 @@
 //! Durable contracts for Mjolnir-managed child-agent sessions.
 
+pub mod status;
+
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -982,7 +984,9 @@ pub struct SubagentQueuePage {
     pub peer_accepted_request_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentKind {
     #[default]
@@ -2294,6 +2298,18 @@ pub fn has_handed_back(
                     == crate::state::PromptCompletion::Finished
         ),
     }
+}
+
+/// One key per failed request. It must not start with `subagent-message-`,
+/// which names a parent's message to its child.
+pub fn failed_delivery_key(parent: &str, child: &str, request_id: &str) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(format!(
+        "subagent-delivery-failed-{}",
+        crate::hex::lower_hex(Sha256::digest(serde_json::to_vec(&(
+            parent, child, request_id
+        ))?))
+    ))
 }
 
 /// Stable outbox identity for a child's finished turn.

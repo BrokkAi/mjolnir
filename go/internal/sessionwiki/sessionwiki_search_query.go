@@ -17,7 +17,29 @@ import (
 // search works while typing. SessionWiki's parser is private; index
 // integration tests protect agreement.
 func queryTerms(query string) []string {
-	panic("unported: mj-sessionwiki/src/sessionwiki/search_query.rs terms")
+	chars := []rune(brokksessionwiki.NFC(query))
+	terms := []string{}
+	var current strings.Builder
+	quoted := false
+	for at := 0; at < len(chars); {
+		character := chars[at]
+		at++
+		if character == '"' {
+			if quoted && at < len(chars) && chars[at] == '"' {
+				at++
+				current.WriteRune('"')
+			} else {
+				pushTerm(&terms, &current)
+				quoted = !quoted
+			}
+		} else if !quoted && unicode.Is(unicode.White_Space, character) {
+			pushTerm(&terms, &current)
+		} else {
+			current.WriteRune(character)
+		}
+	}
+	pushTerm(&terms, &current)
+	return terms
 }
 
 // pushTerm ends the current term, keeping it only when it is not blank.

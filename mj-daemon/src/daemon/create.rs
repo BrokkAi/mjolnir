@@ -397,15 +397,16 @@ impl RuntimeState {
         request: mj_controller::controller::RegisterSubagentRequest,
     ) -> Result<mj_core::subagent::SubagentRecord> {
         let _upgrade_work = mj_controller::upgrade::activity("subagent admission")?;
-        let borrower_gate = if request.orchestrator {
-            None
-        } else {
-            self.borrower_registration_gate(&request.parent_session_id)
-        };
+        let borrower_gate =
+            if mj_core::state::borrow_machine::registration_is_gated(request.orchestrator) {
+                self.borrower_registration_gate(&request.parent_session_id)
+            } else {
+                None
+            };
         let _borrower_guard = match borrower_gate.as_ref() {
             Some(gate) => Some(gate.try_read().map_err(|_| {
                 mj_core::refusal::Refusal::precondition(
-                    "Cannot start a sub-agent while suspend blockers are being repaired on its workspace.",
+                    mj_core::state::borrow_machine::repair_refusal(request.kind).to_string(),
                 )
             })?),
             None => None,

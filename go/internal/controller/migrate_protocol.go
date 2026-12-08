@@ -994,7 +994,11 @@ func zstdTransferCodecs() (*zstd.Encoder, *zstd.Decoder, error) {
 		if zstdTransfer.err != nil {
 			return
 		}
-		zstdTransfer.decoder, zstdTransfer.err = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+		// A chunk is at most one block (checked against `raw_len` before
+		// decoding), so a payload that expands past it is refused while it is
+		// decoded, as zstd's bulk decompression with that capacity does.
+		zstdTransfer.decoder, zstdTransfer.err = zstd.NewReader(nil,
+			zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(BlockBytes)))
 	})
 	return zstdTransfer.encoder, zstdTransfer.decoder, zstdTransfer.err
 }

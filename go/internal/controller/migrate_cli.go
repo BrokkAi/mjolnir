@@ -58,5 +58,23 @@ type MigrateArgs struct {
 
 // Rust: `From::from` for `MigrateOptions`.
 func MigrateOptionsFromMigrateArgs(args MigrateArgs) MigrateOptions {
-	panic("unported: mj-controller/src/migrate/cli.rs MigrateOptions::from")
+	return MigrateOptions{
+		Destination:          args.destination,
+		SourceHost:           args.sourceHost,
+		SourceMachineID:      args.sourceMachineID,
+		SourceSSHArg:         args.sourceSSHArg,
+		SSHArg:               args.sshArg,
+		DestInstance:         args.destInstance,
+		DestDataDir:          args.destDataDir,
+		DestConfigDir:        args.destConfigDir,
+		RemoteCommand:        args.remoteCommand,
+		DryRun:               args.DryRun,
+		IncludeLogs:          args.includeLogs,
+		IncludeSessionwiki:   args.includeHistory,
+		SkipSessionwiki:      args.skipHistory,
+		OverwriteSessionwiki: args.overwriteHistory,
+		DisconnectLocal:      args.disconnectLocal,
+		NoAwsModify:          args.noAwsModify,
+		NoStart:              args.noStart,
+	}
 }

@@ -40,6 +40,8 @@
 package workerlaunch
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -66,14 +68,65 @@ type LinkedProfileHome struct {
 // home. Returns what was linked, in session id order; a session that already
 // has a staged home, or has no installed worker, is left alone.
 func LinkProfileHomesOfEarlierSessions(state *core.StateState) []LinkedProfileHome {
-	panic("unported: mj-worker-launch/src/local_profile_homes.rs link_profile_homes_of_earlier_sessions")
+	var linked []LinkedProfileHome
+	for session := range state.Sessions.Values() {
+		locator, ok := session.Target.(core.TargetLocatorLocalBare)
+		if !ok {
+			continue
+		}
+		// A harness with a nested home always ran from a per-session root
+		// under the data directory.
+		if session.HarnessKind.NestedHome() {
+			continue
+		}
+		profileHome, ok, err := linkProfileHome(locator.WorkerRoot)
+		switch {
+		case err != nil:
+			slog.Warn(
+				fmt.Sprintf("could not link the staged home of a session an earlier release started: %v", err),
+				"session_id", session.ID,
+			)
+		case ok:
+			slog.Info(
+				"this session's worker was started by an earlier release from the profile "+
+					"home; its staged home now links there until the session is next staged",
+				"session_id", session.ID,
+				"profile_home", profileHome,
+			)
+			linked = append(linked, LinkedProfileHome{
+				SessionID:   session.ID,
+				StagedHome:  core.PathPush(locator.WorkerRoot, "profile"),
+				ProfileHome: profileHome,
+			})
+		}
+	}
+	return linked
 }
 
 // linkProfileHome links `<workerRoot>/profile` to the home the installed
 // worker was started with, when that home is not inside the worker root.
 // Returns the linked profile home; ok is false when nothing was linked.
 func linkProfileHome(workerRoot string) (profileHome string, ok bool, err error) {
-	panic("unported: mj-worker-launch/src/local_profile_homes.rs link_profile_home")
+	stagedHome := core.PathPush(workerRoot, "profile")
+	if _, err := os.Lstat(stagedHome); err == nil {
+		return "", false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", false, rustIOError(err)
+	}
+	installedHome, ok, err := core.InstalledHarnessHome(core.PathPush(workerRoot, "launch.json"))
+	if err != nil || !ok {
+		return "", false, err
+	}
+	if core.PathStartsWith(installedHome, workerRoot) {
+		return "", false, nil
+	}
+	if info, err := os.Stat(installedHome); err != nil || !info.IsDir() {
+		return "", false, nil
+	}
+	if err := linkDirectory(installedHome, stagedHome); err != nil {
+		return "", false, rustIOError(err)
+	}
+	return installedHome, true, nil
 }
 
 // SessionHasAStagedHomeOfItsOwn is whether a session's staged home is a
@@ -205,5 +258,12 @@ func SessionSharesProfileLogin(session *core.SessionRecord, harness core.Harness
 // failed (ok false, after a warning "could not list running processes: no
 // command line was readable").
 func runningProcessArgumentsWithoutPs() (arguments []string, ok bool) {
-	panic("unported: mj-worker-launch/src/local_profile_homes.rs running_process_arguments_without_ps")
+	arguments = processCommandLines()
+	for _, argument := range arguments {
+		if argument != "" {
+			return arguments, true
+		}
+	}
+	slog.Warn("could not list running processes: no command line was readable")
+	return nil, false
 }

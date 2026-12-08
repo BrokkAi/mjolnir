@@ -3,9 +3,18 @@
 package controller
 
 import (
+	"fmt"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func (c *Controller) persistFailedCheckpointStateOrRestore(sessionID string, previous *core.SessionRecord, primary error) error {
-	panic("unported: mj-controller/src/controller/checkpoint/persist.rs Controller::persist_failed_checkpoint_state_or_restore")
+	if err := c.persistSessionState(sessionID); err != nil {
+		return c.restorePriorSessionAfterPersistenceFailure(
+			sessionID,
+			previous,
+			fmt.Errorf("failed to persist the checkpoint rollback state: %v: %w", err, primary),
+		)
+	}
+	return primary
 }

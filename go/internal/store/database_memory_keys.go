@@ -38,6 +38,12 @@ func readPinnedMemoryKeyWith(connection Queryer, sessionID string) (*string, err
 	return &key, nil
 }
 
+// PinSessionMemoryKeyWith pins a session's legacy project-memory key through
+// connection (Rust pin_session_memory_key_with).
+func PinSessionMemoryKeyWith(connection Queryer, sessionID, memoryKey string) error {
+	return pinSessionMemoryKeyWith(connection, sessionID, memoryKey)
+}
+
 func pinSessionMemoryKeyWith(connection Queryer, sessionID, memoryKey string) error {
 	_, err := connection.Exec(`INSERT INTO session_memory_keys(session_id, memory_key) VALUES (?1, ?2)
          ON CONFLICT(session_id) DO UPDATE SET memory_key = excluded.memory_key`, sessionID, memoryKey)

@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Hard-won: post-create credential sync: closed actor channels used to turn a deferred job into a hard failure.
 func TestRelayJobSentToClosedActorIsDeferred(t *testing.T) {
 	commands, receiver := NewMpsc[ActorCommand](1)
 	receiver.Close()

@@ -251,6 +251,14 @@ fn replacement_blockers_agree_with_safe_to_replace() {
             goal_synchronized: true,
             ..ActivityFacts::default()
         },
+        // A closed session is quiet even with a stale barrier flag; the
+        // reasons must agree.
+        ActivityFacts {
+            execution: RelayExecutionState::Closed,
+            checkpoint_barrier: true,
+            goal_synchronized: true,
+            ..ActivityFacts::default()
+        },
     ];
     for facts in &busy_facts {
         for harness in [

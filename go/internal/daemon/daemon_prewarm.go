@@ -21,10 +21,21 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // A host as the receiver sees it: account and connection options, as given.
@@ -35,11 +46,17 @@ import (
 type hostKey = string
 
 func prewarmHostKey(ssh *core.SshTarget) hostKey {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs host_key")
+	var key strings.Builder
+	for _, part := range append([]string{ssh.Destination}, ssh.SSHArgs...) {
+		key.WriteString(strconv.Itoa(len(part)))
+		key.WriteByte(':')
+		key.WriteString(part)
+	}
+	return key.String()
 }
 
 func hostLabel(ssh *core.SshTarget) string {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs host_label")
+	return fmt.Sprintf("%s %s", ssh.Destination, strings.Join(ssh.SSHArgs, " "))
 }
 
 // Delays after the first, second, ... consecutive failure of one host; the
@@ -71,20 +88,66 @@ type ledger struct {
 	running map[hostKey]struct{}
 }
 
+// newLedger is `Ledger::default()`: no host known.
+func newLedger() ledger {
+	return ledger{
+		covered: map[hostKey]coverage{},
+		backoff: map[hostKey]backoff{},
+		running: map[hostKey]struct{}{},
+	}
+}
+
 func (l *ledger) isDue(key hostKey, fingerprint string, generation uint64, now time.Time) bool {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs Ledger::is_due")
+	if _, running := l.running[key]; running {
+		return false
+	}
+	facts := func(f string, g uint64) bool { return f == fingerprint && g == generation }
+	if covered, ok := l.covered[key]; ok && facts(covered.fingerprint, covered.generation) {
+		return false
+	}
+	// A changed fingerprint or generation is new information that ends
+	// the wait.
+	waiting, ok := l.backoff[key]
+	return !(ok && facts(waiting.fingerprint, waiting.generation) && now.Before(waiting.retryAt))
 }
 
 // Record how a prewarm ended. A cancelled one says nothing about the
 // host.
 func (l *ledger) finish(plan *hostPlan, failed bool, cancelled bool, now time.Time) {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs Ledger::finish")
+	delete(l.running, plan.key)
+	if cancelled {
+		return
+	}
+	if failed {
+		attempts := 1
+		if previous, ok := l.backoff[plan.key]; ok && previous.fingerprint == plan.fingerprint && previous.generation == plan.generation {
+			attempts = previous.attempts + 1
+		}
+		delay := retryDelays[min(attempts-1, len(retryDelays)-1)]
+		delete(l.covered, plan.key)
+		l.backoff[plan.key] = backoff{
+			fingerprint: plan.fingerprint,
+			generation:  plan.generation,
+			attempts:    attempts,
+			retryAt:     now.Add(delay),
+		}
+		return
+	}
+	delete(l.backoff, plan.key)
+	l.covered[plan.key] = coverage{fingerprint: plan.fingerprint, generation: plan.generation}
 }
 
 // The soonest moment a waiting host may be tried again. A wait that has
 // already ended is the planner's to act on, not a reason to wake.
 func (l *ledger) nextRetry(now time.Time) (time.Time, bool) {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs Ledger::next_retry")
+	var soonest time.Time
+	found := false
+	for _, waiting := range l.backoff {
+		if waiting.retryAt.After(now) && (!found || waiting.retryAt.Before(soonest)) {
+			soonest, found = waiting.retryAt, true
+		}
+	}
+	return soonest, found
 }
 
 // One host's turn: the session whose record the transfer is staged from, and
@@ -104,7 +167,45 @@ type hostPlan struct {
 // The hosts that run a running, non-reviewer session and are not warm for
 // this fingerprint and generation, or waiting after a failure.
 func planHosts(sessions *core.SnapshotMap[string, core.SessionRecord], reviewers map[string]struct{}, ledger *ledger, fingerprint string, now time.Time, generation func(*core.SshTarget) uint64, locate func(*core.SessionRecord) (core.SshTarget, bool)) []hostPlan {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs plan_hosts")
+	hosts := map[hostKey]hostPlan{}
+	for id, session := range sessions.All() {
+		if _, reviewer := reviewers[id]; session.State != core.SessionStateRunning || reviewer {
+			continue
+		}
+		ssh, located := locate(session)
+		if !located {
+			continue
+		}
+		key := prewarmHostKey(&ssh)
+		if _, planned := hosts[key]; planned {
+			continue
+		}
+		hostGeneration := generation(&ssh)
+		if !ledger.isDue(key, fingerprint, hostGeneration, now) {
+			continue
+		}
+		hosts[key] = hostPlan{
+			key:            key,
+			label:          hostLabel(&ssh),
+			ssh:            ssh,
+			representative: id,
+			fingerprint:    fingerprint,
+			generation:     hostGeneration,
+		}
+	}
+	plans := make([]hostPlan, 0, len(hosts))
+	for _, plan := range hosts {
+		plans = append(plans, plan)
+	}
+	// Rust's BTreeMap visits the tuple keys in order: destination, then the
+	// arguments.
+	slices.SortFunc(plans, func(a, b hostPlan) int {
+		if byDestination := cmp.Compare(a.ssh.Destination, b.ssh.Destination); byDestination != 0 {
+			return byDestination
+		}
+		return slices.Compare(a.ssh.SSHArgs, b.ssh.SSHArgs)
+	})
+	return plans
 }
 
 type hostResult struct {
@@ -121,9 +222,219 @@ type hostResult struct {
 // executor stops on a flag, which the daemon's token sets; the flag's watcher
 // ends with the transfer.
 func prewarmHost(ctx context.Context, plan hostPlan, session core.SessionRecord, config core.Config, profiles []string, token context.Context) hostResult {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs prewarm_host")
+	var stop atomic.Bool
+	finished, finish := context.WithCancel(context.Background())
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-token.Done():
+			stop.Store(true)
+		case <-finished.Done():
+		}
+	}()
+	host := plan.label
+	type profileFailure = struct {
+		V0 string
+		V1 string
+	}
+	// The blocking work ends at the next profile once the flag is set, so the
+	// wait is for work the daemon has already told to stop.
+	failures, joinErr := core.SpawnBlocking(func() []profileFailure {
+		executor := core.NewCancellableProcessExecutor(&stop)
+		var failures []profileFailure
+		for _, profile := range profiles {
+			// Staging a profile copies its trees and may fetch a catalog, work
+			// the process executor cannot interrupt, so a cancelled daemon
+			// stops before the next profile rather than after all of them.
+			if executor.CancellationRequested() {
+				break
+			}
+			// A profile that cannot launch a reviewer has nothing to warm;
+			// readiness reads its files, so it is decided here, off the runtime.
+			candidate, enabled := config.EnabledProfile(profile)
+			if !enabled || candidate.EnsureReady(profile) != nil {
+				continue
+			}
+			outcome, err := workerstaging.PrewarmProfileContent(&config, &session, profile, executor)
+			switch {
+			case err == nil:
+				slog.Info("reviewer profile prewarm finished", "host", host, "profile", profile, "outcome", fmt.Sprintf("%+v", outcome))
+			case executor.CancellationRequested():
+				slog.Debug("reviewer profile prewarm cancelled", "host", host, "profile", profile, "error", errorChainText(err))
+				return failures
+			default:
+				failures = append(failures, profileFailure{profile, errorChainText(err)})
+			}
+		}
+		return failures
+	}).Join(context.Background())
+	if joinErr != nil {
+		failures = []profileFailure{{"", fmt.Sprintf("prewarm task failed: %v", joinErr)}}
+	}
+	finish()
+	<-watcherDone
+	return hostResult{plan: plan, failures: failures, cancelled: token.Err() != nil}
 }
 
 func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinHandle[struct{}] {
-	panic("unported: mj-daemon/src/daemon/prewarm.rs spawn")
+	return core.Spawn(func() struct{} {
+		revisions := state.Revisions()
+		defer revisions.Close()
+		known := newLedger()
+		type failureKey struct {
+			host    hostKey
+			profile string
+		}
+		lastFailures := map[failureKey]string{}
+		tasks := sessionruntime.NewJoinSet[hostResult]()
+		defer func() {
+			tasks.AbortAll()
+			for {
+				if _, joined := tasks.JoinNext(context.Background()); !joined {
+					return
+				}
+			}
+		}()
+		// record is what a finished host changes: the ledger and the notices.
+		record := func(result hostResult) {
+			plan, failures, cancelled := result.plan, result.failures, result.cancelled
+			known.finish(&plan, len(failures) > 0, cancelled, time.Now())
+			if cancelled {
+				return
+			}
+			// A profile that no longer fails may fail again later
+			// with a notice of its own; a clean host has none.
+			for key := range lastFailures {
+				if key.host == plan.key && !slices.ContainsFunc(failures, func(failure struct{ V0, V1 string }) bool { return failure.V0 == key.profile }) {
+					delete(lastFailures, key)
+				}
+			}
+			for _, failure := range failures {
+				profile, failureText := failure.V0, failure.V1
+				slog.Warn("could not prewarm a reviewer profile", "host", plan.label, "profile", profile, "error", failureText)
+				key := failureKey{host: plan.key, profile: profile}
+				if previous, ok := lastFailures[key]; !ok || previous != failureText {
+					state.pushNotice(plan.representative, fmt.Sprintf("Could not prepare reviewer profile %s on %s: %s", profile, plan.label, failureText))
+					lastFailures[key] = failureText
+				}
+			}
+		}
+		for {
+			config := WithConfigOf(state, func(config *core.Config) core.Config { return *config })
+			records := state.sessionRecords()
+			reviewers := withOwner(state, func(owner *runtimeStateOwner) map[string]struct{} {
+				reviewers := map[string]struct{}{}
+				for id, child := range owner.controller().State.Subagents.All() {
+					if child.Kind == core.SubagentKindReviewer {
+						reviewers[id] = struct{}{}
+					}
+				}
+				return reviewers
+			})
+			// Every profile a reviewer may be given: the enabled ones. This
+			// depends on the configuration alone and does no I/O here; a
+			// profile that is not ready is skipped where the work runs, off
+			// the runtime. A configuration change is what makes the set new.
+			var homes, profiles []string
+			for id, profile := range config.EnabledProfiles() {
+				homes = append(homes, fmt.Sprintf("%s=%s", id, profile.Home))
+				profiles = append(profiles, id)
+			}
+			fingerprint := strings.Join(homes, ",")
+			now := time.Now()
+			plans := planHosts(&records, reviewers, &known, fingerprint, now,
+				workerstaging.ProfileUploadGeneration,
+				func(session *core.SessionRecord) (core.SshTarget, bool) {
+					if session.Target == nil {
+						return core.SshTarget{}, false
+					}
+					backend, err := targets.BackendLocator(session.Target, session, &config)
+					if err != nil {
+						return core.SshTarget{}, false
+					}
+					ssh := workerstaging.SharedContentSSH(&backend)
+					if ssh == nil {
+						return core.SshTarget{}, false
+					}
+					return *ssh, true
+				})
+			for _, plan := range plans {
+				session, ok := records.Get(plan.representative)
+				if !ok {
+					continue
+				}
+				known.running[plan.key] = struct{}{}
+				tasks.Spawn(cancellation, func(token context.Context) hostResult {
+					return prewarmHost(token, plan, session, config, profiles, token)
+				})
+			}
+			retryAt, hasRetry := known.nextRetry(now)
+
+			// The tasks, the configuration revisions and the retry timer are
+			// waited on together; each waiter is joined below, and a result a
+			// waiter took is recorded whichever event ended the wait.
+			waitCtx, stopWaiting := context.WithCancel(cancellation)
+			type joinedTask struct {
+				result sessionruntime.JoinResult[hostResult]
+				ok     bool
+			}
+			joining := !tasks.IsEmpty()
+			joinedTasks := make(chan joinedTask, 1)
+			if joining {
+				go func() {
+					result, ok := tasks.JoinNext(waitCtx)
+					joinedTasks <- joinedTask{result: result, ok: ok}
+				}()
+			}
+			changes := make(chan error, 1)
+			go func() { changes <- revisions.Changed(waitCtx) }()
+			var retryTimer *time.Timer
+			var retry <-chan time.Time
+			if hasRetry {
+				// A host that failed is tried again when its wait ends.
+				retryTimer = time.NewTimer(time.Until(retryAt))
+				retry = retryTimer.C
+			}
+			var joinedResult *joinedTask
+			var changed error
+			changedTaken := false
+			joinedTaken := !joining
+			select {
+			case <-cancellation.Done():
+			case result := <-joinedTasks:
+				joinedTaken = true
+				joinedResult = &result
+			case changed = <-changes:
+				changedTaken = true
+			case <-retry:
+			}
+			stopWaiting()
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
+			if !changedTaken {
+				changed = <-changes
+			}
+			if !joinedTaken {
+				result := <-joinedTasks
+				joinedResult = &result
+			}
+			if cancellation.Err() != nil {
+				return struct{}{}
+			}
+			if joinedResult != nil && joinedResult.ok {
+				if joinedResult.result.Err != nil {
+					slog.Error("reviewer prewarm task stopped", "error", joinedResult.result.Err)
+				} else {
+					record(joinedResult.result.Value)
+				}
+			}
+			// The feed's sender is gone: nothing more will be planned. The
+			// other error is the wait this loop ended itself.
+			if errors.Is(changed, sessionruntime.ErrChannelClosed) {
+				return struct{}{}
+			}
+		}
+	})
 }

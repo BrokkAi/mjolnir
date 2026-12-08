@@ -102,8 +102,11 @@ pub fn claude_grant_only_requests(
         .iter()
         .filter(|(id, profile)| {
             !profile.enabled
-                && profile.kind == mj_core::config::HarnessKind::Claude
-                && live_profile_ids.contains(*id)
+                && mj_core::credentials::needs_grant_task(
+                    profile.kind,
+                    profile.enabled,
+                    live_profile_ids.contains(*id),
+                )
         })
         .map(|(id, profile)| QuotaRefreshRequest::for_profile(id, profile, cwd.clone()))
         .collect()
@@ -533,27 +536,29 @@ pub(super) async fn renew_claude_grant_when_due(
         {
             return;
         }
-        let wait = match check {
-            // Applicability follows from the request, so only a changed
-            // batch can alter it.
-            mj_controller::quota::ClaudeGrantCheck::NotApplicable => None,
+        // Applicability follows from the request, so only a changed batch can
+        // alter it. No login or refresh token yet, no readable expiry, a
+        // deferral or a failed renewal: look again after one interval.
+        let state = match check {
+            mj_controller::quota::ClaudeGrantCheck::NotApplicable => {
+                mj_core::credentials::RenewalState::NotApplicable
+            }
             mj_controller::quota::ClaudeGrantCheck::Waiting {
-                due_at_ms: Some(due_at_ms),
+                due_at_ms: Some(at_ms),
             }
             | mj_controller::quota::ClaudeGrantCheck::Renewed {
-                due_at_ms: Some(due_at_ms),
-            } => Some(
-                Duration::from_millis(due_at_ms.saturating_sub(now_ms).max(0) as u64)
-                    .max(CLAUDE_GRANT_MINIMUM_WAIT)
-                    .min(recheck),
-            ),
-            // No login or refresh token yet, no readable expiry, or a failed
-            // renewal: look again after one interval.
-            mj_controller::quota::ClaudeGrantCheck::Waiting { due_at_ms: None }
-            | mj_controller::quota::ClaudeGrantCheck::Renewed { due_at_ms: None }
-            | mj_controller::quota::ClaudeGrantCheck::Deferred
-            | mj_controller::quota::ClaudeGrantCheck::Failed => Some(recheck),
+                due_at_ms: Some(at_ms),
+            } => mj_core::credentials::RenewalState::Due { at_ms },
+            _ => mj_core::credentials::RenewalState::Unscheduled,
         };
+        // The check may have waited for a lock and run an exchange: the wait
+        // is measured from now, not from when the check began.
+        let wait = mj_core::credentials::renewal_wake(
+            state,
+            mj_core::clock::epoch_millis(),
+            recheck,
+            CLAUDE_GRANT_MINIMUM_WAIT,
+        );
         let sleep = async {
             match wait {
                 Some(wait) => tokio::time::sleep(wait).await,

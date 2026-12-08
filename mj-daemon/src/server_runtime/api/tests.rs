@@ -4795,6 +4795,399 @@ async fn send_message_catch_up_accepts_an_accelerated_delivery_without_duplicati
     );
 }
 
+#[tokio::test]
+async fn peer_refusal_keeps_committed_mailbox_route_without_target_actor() {
+    if !isolated_parked_test("peer_refusal_keeps_committed_mailbox_route_without_target_actor") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::PeerEvidence;
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    mj_controller::database::save_session(&parent_record("peer-1", "peer")).unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let (backend, _) = parking_backend(exports, &[], Arc::new(|| {}));
+
+    let delivery = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "message".into(),
+            "peer-refused-route".into(),
+            1,
+            PeerEvidence {
+                mailbox: true,
+                may_have_delivered: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery.via, "mailbox");
+    assert!(
+        mj_controller::database::mailbox_event_exists("session-message-peer-refused-route")
+            .unwrap()
+    );
+    assert!(
+        mj_controller::database::next_startup_delivery("peer-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn subagent_input_peer_refusal_never_bypasses_stopped_recipients() {
+    if !isolated_parked_test("subagent_input_peer_refusal_never_bypasses_stopped_recipients") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::PeerEvidence;
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    child.state = SessionState::Stopped;
+    mj_controller::database::save_suspended_session(&child).unwrap();
+    let mut peer = parent_record("peer-1", "peer");
+    peer.state = SessionState::Stopped;
+    mj_controller::database::save_session(&peer).unwrap();
+    mj_controller::database::save_suspended_session(&peer).unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Stopped, None, true);
+    let (backend, _) = parking_backend(exports, &[], Arc::new(|| {}));
+    let refused = PeerEvidence {
+        mailbox: true,
+        may_have_delivered: false,
+    };
+    assert!(
+        backend
+            .deliver_to_own_child(
+                "child-1".into(),
+                "x".into(),
+                "refused-child".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .deliver_session_message(
+                "parent-1".into(),
+                "peer-1".into(),
+                "x".into(),
+                "refused-peer".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    let accepted = PeerEvidence {
+        mailbox: true,
+        may_have_delivered: true,
+    };
+    let child = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "x".into(),
+            "accepted-child".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(child.via, "mailbox");
+    let peer = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "x".into(),
+            "accepted-peer".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer.via, "mailbox");
+    let child_row = mj_controller::database::mailbox_delivery_state_and_uncertainty(
+        "child-1",
+        "subagent-message-accepted-child",
+    )
+    .unwrap();
+    assert!(child_row.1.is_some(), "{child_row:?}");
+    let peer_row = mj_controller::database::mailbox_delivery_state_and_uncertainty(
+        "peer-1",
+        "session-message-accepted-peer",
+    )
+    .unwrap();
+    assert!(peer_row.1.is_none(), "{peer_row:?}");
+    mj_controller::database::promote_durable_close_kind("peer-1").unwrap();
+    let closed = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "x".into(),
+            "closed-peer".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed.via, "mailbox");
+    assert!(
+        mj_controller::database::mailbox_delivery_state_and_uncertainty(
+            "peer-1",
+            "session-message-closed-peer"
+        )
+        .unwrap()
+        .1
+        .is_some()
+    );
+    let mut destroyed = mj_controller::database::load_session_record("peer-1")
+        .unwrap()
+        .unwrap();
+    destroyed.state = SessionState::DestroyedWithDataLoss;
+    mj_controller::database::save_lifecycle_session(&destroyed).unwrap();
+    let uncertain = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "x".into(),
+            "destroyed-peer".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(uncertain.via, "mailbox");
+    assert!(uncertain.note.unwrap().contains("uncertain"));
+    assert!(
+        !mj_controller::database::mailbox_event_exists("session-message-destroyed-peer").unwrap()
+    );
+    assert!(
+        backend
+            .deliver_session_message(
+                "parent-1".into(),
+                "peer-1".into(),
+                "x".into(),
+                "refused-destroyed".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    let mut destroyed_child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    destroyed_child.state = SessionState::DestroyedWithDataLoss;
+    mj_controller::database::save_lifecycle_session(&destroyed_child).unwrap();
+    let uncertain = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "x".into(),
+            "destroyed-child".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(uncertain.via, "mailbox");
+    assert!(uncertain.note.unwrap().contains("uncertain"));
+    assert!(
+        !mj_controller::database::mailbox_event_exists("subagent-message-refused-child").unwrap()
+    );
+    assert!(
+        !mj_controller::database::mailbox_event_exists("session-message-refused-peer").unwrap()
+    );
+}
+
+#[tokio::test]
+async fn subagent_message_result_reports_destroyed_peer_in_every_order() {
+    if !isolated_parked_test("subagent_message_result_reports_destroyed_peer_in_every_order") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::PeerEvidence;
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let (backend, _) = parking_backend(
+        ParkingExports::with_modern_worker(SessionState::Running, None, true),
+        &[],
+        Arc::new(|| {}),
+    );
+    let accepted = PeerEvidence {
+        mailbox: true,
+        may_have_delivered: true,
+    };
+    let refused = PeerEvidence {
+        mailbox: true,
+        may_have_delivered: false,
+    };
+    for (target, destroy_before, delete_before) in [
+        ("deleted-peer", false, true),
+        ("destroyed-peer", true, false),
+        ("destroyed-later", false, false),
+        ("deleted-later", false, false),
+    ] {
+        let mut peer = parent_record(target, "peer");
+        mj_controller::database::save_session(&peer).unwrap();
+        if delete_before {
+            mj_controller::database::delete_session(target).unwrap();
+        }
+        if destroy_before {
+            peer.state = SessionState::DestroyedWithDataLoss;
+            mj_controller::database::save_lifecycle_session(&peer).unwrap();
+        }
+        let request = format!("{target}-request");
+        let delivery = backend
+            .deliver_session_message(
+                "parent-1".into(),
+                target.into(),
+                "hello".into(),
+                request.clone(),
+                1,
+                accepted,
+            )
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(&delivery).unwrap();
+        assert!(wire.get("uncertain_reason").is_none());
+        let decoded: crate::server::api::SessionMessageResponse =
+            serde_json::from_value(wire).unwrap();
+        assert!(decoded.uncertain_reason.is_none());
+        if target == "destroyed-later" {
+            peer.state = SessionState::DestroyedWithDataLoss;
+            mj_controller::database::save_lifecycle_session(&peer).unwrap();
+        } else if target == "deleted-later" {
+            mj_controller::database::delete_session(target).unwrap();
+        }
+        let result = super::subagent_message_result(delivery, &request)
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "uncertain", "{target}: {result}");
+        assert!(
+            result["note"]
+                .as_str()
+                .unwrap()
+                .contains("do not automatically resend"),
+            "{result}"
+        );
+        assert!(
+            backend
+                .deliver_session_message(
+                    "parent-1".into(),
+                    target.into(),
+                    "hello".into(),
+                    format!("{target}-refused"),
+                    1,
+                    refused
+                )
+                .await
+                .is_err()
+        );
+    }
+    for target in [
+        "abcdef01111111111111111111111111",
+        "abcdef01222222222222222222222222",
+    ] {
+        mj_controller::database::save_session(&parent_record(target, "peer")).unwrap();
+    }
+    assert!(
+        backend
+            .deliver_session_message(
+                "parent-1".into(),
+                "abcdef01".into(),
+                "hello".into(),
+                "ambiguous".into(),
+                1,
+                accepted
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .deliver_session_message(
+                "parent-1".into(),
+                "parent-1".into(),
+                "hello".into(),
+                "self".into(),
+                1,
+                accepted
+            )
+            .await
+            .is_err()
+    );
+    let mut child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    child.state = SessionState::DestroyedWithDataLoss;
+    mj_controller::database::save_lifecycle_session(&child).unwrap();
+    let response = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "hello".into(),
+            "child-destroyed".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    let result = super::subagent_message_result(response, "child-destroyed")
+        .await
+        .unwrap();
+    assert_eq!(result["status"], "uncertain");
+}
+
+#[tokio::test]
+async fn deleted_child_peer_catchup_keeps_original_event_key() {
+    if !isolated_parked_test("deleted_child_peer_catchup_keeps_original_event_key") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("aabbccddeeff00112233445566778899");
+    mj_controller::database::delete_session("aabbccddeeff00112233445566778899").unwrap();
+    assert!(
+        mj_controller::database::load_subagent("aabbccddeeff00112233445566778899")
+            .unwrap()
+            .is_none()
+    );
+    let (backend, _) = parking_backend(
+        ParkingExports::with_modern_worker(SessionState::Running, None, true),
+        &[],
+        Arc::new(|| {}),
+    );
+    let request = mj_core::subagent::SubagentToolRequest {
+        originating_command_id: None,
+        request_id: "deleted-child-request".into(),
+        created_at_ms: 1,
+        action: mj_core::subagent::SubagentToolAction::SendMessage {
+            child_session_id: "aabbccddeeff00112233445566778899".into(),
+            message: "hello".into(),
+        },
+    };
+    let key = mj_core::mailbox::parent_message_event_key(&request.request_id);
+    let response = backend
+        .execute_subagent_tool_durable_with_peer(
+            "parent-1".into(),
+            request,
+            mj_core::mailbox::delivery_machine::PeerEvidence {
+                mailbox: true,
+                may_have_delivered: true,
+            },
+            Some(key.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(!response.result.is_error, "{}", response.result.message);
+    let result: serde_json::Value = serde_json::from_str(&response.result.message).unwrap();
+    assert_eq!(result["status"], "uncertain");
+    assert_eq!(result["event_key"], key);
+    assert_eq!(
+        result["child_session_id"],
+        "aabbccddeeff00112233445566778899"
+    );
+}
+
 /// A peer-accepted send must keep the mailbox route even when the target's
 /// relay protocol is not published yet. Falling back to a turn here would
 /// deliver the same message twice under a different command ID.
@@ -5022,6 +5415,8 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         mailbox_delivery: None,
         turn_id: None,
         managed_child: true,
+        event_key: None,
+        uncertain_reason: None,
     };
     let queued = subagent_message_result(response.clone(), &request.request_id)
         .await
@@ -5245,6 +5640,191 @@ async fn failed_startup_settles_queued_parent_messages_without_attachment() {
     manager.shutdown.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn mailbox_delivery_closed_refusal_rechecks_resume_before_commit() {
+    if !isolated_parked_test("mailbox_delivery_closed_refusal_rechecks_resume_before_commit") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::{self, DeliveryEffect, DeliveryEvent, DeliveryRow};
+    use mj_core::state::move_machine::{CloseKind, RecipientDisposition};
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    for reopen in [false, true] {
+        let id = if reopen {
+            "reopened-peer"
+        } else {
+            "closed-peer"
+        };
+        let mut session = parent_record(id, "peer");
+        session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+            archive_path: "fixture.hel.zip".into(),
+            sha256: "a".repeat(64),
+            created_at: "2026-08-09T12:00:00Z".into(),
+            event_frontier: 1,
+        }));
+        mj_controller::database::save_session(&session).unwrap();
+        let event = mj_core::mailbox::MailboxEvent {
+            key: format!("session-message-{id}"),
+            source: "session_message".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                from: mj_core::mailbox::Sender::Session {
+                    id: "sender".into(),
+                    title: "sender".into(),
+                },
+                text: "hello".into(),
+            },
+        };
+        mj_controller::database::enqueue_mailbox_event(
+            &event.key,
+            id,
+            &serde_json::to_string(&event).unwrap(),
+            true,
+            false,
+        )
+        .unwrap();
+        session.state = SessionState::Stopped;
+        mj_controller::database::save_closed_session_with_close_kind(&session, CloseKind::Close)
+            .unwrap();
+        let mut machine = delivery_machine::recover(
+            id,
+            &[DeliveryRow {
+                key: event.key.clone(),
+            }],
+        );
+        delivery_machine::step(
+            &mut machine,
+            DeliveryEvent::Sweep {
+                attempt_id: "attempt".into(),
+            },
+        );
+        let ready = delivery_machine::step(
+            &mut machine,
+            DeliveryEvent::RecipientReady {
+                state: SessionState::Stopped,
+                disposition: RecipientDisposition::ClosedForGood,
+                refuse_closed: true,
+                failure: "closed".into(),
+            },
+        );
+        assert!(matches!(ready.as_slice(), [DeliveryEffect::Refuse(_)]));
+        if reopen {
+            session.state = SessionState::Running;
+            mj_controller::database::save_resumed_session(&session, None).unwrap();
+        }
+        assert_eq!(
+            crate::daemon::mailbox_delivery::commit_closed_refusal(&mut machine, id, "closed")
+                .await
+                .unwrap(),
+            !reopen
+        );
+        let state = mj_controller::database::mailbox_delivery_state(id, &event.key).unwrap();
+        if reopen {
+            assert_eq!(
+                state,
+                mj_controller::database::MailboxDeliveryState::Pending
+            );
+            assert!(matches!(
+                delivery_machine::step(
+                    &mut machine,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "retry".into()
+                    }
+                )
+                .as_slice(),
+                [DeliveryEffect::PersistRow { .. }]
+            ));
+        } else {
+            assert_eq!(
+                state,
+                mj_controller::database::MailboxDeliveryState::Failed("closed".into())
+            );
+            assert!(
+                delivery_machine::step(
+                    &mut machine,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "retry".into()
+                    }
+                )
+                .is_empty()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn mailbox_delivery_keeps_peer_attempts_pending_for_recoverable_error() {
+    if !isolated_parked_test("mailbox_delivery_keeps_peer_attempts_pending_for_recoverable_error") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let event = |id: &str| mj_core::mailbox::MailboxEvent {
+        key: format!("subagent-message-{id}"),
+        source: "parent".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+            text: "recover".into(),
+        },
+    };
+    let enqueue = |id: &str| {
+        let event = event(id);
+        mj_controller::database::enqueue_peer_mailbox_event(
+            &event.key,
+            "child-1",
+            &serde_json::to_string(&event).unwrap(),
+            true,
+            true,
+            id,
+        )
+        .unwrap();
+    };
+    enqueue("before-error");
+    let mut child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    child.state = SessionState::Error;
+    mj_controller::database::save_lifecycle_session(&child).unwrap();
+    enqueue("after-error");
+    let exports = ParkingExports::with_modern_worker(SessionState::Error, None, true);
+    let remote = mj_controller::session_manager::spawn_remote_session_manager().unwrap();
+    let events = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert_eq!(events.len(), 2);
+    for row in events {
+        crate::daemon::mailbox_delivery::deliver_session_events(
+            exports.clone(),
+            remote.control.clone(),
+            tokio_util::sync::CancellationToken::new(),
+            "child-1".into(),
+            vec![row],
+        )
+        .await;
+    }
+    for id in ["before-error", "after-error"] {
+        let (state, uncertainty) = mj_controller::database::mailbox_delivery_state_and_uncertainty(
+            "child-1",
+            &event(id).key,
+        )
+        .unwrap();
+        assert_eq!(
+            state,
+            mj_controller::database::MailboxDeliveryState::Pending
+        );
+        assert!(uncertainty.is_none());
+        let connection =
+            rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        let has_attempt: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM mailbox_delivery_attempts WHERE event_key=?1)",
+                [&event(id).key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_attempt, "peer attempt must survive the delivery sweep");
+    }
+}
+
 // Hard-won: b0a5dd7c0: daemon replacement forgot mailbox routing for a recovered child create.
 #[tokio::test]
 async fn recovered_child_create_queues_new_messages_before_attachment() {
@@ -5433,12 +6013,26 @@ async fn destroying_preserves_worker_mailbox_acceptance() {
         true,
     )
     .unwrap();
+    assert!(
+        mj_controller::database::begin_mailbox_attempt(
+            &event.key,
+            "worker-receipt",
+            "test-attempt"
+        )
+        .unwrap()
+    );
     let mut child = mj_controller::database::load_session_record("child-1")
         .unwrap()
         .unwrap();
     child.state = SessionState::Destroying;
     mj_controller::database::save_lifecycle_session(&child).unwrap();
-    record_mailbox_receipt(&event.key, "worker-receipt", 42).unwrap();
+    mj_controller::database::mark_mailbox_event_accepted_for_attempt(
+        &event.key,
+        "worker-receipt",
+        42,
+        "test-attempt",
+    )
+    .unwrap();
     assert_eq!(
         mj_controller::database::mailbox_delivery_state("child-1", &event.key).unwrap(),
         mj_controller::database::MailboxDeliveryState::Accepted(42)
@@ -6231,6 +6825,91 @@ async fn resolve_session_target_send_message_fetch_respects_visibility() {
         format!("{ambiguous:#}").contains("ambiguous"),
         "{ambiguous:#}"
     );
+}
+
+#[tokio::test]
+async fn session_message_managed_move_queues_until_source_closes() {
+    const NAME: &str = "session_message_managed_move_queues_until_source_closes";
+    if !isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    const SENDER: &str = "0305d10cd40fb1342e5ad6171d6ae993";
+    const MOVING: &str = "0bf0983d553751026807d97d54857ede";
+    const CLOSING: &str = "11112222333344445555666677778888";
+    mj_controller::database::save_session(&parent_record(SENDER, "sender")).unwrap();
+    store_parent_and_child(MOVING);
+    store_parent_and_child(CLOSING);
+    let mut moving = mj_controller::database::load_session_record(MOVING)
+        .unwrap()
+        .unwrap();
+    moving.state = SessionState::Closing;
+    mj_controller::database::save_session(&moving).unwrap();
+    let mut closing = mj_controller::database::load_session_record(CLOSING)
+        .unwrap()
+        .unwrap();
+    closing.state = SessionState::Closing;
+    mj_controller::database::save_session(&closing).unwrap();
+    let mut move_op =
+        mj_controller::controller::move_session::test_fixtures::source_recovery_operation(&moving);
+    move_op.phase = mj_core::state::MovePhase::Capturing;
+    mj_controller::database::save_move_operation(&move_op).unwrap();
+    let runtime = crate::daemon::tests::test_runtime_state_loading_the_store();
+    assert!(!crate::daemon::tests::test_allows_live_submission(
+        &runtime, MOVING
+    ));
+    let (submitted, _) = mpsc::unbounded_channel();
+    let backend = Arc::new(ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: MOVING.into(),
+            accepted_ordinal: 1,
+            submitted,
+            view: None,
+        })),
+        running_states(),
+        runtime.clone(),
+    ));
+    let send = |request_id: &str, target: &str| mj_core::subagent::SubagentToolRequest {
+        originating_command_id: None,
+        request_id: request_id.into(),
+        created_at_ms: mj_core::clock::epoch_millis(),
+        action: mj_core::subagent::SubagentToolAction::SendMessage {
+            child_session_id: target.into(),
+            message: "peer message".into(),
+        },
+    };
+    let delivered = backend
+        .execute_subagent_tool(SENDER.into(), send("move-peer", MOVING))
+        .await;
+    assert!(!delivered.is_error, "{}", delivered.message);
+    let body: serde_json::Value = serde_json::from_str(&delivered.message).unwrap();
+    assert_eq!(body["note"], super::subagent_input::QUEUED_UNTIL_MOVE_NOTE);
+    assert_eq!(body["via"], "mailbox");
+    let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|row| row.event_key == "session-message-move-peer"
+                && row.target_session_id == MOVING)
+    );
+    let gate = crate::daemon::tests::test_session_gate(&runtime);
+    let hold = gate.acquire_close_kind(MOVING, mj_core::state::move_machine::CloseKind::Close);
+    let refused = backend
+        .execute_subagent_tool(SENDER.into(), send("permanent", MOVING))
+        .await;
+    assert!(
+        refused.is_error && refused.message.contains("child session is closing"),
+        "{}",
+        refused.message
+    );
+    drop(hold);
+    let refused = backend
+        .execute_subagent_tool(SENDER.into(), send("closing", CLOSING))
+        .await;
+    assert!(refused.is_error, "{}", refused.message);
+    assert!(refused.message.contains("Closing"), "{}", refused.message);
+    assert!(!mj_controller::database::mailbox_event_exists("session-message-permanent").unwrap());
+    assert!(!mj_controller::database::mailbox_event_exists("session-message-closing").unwrap());
 }
 
 // Hard-won: #1341: send_message refused a moving session as Closing and dropped the message.
@@ -7042,9 +7721,6 @@ async fn outbox_prunes_pending_messages_for_stopped_children_only() {
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
     store_parent_and_child("child-1");
-    let mut stopped_child = parent_record("child-1", "helper");
-    stopped_child.state = SessionState::Stopped;
-    mj_controller::database::save_session(&stopped_child).unwrap();
     let mut stopped_parent = parent_record("parent-1", "parent");
     stopped_parent.state = SessionState::Stopped;
     mj_controller::database::save_session(&stopped_parent).unwrap();
@@ -7068,9 +7744,12 @@ async fn outbox_prunes_pending_messages_for_stopped_children_only() {
         )
         .unwrap();
     };
-    enqueue("subagent-message-pending", "child-1", "parent", true);
     enqueue("subagent-message-delivered", "child-1", "parent", true);
     record_mailbox_receipt("subagent-message-delivered", "mailbox-delivered", 1).unwrap();
+    let mut stopped_child = parent_record("child-1", "helper");
+    stopped_child.state = SessionState::Stopped;
+    mj_controller::database::save_session(&stopped_child).unwrap();
+    enqueue("subagent-message-pending", "child-1", "parent", true);
     enqueue("api:parent-1:keep-for-resume", "parent-1", "api", false);
 
     assert_eq!(
@@ -10247,6 +10926,7 @@ async fn the_first_question_starts_one_oracle_like_a_spawn_and_a_later_one_asks_
             Some(&prepared),
             None,
             false,
+            None,
         )
         .await;
     assert!(!replay.is_error, "{}", replay.message);
@@ -11222,7 +11902,7 @@ async fn handback_remains_authoritative_when_closing_turn_hits_quota() {
             &mut children,
             vec![ChildObservation {
                 record: Some(record.clone()),
-                parking: false,
+                life: None,
                 active: false,
                 view: Some(view),
             }],
