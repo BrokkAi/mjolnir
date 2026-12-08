@@ -212,8 +212,8 @@ func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []stri
 }
 
 func settleHandbackQuota(snapshot *RelaySnapshot, handback *SubagentHandback) {
-	if recovery := snapshot.Continuation.QuotaRecovery; recovery != nil && recovery.RetryAtMs != nil &&
-		handback.Answers(recovery.CompletedCommandID) {
+	if recovery := snapshot.Continuation.QuotaRecovery; RecordLocalHandback(snapshot, handback, false).ClearQuota &&
+		recovery != nil {
 		// A copy: the previous snapshot may share the pointer.
 		cleared := *recovery
 		cleared.ResetAtMs = nil
@@ -540,10 +540,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	case RelayCommandSetReviewOpen:
 		snapshot.ReviewOpen = command.Open
 	case RelayCommandRecordLocalHandback:
-		recorded := slices.ContainsFunc(snapshot.RecordedHandbacks, func(old SubagentHandback) bool {
-			return ReportAnswers(old.CommandID, command.Handback.CommandID)
-		})
-		if !recorded {
+		if RecordLocalHandback(snapshot, &command.Handback, false).Admission == HandbackAdmissionRecord {
 			snapshot.RecordedHandbacks = append(snapshot.RecordedHandbacks, DeepClone(command.Handback))
 			if len(snapshot.RecordedHandbacks) > 32 {
 				snapshot.RecordedHandbacks = slices.Delete(snapshot.RecordedHandbacks, 0, 1)

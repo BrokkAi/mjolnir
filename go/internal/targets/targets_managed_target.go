@@ -22,7 +22,7 @@ func ManagedTargetSSH(target core.ManagedWorktreeTarget) *core.SshTarget {
 	if !ok {
 		return nil
 	}
-	return &core.SshTarget{Destination: ssh.Destination, SSHArgs: append([]string(nil), ssh.SSHArgs...)}
+	return &core.SshTarget{Destination: ssh.Destination, SSHArgs: append([]string(nil), ssh.SSHArgs...), Os: core.SshHostOsPosix}
 }
 
 func ManagedTargetCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, program string, args []string) core.CommandSpec {

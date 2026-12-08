@@ -106,6 +106,16 @@ func relayProxyPlan(locator *core.TargetsTargetLocator, sessionID string, class 
 	if err != nil {
 		return core.CommandPlan{}, err
 	}
+	if locator.Kind == core.TargetsTargetLocatorSshBare && locator.SSH.Os.IsWindows() {
+		return core.CommandPlan{
+			Description: "reconnect Mjolnir session " + sessionID,
+			Commands: []core.CommandSpec{
+				WindowsWorkerProxyCommand(class, locator.SSH, root).
+					WithPurpose("connect to Mjolnir worker").
+					WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting}),
+			},
+		}, nil
+	}
 	binary := root + "/hel"
 	command := core.LocatorCommand(class, locator, []string{binary, "worker", "proxy", "--root", root}).
 		WithPurpose("connect to Mjolnir worker").

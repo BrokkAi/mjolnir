@@ -90,10 +90,20 @@ func buildWorkerExecutable() (string, error) {
 	}
 	const buildid = "github.com/BrokkAi/mjolnir/go/internal/buildid"
 	executable := filepath.Join(directory, "mj-worker")
-	command := exec.Command("go", "build", "-buildvcs=false", "-overlay", overlay,
-		"-ldflags", fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.workerInputsID=%s'", buildid, revision, buildid, inputs),
-		"-o", executable, "./cmd/mj-worker")
+	ldflags := fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.workerInputsID=%s'", buildid, revision, buildid, inputs)
+	args := []string{"build", "-buildvcs=false", "-overlay", overlay}
+	if os.Getenv("MJ_GO_DEV") == "1" {
+		args = append(args, "-gcflags=all=-N -l -dwarf=false")
+		ldflags = "-w " + ldflags
+	}
+	args = append(args, "-ldflags", ldflags, "-o", executable, "./cmd/mj-worker")
+	command := exec.Command("go", args...)
 	command.Dir = module
+	if os.Getenv("MJ_GO_DEV") == "1" {
+		if _, ok := os.LookupEnv("GOGC"); !ok {
+			command.Env = append(os.Environ(), "GOGC=400")
+		}
+	}
 	if output, err := command.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build the worker: %w\n%s", err, output)
 	}

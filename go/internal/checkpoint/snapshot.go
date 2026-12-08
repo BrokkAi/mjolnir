@@ -2009,18 +2009,131 @@ func recordedOrigin(checkout string, value string) (string, error) {
 			return component.kind == checkpointComponentParentDir
 		}) {
 		// `..` must resolve as Git resolves it, through symlinks, and must not
-		// route through the clone that teardown removes. Spellings without
-		// `..` stay as configured, which keeps pushInsteadOf prefixes intact.
+		// route through the checkout that teardown removes. A spelling outside
+		// the checkout stays as configured so Git's transport and any
+		// insteadOf/pushInsteadOf prefix resolve the same repository at restore.
 		// A path that doesn't exist here is not a local repository (Git may
 		// rewrite it with insteadOf), so it keeps its configured spelling.
-		if canonical, err := core.Canonicalize(resolved); err == nil {
-			if !snapshotValidUTF8(canonical) {
-				return "", errors.New("Git origin is not UTF-8")
+		anchor := checkout
+		if !snapshotIsAbsolute(checkout) {
+			var err error
+			if anchor, err = core.AbsolutePath(checkout); err != nil {
+				return "", err
 			}
-			return redactSnapshotURL(canonical)
+		}
+		if checkpointPathStartsWith(resolved, anchor) {
+			if canonical, err := core.Canonicalize(resolved); err == nil {
+				if !snapshotValidUTF8(canonical) {
+					return "", errors.New("Git origin is not UTF-8")
+				}
+				return redactSnapshotURL(canonical)
+			}
 		}
 	}
 	return redactSnapshotURL(resolved)
+}
+
+// RecordedOrigin is a recorded snapshot origin after resolving which kind of
+// source it names.
+//
+//sumtype:decl
+type RecordedOrigin interface {
+	// URL is the string Git must receive for clone, fetch and transport
+	// probes.
+	URL() string
+	recordedOrigin()
+}
+
+// RecordedOriginNetwork is a network Git URL, passed to Git as written.
+type RecordedOriginNetwork struct{ Value string }
+
+// RecordedOriginLocal is a repository on the target's filesystem.
+type RecordedOriginLocal struct{ Origin LocalRecordedOrigin }
+
+func (RecordedOriginNetwork) recordedOrigin() {}
+func (RecordedOriginLocal) recordedOrigin()   {}
+
+func (o RecordedOriginNetwork) URL() string { return o.Value }
+func (o RecordedOriginLocal) URL() string   { return o.Origin.URL }
+
+// LocalRecordedOrigin is a local origin with two views of the same spelling:
+// the string Git receives (which keeps `..` and file-URL spelling so
+// transport and rewrite rules see what capture recorded) and the path used
+// for direct object probes.
+type LocalRecordedOrigin struct {
+	URL  string
+	Path string
+}
+
+// ResolveRecordedOrigin resolves a recorded origin into the source Git will
+// actually reach.
+//
+// An absolute local path keeps its `.`/`..` spelling, so `git clone`,
+// `git ls-remote` and a later `git fetch` resolve symlinks exactly as Git
+// does. A relative legacy origin is anchored lexically at `checkout`: the
+// checkout does not exist yet during a staging restore, and verification has
+// always interpreted those spellings that way. File URLs keep their spelling
+// as well; their filesystem path is decoded here without URL dot-segment
+// normalization, which would disagree with Git (for example
+// `file:///srv/session/../origin.git` resolves through a `session` symlink).
+func ResolveRecordedOrigin(origin string, checkout string) (RecordedOrigin, error) {
+	if core.ValidateNetworkURL(origin) == nil {
+		return RecordedOriginNetwork{Value: origin}, nil
+	}
+	if len(origin) >= 5 && strings.EqualFold(origin[:5], "file:") {
+		path, err := fileURLPath(origin)
+		if err != nil {
+			return nil, err
+		}
+		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: path}}, nil
+	}
+	if core.IsAbsoluteOnHostOrTarget(origin) {
+		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: origin}}, nil
+	}
+	if relativeLocalRemote(origin) {
+		// Generations published before absolute recording stored a path
+		// relative to the checkout. The checkout does not exist yet while a
+		// staging clone is restored, so anchor it lexically at the final
+		// location; verification has always interpreted these spellings this
+		// way. New generations record an absolute path and keep their `..`.
+		url := core.Text(core.Normalize(core.Join(checkout, origin)))
+		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: url, Path: url}}, nil
+	}
+	if err := core.ValidateNetworkURL(origin); err != nil {
+		return nil, err
+	}
+	panic("network URL validation either accepts or refuses an origin")
+}
+
+// fileURLPath is the filesystem path a `file://` URL names, keeping dot
+// segments and the percent-decoding Git applies. A single-slash `file:`
+// spelling is not a local URL to Git (it becomes an scp-like `file:` host),
+// so only `file://` is read.
+func fileURLPath(origin string) (string, error) {
+	if len(origin) < 7 || (len(origin) > 7 && !utf8.RuneStart(origin[7])) {
+		return "", errors.New("a local Git file URL must use file://")
+	}
+	rest := origin[7:]
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return "", errors.New("a local Git file URL must contain an absolute path")
+	}
+	host, encoded := rest[:slash], rest[slash:]
+	decodedBytes := snapshotPercentDecode(encoded)
+	if !utf8.Valid(decodedBytes) {
+		return "", errors.New("a local Git file URL path is not UTF-8")
+	}
+	decoded := string(decodedBytes)
+	if runtime.GOOS == "windows" {
+		if strings.HasPrefix(decoded, "/") && len(decoded) > 2 &&
+			(decoded[1] >= 'a' && decoded[1] <= 'z' || decoded[1] >= 'A' && decoded[1] <= 'Z') && decoded[2] == ':' {
+			return decoded[1:], nil
+		}
+		if host != "" && !strings.EqualFold(host, "localhost") {
+			return "//" + host + decoded, nil
+		}
+	}
+	return decoded, nil
 }
 
 // resolveSubmoduleURL resolves .gitmodules URLs against the only remote
@@ -5446,16 +5559,34 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 // initialization, baseline history and publication. On failure it discards
 // this staging clone; restore never reconciles old state.
 func RestoreWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string) ([]string, error) {
+	return RestoreWorkspaceSnapshotAt(runner, snapshot, destination, destination)
+}
+
+// RestoreWorkspaceSnapshotAt is RestoreWorkspaceSnapshot for a caller that
+// restores into a staging directory and later publishes it at another path.
+// originBase anchors a relative recorded origin at the checkout's final
+// location, so the seed, restore fetch and later fetches resolve the same
+// repository.
+func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string) ([]string, error) {
 	metadata := snapshot.Metadata
+	var recorded RecordedOrigin
+	if metadata.OriginURL != nil {
+		var err error
+		recorded, err = ResolveRecordedOrigin(*metadata.OriginURL, originBase)
+		if err != nil {
+			return nil, fmt.Errorf("resolve snapshot origin %s against %s: %w",
+				core.RustDebugString(*metadata.OriginURL), originBase, err)
+		}
+	}
 	if metadata.HistoryCutoff {
-		if metadata.OriginURL != nil {
+		if recorded != nil {
 			return nil, errors.New("history-cutoff snapshot must not record an origin")
 		}
 	} else {
-		if metadata.OriginURL == nil {
+		if recorded == nil {
 			return nil, errors.New("snapshot is in-place-only; resume its raw checkout without restoring Git state")
 		}
-		origin := *metadata.OriginURL
+		origin := recorded.URL()
 		// Capture saved origin with credentials redacted; the seed keeps its
 		// URL as configured. Compare both redacted, so an unchanged origin
 		// keeps the seed's credentialed URL and its push settings.
@@ -5518,8 +5649,8 @@ func RestoreWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapsho
 		}
 	} else if err := fetchPrerequisites(runner, destination, metadata.Prerequisites); err != nil {
 		origin := ""
-		if metadata.OriginURL != nil {
-			origin = *metadata.OriginURL
+		if recorded != nil {
+			origin = recorded.URL()
 		}
 		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
 	}

@@ -146,6 +146,17 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 				WithPurpose("stop the remote worker and remove its exact host-bare state")
 		})
 	case core.TargetsTargetLocatorSshBare:
+		if locator.SSH.Os.IsWindows() {
+			// The private workspace, worker root and profile home only: the
+			// attached repository of a direct checkout is never named here.
+			command = ControlCommandFromCommandSpec(WindowsCleanupCommand(
+				locator.SSH,
+				sessionWorkerRoot,
+				[]string{locator.Workspace, sessionWorkerRoot, sessionProfileRoot(locator, sessionID)},
+				stopped == nil,
+			))
+			break
+		}
 		// Same ordering constraint as the local bare target: stop the daemon
 		// before deleting the root it keeps writing to.
 		script := stopScript().MapScript(func(kill string) string {
@@ -243,6 +254,9 @@ func BorrowedWorkerCleanupPlan(locator *core.TargetsTargetLocator, childSessionI
 
 func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof) (WorkerControlPlan, error) {
 	if err := core.VerifyLocator(locator, childSessionID); err != nil {
+		return WorkerControlPlan{}, err
+	}
+	if err := EnsureNotWindows(locator, "cleaning up a sub-agent worker"); err != nil {
 		return WorkerControlPlan{}, err
 	}
 	workerRoot, err := core.WorkerRoot(locator, childSessionID)

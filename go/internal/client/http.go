@@ -18,11 +18,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -470,7 +473,33 @@ func (r *httpRequest) build(ctx context.Context, endpoint *endpointState) (*http
 		request.Header.Set("Content-Type", r.contentType)
 	}
 	endpoint.authorize(request)
+	if value, ok := sshAuthSockHeader(); ok {
+		request.Header.Set(SSHAuthSockHeader, value)
+	}
 	return request, nil
+}
+
+// SSHAuthSockHeader carries the ssh-agent socket this client's login session
+// is using, sent with every API request so a running daemon can reach an
+// agent that started after it did. The daemon ignores a path that is not a
+// live socket on its own host.
+const SSHAuthSockHeader = "x-mj-ssh-auth-sock"
+
+// sshAuthSockHeader is the header value for this process's agent socket, when
+// it has one that can legally travel in a header. The daemon checks whether
+// the path is live.
+func sshAuthSockHeader() (string, bool) {
+	value, ok := os.LookupEnv("SSH_AUTH_SOCK")
+	if !ok || value == "" || !filepath.IsAbs(value) || !utf8.ValidString(value) {
+		return "", false
+	}
+	// `HeaderValue::from_str`: every byte is visible or a tab, and never DEL.
+	for index := 0; index < len(value); index++ {
+		if b := value[index]; (b < 32 && b != '\t') || b == 127 {
+			return "", false
+		}
+	}
+	return value, true
 }
 
 // httpUserAgentTransport names this client on every request, as reqwest's

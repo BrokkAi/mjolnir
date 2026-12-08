@@ -587,15 +587,11 @@ func TestStandardNotificationsHeightDoesNotDependOnCards(t *testing.T) {
 		}
 		(*details)["session-1"].lastAgentMessage = &text
 	}
-	noCards := dashboardWithSession(runningSession())
-	empty := geometry(noCards, plainChat())
-
 	oneLine := dashboardWithSession(runningSession())
 	serveAttention(oneLine, []string{"session-1"}, core.SessionAttentionNeedsInput)
 	message(oneLine, "Ship it?")
-	if got := geometry(oneLine, plainChat()); got != empty {
-		t.Fatalf("one-line card %+v, no cards %+v", got, empty)
-	}
+	// An empty pane is drawn minimized, so the one-line card is the baseline.
+	empty := geometry(oneLine, plainChat())
 
 	long := dashboardWithSession(runningSession())
 	serveAttention(long, []string{"session-1"}, core.SessionAttentionNeedsInput)
