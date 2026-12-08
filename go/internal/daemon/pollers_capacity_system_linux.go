@@ -65,7 +65,7 @@ func cpuPercentBetween(before, after cpuTimes) uint8 {
 	if total == 0 {
 		return 0
 	}
-	percent := float64(work) / float64(total) * 100
+	percent := float64(float64(work) / float64(total) * 100)
 	return uint8(min(max(roundHalfAwayFromZero(percent), 0), 100))
 }
 
