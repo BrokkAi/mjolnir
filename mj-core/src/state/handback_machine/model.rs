@@ -1280,7 +1280,14 @@ impl Model for HandbackModel {
                 } else {
                     ReportFact::Told
                 };
-                let parent_wait = s.pending || !s.parent_turn_ended;
+                let parent_wait = !super::park_gate_model::parent_ended(
+                    !s.pending,
+                    s.parent_turn_started,
+                    !s.parent_turn_started,
+                    s.parent_turn_ended,
+                    !s.parent_turn_ended,
+                    false,
+                );
                 let image = ChildFinishImage {
                     report_fact: Some(
                         if self.mutant == Mutant::ParkPending && report == ReportFact::Awaiting {
@@ -1295,7 +1302,7 @@ impl Model for HandbackModel {
                 if !settle_child_step(&image).contains(&ChildEffect::Park) {
                     return None;
                 }
-                n.park_unsafe = !s.marked || parent_wait;
+                n.park_unsafe = !s.marked || !s.parent_turn_started || !s.parent_turn_ended;
                 n.parked = true;
             }
             Action::LoadStaleNotice => n.stale_loaded = true,

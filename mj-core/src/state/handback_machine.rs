@@ -420,6 +420,8 @@ mod fault_budget;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
+mod park_gate_model;
+#[cfg(test)]
 mod stale_notice_model;
 
 #[cfg(test)]
