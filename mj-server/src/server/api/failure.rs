@@ -15,6 +15,12 @@ pub struct ApiFailure {
 }
 
 impl ApiFailure {
+    pub(in crate::server) fn internal(message: impl Into<String>) -> Self {
+        let message = message.into();
+        tracing::warn!(status = 500, error = %message, "HTTP API internal error");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
+
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
@@ -90,7 +96,7 @@ impl From<anyhow::Error> for ApiFailure {
             }
             .with_code(refusal.code());
         }
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}"))
+        Self::internal(format!("{error:#}"))
     }
 }
 

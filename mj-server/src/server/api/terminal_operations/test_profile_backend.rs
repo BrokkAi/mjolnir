@@ -131,7 +131,12 @@ impl TerminalOperations for ProfileBackend {
         session_id: String,
         request: SuspendConsent,
     ) -> BoxFuture<'static, AnyResult<()>> {
-        unimplemented!()
+        Box::pin(async move {
+            if session_id == "refused" {
+                return Err(mj_core::refusal::Refusal::precondition("suspend refused").into());
+            }
+            Err(anyhow::anyhow!("not a directory").context("list structural Git state"))
+        })
     }
     fn terminal_restart_session_with_ack(
         self: Arc<Self>,

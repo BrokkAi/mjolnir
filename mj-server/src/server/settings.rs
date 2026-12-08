@@ -277,7 +277,7 @@ pub(super) async fn render_settings_page(
         })
     })
     .await
-    .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| ApiError::from(super::api::ApiFailure::internal(error.to_string())))?
     .map(Json)
 }
 
@@ -339,7 +339,7 @@ pub(super) async fn edit_settings(
         }
     })
     .await
-    .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| ApiError::from(super::api::ApiFailure::internal(error.to_string())))?
     .map(Json)
 }
 
@@ -585,7 +585,7 @@ async fn save_draft_settings(
         Ok(document(&saved.with_local_targets(), &page, &capabilities))
     })
     .await
-    .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| ApiError::from(super::api::ApiFailure::internal(error.to_string())))?
 }
 
 /// VAPID public material only; the private key never leaves the data directory.

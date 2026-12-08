@@ -744,12 +744,7 @@ pub(super) async fn wiki_sync_request(
     backend(&state)?
         .wiki_sync_request()
         .map(Json)
-        .map_err(|error| {
-            ApiFailure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("session history sync failed: {error:#}"),
-            )
-        })
+        .map_err(|error| ApiFailure::internal(format!("session history sync failed: {error:#}")))
 }
 
 #[derive(Deserialize)]
@@ -769,7 +764,7 @@ pub(super) async fn wiki_sync_watch(
         biased;
         () = state.shutdown.cancelled() => Err(ApiFailure::shutdown(&state)),
         result = backend.wiki_sync_watch(query.epoch, query.after) => result.map(Json)
-            .map_err(|error| ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("session history sync watch failed: {error:#}"))),
+            .map_err(|error| ApiFailure::internal(format!("session history sync watch failed: {error:#}"))),
     }
 }
 
@@ -786,10 +781,7 @@ pub(super) async fn wiki_search(
         .wiki_search(query.q.unwrap_or_default(), limit)
         .await
         .map_err(|error| {
-            ApiFailure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("session history search failed: {error:#}"),
-            )
+            ApiFailure::internal(format!("session history search failed: {error:#}"))
         })?;
     Ok(Json(page))
 }
