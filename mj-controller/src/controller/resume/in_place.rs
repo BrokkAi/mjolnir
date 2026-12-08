@@ -255,11 +255,6 @@ impl Controller {
                 ))));
             }
 
-            // Pending re-offers are safe if the restore later fails: workers dedupe keys.
-            if let Some((mailbox, ordinal)) = &mirror_mailbox {
-                crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *ordinal)?;
-            }
-
             // One record transition, and the crash boundary of the whole swap:
             // before it, recovery finishes the interrupted close; after it,
             // recovery stops the partial worker and records a retryable error. The
@@ -349,6 +344,7 @@ impl Controller {
                         move_transfer: None,
                         utility_handoff,
                         projection_build,
+                        mirror_mailbox: mirror_mailbox.as_ref(),
                         resume_notices,
                         include_in_place_subagents,
                         // EC2-only, and in-place eligibility requires unchanged

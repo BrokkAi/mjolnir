@@ -15,8 +15,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use mj_core::config::{CLAUDE_KEYCHAIN_SERVICE, HarnessKind};
 use mj_core::credentials::{
-    CredentialInstall, CredentialSnapshot, CredentialWriteGuard, canonical_login_is_replaced_by,
-    validate_credential_payload,
+    CredentialInstall, CredentialSnapshot, CredentialWriteGuard, InstallOutcome, InstallPolicy,
+    install_outcome, validate_credential_payload,
 };
 
 use crate::harness_auth::{KeychainLogin, claude_keychain_account, read_claude_keychain_login};
@@ -106,7 +106,13 @@ pub async fn install_keychain_login_if_newer(
             }
         };
         let incoming = CredentialSnapshot::of(kind, &bytes);
-        if !canonical_login_is_replaced_by(kind, (&snapshot, &current), (&incoming, &bytes)) {
+        if install_outcome(
+            InstallPolicy::Canonical,
+            kind,
+            (&snapshot, &current),
+            (&incoming, &bytes),
+        ) == InstallOutcome::Keep
+        {
             return Ok(CredentialInstall {
                 snapshot,
                 installed: false,

@@ -15,10 +15,18 @@
 //! never enter the durable event stream or a checkpoint archive. Fingerprints
 //! and freshness timestamps are not secret and may appear in logs.
 
+pub mod custody_machine;
 mod locking;
+mod refresh_machine;
 pub use locking::{
     CLAUDE_REFRESH_LOCK_WAIT, CredentialInstall, CredentialWriteGuard,
-    canonical_login_is_replaced_by, install_credentials_if_newer, install_session_credentials,
+    install_credentials_if_newer, install_session_credentials,
+};
+pub use refresh_machine::{
+    Admission, CLAUDE_GRANT_REFRESH_LEAD, DeferReason, GrantFacts, InstallOutcome, InstallPolicy,
+    LockSpec, LockStep, LockWait, NativeLocking, RefreshDecision, RefreshRule, Refusal,
+    RenewalState, exchange_renewed, install_outcome, lock_slot, needs_grant_task, refresh_decision,
+    refresh_due_at, renewal_wake,
 };
 
 use crate::hex::lower_hex;
