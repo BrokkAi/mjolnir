@@ -328,11 +328,19 @@ type watchState[T any] struct {
 	// senderClosed is set by WatchSender.Close.
 	senderClosed bool
 	receivers    int
-	// noReceivers is closed when the last receiver is dropped, and replaced
-	// by an open channel when a new receiver subscribes after that
-	// (tokio's `Sender::closed` completes again for each such lapse).
+	// noReceivers is closed when the last receiver is dropped, and made anew
+	// when a receiver subscribes after that.
 	noReceivers       chan struct{}
 	noReceiversClosed bool
+}
+
+// receiverAdded counts a new receiver. Call it with the state locked.
+func (st *watchState[T]) receiverAdded() {
+	if st.receivers == 0 && st.noReceiversClosed {
+		st.noReceivers = make(chan struct{})
+		st.noReceiversClosed = false
+	}
+	st.receivers++
 }
 
 // NewWatch is `watch::channel(initial)`.
@@ -347,11 +355,7 @@ func (s *WatchSender[T]) Subscribe() *WatchReceiver[T] {
 	st := s.state
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.noReceiversClosed {
-		st.noReceivers = make(chan struct{})
-		st.noReceiversClosed = false
-	}
-	st.receivers++
+	st.receiverAdded()
 	return &WatchReceiver[T]{state: st, seen: st.version}
 }
 
@@ -515,7 +519,7 @@ func (r *WatchReceiver[T]) SameChannel(other *WatchReceiver[T]) bool {
 func (r *WatchReceiver[T]) Clone() *WatchReceiver[T] {
 	r.state.mu.Lock()
 	defer r.state.mu.Unlock()
-	r.state.receivers++
+	r.state.receiverAdded()
 	return &WatchReceiver[T]{state: r.state, seen: r.seen}
 }
 
@@ -530,8 +534,8 @@ func (r *WatchReceiver[T]) Close() {
 	r.dropped = true
 	st.receivers--
 	if st.receivers == 0 && !st.noReceiversClosed {
-		close(st.noReceivers)
 		st.noReceiversClosed = true
+		close(st.noReceivers)
 	}
 }
 
