@@ -534,7 +534,13 @@ For Codex, the archive includes the primary thread and child-agent results surfa
 
 ## Import a native harness session
 
-The `prefix+g` picker also has an Import view for sessions created outside Mjolnir. Native sessions from five of the seven supported harnesses can be imported as suspended Mjolnir sessions and then resumed on a configured target; OpenCode keeps its sessions in a SQLite database, so they cannot be imported yet, and DSH sessions cannot be imported yet either. Muse imports retain their native session IDs and support workspace relocation. Muse accepts one workspace root.
+The `prefix+g` picker also has an Import view for sessions created outside
+Mjolnir. Import supports Codex rollout sessions, Claude Code, Kimi Code, Grok
+Build, Muse Code, OpenCode SQLite sessions, DSH dsh-acp records, and
+Antigravity CLI conversations. OpenCode sessions must have migrated to SQLite;
+DSH CLI store records and Antigravity IDE sessions are not importable. Muse
+imports retain their native session IDs and support workspace relocation. Muse
+accepts one workspace root.
 
 The Import view and `mj import` read the home of each enabled profile. A session Mjolnir runs writes its native history into its own staged home instead, on this machine as on every other target, so it never appears in the Import view, and your harness's own resume command, such as `codex resume` or `claude --resume`, does not list it either. Find it on the **Mjolnir** or **Archived** tab. See [Native session history](/profiles/#native-session-history).
 
@@ -589,12 +595,9 @@ sync progress; the current query runs again when its requested pass finishes.
 In the terminal dialog, `/` or a click moves the keyboard focus to search.
 What is stored is the conversation: the prompts,
 the agent's replies, the titles of the tool calls, the session title, and the
-project directory. Native sessions from every enabled profile home that
-Mjolnir can read are indexed too, including Kimi Code, Grok Build, Muse and
-DSH, under the tool names `kimi-code`, `grok-build`, `muse` and `dsh`.
-OpenCode's SQLite store is indexed in Session History. DSH native histories
-and dsh-acp session records are searchable, but DSH sessions cannot yet be
-imported for resume. Each Mjolnir instance indexes only its
+project directory. Native histories for Codex, Claude Code, Kimi Code, Grok
+Build, Muse Code, OpenCode, DSH, and Antigravity are indexed when Mjolnir can
+read their native stores. Each Mjolnir instance indexes only its
 own sessions, and all of them share the tool name `mjolnir`, so one search
 covers every instance:
 
