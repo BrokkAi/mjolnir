@@ -22,12 +22,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-// Rust: `Controller::ensure_supported_on_windows_target(&selection.session_id,
-// selection.target_template_id.as_deref(), "move")` opens both functions
-// below. It refuses a session or a destination whose SSH host is Windows.
-// `core.SshConnection` carries no host OS yet, so no Go target can be a
-// Windows host and the check cannot refuse anything; it is left out until
-// core ports `SshHostOs` (the resume and checkpoint ports leave it out too).
+// Rust at 1087a9799 has no Windows-target check here: the later
+// `ensure_supported_on_windows_target` call that opens this function and
+// MoveSessionManagedControlledWithAdmission arrived with Windows bare-SSH
+// support after the pinned commit.
 func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	source := c.State.Sessions.GetShared(selection.SessionID)
@@ -502,8 +500,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 
 // Publish acceptance only after the existing Move intent is committed.
 //
-// Rust: `ensure_supported_on_windows_target` opens this function too; see
-// PrepareMoveSessionControlled for why the Go port leaves it out.
+// Rust at 1087a9799 has no Windows-target check here either (see
+// PrepareMoveSessionControlled).
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
