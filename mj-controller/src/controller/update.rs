@@ -24,7 +24,7 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use mj_core::config::{DaemonConfig, DaemonRuntime, config_path};
+use mj_core::config::{DaemonConfig, DaemonRuntime, Implementation, config_path};
 use mj_core::github_rate_limit::github_rate_limit_retry_at;
 
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/BrokkAi/mjolnir/releases/latest";
@@ -41,6 +41,10 @@ const NPM_MANAGED_ENV: &str = "MJOLNIR_MANAGED_BY_NPM";
 const NPX_MANAGED_ENV: &str = "MJOLNIR_MANAGED_BY_NPX";
 const HOMEBREW_MANAGED_ENV: &str = "MJOLNIR_MANAGED_BY_HOMEBREW";
 const NO_UPDATE_CHECK_ENV: &str = "MJOLNIR_NO_UPDATE_CHECK";
+/// The build this binary is. The Go port's copy of this module says `Go`.
+const RUNNING_IMPLEMENTATION: Implementation = Implementation::Rust;
+const INSTALL_SCRIPT_URL: &str =
+    "https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh";
 
 /// The endpoints a channel consults, grouped so loopback tests can point
 /// every fetch at a local server instead of the real registries.
@@ -281,13 +285,17 @@ fn cargo_source_matches(source: &str, package: &str, version: Option<&str>) -> b
 struct UpdateInfo {
     version: Version,
     tag: String,
+    /// The build the archive holds: the running one for an upgrade, the
+    /// other one for a switch.
+    implementation: Implementation,
     asset: ReleaseAsset,
     checksum_asset: ReleaseAsset,
 }
 
 /// What a channel reports. `Managed` upgrades delegate to the package
 /// manager; `Direct` upgrades replace the running binary from the release
-/// archive.
+/// archive. `Switch` installs the other build because Settings ask for it,
+/// and `SwitchUnavailable` says why that cannot happen yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AvailableUpdate {
     Managed {
@@ -295,6 +303,8 @@ enum AvailableUpdate {
         method: InstallMethod,
     },
     Direct(UpdateInfo),
+    Switch(UpdateInfo),
+    SwitchUnavailable(String),
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -322,11 +332,15 @@ struct Platform {
     rust_target: String,
 }
 
-/// Fetches the newest release the running install's channel publishes, or
-/// `None` when the channel is not ahead of the running version.
+/// Fetches what the running install's channel offers: the newest release of
+/// the `wanted` build when that is not the `running` one and the channel can
+/// install it, otherwise an upgrade of the running build, or `None` when the
+/// channel is not ahead of the running version.
 async fn latest_update(
     sources: &UpdateSources,
     method: &InstallMethod,
+    running: Implementation,
+    wanted: Implementation,
 ) -> Result<Option<AvailableUpdate>> {
     let current = parse_version(env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("parse current version {}", env!("CARGO_PKG_VERSION")))?;
@@ -334,15 +348,121 @@ async fn latest_update(
         let release = fetch_latest_release(sources)
             .await
             .context("fetch latest mj release")?;
-        return update_info_from_release(&release, &current, &current_platform()?)
-            .map(|update| update.map(AvailableUpdate::Direct));
+        return update_from_release(&release, &current, &current_platform()?, running, wanted);
     }
 
     let latest = fetch_latest_managed_version(sources, method).await?;
-    Ok((latest > current).then(|| AvailableUpdate::Managed {
-        version: latest,
-        method: method.clone(),
+    if latest > current {
+        return Ok(Some(AvailableUpdate::Managed {
+            version: latest,
+            method: method.clone(),
+        }));
+    }
+    Ok((wanted != running).then(|| {
+        AvailableUpdate::SwitchUnavailable(managed_switch_notice(running, wanted, method))
     }))
+}
+
+/// Why a package-manager install cannot switch builds, and how to get the
+/// other one. npm and Homebrew own their files, so mj never replaces them.
+fn managed_switch_notice(
+    running: Implementation,
+    wanted: Implementation,
+    method: &InstallMethod,
+) -> String {
+    format!(
+        "Settings ask for the {} build, but this mj came from {}, which installs only the {} build. \
+         Install the {} build with: curl -fsSL {INSTALL_SCRIPT_URL} | MJOLNIR_IMPLEMENTATION={} bash",
+        wanted.label(),
+        method.channel_name(),
+        running.label(),
+        wanted.label(),
+        implementation_key(wanted),
+    )
+}
+
+/// The line printed before a switch downloads anything.
+fn switch_announcement(
+    update: &UpdateInfo,
+    running: Implementation,
+    current_version: &str,
+) -> String {
+    format!(
+        "mj: Settings ask for the {} build; replacing mj {current_version} ({}) with mj {} ({}).",
+        update.implementation.label(),
+        running.label(),
+        update.version,
+        update.implementation.label(),
+    )
+}
+
+/// What a direct install does with the newest release: switch to the
+/// `wanted` build when Settings ask for the other one and the release
+/// carries it, otherwise upgrade the running build. A switch never goes to
+/// an older release: that would downgrade the daemon and store.
+fn update_from_release(
+    release: &GitHubRelease,
+    current: &Version,
+    platform: &Platform,
+    running: Implementation,
+    wanted: Implementation,
+) -> Result<Option<AvailableUpdate>> {
+    let mut unavailable = None;
+    if wanted != running {
+        let latest = parse_version(&release.tag_name)
+            .with_context(|| format!("parse release tag {}", release.tag_name))?;
+        let staying = format!("mj {current} stays on the {} build", running.label());
+        if release_archive_name(wanted, &release.tag_name, platform).is_none() {
+            unavailable = Some(format!(
+                "Settings ask for the {} build, which is not published for {}/{}; {staying}.",
+                wanted.label(),
+                platform.os_family,
+                platform.arch
+            ));
+        } else if latest < *current {
+            unavailable = Some(format!(
+                "Settings ask for the {} build, but the newest release ({}) is older than this mj; {staying}.",
+                wanted.label(),
+                release.tag_name
+            ));
+        } else {
+            match release_archive(release, wanted, platform)? {
+                Some((asset, checksum_asset)) => {
+                    return Ok(Some(AvailableUpdate::Switch(UpdateInfo {
+                        version: latest,
+                        tag: release.tag_name.clone(),
+                        implementation: wanted,
+                        asset,
+                        checksum_asset,
+                    })));
+                }
+                None => {
+                    unavailable = Some(format!(
+                        "Settings ask for the {} build, but release {} has none for {}/{}; {staying} until a release does.",
+                        wanted.label(),
+                        release.tag_name,
+                        platform.os_family,
+                        platform.arch
+                    ));
+                }
+            }
+        }
+    }
+    // Upgrading the running build meanwhile keeps it current; the restarted
+    // build asks again and reports why the switch is still waiting.
+    match update_info_from_release(release, current, platform, running)? {
+        Some(update) => Ok(Some(AvailableUpdate::Direct(update))),
+        None => Ok(unavailable.map(AvailableUpdate::SwitchUnavailable)),
+    }
+}
+
+/// The value of `advanced.implementation` that asks for `implementation`,
+/// which is also what `install.sh` reads from `MJOLNIR_IMPLEMENTATION`.
+fn implementation_key(implementation: Implementation) -> &'static str {
+    match implementation {
+        Implementation::Rust => "rust",
+        Implementation::Go => "go",
+    }
 }
 
 async fn fetch_latest_release(sources: &UpdateSources) -> Result<GitHubRelease> {
@@ -499,63 +619,107 @@ fn update_info_from_release(
     release: &GitHubRelease,
     current: &Version,
     platform: &Platform,
+    running: Implementation,
 ) -> Result<Option<UpdateInfo>> {
     let latest = parse_version(&release.tag_name)
         .with_context(|| format!("parse release tag {}", release.tag_name))?;
     if latest <= *current {
         return Ok(None);
     }
-
-    let asset = select_mj_asset(&release.assets, platform)
-        .with_context(|| format!("find mj asset for {}/{}", platform.os_family, platform.arch))?;
-    let checksum_name = format!("{}.sha256", asset.name);
-    let checksum_asset = release
-        .assets
-        .iter()
-        .find(|candidate| candidate.name == checksum_name)
-        .cloned()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "release {} is missing required checksum asset {}",
-                release.tag_name,
-                checksum_name
-            )
-        })?;
-
+    let Some((asset, checksum_asset)) = release_archive(release, running, platform)? else {
+        // The Go build is published for fewer platforms, and a release can
+        // leave it out when it failed its checks. Nothing newer of this
+        // build exists, which is not an error.
+        tracing::info!(
+            release = release.tag_name,
+            os = platform.os_family,
+            arch = platform.arch,
+            "the newest release has no {} build for this platform",
+            running.label()
+        );
+        return Ok(None);
+    };
     Ok(Some(UpdateInfo {
         version: latest,
         tag: release.tag_name.clone(),
+        implementation: running,
         asset,
         checksum_asset,
     }))
 }
 
-fn select_mj_asset(assets: &[ReleaseAsset], platform: &Platform) -> Result<ReleaseAsset> {
-    let target_suffix = format!(
-        "-{}{}",
-        platform.rust_target,
-        platform_archive_ext(platform)
-    );
-    assets
-        .iter()
-        .find(|asset| is_mj_archive(&asset.name) && asset.name.ends_with(&target_suffix))
-        .cloned()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
+/// The archive of `implementation` for `platform` in `release` and its
+/// checksum sidecar, or `None` when the release does not carry that build.
+/// The Rust build is published for every platform, so its absence is an
+/// error; the Go build's is not.
+fn release_archive(
+    release: &GitHubRelease,
+    implementation: Implementation,
+    platform: &Platform,
+) -> Result<Option<(ReleaseAsset, ReleaseAsset)>> {
+    let find = |name: &str| {
+        release
+            .assets
+            .iter()
+            .find(|asset| asset.name == name)
+            .cloned()
+    };
+    let Some(name) = release_archive_name(implementation, &release.tag_name, platform) else {
+        return Ok(None);
+    };
+    let Some(asset) = find(&name) else {
+        if implementation == Implementation::Rust {
+            bail!(
                 "no mj archive found for target {}; available assets: {}",
                 platform.rust_target,
-                assets
+                release
+                    .assets
                     .iter()
                     .filter(|asset| !asset.name.ends_with(".sha256"))
                     .map(|asset| asset.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
-            )
-        })
+            );
+        }
+        return Ok(None);
+    };
+    let checksum_name = format!("{name}.sha256");
+    let checksum_asset = find(&checksum_name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "release {} is missing required checksum asset {checksum_name}",
+            release.tag_name
+        )
+    })?;
+    Ok(Some((asset, checksum_asset)))
 }
 
-fn is_mj_archive(name: &str) -> bool {
-    name.starts_with("brokk-mjolnir-") && (name.ends_with(".tar.gz") || name.ends_with(".zip"))
+/// The name of `implementation`'s archive for `platform` in the release
+/// tagged `tag`, or `None` when that build is not published for the
+/// platform. Rust names end in the Rust target triple. Go names carry none,
+/// because every Rust updater since 2.0 and `install.sh` take the first
+/// `brokk-mjolnir-*` asset ending in `-<triple>.tar.gz`: a Go archive named
+/// that way would turn existing Rust installs into Go ones.
+fn release_archive_name(
+    implementation: Implementation,
+    tag: &str,
+    platform: &Platform,
+) -> Option<String> {
+    match implementation {
+        Implementation::Rust => Some(format!(
+            "brokk-mjolnir-{tag}-{}{}",
+            platform.rust_target,
+            platform_archive_ext(platform)
+        )),
+        Implementation::Go => {
+            let arch = match platform.arch {
+                "x86_64" => "amd64",
+                "aarch64" => "arm64",
+                _ => return None,
+            };
+            (platform.os_family == "linux")
+                .then(|| format!("brokk-mjolnir-go-{tag}-linux-{arch}.tar.gz"))
+        }
+    }
 }
 
 fn platform_archive_ext(platform: &Platform) -> &'static str {
@@ -650,6 +814,12 @@ impl StartupUpdateOutcome {
 ///   update the controller and every bundled application helper, and restart.
 /// - npx and cargo installs are notice-only.
 ///
+/// When Settings ask for the other build (`advanced.implementation`), a
+/// release install switches to that build of the newest release without
+/// asking, because the setting is the person's answer; the restarted build's
+/// ordinary startup then replaces the daemon, being the newer file of the
+/// same release. Package-manager installs say how to install it instead.
+///
 /// Runs on every interactive startup before the daemon or dashboard starts.
 /// The version fetch is time-boxed, and interactive package-manager runs share
 /// the terminal like any foreground command, so this must never be called
@@ -665,8 +835,16 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
     }
 
     let method = InstallMethod::current();
+    let wanted = configured_implementation();
 
-    let update = match latest_update(&UpdateSources::default(), &method).await {
+    let update = match latest_update(
+        &UpdateSources::default(),
+        &method,
+        RUNNING_IMPLEMENTATION,
+        wanted,
+    )
+    .await
+    {
         Ok(Some(update)) => update,
         Ok(None) => return StartupUpdateOutcome::UpToDate,
         // A broken check must never keep someone out of mj.
@@ -689,6 +867,32 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
                 Err(error) => StartupUpdateOutcome::failed("Upgrade", &error),
             }
         }
+        AvailableUpdate::Switch(update) => {
+            // The setting answers for the build, not for a newer release: a
+            // daemon over SSH must be upgraded too before this client can
+            // connect to it, so that case asks first as any upgrade does.
+            let newer = parse_version(env!("CARGO_PKG_VERSION"))
+                .map_or(true, |current| update.version > current);
+            if ssh_host.is_some() && newer {
+                match prompt_for_update(&update.version, &InstallMethod::Direct, ssh_host) {
+                    Ok(true) => {}
+                    Ok(false) => return StartupUpdateOutcome::Declined,
+                    Err(error) => return StartupUpdateOutcome::failed("Upgrade prompt", &error),
+                }
+            }
+            println!(
+                "{}",
+                switch_announcement(&update, RUNNING_IMPLEMENTATION, env!("CARGO_PKG_VERSION"))
+            );
+            match download_apply_and_restart(&update).await {
+                Ok(()) => StartupUpdateOutcome::Skipped,
+                Err(error) => StartupUpdateOutcome::failed(
+                    &format!("Switching to the {} build", update.implementation.label()),
+                    &error,
+                ),
+            }
+        }
+        AvailableUpdate::SwitchUnavailable(notice) => StartupUpdateOutcome::Notified(notice),
         AvailableUpdate::Managed { version, method } => match method {
             InstallMethod::Npm | InstallMethod::Homebrew => {
                 match prompt_for_update(&version, &method, ssh_host) {
@@ -711,6 +915,22 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
                 unreachable!("direct installs never report managed updates")
             }
         },
+    }
+}
+
+/// The build Settings ask for, or the running one when they ask for none.
+/// A configuration this cannot read asks for none: the ordinary startup that
+/// follows reports the mistake, and the check must not keep anyone out of mj.
+fn configured_implementation() -> Implementation {
+    match Implementation::load_preference(&config_path()) {
+        Ok(preference) => preference.unwrap_or(RUNNING_IMPLEMENTATION),
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "could not read which build Settings ask for; keeping this one"
+            );
+            RUNNING_IMPLEMENTATION
+        }
     }
 }
 

@@ -100,8 +100,8 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
 ## Progress
 
 - [x] (2026-12-09) Research: release pipeline, update check, build ordering, worker upgrade, settings schema, asset-name consumers (see Orientation and Decision Log).
-- [ ] Milestone 1: Rust setting and implementation-aware update check, with tests.
-- [ ] Milestone 2: Go port of milestone 1.
+- [x] (2026-12-09) Milestone 1: Rust setting (`advanced.implementation`, `Implementation::load_preference`), settings schema row (TUI and web goldens updated), implementation-aware update check with exact archive names, switch and "switch unavailable" outcomes; tests `neither_build_selects_the_other_builds_archive`, `a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build`, and the extended `mj-update-output` golden. A switch to a newer release with a daemon over SSH asks first, as any upgrade does.
+- [x] (2026-12-09) Milestone 2: Go port of milestone 1 (`core.Implementation`, `core.ImplementationLoadPreference`, settings schema, `controller_update.go` with `runningImplementation = core.ImplementationGo`), goldens copied byte for byte from Rust, skill asset synced with `go/scripts/sync-assets.sh`. The decision functions take the running build as a parameter (Rust commit "Decide build switches for a running build passed in"), so both implementations run the same cases against the same golden.
 - [ ] Milestone 3: Go version bump in the release commit, Go Linux packaging, release workflow jobs, installer.
 - [ ] Milestone 4: end-to-end switch check, run locally, wired into the release.
 
@@ -138,6 +138,10 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
 
 - Decision: gate Go publication on the end-to-end switch check, not on parity scripts.
   Rationale: the parity scripts under `go/scripts/parity` compare Go with the Rust commit pinned in `go/RUST_TARGET`, not with the tag. Running both release builds against one store tests what a person actually does and fails on a store, protocol or handoff mismatch.
+
+- Decision: the preference is read from the configuration of the instance `mj` starts with, like every other setting.
+  Rationale: the installed binary is shared by all instances on the machine, so two instances that explicitly ask for different builds would switch it back and forth at each start. Unset never switches, test instances are short-lived, and every switch says which setting caused it, so the conflict is visible and the person resolves it; a machine-level setting would be a second configuration mechanism for one key.
+  Date/Author: 2026-12-09, Claude.
 
 - Decision: the daemon image stays Rust.
   Rationale: out of scope; a Go client with `daemon.runtime = "container"` uses the image's Rust daemon of the same version and revision, which the build order already treats as the same build.

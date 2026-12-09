@@ -6,7 +6,10 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 )
 
@@ -313,6 +316,11 @@ type AdvancedConfig struct {
 	// AutoAfkMinutes enters AFK after this many minutes without operator
 	// input. Zero disables automatic AFK.
 	AutoAfkMinutes uint32 `json:"auto_afk_minutes" toml:"auto_afk_minutes"`
+	// Implementation is which build of Mjolnir this computer should run. Nil
+	// keeps the installed one. The startup update check is the only reader:
+	// it installs the other build of the newest release when this differs
+	// from the running build.
+	Implementation *Implementation `json:"implementation,omitempty" toml:"implementation,omitempty"`
 }
 
 // DefaultAdvancedConfig is AdvancedConfig's Default.
@@ -332,6 +340,7 @@ func (a AdvancedConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(a.ToolOutput.isDefault(), "tool_output", a.ToolOutput)
 	object.fieldUnless(isDefaultToolOutputLines(a.ToolOutputLines), "tool_output_lines", a.ToolOutputLines)
 	object.fieldUnless(isZero(a.AutoAfkMinutes), "auto_afk_minutes", a.AutoAfkMinutes)
+	object.fieldUnless(a.Implementation == nil, "implementation", a.Implementation)
 	return object.finish()
 }
 
@@ -343,6 +352,77 @@ func (a *AdvancedConfig) UnmarshalJSON(data []byte) error {
 	}
 	*a = AdvancedConfig(value)
 	return nil
+}
+
+// Implementation is one of the two builds of Mjolnir. Both read the same
+// configuration and store and speak the same protocols, so either can take
+// over from the other.
+type Implementation string
+
+const (
+	ImplementationRust Implementation = "rust"
+	ImplementationGo   Implementation = "go"
+)
+
+func (i *Implementation) UnmarshalText(text []byte) error {
+	switch Implementation(text) {
+	case ImplementationRust, ImplementationGo:
+		*i = Implementation(text)
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "rust", "go")
+}
+
+// Label is the build's name as a person reads it.
+func (i Implementation) Label() string {
+	switch i {
+	case ImplementationRust:
+		return "Rust"
+	case ImplementationGo:
+		return "Go"
+	}
+	return string(i)
+}
+
+// ImplementationLoadPreference is the build the configuration at path asks
+// for, read on its own so a mistake elsewhere in the file cannot stop the
+// startup update check. A missing file asks for nothing.
+func ImplementationLoadPreference(path string) (*Implementation, error) {
+	contents, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	failed := func(err error) (*Implementation, error) {
+		return nil, fmt.Errorf("read advanced.implementation from %s: %w", path, err)
+	}
+	var document map[string]any
+	if _, err := DecodeTOML(string(contents), &document); err != nil {
+		return failed(err)
+	}
+	section, ok := document["advanced"]
+	if !ok {
+		return nil, nil
+	}
+	advanced, ok := section.(map[string]any)
+	if !ok {
+		return failed(fmt.Errorf("invalid type: expected a table for advanced"))
+	}
+	value, ok := advanced["implementation"]
+	if !ok {
+		return nil, nil
+	}
+	data, err := tomlToJSON(value)
+	var preference Implementation
+	if err == nil {
+		err = json.Unmarshal(data, &preference)
+	}
+	if err != nil {
+		return failed(err)
+	}
+	return &preference, nil
 }
 
 const DefaultToolOutputLines = 5
@@ -484,5 +564,6 @@ func (s *SessionOrder) UnmarshalText(text []byte) error {
 
 func (a AdvancedConfig) isDefault() bool {
 	return a.DetailedActivityClocks == false && a.SessionOrder == DefaultSessionOrder() && a.Symbols == nil &&
-		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0
+		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0 &&
+		a.Implementation == nil
 }

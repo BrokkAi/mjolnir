@@ -10,9 +10,12 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image/color"
+	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,6 +28,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/charmbracelet/x/vt"
 	"github.com/charmbracelet/x/xpty"
+	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 )
@@ -393,6 +397,139 @@ func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the input did not end when the terminal was given back")
+	}
+}
+
+// Each series of terminal writes, each write taken by a read of its own (as
+// tmux delivers `send-keys Escape` and then `send-keys BTab`), arrives as the
+// events crossterm 0.29 reports for it (checked against crossterm in tmux).
+//
+// Hard-won: #1896: an Escape followed at once by another key or a mouse report was decoded together with it.
+func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
+	// A pipe holds a write for the reader as soon as the write returns (a
+	// pseudo-terminal hands it over later), so the test can tell when the
+	// reader has taken one write before it makes the next.
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = readEnd.Close()
+		_ = writeEnd.Close()
+	})
+	fd := int(readEnd.Fd())
+	input, events, err := startTerminalInput(uv.NewConsole(readEnd, writeEnd, []string{"TERM=xterm-256color"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(input.stop)
+	// write makes one write and returns once the reader has taken it.
+	write := func(data string) {
+		t.Helper()
+		if _, err := writeEnd.WriteString(data); err != nil {
+			t.Fatalf("write %q: %v", data, err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			var unread unix.FdSet
+			unread.Set(fd)
+			ready, err := unix.Select(fd+1, &unread, nil, nil, &unix.Timeval{})
+			if err != nil && !errors.Is(err, unix.EINTR) {
+				t.Fatalf("ask whether %q was read: %v", data, err)
+			}
+			if err == nil && ready == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%q was never read", data)
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+	describe := func(msg tea.Msg) string {
+		switch msg := msg.(type) {
+		case tea.KeyPressMsg:
+			return msg.String()
+		case tea.MouseClickMsg:
+			return fmt.Sprintf("click %v at %d,%d", msg.Button, msg.X, msg.Y)
+		}
+		return fmt.Sprintf("%T %v", msg, msg)
+	}
+	for _, series := range []struct {
+		writes []string
+		want   []string
+	}{
+		// An ESC that ends a read is Escape, whatever the next read brings.
+		{[]string{"\x1b", "\x1b[Z"}, []string{"esc", "shift+tab"}},
+		{[]string{"\x1b", "\x1b"}, []string{"esc", "esc"}},
+		{[]string{"\x1b", "\x1b[<0;10;5M"}, []string{"esc", "click left at 9,4"}},
+		{[]string{"\x1b", "a"}, []string{"esc", "a"}},
+		{[]string{"a\x1b", "b"}, []string{"a", "esc", "b"}},
+		// Within a read, ESC ESC is Escape and takes both, so what the
+		// second ESC began arrives as text; an ESC before a key is Alt.
+		{[]string{"\x1b\x1b[Z"}, []string{"esc", "[", "Z"}},
+		{[]string{"\x1b\x1b"}, []string{"esc"}},
+		{[]string{"\x1b\x1b[<0;10;5M"}, []string{"esc", "[", "<", "0", ";", "1", "0", ";", "5", "M"}},
+		{[]string{"\x1ba"}, []string{"alt+a"}},
+		// The next key is the next event: no series left an event behind.
+		{[]string{"z"}, []string{"z"}},
+	} {
+		for _, data := range series.writes {
+			write(data)
+		}
+		var got []string
+		for _, want := range series.want {
+			event := nextEvent(t, events)
+			if event.err != nil {
+				t.Fatalf("input failed: %v", event.err)
+			}
+			got = append(got, describe(event.msg))
+			if got[len(got)-1] != want {
+				t.Fatalf("writes %q arrived as %q, want %q", series.writes, got, series.want)
+			}
+		}
+	}
+}
+
+// chunkedInput is a terminal whose reads return these chunks, one per read.
+type chunkedInput []string
+
+func (c *chunkedInput) Read(p []byte) (int, error) {
+	if len(*c) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, (*c)[0])
+	(*c)[0] = (*c)[0][n:]
+	if (*c)[0] == "" {
+		*c = (*c)[1:]
+	}
+	return n, nil
+}
+
+// Inside a paste ESC bytes are the paste's text, or the start of its end
+// marker, and the decoder must be given them unchanged; crossterm reports
+// these reads as one paste and then Escape. The decoder itself holds an ESC
+// that ends a read only for its escape timeout, so this is checked at what it
+// is given.
+func TestEscapesInsideAPasteAreLeftToThePaste(t *testing.T) {
+	// The start marker split across reads, ESC ESC in the text, the end
+	// marker split right after its ESC, and an Escape after the paste.
+	reads := chunkedInput{"\x1b[20", "0~te\x1b\x1bxt\x1b", "[201~\x1b"}
+	source := &crosstermEscapeReader{r: &reads}
+	var given []string
+	buffer := make([]byte, 4096)
+	for {
+		n, err := source.Read(buffer)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		given = append(given, string(buffer[:n]))
+	}
+	if want := []string{"\x1b[20", "0~te\x1b\x1bxt\x1b", "[201~" + kittyEscapeKey}; !slices.Equal(given, want) {
+		t.Fatalf("the decoder was given %q, want %q", given, want)
 	}
 }
 

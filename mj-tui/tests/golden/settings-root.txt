@@ -244,8 +244,8 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 
   ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮
   │ Settings › Advanced                                                                          │
-  │ Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.     │
-  │                                                                                              │
+  │ Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and     │
+  │ which build runs.                                                                            │
   │                                                                                              │
   │ ☐ Detailed activity clocks                                                                   │
   │ Session order                     project ▾                                                  │
@@ -253,7 +253,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Tool calls                        Grouped ▾                                                  │
   │ Tool output lines                 5                                                          │
   │ Auto-AFK after (minutes)          0                                                          │
-  │                                                                                              │
+  │ Implementation                    Default (Keeps the installed build) ▾                      │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
