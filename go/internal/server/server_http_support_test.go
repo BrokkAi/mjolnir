@@ -167,9 +167,9 @@ func TestQueryExtractionFollowsSerdeUrlencoded(t *testing.T) {
 		{"/q?count=3", 200, `{"workspace_id":null,"all":false,"count":3}`},
 		{"/q?all=true", 400, "Failed to deserialize query string: missing field `count`"},
 		{"/q?count=3&count=4", 400, "Failed to deserialize query string: duplicate field `count`"},
-		{"/q?count=-1", 400, "Failed to deserialize query string: invalid digit found in string"},
-		{"/q?count=3&all=yes", 400, "Failed to deserialize query string: provided string was not `true` or `false`"},
-		{"/q?count=3&x=1", 400, "Failed to deserialize query string: unknown field `x`, expected one of `workspace_id`, `all`, `count`"},
+		{"/q?count=-1", 400, "Failed to deserialize query string: count: invalid digit found in string"},
+		{"/q?count=3&all=yes", 400, "Failed to deserialize query string: all: provided string was not `true` or `false`"},
+		{"/q?count=3&x=1", 400, "Failed to deserialize query string: x: unknown field `x`, expected one of `workspace_id`, `all`, `count`"},
 	} {
 		response := request(handler, http.MethodGet, check.target, nil, "")
 		if response.Code != check.status || response.Body.String() != check.text {

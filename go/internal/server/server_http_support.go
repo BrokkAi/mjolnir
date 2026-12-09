@@ -463,6 +463,15 @@ func ExtractQuery[T any](r *http.Request, deny bool) (T, error) {
 	return value, nil
 }
 
+// queryMemberError is an error serde met while it read the member named
+// name, its key or its value, as axum reports it: axum decodes a query
+// through serde_path_to_error, which puts the path to the member before the
+// message ("limit: invalid digit found in string"). An error about the
+// whole query, a missing or a repeated member, has no path.
+func queryMemberError(name string, err error) error {
+	return fmt.Errorf("%s: %w", name, err)
+}
+
 // QueryUnmarshaler is implemented by a query type whose Rust `Deserialize` is
 // written by hand (TranscriptQuery): ExtractQuery hands it the query pairs.
 type QueryUnmarshaler interface {
@@ -528,7 +537,7 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 				for i, known := range fields {
 					names[i] = known.name
 				}
-				return fmt.Errorf("unknown field `%s`, %s", pair[0], serdejson.Expected(names))
+				return queryMemberError(pair[0], fmt.Errorf("unknown field `%s`, %s", pair[0], serdejson.Expected(names)))
 			}
 			continue
 		}
@@ -537,7 +546,7 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 		}
 		seen[field.name] = true
 		if err := setQueryValue(target.Field(field.index), pair[1]); err != nil {
-			return err
+			return queryMemberError(field.name, err)
 		}
 	}
 	for _, field := range fields {
