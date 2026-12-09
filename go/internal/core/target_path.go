@@ -375,8 +375,8 @@ func pathComponentsForOS(path string, windows bool) []pathComponent {
 	if hasRoot {
 		components = append(components, pathComponent{kind: pathComponentRootDir, text: path[position : position+1], start: position, end: position + 1})
 		position++
-	} else if windows && position > 2 {
-		// Every Windows prefix except a plain disk has an implicit root.
+	} else if windows && position > 2 && !verbatim {
+		// Non-verbatim UNC and device prefixes have an implicit root.
 		components = append(components, pathComponent{kind: pathComponentRootDir, text: `\`, start: position, end: position})
 	}
 	first := true
