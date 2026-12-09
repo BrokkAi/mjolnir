@@ -342,3 +342,75 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 		t.Fatalf("one new card among %d answered %+v", open, next)
 	}
 }
+
+// The runtime history keeps up to thousands of publications. An open card that
+// did not change is one shared entry in all of them, not a copy per capture.
+func TestOpenDecisionCardsAreSharedAcrossRetainedPublications(t *testing.T) {
+	const child = "MJ_TEST_DECISION_SHARED"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "decision-shared").Env("MJ_JEV_DISABLED", "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("decision-shared", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx := t.Context()
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	for _, id := range []string{"c1", "c2"} {
+		if _, err := state.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: lead.ID, RequestID: id, Proposal: proposal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The cards of the latest retained publication.
+	latest := func() (core.SnapshotMap[string, core.DecisionCard], int) {
+		t.Helper()
+		if _, err := state.captureRuntime(); err != nil {
+			t.Fatal(err)
+		}
+		history := state.feed.Lock()
+		defer state.feed.Unlock()
+		return history.snapshots[len(history.snapshots)-1].runtime.DecisionCards, len(history.snapshots)
+	}
+	first, firstCount := latest()
+	c1, c2 := first.GetShared("dec_c1"), first.GetShared("dec_c2")
+	if c1 == nil || c2 == nil {
+		t.Fatalf("open cards %v", core.SortedDecisionCards(first))
+	}
+
+	// A publication with no decision change shares every card.
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+			sessions.GetMut(lead.ID).LastError = nil
+			sessions.GetMut(lead.ID).Title = "renamed"
+			return nil
+		})
+		return struct{}{}
+	})
+	second, secondCount := latest()
+	if secondCount <= firstCount {
+		t.Fatalf("the unrelated change was not retained as a publication: %d, %d", firstCount, secondCount)
+	}
+	if second.GetShared("dec_c1") != c1 || second.GetShared("dec_c2") != c2 {
+		t.Fatal("an unchanged card was copied into the next publication")
+	}
+
+	// A changed card is replaced alone; the other keeps its shared entry.
+	appendInput := core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Because"}}}
+	if _, err := state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: lead.ID, DecisionID: "dec_c1", RequestID: "append", Append: appendInput}); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := latest()
+	if got := third.GetShared("dec_c1"); got == c1 || len(got.ContextQA) != 1 {
+		t.Fatalf("the appended card was not replaced: %#v", got)
+	}
+	if third.GetShared("dec_c2") != c2 || first.GetShared("dec_c1") != c1 {
+		t.Fatal("an unchanged card lost its shared entry, or a retained publication changed")
+	}
+}

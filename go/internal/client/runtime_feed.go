@@ -148,7 +148,8 @@ func (b *RuntimeBootstrap) UnmarshalJSON(data []byte) error {
 
 func (b RuntimeBootstrap) IntoReplica() RuntimeReplica {
 	cursor := b.Cursor
-	return RuntimeReplica{Cursor: &cursor, Projection: b.Projection}
+	published := max(b.Cursor.AlertSequence, b.Projection.Metadata.AlertHighSequence)
+	return RuntimeReplica{Cursor: &cursor, Projection: b.Projection, PublishedAlertSequence: &published}
 }
 
 // SessionVerdict is session facts and action offers from the daemon's
@@ -2055,6 +2056,40 @@ type RuntimeReplica struct {
 	// the cards are streamed at the cursor, not carried by the frame, and
 	// deltas only follow them once they are held.
 	DecisionCardsSynced bool
+	// PublishedAlertSequence is the alert frontier the consumer has been
+	// handed: it moves only when a publication is taken, so alerts a
+	// snapshot carried stay owed until then, however often the cursor is
+	// replaced meanwhile. Nil until the replica has published.
+	PublishedAlertSequence *uint64
+}
+
+// AlertFrontier is the alert sequence a request for a new cursor starts
+// from: everything through it has been published.
+func (r *RuntimeReplica) AlertFrontier() uint64 {
+	switch {
+	case r.PublishedAlertSequence != nil:
+		return *r.PublishedAlertSequence
+	case r.Cursor != nil:
+		return r.Cursor.AlertSequence
+	default:
+		return r.Projection.Metadata.AlertHighSequence
+	}
+}
+
+// TakePublication is the projection for one publication. The transient alert
+// batch belongs to this publication only, including across unchanged polls,
+// and the alerts it carries are published from here on.
+func (r *RuntimeReplica) TakePublication() RuntimeProjection {
+	events := r.Projection.Metadata.AlertEvents
+	r.Projection.Metadata.AlertEvents = nil
+	published := max(r.Projection.Metadata.AlertHighSequence, r.AlertFrontier())
+	if r.Cursor != nil {
+		published = max(published, r.Cursor.AlertSequence)
+	}
+	r.PublishedAlertSequence = &published
+	projection := r.Projection
+	projection.Metadata.AlertEvents = events
+	return projection
 }
 
 // Apply validates the entire cursor before applying any part of a
@@ -2067,10 +2102,7 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 	}
 	switch frame.Kind {
 	case RuntimeFrameSnapshot:
-		acknowledged := r.Projection.Metadata.AlertHighSequence
-		if r.Cursor != nil {
-			acknowledged = r.Cursor.AlertSequence
-		}
+		acknowledged := r.AlertFrontier()
 		r.Projection = *frame.Projection
 		r.DecisionCardsSynced = false
 		retainAlerts(acknowledged, frame.Cursor.AlertSequence)

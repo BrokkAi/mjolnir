@@ -1443,21 +1443,22 @@ func publishBrowserChanges(ctx context.Context, state *serverState, source Brows
 			versions[id] = conversationVersion{LatestSeq: transcript.LatestSeq, PresentationKey: transcript.PresentationKey}
 		}
 		views, err := source.Views(reconnect)
-		var frames []encodedFrame
+		sent := true
 		if err == nil {
 			taken := reconnect
 			reconnect = nil
-			frames, err = feed.encode(views, taken, versions)
+			err = feed.write(views, taken, versions, func(frame encodedFrame) bool {
+				sent = send(SSEEvent{Event: "runtime", ID: frame.id, Data: frame.data})
+				return sent
+			})
 		}
 		if err != nil {
 			slog.Error("could not encode browser publication", "error", err.Error())
 			return
 		}
 		reconnect = nil
-		for _, frame := range frames {
-			if !send(SSEEvent{Event: "runtime", ID: frame.id, Data: frame.data}) {
-				return
-			}
+		if !sent {
+			return
 		}
 		waitCtx, cancel := context.WithCancel(ctx)
 		revisionChanged := make(chan error, 1)

@@ -41,12 +41,18 @@ type runtimeHistory struct {
 		V0 uint64
 		V1 *server.ViewerSnapshot
 	}
-	browserWatch    *sessionruntime.WatchSender[server.ViewerSnapshot]
-	bytes           int
-	nativeOwners    nativeOwners
-	full            client.RuntimeProjection
-	attentionSource client.RuntimeProjection
-	committed       *store.CommittedState
+	browserWatch *sessionruntime.WatchSender[server.ViewerSnapshot]
+	bytes        int
+	nativeOwners nativeOwners
+	full         client.RuntimeProjection
+	// The open cards in full were read from this store at this revision of
+	// its decision writes, so while neither moves, and no session changes
+	// state or archival, the same cards are still the open cards.
+	decisionCardsLoaded   bool
+	decisionCardsStoreRev uint64
+	decisionCardsDBPath   string
+	attentionSource       client.RuntimeProjection
+	committed             *store.CommittedState
 	// Family-scoped views recently served, oldest first. A terminal's next
 	// poll finds its base here and scopes only the changes since.
 	scopedField []struct {
@@ -488,17 +494,41 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 		return client.RuntimeCursor{}, err
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
-	visibleCards, err := store.LoadOpenDecisionCards()
-	if err != nil {
-		return client.RuntimeCursor{}, err
+	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
+	if history.decisionCardsLoaded && history.decisionCardsStoreRev == storeRev && history.decisionCardsDBPath == dbPath &&
+		!sessionDecisionVisibilityChanged(history.full.Records, full.Records) {
+		full.DecisionCards = history.full.DecisionCards
+	} else {
+		visibleCards, err := store.LoadOpenDecisionCards()
+		if err != nil {
+			return client.RuntimeCursor{}, err
+		}
+		// Start from the cards already held: an unchanged card keeps its
+		// shared entry, so retained publications do not each hold a copy.
+		openCards := history.full.DecisionCards
+		if history.decisionCardsDBPath != dbPath {
+			openCards = core.SnapshotMap[string, core.DecisionCard]{}
+		}
+		seen := make(map[string]struct{}, len(visibleCards))
+		for _, visible := range visibleCards {
+			card := visible.Card
+			card.Suspended = visible.Suspended
+			seen[card.DecisionID] = struct{}{}
+			if held := openCards.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
+				openCards.Insert(card.DecisionID, card)
+			}
+		}
+		var closed []string
+		for id := range openCards.All() {
+			if _, open := seen[id]; !open {
+				closed = append(closed, id)
+			}
+		}
+		for _, id := range closed {
+			openCards.Remove(id)
+		}
+		full.DecisionCards = openCards
 	}
-	var openCards core.SnapshotMap[string, core.DecisionCard]
-	for _, visible := range visibleCards {
-		card := visible.Card
-		card.Suspended = visible.Suspended
-		openCards.Insert(card.DecisionID, card)
-	}
-	full.DecisionCards = openCards
 
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -664,7 +694,22 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	history.nativeOwners = native
 	history.committed = committed
 	history.full = full
+	history.decisionCardsLoaded = true
+	history.decisionCardsStoreRev = storeRev
+	history.decisionCardsDBPath = dbPath
 	return history.cursor(), nil
+}
+
+// sessionDecisionVisibilityChanged is whether a session was added or removed
+// or changed state or archival: what decides whether an open card is shown
+// and whether it is suspended.
+func sessionDecisionVisibilityChanged(before, after core.SnapshotMap[string, core.SessionRecord]) bool {
+	for range before.Changes(after, func(a, b *core.SessionRecord) bool {
+		return a.State == b.State && a.Archived == b.Archived
+	}) {
+		return true
+	}
+	return false
 }
 
 func (r *RuntimeState) sessionTail(sessionID string, cursor *client.RuntimeCursor) client.SessionTailReply {

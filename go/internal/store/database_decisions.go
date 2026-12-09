@@ -8,7 +8,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"os"
 	"strings"
+	"sync/atomic"
 )
+
+// decisionCardsWriteRevision moves every time a decision write commits, so a
+// reader that holds the open cards can tell whether they may have changed
+// without reading them again.
+var decisionCardsWriteRevision atomic.Uint64
+
+// DecisionCardsRevision is the number of decision writes committed by this
+// process.
+func DecisionCardsRevision() uint64 { return decisionCardsWriteRevision.Load() }
 
 type ProposeDecisionInput struct {
 	SessionID, RequestID string
@@ -110,6 +120,7 @@ func decisionTx[T any](conn *Connection, f func(*Transaction) (T, error)) (T, er
 	if err = tx.Commit(); err != nil {
 		return zero, err
 	}
+	decisionCardsWriteRevision.Add(1)
 	return v, nil
 }
 func ProposeDecision(in ProposeDecisionInput) (ProposeDecisionOutcome, error) {

@@ -176,3 +176,41 @@ it('does not prune cards after an interrupted catch-up', () => {
   });
   expect(screen.queryByText('Stale')).not.toBeInTheDocument();
 });
+
+it('publishes a complete catch-up once, discards interrupted buffers, and updates live cards immediately', () => {
+  const old = { ...card, decision_id: 'old' };
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [old] });
+  const store = useSessionStore.getState();
+  const notify = vi.fn();
+  const unsubscribe = useSessionStore.subscribe(notify);
+  try {
+    store.applyFrame({ kind: 'decision_cards_reset' });
+    const cards = Array.from({ length: 20 }, (_, i) => ({ ...card, decision_id: `d${String(19 - i).padStart(2, '0')}`, created_at_ms: i % 2 }));
+    for (const next of cards) store.applyFrame({ kind: 'decision_card', card: next });
+    expect(notify).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().decisionCards).toEqual([old]);
+    store.applyFrame({ kind: 'decision_cards_synced' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    const expected = [...cards].sort((a, b) => b.created_at_ms - a.created_at_ms || (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0));
+    expect(useSessionStore.getState().decisionCards).toEqual(expected);
+
+    notify.mockClear();
+    store.applyFrame({ kind: 'decision_cards_reset' });
+    store.applyFrame({ kind: 'decision_card', card: old });
+    store.applyFrame({ kind: 'decision_card_removed', decision_id: 'old' });
+    expect(notify).not.toHaveBeenCalled();
+    store.applyFrame({ kind: 'reset_required' });
+    notify.mockClear();
+    store.applyFrame({ kind: 'decision_cards_synced' });
+    expect(notify).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().decisionCards).toEqual(expected);
+
+    const changed = { ...old, decision_id: 'Z', created_at_ms: 1 };
+    store.applyFrame({ kind: 'decision_card', card: changed });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().decisionCards[0]).toEqual(changed);
+    store.applyFrame({ kind: 'decision_card_removed', decision_id: 'Z' });
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(useSessionStore.getState().decisionCards).toEqual(expected);
+  } finally { unsubscribe(); }
+});

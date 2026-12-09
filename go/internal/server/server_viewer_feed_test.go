@@ -483,3 +483,38 @@ func TestDecisionViewerFeedKeepsMoreCardsThanOneFrameOutOfEveryFrame(t *testing.
 		t.Fatalf("%d frames, snapshot %d bytes, %d bytes in all", len(frames), len(frames[0].data), total)
 	}
 }
+
+// The open cards go out as they are encoded: a connection that closes after
+// the first card is never sent, or made to encode, the rest, and is not
+// counted as caught up.
+func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.T) {
+	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
+	snapshot.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
+	views := BrowserViews{Cursor: client.RuntimeCursor{Incarnation: "test", Sequence: 1}, Current: &snapshot}
+
+	var interrupted viewerFeed
+	var kinds []string
+	err := interrupted.write(views, nil, nil, func(frame encodedFrame) bool {
+		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
+		return len(kinds) < 3
+	})
+	if err != nil || !reflect.DeepEqual(kinds, []string{"snapshot", "decision_cards_reset", "decision_card"}) {
+		t.Fatalf("frames after the connection closed on the first card: %v, %v", kinds, err)
+	}
+	if interrupted.decisionCardsSent {
+		t.Fatal("a catch-up that stopped early counts as sent")
+	}
+
+	var whole viewerFeed
+	kinds = nil
+	if err := whole.write(views, nil, nil, func(frame encodedFrame) bool {
+		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"snapshot", "decision_cards_reset", "decision_card", "decision_card", "decision_card", "decision_card", "decision_card", "decision_cards_synced"}
+	if !reflect.DeepEqual(kinds, want) || !whole.decisionCardsSent {
+		t.Fatalf("frames %v (sent %v), want %v", kinds, whole.decisionCardsSent, want)
+	}
+}

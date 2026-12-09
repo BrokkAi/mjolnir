@@ -8,10 +8,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -353,6 +358,152 @@ func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *
 	shutdown()
 	if err := <-httpServer; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Reviewer-found race: a snapshot advanced the alert frontier before its
+// cards were read, and a tail that found its cursor expired then dropped the
+// cursor, so the replacement snapshot was requested from the advanced
+// frontier and the alerts the first one carried were never published.
+func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing.T) {
+	const child = "MJ_TEST_CATCH_UP_KEEPS_ALERTS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "catch-up-keeps-alerts").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	alert := func(sequence uint64) client.AlertEvent {
+		return client.AlertEvent{Sequence: sequence, Identity: fmt.Sprintf("alert-%d", sequence), Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput}
+	}
+	snapshotFrame := func(sequence uint64) client.RuntimeFrame {
+		projection := client.RuntimeProjection{}
+		projection.Metadata.AlertHighSequence = 10
+		projection.Metadata.AlertEvents = []client.AlertEvent{alert(9), alert(10)}
+		return client.RuntimeFrame{
+			Kind:       client.RuntimeFrameSnapshot,
+			Cursor:     client.RuntimeCursor{Incarnation: "daemon", Sequence: sequence, AlertSequence: 10},
+			Projection: &projection,
+		}
+	}
+	var mu sync.Mutex
+	var requested []uint64
+	streams := 0
+	streaming := make(chan struct{})
+	release := make(chan struct{})
+	api := http.NewServeMux()
+	api.HandleFunc("/api/v1/runtime/changes", func(w http.ResponseWriter, r *http.Request) {
+		var request client.RuntimeChangesRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Cursor == nil {
+			t.Errorf("runtime changes request: %v", err)
+			return
+		}
+		mu.Lock()
+		requested = append(requested, request.Cursor.AlertSequence)
+		sequence := uint64(len(requested))
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(snapshotFrame(sequence))
+	})
+	api.HandleFunc("/api/v1/decision-cards/stream", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		streams++
+		first := streams == 1
+		mu.Unlock()
+		if first {
+			close(streaming)
+			<-release
+		}
+		_, _ = w.Write([]byte(`{"done":true}` + "\n"))
+	})
+	api.HandleFunc("/api/v1/sessions/session/tail", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(client.SessionTailReply{Kind: client.SessionTailReplyResetRequired})
+	})
+	httpServer := httptest.NewServer(api)
+	defer httpServer.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         netip.MustParseAddrPort(listener.Addr().String()),
+		Token:           "catch-up-alerts",
+		StartedAt:       "2026-12-09T00:00:00Z",
+		BuildVersion:    "test",
+		InstanceID:      "catch-up-alerts",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+	writeDaemonMetadata(t, metadata)
+	if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+		Address:         netip.MustParseAddrPort(httpServer.Listener.Addr().String()),
+		Token:           "catch-up-alerts",
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: metadata.ProtocolVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	identity := client.DaemonIdentity{InstanceID: metadata.InstanceID, BuildVersion: metadata.BuildVersion, Placement: metadata.Placement}
+	go func() {
+		for {
+			stream, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if request, err := client.ReadFrame[client.RequestEnvelope](stream); err == nil {
+				_ = client.WriteFrame(stream, answerIdentity(t, identity, request))
+			}
+			stream.Close()
+		}
+	}()
+
+	// The consumer has been handed alerts through 8 and holds no cursor.
+	held := client.RuntimeReplica{}
+	held.Projection.Metadata.AlertHighSequence = 8
+	replica := controller.NewMutex(held)
+	scopes := core.NewWatch(map[string]struct{}{})
+	type polled struct {
+		projection client.RuntimeProjection
+		err        error
+	}
+	poll := make(chan polled, 1)
+	go func() {
+		projection, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+		poll <- polled{projection, err}
+	}()
+	select {
+	case <-streaming:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first snapshot's cards were never requested")
+	}
+	// While its cards are read, a tail finds the cursor expired.
+	if _, err := loadSessionTail(t.Context(), replica, "session"); err == nil {
+		t.Fatal("an expired cursor must fail the tail")
+	}
+	close(release)
+	var result polled
+	select {
+	case result = <-poll:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the poll did not finish")
+	}
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(requested, []uint64{8, 8}) {
+		t.Fatalf("snapshots were requested from alert frontiers %v, want 8 both times", requested)
+	}
+	var published []uint64
+	for _, event := range result.projection.Metadata.AlertEvents {
+		published = append(published, event.Sequence)
+	}
+	if !reflect.DeepEqual(published, []uint64{9, 10}) {
+		t.Fatalf("published alerts %v, want [9 10]", published)
 	}
 }
 

@@ -90,6 +90,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 			state.Close()
 			health.Close()
 		}()
+		ensurePublishedAlertSequence(&bootstrap)
 		replica := controller.NewMutex(bootstrap)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
@@ -453,6 +454,19 @@ func loadSessionTail(ctx context.Context, replica *controller.Mutex[client.Runti
 	}
 }
 
+// ensurePublishedAlertSequence gives a replica that was not made from a
+// bootstrap the frontier it has published: what it holds.
+func ensurePublishedAlertSequence(replica *client.RuntimeReplica) {
+	if replica.PublishedAlertSequence != nil {
+		return
+	}
+	published := replica.Projection.Metadata.AlertHighSequence
+	if replica.Cursor != nil {
+		published = max(published, replica.Cursor.AlertSequence)
+	}
+	replica.PublishedAlertSequence = &published
+}
+
 func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.RuntimeReplica], afterRevision uint64, scopes *core.Watch[map[string]struct{}]) (client.RuntimeProjection, error) {
 	for {
 		// Subscribing before the read marks the current scope seen: a
@@ -465,6 +479,7 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 			forget()
 			return client.RuntimeProjection{}, ctx.Err()
 		}
+		ensurePublishedAlertSequence(held)
 		// Invalidated history and scope changes keep the durable alert frontier.
 		var heldCursor *client.RuntimeCursor
 		if held.Cursor != nil {
@@ -472,7 +487,7 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 			heldCursor = &copied
 		}
 		cursor := client.RuntimeCursor{
-			AlertSequence:   held.Projection.Metadata.AlertHighSequence,
+			AlertSequence:   held.AlertFrontier(),
 			Incarnation:     "",
 			Sequence:        0,
 			SubagentParents: parents,
@@ -572,21 +587,10 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 			}
 			continue
 		}
-		projection := takePublication(held)
+		projection := held.TakePublication()
 		replica.Unlock()
 		return projection, nil
 	}
-}
-
-// takePublication is the replica's projection for one publication. Cursor
-// acknowledgement remains in the replica; the transient alert batch belongs
-// to this publication only, including across unchanged polls.
-func takePublication(held *client.RuntimeReplica) client.RuntimeProjection {
-	events := held.Projection.Metadata.AlertEvents
-	held.Projection.Metadata.AlertEvents = nil
-	projection := held.Projection
-	projection.Metadata.AlertEvents = events
-	return projection
 }
 
 // catchUpDecisionCards streams the open Decision Cards at cursor into the
@@ -612,17 +616,12 @@ func catchUpDecisionCards(ctx context.Context, api *client.HttpDaemonClient, rep
 		return client.RuntimeProjection{}, false, nil
 	}
 	if resetRequired {
-		// Restore the alert frontier for any undelivered alert batch attached
-		// to the discarded snapshot so the replacement snapshot replays them.
-		if len(held.Projection.Metadata.AlertEvents) > 0 {
-			held.Projection.Metadata.AlertHighSequence = held.Projection.Metadata.AlertEvents[0].Sequence - 1
-		}
 		held.Cursor = nil
 		return client.RuntimeProjection{}, false, nil
 	}
 	held.Projection.DecisionCards = caughtUp
 	held.DecisionCardsSynced = true
-	return takePublication(held), true, nil
+	return held.TakePublication(), true, nil
 }
 
 // A submit the daemon answered with an error was refused, not lost, unless

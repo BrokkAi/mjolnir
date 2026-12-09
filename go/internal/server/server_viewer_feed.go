@@ -265,8 +265,21 @@ type viewerFeedCapture struct {
 	snapshot *ViewerSnapshot
 }
 
-// encode turns one read into the frames the client needs.
+// encode is write collected: every frame the client needs for one read.
 func (f *viewerFeed) encode(views BrowserViews, reconnect *client.RuntimeCursor, conversationVersions map[string]conversationVersion) ([]encodedFrame, error) {
+	var frames []encodedFrame
+	err := f.write(views, reconnect, conversationVersions, func(frame encodedFrame) bool {
+		frames = append(frames, frame)
+		return true
+	})
+	return frames, err
+}
+
+// write turns one read into the frames the client needs, handing each to
+// emit as soon as it is encoded. The open cards have no size bound, so none
+// is encoded before the one ahead of it has been taken; emit returning false
+// ends the write at once, without encoding what remains.
+func (f *viewerFeed) write(views BrowserViews, reconnect *client.RuntimeCursor, conversationVersions map[string]conversationVersion, emit func(encodedFrame) bool) error {
 	cursor, current := views.Cursor, views.Current
 	var resumed *viewerFeedCapture
 	if reconnect != nil && views.Base != nil {
@@ -282,24 +295,21 @@ func (f *viewerFeed) encode(views BrowserViews, reconnect *client.RuntimeCursor,
 		if len(f.knownInterned) == 0 {
 			keys, err := internedKeysFromSessions(&base.Sessions)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			f.knownInterned = keys
 		}
 		changedVersions := f.takeChangedVersions(conversationVersions)
 		if from.Sequence == cursor.Sequence {
-			var frames []encodedFrame
 			if !f.decisionCardsSent {
 				// A client that took its snapshot from the snapshot endpoint
 				// has no cards yet, even with nothing else to send.
-				cards, err := f.decisionCardCatchUpFrames(cursor, current)
-				if err != nil {
-					return nil, err
+				if more, err := f.writeDecisionCardCatchUp(cursor, current, emit); err != nil || !more {
+					return err
 				}
-				frames = cards
 			}
 			if len(changedVersions) == 0 {
-				return frames, nil
+				return nil
 			}
 			// Only a transcript moved: wake the client without a runtime row.
 			transcript, err := f.encodeFrame(cursor, viewerFrameDelta{
@@ -309,71 +319,92 @@ func (f *viewerFeed) encode(views BrowserViews, reconnect *client.RuntimeCursor,
 				ConversationVersions: changedVersions,
 			})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return append(frames, transcript...), nil
+			emitAll(transcript, emit)
+			return nil
 		}
 		frames, reset, err := f.delta(base, current, from, cursor, changedVersions, conversationVersions)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var cards []encodedFrame
+		if !emitAll(frames, emit) {
+			return nil
+		}
 		if reset || !f.decisionCardsSent {
-			cards, err = f.decisionCardCatchUpFrames(cursor, current)
+			_, err = f.writeDecisionCardCatchUp(cursor, current, emit)
 		} else {
-			cards, err = f.decisionCardDeltaFrames(cursor, base, current)
+			_, err = f.writeDecisionCardDelta(cursor, base, current, emit)
 		}
-		if err != nil {
-			return nil, err
-		}
-		return append(frames, cards...), nil
+		return err
 	}
 
 	body, err := wireSnapshot(current, &cursor, core.EpochMillis())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	known, err := internedKeysOf(body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	f.knownInterned = known
 	f.previousConversationVersions = maps.Clone(conversationVersions)
 	frame, err := f.snapshotFrame(cursor, body, conversationVersions)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	cards, err := f.decisionCardCatchUpFrames(cursor, current)
-	if err != nil {
-		return nil, err
+	if !emit(frame) {
+		return nil
 	}
-	return append([]encodedFrame{frame}, cards...), nil
+	_, err = f.writeDecisionCardCatchUp(cursor, current, emit)
+	return err
 }
 
-// decisionCardCatchUpFrames sends every open card, newest first, between a
-// reset and a synced marker.
-func (f *viewerFeed) decisionCardCatchUpFrames(cursor client.RuntimeCursor, current *ViewerSnapshot) ([]encodedFrame, error) {
-	cards := core.SortedDecisionCards(current.DecisionCards)
-	frames := make([]viewerFrame, 0, len(cards)+2)
-	frames = append(frames, viewerFrameDecisionCardsReset{})
-	for _, card := range cards {
-		frames = append(frames, viewerFrameDecisionCard{Card: card})
+// emitAll hands frames to emit in order; false once emit has refused one.
+func emitAll(frames []encodedFrame, emit func(encodedFrame) bool) bool {
+	for _, frame := range frames {
+		if !emit(frame) {
+			return false
+		}
 	}
-	frames = append(frames, viewerFrameDecisionCardsSynced{})
-	encoded, err := encodeViewerFrames(cursor, frames)
+	return true
+}
+
+// emitViewerFrame encodes one frame and hands it to emit; false once emit has
+// refused it.
+func emitViewerFrame(cursor client.RuntimeCursor, frame viewerFrame, emit func(encodedFrame) bool) (bool, error) {
+	data, err := frame.MarshalJSON()
 	if err != nil {
-		return nil, err
+		return false, err
+	}
+	return emit(encodedFrame{id: cursorText(cursor), data: string(data)}), nil
+}
+
+// writeDecisionCardCatchUp sends every open card, newest first, between a
+// reset and a synced marker. The client counts as caught up only once the
+// synced marker has been taken; false means emit stopped before that.
+func (f *viewerFeed) writeDecisionCardCatchUp(cursor client.RuntimeCursor, current *ViewerSnapshot, emit func(encodedFrame) bool) (bool, error) {
+	if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardsReset{}, emit); err != nil || !more {
+		return false, err
+	}
+	for _, card := range core.SortedDecisionCards(current.DecisionCards) {
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCard{Card: card}, emit); err != nil || !more {
+			return false, err
+		}
+	}
+	if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardsSynced{}, emit); err != nil || !more {
+		return false, err
 	}
 	f.decisionCardsSent = true
-	return encoded, nil
+	return true, nil
 }
 
-// decisionCardDeltaFrames sends the cards that changed or closed between two
+// writeDecisionCardDelta sends the cards that changed or closed between two
 // publications: changed ones newest first, then closed ones by ID.
-func (f *viewerFeed) decisionCardDeltaFrames(cursor client.RuntimeCursor, previous, current *ViewerSnapshot) ([]encodedFrame, error) {
+func (f *viewerFeed) writeDecisionCardDelta(cursor client.RuntimeCursor, previous, current *ViewerSnapshot, emit func(encodedFrame) bool) (bool, error) {
 	var changed []core.DecisionCard
 	var removed []string
-	for id, card := range previous.DecisionCards.Changes(current.DecisionCards, decisionCardWireEqual) {
+	for id, card := range previous.DecisionCards.Changes(current.DecisionCards, DecisionCardWireEqual) {
 		if card == nil {
 			removed = append(removed, id)
 		} else {
@@ -382,33 +413,25 @@ func (f *viewerFeed) decisionCardDeltaFrames(cursor client.RuntimeCursor, previo
 	}
 	core.SortDecisionCards(changed)
 	slices.Sort(removed)
-	frames := make([]viewerFrame, 0, len(changed)+len(removed))
 	for _, card := range changed {
-		frames = append(frames, viewerFrameDecisionCard{Card: card})
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCard{Card: card}, emit); err != nil || !more {
+			return false, err
+		}
 	}
 	for _, id := range removed {
-		frames = append(frames, viewerFrameDecisionCardRemoved{DecisionID: id})
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardRemoved{DecisionID: id}, emit); err != nil || !more {
+			return false, err
+		}
 	}
-	return encodeViewerFrames(cursor, frames)
+	return true, nil
 }
 
-// decisionCardWireEqual is whether two cards are the same to a browser.
-func decisionCardWireEqual(a, b *core.DecisionCard) bool {
+// DecisionCardWireEqual is whether two cards serialize alike: the same to
+// every client.
+func DecisionCardWireEqual(a, b *core.DecisionCard) bool {
 	left, leftErr := core.SerdeJSON(a)
 	right, rightErr := core.SerdeJSON(b)
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
-}
-
-func encodeViewerFrames(cursor client.RuntimeCursor, frames []viewerFrame) ([]encodedFrame, error) {
-	encoded := make([]encodedFrame, 0, len(frames))
-	for _, frame := range frames {
-		data, err := frame.MarshalJSON()
-		if err != nil {
-			return nil, err
-		}
-		encoded = append(encoded, encodedFrame{id: cursorText(cursor), data: string(data)})
-	}
-	return encoded, nil
 }
 
 // internedKeysOf is the keys of a snapshot body's interned table.

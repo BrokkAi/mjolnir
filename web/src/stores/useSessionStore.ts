@@ -86,10 +86,10 @@ interface SessionState {
   handleSignedOut: () => void;
 }
 
-let decisionCardSyncIds: Set<string> | null = null;
+let decisionCardSyncMap: Map<string, DecisionCard> | null = null;
 
-function sortDecisionCards(cards: readonly DecisionCard[]): DecisionCard[] {
-  return [...cards].sort((a, b) => b.created_at_ms - a.created_at_ms || a.decision_id.localeCompare(b.decision_id));
+function sortDecisionCards(cards: Iterable<DecisionCard>): DecisionCard[] {
+  return [...cards].sort((a, b) => b.created_at_ms - a.created_at_ms || (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0));
 }
 
 let stream: ViewerEventStream | undefined;
@@ -187,7 +187,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     stopStream();
     detailRequests.clear();
     for (const id of [...detailRetries.keys()]) cancelDetailRetry(id);
-    decisionCardSyncIds = null;
+    decisionCardSyncMap = null;
     // Nothing from the previous viewer survives a sign-out in this tab.
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
@@ -218,7 +218,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       rows[row.id] = row;
     }
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
-    if (snapshot.decision_cards !== undefined) decisionCardSyncIds = null;
+    if (snapshot.decision_cards !== undefined) decisionCardSyncMap = null;
     set(state => ({
       meta: meta as SnapshotMetadata,
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
@@ -234,30 +234,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   applyFrame: frame => {
     if (frame.kind === 'reset_required') {
-      decisionCardSyncIds = null;
+      decisionCardSyncMap = null;
       // The snapshot that follows on the same stream replaces everything.
       set({ cursor: null });
       return false;
     }
     if (frame.kind === 'decision_cards_reset') {
-      decisionCardSyncIds = new Set();
+      decisionCardSyncMap = new Map();
       return true;
     }
     if (frame.kind === 'decision_card') {
-      decisionCardSyncIds?.add(frame.card.decision_id);
+      if (decisionCardSyncMap !== null) {
+        decisionCardSyncMap.set(frame.card.decision_id, frame.card);
+        return true;
+      }
       set(state => ({ decisionCards: sortDecisionCards([...state.decisionCards.filter(card => card.decision_id !== frame.card.decision_id), frame.card]) }));
       return true;
     }
     if (frame.kind === 'decision_cards_synced') {
-      const ids = decisionCardSyncIds;
-      if (ids !== null) {
-        decisionCardSyncIds = null;
-        set(state => ({ decisionCards: state.decisionCards.filter(card => ids.has(card.decision_id)) }));
+      if (decisionCardSyncMap !== null) {
+        const cards = sortDecisionCards(decisionCardSyncMap.values());
+        decisionCardSyncMap = null;
+        set({ decisionCards: cards });
       }
       return true;
     }
     if (frame.kind === 'decision_card_removed') {
-      decisionCardSyncIds?.delete(frame.decision_id);
+      if (decisionCardSyncMap !== null) {
+        decisionCardSyncMap.delete(frame.decision_id);
+        return true;
+      }
       set(state => ({ decisionCards: state.decisionCards.filter(card => card.decision_id !== frame.decision_id) }));
       return true;
     }
