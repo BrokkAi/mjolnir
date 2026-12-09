@@ -39,7 +39,7 @@ export type SessionTransitionKind =
   | 'suspending'
   | 'destroying'
   | 'stopping';
-/** `mj-client/src/runtime_feed.rs` `SessionOffer`. */
+/** `go/internal/wiretypes/runtime_feed.go` `SessionOffer`. */
 export type SessionOffer =
   | 'hidden'
   | 'ready'
@@ -60,9 +60,9 @@ export type LaunchAvailability = 'ready' | 'stale' | 'unavailable' | 'unknown';
 export type WikiIndexState = 'ready' | 'indexing' | 'version_mismatch';
 export type WikiSessionStatus = 'mine' | 'archived' | 'native';
 export type TransferRoute = 'same_host' | 'direct_push' | 'direct_pull' | 'daemon_stream';
-/** `mj-core/src/state/session_move.rs` `RoutePreview`. */
+/** `go/internal/core/state_session_move.go` `RoutePreview`. */
 export type RoutePreview = 'same_host' | 'direct_or_daemon_stream';
-/** `mj-core/src/state/session_move.rs` `DestinationChecks`. */
+/** `go/internal/core/state_session_move.go` `DestinationChecks`. */
 export type DestinationChecks = 'checked' | 'after_provisioning';
 export type PermissionMode = string;
 
@@ -324,7 +324,7 @@ export interface ViewerMjCommand {
   argument?: string;
 }
 
-/** `mj-core/src/storage.rs` `ApiActivityDetails` (re-exported as `ViewerActivityDetails`). */
+/** `go/internal/core/storage.go` `ApiActivityDetails` (re-exported as `ViewerActivityDetails`). */
 export interface ViewerActivityDetails {
   kind: 'turn' | 'step' | 'background' | 'idle' | 'lifecycle';
   turn_started_at_ms?: number;
@@ -335,7 +335,7 @@ export interface ViewerActivityDetails {
   label?: string;
 }
 
-/** `mj-core/src/activity.rs` `ActivityState`; internally tagged on `state`. */
+/** `go/internal/core/activity.go` `ActivityState`; internally tagged on `state`. */
 export type ActivityState =
   | { state: 'unknown'; last_known: ActivityState; since_ms?: number }
   | { state: 'closed' }
@@ -349,7 +349,7 @@ export type ActivityState =
   | { state: 'retry' }
   | { state: 'idle'; since_ms?: number };
 
-/** `mj-core/src/relay/capacity.rs` `CapacityRetry`. `submitted` is internal but serialized. */
+/** `go/internal/core/relay_capacity.go` `CapacityRetry`. `submitted` is internal but serialized. */
 export interface CapacityRetry {
   attempt: number;
   retry_at_ms: number;
@@ -357,7 +357,7 @@ export interface CapacityRetry {
   submitted?: boolean;
 }
 
-/** `mj-core/src/continuation.rs` `QuotaRecovery`. */
+/** `go/internal/core/continuation.go` `QuotaRecovery`. */
 export interface QuotaRecovery {
   user_command_id: string;
   completed_command_id: string;
@@ -370,7 +370,7 @@ export interface QuotaRecovery {
 
 export type SteeringStatus = 'pending' | 'unconfirmed' | 'failed' | 'applied' | 'resolved';
 
-/** `mj-core/src/relay/snapshot.rs` `SteeringOperation`. */
+/** `go/internal/core/relay_snapshot.go` `SteeringOperation`. */
 export interface SteeringOperation {
   command_id: string;
   active_prompt_id: string;
@@ -395,7 +395,7 @@ export type RelayCursor = JsonObject;
 export type ContentBlock = JsonObject;
 
 /**
- * `mj-core/src/relay/snapshot.rs` `RelayCommand`: adjacently tagged
+ * `go/internal/core/relay_snapshot.go` `RelayCommand`: adjacently tagged
  * (`type` + `data`, snake_case). Unit variants have no `data`.
  */
 export type RelayCommand =
@@ -455,7 +455,7 @@ export interface TurnControlAction {
   command: RelayCommand;
 }
 
-/** `mj-core/src/relay/snapshot/turn_control.rs` `TurnControls`. */
+/** `go/internal/core/relay_snapshot_turn_control.go` `TurnControls`. */
 export interface TurnControls {
   status: TurnControlStatus;
   primary: TurnControlAction | null;
@@ -471,7 +471,7 @@ export interface NativeAgentCapabilities {
   close: boolean;
 }
 
-/** `mj-core/src/native_agent.rs` `NativeAgent`; `task` is stripped on the browser wire. */
+/** `go/internal/core/native_agent.go` `NativeAgent`; `task` is stripped on the browser wire. */
 export interface NativeAgent {
   availability: NativeAgentAvailability;
   availability_reason?: string;
@@ -484,7 +484,7 @@ export interface NativeAgent {
   state: NativeAgentState;
 }
 
-/** `mj-session-types/src/viewer_move_recovery.rs` `ViewerMoveRecovery`. */
+/** `go/internal/sessiontypes/viewer_move_recovery.go` `ViewerMoveRecovery`. */
 export interface ViewerMoveRecovery {
   failure_notice?: string;
   oracle?: boolean;
@@ -685,7 +685,7 @@ export interface ViewerSession {
   detail?: undefined;
 }
 
-/** The server's `SUMMARY_FIELDS` allow-list (viewer_wire.rs). */
+/** The server's `summaryFields` allow-list (go/internal/server/server_viewer_wire.go). */
 export type SummaryField =
   | 'attention'
   | 'notification_dismissal'
@@ -879,7 +879,7 @@ export interface ViewerLaunchFailure {
   error?: string;
 }
 
-/** `mj-client/src/daemon.rs` `RuntimeNotice`. */
+/** `go/internal/wiretypes/daemon_types.go` `RuntimeNotice`. */
 export interface RuntimeNotice {
   id: number;
   session_id: string;
@@ -893,7 +893,7 @@ export interface SessionConfigChoice {
   description: string | null;
 }
 
-/** `mj-core/src/worker_launch.rs` `ProfileConfig`. */
+/** `go/internal/core/worker_launch.go` `ProfileConfig`. */
 export interface ProfileConfig {
   model: string | null;
   models: SessionConfigChoice[];
@@ -977,7 +977,7 @@ export interface ConversationVersion {
 }
 
 /**
- * `mj-server/src/server/viewer_feed.rs` `ViewerFrame`. `conversation_versions`
+ * `go/internal/server/server_viewer_feed.go` `viewerFrame`. `conversation_versions`
  * is additive: older servers omit it.
  */
 export type ViewerFrame =
@@ -1026,7 +1026,7 @@ export interface BrowserDiffStat {
   deletions: number;
 }
 
-/** `role_tag` in mj-client/src/transcript.rs. */
+/** `RoleTag` in go/internal/client/transcript.go. */
 export type BrowserRole =
   | 'user'
   | 'message'
@@ -1037,7 +1037,7 @@ export type BrowserRole =
   | 'plan-proposal'
   | 'system';
 
-/** `mj-client/src/web.rs` `BrowserTranscriptEntry`. */
+/** `go/internal/client/web.go` `BrowserTranscriptEntry`. */
 export interface BrowserTranscriptEntry {
   command_id?: string;
   stable_id?: string;
@@ -1073,7 +1073,7 @@ export interface TranscriptCursor {
   stable_id: string;
 }
 
-/** `mj-client/src/transcript.rs` `HistoryEntry`. */
+/** `go/internal/client/transcript.go` `HistoryEntry`. */
 export interface HistoryEntry {
   stable_id: string;
   position: number;
@@ -1106,7 +1106,7 @@ export interface NativeHistoryPage {
   has_more: boolean;
 }
 
-/** `mj-core/src/transcript.rs` `TranscriptBody`; internally tagged on `kind`. Payloads are ACP JSON. */
+/** `go/internal/core/transcript.go` `TranscriptBody`; internally tagged on `kind`. Payloads are ACP JSON. */
 export type TranscriptBody =
   | { kind: 'message'; event: JsonObject }
   | { kind: 'user'; content: JsonObject[] }
@@ -1139,7 +1139,7 @@ export interface TerminalOutputRecord {
   signal?: string;
 }
 
-/** `mj-core/src/diff.rs` `DiffPatch` (camelCase on the wire). */
+/** `go/internal/core/diff.go` `DiffPatch` (camelCase on the wire). */
 export interface DiffPatch {
   text: string;
   insertions: number;
@@ -1148,7 +1148,7 @@ export interface DiffPatch {
   truncated?: boolean;
 }
 
-/** `mj-core/src/transcript.rs` `ChatEntry` as serialized in a tool-detail response. */
+/** `go/internal/core/transcript.go` `ChatEntry` as serialized in a tool-detail response. */
 export interface ChatEntry {
   start_seq: number;
   seq: number;
@@ -1284,7 +1284,7 @@ export interface GitOperation {
 export type UntrackedConsent = 'None' | 'Any' | { Shown: UntrackedItem[] };
 export type OperationConsent = 'None' | 'Any' | { Shown: GitOperation[] };
 
-/** `mj-core/src/suspend_consent.rs` `SuspendConsent`. */
+/** `go/internal/core/suspend_consent.go` `SuspendConsent`. */
 export interface SuspendConsent {
   interrupt?: boolean;
   discard_untracked?: UntrackedConsent;
@@ -1507,7 +1507,7 @@ export interface LaunchTarget {
   host?: string;
 }
 
-/** `mj-server/src/server/api/types.rs` `LaunchDefault`. */
+/** `go/internal/server/server_api_types.go` `LaunchDefault`. */
 export interface LaunchDefault {
   bundle_id?: string;
   profile_id: string;
@@ -1623,13 +1623,13 @@ export interface CreateBundleResponse {
   project?: SavedProject;
 }
 
-/** `mj-core/src/state.rs` `ManagedWorktreeOptions`. */
+/** `go/internal/core/state.go` `ManagedWorktreeOptions`. */
 export interface ManagedWorktreeOptions {
   available: boolean;
   default_create: boolean;
 }
 
-/** `mj-core/src/local_git.rs` `LocalRemoteRepair`. */
+/** `go/internal/core/local_git.go` `LocalRemoteRepair`. */
 export interface LocalRemoteRepair {
   path: string;
   branch: string;
@@ -1639,7 +1639,7 @@ export interface LocalRemoteRepair {
   push_urls: string[];
 }
 
-/** `mj-client/src/daemon.rs` `PreflightRepository`. */
+/** `go/internal/client/daemon.go` `PreflightRepository`. */
 export interface PreflightRepository {
   id: string;
   fetch_url: string;
@@ -2000,7 +2000,7 @@ export type ActionResult = { accepted: true; preview?: undefined } | { accepted:
 
 /**
  * Read a mount from the wire: `access ?? (read_only ? 'ro' : 'cow')`
- * (`mj-core/src/targets.rs` `AdditionalMountRepr`).
+ * (`go/internal/core/targets.go` `AdditionalMountRepr`).
  */
 export function normalizeMountAccess(mount: AdditionalMountWire | AdditionalMount): AdditionalMount {
   const access: MountAccess =
