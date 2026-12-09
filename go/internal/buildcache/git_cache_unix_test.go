@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -651,11 +652,24 @@ exec "$CACHE_TEST_SLEEP" "$@"
 		}
 	}
 
+	var preparations sync.WaitGroup
+	defer func() {
+		// Unblock and join both writers even when an assertion fails, before
+		// TempDir removes the repositories they own.
+		for _, name := range []string{"release-refresh", "release-snapshot"} {
+			if err := os.WriteFile(filepath.Join(root, name), nil, 0o666); err != nil {
+				t.Errorf("release %s: %v", name, err)
+			}
+		}
+		preparations.Wait()
+	}()
 	aDone := make(chan error, 1)
-	go func() { aDone <- prepare(snapshotA, first) }()
+	preparations.Add(1)
+	go func() { defer preparations.Done(); aDone <- prepare(snapshotA, first) }()
 	waitFor("refresh-started")
 	bDone := make(chan error, 1)
-	go func() { bDone <- prepare(snapshotB, second) }()
+	preparations.Add(1)
+	go func() { defer preparations.Done(); bDone <- prepare(snapshotB, second) }()
 	waitFor("waiter-started")
 	// The old implementation abandons this accepted wait after five seconds.
 	select {

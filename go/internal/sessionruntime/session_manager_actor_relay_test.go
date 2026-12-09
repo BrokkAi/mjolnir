@@ -722,6 +722,14 @@ func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	var connection *StandaloneSession
+	defer func() {
+		if connection != nil {
+			connection.StopObserving(context.Background())
+			if err := connection.Detach(context.Background()); err != nil {
+				t.Errorf("detach relay: %v", err)
+			}
+		}
+	}()
 	gate := store.WorkerTestGate()
 	ctx := context.Background()
 	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err == nil {
