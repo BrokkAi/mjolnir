@@ -708,7 +708,8 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 // Retention-compacted mj-agents rows index from their spilled detail:
 // the identifier fields and the send_message outcome survive compaction,
 // the instructions and message do not reach the index. A legacy trimmed
-// row with no spill indexes title-only.
+// row with no spill indexes title-only. A settled inline send_message
+// (compact presentation, result only in content) also keeps its outcome.
 func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	directory := t.TempDir()
@@ -738,15 +739,21 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		t.Fatal("compacting the legacy row changed nothing")
 	}
 	legacy.Body = legacyBody
+	inline := toolItem("tool:send-inline", 4, `{"toolCallId":"c4","title":"mcp__mj-agents__send_message","kind":"other","status":"completed","rawInput":{"session_id":"fedcba9876543210","message":"SENTINEL-INLINE"},"content":[{"type":"content","content":{"type":"text","text":"{\"status\":\"accepted\",\"via\":\"mailbox\"}"}}]}`)
+	inlineLines := uint64(1)
+	inlineOK := false
+	inlineBody := inline.Body.(core.TranscriptBodyTool)
+	inlineBody.Presentation = &core.ToolCallPresentation{OutputLineCount: &inlineLines, OutputIsError: &inlineOK}
+	inline.Body = inlineBody
 
 	projection := core.MaterializedSessionEmpty(sessionID)
-	projection.AppliedEventOrdinal = 3
+	projection.AppliedEventOrdinal = 4
 	projection.AppliedEventDigest = strings.Repeat("a", 64)
-	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy}
+	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline}
 	if err := store.SaveMaterializedSessionTo(path, &projection); err != nil {
 		t.Fatalf("save the projection: %v", err)
 	}
-	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 3)
+	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 4)
 	if err != nil {
 		t.Fatalf("spill settled tools: %v", err)
 	}
@@ -768,11 +775,12 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		"→ mj-agents.spawn_worker(fix-parser, straightforward) ⇒ ok · 0 lines",
 		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 0 lines",
 		"→ mj-agents.fetch() ⇒ ok · 0 lines",
+		"→ mj-agents.send_message(fedcba98, accepted via mailbox) ⇒ ok · 1 line",
 	}
 	if !reflect.DeepEqual(texts, want) {
 		t.Fatalf("got %q, want %q", texts, want)
 	}
-	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "padding"} {
+	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "SENTINEL-INLINE", "padding"} {
 		for _, text := range texts {
 			if strings.Contains(text, sentinel) {
 				t.Errorf("line %q carries %q", text, sentinel)

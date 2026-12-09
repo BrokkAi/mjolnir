@@ -568,12 +568,40 @@ func (a *Codex) Parse(path string) (*Session, error) {
 			if value, ok := jsGet(jsPath(v, "payload", "invocation"), "arguments"); ok {
 				args = value
 			}
-			paired := id != nil && functionCallIDs[*id]
+			pairedByID := id != nil && functionCallIDs[*id]
+			paired := pairedByID
 			if !paired {
 				for _, candidate := range functionCallArgs {
 					if jsonvalue.Equal(candidate, args) {
 						paired = true
 						break
+					}
+				}
+			}
+			if paired {
+				// The duplicate is suppressed, but its server still
+				// qualifies the call already emitted (by id, else by
+				// identical arguments): a namespace-less `function_call`
+				// for an mj-agents tool must not keep its bare name.
+				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
+					for i := range messages {
+						part, ok := messages[i].Tool.(*ToolEventPart)
+						if !ok {
+							continue
+						}
+						call, ok := part.Part.(ToolPartCall)
+						if !ok {
+							continue
+						}
+						matched := pairedByID && call.Call.ID != nil && id != nil && *call.Call.ID == *id
+						if !matched && !pairedByID {
+							matched = jsonvalue.Equal(call.Call.Args, args)
+						}
+						if matched {
+							call.Call.Name = mjolnirQualifiedToolName(server, call.Call.Name)
+							messages[i].Tool = &ToolEventPart{Part: ToolPartCall{Call: call.Call}}
+							break
+						}
 					}
 				}
 			}

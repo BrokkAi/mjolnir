@@ -184,7 +184,9 @@ func TestCodexMcpToolFailuresAreMarkedAsErrors(t *testing.T) {
 // indexed at all. A call that also has a `function_call` is not repeated.
 // Mjolnir's own MCP calls keep their server on both paths (the paired
 // call's namespace, the unpaired event's invocation server), so they
-// render through the allowlist with only identifier fields.
+// render through the allowlist with only identifier fields. A paired call
+// recorded without a namespace takes the server from its suppressed
+// duplicate event instead.
 func TestCodexMcpCallsRecordedOnlyAsEventsAreIndexed(t *testing.T) {
 	s := codexParseFixture(t, "codex", "codex/rollout-2026-07-08T12-00-00-mcp-events-only.jsonl")
 	want := []string{
@@ -192,6 +194,7 @@ func TestCodexMcpCallsRecordedOnlyAsEventsAreIndexed(t *testing.T) {
 		"→ navigate(https://example.invalid/b) ⇒ error · 1 line — tool call failed: timeout",
 		"→ navigate(https://example.invalid/c) ⇒ ok · 1 line",
 		"→ mj-agents.fetch(01234567, /repo/file) ⇒ ok · 1 line",
+		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
 		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
 	}
 	if got := codexToolLines(s); !reflect.DeepEqual(got, want) {

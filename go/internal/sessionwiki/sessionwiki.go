@@ -739,15 +739,26 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	// rawOutput: one source here, applied after the switch.
 	mjOutput := ""
 	if sendMessage {
+		// The full call, decoded when the branches below left it
+		// undecoded: a settled inline row with a title and a compact
+		// presentation keeps its result only in content.
+		full := detailCall
+		if full == nil {
+			full = call
+		}
+		if full == nil {
+			var decoded acp.ToolCall
+			if json.Unmarshal(value, &decoded) == nil {
+				full = &decoded
+			}
+		}
 		switch {
 		case detailRawOutput != nil:
 			mjOutput = marshalValue(detailRawOutput)
 		case member("rawOutput") != nil:
 			mjOutput = marshalValue(member("rawOutput"))
-		case detailCall != nil:
-			mjOutput = transcript.ToolOutput(detailCall, nil)
-		case call != nil:
-			mjOutput = transcript.ToolOutput(call, nil)
+		case full != nil:
+			mjOutput = transcript.ToolOutput(full, nil)
 		}
 	}
 	if settled {
