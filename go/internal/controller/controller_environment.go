@@ -504,9 +504,9 @@ func ignoreOutputs(_ []core.CommandOutput, err error) error {
 
 // Stop each borrowed worker, removing its private roots when removeRoots
 // is set. Close and Destroy remove them; a create retry leaves them for
-// the next attempt to restage into, clearing only the stopped attempt's
-// startup records. Keep the lease inventory until the entire environment
-// is reclaimed, including after Destroy.
+// the next attempt to restage into, removing only the stopped attempt's
+// run state. Keep the lease inventory until the entire environment is
+// reclaimed, including after Destroy.
 func stopBorrower(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, removeRoots bool) error {
 	environments, err := store.WorkerEnvironments(sessionID)
 	if err != nil {
@@ -556,8 +556,10 @@ func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *co
 					plan, err = targets.StoppedBorrowedWorkerCleanupPlan(&stopped)
 				} else {
 					// A retry keeps the roots, but the stopped attempt's
-					// startup records must not survive into its first probe.
-					plan, err = targets.StoppedBorrowedWorkerStartupRecordsPlan(&stopped)
+					// run state must not survive into it: its relay
+					// database would read as a restart, and its startup
+					// records as a verdict, on the new worker's first probe.
+					plan, err = targets.StoppedBorrowedWorkerRunStatePlan(&stopped)
 				}
 				if err != nil {
 					return err

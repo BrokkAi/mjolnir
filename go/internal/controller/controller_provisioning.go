@@ -565,7 +565,7 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			outcome = c.retireFailedCreateEnvironment(ctx, sessionID, executor)
 		} else {
 			// A retry restages into the same roots, so between attempts
-			// only the stop and the attempt's startup records go.
+			// only the stop and the attempt's run state go.
 			// Terminal cleanup removes the roots.
 			outcome = stopBorrower(ctx, sessionID, &c.Config, executor, !retryAfterStop)
 		}

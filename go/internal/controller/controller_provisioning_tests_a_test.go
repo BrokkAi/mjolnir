@@ -637,9 +637,10 @@ func TestBorrowedRetryCleanupStopsWithoutRemovingRoots(t *testing.T) {
 		return strings.Join(commands, "\n")
 	}
 	// Between attempts the next attempt restages into the same roots, so
-	// the cleanup stops the worker, removes the attempt's startup records
-	// (which its first probe would otherwise read as a verdict), and
-	// removes no roots.
+	// the cleanup stops the worker, removes the attempt's run state (its
+	// relay database would otherwise make the retry's first startup read
+	// as a restart, and its startup records as a verdict), and removes
+	// no roots.
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
 		return controller.finishFailedStartupControlled(ctx, childID, executor, true)
 	}))
@@ -649,17 +650,19 @@ func TestBorrowedRetryCleanupStopsWithoutRemovingRoots(t *testing.T) {
 	if slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's private worker state") {
 		t.Fatalf("retry cleanup removed roots the retry restages into: %q", recorded())
 	}
-	if !slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's startup records") {
-		t.Fatalf("retry cleanup did not remove the attempt's startup records: %q", recorded())
+	if !slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's run state") {
+		t.Fatalf("retry cleanup did not remove the attempt's run state: %q", recorded())
 	}
 	retryCommands := recordedCommands()
-	for _, name := range []string{core.WorkerStartupFile, core.WorkerExitFile} {
+	names := append(slices.Clone(core.RelayRootArtifacts),
+		core.WorkerStartupFile, core.WorkerExitFile, core.WorkerPIDFile, core.NativeSessionIdentityFile)
+	for _, name := range names {
 		if !strings.Contains(retryCommands, name) {
 			t.Fatalf("retry cleanup did not remove %s: %s", name, retryCommands)
 		}
 	}
-	if !strings.Contains(retryCommands, "rm -f --") || strings.Contains(retryCommands, "rm -rf") {
-		t.Fatalf("retry cleanup must remove only the record files:\n%s", retryCommands)
+	if !strings.Contains(retryCommands, "rm -rf --") {
+		t.Fatalf("retry cleanup must rm -rf the attempt's run state:\n%s", retryCommands)
 	}
 	// Terminal cleanup still reclaims the roots (#1602).
 	record := controller.State.Sessions.GetMut(childID)

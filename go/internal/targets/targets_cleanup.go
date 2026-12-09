@@ -252,7 +252,7 @@ func BorrowedWorkerCleanupPlan(locator *core.TargetsTargetLocator, childSessionI
 	return borrowedWorkerCleanupPlanScoped(locator, childSessionID, nil, false)
 }
 
-func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof, startupRecordsOnly bool) (WorkerControlPlan, error) {
+func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof, runStateOnly bool) (WorkerControlPlan, error) {
 	if err := core.VerifyLocator(locator, childSessionID); err != nil {
 		return WorkerControlPlan{}, err
 	}
@@ -265,14 +265,22 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 	}
 	script := KillWorkerDaemonScript(workerRoot)
 	purpose := "stop a borrowed-target sub-agent and remove its private worker state"
-	if stopped != nil && startupRecordsOnly {
+	if stopped != nil && runStateOnly {
 		script = ControlScriptWithoutControl("").MapScript(func(script string) string {
-			return fmt.Sprintf("%srm -f -- %s %s\n",
-				script,
-				core.PosixQuote(core.Join(workerRoot, core.WorkerStartupFile)),
-				core.PosixQuote(core.Join(workerRoot, core.WorkerExitFile)))
+			names := make([]string, 0, len(core.RelayRootArtifacts)+4)
+			names = append(names, core.RelayRootArtifacts...)
+			names = append(names,
+				core.WorkerStartupFile,
+				core.WorkerExitFile,
+				core.WorkerPIDFile,
+				core.NativeSessionIdentityFile)
+			quoted := make([]string, len(names))
+			for i, name := range names {
+				quoted[i] = core.PosixQuote(core.Join(workerRoot, name))
+			}
+			return fmt.Sprintf("%srm -rf -- %s\n", script, strings.Join(quoted, " "))
 		})
-		purpose = "remove a stopped borrowed-target sub-agent's startup records"
+		purpose = "remove a stopped borrowed-target sub-agent's run state"
 	} else {
 		if stopped != nil {
 			script = ControlScriptWithoutControl("")
@@ -780,11 +788,14 @@ func StoppedBorrowedWorkerCleanupPlan[P StoppedWorkerProof](proof P) (StoppedCle
 	return StoppedCleanupPlan[P]{proof: proof, plan: plan}, nil
 }
 
-// StoppedBorrowedWorkerStartupRecordsPlan removes only the startup and exit
-// records a stopped borrowed worker left in its root. A create retry keeps
-// the roots and restages into them; without this, the retry's first probe
-// can read the attempt's records with no live process and fail at once.
-func StoppedBorrowedWorkerStartupRecordsPlan[P StoppedWorkerProof](proof P) (StoppedCleanupPlan[P], error) {
+// StoppedBorrowedWorkerRunStatePlan removes only the run state a stopped
+// borrowed worker left in its root: the relay artifacts, its startup and
+// exit records, its pidfile, and its native-session identity. A create
+// retry keeps the roots and restages into them; without this, the relay
+// database alone would make the retry's worker treat its first startup as
+// a restart, and its first probe could read the attempt's records with no
+// live process and fail at once.
+func StoppedBorrowedWorkerRunStatePlan[P StoppedWorkerProof](proof P) (StoppedCleanupPlan[P], error) {
 	if err := ensureStoppedRoot(proof); err != nil {
 		return StoppedCleanupPlan[P]{}, err
 	}
