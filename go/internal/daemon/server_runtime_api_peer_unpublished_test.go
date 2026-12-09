@@ -118,3 +118,75 @@ func TestSendMessageToPeerQueuesTypedEventWithTheCallingSessionAsSender(t *testi
 		}
 	}
 }
+
+func TestPeerAcceptedSessionMessageBypassesTheStartupQueue(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	parent := apiParentRecord("parent-1", "parent")
+	parent.State = core.SessionStateProvisioning
+	parent.NoGithubEvents = true
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	step, err := json.Marshal(store.StartupStepApiPrompt{Text: "boot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := "api-startup-parent-1"
+	if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: "parent-1", CommandID: "api-startup-parent-1-prompt", StepJSON: string(step), Phase: "pending", GroupID: &group}}); err != nil {
+		t.Fatal(err)
+	}
+	view := continuationTestView("parent-1", false)
+	protocol := core.RelaySessionMessageProtocol
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
+	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "parent-1", view: view}, script: script, ordinal: 9}
+	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateRunning, nil, true))
+	startupMessages := func() int {
+		t.Helper()
+		rows, err := store.LoadStartupDeliveries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, row := range rows {
+			step, err := store.UnmarshalStartupStep([]byte(row.StepJSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := step.(store.StartupStepSessionMessage); row.SessionID == "parent-1" && ok {
+				count++
+			}
+		}
+		return count
+	}
+	delivery, err := backend.deliverSessionMessage(t.Context(), "child-1", "parent-1", "the report", "peer-accepted-startup", 7, core.PeerEvidenceFromMailbox(true))
+	if err != nil || delivery.Via != "mailbox" {
+		t.Fatalf("delivery = %#v, %v", delivery, err)
+	}
+	if n := startupMessages(); n != 0 {
+		t.Fatalf("startup messages = %d", n)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range pending {
+		if row.EventKey == "session-message-peer-accepted-startup" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pending = %#v", pending)
+	}
+	control, err := backend.deliverSessionMessage(t.Context(), "child-1", "parent-1", "not delivered yet", "startup-control", 8, core.PeerEvidenceFromMailbox(false))
+	if err != nil || control.Via != "queued" {
+		t.Fatalf("control = %#v, %v", control, err)
+	}
+	if n := startupMessages(); n != 1 {
+		t.Fatalf("startup messages = %d", n)
+	}
+}
