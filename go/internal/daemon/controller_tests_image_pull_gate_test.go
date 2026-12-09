@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -64,7 +65,25 @@ func TestACreateWaitsForTheInFlightPullOfItsImage(t *testing.T) {
 		return core.CommandOutput{}, fmt.Errorf("unexpected command: %v", command)
 	}
 	target := &core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalPodman, Container: &core.TargetsContainerTemplate{Image: image, PullPolicy: core.ImagePullPolicyMissing}}
-	result, err := targets.WithImageReady(target, launch, func() (bool, error) { return ready.Load(), nil })
+	type launchResult struct {
+		ready bool
+		err   error
+	}
+	launched := make(chan launchResult, 1)
+	go func() {
+		result, err := targets.WithImageReady(target, launch, func() (bool, error) { return ready.Load(), nil })
+		launched <- launchResult{result, err}
+	}()
+	var outcome launchResult
+	select {
+	case outcome = <-launched:
+	case <-time.After(5 * time.Second):
+		launch.once.Do(func() { close(release) })
+		<-finished
+		<-launched
+		t.Fatal("launch did not report waiting for the image pull")
+	}
+	result, err := outcome.ready, outcome.err
 	launch.once.Do(func() { close(release) })
 	if downloadErr := <-finished; downloadErr != nil {
 		t.Fatal(downloadErr)
