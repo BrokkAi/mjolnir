@@ -274,7 +274,8 @@ Include a screenshot or terminal recording for visible rendering changes.
 Check-ins run CI on Linux only, in two workflows. `go.yml` runs when `go/`
 changes: formatting, build and vet (also for macOS and Windows), the
 exhaustive-switch check, cross-compilation of both programs, the dictation
-helper, and every package's tests under the race detector, in shards.
+helper, the dependency-license policy, and every package's tests under the
+race detector, in shards.
 `checks.yml` runs on every check-in: the tests of the release, image,
 installer and source-checkout scripts, npm packaging, the web viewer's unit
 and deterministic browser tests, and a deterministic multi-client reliability
@@ -295,17 +296,29 @@ packaging when changing portable code.
 
 Commit `go/go.mod` and `go/go.sum` (and the dictation helper's, under
 `go/voice-worker/`) when a dependency changes; `go.yml` fails when
-`go mod tidy` would change them. Mjolnir ships generated notices for the Go
-modules linked into its programs, the embedded web UI's font and npm packages,
-and the native material it downloads at run time. Do not add a dependency
-under a license the project does not already carry without explaining and
-reviewing the obligation it introduces.
+`go mod tidy` would change them. Mjolnir uses a reviewed, deny-by-default
+dependency-license policy and ships generated notices for the Go modules
+linked into its programs, the embedded web UI's font and npm packages, and the
+native material it downloads at run time. Do not broaden an allowed license or
+add an exception without explaining and reviewing the obligation it
+introduces.
+
+The policy is `go/scripts/notices/policy.go`: the allowed licenses, and the
+exceptions, each pinned to a module version with its reason. A Go module
+declares no license, so every license file at a module's root is identified
+from its text and must be on the allow list. `go.yml` checks it on every
+check-in for each module that provides a package to `mj`, `mj-worker` or the
+dictation helper on any released platform. To check a dependency or policy
+change locally:
+
+```bash
+go/scripts/check-licenses.sh
+```
 
 Generated third-party reports are release artifacts, not repository files. The
 release workflow creates them when it packages each archive:
-`go/scripts/notices` reads the modules linked into each binary and writes their
-license files as `THIRD_PARTY_GO_NOTICES.txt`, and it fails for a module
-without a license file, so a release never ships one silently;
+`go/scripts/notices` applies the same policy to the modules each binary really
+linked and writes their license files as `THIRD_PARTY_GO_NOTICES.txt`, and
 `scripts/generate-supplemental-third-party-notices.mjs` writes the rest from
 the audited inputs. Do not regenerate or commit reports when bumping a version.
 

@@ -1,9 +1,0 @@
-{
-  "muse_version": "1.4.28-R10562.1",
-  "platforms": {
-    "linux-x86_64": {"muse_target":"x86-linux","muse_sha256":"987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202"},
-    "linux-aarch64": {"muse_target":"aarch64-linux","muse_sha256":"393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246"},
-    "macos-x86_64": {"muse_target":"x86-macos","muse_sha256":"1325a2dc30e34766dd0306e3fa90a4b3155af677861cbaa59e021289c4ad4497"},
-    "macos-aarch64": {"muse_target":"aarch64-macos","muse_sha256":"b1d3a4032de4adceb19e247e1a423d1c4b0edaf425b1627333413382411a956e"}
-  }
-}
