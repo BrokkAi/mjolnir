@@ -120,11 +120,7 @@ func TestDecodeExactCaseKeepsEnumTagMembers(t *testing.T) {
 	var v tagged
 	// "Type" is the enum tag; "KIND" and "NAME" fold onto fields.
 	data := `{"Type":"x","name":"n","kind":"k","KIND":"folded"}`
-	members, err := Check([]byte(data), reflect.TypeOf(&v), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept, err := withoutFoldedMembers([]byte(data), members, Of(reflect.TypeOf(&v)).Known, []string{"Type"})
+	kept, err := withoutFoldedMembers([]byte(data), Of(reflect.TypeOf(&v)).Known, []string{"Type"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,5 +133,16 @@ func TestDecodeExactCaseKeepsEnumTagMembers(t *testing.T) {
 	}
 	if err := Decode([]byte(data), &v, Options{ExactCase: true, Extra: []string{"Type"}}); err != nil || v.Kind != "k" {
 		t.Errorf("kind %q, %v", v.Kind, err)
+	}
+}
+
+// A repeated member stays in the rebuilt object, so encoding/json still
+// decodes both values and refuses the first.
+func TestDecodeExactCaseKeepsRepeatedMembers(t *testing.T) {
+	var v fixture
+	data := `{"shared":"s","name":42,"name":"ok","count":1,"items":[],"any":1,"MAYBE":"ignored"}`
+	err := Decode([]byte(data), &v, Options{ExactCase: true})
+	if err == nil || !strings.Contains(err.Error(), "name") {
+		t.Errorf("a type error on name was lost: %v", err)
 	}
 }

@@ -107,12 +107,12 @@ type Options struct {
 // dropped first, as serde ignores them.
 func Decode(data []byte, v any, o Options) error {
 	t := reflect.TypeOf(v)
-	members, err := Check(data, t, o)
-	if err != nil {
+	if _, err := Check(data, t, o); err != nil {
 		return err
 	}
 	if o.ExactCase && !o.Deny {
-		if data, err = withoutFoldedMembers(data, members, Of(t).Known, o.Extra); err != nil {
+		var err error
+		if data, err = withoutFoldedMembers(data, Of(t).Known, o.Extra); err != nil {
 			return err
 		}
 	}
@@ -121,21 +121,48 @@ func Decode(data []byte, v any, o Options) error {
 
 // withoutFoldedMembers is data without the members that match a field only
 // by case, which encoding/json would fill and serde ignores. Members that
-// are fields or enum tags (extra) stay. data is returned as it is when there
-// is no such member.
-func withoutFoldedMembers(data []byte, members map[string]json.RawMessage, known, extra []string) ([]byte, error) {
-	kept := make(map[string]json.RawMessage, len(members))
-	for name, value := range members {
-		if !slices.Contains(known, name) && !slices.Contains(extra, name) &&
-			slices.ContainsFunc(known, func(field string) bool { return strings.EqualFold(name, field) }) {
-			continue
-		}
-		kept[name] = value
-	}
-	if len(kept) == len(members) {
+// are fields or enum tags (extra) stay, in input order and repeated as they
+// are, so the decode that follows still sees every value. data is returned
+// as it is when there is no such member or when it is not an object.
+func withoutFoldedMembers(data []byte, known, extra []string) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
 		return data, nil
 	}
-	return json.Marshal(kept)
+	var kept bytes.Buffer
+	kept.WriteByte('{')
+	dropped := false
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, _ := key.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(known, name) && !slices.Contains(extra, name) &&
+			slices.ContainsFunc(known, func(field string) bool { return strings.EqualFold(name, field) }) {
+			dropped = true
+			continue
+		}
+		if kept.Len() > 1 {
+			kept.WriteByte(',')
+		}
+		quoted, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		kept.Write(quoted)
+		kept.WriteByte(':')
+		kept.Write(value)
+	}
+	if !dropped {
+		return data, nil
+	}
+	kept.WriteByte('}')
+	return kept.Bytes(), nil
 }
 
 // Check reports the first thing serde's derived Deserialize would refuse

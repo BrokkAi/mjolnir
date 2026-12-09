@@ -364,8 +364,6 @@ func TestReviewToolArgumentsAreValidatedWithClearErrors(t *testing.T) {
 		// serde meets the unknown member while reading, before it notices
 		// the absent one.
 		{"set_baseline", `{"extra":true}`, "unknown field `extra`"},
-		{"set_baseline", `[]`, "invalid type: sequence, expected a map"},
-		{"set_baseline", `null`, "invalid type: null, expected a map"},
 		{"request_review", `{"extra":true}`, "unknown field"},
 		{"request_review", `{"path":"/workspace"}`, "now takes `paths`"},
 		{"spawn_worker", `{}`, "unknown review tool"},

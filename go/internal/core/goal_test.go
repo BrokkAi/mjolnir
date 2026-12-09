@@ -182,7 +182,7 @@ func TestMigratedDecodersRefuseAsSerdeDoes(t *testing.T) {
 		{"goal null struct", &GoalDecision{}, `null`, "invalid type: null, expected a struct"},
 		{"goal null field", &GoalDecision{}, `{"goal":null,"resume":true}`, "invalid type: null for field `goal`"},
 		{"goal missing field", &GoalDecision{}, `{"resume":true}`, "missing field `goal`"},
-		{"goal array", &GoalDecision{}, `[]`, "invalid type: sequence, expected a struct"},
+		{"goal string", &GoalDecision{}, `"x"`, `invalid type: string "x"`},
 		// The unknown member is met while reading, before the absent one.
 		{"attachment unknown before missing", &AttachmentRef{}, `{"extra":1}`, "unknown field `extra`, expected one of `sha256`"},
 		{"attachment missing field", &AttachmentRef{}, `{"sha256":"s","mime_type":"m","size":1,"width":1}`, "missing field `height`"},
