@@ -101,7 +101,7 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
 
 - [x] (2026-12-09) Research: release pipeline, update check, build ordering, worker upgrade, settings schema, asset-name consumers (see Orientation and Decision Log).
 - [x] (2026-12-09) Milestone 1: Rust setting (`advanced.implementation`, `Implementation::load_preference`), settings schema row (TUI and web goldens updated), implementation-aware update check with exact archive names, switch and "switch unavailable" outcomes; tests `neither_build_selects_the_other_builds_archive`, `a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build`, and the extended `mj-update-output` golden. A switch to a newer release with a daemon over SSH asks first, as any upgrade does.
-- [ ] Milestone 2: Go port of milestone 1.
+- [x] (2026-12-09) Milestone 2: Go port of milestone 1 (`core.Implementation`, `core.ImplementationLoadPreference`, settings schema, `controller_update.go` with `runningImplementation = core.ImplementationGo`), goldens copied byte for byte from Rust, skill asset synced with `go/scripts/sync-assets.sh`. The decision functions take the running build as a parameter (Rust commit "Decide build switches for a running build passed in"), so both implementations run the same cases against the same golden.
 - [ ] Milestone 3: Go version bump in the release commit, Go Linux packaging, release workflow jobs, installer.
 - [ ] Milestone 4: end-to-end switch check, run locally, wired into the release.
 
