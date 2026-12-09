@@ -4,10 +4,12 @@
 package reviewhost
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -397,103 +399,77 @@ func TestAWorkerBeforeLandingDetectionGetsNoChainHeadsAndKeepsTheBaseHint(t *tes
 	}
 }
 
-func TestRestoreReviewStatePreservesConcurrentDisjointRepoChanges(t *testing.T) {
-	session := testSessionID("restore-scoped")
+func TestPendingLandingOpenOverlaysComposeWithoutDisturbingLiveStateOnFailure(t *testing.T) {
+	session := testSessionID("pending-overlay")
 	headA, headB1, headB2 := "aaaa111", "bbbb111", "bbbb222"
+	first := core.ReviewOverride{Finding: "first-a", Reason: "accepted"}
 	shared := core.ReviewOverride{Finding: "shared", Reason: "accepted"}
-	onlyA := core.ReviewOverride{Finding: "only-a", Reason: "accepted"}
+	legacy := core.ReviewOverride{Finding: "legacy-unscoped", Reason: "accepted"}
 	addedB := core.ReviewOverride{Finding: "added-b", Reason: "accepted"}
 	host := &HostState{
 		StartupReady: true,
-		ReviewState: map[string]*SessionReviews{
-			session: {
-				Part: core.TurnReviewState{
-					ReviewChains: map[string]core.ReviewChainState{
-						"/workspace/a": {Round: 2, LastHeadCommit: &headA},
-						"/workspace/b": {Round: 1, LastHeadCommit: &headB1},
-					},
-					DeclinedFindings: []core.DeclinedFinding{
-						{ReviewOverride: shared, Repositories: []string{"/workspace/a", "/workspace/b"}},
-						{ReviewOverride: onlyA, Repositories: []string{"/workspace/a"}},
-					},
-				},
-			},
-		},
-	}
-	undo := host.advanceLandedRoots(session, []string{"/workspace/a"})
-	// Simulate a concurrent update for disjoint repo /workspace/b before the
-	// open save for /workspace/a fails and rolls back.
-	part := &host.ReviewState[session].Part
-	part.ReviewChains["/workspace/b"] = core.ReviewChainState{Round: 2, LastHeadCommit: &headB2}
-	part.DeclineFindings([]core.ReviewOverride{addedB}, []string{"/workspace/b"})
-
-	host.restoreReviewState(session, undo)
-
-	if chainA := part.ReviewChains["/workspace/a"]; chainA.Round != 2 || chainA.LastHeadCommit == nil || *chainA.LastHeadCommit != headA {
-		t.Fatalf("repo a chain was not restored: %+v", chainA)
-	}
-	if chainB := part.ReviewChains["/workspace/b"]; chainB.Round != 2 || chainB.LastHeadCommit == nil || *chainB.LastHeadCommit != headB2 {
-		t.Fatalf("repo b concurrent chain update was lost: %+v", chainB)
-	}
-	wantRepos := map[string][]string{
-		"shared":  {"/workspace/a", "/workspace/b"},
-		"only-a":  {"/workspace/a"},
-		"added-b": {"/workspace/b"},
-	}
-	if len(part.DeclinedFindings) != len(wantRepos) {
-		t.Fatalf("declined findings = %+v, want %d entries", part.DeclinedFindings, len(wantRepos))
-	}
-	for _, entry := range part.DeclinedFindings {
-		if want := wantRepos[entry.Finding]; !slices.Equal(entry.Repositories, want) {
-			t.Fatalf("finding %q repos = %v, want %v", entry.Finding, entry.Repositories, want)
-		}
-	}
-}
-
-func TestSupervisorCheckinDuringPendingLandingOpenSurvivesRollback(t *testing.T) {
-	session := testSessionID("pending-checkin")
-	otherSession := testSessionID("other-pending-checkin")
-	headA, headB, headOther := "aaaa111", "bbbb111", "cccc111"
-	host := &HostState{
-		StartupReady: true,
+		Shared:       &HostShared{},
 		ReviewState: map[string]*SessionReviews{
 			session: {
 				Part: core.TurnReviewState{
 					ReviewChains: map[string]core.ReviewChainState{
 						"/workspace/a": {Round: core.ReviewCheckinInterval, LastHeadCommit: &headA},
-						"/workspace/b": {Round: core.ReviewCheckinInterval - 1, LastHeadCommit: &headB},
+						"/workspace/b": {Round: 1, LastHeadCommit: &headB1},
 					},
-				},
-			},
-			otherSession: {
-				Part: core.TurnReviewState{
-					ReviewChains: map[string]core.ReviewChainState{
-						"/workspace/c": {Round: core.ReviewCheckinInterval, LastHeadCommit: &headOther},
+					DeclinedFindings: []core.DeclinedFinding{
+						{ReviewOverride: first, Repositories: []string{"/workspace/a"}},
+						{ReviewOverride: shared, Repositories: []string{"/workspace/a", "/workspace/b"}},
+						{ReviewOverride: legacy},
 					},
 				},
 			},
 		},
-		PendingOpen: map[ReviewKey]*PendingOpen{},
+		PendingOpen: map[ReviewKey]*PendingOpen{
+			{SessionID: session, ReviewID: "r1"}: {
+				Landed: []string{"/workspace/a"},
+				Cancel: async.NewCancellationToken(),
+			},
+		},
 	}
-	undo := host.advanceLandedRoots(session, []string{"/workspace/a", "/workspace/b"})
-	otherUndo := host.advanceLandedRoots(otherSession, []string{"/workspace/c"})
-	host.PendingOpen[ReviewKey{SessionID: session, ReviewID: "r1"}] = &PendingOpen{Undo: undo}
-	host.PendingOpen[ReviewKey{SessionID: otherSession, ReviewID: "r2"}] = &PendingOpen{Undo: otherUndo}
 
+	// While the open save is pending, Compose reflects the landing reset for /workspace/a.
+	composed, err := host.Compose(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := composed.ReviewChains["/workspace/a"]; exists {
+		t.Fatalf("composed row should omit pending landed chain a: %+v", composed.ReviewChains)
+	}
+	if len(composed.DeclinedFindings) != 1 || composed.DeclinedFindings[0].Finding != "shared" || !slices.Equal(composed.DeclinedFindings[0].Repositories, []string{"/workspace/b"}) {
+		t.Fatalf("composed declined findings = %+v, want only shared for /workspace/b", composed.DeclinedFindings)
+	}
+
+	// Concurrent events while r1's open save is in flight operate directly on live state:
+	// a supervisor check-in clears the armed flag on /workspace/a, repo b advances its base
+	// (dropping the legacy unscoped decline), and repo b records a newer chain and decline.
+	part := &host.ReviewState[session].Part
 	host.dispatch(t.Context(), HostEventRecordSupervisorCheckin{SessionID: session})
-	host.restoreReviewState(session, undo)
-	host.restoreReviewState(otherSession, otherUndo)
+	part.AdvanceReviewBases([]string{"/workspace/b"})
+	part.ReviewChains["/workspace/b"] = core.ReviewChainState{Round: 2, LastHeadCommit: &headB2}
+	part.DeclineFindings([]core.ReviewOverride{addedB}, []string{"/workspace/b"})
 
-	chainA := host.ReviewState[session].Part.ReviewChains["/workspace/a"]
-	if chainA.IsArmed() || chainA.CheckedInRound != core.ReviewCheckinInterval {
-		t.Fatalf("armed chain lost supervisor check-in across rollback: %+v", chainA)
+	// When r1's open save fails, dropping PendingOpen leaves live state intact with original order.
+	host.StateSaved(session, PersistenceCompletionOpen{ReviewID: "r1"}, errors.New("disk full"))
+
+	chainA := part.ReviewChains["/workspace/a"]
+	if chainA.IsArmed() || chainA.CheckedInRound != core.ReviewCheckinInterval || chainA.LastHeadCommit == nil || *chainA.LastHeadCommit != headA {
+		t.Fatalf("repo a lost check-in approval or head: %+v", chainA)
 	}
-	chainB := host.ReviewState[session].Part.ReviewChains["/workspace/b"]
-	if chainB.CheckedInRound != 0 {
-		t.Fatalf("unarmed chain should keep CheckedInRound 0, got %+v", chainB)
+	chainB := part.ReviewChains["/workspace/b"]
+	if chainB.Round != 2 || chainB.LastHeadCommit == nil || *chainB.LastHeadCommit != headB2 {
+		t.Fatalf("repo b concurrent chain update was lost: %+v", chainB)
 	}
-	chainOther := host.ReviewState[otherSession].Part.ReviewChains["/workspace/c"]
-	if !chainOther.IsArmed() {
-		t.Fatalf("other session's armed chain should stay armed: %+v", chainOther)
+	wantOrder := []string{"first-a", "shared", "added-b"}
+	gotOrder := make([]string, len(part.DeclinedFindings))
+	for i, entry := range part.DeclinedFindings {
+		gotOrder[i] = entry.Finding
+	}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("declined order = %v, want %v (legacy must stay cleared and order preserved)", gotOrder, wantOrder)
 	}
 }

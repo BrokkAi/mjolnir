@@ -115,7 +115,6 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	}
 	switch event := event.(type) {
 	case HostEventRecordSupervisorCheckin:
-		s.acknowledgePendingUndoCheckins(event.SessionID)
 		if owner, held := s.ReviewState[event.SessionID]; held && owner.Part.RecordSupervisorCheckin() {
 			if err := s.Persist(event.SessionID, nil); err != nil {
 				slog.Warn("could not persist review check-in", "session_id", event.SessionID, "error", err)

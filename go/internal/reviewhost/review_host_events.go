@@ -715,9 +715,11 @@ type PendingOpen struct {
 	Cancel   *async.CancellationToken
 	Driver   *review.TurnReviewDriver
 	Requests []core.ReviewRequest
-	// Undo restores the review chains and declined findings a landing reset
-	// replaced until this review's durable marker is saved.
-	Undo *reviewStateUndo
+	// Landed names the roots whose review chain and declined-finding coverage
+	// clear once this review's durable marker is saved. Kept off owner.Part
+	// until PersistenceCompletionOpen succeeds (and overlaid in Compose) so a
+	// failed open needs no rollback.
+	Landed []string
 }
 
 // release is Rust dropping a PendingOpen whose review did not open: the

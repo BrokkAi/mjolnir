@@ -71,39 +71,41 @@ func (s *HostState) prepared(request uint64, prepared async.Result[Prepared]) {
 		roots[index] = delta.Root
 	}
 	// A root whose reviewed commit has landed on the remote default branch
-	// starts a new chain. The reset is provisional until this review's row is
-	// durable: every path that does not hand the review on restores it.
-	var undo *reviewStateUndo
-	if landed := s.landedReviewRoots(sessionID, ready); len(landed) > 0 {
-		undo = s.advanceLandedRoots(sessionID, landed)
+	// starts a new chain. Live state stays untouched until the review's open
+	// marker is durable (Compose overlays landed onto the saved row), so
+	// refusals and save failures never mutate or roll back owner.Part.
+	landed := s.landedReviewRoots(sessionID, ready)
+	unlanded := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if !slices.Contains(landed, root) {
+			unlanded = append(unlanded, root)
+		}
 	}
-	if refusal := s.CheckinRefusal(sessionID, roots); refusal != nil {
-		s.restoreReviewState(sessionID, undo)
+	if refusal := s.CheckinRefusal(sessionID, unlanded); refusal != nil {
 		s.Publish(sessionID)
 		preparation.Reply.Send(async.Result[any]{Err: refusal})
 		return
 	}
 	if refusal := s.OpenRefusal(sessionID, ready.Protocol, roots); refusal != nil {
-		s.restoreReviewState(sessionID, undo)
 		s.Publish(sessionID)
 		preparation.Reply.Send(async.Result[any]{Err: refusal})
 		return
 	}
 	handedOn = true
-	s.openReview(sessionID, ready, preparation.Cancel, preparation.Reply, undo)
+	s.openReview(sessionID, ready, preparation.Cancel, preparation.Reply, landed)
 }
 
 // openReview opens a review that may open: allocates it, writes its durable
-// marker, and holds its roots from here on. undo restores any review chains a
-// landing reset replaced if the marker cannot be written.
-func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *async.CancellationToken, reply *async.OneshotSender[async.Result[any]], undo *reviewStateUndo) {
+// marker, and holds its roots from here on. landed names the captured roots
+// whose landing reset is overlaid into the persisted row and applied to
+// owner.Part once the write succeeds.
+func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *async.CancellationToken, reply *async.OneshotSender[async.Result[any]], landed []string) {
 	if s.NextEpoch < math.MaxUint64 {
 		s.NextEpoch++
 	}
 	epoch := s.NextEpoch
 	accepted := AcceptedReview(prepared.Captured)
 	fail := func(what string, err error) {
-		s.restoreReviewState(sessionID, undo)
 		s.Publish(sessionID)
 		reply.Send(async.Result[any]{Err: StartRefusal(fmt.Sprintf("%s: %v", what, err))})
 		prepared.release()
@@ -116,8 +118,10 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 	seed := prepared.Seed
 	seed.Declined = []core.ReviewOverride{}
 	if owner, held := s.ReviewState[sessionID]; held {
-		for index := range owner.Part.DeclinedFindings {
-			entry := &owner.Part.DeclinedFindings[index]
+		effective := core.TurnReviewState{DeclinedFindings: cloneDeclined(owner.Part.DeclinedFindings)}
+		effective.AdvanceReviewBases(landed)
+		for index := range effective.DeclinedFindings {
+			entry := &effective.DeclinedFindings[index]
 			if slices.ContainsFunc(prepared.Captured, func(delta core.RepoDelta) bool { return entry.Covers(delta.Root) }) {
 				seed.Declined = append(seed.Declined, entry.ReviewOverride)
 			}
@@ -172,12 +176,11 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 		Cancel:   cancel,
 		Driver:   driver,
 		Requests: requests,
-		Undo:     undo,
+		Landed:   landed,
 	}
 	if err := s.Persist(sessionID, PersistenceCompletionOpen{ReviewID: reviewID}); err != nil {
 		pending := s.PendingOpen[key]
 		delete(s.PendingOpen, key)
-		s.restoreReviewState(sessionID, undo)
 		s.Publish(sessionID)
 		Answer(pending.Reply, StartRefusal(fmt.Sprintf("could not record the active review: %s", err)))
 		pending.release()
@@ -218,7 +221,10 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			return
 		}
 		delete(s.PendingOpen, key)
-		if result == nil && pending.Undo != nil {
+		if result == nil && len(pending.Landed) > 0 {
+			if owner, held := s.ReviewState[sessionID]; held {
+				owner.Part.AdvanceReviewBases(pending.Landed)
+			}
 			s.MovedBase(sessionID)
 		}
 		if pending.Cancel.IsCancelled() && result == nil {
@@ -233,11 +239,9 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			return
 		}
 		if result != nil {
-			// The review never became durable, so its landing reset must not
-			// either: restore it before the repair save composes the row.
-			s.restoreReviewState(sessionID, pending.Undo)
-			// Another review's save queued meanwhile listed this one. A save
-			// that leaves it out takes its marker back.
+			// Another review's save queued meanwhile listed this one (and its
+			// overlaid landing reset). Removing pending above restores the
+			// live state in the repair save.
 			if repair := s.Persist(sessionID, nil); repair != nil {
 				slog.Warn("could not clear a review that failed to open", "session_id", sessionID, "error", repair)
 			}
