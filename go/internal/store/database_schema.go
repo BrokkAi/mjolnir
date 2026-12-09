@@ -490,20 +490,7 @@ func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, err
          PRAGMA synchronous = FULL;`); err != nil {
 			return err
 		}
-		// Before the schema is verified, because verifying migrates: a newer
-		// build must refuse a fenced store without advancing it. A store
-		// without the fence table is unfenced.
-		if refuseFenced {
-			fence, err := readStoreFence(connection)
-			if err != nil {
-				return err
-			}
-			if fence != nil {
-				dataDir, _ := schemaPathParent(path)
-				return fence.Refusal(dataDir)
-			}
-		}
-		if err := verifySchemaOnce(path, connection); err != nil {
+		if err := verifySchemaOnce(path, connection, refuseFenced); err != nil {
 			return err
 		}
 		return observeConnection(connection, path)
@@ -855,9 +842,6 @@ func openReaderStrict(path string) (*reader, error) {
 		}
 		openedReaders.Add(1)
 		connection = opened
-		if !known {
-			identity, known = storeIdentityOf(path)
-		}
 	} else if err := checkSchemaSupported(connection); err != nil {
 		_ = connection.Close()
 		return nil, err
@@ -900,10 +884,24 @@ func schemaCacheKey(path string) string {
 // schema repairs. A database behind this build is migrated again, so a
 // recreated file under a reused path still converges. Compatible future
 // stores are never repaired.
-func verifySchemaOnce(path string, connection *Connection) error {
+func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) error {
 	key := schemaCacheKey(path)
 	verifiedSchemas.Lock()
 	defer verifiedSchemas.Unlock()
+	// Check the store fence under verifiedSchemas.Lock() before WAL conversion
+	// or migration: a newer build must refuse a fenced store without advancing
+	// it, and holding the same lock keeps the fence probe from overlapping a
+	// concurrent connection's PRAGMA journal_mode = WAL.
+	if refuseFenced {
+		fence, err := readStoreFence(connection)
+		if err != nil {
+			return err
+		}
+		if fence != nil {
+			dataDir, _ := schemaPathParent(path)
+			return fence.Refusal(dataDir)
+		}
+	}
 	// Converting a fresh file to WAL fails at once with SQLITE_BUSY, without
 	// the busy handler, while another connection is migrating it. This lock
 	// is what keeps first opens from overlapping, so the conversion belongs
