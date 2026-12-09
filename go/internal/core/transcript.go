@@ -1874,9 +1874,25 @@ func transcriptObject(data []byte) (map[string]json.RawMessage, error) {
 }
 
 // transcriptTag reads the string tag member of an internally or adjacently
-// tagged enum.
+// tagged enum. serde refuses a tag given twice. Once it has the tag, a unit
+// variant of an internally tagged enum is read through serde's
+// InternallyTaggedUnitVisitor, which skips every other member, also under
+// deny_unknown_fields: the Rust build takes `{"action":"decline","x":1}`.
+// So the decoders here check nothing more for a unit variant.
 func transcriptTag(data []byte, tagKey, what string) (string, error) {
-	members, err := transcriptObject(data)
+	tags := 0
+	members, _, err := serdejson.ReadObject(data, func(name string) error {
+		if name == tagKey {
+			if tags++; tags > 1 {
+				return fmt.Errorf("duplicate field `%s`", tagKey)
+			}
+		}
+		return nil
+	})
+	if err == nil && members == nil {
+		// Not an object: the error transcriptObject words for it.
+		members, err = transcriptObject(data)
+	}
 	if err != nil {
 		return "", err
 	}

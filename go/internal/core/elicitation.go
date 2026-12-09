@@ -1110,9 +1110,7 @@ func (r *ElicitationResponse) UnmarshalJSON(data []byte) error {
 		*r = ElicitationResponse{Action: action, Content: content}
 		return nil
 	case ElicitationResponseDecline, ElicitationResponseCancel:
-		if err := transcriptStrictDecode(data, &struct{}{}, true, "action"); err != nil {
-			return err
-		}
+		// A unit variant takes any other member (see transcriptTag).
 		*r = ElicitationResponse{Action: action}
 		return nil
 	}
