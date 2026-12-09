@@ -67,12 +67,16 @@ func TestTheLoopbackAPIIsReadyWithPhoneAccessDisabled(t *testing.T) {
 	if endpoint.Token == metadata.Token {
 		t.Fatal("TCP and HTTP secrets must differ")
 	}
-	info2, err := os.Stat(apiPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info2.Mode().Perm() != 0o600 {
-		t.Fatalf("the API endpoint file has mode %o", info2.Mode().Perm())
+	// The Rust original checked the mode under `#[cfg(unix)]` only: a
+	// Windows file has no owner-only permission bits to read back.
+	if runtime.GOOS != "windows" {
+		info2, err := os.Stat(apiPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info2.Mode().Perm() != 0o600 {
+			t.Fatalf("the API endpoint file has mode %o", info2.Mode().Perm())
+		}
 	}
 
 	persistedBytes, err := os.ReadFile(filepath.Join(data, "api-token"))
@@ -364,6 +368,9 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
          DROP TRIGGER subagent_accounting_kind_update;
          DROP TABLE subagent_accounting;
          DROP TABLE session_turn_selections;
+         DROP TABLE IF EXISTS decision_card_appends;
+         DROP TABLE IF EXISTS decision_card_sequence;
+         DROP TABLE IF EXISTS decision_cards;
          DROP TABLE IF EXISTS github_query_subscriptions;
          DROP TABLE IF EXISTS github_query_requests;
          DROP TABLE IF EXISTS github_query_cancellations;
@@ -739,6 +746,11 @@ func TestADaemonThatDiesDuringTheHandoffWaitIsReplaced(t *testing.T) {
 
 // Hard-won: #1457: a container daemon's store guard is in its volume, so a free host guard and an unanswered ping made a live, busy container daemon look gone.
 func TestAContainerDaemonThatDoesNotAnswerIsNotReplaced(t *testing.T) {
+	// The Rust original was `#[cfg(unix)]`: the container runtime it asks
+	// is a shell script on PATH.
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust compiled this test for Unix only")
+	}
 	storage := upgradeStorage(t)
 	currentStore(t, storage)
 	// A busy container daemon: its endpoint takes connections and answers none.

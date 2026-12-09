@@ -7,12 +7,12 @@ on:
     # input changes.
     paths:
       - '.github/workflows/publish-session-base-image.yml'
-      - 'mj-core/src/harness_runtime.rs'
-      - 'mj-core/src/config/harness.rs'
-      - 'mj-harness-install/assets/**'
-      - 'mj-harness-install/src/runtime_manifests.rs'
-      - 'mj-harness-install/src/session_image.rs'
-      - 'mj-cli/src/image_commands.rs'
+      - 'go/internal/core/harness_runtime.go'
+      - 'go/internal/core/config_harness.go'
+      - 'go/internal/harnessinstall/assets/**'
+      - 'go/internal/harnessinstall/runtime_manifests.go'
+      - 'go/internal/harnessinstall/session_image.go'
+      - 'go/internal/cli/image_commands.go'
       - 'scripts/build-session-base-image.sh'
   workflow_dispatch: {}
   # Rebuild weekly so the image picks up fresh buildpack-deps:noble base layers
@@ -20,8 +20,9 @@ on:
   schedule:
     - cron: '47 5 * * 1'
 
-# The generate job compiles Cargo build scripts, so keep the default token
-# read-only and grant packages: write only to the Docker build and merge jobs.
+# The generate job builds and runs the checkout's own code, so keep the default
+# token read-only and grant packages: write only to the Docker build and merge
+# jobs.
 permissions:
   contents: read
 
@@ -33,26 +34,21 @@ jobs:
   generate:
     name: Generate Containerfiles
     runs-on: ubuntu-latest
-    env:
-      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
 
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/setup-go@v7
         with:
-          targets: x86_64-unknown-linux-gnu
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
 
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: tests-worker-cli
-          read-only: 'true'
-
+      # `mj image base` prints the Containerfile and touches no daemon or
+      # store, so a development build of the command is enough.
       - name: Build mj CLI
-        run: cargo build --locked -p brokk-mjolnir --bin mj
+        run: MJ_GO_PACKAGES=./cmd/mj go/scripts/build.sh
 
       - name: Generate per-platform session-base Containerfiles
         shell: bash
@@ -78,7 +74,7 @@ jobs:
               IFS= read -r user
               IFS= read -r workdir
             } <<< "$field_lines"
-            ./target/x86_64-unknown-linux-gnu/debug/mj image base \
+            go/bin/mj image base \
               --base "$reference" \
               --platform "$platform" \
               --user "$user" \

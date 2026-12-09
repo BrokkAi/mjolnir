@@ -34,7 +34,8 @@ const commandResultsRevision int64 = 185
 const closeKindRevision int64 = 186
 const windowsSSHTargetRevision int64 = 187
 const githubQueryRevision int64 = 188
-const schemaVersion int64 = githubQueryRevision
+const decisionCardsRevision int64 = 189
+const schemaVersion int64 = decisionCardsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

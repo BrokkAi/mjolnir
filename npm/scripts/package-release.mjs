@@ -6,6 +6,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
+import { packageVersion } from "../../scripts/package-version.mjs";
+
 const execFile = promisify(execFileCallback);
 const npmRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repositoryRoot = path.resolve(npmRoot, "..");
@@ -95,13 +97,6 @@ export function versionFromTag(tag) {
     );
   }
   return match[1];
-}
-
-export async function cargoVersion() {
-  const manifest = await readFile(path.join(repositoryRoot, "Cargo.toml"), "utf8");
-  const version = manifest.match(/^version = "([^"]+)"$/m)?.[1];
-  if (!version) throw new Error("could not read the root Cargo.toml version");
-  return version;
 }
 
 function baseManifest(version) {
@@ -235,9 +230,9 @@ async function pack(directory, outputDirectory) {
 
 export async function packageRelease({ releaseTag, assetsDirectory, outputDirectory }) {
   const version = versionFromTag(releaseTag);
-  const manifestVersion = await cargoVersion();
-  if (version !== manifestVersion) {
-    throw new Error(`release tag ${releaseTag} does not match Cargo.toml version v${manifestVersion}`);
+  const sourceVersion = packageVersion(repositoryRoot);
+  if (version !== sourceVersion) {
+    throw new Error(`release tag ${releaseTag} does not match this checkout's version, v${sourceVersion}`);
   }
   const output = path.resolve(outputDirectory ?? path.join(npmRoot, "dist"));
   await rm(output, { recursive: true, force: true });

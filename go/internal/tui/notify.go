@@ -144,6 +144,12 @@ func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 // alertItemStillPublished reports whether a published card still holds the
 // item an alert event was made from, on a session that is not muted.
 func (d *DashboardState) alertItemStillPublished(event *wiretypes.AlertEvent) bool {
+	for _, card := range *d.decisionCards.Get() {
+		if card.SessionID == event.Destination && "decision:"+card.DecisionID == event.Identity {
+			record := d.state.Get().Sessions.GetShared(card.SessionID)
+			return !card.Suspended && record != nil && !record.NotificationsIgnored
+		}
+	}
 	if d.notificationCards == nil {
 		return false
 	}
@@ -275,7 +281,7 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 }
 
 // notifyReviewViews yields each review view by reference, for
-// client.CombinedActivityLabel.
+// wiretypes.CombinedActivityLabel.
 func notifyReviewViews(reviews []wiretypes.RuntimeReviewView) iter.Seq[*wiretypes.RuntimeReviewView] {
 	return func(yield func(*wiretypes.RuntimeReviewView) bool) {
 		for index := range reviews {

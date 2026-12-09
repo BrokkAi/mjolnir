@@ -461,3 +461,99 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 6
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
 dashboard geometry at 80 columns: (Some([Rect { x: 0, y: 4, width: 40, height: 15 }, Rect { x: 0, y: 19, width: 80, height: 4 }, Rect { x: 0, y: 23, width: 80, height: 6 }]), Some(Rect { x: 40, y: 1, width: 40, height: 18 }), false)
+daemon stamp changes for a Go daemon: true
+=== dashboard at 80 columns using a Go daemon (80x30) ===
+─ Notifications (0) ────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
+╰──────────── daemon go 3.1.0+6a2a0713 ╯│                                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
+│hel ──────────────────────────────────││                                      │
+│› · ACP pretty name               ◇ ⋯ ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││                                      │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      │╰──────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────╮
+│                                      ││No conversation open.                 │
+│                                      ││Press Tab for Sessions, then Enter on │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets     CPU          RAM                                  │
+│  local         podman [Y]  unavailable                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                     │
+│ + refreshing…                                                                │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+daemon stamp changes for a daemon that names no build: true
+=== dashboard at 80 columns using a daemon that names no build (80x30) ===
+─ Notifications (0) ────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
+╰─────────────────────── daemon 2.21.0 ╯│                                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
+│hel ──────────────────────────────────││                                      │
+│› · ACP pretty name               ◇ ⋯ ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││                                      │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      │╰──────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────╮
+│                                      ││No conversation open.                 │
+│                                      ││Press Tab for Sessions, then Enter on │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets     CPU          RAM                                  │
+│  local         podman [Y]  unavailable                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                     │
+│ + refreshing…                                                                │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+daemon stamp changes for no daemon answering: true
+=== dashboard at 80 columns using no daemon answering (80x30) ===
+─ Notifications (0) ────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
+╰──────────────────────────────────────╯│                                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
+│hel ──────────────────────────────────││                                      │
+│› · ACP pretty name               ◇ ⋯ ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││                                      │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      │╰──────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────╮
+│                                      ││No conversation open.                 │
+│                                      ││Press Tab for Sessions, then Enter on │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets     CPU          RAM                                  │
+│  local         podman [Y]  unavailable                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                     │
+│ + refreshing…                                                                │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette

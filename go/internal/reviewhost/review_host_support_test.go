@@ -499,6 +499,11 @@ type fakeEnvironment struct {
 	liveHolds                  atomic.Int64
 	resolveHangs               atomic.Bool
 	savedReports               []store.AcceptedReport
+
+	// loadMarkers are the sessions whose load a test waits for
+	// (waitUntilPersistenceCatchesUp), each with the channel closed when the
+	// persistence lane reads it.
+	loadMarkers map[string]chan struct{}
 }
 
 func newFakeEnvironment() *fakeEnvironment {
@@ -915,9 +920,50 @@ func (e *fakeEnvironment) ResolveChoice(_ context.Context, choice core.SubagentC
 }
 
 // LoadState implements ReviewEnvironment.
-func (e *fakeEnvironment) LoadState(string) (core.TurnReviewState, error) {
+func (e *fakeEnvironment) LoadState(session string) (core.TurnReviewState, error) {
+	e.mu.Lock()
+	reached, isMarker := e.loadMarkers[session]
+	delete(e.loadMarkers, session)
+	e.mu.Unlock()
+	if isMarker {
+		// A marker session has no review state of its own.
+		close(reached)
+		return core.TurnReviewState{}, nil
+	}
 	return e.storedState(), nil
 }
+
+// waitUntilPersistenceCatchesUp returns once the persistence lane has run
+// every request the host had queued when it was called.
+//
+// A review can leave the surface while a save the host queued for it is still
+// in the lane, so "the view is gone" does not mean "its saves have been
+// tried". The lane runs its requests in the order the host queued them, and
+// the host handles its events in order, so a request queued now is reached
+// only after everything queued before it. The request is the load of a
+// session the host has never read: a check-in needs that session's stored
+// state, and the fake answers the load with an empty state, so the check-in
+// itself changes and saves nothing.
+func waitUntilPersistenceCatchesUp(t *testing.T, host TurnReviewHost, environment *fakeEnvironment) {
+	t.Helper()
+	marker := testSessionID(fmt.Sprintf("lane-marker-%d", laneMarkers.Add(1)))
+	reached := make(chan struct{})
+	environment.mu.Lock()
+	if environment.loadMarkers == nil {
+		environment.loadMarkers = map[string]chan struct{}{}
+	}
+	environment.loadMarkers[marker] = reached
+	environment.mu.Unlock()
+	host.RecordSupervisorCheckin(marker)
+	select {
+	case <-reached:
+	case <-time.After(testWait):
+		t.Fatal("the persistence lane never reached the marker load")
+	}
+}
+
+// laneMarkers numbers the marker sessions of waitUntilPersistenceCatchesUp.
+var laneMarkers atomic.Int64
 
 // SaveState implements ReviewEnvironment.
 func (e *fakeEnvironment) SaveState(session string, state *core.TurnReviewState) error {

@@ -581,7 +581,9 @@ impl ViewerSnapshot {
             revision,
             generated_at: now_unix().to_string(),
             server_time_ms: mj_core::clock::epoch_millis(),
-            server_version: env!("CARGO_PKG_VERSION").to_owned(),
+            // The web viewer and the desktop client show this as it is, so
+            // it names the daemon's build too: `3.1.0 (rust)`.
+            server_version: mj_core::config::Implementation::running_version().to_owned(),
             workspaces: Vec::new(),
             sessions,
             retired_session_ids: Default::default(),

@@ -968,9 +968,7 @@ func (s *CanonicalExecutionState) UnmarshalJSON(data []byte) error {
 		*s = CanonicalExecutionState{State: kind, StartedAtMs: v.StartedAtMs}
 		return nil
 	case CanonicalExecutionStateIdle, CanonicalExecutionStateClosing, CanonicalExecutionStateClosed:
-		if err := transcriptStrictDecode(data, &struct{}{}, true, "state"); err != nil {
-			return err
-		}
+		// A unit variant takes any other member (see transcriptTag).
 		*s = CanonicalExecutionState{State: kind}
 		return nil
 	}
@@ -1527,7 +1525,7 @@ func (r *PayloadRole) UnmarshalJSON(data []byte) error {
 	kind := PayloadRoleKind(tag)
 	switch kind {
 	case PayloadRoleCanonicalSession:
-		err = transcriptStrictDecode(data, &struct{}{}, true, "kind")
+		// A unit variant takes any other member (see transcriptTag).
 		*r = PayloadRole{Kind: kind}
 	case PayloadRoleNativeArtifact:
 		var v struct {

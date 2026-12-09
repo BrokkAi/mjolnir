@@ -477,13 +477,15 @@ type PushEntry struct {
 	Kind             core.NotificationKind
 	Text             *string
 	MessageID        *string
+	// URL is where the push opens, when it is not the holder's conversation.
+	URL string
 }
 
 // CardEntries is every pushable card item by its identity; false when the
 // daemon publishes no notification cards.
 func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bool) {
 	cards := runtime.Metadata.NotificationCards
-	if cards == nil {
+	if cards == nil && runtime.DecisionCards.Len() == 0 {
 		return nil, false
 	}
 	// Attention supplies only worker availability. Card publication owns
@@ -502,6 +504,16 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 		}
 	}
 	entries := map[string]PushEntry{}
+	for _, card := range runtime.DecisionCards.All() {
+		if record, ok := runtime.Records.Get(card.SessionID); ok && record.NotificationsIgnored {
+			continue
+		}
+		headline := card.Headline
+		entries["decision:"+card.DecisionID] = PushEntry{Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput, Text: &headline, URL: "/#notifications", Paused: card.Suspended || unavailable(card.SessionID)}
+	}
+	if cards == nil {
+		return entries, true
+	}
 	for session, card := range cards.All() {
 		if record, ok := runtime.Records.Get(session); ok && record.NotificationsIgnored {
 			continue
@@ -585,11 +597,15 @@ func (e *PushEntry) Notice(runtime *wiretypes.RuntimeProjection, identity string
 		body = *message
 	}
 	session := e.Session
+	url := e.URL
+	if url == "" {
+		url = "/#conversation/" + e.Holder
+	}
 	return Notice{
 		Title:            title,
 		Body:             phoneLine(body, fallback),
 		SessionID:        &session,
-		URL:              "/#conversation/" + e.Holder,
+		URL:              url,
 		Tag:              e.Session,
 		Episode:          &identity,
 		ObservedRevision: runtime.Revision,

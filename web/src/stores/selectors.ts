@@ -1,7 +1,7 @@
 // Derived facts shared by the shell and views. One owner per question: the
 // views ask these functions instead of recomputing from rows.
 
-import type { SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
+import type { DecisionCard, SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
 import type { Route } from './useUiStore';
 
 /** A session that is itself an agent child of another session. */
@@ -30,8 +30,16 @@ export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
 export function attentionCount(
   rows: Iterable<SessionRow>,
   launchFailures: readonly ViewerLaunchFailure[] | undefined,
+  cards?: readonly DecisionCard[],
 ): number {
-  return attentionSessions(rows).length + (launchFailures?.length ?? 0);
+  const all = Array.from(rows);
+  const ids = new Set(attentionSessions(all).map(row => row.id));
+  const byId = new Map(all.map(row => [row.id, row]));
+  for (const card of cards ?? []) {
+    const row = byId.get(card.session_id);
+    if (card.status === 'open' && row && (row.detail === false || row.notifications_ignored !== true)) ids.add(row.id);
+  }
+  return ids.size + (launchFailures?.length ?? 0);
 }
 
 /**

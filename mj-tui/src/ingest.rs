@@ -1826,6 +1826,26 @@ impl DashboardState {
     pub fn notice(&self) -> Option<String> {
         self.notices.current()
     }
+
+    /// Says which daemon this dashboard is using: `published` is the
+    /// `build_version` of the daemon that answered the keep-alive's last
+    /// refresh, or `None` when none answered. The Workspaces pane stamps it
+    /// on its bottom border, under the client's own build on the top one, so
+    /// a screenshot shows both. Answers whether the stamp changed.
+    pub fn set_daemon_build(&mut self, published: Option<&str>) -> bool {
+        let stamps = match published {
+            None => Vec::new(),
+            Some(published) => mj_client::build_identity::BuildIdentity::parse(published)
+                .map_or_else(
+                    // A build this client cannot read is still named.
+                    |_| vec![format!("daemon {published}")],
+                    |build| build.daemon_stamps(),
+                ),
+        };
+        let changed = self.daemon_stamps != stamps;
+        self.daemon_stamps = stamps;
+        changed
+    }
 }
 
 #[cfg(test)]

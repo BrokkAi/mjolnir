@@ -208,6 +208,10 @@ type ViewerSnapshot struct {
 	// Notices are safe background notices, retained even after a session is
 	// destroyed.
 	Notices []wiretypes.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+	// DecisionCards is the open Decision Cards by decision ID. Never part of
+	// the snapshot or delta wire: the viewer feed sends them one frame per
+	// card.
+	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
 
 // ViewerSessions is the public wire shape of the session rows: an array in
@@ -633,12 +637,14 @@ func ViewerSnapshotFromConfigRecords(
 		Revision:                revision,
 		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
 		ServerTimeMs:            core.EpochMillis(),
-		ServerVersion:           core.PackageVersion,
-		Sessions:                sessions,
-		Profiles:                profiles,
-		DisabledProfileIDs:      disabledProfileIDs,
-		Targets:                 viewerTargets,
-		Bundles:                 bundles,
+		// The web viewer and the desktop client show this as it is, so it
+		// names the daemon's build too: `3.1.0 (go)`.
+		ServerVersion:      core.RunningVersion(),
+		Sessions:           sessions,
+		Profiles:           profiles,
+		DisabledProfileIDs: disabledProfileIDs,
+		Targets:            viewerTargets,
+		Bundles:            bundles,
 		ReviewConfig: ViewerReviewConfig{
 			Trigger:   config.Review.Trigger(),
 			Reviewers: slices.Clone(config.Review.Reviewers),

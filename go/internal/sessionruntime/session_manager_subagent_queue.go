@@ -89,7 +89,11 @@ func SpawnSubagentQueueObserver(ctx context.Context, target *sessiontypes.RelayS
 	synced, syncedRx := async.NewWatch[*syncedPosition](nil)
 	target = cloneRelaySessionTarget(target)
 	ctx, cancel := context.WithCancel(ctx)
+	// The task connects to the worker on its own, so it counts as relay
+	// proxy work until it has ended and can start no further proxy.
+	taskEnded := relayProxyWork.begin()
 	task := core.Spawn(func() struct{} {
+		defer taskEnded()
 		// The watch senders close with the task, as Rust drops them: a
 		// reader of relayChanges then waits for ever instead of failing.
 		defer relayChanged.Close()

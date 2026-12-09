@@ -1341,6 +1341,17 @@ func renderWorkspaceTabs(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	if area.Dx() >= titleWidth+stampWidth+borderCornerCells {
 		block = block.WithTitle(stamp)
 	}
+	// The top border names this client's build; the bottom one names the
+	// daemon it is using, which can be the other build or another release.
+	// The longest form that fits is drawn, so a narrow sidebar still says
+	// whether the daemon is the Rust or the Go build.
+	for _, text := range dashboard.daemonStamps {
+		daemon := chat.LineFrom(chat.StyledSpan(" "+text+" ", chat.Muted().Remove(chat.ModifierBold)))
+		if area.Dx() >= daemon.Width()+borderCornerCells {
+			block = block.WithTitleBottom(daemon.RightAligned())
+			break
+		}
+	}
 	inner := block.Inner(area)
 	frame.RenderWidget(block, area)
 	if inner.Dx() <= 0 || inner.Dy() <= 0 {

@@ -78,6 +78,11 @@ func (d *DashboardState) HandleKey(key tea.KeyMsg) DashboardAction {
 // decides whether the notice on screen has been readable long enough for
 // this key press to dismiss it.
 func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAction {
+	defer func() {
+		if d.focus != FocusNotifications {
+			d.notifications.decisions.qaArmed = false
+		}
+	}()
 	press, pressed := key.(tea.KeyPressMsg)
 	if pressed {
 		d.pasteRevision++
@@ -201,6 +206,11 @@ func (d *DashboardState) FrameSurfaces() *chat.FrameSurfaces {
 }
 
 func (d *DashboardState) HandleMouse(mouse tea.MouseMsg) DashboardAction {
+	defer func() {
+		if d.focus != FocusNotifications {
+			d.notifications.decisions.qaArmed = false
+		}
+	}()
 	d.pasteRevision++
 	if d.awayDialog() != nil {
 		return d.handleAwayEvent(mouse)

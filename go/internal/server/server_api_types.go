@@ -994,13 +994,13 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 		case "role":
 			role, err := parseTranscriptRole(text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			query.Role = append(query.Role, role)
 		case "finished_only":
 			value, err := parseQueryValue[bool](text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			if finishedSeen {
 				return fmt.Errorf("duplicate field `finished_only`")
@@ -1010,7 +1010,7 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 		case "after_seq":
 			value, err := parseQueryUint(text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			if afterSeen {
 				return fmt.Errorf("duplicate field `after_seq`")
@@ -1020,7 +1020,7 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 		case "limit":
 			value, err := parseQueryUint(text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			if limitSeen {
 				return fmt.Errorf("duplicate field `limit`")

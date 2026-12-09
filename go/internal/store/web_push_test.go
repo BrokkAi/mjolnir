@@ -139,3 +139,28 @@ func TestRfc8291PublishedEncryptionVectorAndVapidSignatureVerify(t *testing.T) {
 		t.Fatalf("exp = %v", claims["exp"])
 	}
 }
+
+func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
+	var runtime wiretypes.RuntimeProjection
+	runtime.DecisionCards.Insert("dec_a", core.DecisionCard{DecisionID: "dec_a", SessionID: "session", Headline: "Choose"})
+	before, ok := CardEntries(&runtime)
+	if !ok || before["decision:dec_a"].Text == nil {
+		t.Fatalf("missing card: %#v", before)
+	}
+	entry := before["decision:dec_a"]
+	if notice := entry.Notice(&runtime, "decision:dec_a", entry.Text); notice.URL != "/#notifications" {
+		t.Fatalf("a decision push opens %q, want the notifications inbox that renders its card", notice.URL)
+	}
+	updated, _ := runtime.DecisionCards.Get("dec_a")
+	updated.ContextQA = []core.DecisionQA{{Question: "Why?", Answer: "Because"}}
+	runtime.DecisionCards.Insert("dec_a", updated)
+	after, _ := CardEntries(&runtime)
+	if _, ok := after["decision:dec_a"]; !ok || len(after) != len(before) {
+		t.Fatalf("identity changed: %#v", after)
+	}
+	runtime.Records.Insert("session", core.SessionRecord{NotificationsIgnored: true})
+	after, _ = CardEntries(&runtime)
+	if len(after) != 0 {
+		t.Fatalf("ignored card emitted: %#v", after)
+	}
+}

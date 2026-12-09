@@ -18,6 +18,7 @@ export interface ViewerEventHandlers {
   onFrame: (frame: ViewerFrame) => void;
   /** The cursor of the last frame the caller applied, or `null` for a fresh snapshot. */
   getCursor: () => RuntimeCursor | null;
+  getDecisionCardsCursor?: () => RuntimeCursor | null;
   onStatus: (status: StreamStatus) => void;
 }
 
@@ -36,10 +37,14 @@ export function cursorText(cursor: RuntimeCursor | null | undefined): string | n
     : null;
 }
 
-export function eventsUrl(cursor: RuntimeCursor | null): string {
+export function eventsUrl(cursor: RuntimeCursor | null, cardsCursor?: RuntimeCursor | null): string {
   const query = new URLSearchParams({ format: 'changes' });
   const since = cursorText(cursor);
-  if (since) query.set('since', since);
+  if (since) {
+    query.set('since', since);
+    const cardsSince = cursorText(cardsCursor);
+    if (cardsSince) query.set('cards_since', cardsSince);
+  }
   return `/api/v1/viewer/events?${query}`;
 }
 
@@ -119,7 +124,7 @@ export class ViewerEventStream {
     this.closeSource();
     this.owed = undefined;
     this.setStatus(this.status === 'live' || this.status === 'reconnecting' ? 'reconnecting' : 'connecting');
-    const source = new this.env.EventSource(eventsUrl(fresh ? null : this.handlers.getCursor()));
+    const source = new this.env.EventSource(eventsUrl(fresh ? null : this.handlers.getCursor(), fresh ? null : this.handlers.getDecisionCardsCursor?.() ?? null));
     this.source = source;
     let applied = false;
     source.addEventListener('open', () => {

@@ -3,8 +3,8 @@ name: Go
 # Checks for the Go build of Mjolnir under go/. It runs only when something the
 # Go build contains changes: go/ itself, this workflow, or the Rust-side asset
 # directories that go/scripts/sync-assets.sh copies into go/ (the asset tests
-# fail while the copies differ). Rust-only commits do not start it, and it is
-# not part of ci.yml, so release.yml never waits on it.
+# fail while the copies differ). Other commits do not start it. release.yml
+# calls it for the commit it releases, and publishes only when it passes.
 #
 # Linux only, like the other check-in lanes. The main go/ module is pure Go
 # (CGO_ENABLED=0): tree-sitter-bash was replaced by mvdan.cc/sh/v3/syntax and
@@ -37,14 +37,30 @@ on:
     - 'mj-accounts/assets/**'
     - 'mj-server/src/web/dist/**'
   workflow_dispatch: {}
+  # release.yml runs the whole suite on the tagged commit before publishing.
+  workflow_call:
+    inputs:
+      commit:
+        description: Exact commit to validate; empty uses the caller's commit
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-# A pull request keeps only the run for its newest commit; every pushed commit
-# runs to completion (see the same note in ci.yml).
+env:
+  CI_COMMIT: ${{ inputs.commit || github.sha }}
+
+# A pull request keeps only the run for its newest commit. Every pushed commit
+# gets its own group and runs to completion: master receives pushes more often
+# than a run takes, so cancelling superseded runs would leave no commit with a
+# result. The group must name the commit, because a shared group also cancels
+# its pending runs. In a call from release.yml, github.workflow is the caller's
+# name, so the group starts with this workflow's own: a release calls several
+# workflows, and two that shared a group would cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: go-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -59,6 +75,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: actions/setup-go@v7
       with:
@@ -186,6 +203,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: actions/setup-go@v7
       with:

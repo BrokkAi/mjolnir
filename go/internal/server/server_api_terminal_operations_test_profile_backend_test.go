@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -381,6 +382,10 @@ func (b *profileBackend) SessionTail(ctx context.Context, sessionID string, curs
 	panic("not implemented")
 }
 
+func (b *profileBackend) DecisionCardsAt(ctx context.Context, from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool, error) {
+	panic("not implemented")
+}
+
 func (b *profileBackend) ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
 	panic("not implemented")
 }
@@ -443,4 +448,8 @@ func (b *profileBackend) SetSessionWorkspace(ctx context.Context, sessionID, wor
 
 func (b *profileBackend) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
 	panic("not implemented")
+}
+
+func (*profileBackend) RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
+	panic("unexpected RespondDecision")
 }

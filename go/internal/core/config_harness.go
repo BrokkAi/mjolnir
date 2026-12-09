@@ -72,7 +72,12 @@ func (k *HarnessKind) UnmarshalText(text []byte) error {
 			return nil
 		}
 	}
-	return serdeUnknownVariant(string(text), "codex", "claude", "kimi", "grok", "muse", "open-code", "dsh", "antigravity")
+	// serde names every variant, in declaration order.
+	expected := make([]string, len(HarnessKindAll))
+	for i, kind := range HarnessKindAll {
+		expected[i] = string(kind)
+	}
+	return serdeUnknownVariant(string(text), expected...)
 }
 
 // AntigravityQuotaPool is one of the independent subscription pools returned

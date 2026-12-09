@@ -436,6 +436,9 @@ pub(crate) struct DashboardContext {
     /// What the two-second keep-alive last saw. It never starts a daemon, so
     /// a daemon that goes away stays away until the user asks for it back.
     daemon_presence: watch::Receiver<crate::daemon::DaemonPresence>,
+    /// The build of the daemon the keep-alive last attached to, which the
+    /// Workspaces pane stamps so a person can see which daemon is in use.
+    daemon_build: watch::Receiver<Option<String>>,
     auto_afk: auto_afk::AutoAfkReporter,
 
     /// What the daemon says about quota. The daemon is the only prober; this
@@ -611,12 +614,19 @@ fn launch_repository_top_level() -> Option<std::path::PathBuf> {
     (!top_level.is_empty()).then(|| std::path::PathBuf::from(top_level))
 }
 
+/// What the attachment keep-alive reports about the daemon, for the
+/// dashboard to watch: whether one answers, and which build it is.
+pub(crate) struct DaemonReports {
+    pub(crate) presence: watch::Receiver<crate::daemon::DaemonPresence>,
+    pub(crate) build: watch::Receiver<Option<String>>,
+}
+
 pub(crate) async fn run_dashboard_for_workspace(
     loaded: LoadedDashboard,
     screen: DashboardScreen,
     open_workspace_manager: bool,
     go: Option<(mj_tui::GoMode, bool)>,
-    daemon_presence: watch::Receiver<crate::daemon::DaemonPresence>,
+    daemon: DaemonReports,
     resume: Option<UpgradeResume>,
     mut update_notice: Option<StartupUpdateNotice>,
 ) -> Result<DashboardExit> {
@@ -626,7 +636,7 @@ pub(crate) async fn run_dashboard_for_workspace(
         termination,
         splash,
     } = screen;
-    let mut context = DashboardContext::open(loaded, terminal, events, daemon_presence)?;
+    let mut context = DashboardContext::open(loaded, terminal, events, daemon)?;
     context.splash = splash;
     let automatic_setup = resume.is_none() && go.is_none() && !open_workspace_manager;
     if let Some(resume) = resume {
@@ -973,6 +983,17 @@ pub(crate) async fn run_dashboard_for_workspace(
                     || context.visible_chat().is_some_and(|chat| chat.animation_changed())
                 {
                     pacer.mark();
+                }
+            }
+            // Which daemon is in use: the keep-alive reports the build of
+            // the daemon it attached to, and the Workspaces pane shows it.
+            changed = context.daemon_build.changed() => {
+                context.loop_stalls.woke("daemon_build");
+                if changed.is_ok() {
+                    let build = context.daemon_build.borrow_and_update().clone();
+                    if context.dashboard.set_daemon_build(build.as_deref()) {
+                        pacer.mark();
+                    }
                 }
             }
             // The keep-alive no longer starts a daemon, so a daemon that is
@@ -1901,8 +1922,12 @@ impl DashboardContext {
         loaded: LoadedDashboard,
         terminal: TerminalGuard,
         events: event::EventStream,
-        daemon_presence: watch::Receiver<crate::daemon::DaemonPresence>,
+        daemon: DaemonReports,
     ) -> Result<Self> {
+        let DaemonReports {
+            presence: daemon_presence,
+            build: daemon_build,
+        } = daemon;
         let LoadedDashboard {
             workspace_id,
             client_id,
@@ -2074,6 +2099,7 @@ impl DashboardContext {
             critical_operations_changed,
             loop_stalls: loop_stalls::Meter::new(),
             daemon_presence,
+            daemon_build,
             auto_afk: auto_afk::AutoAfkReporter::new(auto_afk_enabled, auto_afk_away),
             quota: Feed::new(quota_rx),
             manual_quota_refresh_cycles: None,
