@@ -191,26 +191,26 @@ func Normalize(path string) string {
 }
 
 func normalizeForOS(path string, windows bool) string {
-	var kept []pathComponent
+	normalized := ""
 	for _, component := range pathComponentsForOS(path, windows) {
 		switch component.kind {
 		case pathComponentCurDir:
 		case pathComponentParentDir:
-			last := len(kept) - 1
-			switch {
-			case last >= 0 && kept[last].kind == pathComponentNormal:
-				kept = kept[:last]
-			case last >= 0 && (kept[last].kind == pathComponentRootDir || kept[last].kind == pathComponentPrefix):
+			existing := pathComponentsForOS(normalized, windows)
+			if len(existing) == 0 {
+				normalized = rustPathPushForOS(normalized, "..", windows)
+				continue
+			}
+			switch existing[len(existing)-1].kind {
+			case pathComponentNormal:
+				normalized, _ = pathParentForOS(normalized, windows)
+			case pathComponentRootDir, pathComponentPrefix:
 			default:
-				kept = append(kept, component)
+				normalized = rustPathPushForOS(normalized, "..", windows)
 			}
 		default:
-			kept = append(kept, component)
+			normalized = rustPathPushForOS(normalized, component.text, windows)
 		}
-	}
-	normalized := ""
-	for _, component := range kept {
-		normalized = rustPathPushForOS(normalized, component.text, windows)
 	}
 	return normalized
 }

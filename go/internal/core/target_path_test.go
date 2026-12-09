@@ -263,3 +263,25 @@ func TestWindowsVerbatimPathNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestPathNormalizationResolvesParentsAfterRebuilding(t *testing.T) {
+	for _, tc := range []struct {
+		path, want string
+		windows    bool
+	}{
+		{`\\?\C:\cache/sub\..`, `\\?\C:\cache`, true},
+		{`\\?\C:\cache/sub\..\other`, `\\?\C:\cache\other`, true},
+		{`a/b/../c`, `a/c`, false},
+		{`a/..`, ``, false},
+		{`../a`, `../a`, false},
+		{`../../a`, `../../a`, false},
+		{`/../a`, `/a`, false},
+	} {
+		if got := normalizeForOS(tc.path, tc.windows); got != tc.want {
+			t.Errorf("normalize(%q, windows=%v) = %q, want %q", tc.path, tc.windows, got, tc.want)
+		}
+	}
+	if !isWithinForOS(`\\?\C:\cache/sub\..`, `\\?\C:\cache`, true) {
+		t.Error("rebuilt parent should remain within cache")
+	}
+}
