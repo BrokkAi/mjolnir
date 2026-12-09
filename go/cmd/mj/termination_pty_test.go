@@ -1050,12 +1050,6 @@ func TestControlBackslashPrefixDetachesFromARealTerminal(t *testing.T) {
 }
 
 func TestSimpleModeDetachesOnDirectCtrlQAndNeverClaimsCtrlB(t *testing.T) {
-	// TEMPORARY, an open defect and not a Rust condition: `mj simple` creates a
-	// session with a review choice, and core.SessionRecord.UnmarshalJSON
-	// (internal/core/state.go) cannot decode the `review` member, so the
-	// launch fails with "cannot unmarshal object into Go struct field .review
-	// of type core.SessionReview". Delete this skip with the fix.
-	t.Skip("blocked by core.SessionRecord.UnmarshalJSON dropping `review` (see #1852 item 1)")
 	directory, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
