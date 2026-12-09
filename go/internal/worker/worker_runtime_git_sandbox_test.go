@@ -1114,7 +1114,18 @@ func TestPreparingGitAdminDirsLeavesWhateverIsAlreadyThere(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("bubblewrap materializes the missing paths on Linux only")
 	}
-	commonDir := t.TempDir()
+	commonDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(commonDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"objects", "refs"} {
+		if err := os.Mkdir(filepath.Join(commonDir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Mkdir(filepath.Join(commonDir, "existing"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1148,6 +1159,15 @@ func TestPreparingGitAdminDirsLeavesWhateverIsAlreadyThere(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
 		t.Fatalf("a link was followed: %v %v", entries, err)
+	}
+	// A symlinked ancestor component must not be followed into the target repo.
+	alias := filepath.Join(filepath.Dir(commonDir), "alias")
+	if err := os.Symlink(commonDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	ensureGitAdminDirs(alias, "modules")
+	if _, err := os.Lstat(filepath.Join(commonDir, "modules")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("symlinked commonDir created modules: %v", err)
 	}
 }
 
@@ -1205,4 +1225,35 @@ func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T
 		t.Fatal(err)
 	}
 	gitSandboxExpectNoAdminDirs(t, gitDir)
+	// When the person's own Claude settings already grant write access to the
+	// enclosing clone root, the subdirectory session prepares `hooks` and
+	// `modules` before launch.
+	root := filepath.Join(repositories.base, "worker-allow")
+	home := gitSandboxClaudeHome(t, root)
+	defer os.RemoveAll(root)
+	body, err := json.Marshal(map[string]any{
+		"sandbox": map[string]any{
+			"filesystem": map[string]any{
+				"allowWrite": []string{repositories.clone},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitHarnessSandbox{
+		gitRoots:      []string{nested},
+		approvedRoots: []string{nested},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"hooks", "modules"} {
+		info, err := os.Lstat(filepath.Join(gitDir, name))
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected %s dir with user allowWrite: info=%v err=%v", name, info, err)
+		}
+	}
 }

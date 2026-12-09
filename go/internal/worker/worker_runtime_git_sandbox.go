@@ -918,15 +918,50 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 	if len(commonDirs) > 0 {
 		// Missing `hooks` and `modules` would be materialized by Claude's
 		// sandbox as empty files in each directory it can write, so create
-		// them first.
-		approved := gitSandboxCanonicalAll(sandbox.approvedRoots)
+		// them first. Include merged settings allowWrite so user-authored
+		// grants enclosing a subdirectory session's `.git` are covered.
+		writable := append(gitSandboxCanonicalAll(sandbox.approvedRoots), claudeAllowWrite(settings)...)
 		for _, commonDir := range commonDirs {
-			if slices.Contains(desired.allowWrite, commonDir) || gitSandboxInside(approved, commonDir) {
+			if gitSandboxInside(writable, commonDir) {
 				ensureGitAdminDirs(commonDir, "hooks", "modules")
 			}
 		}
 	}
 	return writeClaudeGrants(grantsPath, &owned)
+}
+
+func claudeAllowWrite(settings jsonvalue.Object) []string {
+	sandboxValue, ok := settings.Get("sandbox")
+	if !ok {
+		return nil
+	}
+	sandbox, ok := sandboxValue.(jsonvalue.Object)
+	if !ok {
+		return nil
+	}
+	filesystemValue, ok := sandbox.Get("filesystem")
+	if !ok {
+		return nil
+	}
+	filesystem, ok := filesystemValue.(jsonvalue.Object)
+	if !ok {
+		return nil
+	}
+	entriesValue, ok := filesystem.Get("allowWrite")
+	if !ok {
+		return nil
+	}
+	entries, ok := entriesValue.([]any)
+	if !ok {
+		return nil
+	}
+	var roots []string
+	for _, entry := range entries {
+		if text, ok := entry.(string); ok && filepath.IsAbs(text) {
+			roots = append(roots, gitSandboxCanonical(text))
+		}
+	}
+	return roots
 }
 
 func writeClaudeGrants(path string, grants *claudeGrants) error {
