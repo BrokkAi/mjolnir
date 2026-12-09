@@ -498,8 +498,13 @@ func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.
 	if result.err != nil || result.isError {
 		t.Fatalf("partial success must not be a tool error: value=%v isError=%t err=%v", result.value, result.isError, result.err)
 	}
-	if err := <-served; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fake worker did not receive every recipient's request")
 	}
 	results, ok := subagentValue(result.value, "results").([]any)
 	if !ok || len(results) != 3 {
@@ -696,9 +701,8 @@ func TestSendMessageToEachRespectsWorkerControlSlots(t *testing.T) {
 	if err != nil || isError {
 		t.Fatalf("bounded batch failed: value=%v isError=%t err=%v", value, isError, err)
 	}
-	if err := <-served; err != nil {
-		t.Fatal(err)
-	}
+	// Check the results before waiting for the fake worker: a batch that
+	// never sent one recipient leaves it blocked in Accept until cleanup.
 	results, ok := subagentValue(value, "results").([]any)
 	if !ok || len(results) != len(recipients) {
 		t.Fatalf("got %d results, want %d: %#v", len(results), len(recipients), value)
@@ -707,6 +711,14 @@ func TestSendMessageToEachRespectsWorkerControlSlots(t *testing.T) {
 		if subagentText(result, "recipient") != recipients[i] || subagentText(result, "status") != "accepted" || subagentHas(result, "error") {
 			t.Fatalf("recipient %q did not succeed: %#v", recipients[i], result)
 		}
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fake worker did not finish serving the batch")
 	}
 }
 
