@@ -246,6 +246,7 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		}
 		if owner, held := s.ReviewState[sessionID]; held {
 			owner.Part.DeclineFindings(request.Overrides, sortedRoots(selected.Trees))
+			owner.Part.RecordChainHeads(request.HeadCommits, nil)
 		}
 		return s.saved("push review override state", sessionID)
 	case OperationRequestFinishOverride:

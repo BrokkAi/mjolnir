@@ -1170,7 +1170,7 @@ func reviewToolDefinitions() []jsonvalue.Object {
 		),
 		tool(
 			"set_baseline",
-			"Mark commits through `commit` as reviewed, so later reviews cover only later changes. Accepted only for a commit whose tree a review has passed, clean or by override_review. A clean review already does this. Pass `path` for another worktree.",
+			"Mark commits through `commit` as reviewed to advance the review base earlier on an unmerged branch. Commits that land on the remote default branch reset the review chain and declined findings automatically on the next review. Accepted only for a commit whose tree a review has passed, clean or by override_review. A clean review already does this. Pass `path` for another worktree.",
 			subagentObject(
 				"type", "object",
 				"properties", subagentObject(
