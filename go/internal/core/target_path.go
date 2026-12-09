@@ -292,63 +292,72 @@ func isPathSeparator(b byte) bool {
 // pathComponents is Rust's `Path::components`: repeated separators and `.`
 // after the first component are dropped, a leading `.` of a relative path is
 // kept as CurDir, and `..` is ParentDir. On Windows a drive or UNC prefix
-// comes first and both separators count.
+// comes first; verbatim bodies preserve dots and treat only backslash as a separator.
 func pathComponents(path string) []pathComponent {
 	return pathComponentsForOS(path, runtime.GOOS == "windows")
 }
 
-// windowsVolumeLen identifies drive, UNC and device prefixes independent of
-// the controller OS, so the component rules can also be tested on Unix.
-func windowsVolumeLen(path string) int {
+// windowsPrefix describes Rust's Windows Prefix variants in their derived order.
+// Parsing is independent of the host OS so the same rules can be tested on Unix.
+type windowsPathPrefix struct {
+	length, kind  int
+	first, second string
+}
+
+func windowsPrefix(path string) windowsPathPrefix {
 	sep := func(b byte) bool { return b == '/' || b == '\\' }
 	drive := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
-	if len(path) >= 2 && drive(path[0]) && path[1] == ':' {
-		return 2
-	}
-	if len(path) < 2 || !sep(path[0]) || !sep(path[1]) {
-		return 0
-	}
-	start, verbatim := 2, false
-	if strings.HasPrefix(path, `\\?\`) {
-		start, verbatim = 4, true
-		if strings.HasPrefix(path[start:], `UNC\`) {
-			start += 4
-		} else if len(path) >= 6 && drive(path[4]) && path[5] == ':' && (len(path) == 6 || sep(path[6])) {
-			return 6
-		} else {
-			end := start
-			for end < len(path) && path[end] != '\\' {
-				end++
-			}
-			return end
+	disk := func(b byte) string {
+		if b >= 'a' && b <= 'z' {
+			b -= 'a' - 'A'
 		}
-	} else if len(path) >= 4 && path[2] == '.' && sep(path[3]) {
-		end := 4
-		for end < len(path) && !sep(path[end]) {
+		return string(b)
+	}
+	part := func(start int, verbatim bool) (string, int) {
+		end := start
+		for end < len(path) && !(path[end] == '\\' || (!verbatim && path[end] == '/')) {
 			end++
 		}
-		return end
+		return path[start:end], end
 	}
-	separator := sep
-	if verbatim {
-		separator = func(b byte) bool { return b == '\\' }
+	if len(path) >= 2 && drive(path[0]) && path[1] == ':' {
+		return windowsPathPrefix{2, 5, disk(path[0]), ""}
 	}
-	first := start
-	for start < len(path) && !separator(path[start]) {
-		start++
+	if len(path) < 2 || !sep(path[0]) || !sep(path[1]) {
+		return windowsPathPrefix{}
 	}
-	if start == first || start == len(path) {
-		return 0
+	if strings.HasPrefix(path, `\\?\`) {
+		if len(path) >= 8 && path[4:7] == "UNC" && sep(path[7]) {
+			server, end := part(8, true)
+			share := ""
+			if end < len(path) {
+				share, _ = part(end+1, true)
+			}
+			n := 8 + len(server)
+			if share != "" {
+				n += 1 + len(share)
+			}
+			return windowsPathPrefix{n, 1, server, share}
+		}
+		if len(path) >= 6 && drive(path[4]) && path[5] == ':' && (len(path) == 6 || sep(path[6])) {
+			return windowsPathPrefix{6, 2, disk(path[4]), ""}
+		}
+		name, end := part(4, true)
+		return windowsPathPrefix{end, 0, name, ""}
 	}
-	start++
-	second := start
-	for start < len(path) && !separator(path[start]) {
-		start++
+	if len(path) >= 4 && path[2] == '.' && sep(path[3]) {
+		name, end := part(4, false)
+		return windowsPathPrefix{end, 3, name, ""}
 	}
-	if start == second {
-		return 0
+	server, end := part(2, false)
+	if server == "" || end == len(path) {
+		return windowsPathPrefix{}
 	}
-	return start
+	share, end := part(end+1, false)
+	if share == "" {
+		return windowsPathPrefix{}
+	}
+	return windowsPathPrefix{end, 4, server, share}
 }
 
 func pathComponentsForOS(path string, windows bool) []pathComponent {
@@ -357,17 +366,17 @@ func pathComponentsForOS(path string, windows bool) []pathComponent {
 	var components []pathComponent
 	position := 0
 	if windows {
-		if n := windowsVolumeLen(path); n != 0 {
+		if n := windowsPrefix(path).length; n != 0 {
 			components = append(components, pathComponent{kind: pathComponentPrefix, text: path[:n], start: 0, end: n})
 			position = n
 		}
 	}
-	hasRoot := position < len(path) && separator(path[position])
+	hasRoot := position < len(path) && (path[position] == '/' || windows && path[position] == '\\')
 	if hasRoot {
 		components = append(components, pathComponent{kind: pathComponentRootDir, text: path[position : position+1], start: position, end: position + 1})
 		position++
-	} else if windows && position > 2 && !strings.HasPrefix(path, `\\?\`) {
-		// UNC and device prefixes have an implicit root even without a final slash.
+	} else if windows && position > 2 {
+		// Every Windows prefix except a plain disk has an implicit root.
 		components = append(components, pathComponent{kind: pathComponentRootDir, text: `\`, start: position, end: position})
 	}
 	first := true
@@ -380,8 +389,8 @@ func pathComponentsForOS(path string, windows bool) []pathComponent {
 		switch {
 		case part == "":
 		case part == ".":
-			// Only a relative path without a prefix keeps a leading `.`.
-			if first && len(components) == 0 {
+			// Verbatim paths retain every dot; other paths retain only a leading dot.
+			if verbatim || (first && len(components) == 0) {
 				components = append(components, pathComponent{kind: pathComponentCurDir, text: part, start: position, end: end})
 			}
 		case part == "..":
@@ -423,7 +432,11 @@ func rustPathPush(base, part string) string {
 // pathParent is Rust's `Path::parent`: the text before the last component,
 // or false for a path that ends in its root or prefix, or is empty.
 func pathParent(path string) (string, bool) {
-	components := pathComponents(path)
+	return pathParentForOS(path, runtime.GOOS == "windows")
+}
+
+func pathParentForOS(path string, windows bool) (string, bool) {
+	components := pathComponentsForOS(path, windows)
 	if len(components) == 0 {
 		return "", false
 	}
@@ -465,23 +478,17 @@ func comparePathsForOS(a, b string, windows bool) int {
 			continue
 		}
 		if windows && left[i].kind == pathComponentPrefix {
-			aVerbatim := strings.HasPrefix(aText, `\\?\`)
-			bVerbatim := strings.HasPrefix(bText, `\\?\`)
-			if aVerbatim != bVerbatim {
-				if aVerbatim {
-					return 1
-				}
-				return -1
+			aPrefix, bPrefix := windowsPrefix(aText), windowsPrefix(bText)
+			if aPrefix.kind != bPrefix.kind {
+				return aPrefix.kind - bPrefix.kind
 			}
-			aText = strings.ReplaceAll(aText, `\`, "/")
-			bText = strings.ReplaceAll(bText, `\`, "/")
-			// Disk prefixes are case-insensitive in Rust; other components are not.
-			if len(aText) == 2 && aText[1] == ':' {
-				aText = strings.ToUpper(aText[:1]) + aText[1:]
+			if order := strings.Compare(aPrefix.first, bPrefix.first); order != 0 {
+				return order
 			}
-			if len(bText) == 2 && bText[1] == ':' {
-				bText = strings.ToUpper(bText[:1]) + bText[1:]
+			if order := strings.Compare(aPrefix.second, bPrefix.second); order != 0 {
+				return order
 			}
+			continue
 		}
 		if order := strings.Compare(aText, bText); order != 0 {
 			return order

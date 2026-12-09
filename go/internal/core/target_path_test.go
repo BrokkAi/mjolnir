@@ -182,12 +182,44 @@ func TestHostPathEqualityAcrossOSRules(t *testing.T) {
 		{true, `C:/repo/`, `C:\repo`, true},
 		{true, `\\?\C:\repo`, `C:\repo`, false},
 		{true, `\\server\share\repo`, `//server/share/repo`, true},
+		{true, `\\?\C:/repo`, `\\?\C:\repo`, true},
+		{true, `\\?\C:\work\.\repo`, `\\?\C:\work\repo`, false},
+		{true, `C:\work\.\repo`, `C:\work\repo`, true},
+		{true, `\\?\C:`, `\\?\C:\`, true},
+		{true, `\\?\UNC\server\share`, `\\?\UNC\server\share\`, true},
+		{true, `\\?\C:/a/b`, `\\?\C:\a\b`, false},
+		{true, `C:\repo`, `c:\repo`, true},
+		{true, `\\?\C:\repo`, `\\?\c:\repo`, true},
+		{true, `\\?\UNC/server\share`, `\\?\UNC\server\share`, true},
+		{true, `\\?\C:foo`, `\\?\c:foo`, false},
+		{true, `\\?\UNC\server/a\share`, `\\?\UNC\server\a/share`, false},
+		{true, `\\.\COM42\x`, `//./COM42/x`, true},
 		{false, `/work/proj/`, `/work/proj`, true},
 		{false, `/work//proj/.`, `/work/proj`, true},
 		{false, `/work/proj`, `/work/other`, false},
 	} {
 		if got := comparePathsForOS(tc.a, tc.b, tc.windows) == 0; got != tc.equal {
 			t.Errorf("windows=%v: %q == %q: got %v, want %v", tc.windows, tc.a, tc.b, got, tc.equal)
+		}
+	}
+}
+
+func TestWindowsVerbatimPathComponentsAndParent(t *testing.T) {
+	const path = `\\?\C:/repo`
+	if parent, ok := pathParentForOS(path, true); !ok || parent != `\\?\C:/` {
+		t.Fatalf("parent = %q, %v", parent, ok)
+	}
+	components := pathComponentsForOS(`\\?\C:/a/b`, true)
+	if len(components) != 3 || components[0].kind != pathComponentPrefix || components[1].kind != pathComponentRootDir || components[2].kind != pathComponentNormal || components[2].text != "a/b" {
+		t.Fatalf("components = %#v", components)
+	}
+	dots := pathComponentsForOS(`\\?\C:\work\.\repo`, true)
+	if len(dots) != 5 || dots[3].kind != pathComponentCurDir {
+		t.Fatalf("dot components = %#v", dots)
+	}
+	for path, want := range map[string]int{`\\?\C:`: 6, `\\?\C:/repo`: 6, `\\?\C:\repo`: 6, `\\?\C:foo`: 9} {
+		if got := windowsPrefix(path).length; got != want {
+			t.Errorf("prefix %q length = %d, want %d", path, got, want)
 		}
 	}
 }
