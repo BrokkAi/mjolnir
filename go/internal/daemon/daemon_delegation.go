@@ -595,7 +595,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 		}
 		select {
 		case <-cancellation.Done():
-			return loop.stop(cancellation)
+			return loop.stop()
 		case <-updates.Ready():
 			if id, observation, ok := updates.TryRecv(); ok {
 				loop.observed(id, observation)
@@ -618,7 +618,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 			}
 		case <-revisions.ChangedReady():
 			if err := revisions.Changed(ctx); err != nil {
-				_ = loop.stop(cancellation)
+				_ = loop.stop()
 				return fmt.Errorf("daemon revision feed stopped: %w", err)
 			}
 			pol.Sync(false)
@@ -978,20 +978,18 @@ func (l *delegationLoop) takeRetry(id string) *completionRetry {
 	return &held
 }
 
-// stop aborts the running jobs and completions and collects each result
-// that has arrived, as `run` does when its cancellation fires: Rust's
-// abort_all drops every task at its next await and its join_next reports
-// the cancellation at once. The tasks here run under contexts derived from
-// the loop's, so AbortAll cancels the work they wait on and they unwind
-// themselves; joining under ctx (already cancelled on the cancellation
-// path) collects what has landed and does not hang the shutdown on a task
-// that never reaches a cancellation point, where joining under
-// context.Background() waited for it forever.
-func (l *delegationLoop) stop(ctx context.Context) error {
+// stop aborts the running jobs and completions and waits for each, as `run`
+// does when its cancellation fires: Rust awaits join_next to completion
+// after abort_all, and every task here runs under the per-task context
+// AbortAll cancels, so each unwinds and its result is collected before
+// stop returns. Joining under the already-cancelled loop context would
+// instead abandon tasks still unwinding, touching the store after `run`
+// has returned.
+func (l *delegationLoop) stop() error {
 	l.jobs.AbortAll()
 	l.completions.AbortAll()
 	for !l.jobs.IsEmpty() {
-		joined, ok := l.jobs.JoinNext(ctx)
+		joined, ok := l.jobs.JoinNext(context.Background())
 		if !ok {
 			break
 		}
@@ -1000,7 +998,7 @@ func (l *delegationLoop) stop(ctx context.Context) error {
 		}
 	}
 	for !l.completions.IsEmpty() {
-		joined, ok := l.completions.JoinNext(ctx)
+		joined, ok := l.completions.JoinNext(context.Background())
 		if !ok {
 			break
 		}

@@ -13,7 +13,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -656,35 +655,20 @@ func reuseIdleReader(path string, identity storeIdentity) *Connection {
 // the same. On a connection that has already parsed the schema that check is
 // a few small queries; SQLite parses the schema again itself if it changed.
 // inSynctestBubble reports whether the caller runs inside a
-// testing/synctest bubble. There is no exported query for it, but a
-// bubble's clock is frozen while any of its goroutines runs, so repeated
-// reads across yields return the same instant; outside a bubble the wall
-// clock advances. Only consulted when opening a new pooled connection:
-// database/sql starts its connection-opener goroutine in the opening
-// goroutine's bubble, and one opened inside a bubble would be stranded
-// (durably blocked) when the bubble's main goroutine exits. Connections
-// opened in a bubble are therefore not pooled; Close closes them, as the
-// unpooled test path always did.
+// testing/synctest bubble. Go's synctest initializes every bubble's fake
+// clock at 2000-01-01T00:00:00Z, so gating on core.TestFixturesEnabled()
+// keeps production at zero cost while deterministically isolating bubbles
+// from the global reader pool (no stranded database/sql opener goroutine).
 func inSynctestBubble() bool {
-	start := time.Now().UnixNano()
-	for range 64 {
-		runtime.Gosched()
-	}
-	return time.Now().UnixNano() == start
+	return core.TestFixturesEnabled() && time.Now().Year() < 2020
 }
 
 func openReaderStrict(path string) (*reader, error) {
 	identity, known := storeIdentityOf(path)
+	unpooled := inSynctestBubble()
 	var connection *Connection
-	if known {
+	if known && !unpooled {
 		connection = reuseIdleReader(path, identity)
-	}
-	// A miss opens a new connection below; inside a synctest bubble that
-	// connection stays unpooled (home nil) so Close closes it instead of
-	// stranding its opener goroutine in the bubble.
-	unpooled := false
-	if connection == nil && known {
-		unpooled = inSynctestBubble()
 	}
 	if connection == nil {
 		opened, err := openConnectionWith(path, "mode=ro")
