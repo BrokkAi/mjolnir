@@ -644,6 +644,10 @@ loop:
 			clear(stashed)
 			return drained
 		}) {
+			// A background message can be queued behind a timer that won
+			// the select, and the drain applies it here. Its result has to
+			// reach the screen even when the timer itself had nothing to
+			// show.
 			pacer.mark()
 		}
 		c.loopStalls.phase(loopStallsPhasePersistence)
@@ -691,7 +695,10 @@ loop:
 }
 
 // dispatchDashboardFeeds leaves queued feeds for the pass after an input
-// frame, while still cancelling path input invalidated by the key.
+// frame: the frame that shows the input is drawn before any queued feed
+// message is applied, and the next wakeup drains them. Only the bookkeeping
+// the input itself can invalidate runs now. It reports whether a drain
+// applied anything.
 func dispatchDashboardFeeds(input bool, cancelStalePathInput func(), drain func() bool) bool {
 	if input {
 		cancelStalePathInput()
