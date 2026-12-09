@@ -342,7 +342,7 @@ pub fn add_entry(
         return Err(format!("An entry named {name:?} already exists."));
     }
     path.push(name.to_owned());
-    let entry = if collection.last().is_some_and(|key| key == "environment") {
+    let entry = if super::page::is_environment(collection) {
         Value::String(String::new())
     } else {
         schema::defaults(&path, &json!({}))

@@ -62,6 +62,7 @@ func Defaults(path []string, value any) any {
 			{Key: "machines", Value: jsonvalue.Object{}},
 			{Key: "targets", Value: jsonvalue.Object{}},
 			{Key: "bundles", Value: jsonvalue.Object{}},
+			{Key: "mcp", Value: jsonvalue.Object{{Key: "servers", Value: jsonvalue.Object{}}}},
 		}
 	case first == "guardian" && len(path) == 1:
 		g := core.DefaultGuardianConfig()
@@ -150,6 +151,10 @@ func Defaults(path []string, value any) any {
 			return jsonvalue.Object{{Key: "kind", Value: "host-helper"}, {Key: "root", Value: ""}, {Key: "helper", Value: []any{}}}
 		}
 		return jsonvalue.Object{{Key: "kind", Value: "podman-volume"}}
+	case first == "mcp" && len(path) == 1:
+		return jsonvalue.Object{{Key: "servers", Value: jsonvalue.Object{}}}
+	case first == "mcp" && len(path) == 3:
+		return jsonvalue.Object{{Key: "command", Value: ""}, {Key: "args", Value: []any{}}, {Key: "env", Value: jsonvalue.Object{}}}
 	case first == "bundles" && len(path) == 2:
 		return jsonvalue.Object{{Key: "primary_repo", Value: "main"}, {Key: "repositories", Value: []any{}}}
 	case first == "bundles" && len(path) == 4:
@@ -517,6 +522,16 @@ func FieldLabel(path []string) string {
 		return "Concurrent compile permits"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
 		return "Compile admission budget"
+	case settingsPathIs(path, "mcp"):
+		return "MCP Servers"
+	case settingsPathIs(path, "mcp", "servers"):
+		return "Servers"
+	case settingsPathIs(path, "mcp", "servers", "*", "command"):
+		return "Command"
+	case settingsPathIs(path, "mcp", "servers", "*", "args"):
+		return "Arguments"
+	case settingsPathIs(path, "mcp", "servers", "*", "env"):
+		return "Environment variables"
 	}
 	last := ""
 	if len(path) > 0 {
@@ -701,6 +716,8 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		return "Terminal", true
 	case "profiles", "machines", "targets", "bundles":
 		return namedEntries(section), true
+	case "mcp":
+		return namedEntries(settingsGet(section, "servers")), true
 	case "phone":
 		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
 			return "Off", true
@@ -1157,6 +1174,14 @@ func Help(path []string) string {
 // own.
 func SpecificHelp(path []string) (string, bool) {
 	switch {
+	case settingsPathIs(path, "mcp"), settingsPathIs(path, "mcp", "servers"):
+		return "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.", true
+	case settingsPathIs(path, "mcp", "servers", "*", "command"):
+		return "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.", true
+	case settingsPathIs(path, "mcp", "servers", "*", "args"):
+		return "Arguments passed to the command, one per entry.", true
+	case settingsPathIs(path, "mcp", "servers", "*", "env"):
+		return "Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead.", true
 	case settingsPathIs(path, "targets", "*", "gpus"):
 		return "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.", true
 	case settingsPathIs(path, "targets", "*", "shm_size"):

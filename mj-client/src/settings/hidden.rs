@@ -1,6 +1,6 @@
 //! Literal environment values never leave the daemon for a browser.
 //!
-//! A profile or container runtime may hold an API key as a literal
+//! A profile, container runtime or MCP server may hold an API key as a literal
 //! environment value. The browser's copy of a draft carries a marker in its
 //! place; the browser may replace the value but never reads it. Saving puts
 //! the stored value back first. A reference (`from_env`, `from_secret`) names
@@ -16,27 +16,70 @@ pub fn is_marker(value: &Value) -> bool {
     })
 }
 
+/// A configuration section whose named entries each hold an environment map.
+struct EnvironmentOwner {
+    /// What the error messages call one entry.
+    label: &'static str,
+    /// The entries' parent, from the configuration root.
+    collection: &'static [&'static str],
+    /// The environment map's key inside one entry.
+    field: &'static str,
+}
+
+const ENVIRONMENT_OWNERS: [EnvironmentOwner; 3] = [
+    EnvironmentOwner {
+        label: "profile",
+        collection: &["profiles"],
+        field: "environment",
+    },
+    EnvironmentOwner {
+        label: "runtime",
+        collection: &["targets"],
+        field: "environment",
+    },
+    EnvironmentOwner {
+        label: "MCP server",
+        collection: &["mcp", "servers"],
+        field: "env",
+    },
+];
+
 /// The environment maps of a configuration value, with what owns each.
 fn environments(
     value: &mut Value,
-) -> impl Iterator<Item = (&'static str, &String, &mut Map<String, Value>)> {
+) -> impl Iterator<Item = (&'static EnvironmentOwner, &String, &mut Map<String, Value>)> {
     let root = value.as_object_mut();
     root.into_iter().flat_map(|root| {
         root.iter_mut()
             .filter_map(|(section, entries)| {
-                let section = match section.as_str() {
-                    "profiles" => "profile",
-                    "targets" => "runtime",
-                    _ => return None,
-                };
-                Some((section, entries.as_object_mut()?))
+                let owner = ENVIRONMENT_OWNERS
+                    .iter()
+                    .find(|owner| owner.collection[0] == section.as_str())?;
+                let entries = owner.collection[1..]
+                    .iter()
+                    .try_fold(entries, |entries, key| entries.get_mut(*key))?;
+                Some((owner, entries.as_object_mut()?))
             })
-            .flat_map(|(section, entries)| {
+            .flat_map(|(owner, entries)| {
                 entries.iter_mut().filter_map(move |(id, entry)| {
-                    Some((section, id, entry.get_mut("environment")?.as_object_mut()?))
+                    Some((owner, id, entry.get_mut(owner.field)?.as_object_mut()?))
                 })
             })
     })
+}
+
+/// The value `key` has in the environment of entry `id`, or `Null`.
+fn environment_entry<'a>(
+    value: &'a Value,
+    owner: &EnvironmentOwner,
+    id: &str,
+    key: &str,
+) -> &'a Value {
+    let entries = owner
+        .collection
+        .iter()
+        .fold(value, |value, segment| &value[*segment]);
+    &entries[id][owner.field][key]
 }
 
 /// Replace literal credentials in a configuration or draft value
@@ -67,14 +110,9 @@ pub fn rehide_restored(value: &mut Value, incoming: &Value) {
     {
         *key = json!({ MARKER_KEY: true });
     }
-    for (section, id, environment) in environments(value) {
-        let owner = if section == "profile" {
-            "profiles"
-        } else {
-            "targets"
-        };
+    for (owner, id, environment) in environments(value) {
         for (key, entry) in environment.iter_mut() {
-            if is_marker(&incoming[owner][id.as_str()]["environment"][key.as_str()]) {
+            if is_marker(environment_entry(incoming, owner, id, key)) {
                 *entry = json!({ MARKER_KEY: true });
             }
         }
@@ -87,24 +125,20 @@ pub fn rehide_restored(value: &mut Value, incoming: &Value) {
 /// no longer holds is refused: saving it would write a value nobody entered.
 pub fn restore(value: &mut Value, stored: &Value) -> Result<Vec<String>, String> {
     let mut restored = Vec::new();
-    for (section, id, environment) in environments(value) {
-        let owner = if section == "profile" {
-            "profiles"
-        } else {
-            "targets"
-        };
+    for (owner, id, environment) in environments(value) {
         for (key, entry) in environment.iter_mut() {
             if !is_marker(entry) {
                 continue;
             }
-            match stored[owner][id.as_str()]["environment"][key.as_str()].as_str() {
+            match environment_entry(stored, owner, id, key).as_str() {
                 Some(literal) => {
                     restored.push(literal.to_owned());
                     *entry = Value::String(literal.to_owned());
                 }
                 None => {
                     return Err(format!(
-                        "The hidden value of {key} in {section} {id:?} was changed or removed in another client. Reopen Settings, then enter it again."
+                        "The hidden value of {key} in {} {id:?} was changed or removed in another client. Reopen Settings, then enter it again.",
+                        owner.label
                     ));
                 }
             }
@@ -236,10 +270,21 @@ mod tests {
     fn page_action_preserves_typed_environment_values_through_save() {
         let stored = json!({
             "profiles": {"old": {"environment": {"TOKEN": "old-secret"}}},
-            "targets": {"box": {"environment": {"KEY": "old-runtime"}}}
+            "targets": {"box": {"environment": {"KEY": "old-runtime"}}},
+            "mcp": {"servers": {"docs": {"command": "npx", "env": {
+                "API_KEY": "mcp-secret", "FROM": {"from_env": "HOME"}
+            }}}}
         });
         let mut incoming = stored.clone();
         hide(&mut incoming);
+        assert!(is_marker(
+            &incoming["mcp"]["servers"]["docs"]["env"]["API_KEY"]
+        ));
+        assert_eq!(
+            incoming["mcp"]["servers"]["docs"]["env"]["FROM"],
+            json!({"from_env": "HOME"})
+        );
+        assert!(!incoming.to_string().contains("mcp-secret"));
         incoming["profiles"]["old"]["environment"]["TOKEN"] = json!("edited-secret");
         incoming["profiles"]["old"]["environment"]["NEW"] = json!("new-secret");
         incoming["targets"]["box"]["environment"]["NEW"] = json!("new-runtime");
@@ -266,5 +311,17 @@ mod tests {
             action_result["targets"]["box"]["environment"]["KEY"],
             "old-runtime"
         );
+        assert_eq!(
+            action_result["mcp"]["servers"]["docs"]["env"]["API_KEY"],
+            "mcp-secret"
+        );
+        let mut removed = incoming.clone();
+        let mut changed = stored.clone();
+        changed["mcp"]["servers"]["docs"]["env"]
+            .as_object_mut()
+            .unwrap()
+            .remove("API_KEY");
+        let error = restore(&mut removed, &changed).unwrap_err();
+        assert!(error.contains("API_KEY in MCP server \"docs\""), "{error}");
     }
 }
