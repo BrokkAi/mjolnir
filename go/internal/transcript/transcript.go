@@ -134,7 +134,7 @@ func toolErrorSnippet(output string, isError bool) *string {
 // firstErrorLine is the first non-blank line of a failed tool's output,
 // bounded to errorLineBytes; nil when the tool did not fail or printed
 // nothing. Only a standalone terminal's trimmed row still uses it; a
-// tool presentation holds toolErrorSnippet instead.
+// tool presentation holds its ErrorSnippet instead.
 func firstErrorLine(output string, isError bool) *string {
 	if !isError {
 		return nil
@@ -202,7 +202,8 @@ func enrichSettledTool(body *core.TranscriptBody) {
 	lineCount := uint64(len(rustLines(output)))
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
-	presentation.FirstErrorLine = toolErrorSnippet(output, isError)
+	presentation.ErrorSnippet = toolErrorSnippet(output, isError)
+	presentation.FirstErrorLine = nil
 	presentation.EditSnippets = nil
 	if toolCallStatus(&call) == acp.ToolCallStatusCompleted {
 		for i := range call.Content {

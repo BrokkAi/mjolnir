@@ -638,6 +638,12 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 		if settled.Presentation.OutputIsError == nil || !*settled.Presentation.OutputIsError {
 			t.Errorf("settled output is error = %v, want true", settled.Presentation.OutputIsError)
 		}
+		if settled.Presentation.ErrorSnippet == nil || *settled.Presentation.ErrorSnippet != "error[E0063]: missing field" {
+			t.Errorf("settled error snippet = %v, want the first error line", settled.Presentation.ErrorSnippet)
+		}
+		if settled.Presentation.FirstErrorLine != nil {
+			t.Errorf("settled legacy first line = %q, want none", *settled.Presentation.FirstErrorLine)
+		}
 
 		before := projectedTranscriptOf(&projection)
 		wantText := "→ execute(cargo test) ⇒ error · " + strconv.FormatUint(attempt.lines, 10) + " lines — error[E0063]: missing field"
@@ -710,8 +716,11 @@ func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
 	if !ok || trimmed.Presentation == nil || !trimmed.Presentation.DetailTrimmed {
 		t.Fatalf("missing trimmed presentation: %T %+v", item.Body, trimmed.Presentation)
 	}
-	if trimmed.Presentation.FirstErrorLine == nil || *trimmed.Presentation.FirstErrorLine != "backend exploded" {
-		t.Fatalf("stored snippet %v, want the unwrapped message", trimmed.Presentation.FirstErrorLine)
+	if trimmed.Presentation.ErrorSnippet == nil || *trimmed.Presentation.ErrorSnippet != "backend exploded" {
+		t.Fatalf("stored snippet %v, want the unwrapped message", trimmed.Presentation.ErrorSnippet)
+	}
+	if trimmed.Presentation.FirstErrorLine != nil {
+		t.Fatalf("legacy first line kept: %q", *trimmed.Presentation.FirstErrorLine)
 	}
 	projection := core.MaterializedSessionEmpty("trimmed-envelope")
 	projection.Transcript = append(projection.Transcript, item)
@@ -722,6 +731,62 @@ func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
 	want := "→ other(Run mcp_mj-agents_fetch) ⇒ error · 4 lines — backend exploded"
 	if messages[0].Text != want {
 		t.Fatalf("got %q, want %q", messages[0].Text, want)
+	}
+}
+
+// Rows settled before ErrorSnippet existed: an untrimmed failed row
+// still has its full output, so the legacy "{" first line must not
+// win; a legacy trimmed row has only its raw first line, which renders
+// collapsed and capped as older builds rendered it.
+func TestUntrimmedLegacyAndLegacyTrimmedToolRowsRenderTheirErrorText(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	envelopeCall := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
+	brace := "{"
+	fourLines := uint64(4)
+	failed := true
+	rawLine := "   alpha\t beta   " + strings.Repeat("y", 130)
+	threeLines := uint64(3)
+	for _, c := range []struct {
+		name string
+		item *core.TranscriptItem
+		want string
+	}{
+		{
+			"untrimmed legacy row renders its full output",
+			&core.TranscriptItem{
+				StableID: "tool:c1", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000,
+				Body: core.TranscriptBodyTool{
+					Call: core.OpaqueToolCallFromValue(envelopeCall),
+					Presentation: &core.ToolCallPresentation{
+						OutputLineCount: &fourLines, OutputIsError: &failed, FirstErrorLine: &brace,
+					},
+				},
+			},
+			"→ other(Run mcp_mj-agents_fetch) ⇒ error · 4 lines — backend exploded",
+		},
+		{
+			"legacy trimmed row renders its raw line collapsed and capped",
+			&core.TranscriptItem{
+				StableID: "tool:c2", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000,
+				Body: core.TranscriptBodyTool{
+					Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"c2","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed"}`)),
+					Presentation: &core.ToolCallPresentation{
+						OutputLineCount: &threeLines, OutputIsError: &failed, FirstErrorLine: &rawLine, DetailTrimmed: true,
+					},
+				},
+			},
+			"→ other(Run mcp_mj-agents_fetch) ⇒ error · 3 lines — alpha beta " + strings.Repeat("y", 108) + "…",
+		},
+	} {
+		projection := core.MaterializedSessionEmpty("legacy-" + c.item.StableID)
+		projection.Transcript = append(projection.Transcript, c.item)
+		messages := projectedTranscriptOf(&projection).messages
+		if len(messages) != 1 {
+			t.Fatalf("%s: messages = %d, want 1", c.name, len(messages))
+		}
+		if messages[0].Text != c.want {
+			t.Fatalf("%s: got %q, want %q", c.name, messages[0].Text, c.want)
+		}
 	}
 }
 

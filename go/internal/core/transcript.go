@@ -247,15 +247,18 @@ type ToolCallPresentation struct {
 	SummaryVersion uint8 `json:"summary_version" serde:"default"`
 	// What a trimmed tool row still says about its call.
 	OutputLineCount *uint64 `json:"output_line_count,omitempty"`
-	// FirstErrorLine holds a failed tool's error snippet
+	// FirstErrorLine is a failed tool's first output line, trimmed to
+	// 256 bytes with whitespace intact. Rows written before
+	// ErrorSnippet existed carry it; new rows leave it nil.
+	FirstErrorLine *string `json:"first_error_line,omitempty"`
+	// ErrorSnippet is a failed tool's error text
 	// (transcript.ToolErrorSnippet of the full output: an envelope's
-	// unwrapped message or error, whitespace-collapsed and capped),
-	// despite the name. nil when the call did not fail or printed
-	// nothing.
-	FirstErrorLine *string           `json:"first_error_line,omitempty"`
-	OutputIsError  *bool             `json:"output_is_error,omitempty"`
-	EditSnippets   []ToolEditSnippet `json:"edit_snippets,omitempty"`
-	DetailTrimmed  bool              `json:"detail_trimmed,omitempty"`
+	// unwrapped message or error, whitespace-collapsed and capped).
+	// nil when the call did not fail or printed nothing.
+	ErrorSnippet  *string           `json:"error_snippet,omitempty"`
+	OutputIsError *bool             `json:"output_is_error,omitempty"`
+	EditSnippets  []ToolEditSnippet `json:"edit_snippets,omitempty"`
+	DetailTrimmed bool              `json:"detail_trimmed,omitempty"`
 }
 
 // DefaultToolCallPresentation is Rust's ToolCallPresentation::default: an

@@ -615,7 +615,11 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	status, hasStatus := member("status").(string)
 	settled := hasStatus && (status == "completed" || status == "failed")
 	// The line count, error flag and error snippet a trimmed row keeps.
-	compact := presentation != nil && presentation.OutputLineCount != nil && presentation.OutputIsError != nil
+	// A failed row settled before ErrorSnippet existed is trusted only
+	// once trimmed; while its full output is still stored, the output
+	// decides instead of its legacy first line.
+	compact := presentation != nil && presentation.OutputLineCount != nil && presentation.OutputIsError != nil &&
+		(!*presentation.OutputIsError || presentation.ErrorSnippet != nil || presentation.DetailTrimmed)
 	var call *acp.ToolCall
 	if title == nil || (settled && !compact) {
 		var decoded acp.ToolCall
@@ -644,11 +648,17 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	if settled {
 		switch {
 		case compact:
-			if presentation.FirstErrorLine != nil {
+			if presentation.ErrorSnippet != nil {
+				output := *presentation.ErrorSnippet
+				summary.Output = &output
+				snippet := *presentation.ErrorSnippet
+				summary.ErrorSnippet = &snippet
+			} else if presentation.FirstErrorLine != nil {
+				// Legacy trimmed row: a raw first line. Output only,
+				// so RenderSummary recomputes the collapsed, capped
+				// snippet as older builds rendered it.
 				output := *presentation.FirstErrorLine
 				summary.Output = &output
-				snippet := *presentation.FirstErrorLine
-				summary.ErrorSnippet = &snippet
 			}
 			lines := int(*presentation.OutputLineCount)
 			isError := *presentation.OutputIsError

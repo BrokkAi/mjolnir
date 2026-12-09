@@ -213,8 +213,11 @@ func TestCompactionRefreshesToolErrorSnippet(t *testing.T) {
 		if !tool.Presentation.DetailTrimmed {
 			t.Fatal("detail not marked trimmed")
 		}
-		if tool.Presentation.FirstErrorLine == nil || *tool.Presentation.FirstErrorLine != "backend exploded" {
-			t.Fatalf("stored snippet %v, want the unwrapped message", tool.Presentation.FirstErrorLine)
+		if tool.Presentation.ErrorSnippet == nil || *tool.Presentation.ErrorSnippet != "backend exploded" {
+			t.Fatalf("stored snippet %v, want the unwrapped message", tool.Presentation.ErrorSnippet)
+		}
+		if tool.Presentation.FirstErrorLine != nil {
+			t.Fatalf("legacy first line kept: %q", *tool.Presentation.FirstErrorLine)
 		}
 	}
 }
