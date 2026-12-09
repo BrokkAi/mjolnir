@@ -7340,7 +7340,7 @@ func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
 	<-responder
 }
 
-// liveSyncBorrowedPeer is a worker from before protocol 113: it answers
+// liveSyncBorrowedPeer is a worker from before protocol 114: it answers
 // every repository borrowed, as a managed-subagent worker did when the
 // launch marker alone decided (#1873).
 func liveSyncBorrowedPeer() sessiontypes.RelaySessionTarget {

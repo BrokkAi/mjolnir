@@ -1005,7 +1005,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 }
 
 // Hard-won: #1873: an environment-owning sub-agent's final sync captured no repositories
-func TestFinalCheckpointWorkerProtocolRequires113OnlyForOwningSubagents(t *testing.T) {
+func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubagents(t *testing.T) {
 	const childID = "owned-child"
 	const parentID = "parent-session"
 	owning := failedSubagentController("/workers/"+childID, childID)

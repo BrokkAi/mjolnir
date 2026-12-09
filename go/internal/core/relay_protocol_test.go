@@ -876,6 +876,49 @@ func TestStackedReviewFieldsGateProtocolAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestReviewLandingFieldsGateProtocolAndRoundTrip(t *testing.T) {
+	capture := func(heads map[string]string) RelayRequest {
+		return RelayRequestReviewer{Request: ReviewerRequestCaptureDelta{
+			Scope:      CaptureScopePushableCommits,
+			Baselines:  map[string]string{},
+			ChainHeads: heads,
+		}}
+	}
+	for _, heads := range []map[string]string{nil, {}} {
+		if got := RelayRequestMinimumProtocol(capture(heads)); got != 43 {
+			t.Fatalf("heads %v: minimum protocol %d, want 43", heads, got)
+		}
+	}
+	heads := map[string]string{"/repo": strings.Repeat("a", 40)}
+	request := capture(heads)
+	if got := RelayRequestMinimumProtocol(request); got != RelayReviewLandingProtocol {
+		t.Fatalf("a capture with chain heads needs protocol %d, got %d", RelayReviewLandingProtocol, got)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, request) {
+		t.Fatalf("decoded %#v, want %#v", decoded, request)
+	}
+	response := RelayResponsePayloadReviewDelta{Repositories: []RepoDelta{}, LandedRoots: []string{"/repo"}}
+	encoded, err = json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := UnmarshalRelayResponsePayloadJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decodedResponse, response) {
+		t.Fatalf("decoded %#v, want %#v", decodedResponse, response)
+	}
+}
+
 func TestLegacyPushFindingsDefaultToNoStackedRoots(t *testing.T) {
 	var record PushFindingsRecord
 	if err := json.Unmarshal([]byte(`{"review_id":"old", "trees":{}, "synthesis":"findings"}`), &record); err != nil {

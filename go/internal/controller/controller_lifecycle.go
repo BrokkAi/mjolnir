@@ -723,12 +723,12 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 
 // finalCheckpointWorkerProtocol is the oldest worker protocol the final
 // checkpoint accepts. Managed linked-worktree capture needs 106. An
-// environment-owning sub-agent needs 113 as well (#1873): a worker kept
-// across a daemon upgrade at 106-112 still answers every repository
+// environment-owning sub-agent needs 114 as well (#1873): a worker kept
+// across a daemon upgrade at 106-113 still answers every repository
 // borrowed from the managed-subagent launch marker, so replacing it
 // here, before the final sync, is what keeps a valid close from rolling
 // back after quiescence. Top-level sessions and borrowing sub-agents
-// keep the older requirement: their pre-113 workers already capture, or
+// keep the older requirement: their pre-114 workers already capture, or
 // borrow, correctly, so they are not sent through an extra restart.
 func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositories *[]core.SyncRepository, historyOnly bool) uint32 {
 	if historyOnly || !c.State.Subagents.ContainsKey(sessionID) {
