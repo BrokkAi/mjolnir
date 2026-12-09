@@ -136,3 +136,72 @@ func TestOutboxPrunesPendingMessagesForStoppedChildrenOnly(t *testing.T) {
 		t.Fatalf("history = %#v, %v", history, err)
 	}
 }
+
+func TestMailboxDeliveryKeepsPeerAttemptsPendingForRecoverableError(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	enqueue := func(id string) {
+		t.Helper()
+		event := core.MailboxEvent{Key: "subagent-message-" + id, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "recover"}}
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueuePeerMailboxEvent(event.Key, "child-1", string(encoded), true, true, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("before-error")
+	child, err := store.LoadSessionRecord("child-1")
+	if err != nil || child == nil {
+		t.Fatalf("child = %#v, %v", child, err)
+	}
+	child.State = core.SessionStateError
+	if err := store.SaveLifecycleSession(child); err != nil {
+		t.Fatal(err)
+	}
+	enqueue("after-error")
+	exports := newParkingTestExports(core.SessionStateError, nil, true)
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.PendingMailboxEvents(10)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events = %#v, %v", events, err)
+	}
+	for _, row := range events {
+		rows := []core.DeliveryRow{{Key: row.EventKey}}
+		machine := core.DeliveryRecover("child-1", rows)
+		core.DeliveryStep(&machine, core.DeliveryEventRefresh{Rows: rows})
+		core.DeliveryStep(&machine, core.DeliveryEventPace{Sweep: true})
+		deliverSessionEventsWithMachine(t.Context(), exports, remote.Control, context.Background(), "child-1", []store.MailboxOutboxEntry{row}, &machine)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, id := range []string{"before-error", "after-error"} {
+		key := "subagent-message-" + id
+		state, uncertainty, err := store.MailboxDeliveryStateAndUncertainty("child-1", key)
+		if err != nil || uncertainty != nil {
+			t.Fatalf("state = %#v, uncertainty %v, %v", state, uncertainty, err)
+		}
+		if _, ok := state.(store.MailboxDeliveryStatePending); !ok {
+			t.Fatalf("state = %#v", state)
+		}
+		var attempt bool
+		if err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_delivery_attempts WHERE event_key=?1)`, key).Scan(&attempt); err != nil {
+			t.Fatal(err)
+		}
+		if !attempt {
+			t.Fatalf("peer attempt %s lost", key)
+		}
+	}
+	if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
