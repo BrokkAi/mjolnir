@@ -979,9 +979,10 @@ func TestConfigLockCommondirAndGitdirAreProtectedOnlyWhenPresentInCodexAndClaude
 	}
 
 	wantAbsent := !sandboxMaterializesMissingReadOnly
-	// On Linux, a clone's session omits missing config.lock and sibling
-	// backlinks so bubblewrap does not materialize empty files; off Linux they
-	// stay denied when absent.
+	// Transient config.lock is always omitted on Linux (even if present while
+	// staging, so an in-flight lock is not pinned into the long-lived profile)
+	// and always denied off Linux. Sibling backlinks are omitted only when
+	// absent on Linux.
 	check([]string{repositories.clone}, map[string]bool{
 		lock:                                   wantAbsent,
 		filepath.Join(siblingDir, "commondir"): true,
@@ -997,7 +998,7 @@ func TestConfigLockCommondirAndGitdirAreProtectedOnlyWhenPresentInCodexAndClaude
 		t.Fatal(err)
 	}
 	check([]string{repositories.clone}, map[string]bool{
-		lock:                                   true,
+		lock:                                   wantAbsent,
 		filepath.Join(siblingDir, "commondir"): wantAbsent,
 		filepath.Join(siblingDir, "gitdir"):    wantAbsent,
 		filepath.Join(siblingDir, "config.worktree"): true,
@@ -1033,8 +1034,8 @@ func TestClaudeProtectsConfigLockOfTheDirectoriesLeadingToASubmoduleOnlyWhenPres
 		t.Fatal(err)
 	}
 	_, deny = gitSandboxStage(t, repositories.base, roots)
-	if !slices.Contains(deny, filepath.Join(libs, "config.lock")) {
-		t.Fatalf("denyWrite %q lacks the present config.lock", deny)
+	if slices.Contains(deny, filepath.Join(libs, "config.lock")) != wantAbsent {
+		t.Fatalf("denyWrite %q mismatch for config.lock (want %v)", deny, wantAbsent)
 	}
 	// The submodule's own Git directory is marked a worktree but has no
 	// `commondir`; on Linux it is omitted when absent, and off Linux denied.

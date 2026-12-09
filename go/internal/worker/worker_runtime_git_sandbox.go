@@ -127,9 +127,9 @@ func (g *gitAccess) commonDirs() []string {
 	return common
 }
 
-// gitSandboxShouldDeny reports whether a Git lock or pointer file (which breaks
-// Git if materialized as a 0-byte placeholder) should be listed as read-only.
-// On Linux bubblewrap mounts /dev/null onto missing deny paths, so these are
+// gitSandboxShouldDeny reports whether a Git pointer file (which breaks Git if
+// materialized as a 0-byte placeholder) should be listed as read-only. On Linux
+// bubblewrap mounts /dev/null onto missing deny paths, so pointer files are
 // listed only when already present; off Linux (e.g. macOS Seatbelt) they are
 // denied even when absent.
 func gitSandboxShouldDeny(path string) bool {
@@ -139,16 +139,18 @@ func gitSandboxShouldDeny(path string) bool {
 // adminConfigReadOnly is the hooks and configuration of a Git administrative
 // directory. Hooks, configuration and `config.worktree` are listed even when
 // absent, so the sandbox cannot create one that later runs outside it
-// (`core.hooksPath`). `config.lock` is omitted when absent on Linux because
-// bubblewrap materializes a 0-byte file that blocks `git config`.
+// (`core.hooksPath`). `config.lock` is transient, so on Linux it is never
+// listed: probing its existence at staging time would pin an in-flight lock
+// into the long-lived profile, after which bubblewrap would materialize an
+// empty `config.lock` and block future `git config` calls once the lock clears.
 func adminConfigReadOnly(dir string) []string {
 	paths := []string{
 		filepath.Join(dir, "hooks"),
 		filepath.Join(dir, "config"),
 		filepath.Join(dir, "config.worktree"),
 	}
-	if lock := filepath.Join(dir, "config.lock"); gitSandboxShouldDeny(lock) {
-		paths = append(paths, lock)
+	if !sandboxMaterializesMissingReadOnly {
+		paths = append(paths, filepath.Join(dir, "config.lock"))
 	}
 	return paths
 }
@@ -240,6 +242,9 @@ func (g *gitAccess) denyModules(modules string, deny *[]string) {
 		return
 	}
 	for _, entry := range entries {
+		if sandboxMaterializesMissingReadOnly && entry.Name() == "config.lock" && entry.Type().IsRegular() {
+			continue
+		}
 		path := filepath.Join(modules, entry.Name())
 		isSymlink := entry.Type()&fs.ModeSymlink != 0
 		if isSymlink || !slices.ContainsFunc(g.own, func(own string) bool { return gitSandboxStartsWith(own, path) }) {
