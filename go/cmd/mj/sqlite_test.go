@@ -6,7 +6,6 @@ package main
 import (
 	"database/sql"
 	"fmt"
-	"net/url"
 	"testing"
 	"time"
 
@@ -24,12 +23,17 @@ const busyTimeout = 5 * time.Second
 // store.
 func openSQLite(t testing.TB, path string) *sql.DB {
 	t.Helper()
-	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: url.Values{"_pragma": {fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds())}}.Encode()}).String()
-	database, err := sql.Open("sqlite", dsn)
+	database, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
 	database.SetMaxOpenConns(1)
+	// The one connection carries the timeout; a pragma, unlike a URI, leaves
+	// a Windows drive path as it is.
+	if _, err := database.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeout.Milliseconds())); err != nil {
+		_ = database.Close()
+		t.Fatalf("configure busy timeout on %s: %v", path, err)
+	}
 	t.Cleanup(func() { _ = database.Close() })
 	return database
 }
