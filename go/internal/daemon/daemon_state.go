@@ -1318,14 +1318,21 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 				rejection *string
 				done      bool
 			}
-			reconcile := func() (configResult, error) {
-				if err := sessionClient.SyncNow(ctx); err != nil {
-					return configResult{}, err
-				}
+			loadResult := func() (configResult, error) {
 				return blocking(ctx, func() (configResult, error) {
 					rejection, done, err := store.LoadConfigResult(sessionID, commandID)
 					return configResult{rejection: rejection, done: done}, err
 				})
+			}
+			reconcile := func() (configResult, error) {
+				result, err := loadResult()
+				if err != nil || result.done {
+					return result, err
+				}
+				if err := sessionClient.SyncNow(ctx); err != nil {
+					return configResult{}, err
+				}
+				return loadResult()
 			}
 			result, err := reconcile()
 			if err != nil {

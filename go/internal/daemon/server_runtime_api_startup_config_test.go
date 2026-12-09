@@ -99,7 +99,7 @@ func TestStartupConfigurationRetriesUnderTheSameCommandID(t *testing.T) {
 				}
 			}
 			retryDone := run()
-			receiveSync := func() {
+			receiveSync := func(beforeReply func()) {
 				t.Helper()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
@@ -111,15 +111,19 @@ func TestStartupConfigurationRetriesUnderTheSameCommandID(t *testing.T) {
 				if !ok {
 					t.Fatalf("expected configuration sync, got %T", request)
 				}
+				if beforeReply != nil {
+					beforeReply()
+				}
 				if !syncRequest.Reply.Send(nil) {
 					t.Fatal("configuration sync reply was not accepted")
 				}
 			}
 			// The worker's journal is projected while the pre-retry sync runs.
+			var onSync func()
 			if alreadyApplied {
-				recordApplied()
+				onSync = recordApplied
 			}
-			receiveSync()
+			receiveSync(onSync)
 			if !alreadyApplied {
 				retry := nextRawSubmit(t, manager)
 				if retry.CommandID != first.CommandID || !reflect.DeepEqual(retry.Command, first.Command) {
@@ -127,7 +131,7 @@ func TestStartupConfigurationRetriesUnderTheSameCommandID(t *testing.T) {
 				}
 				recordApplied()
 				answerStartupSubmit(t, retry.Reply, sessionruntime.ClientSubmitReply{Ordinal: 12})
-				receiveSync()
+				receiveSync(nil)
 			}
 			if !await(retryDone) {
 				t.Fatal("retry did not settle")
@@ -188,9 +192,9 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 		return
 	}
 	for _, tc := range []struct {
-		name                           string
-		optional, syncFails, cancelled bool
-	}{{"required-rejection", false, false, false}, {"optional-rejection", true, false, false}, {"sync-failure", false, true, false}, {"optional-sync-failure", true, true, false}, {"optional-cancelled", true, true, true}} {
+		name                                    string
+		optional, syncFails, cancelled, applied bool
+	}{{"required-rejection", false, false, false, false}, {"optional-rejection", true, false, false, false}, {"persisted-applied", false, false, false, true}, {"sync-failure", false, true, false, false}, {"optional-sync-failure", true, true, false, false}, {"optional-cancelled", true, true, true, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "retry-" + tc.name
 			manager := newTestRemoteManager(t, id)
@@ -209,7 +213,11 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := conn.Exec(`INSERT INTO api_config_results(session_id,command_id,error) VALUES (?1,?2,?3)`, id, commandID, "worker rejected config"); err != nil {
+				var rejection any = "worker rejected config"
+				if tc.applied {
+					rejection = nil
+				}
+				if _, err := conn.Exec(`INSERT INTO api_config_results(session_id,command_id,error) VALUES (?1,?2,?3)`, id, commandID, rejection); err != nil {
 					conn.Close()
 					t.Fatal(err)
 				}
@@ -231,29 +239,37 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 			}()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			request, ok := manager.requests.Recv(ctx)
-			if !ok {
-				t.Fatal("missing reconciliation sync")
-			}
-			syncRequest, ok := request.(sessionruntime.RemoteSessionRequestSync)
-			if !ok {
-				t.Fatalf("request = %T", request)
-			}
-			var syncErr error
-			if tc.syncFails {
-				syncErr = errors.New("worker sync unavailable")
-			}
-			if tc.cancelled {
-				cancelCall()
-			} else if !syncRequest.Reply.Send(syncErr) {
-				t.Fatal("sync reply was not accepted")
-			}
 			var got result
-			select {
-			case got = <-done:
-			case <-ctx.Done():
-				t.Fatal("reconciliation did not finish")
+			if tc.syncFails {
+				request, ok := manager.requests.Recv(ctx)
+				if !ok {
+					t.Fatal("missing reconciliation sync")
+				}
+				syncRequest, ok := request.(sessionruntime.RemoteSessionRequestSync)
+				if !ok {
+					t.Fatalf("request = %T", request)
+				}
+				if tc.cancelled {
+					cancelCall()
+				} else if !syncRequest.Reply.Send(errors.New("worker sync unavailable")) {
+					t.Fatal("sync reply was not accepted")
+				}
+				select {
+				case got = <-done:
+				case <-ctx.Done():
+					t.Fatal("reconciliation did not finish")
+				}
+			} else {
+				select {
+				case got = <-done:
+				case <-manager.requests.Requests.Ready():
+					unexpected, _, _ := manager.requests.Requests.TryRecv()
+					t.Fatalf("persisted result unexpectedly requested sync: %#v", unexpected)
+				case <-ctx.Done():
+					t.Fatal("persisted result did not settle")
+				}
 			}
+
 			if got.ordinal != 0 || got.accepted {
 				t.Fatalf("result = %#v", got)
 			}
@@ -270,6 +286,10 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 			case tc.syncFails:
 				if got.err == nil || errors.As(got.err, &rejected) {
 					t.Fatalf("sync failure = %v", got.err)
+				}
+			case tc.applied:
+				if got.err != nil {
+					t.Fatalf("persisted success = %v", got.err)
 				}
 			case tc.optional:
 				if got.err != nil {
