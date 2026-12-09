@@ -971,33 +971,16 @@ func TestAnIndexAnOlderSessionwikiWroteIsUpgradedOrRebuiltAndNeedsAFullPass(t *t
 
 // Hard-won: a0eaab301: the documented install stayed at schema-8 sessionwiki 0.33.1, which rebuilt the daemon's schema-9 index down.
 func TestTheDocumentedSessionwikiInstallIsTheLinkedVersion(t *testing.T) {
-	// Rust reads both files relative to the module's source; here they are
-	// read from the repository.
-	lockBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "Cargo.lock"))
-	if err != nil {
-		t.Fatalf("read Cargo.lock: %v", err)
-	}
+	// The library is the port in internal/brokksessionwiki, which names the
+	// release it is a port of; the page is read from the repository.
 	docsBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "src", "content", "docs", "sessions.md"))
 	if err != nil {
 		t.Fatalf("read sessions.md: %v", err)
 	}
 	const crate = "brokk-sessionwiki"
-	var linked string
-	found := false
-	for _, pkg := range strings.Split(string(lockBytes), "[[package]]\n") {
-		rest, ok := strings.CutPrefix(pkg, "name = \""+crate+"\"\nversion = \"")
-		if !ok {
-			continue
-		}
-		linked, _, _ = strings.Cut(rest, "\"")
-		found = true
-		break
-	}
-	if !found {
-		t.Fatal("Cargo.lock resolves the SessionWiki crate")
-	}
+	linked := brokksessionwiki.PortedVersion
 	for _, line := range []string{
-		"This build links the `" + crate + "` crate, version " + linked + ".",
+		"`" + crate + "` crate, version " + linked + ".",
 		"cargo install --locked " + crate + "@" + linked + "\n",
 	} {
 		if !strings.Contains(string(docsBytes), line) {

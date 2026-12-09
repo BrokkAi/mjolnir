@@ -78,11 +78,11 @@ def demoted_turn(g):
     return CUTS[CURRENT] <= req < DEMOTE_CEILING and prob(g, "attention", "important") >= IMPORTANT
 
 
-# ---- generated prompts (mj_core::continuation) -------------------------------
+# ---- generated prompts (go/internal/core/continuation.go) --------------------
 def generated_prefixes():
-    src = open(os.path.join(REPO, "mj-core/src/continuation.rs"), encoding="utf-8").read()
-    body = src.split("generated_prompts! {", 1)[1].split("\n}\n", 1)[0]
-    return re.findall(r'=>\s*"([a-z-]+-)"', body)
+    src = open(os.path.join(REPO, "go/internal/core/continuation.go"), encoding="utf-8").read()
+    body = src.split("var generatedPromptPrefixes = [...]string{", 1)[1].split("\n}\n", 1)[0]
+    return re.findall(r':\s*"([a-z-]+-)"', body)
 
 
 RETRY_PREFIXES = ("server-retry-", "capacity-retry-", "auth-retry-")
@@ -418,7 +418,7 @@ def main():
     workers = sorted(worker_source)
     # Turns under older question wording have no attention answer or differ in
     # the input question; populations use the current wording only.
-    cur_hash = sha(json.load(open(os.path.join(REPO, "mj-core/src/activity/eot_glide_questions.json"))))
+    cur_hash = sha(json.load(open(os.path.join(REPO, "go/internal/core/data/activity/eot_glide_questions.json"))))
     n_old = sum(1 for r in recs.values() if r["questions_hash"] != cur_hash)
     recs_all = recs
     recs = {i: r for i, r in recs_all.items() if r["questions_hash"] == cur_hash}
@@ -669,7 +669,7 @@ def write_port_check(out, recs, turns):
     lines.append("""
 Explanations (likely, not confirmed by a code trace): records reproduced only by R0 or R1 were produced by a
 worker binary that had not yet picked up R2 (each worker runs its own `hel` copy). A record reproduced by no
-version (one record) is NOT explained by a rule version. The likely cause is the refresh path in `apply_glide_assessment` (mj-worker/src/relay/verdict.rs):
+version (one record) is NOT explained by a rule version. The likely cause is the refresh path in `applyGlideAssessment` (go/internal/worker/relay_verdict.go):
 when an assessment already holds glide and action, a later GLiDE answer replaces the probabilities but keeps
 the action. Lines of a `pending` assessment can carry the previous assessment's glide and action, which would
 send a new turn down that path (unconfirmed: the pending lines of this record carry R2-consistent probabilities
@@ -768,6 +768,8 @@ against the first store turn; the table above shows it by day.
 def write_dismissals(out, db, dismissals, dstats, rows, workers):
     git = ""
     try:
+        # A question about history: the constant entered the tree in the Rust
+        # source, which was removed later, so the search names that file.
         git = subprocess.run(["git", "-C", REPO, "log", "-S", "RELAY_DISMISS_QUESTION_PROTOCOL", "--format=%h %ad", "--date=iso",
                               "--", "mj-core/src/relay.rs"], capture_output=True, text=True, timeout=60).stdout.strip().splitlines()
         git = git[-1] if git else ""
@@ -782,7 +784,7 @@ def write_dismissals(out, db, dismissals, dstats, rows, workers):
     dis_q = [r for r in qrows if r["dismissed_own_question"]]
     dis_noreply = [r for r in dis_q if not (r["next_person_message"] and r["next_person_message"]["created_at_ms"] <= r["dismissed_own_question"]["at_ms"])]
     lines = ["# Dismissals\n",
-             "Where `?` dismissals are recorded (NotificationDismissal::Question, mj-controller/src/daemon/actions.rs):\n\n"
+             "Where `?` dismissals are recorded (NotificationDismissalQuestion, go/internal/daemon/daemon_actions.go):\n\n"
              "1. Worker relay journal: `RelayCommand::DismissQuestion`, command id `dismiss-question-<question completed ordinal>`; "
              "events `command_queued` (carries turn id, question ordinal, wall-clock `recorded_at_ms`), `command_started`, "
              "`command_completed` (`record_notice`).\n"
@@ -793,7 +795,7 @@ def write_dismissals(out, db, dismissals, dstats, rows, workers):
              "separate question dismissals and keeps no history.\n"
              "4. Decision log: a superseded assessment with reason `question_dismissed` (seen in the logs; one record).\n\n"]
     lines.append("## Compaction\n\nThe journal drops every event at or below the controller-acknowledged frontier "
-                 "(`garbage_collect_relay_history` / `rewrite_relay_journal`, mj-worker/src/relay/journal.rs), and deletes the sealed `.gz` "
+                 "(`garbageCollectRelayHistory`, go/internal/worker/relay_journal.go), and deletes the sealed `.gz` "
                  "segments. A dismissal therefore survives in the journal only until the next acknowledgement; afterwards only the "
                  "ledger entry (no time; up to the newest 512 terminal commands per worker) remains. Times for ledger-only entries are "
                  "estimated from the transcript item at or before the accepted ordinal.\n\n")

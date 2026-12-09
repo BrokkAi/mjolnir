@@ -4,8 +4,8 @@
 # A test installs a fake command by symlinking this file under the command's
 # name and writing the behaviour beside it as "<name>.script". This file is
 # checked in and is never written at run time, so no test execs a file it has
-# just written -- see install_fake_command in
-# mj-core/src/test_hooks.rs for why that matters.
+# just written -- see InstallFakeCommand in
+# go/internal/core/test_hooks.go for why that matters.
 #
 # $0 is the symlink the caller exec'd, so its directory and name select the
 # script to run. A caller usually replaces PATH with the directory holding the

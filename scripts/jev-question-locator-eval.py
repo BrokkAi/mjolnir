@@ -3,10 +3,10 @@
 
 The locator asks Jev which assistant reply since the user's last message holds
 the request the user still owes (see `.agents/plans/jev-question-locator.md`).
-This script reads every fixture in `mj-core/tests/jev-scenarios/` whose
+This script reads every fixture in `tests/jev-scenarios/` whose
 `outcome.request_message_ids` names the acceptable replies, builds the same
-request state as `mj_core::activity::question_locator`, posts it with the
-bundled question (`mj-core/src/activity/question_locator.json`) to TypeSafe
+request state as `go/internal/core/activity_question_locator.go`, posts it with the
+bundled question (`go/internal/core/data/activity/question_locator.json`) to TypeSafe
 directly, three times each, and writes `results.jsonl` plus `report.md` under
 --output. A request is correct when the chosen reply is one of the acceptable
 ones. Fixtures with fewer than two replies after the user's message are skipped:
@@ -30,8 +30,8 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "mj-core/tests/jev-scenarios"
-QUESTION = ROOT / "mj-core/src/activity/question_locator.json"
+FIXTURES = ROOT / "tests/jev-scenarios"
+QUESTION = ROOT / "go/internal/core/data/activity/question_locator.json"
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 
 MAX_REPLIES = 32
