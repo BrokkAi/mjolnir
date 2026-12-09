@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // profileBackend is Rust's `ProfileBackend`.
@@ -442,4 +443,8 @@ func (b *profileBackend) SetSessionWorkspace(ctx context.Context, sessionID, wor
 
 func (b *profileBackend) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
 	panic("not implemented")
+}
+
+func (*profileBackend) RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
+	panic("unexpected RespondDecision")
 }

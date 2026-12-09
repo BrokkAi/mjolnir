@@ -72,6 +72,8 @@ func controllerActionSessionID(action server.ControllerAction) (string, bool) {
 		return action.SessionID, true
 	case server.ControllerActionRemoveQueuedPrompt:
 		return action.SessionID, true
+	case server.ControllerActionRespondDecision:
+		return action.SessionID, true
 	case server.ControllerActionRespondElicitation:
 		return action.SessionID, true
 	case server.ControllerActionRename:

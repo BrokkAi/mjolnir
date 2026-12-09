@@ -31,7 +31,8 @@ type RemoteDashboardWorkerPoller struct {
 	Reviews *core.Watch[[]client.RuntimeReviewView]
 	// Notices are background events the daemon wants reported once, oldest
 	// first.
-	Notices *core.Watch[[]client.RuntimeNotice]
+	Notices       *core.Watch[[]client.RuntimeNotice]
+	DecisionCards *core.Watch[[]core.DecisionCard]
 	// UIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`), oldest first.
 	UIRequests *core.Watch[[]client.UiRequest]

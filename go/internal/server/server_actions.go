@@ -76,7 +76,7 @@ func controllerActionTags() []string {
 		"check-availability", "refresh-capacity", "resume", "move", "open",
 		"prompt", "run-shell", "cancel-shell", "suspend", "cancel",
 		"cancel-container-upgrade", "start-review", "remove-queued-prompt",
-		"respond-elicitation",
+		"respond-elicitation", "respond-decision",
 	}
 }
 
@@ -221,6 +221,7 @@ var controllerActionDecoders = map[string]func(members taggedMembers) (Controlle
 	"start-review":                      decodeActionStruct[ControllerActionStartReview],
 	"remove-queued-prompt":              decodeActionStruct[ControllerActionRemoveQueuedPrompt],
 	"respond-elicitation":               decodeActionStruct[ControllerActionRespondElicitation],
+	"respond-decision":                  decodeActionStruct[ControllerActionRespondDecision],
 	"dismiss-notification": func(members taggedMembers) (ControllerAction, error) {
 		var wire struct {
 			SessionID string          `json:"session_id"`
@@ -606,6 +607,20 @@ type ControllerActionStartReview struct {
 type ControllerActionRemoveQueuedPrompt struct {
 	SessionID string `json:"session_id"`
 	QueueID   string `json:"queue_id"`
+}
+
+type ControllerActionRespondDecision struct {
+	SessionID  string                    `json:"session_id"`
+	DecisionID string                    `json:"decision_id"`
+	Kind       core.DecisionResponseKind `json:"kind"`
+	OptionID   string                    `json:"option_id,omitempty"`
+	Note       string                    `json:"note,omitempty"`
+}
+
+func (ControllerActionRespondDecision) isControllerAction() {}
+func (v ControllerActionRespondDecision) MarshalJSON() ([]byte, error) {
+	type plain ControllerActionRespondDecision
+	return controllerActionJSON("respond-decision", plain(v))
 }
 
 // ControllerActionRespondElicitation answers one of the session's pending

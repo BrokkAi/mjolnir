@@ -206,7 +206,8 @@ type ViewerSnapshot struct {
 	LaunchFailures []ViewerLaunchFailure `json:"launch_failures,omitempty" serde:"default"`
 	// Notices are safe background notices, retained even after a session is
 	// destroyed.
-	Notices []client.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+	Notices       []client.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+	DecisionCards []core.DecisionCard    `json:"decision_cards,omitempty"`
 }
 
 // ViewerSessions is the public wire shape of the session rows: an array in

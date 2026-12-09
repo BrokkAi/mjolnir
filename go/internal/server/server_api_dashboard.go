@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // dashboardRoutes is the dashboard's route table.
@@ -62,6 +63,7 @@ func dashboardRoutes() *Router {
 		Route(http.MethodGet, "/workspaces/{workspace_id}/go-startup", goStartupSession).
 		Route(http.MethodGet, "/sessions/text-search", sessionTextSearch).
 		Route(http.MethodPost, "/sessions/{session_id}/notifications/dismiss", dismissNotification).
+		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/respond", respondDecision).
 		Route(http.MethodPost, "/operator/activity", recordOperatorActivity).
 		Route(http.MethodPut, "/operator/away", setOperatorAway).
 		Route(http.MethodPost, "/terminal-clients/{client_id}/attach", attach).
@@ -107,6 +109,7 @@ func dashboardMutation(ctx context.Context, state *serverState, label string, wo
 // DashboardBackend is the dashboard operations owned by the daemon runtime.
 // It includes TerminalOperations (Rust's supertrait).
 type DashboardBackend interface {
+	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	TerminalOperations
 	ProfileProviders(ctx context.Context) (map[string]core.QuotaProvider, error)
 	SelectProviderProfile(ctx context.Context, request client.ProviderProfileSelectionRequest) (string, error)

@@ -96,6 +96,7 @@ func DecodeDecisionEvidence(data []byte) ([]DecisionEvidenceBlock, error) {
 }
 
 type DecisionCard struct {
+	Suspended      bool                    `json:"suspended,omitempty"`
 	DecisionID     string                  `json:"decision_id"`
 	SessionID      string                  `json:"session_id"`
 	Status         DecisionCardStatus      `json:"status"`

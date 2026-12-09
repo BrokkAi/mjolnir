@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -367,5 +368,23 @@ func TestPresentationKeyChangeAtTheSameSequenceEmitsADelta(t *testing.T) {
 	want := map[string]any{"a": map[string]any{"latest_seq": float64(5), "presentation_key": "regrouped"}}
 	if !reflect.DeepEqual(frame["conversation_versions"], want) {
 		t.Fatalf("conversation_versions = %v, want %v", frame["conversation_versions"], want)
+	}
+}
+
+func TestDecisionViewerFeedSnapshotAndDelta(t *testing.T) {
+	var feed testFeed
+	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
+	snapshot.DecisionCards = []core.DecisionCard{{DecisionID: "dec_a", SessionID: "a", Headline: "Choose"}}
+	frames, err := feed.start(snapshot, nil)
+	frame := decodeFrame(t, mustEncode(t, frames, err)[0])
+	if len(frame["snapshot"].(map[string]any)["decision_cards"].([]any)) != 1 {
+		t.Fatal("snapshot missing card")
+	}
+	snapshot.Revision++
+	snapshot.DecisionCards = nil
+	frames, err = feed.update(snapshot)
+	frame = decodeFrame(t, mustEncode(t, frames, err)[0])
+	if _, ok := frame["metadata"].(map[string]any)["decision_cards"]; !ok {
+		t.Fatal("delta missing card removal")
 	}
 }

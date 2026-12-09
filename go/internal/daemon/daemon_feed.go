@@ -466,6 +466,15 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 		return client.RuntimeCursor{}, err
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
+	visibleCards, err := store.LoadOpenDecisionCards()
+	if err != nil {
+		return client.RuntimeCursor{}, err
+	}
+	for _, visible := range visibleCards {
+		card := visible.Card
+		card.Suspended = visible.Suspended
+		full.Metadata.DecisionCards = append(full.Metadata.DecisionCards, card)
+	}
 
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -623,6 +632,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
 	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
 	source.Metadata.NotificationCards = full.Metadata.NotificationCards
+	source.Metadata.DecisionCards = full.Metadata.DecisionCards
 	source.Metadata.FormHolders = full.Metadata.FormHolders
 	source.Metadata.SessionAttention = full.Metadata.SessionAttention
 	source.Verdicts = full.Verdicts

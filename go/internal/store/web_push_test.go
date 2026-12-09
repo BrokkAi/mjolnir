@@ -139,3 +139,22 @@ func TestRfc8291PublishedEncryptionVectorAndVapidSignatureVerify(t *testing.T) {
 		t.Fatalf("exp = %v", claims["exp"])
 	}
 }
+
+func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
+	var runtime client.RuntimeProjection
+	runtime.Metadata.DecisionCards = []core.DecisionCard{{DecisionID: "dec_a", SessionID: "session", Headline: "Choose"}}
+	before, ok := CardEntries(&runtime)
+	if !ok || before["decision:dec_a"].Text == nil {
+		t.Fatalf("missing card: %#v", before)
+	}
+	runtime.Metadata.DecisionCards[0].ContextQA = []core.DecisionQA{{Question: "Why?", Answer: "Because"}}
+	after, _ := CardEntries(&runtime)
+	if _, ok := after["decision:dec_a"]; !ok || len(after) != len(before) {
+		t.Fatalf("identity changed: %#v", after)
+	}
+	runtime.Records.Insert("session", core.SessionRecord{NotificationsIgnored: true})
+	after, _ = CardEntries(&runtime)
+	if len(after) != 0 {
+		t.Fatalf("ignored card emitted: %#v", after)
+	}
+}

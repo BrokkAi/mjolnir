@@ -40,6 +40,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 	alertSequence := metadata.AlertHighSequence
 	reviews := core.NewWatch(metadata.Reviews)
 	notices := core.NewWatch(metadata.Notices)
+	decisionCards := core.NewWatch(metadata.DecisionCards)
 	uiRequests := core.NewWatch(metadata.UIRequests)
 	quotas := core.NewWatch(metadata.Quotas.IntoInner())
 	capabilities := core.NewWatch(metadata.ProfileCapabilities.IntoInner())
@@ -68,6 +69,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 		SubagentParents:     scopes,
 		Reviews:             reviews,
 		Notices:             notices,
+		DecisionCards:       decisionCards,
 		UIRequests:          uiRequests,
 		Quotas:              quotas,
 		ProfileCapabilities: capabilities,
@@ -209,6 +211,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 					sendIfChanged(reviews, metadata.Reviews)
 					sendIfChanged(capabilities, metadata.ProfileCapabilities.IntoInner())
 					sendIfChanged(notices, metadata.Notices)
+					sendIfChanged(decisionCards, metadata.DecisionCards)
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, metadata.Quotas.IntoInner())
 				case RuntimeFeedUpdateSession:

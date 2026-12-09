@@ -396,6 +396,7 @@ type ScopedProjection struct {
 // scopeSelection is what decides membership besides each session's own
 // record and relation.
 type scopeSelection struct {
+	decisionSessions map[string]struct{}
 	// operations is the sessions with an active lifecycle or move operation.
 	operations map[string]struct{}
 	// ancestors is the opened parents and all of their ancestors.
@@ -432,7 +433,11 @@ func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scop
 			id = relation.ParentSessionID
 		}
 	}
-	return scopeSelection{operations: operations, ancestors: ancestors}
+	decisionSessions := make(map[string]struct{}, len(full.Metadata.DecisionCards))
+	for _, card := range full.Metadata.DecisionCards {
+		decisionSessions[card.SessionID] = struct{}{}
+	}
+	return scopeSelection{operations: operations, ancestors: ancestors, decisionSessions: decisionSessions}
 }
 
 func (s *scopeSelection) keeps(full *RuntimeProjection, parents map[string]struct{}, id string) bool {
@@ -466,7 +471,8 @@ func (s *scopeSelection) keeps(full *RuntimeProjection, parents map[string]struc
 	}
 	_, operation := s.operations[id]
 	_, ancestor := s.ancestors[id]
-	return notification || operation || (!record.Archived && (live || inFamily || ancestor))
+	_, decision := s.decisionSessions[id]
+	return notification || operation || decision || (!record.Archived && (live || inFamily || ancestor))
 }
 
 // keepsRelation: relationships stay for counts and navigation unless their
@@ -544,6 +550,7 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	for _, sets := range [][2]map[string]struct{}{
 		{s.selection.operations, selection.operations},
 		{s.selection.ancestors, selection.ancestors},
+		{s.selection.decisionSessions, selection.decisionSessions},
 	} {
 		for id := range sets[0] {
 			if _, both := sets[1][id]; !both {
@@ -911,6 +918,7 @@ func (e *AlertEvent) UnmarshalJSON(data []byte) error {
 // RuntimeMetadata is configuration and bounded active-operation views,
 // separate from history.
 type RuntimeMetadata struct {
+	DecisionCards []core.DecisionCard `json:"decision_cards,omitempty"`
 	// AlertEvents is the events after the requesting client cursor; empty on
 	// initial attach.
 	AlertEvents       []AlertEvent `json:"alert_events"`

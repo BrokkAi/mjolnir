@@ -597,6 +597,9 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if err := validateActionLive(ctx, state, decoded); err != nil {
 		return nil, err
 	}
+	if action, ok := decoded.(ControllerActionRespondDecision); ok {
+		return respondDecisionAction(ctx, state, action)
+	}
 	if settings, ok := decoded.(ControllerActionSetContainerSettings); ok {
 		backend, err := viewerBackend(state)
 		if err != nil {

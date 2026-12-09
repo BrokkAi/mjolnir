@@ -670,3 +670,29 @@ func TestLaunchPreferencesStayFlattenedInTheFeedMetadata(t *testing.T) {
 		t.Fatalf("oracle choices %+v", metadata.LaunchPreferences.LastOracleChoices)
 	}
 }
+
+func TestDecisionRuntimeFeedDeltaRoundTrip(t *testing.T) {
+	var before, after RuntimeProjection
+	after.Metadata.DecisionCards = []core.DecisionCard{{DecisionID: "dec_a", SessionID: "s", Headline: "Choose", Suspended: true, Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	delta := RuntimeDeltaBetween(&before, &after)
+	if delta.Metadata == nil {
+		t.Fatal("card change omitted from delta")
+	}
+	data, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded RuntimeDelta
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	decoded.apply(&before)
+	if len(before.Metadata.DecisionCards) != 1 || !before.Metadata.DecisionCards[0].Suspended {
+		t.Fatalf("round trip: %#v", before.Metadata.DecisionCards)
+	}
+	after.Metadata.DecisionCards = nil
+	cleared := RuntimeDeltaBetween(&before, &after)
+	if cleared.Metadata == nil {
+		t.Fatal("card removal omitted from delta")
+	}
+}
