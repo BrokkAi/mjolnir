@@ -1,6 +1,7 @@
 package store
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 
@@ -20,5 +21,29 @@ func TestProjectHistoryTreatsATrailingSlashAsTheCatalogCheckoutRoot(t *testing.T
 	history := dtMust(readMountHistory(connection))
 	if got := history["project:local"]; !slices.Equal(got, []string{"/work/proj/"}) {
 		t.Fatalf("project history = %q, want the one remembered directory", got)
+	}
+}
+
+func TestRememberProjectHistoryUsesHostPathEquality(t *testing.T) {
+	path := dtDatabase(t, "remember.sqlite3")
+	dtOK(t, rememberSources(path, "project:local", []string{"/work/proj/"}))
+	dtOK(t, rememberSources(path, "project:local", []string{"/work//proj/."}))
+	connection := dtOpen(t, path)
+	history := dtMust(readMountHistory(connection))
+	if got := history["project:local"]; !slices.Equal(got, []string{"/work//proj/."}) {
+		t.Fatalf("history = %q", got)
+	}
+}
+
+func TestRememberWindowsProjectHistoryKeepsDistinctPrefixes(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows host paths")
+	}
+	path := dtDatabase(t, "windows-history.sqlite3")
+	dtOK(t, rememberSources(path, "project:local", []string{`\\server\share\repo`, `\server\share\repo`, `C:/repo/`, `C:\repo`}))
+	connection := dtOpen(t, path)
+	history := dtMust(readMountHistory(connection))
+	if got := history["project:local"]; !slices.Equal(got, []string{`\\server\share\repo`, `\server\share\repo`, `C:/repo/`}) {
+		t.Fatalf("history = %q", got)
 	}
 }

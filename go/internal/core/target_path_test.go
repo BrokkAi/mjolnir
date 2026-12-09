@@ -169,3 +169,25 @@ func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
 		t.Error("D:/ is not project-absolute")
 	}
 }
+
+func TestHostPathEqualityAcrossOSRules(t *testing.T) {
+	for _, tc := range []struct {
+		windows bool
+		a, b    string
+		equal   bool
+	}{
+		{true, `\\server\share\repo`, `\server\share\repo`, false},
+		{true, `C:\repo`, `\repo`, false},
+		{true, `C:\repo\`, `C:\repo`, true},
+		{true, `C:/repo/`, `C:\repo`, true},
+		{true, `\\?\C:\repo`, `C:\repo`, false},
+		{true, `\\server\share\repo`, `//server/share/repo`, true},
+		{false, `/work/proj/`, `/work/proj`, true},
+		{false, `/work//proj/.`, `/work/proj`, true},
+		{false, `/work/proj`, `/work/other`, false},
+	} {
+		if got := comparePathsForOS(tc.a, tc.b, tc.windows) == 0; got != tc.equal {
+			t.Errorf("windows=%v: %q == %q: got %v, want %v", tc.windows, tc.a, tc.b, got, tc.equal)
+		}
+	}
+}
