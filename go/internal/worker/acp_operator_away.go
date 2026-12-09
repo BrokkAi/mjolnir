@@ -320,8 +320,10 @@ func (t *PendingReviewTicket) withdrawn() <-chan struct{} {
 // settle answers the request under the lock that withdraws turns: answer
 // learns whether the turn was withdrawn, so no verdict is sent after a
 // cancel the agent has already been told about. answer must not take that
-// lock itself; an ACP responder only queues a message. settle ends the
-// ticket (Rust takes self), so the caller captures any result in answer.
+// lock itself and must not wait on ACP I/O: acp-go's Respond waits for the
+// harness to read, so a caller records the decision in answer and writes the
+// response after settle returns. settle ends the ticket (Rust takes self),
+// so the caller captures any result in answer.
 func (t *PendingReviewTicket) settle(answer func(withdrawn bool)) {
 	state := t.owner.lockState()
 	_, turnWithdrawn := state.withdrawnTurns[t.bridge]

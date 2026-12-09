@@ -32,9 +32,27 @@ func (o responderOutput) Write(data []byte) (int, error) {
 
 func (responderOutput) Close() error { return nil }
 
+// stalledOutput is a harness that stopped reading its stdin: Write waits
+// until release is closed, then fails as a closed pipe does.
+type stalledOutput struct {
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (o stalledOutput) Write([]byte) (int, error) {
+	select {
+	case o.writing <- struct{}{}:
+	default:
+	}
+	<-o.release
+	return 0, io.ErrClosedPipe
+}
+
+func (stalledOutput) Close() error { return nil }
+
 // serveRequest delivers one request to handler over a real connection whose
 // output is output, and closes the connection when the test ends.
-func serveRequest(t *testing.T, handler acp.Handler, output responderOutput, method string, params any) {
+func serveRequest(t *testing.T, handler acp.Handler, output io.WriteCloser, method string, params any) {
 	t.Helper()
 	reader, writer := io.Pipe()
 	connection := acp.Connect(reader, output, handler, nil)
@@ -184,5 +202,66 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 				t.Fatal("the handoff was never told whether the answer was written")
 			}
 		})
+	}
+}
+
+// A guardian answer waits for a harness that stopped reading, and while it
+// waits a cancel, a withdrawal and a presence change must still go through:
+// the write is never made under the lock that withdraws turns. When the
+// harness gives up, the review is not recorded and its slot goes back.
+func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testing.T) {
+	endpoint := &GuardianEndpoint{}
+	events := newRuntimeEventQueue(1)
+	d, spec := guardianReservationDriver(t, endpoint, events)
+	returned := make(chan struct{})
+	handler := func(ctx context.Context, _ string, params json.RawMessage) (any, error) {
+		defer close(returned)
+		var request schema.RequestPermissionRequest
+		if err := json.Unmarshal(params, &request); err != nil {
+			return nil, err
+		}
+		answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
+		return answer, err
+	}
+	output := stalledOutput{writing: make(chan struct{}, 1), release: make(chan struct{})}
+	serveRequest(t, handler, output, "session/request_permission", guardianReservationRequest())
+	allowGuardianReview(t, endpoint)
+	select {
+	case <-output.writing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guardian's answer was never written")
+	}
+	operations := make(chan string, 3)
+	go func() {
+		d.pending.beginWithdrawal()
+		operations <- "beginWithdrawal"
+		d.pending.withdrawToolPermissions()
+		operations <- "withdrawToolPermissions"
+		spec.OperatorAway.set(core.OperatorPresence{Revision: 1})
+		operations <- "set"
+	}()
+	for range 3 {
+		select {
+		case <-operations:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a withdrawal waits on the guardian's stalled answer")
+		}
+	}
+	select {
+	case <-returned:
+		t.Fatal("the review returned before its answer was written")
+	default:
+	}
+	close(output.release)
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the review did not end once the write failed")
+	}
+	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
+		t.Fatalf("a review the peer never received was recorded: %#v", reviews)
+	}
+	if free := events.availableCapacity(); free != 1 {
+		t.Fatalf("the journal slot was not released: %d free", free)
 	}
 }

@@ -809,24 +809,27 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		return nil, deniedEscalationPreface(riskLevel, rationale),
 			&guardianEscalation{reviewID: reviewID, toolCallID: string(request.ToolCall.ToolCallID)}, false, nil
 	}
-	// The answer is written inside the settle, as Rust's responder.respond
-	// is, and the review is recorded only if the write succeeded: a peer that
-	// never received the allow must not have it remembered. A failed write
-	// leaves the slot unused.
-	var result schema.RequestPermissionResponse
+	// The verdict is settled under the withdrawal lock, and the answer is
+	// written after it is released: acp-go's Respond waits for the harness to
+	// drain its stdin, and a harness that stopped reading would otherwise hold
+	// the lock and stall every cancel and permission operation of the session.
+	// The review is recorded only if the write succeeded: a peer that never
+	// received the allow must not have it remembered. A failed write leaves
+	// the slot unused.
+	withdrawnBeforeSettle := false
 	ticket.settle(func(withdrawn bool) {
-		withdrawn = withdrawn || ctx.Err() != nil
-		result = response
-		if withdrawn {
-			result = cancelledPermissionResponse()
-		}
-		answered := respondToRequest(ctx, result)
-		if withdrawn || answered != nil {
-			journal.Release()
-			return
-		}
-		d.guardian.recordSettledReview(review, journal)
+		withdrawnBeforeSettle = withdrawn || ctx.Err() != nil
 	})
+	result := response
+	if withdrawnBeforeSettle {
+		result = cancelledPermissionResponse()
+	}
+	writeErr := respondToRequest(ctx, result)
+	if withdrawnBeforeSettle || writeErr != nil {
+		journal.Release()
+		return result, "", nil, true, nil
+	}
+	d.guardian.recordSettledReview(review, journal)
 	return result, "", nil, true, nil
 }
 
