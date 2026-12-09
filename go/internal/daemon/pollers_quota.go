@@ -536,6 +536,12 @@ func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], 
 // leaves the batch or is configured differently.
 func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshRequest, batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
 	var previousDueAtMs *int64
+	// failing is the cause of the renewal failure last reported. A failure
+	// is reported when its cause changes and its recovery once, because the
+	// loop retries every interval: one broken login once logged a warning
+	// on every attempt (#1865). The report is still the only record when no
+	// session has been refused on the login yet.
+	var failing *string
 	for {
 		batch := batches.BorrowAndUpdate()
 		var current *accounts.QuotaRefreshRequest
@@ -551,6 +557,23 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 		}
 		nowMs := core.EpochMillis()
 		check := accounts.RefreshClaudeGrant(ctx, &request, nowMs, renewal.launcher, renewal.gate, rejectedLogins)
+		switch check := check.(type) {
+		case accounts.ClaudeGrantCheckFailed:
+			level := slog.LevelWarn
+			if failing != nil && *failing == check.Cause {
+				level = slog.LevelDebug
+			}
+			slog.Log(ctx, level, "could not renew the Claude login",
+				"profile_id", request.ProfileID, "cause", check.Cause, "error", check.Detail)
+			cause := check.Cause
+			failing = &cause
+		case accounts.ClaudeGrantCheckWaiting, accounts.ClaudeGrantCheckRenewed:
+			if failing != nil {
+				slog.Info("the Claude login renews again", "profile_id", request.ProfileID)
+				failing = nil
+			}
+		case accounts.ClaudeGrantCheckDeferred, accounts.ClaudeGrantCheckNotApplicable:
+		}
 		var dueAtMs *int64
 		renewed := false
 		switch check := check.(type) {
