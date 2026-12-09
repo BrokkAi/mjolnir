@@ -467,6 +467,13 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 	textX := inner.Min.X + priorityRailWidth
 	live := stream.block != nil && stream.block.start >= top && stream.block.start+stream.block.height <= top+height
+	// The stream's text is registered first: where the live form's own
+	// surfaces overlap it, the later registration wins the pointer, so the
+	// form owns its rectangle and the cards around it stay selectable.
+	if !live {
+		pane.formText = nil
+	}
+	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, inner.Min.Y, context.width, height), top)
 	for offset := range min(height, total-top) {
 		y := inner.Min.Y + offset
 		row := &stream.rows[top+offset]
@@ -490,9 +497,6 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			row.paint(frame, uv.Rect(textX, y, context.width, 1))
 		}
 	}
-	if !live || stream.block == nil {
-		registerPriorityText(frame, dashboard, stream, uv.Rect(textX, inner.Min.Y, context.width, height), top)
-	}
 
 	// Marks on the border say what lies beyond the window.
 	mark := func(glyph string, y int) {
@@ -513,7 +517,6 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 // space over the whole stream, so a selection can run from card to card.
 func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *priorityStream, area uv.Rectangle, top int) {
 	pane := &dashboard.notifications
-	pane.formText = nil
 	var source strings.Builder
 	selectable := false
 	for index := range stream.rows {

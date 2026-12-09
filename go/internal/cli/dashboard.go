@@ -1513,7 +1513,7 @@ func drawSelection(frame *chat.Frame, selection *chat.SelectionState, surfaces *
 	frameSurface := *surface
 	chat.Highlight(frame.Buffer(), &frameSurface, &selected)
 	switch id.(type) {
-	case chat.SurfaceIdTranscript, chat.SurfaceIdElicitationMessage, chat.SurfaceIdNotificationText:
+	case chat.SurfaceIdTranscript, chat.SurfaceIdElicitationMessage, chat.SurfaceIdNotificationText, chat.SurfaceIdNotificationFormText:
 		return nil
 	default:
 	}

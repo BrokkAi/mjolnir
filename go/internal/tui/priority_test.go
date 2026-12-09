@@ -1717,6 +1717,67 @@ func TestTheWheelPassesAFormThatCannotScrollAndStopsAtTheEndOfOneThatCan(t *test
 	}
 }
 
+// The stream's text and a live inline form's message are separate selection
+// surfaces: beside a live form the neighbouring cards stay selectable and copy
+// their own text, and the form's rectangle belongs to the form. Once scrolling
+// clips the form, it has no surface and the stream owns everything.
+func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
+	dashboard, chats, terminal := inlineFormStream(t, "Choose a path")
+	lines := terminal.drawCombined(dashboard, chats)
+	surfaces := dashboard.FrameSurfaces()
+
+	form := surfaces.Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration))
+	if form == nil {
+		t.Fatal("the live form's message is a surface of its own")
+	}
+	if hit := surfaces.SurfaceAt(form.Rect.Min.X, form.Rect.Min.Y); hit == nil || hit.ID != form.ID {
+		t.Fatalf("inside the form the pointer reaches %#v, not the form's text", hit)
+	}
+	// q2's card, below the form, says how to answer its form: that is the
+	// stream's text.
+	below := point(lines, "Click this card")
+	hit := surfaces.SurfaceAt(below.X, below.Y)
+	if hit == nil || hit.ID != chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration) {
+		t.Fatalf("the neighbouring card is not the stream's text: %#v", hit)
+	}
+	if dashboard.NotificationFormSelectionIsCurrent(dashboard.notifications.textGeneration+1000) ||
+		!dashboard.NotificationFormSelectionIsCurrent(dashboard.notifications.formTextGeneration) ||
+		!dashboard.NotificationSelectionIsCurrent(dashboard.notifications.textGeneration) {
+		t.Fatal("each surface is current by its own generation")
+	}
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(below.X, below.Y, surfaces)
+	selection.OnMouseDrag(below.X+11, below.Y, surfaces)
+	copied, ok := selection.OnMouseUp(below.X+11, below.Y, surfaces).(chat.SelectionActionCopyRequested)
+	generation, isStream := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok || !isStream {
+		t.Fatalf("dragging over the neighbouring card selects %#v", copied.Surface)
+	}
+	if text, ok := dashboard.NotificationSelectionText(uint64(generation), &copied.Range); !ok || !strings.HasPrefix(text, "Click this") {
+		t.Fatalf("copied %q", text)
+	}
+
+	// Scrolled until the form is clipped, it is no surface, and the neighbour
+	// is still the stream's.
+	terminal = newRatatuiTestTerminal(120, 14)
+	terminal.drawCombined(dashboard, chats)
+	for range 12 {
+		dashboard.scrollNotification(1)
+		lines = terminal.drawCombined(dashboard, chats)
+		if anyLineContains(lines, "Click this card") {
+			break
+		}
+	}
+	if dashboard.notifications.formArea != nil ||
+		dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration)) != nil {
+		t.Fatal("a clipped form still holds a surface")
+	}
+	below = point(lines, "Click this card")
+	if hit := dashboard.FrameSurfaces().SurfaceAt(below.X, below.Y); hit == nil || hit.ID != chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration) {
+		t.Fatalf("the neighbour after the form was clipped: %#v", hit)
+	}
+}
+
 // The counts are made from the same candidates as the deck, so they equal its
 // length for every tab across every kind of card and every way one is
 // hidden.

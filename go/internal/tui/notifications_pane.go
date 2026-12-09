@@ -57,8 +57,11 @@ type NotificationsPane struct {
 	selectionRevision    uint64
 	renderedPresentation *notificationPresentation
 	textGeneration       uint64
-	textRows             *chat.SelectableText
-	formText             *notificationFormText
+	// formTextGeneration is the identity of the inline form's message as a
+	// selection surface; it changes with the message and not with the stream.
+	formTextGeneration uint64
+	textRows           *chat.SelectableText
+	formText           *notificationFormText
 }
 
 // cardItem is the message of a stacked card that is shown, found again across
@@ -1622,6 +1625,13 @@ func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
 func (d *DashboardState) NotificationSelectionIsCurrent(generation uint64) bool {
 	return d.notifications.textGeneration == generation &&
 		d.frameSurfaces.Surface(chat.SurfaceIdNotificationText(generation)) != nil
+}
+
+// NotificationFormSelectionIsCurrent: the inline form's message is a selection
+// surface of its own, current while the frame on screen registered it.
+func (d *DashboardState) NotificationFormSelectionIsCurrent(generation uint64) bool {
+	return d.notifications.formTextGeneration == generation &&
+		d.frameSurfaces.Surface(chat.SurfaceIdNotificationFormText(generation)) != nil
 }
 
 func (d *DashboardState) NotificationSelectionText(generation uint64, selection *chat.SelectionRange) (string, bool) {

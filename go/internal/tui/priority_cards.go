@@ -303,7 +303,6 @@ func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *N
 	}
 	activeChat := c.activeChat
 	stream.block = &streamBlock{start: start, height: height, live: func(frame *chat.Frame, body uv.Rectangle) {
-		pane.textRows = nil
 		if !dashboard.ChatInputAvailable(sessionID) {
 			activeChat.CancelComponentPointer()
 		}
@@ -318,7 +317,7 @@ func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *N
 		}
 		sameText := (pane.formText == nil) == (formText == nil) && (formText == nil || *pane.formText == *formText)
 		if !sameText {
-			pane.textGeneration++
+			pane.formTextGeneration++
 			pane.formText = formText
 		}
 		// Claim input exactly when HandleNotificationFormEvent accepts it.
@@ -331,8 +330,8 @@ func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *N
 			pane.formArea = nil
 		}
 		for _, mapping := range [...]struct{ source, target chat.SurfaceId }{
-			{chat.SurfaceIdElicitationMessage{}, chat.SurfaceIdNotificationText(pane.textGeneration)},
-			{chat.SurfaceIdModalBody{}, chat.SurfaceIdNotificationFormBody(pane.textGeneration)},
+			{chat.SurfaceIdElicitationMessage{}, chat.SurfaceIdNotificationFormText(pane.formTextGeneration)},
+			{chat.SurfaceIdModalBody{}, chat.SurfaceIdNotificationFormBody(pane.formTextGeneration)},
 		} {
 			if surface := surfaces.Surface(mapping.source); surface != nil {
 				copied := *surface

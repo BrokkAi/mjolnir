@@ -462,7 +462,7 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 			t.Fatalf("one row inside the form border: %v", area)
 		}
 		// Hard-won: 5dc2084: compact controls accepted answers while the request had no visible row.
-		message := dashboard.frameSurfaces.Surface(chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration))
+		message := dashboard.frameSurfaces.Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration))
 		if message == nil || message.Rect.Dx() <= 0 || message.Rect.Dy() <= 0 {
 			t.Fatalf("the question has a visible row: %#v", message)
 		}
@@ -1342,7 +1342,7 @@ func TestDraggingAnAnswerRowSelectsItsDrawnTextAndAClickStillAnswers(t *testing.
 	case hit == nil:
 		t.Fatalf("%#v", lines)
 	default:
-		_, notification := hit.ID.(chat.SurfaceIdNotificationText)
+		_, notification := hit.ID.(chat.SurfaceIdNotificationFormText)
 		_, message := hit.ID.(chat.SurfaceIdElicitationMessage)
 		if !notification && !message {
 			t.Fatalf("%#v", lines)
@@ -1446,7 +1446,19 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	chats := map[string]*chat.ActiveChat{}
-	var previousGeneration *uint64
+	// The text is the stream's while the form loads, and the form's own once it
+	// is drawn: each has its own generation, and each is stale once replaced.
+	type seenText struct {
+		generation uint64
+		form       bool
+	}
+	isCurrent := func(seen seenText) bool {
+		if seen.form {
+			return dashboard.NotificationFormSelectionIsCurrent(seen.generation)
+		}
+		return dashboard.NotificationSelectionIsCurrent(seen.generation)
+	}
+	var previous *seenText
 	compact := false
 	for stage := range 5 {
 		if compact {
@@ -1455,11 +1467,16 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 			terminal.drawCombined(dashboard, chats)
 		}
 		// Hard-won: 9739e9996: copy after redraw applied a stale range to the new form.
-		if previousGeneration != nil && dashboard.NotificationSelectionIsCurrent(*previousGeneration) {
-			t.Fatalf("stage %d: generation %d is still current", stage, *previousGeneration)
+		if previous != nil && isCurrent(*previous) {
+			t.Fatalf("stage %d: generation %d is still current", stage, previous.generation)
 		}
-		generation := dashboard.notifications.textGeneration
-		previousGeneration = &generation
+		surface := dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration))
+		seen := seenText{generation: dashboard.notifications.formTextGeneration, form: true}
+		if surface == nil {
+			surface = dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration))
+			seen = seenText{generation: dashboard.notifications.textGeneration}
+		}
+		previous = &seen
 		selection.ReconcileSurfaces(dashboard.FrameSurfaces())
 		if selection.ActiveSurface() != nil {
 			t.Fatalf("stage %d: new content invalidates the old row space", stage)
@@ -1467,7 +1484,6 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		if stage == 4 {
 			break
 		}
-		surface := dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration))
 		if surface == nil {
 			t.Fatalf("stage %d: the notification text is a surface", stage)
 		}
@@ -2044,7 +2060,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if family.notifications.formArea == nil {
 		t.Fatal("the form is drawn inline")
 	}
-	messageSurface := family.frameSurfaces.Surface(chat.SurfaceIdNotificationText(family.notifications.textGeneration))
+	messageSurface := family.frameSurfaces.Surface(chat.SurfaceIdNotificationFormText(family.notifications.formTextGeneration))
 	if messageSurface == nil {
 		t.Fatal("the form's message is a selection surface")
 	}
