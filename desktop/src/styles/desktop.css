@@ -1,0 +1,36 @@
+/* The desktop client reuses the web viewer's tokens, fonts and utilities, and
+   scans its sources, because it renders the viewer's components. */
+@import '../../../web/src/styles/app.css';
+@source '../../../web/src';
+
+body {
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  /* The window is the app: no page scroll, no text selection on chrome. */
+  overflow: hidden;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mj-line) transparent;
+}
+
+kbd {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border: 1px solid var(--mj-line);
+  border-radius: 4px;
+  color: var(--mj-muted);
+  background: var(--mj-bg);
+}
+
+/* Lets the frameless title bar move the window; controls inside opt out. */
+.drag-region {
+  -webkit-app-region: drag;
+}
+.drag-region button,
+.drag-region input,
+.drag-region a,
+.no-drag {
+  -webkit-app-region: no-drag;
+}

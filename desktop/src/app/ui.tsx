@@ -1,0 +1,98 @@
+import type { ReactNode } from 'react';
+import { Box, Cloud, Laptop, Server } from 'lucide-react';
+import type { SessionAttention } from '@/api/types';
+import { ATTENTION_LABEL } from './model';
+
+/** One glyph per attention state. Shape carries the meaning as well as colour. */
+export function AttentionGlyph({ attention }: { attention: SessionAttention }) {
+  const base = 'inline-flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none';
+  const title = ATTENTION_LABEL[attention];
+  switch (attention) {
+    case 'needs_input':
+      return <span title={title} className={`${base} bg-warn text-accent-fg`}>?</span>;
+    case 'failed':
+      return <span title={title} className={`${base} bg-danger text-accent-fg`}>×</span>;
+    case 'important':
+      return <span title={title} className={`${base} bg-accent text-accent-fg`}>!</span>;
+    case 'unread':
+      return <span title={title} className={base}><span className="size-2 rounded-full bg-accent" /></span>;
+    case 'working':
+      return <span title={title} className={base}><span className="size-2 animate-pulse rounded-full bg-ok" /></span>;
+    case 'unreachable':
+      return <span title={title} className={`${base} border border-dashed border-muted text-muted`}>–</span>;
+    default:
+      return <span title={title} className={base}><span className="size-2 rounded-full border border-muted" /></span>;
+  }
+}
+
+export function TargetIcon({ kind, size = 12 }: { kind: string; size?: number }) {
+  if (kind === 'bare' || kind === 'local' || kind === 'localhost') return <Laptop size={size} aria-hidden />;
+  if (kind.includes('ec2') || kind.includes('cloud')) return <Cloud size={size} aria-hidden />;
+  if (kind.includes('ssh') || kind.includes('remote')) return <Server size={size} aria-hidden />;
+  return <Box size={size} aria-hidden />;
+}
+
+export function Chip({ children, title, tone }: { children: ReactNode; title?: string; tone?: 'warn' | 'danger' | 'ok' | 'accent' }) {
+  const color = tone === 'warn' ? 'text-warn' : tone === 'danger' ? 'text-danger' : tone === 'ok' ? 'text-ok' : tone === 'accent' ? 'text-accent' : 'text-muted';
+  return (
+    <span title={title} className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-line bg-bg px-1.5 py-0.5 text-[11px] ${color}`}>
+      {children}
+    </span>
+  );
+}
+
+export function IconButton({ children, title, active, onClick, disabled }: { children: ReactNode; title: string; active?: boolean; onClick?: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      className={`inline-flex size-7 shrink-0 items-center justify-center rounded hover:bg-raised disabled:opacity-40 ${active ? 'bg-raised text-fg' : 'text-muted'}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Button({ children, onClick, primary, title, disabled }: { children: ReactNode; onClick?: () => void; primary?: boolean; title?: string; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-[12px] font-medium disabled:opacity-50 ${
+        primary ? 'border-accent bg-accent text-accent-fg hover:opacity-90' : 'border-line bg-surface text-fg hover:bg-raised'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A draggable divider between two panels; reports the pointer's x while dragging. */
+export function Divider({ onDrag }: { onDrag: (clientX: number) => void }) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={event => {
+        event.preventDefault();
+        const move = (moved: PointerEvent) => onDrag(moved.clientX);
+        const up = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+      }}
+      className="group relative w-px shrink-0 cursor-col-resize bg-line"
+    >
+      {/* A wider, invisible grab area around the one-pixel line. */}
+      <span className="absolute inset-y-0 -left-1 z-20 w-2 group-hover:bg-accent/60" />
+    </div>
+  );
+}
