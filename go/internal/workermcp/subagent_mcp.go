@@ -803,7 +803,8 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	for i, outcome := range outcomes {
 		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
 		if outcome.err != nil {
-			entry = append(entry, jsonvalue.Member{Key: "error", Value: outcome.err.Error()})
+			// The exchange can fail after the worker delivered the message.
+			entry = append(entry, jsonvalue.Member{Key: "error", Value: "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + outcome.err.Error()})
 		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {
 			entry = append(entry, answer...)
 		} else {

@@ -542,8 +542,13 @@ func TestSendMessageAllFailedBatchAndSingleRecipientShape(t *testing.T) {
 		t.Fatalf("a batch must not be a tool error: value=%v isError=%t err=%v", value, isError, err)
 	}
 	results, ok := subagentValue(value, "results").([]any)
-	if !ok || len(results) != 2 || !subagentHas(results[0], "error") || !subagentHas(results[1], "error") {
+	if !ok || len(results) != 2 {
 		t.Fatalf("unexpected all-failed result: %#v", value)
+	}
+	for _, result := range results {
+		if !strings.HasPrefix(subagentText(result, "error"), "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: ") {
+			t.Fatalf("an exchange failure must say its outcome is unknown: %#v", result)
+		}
 	}
 
 	socket = subagentSocket(t)
