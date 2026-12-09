@@ -132,12 +132,14 @@ func TestDecisionCardFeedAlertsOncePerDecisionID(t *testing.T) {
 	watch := core.NewWatch([]core.DecisionCard{decisionsTestCard("dec_old")})
 	feed := daemonfeed.NewFeed[[]core.DecisionCard](daemonfeed.NewWatchSource(watch))
 	dashboard.SetDecisionCards(watch.Borrow())
+	dashboard.SetAlertEvents(0, nil)
 
 	publish := func(cards ...core.DecisionCard) {
 		watch.SendReplace(cards)
 		drainDecisionCards(feed, dashboard)
 	}
 	publish(decisionsTestCard("dec_old"), decisionsTestCard("dec_new"))
+	dashboard.SetAlertEvents(1, []client.AlertEvent{{Sequence: 1, Identity: "decision:dec_new", Destination: "session-1", Kind: core.NotificationKindNeedsInput, Text: "Pick a backend"}})
 	events := dashboard.NotificationEvents()
 	if len(events) != 1 || events[0].SessionID != "session-1" || events[0].Body != "Pick a backend" {
 		t.Fatalf("events %+v", events)

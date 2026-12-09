@@ -107,8 +107,6 @@ func (d *DashboardState) NotificationEvents() []Notification {
 func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 	pending := d.pendingAlerts
 	d.pendingAlerts = nil
-	pendingDecisions := d.decisionAlerts
-	d.decisionAlerts = nil
 	notify := d.config.Get().Notify
 	if notify.Mode == core.NotifyModeOff {
 		return nil
@@ -140,12 +138,18 @@ func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 			Level:        level,
 		})
 	}
-	return append(notices, d.dueDecisionAlerts(pendingDecisions, now, delay)...)
+	return notices
 }
 
 // alertItemStillPublished reports whether a published card still holds the
 // item an alert event was made from, on a session that is not muted.
 func (d *DashboardState) alertItemStillPublished(event *client.AlertEvent) bool {
+	for _, card := range *d.decisionCards.Get() {
+		if card.SessionID == event.Destination && "decision:"+card.DecisionID == event.Identity {
+			record := d.state.Get().Sessions.GetShared(card.SessionID)
+			return !card.Suspended && record != nil && !record.NotificationsIgnored
+		}
+	}
 	if d.notificationCards == nil {
 		return false
 	}

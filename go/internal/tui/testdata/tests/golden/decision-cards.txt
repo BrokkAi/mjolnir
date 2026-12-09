@@ -26,7 +26,7 @@
 │  │                                   ││ Context                                                                      │
 │                                      ││ ▾ ?1 What does Redis cost per month?                                         │
 │  ? Newest question               ◇ ⋯ ││ ▾ ?2 Can we roll back?                                                       │
-│  Question  podman [5]  codex-1       ││ 1-9 choose an option, then Enter to confirm · ?1-?5 context                  │
+│  Question  podman [5]  codex-1       ││ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                    │
 │  │ No messages yet                   ││Quick reply:                                                             Send │
 │  │                                   ││ Go to Session   Dismiss   Skip                                               │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -89,7 +89,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll �
 │  ? Newest question               ◇ ⋯ ││     About $180 for the smallest HA pair.                                     │
 │  Question  podman [5]  codex-1       ││     — infra/pricing.md                                                       │
 │  │ No messages yet                   ││ ▾ ?2 Can we roll back?                                                       │
-│  │                                   ││ Option 2 chosen — Enter or Confirm sends it; press 2 again to clear.         │
+│  │                                   ││ Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                   │
 │                                      ││Quick reply: Prefer the cheaper one.                                     Send │
 │  ? Older question                ◇ ⋯ ││ Confirm option 2   Go to Session   Dismiss   Skip                            │
 │  Question  podman [6]  codex-1       │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -209,7 +209,7 @@ Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Enter send/s
 │ Context                                                                      │
 │ ▾ ?1 What does Redis cost per month?                                         │
 │ ▾ ?2 Can we roll back?                                                       │
-│ 1-9 choose an option, then Enter to confirm · ?1-?5 context                  │
+│ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                    │
 │Quick reply:                                                             Send │
 │ Go to Session   Dismiss   Skip                                               │
 ╰──────────────────────────────────────────────────────────────────────────────╯

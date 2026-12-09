@@ -73,3 +73,21 @@ func TestDecisionOperatorAwayRejectsBothForms(t *testing.T) {
 	}()
 	NewOperatorAwayOpenCards(nil)
 }
+
+func TestDecisionQAIDAssignment(t *testing.T) {
+	incoming := []DecisionQA{{Question: "one", Answer: "a"}, {ID: " qa-1 ", Question: "two", Answer: "b"}, {Question: "three", Answer: "c"}}
+	assigned, err := AssignDecisionQAIDs(nil, incoming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assigned[0].ID != "qa-2" || assigned[1].ID != "qa-1" || assigned[2].ID != "qa-3" || incoming[1].ID != " qa-1 " {
+		t.Fatalf("assignment %#v, input %#v", assigned, incoming)
+	}
+	duplicate := []DecisionQA{{ID: "x", Question: "q", Answer: "a"}, {ID: " x ", Question: "q", Answer: "a"}}
+	if err = ValidateDecisionContext(nil, duplicate); err == nil {
+		t.Fatal("duplicate batch accepted")
+	}
+	if _, err = AssignDecisionQAIDs(assigned, []DecisionQA{{ID: " qa-1 "}}); err == nil {
+		t.Fatal("duplicate existing ID accepted")
+	}
+}

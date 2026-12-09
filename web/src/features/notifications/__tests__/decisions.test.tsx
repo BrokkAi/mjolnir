@@ -77,3 +77,47 @@ it('expands Q&A entries without IDs independently', () => {
   expect(screen.queryByText('First answer')).not.toBeInTheDocument();
   expect(screen.getByText('Second answer')).toBeInTheDocument();
 });
+
+
+it('keeps duplicate Q&A IDs independent without React key warnings', () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const questions = { ...card, context_qa: [
+      { id: 'dup', question: 'First?', answer: 'First answer' },
+      { id: 'dup', question: 'Second?', answer: 'Second answer' },
+    ] };
+    useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [questions] });
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByText(/\? 1 First/));
+    expect(screen.getByText('First answer')).toBeInTheDocument();
+    expect(screen.queryByText('Second answer')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(/\? 2 Second/));
+    fireEvent.click(screen.getByText(/\? 1 First/));
+    expect(screen.queryByText('First answer')).not.toBeInTheDocument();
+    expect(screen.getByText('Second answer')).toBeInTheDocument();
+    expect(consoleError).not.toHaveBeenCalled();
+  } finally { consoleError.mockRestore(); }
+});
+
+it('preserves expanded unique Q&A across appends', () => {
+  const first = { ...card, context_qa: [{ id: 'stable', question: 'First?', answer: 'First answer' }] };
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [first] });
+  render(<NotificationsView />);
+  fireEvent.click(screen.getByText(/\? 1 First/));
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, decision_cards: [{ ...first, context_qa: [...first.context_qa, { id: 'new', question: 'Next?', answer: 'Next answer' }] }] } })));
+  expect(screen.getByText('First answer')).toBeInTheDocument();
+  expect(screen.queryByText('Next answer')).not.toBeInTheDocument();
+});
+
+
+it('keeps explicit IDs separate from fallback keys', () => {
+  const questions = { ...card, context_qa: [
+    { id: 'qa#1', question: 'First?', answer: 'First answer' },
+    { id: '', question: 'Second?', answer: 'Second answer' },
+  ] };
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [questions] });
+  render(<NotificationsView />);
+  fireEvent.click(screen.getByText(/\? 1 First/));
+  expect(screen.getByText('First answer')).toBeInTheDocument();
+  expect(screen.queryByText('Second answer')).not.toBeInTheDocument();
+});

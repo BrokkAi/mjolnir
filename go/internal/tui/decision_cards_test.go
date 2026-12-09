@@ -142,7 +142,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 		dashboard.scrollNotification(1)
 		drawn(dashboard, 120, 40)
 	}
-	requireDashboardAction(t, dashboard.HandleKey(key('2')), DashboardActionNone{}, "choosing is not submitting")
+	requireDashboardAction(t, dashboard.HandleKey(altKey('2')), DashboardActionNone{}, "choosing is not submitting")
 	option, index, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1"))
 	if !chosen || option.ID != "redis" || index != 1 {
 		t.Fatalf("selected %v %d %v", option, index, chosen)
@@ -171,8 +171,8 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 	if dashboard.DecisionResponseFinished("dec_1", action.CommandID, nil) {
 		t.Fatal("a response finishes once")
 	}
-	dashboard.HandleKey(key('3'))
-	dashboard.HandleKey(key('3'))
+	dashboard.HandleKey(altKey('3'))
+	dashboard.HandleKey(altKey('3'))
 	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
 		t.Fatal("choosing the same option again clears it")
 	}
@@ -254,7 +254,7 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{card})
 	dashboard.focus = FocusNotifications
 
-	dashboard.HandleKey(key('1'))
+	dashboard.HandleKey(altKey('1'))
 	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
 		t.Fatal("a suspended card's option was chosen")
 	}
@@ -283,7 +283,7 @@ func TestDecisionCardContextOpensInlineWithoutSubmitting(t *testing.T) {
 	if text := strings.Join(drawn(dashboard, 120, 50), "\n"); strings.Contains(text, "infra/pricing.md") {
 		t.Fatal("context starts collapsed")
 	}
-	requireDashboardAction(t, dashboard.HandleKey(key('?')), DashboardActionNone{})
+	requireDashboardAction(t, dashboard.HandleKey(altKey('q')), DashboardActionNone{})
 	requireDashboardAction(t, dashboard.HandleKey(key('1')), DashboardActionNone{})
 	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
 		t.Fatal("?1 chose option 1")
@@ -327,62 +327,117 @@ func TestOpenDecisionCardsShowTheQuestionBadgeWithoutMaskingFailure(t *testing.T
 	}
 }
 
-func TestDecisionAlertsFireOncePerDecisionID(t *testing.T) {
-	dashboard := decisionFixtureDashboard()
-	// Cards already open when the dashboard attaches do not alert.
-	dashboard.decisionAlertSeen = nil
-	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_old", "d2")})
-	if got := dashboard.NotificationEvents(); len(got) != 0 {
-		t.Fatalf("attach alerted: %+v", got)
+func TestDecisionDurableAlerts(t *testing.T) {
+	for _, scenario := range []string{"immediate", "open", "removed", "muted", "suspended", "visible"} {
+		t.Run(scenario, func(t *testing.T) {
+			d := decisionFixtureDashboard()
+			d.notificationCards = nil
+			d.SetCurrentSession(nil)
+			if scenario != "immediate" {
+				d.config.Mut().Notify.DelaySeconds = 5
+			}
+			d.SetAlertEvents(0, nil)
+			card := decisionFixtureCard("dec_1", "d1")
+			d.SetDecisionCards([]core.DecisionCard{card})
+			d.SetAlertEvents(1, []client.AlertEvent{{Sequence: 1, Identity: "decision:dec_1", Destination: "d1", Kind: core.NotificationKindNeedsInput, Text: card.Headline}})
+			if scenario != "immediate" && len(d.NotificationEvents()) != 0 {
+				t.Fatal("alert ignored delay")
+			}
+			switch scenario {
+			case "removed":
+				d.SetDecisionCards(nil)
+			case "muted":
+				d.state.Mut().Sessions.GetMut("d1").NotificationsIgnored = true
+			case "suspended":
+				card.Suspended = true
+				d.SetDecisionCards([]core.DecisionCard{card})
+			case "visible":
+				id := "d1"
+				d.SetCurrentSession(&id)
+			}
+			got := d.notificationEventsAt(time.Now().Add(10 * time.Second))
+			want := 0
+			if scenario == "immediate" || scenario == "open" {
+				want = 1
+			}
+			if len(got) != want {
+				t.Fatalf("alerts %+v, want %d", got, want)
+			}
+			card.ContextQA = append(card.ContextQA, core.DecisionQA{ID: "more"})
+			d.SetDecisionCards([]core.DecisionCard{card})
+			if got := d.notificationEventsAt(time.Now().Add(10 * time.Second)); len(got) != 0 {
+				t.Fatalf("duplicate: %+v", got)
+			}
+		})
 	}
+}
 
-	cards := []core.DecisionCard{decisionFixtureCard("dec_old", "d2"), decisionFixtureCard("dec_1", "d1")}
-	dashboard.SetDecisionCards(cards)
-	got := dashboard.NotificationEvents()
-	if len(got) != 1 || got[0].SessionID != "d1" || got[0].SessionTitle != "Migrate the cache" ||
-		got[0].Body != "Which storage backend should the cache use?" {
-		t.Fatalf("alerts %+v", got)
+func TestDecisionLiteralAndShortcuts(t *testing.T) {
+	for _, input := range []string{"2 weeks should be enough", "? why not sqlite"} {
+		d := decisionFixtureDashboard()
+		d.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+		d.focus = FocusNotifications
+		typeDecisionText(d, input)
+		if got := d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != input {
+			t.Fatalf("draft %q", got)
+		}
+		if d.notifications.decisions.qaArmed || len(d.notifications.decisions.expanded) != 0 {
+			t.Fatal("context changed")
+		}
+		if _, _, chosen := d.selectedDecisionOption(d.decisionCard("dec_1")); chosen {
+			t.Fatal("option selected")
+		}
+		action, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+		if !ok || action.Kind != core.DecisionResponseKindNote || action.OptionID != "" || action.Note != input {
+			t.Fatalf("action %#v", action)
+		}
 	}
+	d := decisionFixtureDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	d.focus = FocusNotifications
+	typeDecisionText(d, "note")
+	d.HandleKey(altKey('2'))
+	d.HandleKey(altKey('2'))
+	if _, _, chosen := d.selectedDecisionOption(d.decisionCard("dec_1")); chosen {
+		t.Fatal("option not cleared")
+	}
+	d.HandleKey(altKey('q'))
+	d.HandleKey(key('1'))
+	if !d.notifications.decisions.expanded["dec_1"]["id:cost"] {
+		t.Fatal("context not opened")
+	}
+	d.HandleKey(altKey('q'))
+	d.HandleKey(key(tea.KeyEscape))
+	if d.notifications.decisions.qaArmed || d.focus != FocusNotifications {
+		t.Fatal("escape did not cancel")
+	}
+	d.HandleKey(altKey('2'))
+	action, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if !ok || action.OptionID != "redis" || action.Note != "note" {
+		t.Fatalf("action %#v", action)
+	}
+}
 
-	// append_decision_context republishes the same decision id.
-	cards[1].ContextQA = append(cards[1].ContextQA, core.DecisionQA{ID: "more", Question: "Q?", Answer: "A."})
-	dashboard.SetDecisionCards(cards)
-	if got := dashboard.NotificationEvents(); len(got) != 0 {
-		t.Fatalf("an append alerted again: %+v", got)
+func TestDecisionContextKeysRemainIndependent(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.ContextQA = []core.DecisionQA{{ID: "duplicate"}, {ID: "duplicate"}, {}, {}, {ID: "unique"}}
+	for i := range card.ContextQA {
+		d.toggleDecisionContext(&card, i)
+		if !d.notifications.decisions.expanded[card.DecisionID][decisionQAKey(card.ContextQA, i)] {
+			t.Fatalf("item %d did not open", i)
+		}
 	}
-	// So does a card that went away and came back.
-	dashboard.SetDecisionCards(cards[:1])
-	dashboard.SetDecisionCards(cards)
-	if got := dashboard.NotificationEvents(); len(got) != 0 {
-		t.Fatalf("a returning card alerted again: %+v", got)
+	d.toggleDecisionContext(&card, 0)
+	d.toggleDecisionContext(&card, 2)
+	for _, i := range []int{1, 3, 4} {
+		if !d.notifications.decisions.expanded[card.DecisionID][decisionQAKey(card.ContextQA, i)] {
+			t.Fatalf("item %d changed", i)
+		}
 	}
-
-	// Muted sessions and the session on screen stay quiet.
-	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
-	cards = append(cards, decisionFixtureCard("dec_muted", "d2"))
-	dashboard.SetDecisionCards(cards)
-	if got := dashboard.NotificationEvents(); len(got) != 0 {
-		t.Fatalf("a muted session alerted: %+v", got)
-	}
-	visible := "f1"
-	dashboard.SetCurrentSession(&visible)
-	cards = append(cards, decisionFixtureCard("dec_visible", "f1"))
-	dashboard.SetDecisionCards(cards)
-	if got := dashboard.NotificationEvents(); len(got) != 0 {
-		t.Fatalf("the visible session alerted: %+v", got)
-	}
-
-	// A delayed alert needs its card to survive the delay.
-	dashboard.SetCurrentSession(nil)
-	dashboard.config.Mut().Notify.DelaySeconds = 5
-	cards = append(cards, decisionFixtureCard("dec_delayed", "d1"))
-	dashboard.SetDecisionCards(cards)
-	if got := dashboard.NotificationEvents(); len(got) != 0 {
-		t.Fatalf("the delay was ignored: %+v", got)
-	}
-	dashboard.SetDecisionCards(cards[:len(cards)-1])
-	if got := dashboard.notificationEventsAt(time.Now().Add(10 * time.Second)); len(got) != 0 {
-		t.Fatalf("a card answered during the delay alerted: %+v", got)
+	card.ContextQA = append(card.ContextQA, core.DecisionQA{ID: "appended"})
+	if !d.notifications.decisions.expanded[card.DecisionID][decisionQAKey(card.ContextQA, 4)] {
+		t.Fatal("unique ID lost after append")
 	}
 }
 
@@ -402,8 +457,8 @@ func TestGoldenDecisionCards(t *testing.T) {
 	var output strings.Builder
 	renderAppendDashboardGolden(&output, "decision card above existing notifications", 120, 60, dashboard)
 
-	dashboard.HandleKey(key('2'))
-	dashboard.HandleKey(key('?'))
+	dashboard.HandleKey(altKey('2'))
+	dashboard.HandleKey(altKey('q'))
 	dashboard.HandleKey(key('1'))
 	typeDecisionText(dashboard, "Prefer the cheaper one.")
 	renderAppendDashboardGolden(&output, "option 2 chosen, ?1 open, note typed", 120, 60, dashboard)

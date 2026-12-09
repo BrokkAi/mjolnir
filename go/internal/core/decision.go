@@ -188,12 +188,55 @@ func ValidateDecisionContext(e []DecisionEvidenceBlock, qa []DecisionQA) error {
 			return fmt.Errorf("invalid evidence")
 		}
 	}
+	seen := make(map[string]bool)
 	for _, q := range qa {
+		id := strings.TrimSpace(q.ID)
+		if id != "" {
+			if seen[id] {
+				return fmt.Errorf("duplicate context_qa id %q", id)
+			}
+			seen[id] = true
+		}
 		if strings.TrimSpace(q.Question) == "" || strings.TrimSpace(q.Answer) == "" {
 			return fmt.Errorf("question and answer required")
 		}
 	}
 	return nil
+}
+
+// AssignDecisionQAIDs assigns stable IDs without changing existing or incoming entries.
+func AssignDecisionQAIDs(existing, incoming []DecisionQA) ([]DecisionQA, error) {
+	seen := make(map[string]bool, len(existing)+len(incoming))
+	for _, q := range existing {
+		if id := strings.TrimSpace(q.ID); id != "" {
+			seen[id] = true
+		}
+	}
+	for _, q := range incoming {
+		if id := strings.TrimSpace(q.ID); id != "" {
+			if seen[id] {
+				return nil, fmt.Errorf("duplicate context_qa id %q", id)
+			}
+			seen[id] = true
+		}
+	}
+	out := append([]DecisionQA(nil), incoming...)
+	next := len(existing) + 1
+	for i := range out {
+		out[i].ID = strings.TrimSpace(out[i].ID)
+		if out[i].ID == "" {
+			for {
+				id := fmt.Sprintf("qa-%d", next)
+				next++
+				if !seen[id] {
+					out[i].ID = id
+					seen[id] = true
+					break
+				}
+			}
+		}
+	}
+	return out, nil
 }
 func ValidateDecisionCardSize(c DecisionCard) error {
 	b, err := json.Marshal(c)

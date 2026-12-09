@@ -54,15 +54,6 @@ type SurfaceControlDecision struct {
 
 func (SurfaceControlDecision) isSurfaceControl() {}
 
-// pendingDecisionAlert waits out the configured notify delay.
-type pendingDecisionAlert struct {
-	decisionID string
-	sessionID  string
-	title      string
-	headline   string
-	received   time.Time
-}
-
 // decisionInFlight is a response the daemon has not confirmed, or one it
 // confirmed whose card the feed has not dropped yet.
 type decisionInFlight struct {
@@ -86,7 +77,7 @@ type decisionPaneState struct {
 	errors   map[string]string
 	// replies are per-card draft editors, keyed decisionReplyKeyPrefix+id.
 	replies map[string]*QuickReply
-	// qaArmed: `?` was pressed, so the next digit opens that context item.
+	// qaArmed means the next digit opens a context item.
 	qaArmed bool
 }
 
@@ -100,14 +91,12 @@ func (s *decisionPaneState) ensure() {
 	}
 }
 
-// SetDecisionCards takes the daemon's open Decision Cards. The first call
-// only records what is already open, so attaching does not alert for old
-// cards; later calls alert once per decision id, never again when an append
-// changes a card already seen.
+// SetDecisionCards updates the daemon's open cards.
 func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
-	if d.decisionAlertSeen != nil && decisionCardsEqual(*d.decisionCards.Get(), cards) {
+	if decisionCardsEqual(*d.decisionCards.Get(), cards) {
 		return
 	}
+	before := d.notificationEntries()
 	state := &d.notifications.decisions
 	state.ensure()
 	present := make(map[string]struct{}, len(cards))
@@ -115,27 +104,6 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	for index := range cards {
 		present[cards[index].DecisionID] = struct{}{}
 		sessions[cards[index].SessionID] = struct{}{}
-	}
-	primed := d.decisionAlertSeen != nil
-	if !primed {
-		d.decisionAlertSeen = map[string]struct{}{}
-	}
-	notify := d.config.Get().Notify
-	for index := range cards {
-		card := &cards[index]
-		if _, seen := d.decisionAlertSeen[card.DecisionID]; seen {
-			continue
-		}
-		d.decisionAlertSeen[card.DecisionID] = struct{}{}
-		if primed && notify.Mode != core.NotifyModeOff {
-			d.decisionAlerts = append(d.decisionAlerts, pendingDecisionAlert{
-				decisionID: card.DecisionID,
-				sessionID:  card.SessionID,
-				title:      d.decisionAlertTitle(card.SessionID),
-				headline:   card.Headline,
-				received:   time.Now(),
-			})
-		}
 	}
 	prune := func(id string) bool { _, ok := present[id]; return !ok }
 	for id := range state.selected {
@@ -169,6 +137,12 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	})
 	d.decisionSessions = sessions
 	d.decisionCards.Set(slices.Clone(cards))
+	after := d.notificationEntries()
+	if len(before) == 0 || len(after) == 0 {
+		state.qaArmed = false
+	} else if identity := after[0].identity(); !before[0].matches(&identity) {
+		state.qaArmed = false
+	}
 }
 
 func decisionCardsEqual(a, b []core.DecisionCard) bool {
@@ -176,40 +150,6 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 		return len(a) == len(b)
 	}
 	return reflect.DeepEqual(a, b)
-}
-
-func (d *DashboardState) decisionAlertTitle(sessionID string) string {
-	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
-		return session.ListedTitle()
-	}
-	return sessionID
-}
-
-// dueDecisionAlerts are the queued card alerts whose delay has passed and
-// whose card is still open on a session that is not muted or on screen.
-func (d *DashboardState) dueDecisionAlerts(pending []pendingDecisionAlert, now time.Time, delay time.Duration) []Notification {
-	var due []Notification
-	current, hasCurrent := d.CurrentSessionID()
-	for _, alert := range pending {
-		if max(now.Sub(alert.received), 0) < delay {
-			d.decisionAlerts = append(d.decisionAlerts, alert)
-			continue
-		}
-		open := slices.ContainsFunc(*d.decisionCards.Get(), func(card core.DecisionCard) bool {
-			return card.DecisionID == alert.decisionID
-		})
-		session := d.state.Get().Sessions.GetShared(alert.sessionID)
-		if !open || session == nil || session.NotificationsIgnored || (hasCurrent && current == alert.sessionID) {
-			continue
-		}
-		due = append(due, Notification{
-			SessionID:    alert.sessionID,
-			SessionTitle: alert.title,
-			Level:        AttentionLevelWaiting,
-			Body:         alert.headline,
-		})
-	}
-	return due
 }
 
 // decisionEntries are the cards the pane shows, in the daemon's order. A
@@ -285,53 +225,63 @@ func (d *DashboardState) decisionBlocked(card *core.DecisionCard) bool {
 }
 
 func decisionKeyDigit(key tea.KeyPressMsg) (int, bool) {
-	if key.Mod.Contains(tea.ModCtrl) || key.Mod.Contains(tea.ModAlt) || key.Mod.Contains(tea.ModSuper) || key.Mod.Contains(tea.ModMeta) {
+	if key.Mod != 0 && key.Mod != tea.ModAlt {
 		return 0, false
 	}
 	character := key.Code
-	if key.Text != "" {
-		character = []rune(key.Text)[0]
+	if character < '1' || character > '9' {
+		chars := []rune(key.Text)
+		if len(chars) != 1 {
+			return 0, false
+		}
+		character = chars[0]
 	}
-	if character >= '1' && character <= '9' {
-		return int(character - '0'), true
-	}
-	return 0, false
+	return int(character - '0'), character >= '1' && character <= '9'
 }
 
-func decisionKeyIsQuestionMark(key tea.KeyPressMsg) bool {
-	return key.Text == "?" || (key.Text == "" && key.Code == '?')
-}
-
-// handleDecisionKey takes the keys that choose rather than type: a digit
-// highlights an option, `?` then a digit opens a context item. They only
-// act while the draft is empty, so typing a note never changes a choice.
-// Nothing here submits; Enter or the Confirm button does.
 func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.DecisionCard) bool {
 	state := &d.notifications.decisions
 	state.ensure()
-	armed := state.qaArmed
-	state.qaArmed = false
-	if d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText() != "" {
-		return false
-	}
 	digit, isDigit := decisionKeyDigit(key)
-	if armed && isDigit {
-		if digit <= len(card.ContextQA) {
-			d.toggleDecisionContext(card, digit-1)
+	if state.qaArmed {
+		state.qaArmed = false
+		if key.Code == tea.KeyEscape {
+			return true
 		}
-		return true
+		if isDigit {
+			if digit <= len(card.ContextQA) {
+				d.toggleDecisionContext(card, digit-1)
+			}
+			return true
+		}
 	}
-	switch {
-	case isDigit && !card.Suspended:
-		if digit <= len(card.Options) {
+	if key.Mod == tea.ModAlt && isDigit {
+		if !card.Suspended && digit <= len(card.Options) {
 			d.toggleDecisionOption(card, digit-1)
 		}
 		return true
-	case decisionKeyIsQuestionMark(key) && len(card.ContextQA) > 0:
+	}
+	if key.Mod == tea.ModAlt && (key.Code == 'q' || key.Code == 'Q') && len(card.ContextQA) > 0 {
 		state.qaArmed = true
 		return true
 	}
 	return false
+}
+
+func decisionQAKey(items []core.DecisionQA, index int) string {
+	id := items[index].ID
+	if id != "" {
+		count := 0
+		for _, item := range items {
+			if item.ID == id {
+				count++
+			}
+		}
+		if count == 1 {
+			return "id:" + id
+		}
+	}
+	return fmt.Sprintf("idx:%d", index)
 }
 
 func (d *DashboardState) toggleDecisionOption(card *core.DecisionCard, index int) {
@@ -360,7 +310,7 @@ func (d *DashboardState) toggleDecisionContext(card *core.DecisionCard, index in
 		open = map[string]bool{}
 		state.expanded[card.DecisionID] = open
 	}
-	id := card.ContextQA[index].ID
+	id := decisionQAKey(card.ContextQA, index)
 	open[id] = !open[id]
 }
 
@@ -688,7 +638,7 @@ func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []deci
 		rows.text("Context", chat.Muted().Add(chat.ModifierBold), 0)
 	}
 	for index, qa := range card.ContextQA {
-		open := state.expanded[card.DecisionID][qa.ID]
+		open := state.expanded[card.DecisionID][decisionQAKey(card.ContextQA, index)]
 		mark := glyphs.Dropdown
 		if open {
 			mark = glyphs.Dropup
@@ -912,13 +862,16 @@ func decisionStatusText(
 			return "Unsent reply kept; Alt+Enter restores it.", chat.Muted()
 		}
 	}
+	if state.qaArmed {
+		return fmt.Sprintf("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
+	}
 	if hasChoice {
 		_, index, _ := dashboard.selectedDecisionOption(card)
-		return fmt.Sprintf("Option %d chosen — Enter or Confirm sends it; press %d again to clear.", index+1, index+1), chat.Muted()
+		return fmt.Sprintf("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
 	}
-	hint := "1-9 choose an option, then Enter to confirm"
+	hint := "Alt+1-9 choose option, Enter confirms"
 	if len(card.ContextQA) > 0 {
-		hint += " · ?1-?5 context"
+		hint += " · Alt+q 1-9 context"
 	}
 	return hint, chat.Muted()
 }

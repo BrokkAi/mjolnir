@@ -517,3 +517,71 @@ func TestDecisionReturnProposalRace(t *testing.T) {
 		t.Fatalf("unexpected notice %d: %v", n, err)
 	}
 }
+
+func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	proposal := ProposeDecisionInput{SessionID: "lead", RequestID: "ids", Proposal: core.DecisionProposalInput{Headline: "q", Options: []core.DecisionOption{{ID: "a", Label: "A"}}, ContextQA: []core.DecisionQA{{Question: "base one", Answer: "a"}, {Question: "base two", Answer: "b"}}}}
+	created, err := proposeDecisionWith(conn, proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Card.ContextQA[0].ID != "qa-1" || created.Card.ContextQA[1].ID != "qa-2" {
+		t.Fatalf("base IDs: %#v", created.Card.ContextQA)
+	}
+	makeAppend := func(id, question string) AppendDecisionContextInput {
+		return AppendDecisionContextInput{SessionID: "lead", DecisionID: created.Card.DecisionID, RequestID: id, Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: question, Answer: "answer"}}}}
+	}
+	first, second := makeAppend("req-z", "first"), makeAppend("req-a", "second")
+	if _, err = appendDecisionContextWith(conn, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = appendDecisionContextWith(conn, second); err != nil {
+		t.Fatal(err)
+	}
+	// Identical timestamps and reversed request IDs must preserve commit order.
+	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=100 WHERE decision_id=?1", created.Card.DecisionID); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder := func() {
+		t.Helper()
+		card, e := readDecision(conn, "lead", created.Card.DecisionID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(card.ContextQA) != 4 || card.ContextQA[2].Question != "first" || card.ContextQA[2].ID != "qa-3" || card.ContextQA[3].Question != "second" || card.ContextQA[3].ID != "qa-4" {
+			t.Fatalf("order/IDs: %#v", card.ContextQA)
+		}
+	}
+	assertOrder()
+	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=99 WHERE decision_id=?1 AND request_id='req-a'", created.Card.DecisionID); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder()
+	replay, err := appendDecisionContextWith(conn, first)
+	if err != nil || len(replay.ContextQA) != 4 || replay.ContextQA[2].ID != "qa-3" {
+		t.Fatalf("replay: %#v %v", replay.ContextQA, err)
+	}
+	duplicate := makeAppend("duplicate", "duplicate")
+	duplicate.Append.ContextQA[0].ID = " qa-1 "
+	if _, err = appendDecisionContextWith(conn, duplicate); err == nil {
+		t.Fatal("duplicate against base accepted")
+	}
+	duplicate.Append.ContextQA = []core.DecisionQA{{ID: "x", Question: "q", Answer: "a"}, {ID: " x ", Question: "q", Answer: "a"}}
+	if _, err = appendDecisionContextWith(conn, duplicate); err == nil {
+		t.Fatal("duplicate within append accepted")
+	}
+	proposal.RequestID = "bad"
+	proposal.Proposal.ContextQA = duplicate.Append.ContextQA
+	if _, err = proposeDecisionWith(conn, proposal); err == nil {
+		t.Fatal("duplicate within proposal accepted")
+	}
+}

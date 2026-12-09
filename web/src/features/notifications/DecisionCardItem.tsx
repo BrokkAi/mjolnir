@@ -25,6 +25,10 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setPending(false); }
   };
+  const qaCounts = new Map<string, number>();
+  for (const qa of card.context_qa ?? []) {
+    if (qa.id) qaCounts.set(qa.id, (qaCounts.get(qa.id) ?? 0) + 1);
+  }
   const button = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
   return <article tabIndex={0} className="rounded-2xl border border-line bg-surface p-4" onKeyDown={event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key < '1' || event.key > '9') return;
@@ -54,7 +58,7 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
       {option.consequence && <span className="block text-sm text-muted">{option.consequence}</span>}
     </button>)}</div>
     {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>Confirm selection</button>}
-    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id || String(i); return <div key={qaKey} className="w-full"><button type="button" className={button} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
+    <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={button} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
       <input aria-label="Quick Reply" className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder="Quick Reply" disabled={card.suspended || pending} />
       <button className={button} disabled={card.suspended || pending || !draft.trim()}>Send</button>

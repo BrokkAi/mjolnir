@@ -62,7 +62,7 @@ func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 		return c, err
 	}
 	c.UpdatedAtMs = c.CreatedAtMs
-	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json FROM decision_card_appends WHERE decision_id=?1 ORDER BY created_at_ms,request_id`, id)
+	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json FROM decision_card_appends WHERE decision_id=?1 ORDER BY append_seq ASC`, id)
 	if err != nil {
 		return c, err
 	}
@@ -143,10 +143,11 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 			}
 			now := core.EpochMillis()
 			p := in.Proposal
-			out.Card = core.DecisionCard{DecisionID: id, SessionID: in.SessionID, Status: core.DecisionCardStatusOpen, CreatedAtMs: now, UpdatedAtMs: now, Headline: p.Headline, Recommendation: p.Recommendation, Summary: p.Summary, Options: p.Options, Evidence: p.Evidence, ContextQA: p.ContextQA}
-			if err = core.ValidateDecisionCardSize(out.Card); err != nil {
+			p.ContextQA, err = core.AssignDecisionQAIDs(nil, p.ContextQA)
+			if err != nil {
 				return out, err
 			}
+			out.Card = core.DecisionCard{DecisionID: id, SessionID: in.SessionID, Status: core.DecisionCardStatusOpen, CreatedAtMs: now, UpdatedAtMs: now, Headline: p.Headline, Recommendation: p.Recommendation, Summary: p.Summary, Options: p.Options, Evidence: p.Evidence, ContextQA: p.ContextQA}
 			opts, err := encode(p.Options)
 			if err != nil {
 				return out, err
@@ -157,6 +158,9 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 			}
 			qa, err := encode(p.ContextQA)
 			if err != nil {
+				return out, err
+			}
+			if err = core.ValidateDecisionCardSize(out.Card); err != nil {
 				return out, err
 			}
 			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,headline,recommendation,summary,options_json,evidence_json,context_qa_json) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,?8,?9)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa)
@@ -198,22 +202,30 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if err = core.ValidateDecisionContext(in.Append.Evidence, in.Append.ContextQA); err != nil {
 			return c, err
 		}
-		c.Evidence = append(c.Evidence, in.Append.Evidence...)
-		c.ContextQA = append(c.ContextQA, in.Append.ContextQA...)
-		now := core.EpochMillis()
-		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
-		if err = core.ValidateDecisionCardSize(c); err != nil {
+		qaAssigned, err := core.AssignDecisionQAIDs(c.ContextQA, in.Append.ContextQA)
+		if err != nil {
 			return c, err
 		}
+		var nextSeq int64
+		if err = tx.QueryRow("SELECT COALESCE(MAX(append_seq), 0) + 1 FROM decision_card_appends WHERE decision_id=?1", in.DecisionID).Scan(&nextSeq); err != nil {
+			return c, err
+		}
+		c.Evidence = append(c.Evidence, in.Append.Evidence...)
+		c.ContextQA = append(c.ContextQA, qaAssigned...)
+		now := core.EpochMillis()
+		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
 		ev, err := encode(in.Append.Evidence)
 		if err != nil {
 			return c, err
 		}
-		qa, err := encode(in.Append.ContextQA)
+		qa, err := encode(qaAssigned)
 		if err != nil {
 			return c, err
 		}
-		_, err = tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, ev, qa)
+		if err = core.ValidateDecisionCardSize(c); err != nil {
+			return c, err
+		}
+		_, err = tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)
 		if err != nil {
 			return c, err
 		}

@@ -1284,6 +1284,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			Target:    target,
 		}
 	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
+		d.notifications.decisions.qaArmed = false
 		entries := d.notificationEntries()
 		skipped := identity.skipIdentity()
 		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
