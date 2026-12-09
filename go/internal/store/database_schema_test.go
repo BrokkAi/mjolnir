@@ -5171,8 +5171,19 @@ func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T
 	t.Cleanup(func() { discardIdleReaders(concurrentPath) })
 	const concurrentReaders = 8
 	start := make(chan struct{})
-	errs := make(chan error, concurrentReaders)
+	errs := make(chan error, concurrentReaders+1)
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		w, err := openWriter(concurrentPath)
+		if err != nil {
+			errs <- err
+			return
+		}
+		_ = w.Close()
+	}()
 	for range concurrentReaders {
 		wg.Add(1)
 		go func() {
@@ -5190,8 +5201,39 @@ func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Fatalf("concurrent openReader on fresh test store failed: %v", err)
+		t.Fatalf("concurrent openWriter/openReader on fresh test store failed: %v", err)
 	}
+
+	// Replacing a previously verified store at the same path with an empty or
+	// unmigrated file must still bootstrap cleanly instead of trusting a stale
+	// verifiedSchemas entry.
+	discardIdleReaders(missingPath)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(missingPath + suffix)
+	}
+	recreatedMissing, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("openReader after removing verified store failed: %v", err)
+	}
+	recreatedMissing.Close()
+	discardIdleReaders(missingPath)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(missingPath + suffix)
+	}
+	rawReplaced, err := OpenConnection(missingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawReplaced.Exec("PRAGMA user_version = 0"); err != nil {
+		_ = rawReplaced.Close()
+		t.Fatal(err)
+	}
+	_ = rawReplaced.Close()
+	recreatedUnmigrated, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("openReader after replacing verified store with unmigrated DB failed: %v", err)
+	}
+	recreatedUnmigrated.Close()
 
 	unmigratedPath := filepath.Join(t.TempDir(), "unmigrated.sqlite3")
 	t.Cleanup(func() { discardIdleReaders(unmigratedPath) })

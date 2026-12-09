@@ -541,12 +541,22 @@ func openReader(path string) (*reader, error) {
 		}
 		return &reader{Connection: connection}, nil
 	}
-	if core.TestFixturesEnabled() {
-		if bootstrapped, err := bootstrapTestReaderIfNeeded(path); bootstrapped != nil || err != nil {
-			return bootstrapped, err
-		}
+	r, err := openReadOnlyReader(path)
+	if err == nil || !core.TestFixturesEnabled() || !shouldBootstrapTestReader(err) {
+		return r, err
 	}
-	return openReadOnlyReader(path)
+	// Downstream test fixtures routinely call store readers on a fresh or
+	// replaced TempDir store before any writer has created or migrated
+	// mj.sqlite3 (matching Rust's open_reader when test_fixtures_enabled() is
+	// true). Bootstrap once with openWritable (which coordinates WAL
+	// conversion and migration under verifiedSchemas.Lock(), with home nil so
+	// Close closes the writable handle cleanly); every later read on the
+	// initialized store succeeds on the read-only path above.
+	connection, writeErr := openWritable(path)
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	return &reader{Connection: connection}, nil
 }
 
 // openReadOnlyReader opens a read-only reader on an existing store, pooling
@@ -566,49 +576,6 @@ func openReadOnlyReader(path string) (*reader, error) {
 		return &reader{Connection: connection}, nil
 	}
 	return openReaderStrict(path)
-}
-
-// testReaderBootstrap serializes first-read detection and one-time creation of
-// uninitialized downstream test stores so concurrent fixture readers never race
-// read-only opens against another reader's initial WAL conversion or decide on
-// a stale filesystem snapshot.
-var testReaderBootstrap sync.Mutex
-
-func isSchemaVerified(path string) bool {
-	key := schemaCacheKey(path)
-	verifiedSchemas.Lock()
-	_, verified := verifiedSchemas.paths[key]
-	verifiedSchemas.Unlock()
-	return verified
-}
-
-func bootstrapTestReaderIfNeeded(path string) (*reader, error) {
-	if isSchemaVerified(path) {
-		return nil, nil
-	}
-	testReaderBootstrap.Lock()
-	defer testReaderBootstrap.Unlock()
-	if isSchemaVerified(path) {
-		return nil, nil
-	}
-	r, err := openReadOnlyReader(path)
-	if err == nil {
-		return r, nil
-	}
-	if !shouldBootstrapTestReader(err) {
-		return nil, err
-	}
-	// Downstream test fixtures routinely call store readers on a fresh
-	// TempDir before any writer has created or migrated mj.sqlite3 (matching
-	// Rust's open_reader when test_fixtures_enabled() is true). Bootstrap once
-	// with openWritable (which records path in verifiedSchemas, with home nil
-	// so Close closes the writable handle); every later read on this path takes
-	// the verified fast path into the read-only pool.
-	connection, writeErr := openWritable(path)
-	if writeErr != nil {
-		return nil, writeErr
-	}
-	return &reader{Connection: connection}, nil
 }
 
 // shouldBootstrapTestReader reports whether a failed read-only open under
@@ -837,10 +804,16 @@ func checkSchemaSupported(connection *Connection) error {
 }
 
 // openReadOnlyConnection opens a new read-only connection to path with the
-// strict readers' pragmas and verifies its schema. The one setup for both
-// openReaderStrict's misses and openReader's unpooled test reads; callers
-// own the connection (pooled or closed on return, by home).
+// strict readers' pragmas and verifies its schema. Holding
+// verifiedSchemas.RLock() coordinates the initial schema probe with
+// verifySchemaOnce's WAL conversion so a read-only probe never holds a shared
+// lock on a fresh rollback-journal file while a concurrent writer converts it
+// to WAL. The one setup for both openReaderStrict's misses and openReader's
+// unpooled test reads; callers own the connection (pooled or closed on return,
+// by home).
 func openReadOnlyConnection(path string) (*Connection, error) {
+	verifiedSchemas.RLock()
+	defer verifiedSchemas.RUnlock()
 	connection, err := openConnectionWith(path, "mode=ro")
 	if err != nil {
 		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
@@ -882,6 +855,9 @@ func openReaderStrict(path string) (*reader, error) {
 		}
 		openedReaders.Add(1)
 		connection = opened
+		if !known {
+			identity, known = storeIdentityOf(path)
+		}
 	} else if err := checkSchemaSupported(connection); err != nil {
 		_ = connection.Close()
 		return nil, err
@@ -896,9 +872,10 @@ func openReaderStrict(path string) (*reader, error) {
 // verifiedSchemas is the databases this process has already migrated. A
 // controller owns its store exclusively (`ControllerStoreGuard`), so a
 // schema verified once stays verified and later connections skip the
-// migration probes entirely.
+// migration probes entirely. Its RWMutex also coordinates write-side WAL
+// conversion/migration with fresh read-only connection opens.
 var verifiedSchemas struct {
-	sync.Mutex
+	sync.RWMutex
 	paths map[string]struct{}
 }
 
