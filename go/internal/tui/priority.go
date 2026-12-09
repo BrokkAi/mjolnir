@@ -193,12 +193,14 @@ func (d *DashboardState) SetPriorityFilter(filter PriorityFilter) {
 // PriorityWaiting is how many cards want the person, whatever the filter: the
 // count the Sessions row and the `N waiting` chip show.
 func (d *DashboardState) PriorityWaiting() int {
-	return len(d.priorityEntries(PriorityFilterAll))
+	all, _ := d.priorityCounts()
+	return all
 }
 
 // priorityDecisionCount is how many of the waiting cards are Decision Cards.
 func (d *DashboardState) priorityDecisionCount() int {
-	return len(d.priorityEntries(PriorityFilterDecisions))
+	_, decisions := d.priorityCounts()
+	return decisions
 }
 
 // priorityEntries is the deck for filter: every waiting card, with the

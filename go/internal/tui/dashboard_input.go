@@ -768,14 +768,19 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 // is a prompt rather than the silent diversion into the resume wizard this
 // used to do - the row is red, and the dialog says what failed.
 func (d *DashboardState) openSelectedSession() DashboardAction {
-	// Opening the Priority row hands the keyboard to the deck.
-	if d.ViewingPriority() {
+	// Opening the Priority row hands the keyboard to the deck; a menu that
+	// named a session opens that session instead.
+	if d.ViewingPriority() && d.commandSessionOverride == nil {
 		d.focus = FocusNotifications
 		return DashboardActionNone{}
 	}
 	session := d.selectedSession()
 	if session == nil {
 		return DashboardActionNone{}
+	}
+	if d.ViewingPriority() {
+		// The named session leaves Priority for its conversation.
+		d.SelectActiveSession(session.ID)
 	}
 	// A stopped sub-agent is read, not resumed: its parent owns it.
 	if d.IsNativeAgent(session.ID) || d.IsStoppedSubagent(session.ID) {

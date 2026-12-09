@@ -72,8 +72,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		presentation.sessionID, presentation.decisionID = deck[selected].sessionID, deck[selected].decisionID()
 	}
 	pane.renderedPresentation = &presentation
-	waiting := dashboard.PriorityWaiting()
-	decisions := dashboard.priorityDecisionCount()
+	waiting, decisions := dashboard.priorityCounts()
 
 	clearing := 0
 	for _, detail := range *dashboard.sessionDetails.Get() {

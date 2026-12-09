@@ -156,25 +156,33 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 // none, as it shows no other notification, except its review check-in.
 func (d *DashboardState) decisionEntries() []NotificationEntry {
 	var entries []NotificationEntry
-	cards := *d.decisionCards.Get()
-	for index := range cards {
-		card := &cards[index]
-		session := d.state.Get().Sessions.GetShared(card.SessionID)
-		// A review check-in is a gate that only this view can answer, so
-		// muting the session does not hide it.
-		if session == nil || (session.NotificationsIgnored && !card.IsReviewCheckin()) {
-			continue
+	for _, candidate := range d.priorityCandidates() {
+		if candidate.decision != nil {
+			entries = append(entries, d.decisionEntry(candidate.decision))
 		}
-		entries = append(entries, NotificationEntry{
-			sessionID: card.SessionID,
-			level:     AttentionLevelWaiting,
-			title:     session.ListedTitle(),
-			project:   d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get()),
-			recency:   uint64(max(card.CreatedAtMs, 0)),
-			decision:  card,
-		})
 	}
 	return entries
+}
+
+// decisionVisible is whether the deck can show the card: its session is
+// listed, and either not muted or the card is a review check-in, a gate that
+// only this view can answer.
+func (d *DashboardState) decisionVisible(card *core.DecisionCard) bool {
+	session := d.state.Get().Sessions.GetShared(card.SessionID)
+	return session != nil && (!session.NotificationsIgnored || card.IsReviewCheckin())
+}
+
+// decisionEntry is the deck entry of a visible card.
+func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntry {
+	session := d.state.Get().Sessions.GetShared(card.SessionID)
+	return NotificationEntry{
+		sessionID: card.SessionID,
+		level:     AttentionLevelWaiting,
+		title:     session.ListedTitle(),
+		project:   d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get()),
+		recency:   uint64(max(card.CreatedAtMs, 0)),
+		decision:  card,
+	}
 }
 
 func (d *DashboardState) decisionCard(decisionID string) *core.DecisionCard {

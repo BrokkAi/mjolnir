@@ -1130,3 +1130,71 @@ func TestAReplyStaysRecoverableInItsCardUnderDecisionsOnly(t *testing.T) {
 		t.Fatal("a failure card has no reply to keep")
 	}
 }
+
+// The counts are made from the same candidates as the deck, so they equal its
+// length for every filter across every kind of card and every way one is
+// hidden.
+func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
+	dashboard := publishedDashboard()
+	for _, fixture := range []struct {
+		id        string
+		attention core.SessionAttention
+		muted     bool
+	}{
+		{"d1", core.SessionAttentionIdle, false},
+		{"d2", core.SessionAttentionIdle, true},
+		{"broken", core.SessionAttentionFailed, false},
+		{"gone", core.SessionAttentionUnreachable, false},
+		{"mutedfail", core.SessionAttentionFailed, true},
+		{"pending", core.SessionAttentionFailed, false},
+	} {
+		session := runningSession()
+		session.ID = fixture.id
+		session.Title = "Session " + fixture.id
+		session.ACPSessionTitle = nil
+		session.UpdatedAt = "2099-01-01T00:00:00Z"
+		session.NotificationsIgnored = fixture.muted
+		dashboard.state.Mut().Sessions.Insert(fixture.id, session)
+		serveAttention(dashboard, []string{fixture.id}, fixture.attention)
+	}
+	dashboard.submitNotificationTarget("pending", core.NotificationDismissalReadThrough{Value: 1})
+	checkin := reviewCheckinCard()
+	checkin.SessionID = "d2"
+	// d2 is muted: its plain decision hides, its check-in stays.
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_plain", "d1", 70), decisionAt("dec_muted", "d2", 60), checkin, decisionAt("dec_orphan", "nowhere", 50)})
+	all, decisions := dashboard.priorityCounts()
+	if want := len(dashboard.priorityEntries(PriorityFilterAll)); all != want {
+		t.Fatalf("all %d, the deck has %d: %q", all, want, entryIDs(dashboard))
+	}
+	if want := len(dashboard.priorityEntries(PriorityFilterDecisions)); decisions != want {
+		t.Fatalf("decisions %d, the deck has %d", decisions, want)
+	}
+	// Two decisions (d1's and the muted session's check-in), the two published
+	// cards, and the failure and the unreachable session; nothing for the
+	// muted failure, the pending dismissal or the card with no session.
+	if all != 6 || decisions != 2 {
+		t.Fatalf("counts %d and %d: %q", all, decisions, entryIDs(dashboard))
+	}
+	if dashboard.PriorityWaiting() != all {
+		t.Fatal("PriorityWaiting disagrees with the counts")
+	}
+}
+
+// A menu that named a session opens that session even while Priority is
+// shown, instead of handing the keyboard to the deck.
+func TestARowMenuOpenReachesItsSessionWhilePriorityIsShown(t *testing.T) {
+	dashboard := pinDashboard()
+	dashboard.ShowPriority()
+	dashboard.FocusSessions()
+	// The Sessions row itself still hands the keyboard to the deck.
+	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdOpenSession), DashboardActionNone{})
+	if !dashboard.ViewingPriority() || dashboard.focus != FocusNotifications {
+		t.Fatal("Open on the Priority row does not focus the deck")
+	}
+	dashboard.FocusSessions()
+	dashboard.runSessionCommand("session-3", CommandIdOpenSession)
+	if dashboard.ViewingPriority() {
+		t.Fatal("Open from a row menu left Priority on screen")
+	}
+	pinRequireSelected(t, dashboard, "session-3")
+}

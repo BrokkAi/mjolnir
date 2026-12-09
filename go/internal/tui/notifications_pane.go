@@ -548,13 +548,50 @@ func (d *DashboardState) notificationAction(command CommandId) DashboardAction {
 	return d.activateNotification(*gesture)
 }
 
-// displayableNotificationEntries is every displayable card, in no
-// particular order.
-func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
-	entries := d.decisionEntries()
-	if cards := d.notificationCards; cards != nil {
-		for id := range cards.Keys() {
-			card := cards.GetShared(id)
+// priorityCandidate is one card the deck can show, before the work of
+// describing it: what the counts and the entries are both made from, so they
+// cannot disagree about what is visible.
+type priorityCandidate struct {
+	// decision is the Decision Card, nil for a notification or a failure.
+	decision  *core.DecisionCard
+	id        string
+	level     AttentionLevel
+	target    core.NotificationDismissal
+	published *wiretypes.NotificationCard
+}
+
+// notificationSession is the session an ordinary card of id belongs to, nil
+// when it is unknown or muted.
+func (d *DashboardState) notificationSession(id string) *core.SessionRecord {
+	session := d.state.Get().Sessions.GetShared(id)
+	if session == nil || session.NotificationsIgnored {
+		return nil
+	}
+	return session
+}
+
+// priorityCandidates is every card the deck can show, in no particular
+// order: the visible Decision Cards, the published cards (or, with no
+// published cards, the served questions and updates), and the failed or
+// unreachable sessions that have no card of their own.
+func (d *DashboardState) priorityCandidates() []priorityCandidate {
+	var candidates []priorityCandidate
+	cards := *d.decisionCards.Get()
+	for index := range cards {
+		if d.decisionVisible(&cards[index]) {
+			candidates = append(candidates, priorityCandidate{decision: &cards[index], id: cards[index].SessionID})
+		}
+	}
+	shown := map[string]struct{}{}
+	add := func(candidate priorityCandidate) {
+		if d.notificationSession(candidate.id) != nil {
+			candidates = append(candidates, candidate)
+			shown[candidate.id] = struct{}{}
+		}
+	}
+	if published := d.notificationCards; published != nil {
+		for id := range published.Keys() {
+			card := published.GetShared(id)
 			if card == nil {
 				continue
 			}
@@ -562,9 +599,7 @@ func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
 			if card.Badge == core.NotificationKindNeedsInput {
 				level = AttentionLevelWaiting
 			}
-			if entry := d.notificationEntry(id, level, card.Dismissal, card); entry != nil {
-				entries = append(entries, *entry)
-			}
+			add(priorityCandidate{id: id, level: level, target: card.Dismissal, published: card})
 		}
 	} else {
 		for id := range d.servedAttention.Get().Keys() {
@@ -576,26 +611,13 @@ func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
 				continue
 			}
 			target, _ := d.notificationDismissalTarget(id)
-			if entry := d.notificationEntry(id, level, target, nil); entry != nil {
-				entries = append(entries, *entry)
-			}
+			add(priorityCandidate{id: id, level: level, target: target})
 		}
 	}
-	return append(entries, d.failureEntries(entries)...)
-}
-
-// failureEntries are the failed and unreachable sessions that need a person
-// and have no card of their own in entries: the daemon publishes a card for a
-// question or an update, not for a session that broke. A muted session, and
-// one whose dismissal is already on its way, shows nothing.
-func (d *DashboardState) failureEntries(entries []NotificationEntry) []NotificationEntry {
-	shown := make(map[string]struct{}, len(entries))
-	for index := range entries {
-		if entries[index].decision == nil {
-			shown[entries[index].sessionID] = struct{}{}
-		}
-	}
-	var failures []NotificationEntry
+	// A failed or unreachable session has no card of its own: the daemon
+	// publishes one for a question or an update, not for a session that
+	// broke. A muted session, and one whose dismissal is already on its way,
+	// shows nothing.
 	for id := range d.servedAttention.Get().Keys() {
 		if _, has := shown[id]; has {
 			continue
@@ -608,11 +630,37 @@ func (d *DashboardState) failureEntries(entries []NotificationEntry) []Notificat
 			continue
 		}
 		target, _ := d.notificationDismissalTarget(id)
-		if entry := d.notificationEntry(id, level, target, nil); entry != nil {
-			failures = append(failures, *entry)
+		add(priorityCandidate{id: id, level: level, target: target})
+	}
+	return candidates
+}
+
+// priorityCounts is how many cards wait, and how many of them are Decision
+// Cards, counted from the same candidates the deck is built from, without
+// describing or sorting any of them.
+func (d *DashboardState) priorityCounts() (all, decisions int) {
+	for _, candidate := range d.priorityCandidates() {
+		all++
+		if candidate.decision != nil {
+			decisions++
 		}
 	}
-	return failures
+	return all, decisions
+}
+
+// displayableNotificationEntries is every displayable card, in no
+// particular order.
+func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
+	candidates := d.priorityCandidates()
+	entries := make([]NotificationEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.decision != nil {
+			entries = append(entries, d.decisionEntry(candidate.decision))
+		} else if entry := d.notificationEntry(candidate.id, candidate.level, candidate.target, candidate.published); entry != nil {
+			entries = append(entries, *entry)
+		}
+	}
+	return entries
 }
 
 // isFailure is whether the entry is a session that failed or cannot be
