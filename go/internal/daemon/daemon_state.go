@@ -1659,6 +1659,8 @@ func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string)
 			if !typed.Optional {
 				unsettled = "startup configuration"
 			}
+		default:
+			// Rust's `_ => None`: no other step waits on a lost acknowledgement.
 		}
 		if unsettled != "" {
 			r.failStartupQueue(ctx, sessionID, fmt.Sprintf("worker acceptance is still unknown; %s will keep reconciling with its original command ID", unsettled))
