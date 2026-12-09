@@ -33,7 +33,7 @@ func isolatedLoginCommand(t testing.TB, root, configDir, dataDir, tools string, 
 	setEnv(command, "MJ_DAEMON_CONTAINER", "login-isolation-test")
 	setEnv(command, "PATH", tools+":/usr/bin:/bin")
 	for _, name := range []string{
-		"MJ_INSTANCE", "DISPLAY", "WAYLAND_DISPLAY", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "GROK_HOME",
+		"MJ_INSTANCE", "DISPLAY", "WAYLAND_DISPLAY", "XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "GROK_HOME",
 		"DSH_ACP_DATA_DIR", "MJ_ANTIGRAVITY_HOME",
 	} {
 		unsetEnv(command, name)
