@@ -548,7 +548,7 @@ impl SetupDialog {
         let key = path.last()?;
         let parent = &path[..path.len() - 1];
         let defaults = schema::defaults(parent, self.draft.pointer(&pointer(parent))?);
-        if parent.last().is_some_and(|key| key == "environment") {
+        if mj_client::settings::page::is_environment(parent) {
             return None;
         }
         if path == ["interface", "prefix"] {

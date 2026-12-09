@@ -22,11 +22,16 @@ impl RuntimeState {
     /// Reserve the host resources a resume would create before its potentially
     /// long preflight begins. The lease lives until the daemon has published
     /// the resumed session as `Provisioning` or the lifecycle ends.
+    ///
+    /// A session with no size of its own, such as an imported one, is
+    /// reserved the size a Move would give it, the size the controller's
+    /// resume then provisions with.
     async fn reserve_resume_container_capacity(
         self: &Arc<Self>,
         request: &ResumeSessionRequest,
     ) -> Result<Option<capacity::ContainerCapacityLease>> {
         let session_id = request.session_id.clone();
+        let target_template_id = request.target_template_id.clone();
         let requested_allocation = request.resource_allocation.clone();
         let allocation = blocking(move || {
             let controller = Controller::load()?;
@@ -35,7 +40,20 @@ impl RuntimeState {
                 .sessions
                 .get(&session_id)
                 .with_context(|| format!("unknown session {session_id:?}"))?;
-            Ok(requested_allocation.or_else(|| session.resource_allocation.clone()))
+            Ok(requested_allocation
+                .or_else(|| session.resource_allocation.clone())
+                .or_else(|| {
+                    controller
+                        .config
+                        .targets
+                        .get(&target_template_id)
+                        .and_then(|target| {
+                            mj_controller::controller::move_session::default_container_allocation(
+                                &controller.state,
+                                target,
+                            )
+                        })
+                }))
         })
         .await?;
         self.admit_container_launch(

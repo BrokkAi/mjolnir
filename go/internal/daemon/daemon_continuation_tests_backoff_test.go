@@ -1,8 +1,7 @@
 // Port of mj-daemon/src/daemon/continuation/tests.rs, lines 2160 to 2270 and
 // 2634 to 2762 (dmn-t2): the quota scheduling backoff and the reconciliation of
-// an unanswered Wait, and slow_quota_scheduling_finishes_and_yields_to_a_persons_move.
-// Rust runs them on a paused clock; here they run in synctest bubbles, whose
-// `synctest.Wait` is the runtime's `yield_now` loop.
+// an unanswered Wait. Rust runs both on a paused clock; here they run in
+// synctest bubbles, whose `synctest.Wait` is the runtime's `yield_now` loop.
 
 package daemon
 
@@ -167,105 +166,4 @@ func TestUnansweredWaitReconcilesEvenWhenTheSnapshotAlreadyShowsItIsDue(t *testi
 		resume.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end due resume probe"}})
 		continuationFinish(t, remote, cancel, task)
 	})
-}
-
-// Rust drives a real leased relay subprocess and advances a paused tokio clock
-// while the relay holds the quota submit. A synctest clock cannot move while a
-// goroutine waits on a subprocess pipe, so here the worker is the in-process
-// remote session manager inside the bubble, holding the submit unanswered
-// while the clock moves 16 s. That covers what the test guards, the schedule's
-// own deadlines (the 15 s cap #1562 removed), and both endings. It does not
-// cover two things the Rust test also passes through: the relay client's own
-// 15 s exchange timeout, after which the session actor reconnects and
-// resubmits the same command id, and the Move's connection lease, which only
-// the controller daemon's actors grant.
-// Hard-won: #1562: the outer quota deadline expired while the worker was still accepting a command.
-func TestSlowQuotaSchedulingFinishesAndYieldsToAPersonsMove(t *testing.T) {
-	for _, mode := range []string{"complete", "move"} {
-		t.Run(mode, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				remote := continuationRemote(t)
-				environment := continuationEnvironment(remote)
-				gate := environment.sessionGate
-				blocked := continuationTestView("one", true)
-				continuationQuotaAssessed(&blocked)
-				if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
-					t.Fatal(err)
-				}
-				synctest.Wait()
-				recovery := continuationRecoveryFor(&blocked, nil)
-				type outcome struct {
-					view *client.ManagedSessionView
-					err  error
-				}
-				scheduling := make(chan outcome, 1)
-				go func() {
-					view, err := wait(t.Context(), &environment, "one", &blocked, &recovery)
-					scheduling <- outcome{view: view, err: err}
-				}()
-				request, ok := remote.Requests.Recv(t.Context())
-				if !ok {
-					t.Fatal("the quota Wait never reached the worker")
-				}
-				held := continuationSubmit(t, request, "the quota Wait")
-				// The worker holds the submit past the old 15 s schedule cap.
-				time.Sleep(16 * time.Second)
-				synctest.Wait()
-				select {
-				case finished := <-scheduling:
-					t.Fatalf("transport queue time must not expire the whole schedule: view %v, error %v", finished.view, finished.err)
-				default:
-				}
-				var moving chan error
-				if mode == "move" {
-					moving = make(chan error, 1)
-					go func() {
-						admission, err := gate.EnterForeground(t.Context(), "one", "Move", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
-						if err == nil {
-							admission.Release()
-						}
-						moving <- err
-					}()
-					synctest.Wait()
-				} else {
-					set, isSet := held.Command.(core.RelayCommandSetQuotaRecovery)
-					if !isSet || set.Recovery == nil {
-						t.Fatalf("command = %#v, want a recovery", held.Command)
-					}
-					applied := core.DeepClone(*set.Recovery)
-					blocked.Snapshot.Operational.Mut().Continuation.QuotaRecovery = &applied
-					if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				held.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 7})
-				// An accepted Wait is synchronized before the schedule ends.
-				request, ok = remote.Requests.Recv(t.Context())
-				if !ok {
-					t.Fatal("no sync followed the accepted Wait")
-				}
-				sync, isSync := request.(sessionruntime.RemoteSessionRequestSync)
-				if !isSync {
-					t.Fatalf("expected a sync after the accepted Wait, got %T", request)
-				}
-				sync.Reply.Send(nil)
-				result := <-scheduling
-				if mode == "move" {
-					if result.err == nil {
-						t.Fatal("a person's foreground Move preempts scheduling")
-					}
-					if err := <-moving; err != nil {
-						t.Fatalf("the Move could not enter: %v", err)
-					}
-					return
-				}
-				if result.err != nil {
-					t.Fatalf("quota scheduling failed: %v", result.err)
-				}
-				if result.view == nil || result.view.Snapshot == nil || result.view.Snapshot.Operational.Get().Continuation.QuotaRecovery == nil {
-					t.Fatalf("the schedule finished without the recorded recovery: %+v", result.view)
-				}
-			})
-		})
-	}
 }

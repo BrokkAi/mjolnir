@@ -90,6 +90,7 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 	}
 	const secret = "sk-literal-secret-6c1f2a"
 	const runtimeSecret = "runtime-literal-secret-91d0"
+	const mcpSecret = "mcp-literal-secret-4e7b"
 	path := core.ConfigPath()
 	directory := filepath.Dir(path)
 	home := filepath.Join(directory, "claude-home")
@@ -106,8 +107,11 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 			"[targets.podman]\nkind = \"podman\"\nimage = \"%s\"\n\n"+
 			"[targets.docker]\nkind = \"docker\"\nimage = \"%s\"\n\n"+
 			"[targets.apple-container]\nkind = \"apple-container\"\nimage = \"example.test/apple:1\"\n\n"+
-			"[targets.localhost]\nkind = \"bare\"\n",
-		core.ConfigVersion, strconv.Quote(home), secret, runtimeSecret, core.DefaultSessionImage, core.DefaultSessionImage))
+			"[targets.localhost]\nkind = \"bare\"\n\n"+
+			"[mcp.servers.docs]\ncommand = \"npx\"\nargs = [\"-y\", \"docs-mcp\"]\n\n"+
+			"[mcp.servers.docs.env]\nDOCS_KEY = \"%s\"\n"+
+			"DOCS_TOKEN = { from_secret = \"DOCS_TOKEN\" }\n",
+		core.ConfigVersion, strconv.Quote(home), secret, runtimeSecret, core.DefaultSessionImage, core.DefaultSessionImage, mcpSecret))
 	// The daemon has discovered what the profile offers, keyed by its
 	// configured installation, which includes the environment the browser never
 	// sees.
@@ -155,6 +159,7 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 		return jsonvalue.Object{
 			{Key: "profiles.claude", Value: valueMember(valueMember(valueMember(value, "profiles"), "claude"), "environment")},
 			{Key: "targets.lab", Value: valueMember(valueMember(valueMember(value, "targets"), "lab"), "environment")},
+			{Key: "mcp.servers.docs", Value: valueMember(valueMember(valueMember(valueMember(value, "mcp"), "servers"), "docs"), "env")},
 		}
 	}
 	var exchange []any
@@ -284,9 +289,13 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 		if strings.Contains(body, runtimeSecret) {
 			t.Fatalf("a literal secret reached the browser: %s", body)
 		}
+		if strings.Contains(body, mcpSecret) {
+			t.Fatalf("a literal secret reached the browser: %s", body)
+		}
 	}
 	savedText := readText(t, path)
-	if !strings.Contains(savedText, secret) || !strings.Contains(savedText, runtimeSecret) {
+	if !strings.Contains(savedText, secret) || !strings.Contains(savedText, runtimeSecret) ||
+		!strings.Contains(savedText, mcpSecret) {
 		t.Fatal(savedText)
 	}
 	saved, err := core.ConfigLoadFrom(path)

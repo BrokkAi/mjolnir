@@ -6,7 +6,7 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
     let key = path.last().map(String::as_str).unwrap_or("");
     match path.first().map(String::as_str).unwrap_or("") {
         "" => {
-            json!({"sessions_side":"left", "spinner":"scan", "theme":"midnight", "advanced":{}, "notify":{}, "phone":{}, "review":{}, "github":{}, "guardian":{}, "jev":{}, "daemon":{}, "sessionwiki":{}, "subagents":{}, "keys":{"prefix":mj_core::config::DEFAULT_PREFIX}, "profiles":{}, "machines":{}, "targets":{}, "bundles":{}})
+            json!({"sessions_side":"left", "spinner":"scan", "theme":"midnight", "advanced":{}, "notify":{}, "phone":{}, "review":{}, "github":{}, "guardian":{}, "jev":{}, "daemon":{}, "sessionwiki":{}, "subagents":{}, "keys":{"prefix":mj_core::config::DEFAULT_PREFIX}, "profiles":{}, "machines":{}, "targets":{}, "bundles":{}, "mcp":{"servers":{}}})
         }
         "guardian" if path.len() == 1 => {
             let g = mj_core::config::GuardianConfig::default();
@@ -73,6 +73,8 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
                 json!({"kind":"podman-volume"})
             }
         }
+        "mcp" if path.len() == 1 => json!({"servers":{}}),
+        "mcp" if path.len() == 3 => json!({"command":"","args":[],"env":{}}),
         "bundles" if path.len() == 2 => json!({"primary_repo":"main","repositories":[]}),
         "bundles" if path.len() == 4 => repository_default(),
         _ => json!({}),
@@ -411,6 +413,11 @@ pub fn field_label(path: &[String]) -> String {
         ["machines", _, "build_cache", "scheduler", "memory"] => {
             "Compile admission budget".to_owned()
         }
+        ["mcp"] => "MCP Servers".to_owned(),
+        ["mcp", "servers"] => "Servers".to_owned(),
+        ["mcp", "servers", _, "command"] => "Command".to_owned(),
+        ["mcp", "servers", _, "args"] => "Arguments".to_owned(),
+        ["mcp", "servers", _, "env"] => "Environment variables".to_owned(),
         _ => label(path.last().map(String::as_str).unwrap_or("")),
     }
 }
@@ -577,6 +584,7 @@ pub fn section_summary(
             _ => "Terminal".to_owned(),
         },
         "profiles" | "machines" | "targets" | "bundles" => named_entries(section),
+        "mcp" => named_entries(&section["servers"]),
         "phone" => {
             if section["enabled"] == Value::Bool(false) {
                 "Off".to_owned()
@@ -1000,6 +1008,24 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["mcp"] | ["mcp", "servers"] => {
+            return Some(
+                "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.",
+            );
+        }
+        ["mcp", "servers", _, "command"] => {
+            return Some(
+                "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.",
+            );
+        }
+        ["mcp", "servers", _, "args"] => {
+            return Some("Arguments passed to the command, one per entry.");
+        }
+        ["mcp", "servers", _, "env"] => {
+            return Some(
+                "Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead.",
+            );
+        }
         ["targets", _, "gpus"] => {
             return Some(
                 "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.",

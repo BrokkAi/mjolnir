@@ -15,7 +15,14 @@ pub const ROOT_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Sessions",
-        &["guardian", "review", "subagents", "sessionwiki", "phone"],
+        &[
+            "guardian",
+            "review",
+            "subagents",
+            "mcp",
+            "sessionwiki",
+            "phone",
+        ],
     ),
     ("Display", &["interface", "notify", "advanced"]),
     ("Privacy", &["jev"]),
@@ -211,7 +218,21 @@ pub fn is_collection(path: &[String], value: &Value) -> bool {
                 path[0].as_str(),
                 "profiles" | "machines" | "targets" | "bundles"
             ))
-        || path.last().is_some_and(|key| key == "environment")
+        || path == ["mcp", "servers"]
+        || is_environment(path)
+}
+
+/// Whether `path` is an environment map: a profile's or runtime's
+/// `environment`, or an MCP server's `env`.
+pub fn is_environment(path: &[String]) -> bool {
+    path.last().is_some_and(|key| key == "environment")
+        || matches!(
+            path.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["mcp", "servers", _, "env"]
+        )
 }
 
 /// The name a row carries on the page `path`.
