@@ -374,6 +374,32 @@ func (i *Implementation) UnmarshalText(text []byte) error {
 	return serdeUnknownVariant(string(text), "rust", "go")
 }
 
+// RunningImplementation is the build this program is. Everything that says
+// which build is running reads it: `mj --version`, the build a daemon
+// publishes, the dashboard's stamp, the web viewer and the update check. The
+// Rust build's counterpart is `Implementation::RUNNING`.
+const RunningImplementation = ImplementationGo
+
+// ID is the lowercase name: the configuration value, and what `mj --version`
+// and a daemon's published build carry.
+func (i Implementation) ID() string { return string(i) }
+
+// ImplementationFromID is the build id names, if it names one.
+func ImplementationFromID(id string) (Implementation, bool) {
+	for _, build := range []Implementation{ImplementationRust, ImplementationGo} {
+		if build.ID() == id {
+			return build, true
+		}
+	}
+	return "", false
+}
+
+// RunningVersion is the release version with the running build, as
+// `mj --version` and the web viewer show it: `3.1.0 (go)`.
+func RunningVersion() string {
+	return PackageVersion + " (" + RunningImplementation.ID() + ")"
+}
+
 // Label is the build's name as a person reads it.
 func (i Implementation) Label() string {
 	switch i {

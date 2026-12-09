@@ -849,7 +849,7 @@ func serveUpdateSources(t *testing.T, routes []updateRoute) updateSources {
 func TestNpmRegistryUpdateIsOfferedWhenNewer(t *testing.T) {
 	sources := serveUpdateSources(t, []updateRoute{{"/npm", `{"version":"9.9.9"}`}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, runningImplementation, runningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, core.RunningImplementation, core.RunningImplementation)
 	requireNoError(t, err)
 
 	if update != (availableUpdateManaged{version: mustSemver(t, "9.9.9"), method: InstallMethodNpm{}}) {
@@ -860,7 +860,7 @@ func TestNpmRegistryUpdateIsOfferedWhenNewer(t *testing.T) {
 func TestUpToDateChannelOffersNothing(t *testing.T) {
 	sources := serveUpdateSources(t, []updateRoute{{"/npm", `{"version":"0.0.1"}`}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, runningImplementation, runningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, core.RunningImplementation, core.RunningImplementation)
 	requireNoError(t, err)
 
 	if update != nil {
@@ -872,7 +872,7 @@ func TestHomebrewFormulaUpdateIsOfferedWhenNewer(t *testing.T) {
 	formula := "class Mjolnir < Formula\n  version \"9.9.9\"\nend\n"
 	sources := serveUpdateSources(t, []updateRoute{{"/formula", formula}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodHomebrew{}, runningImplementation, runningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodHomebrew{}, core.RunningImplementation, core.RunningImplementation)
 	requireNoError(t, err)
 
 	if update != (availableUpdateManaged{version: mustSemver(t, "9.9.9"), method: InstallMethodHomebrew{}}) {
@@ -902,7 +902,7 @@ func TestFailedChannelFetchIsReportedAsAnError(t *testing.T) {
 	// No route matches /npm, so the stub answers 404.
 	sources := serveUpdateSources(t, []updateRoute{{"/formula", "unused"}})
 
-	_, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, runningImplementation, runningImplementation)
+	_, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, core.RunningImplementation, core.RunningImplementation)
 	if err == nil {
 		t.Fatal("a 404 did not fail the check")
 	}
