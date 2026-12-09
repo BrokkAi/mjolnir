@@ -10,8 +10,6 @@ import (
 	"errors"
 	"unsafe"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -66,14 +64,15 @@ func processTableLookup(pid uint32) (processEntry, bool, error) {
 			zombie: info.Status == darwinSZomb,
 		}, true, nil
 	}
-	// Libproc reports a missing process as ESRCH, or as zero bytes.
-	if (err == nil && written == 0) || errors.Is(err, unix.ESRCH) {
+	// Libproc's proc_pidinfo answers zero bytes whenever the system call
+	// fails, and Rust reads zero bytes as a process that is not there. That is
+	// ESRCH for a process that exited, and also EPERM, which the kernel
+	// answers for another user's process: such a process is not part of this
+	// worker's tree, and one of them must not fail the whole listing.
+	if err != nil || written == 0 {
 		return processEntry{}, false, nil
 	}
-	if err == nil {
-		return processEntry{}, false, errors.New("proc_pidinfo returned a partial process record")
-	}
-	return processEntry{}, false, err
+	return processEntry{}, false, errors.New("proc_pidinfo returned a partial process record")
 }
 
 // processTableList is every process the kernel lists. Processes can start
