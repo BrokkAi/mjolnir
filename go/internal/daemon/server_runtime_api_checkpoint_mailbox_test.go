@@ -60,6 +60,9 @@ func TestCrossStoreCheckpointMailboxKeyWithoutSidecarIsUnknown(t *testing.T) {
 	snapshot.SubagentCompletions = core.NewSharedSnapshot([]core.SubagentCompletion{core.SubagentCompletionFrom(&result)})
 	progress := inputProgressFromSnapshot(snapshot)
 	entry := jsonvalue.Object{}
+	// This is the same join used by list_agents after loading each child's
+	// projected mailbox state from the store.
+	progress.addMailboxMessages(nil, map[string][]store.ProjectedMailboxDelivery{"child": deliveries})
 	progress.Annotate("child", &entry)
 	raw, _ := entry.Get("message_deliveries")
 	rows, ok := raw.([]any)
@@ -72,4 +75,34 @@ func TestCrossStoreCheckpointMailboxKeyWithoutSidecarIsUnknown(t *testing.T) {
 	if key != "subagent-message-known" || status != "unknown" {
 		t.Fatalf("delivery = %#v", row)
 	}
+	// A control row in the restored store must override the historical
+	// completion: this proves the real projection participates in the join.
+	conn, err := store.OpenConnection(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,explicitly_acknowledged,updated_at_ms) VALUES ('child','subagent-message-known',1,1,2)`); err != nil {
+		t.Fatal(err)
+	}
+	deliveries, err = store.ProjectedMailboxDeliveriesFrom(destination, "child")
+	if err != nil || len(deliveries) != 1 {
+		t.Fatalf("control deliveries = %#v, %v", deliveries, err)
+	}
+	progress = inputProgressFromSnapshot(snapshot)
+	progress.addMailboxMessages(nil, map[string][]store.ProjectedMailboxDelivery{"child": deliveries})
+	entry = jsonvalue.Object{}
+	progress.Annotate("child", &entry)
+	raw, _ = entry.Get("message_deliveries")
+	rows, ok = raw.([]any)
+	if !ok || len(rows) != 1 {
+		t.Fatalf("control deliveries = %#v", raw)
+	}
+	row = rows[0].(jsonvalue.Object)
+	key, _ = row.Get("event_key")
+	status, _ = row.Get("status")
+	if key != "subagent-message-known" || status != "acknowledged" {
+		t.Fatalf("control delivery = %#v", row)
+	}
+
 }

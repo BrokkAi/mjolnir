@@ -55,17 +55,27 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 		t.Fatal(err)
 	}
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: loaded})
-	model := "model"
+	// A measured price makes the in-flight reservation affect the tier.
+	model := "claude-opus-5-5"
+	ranking := accounts.PowerRankingSnapshotBaseline()
+	priced := ranking.Lookup(model, nil, core.HarnessKindClaude)
+	if priced == nil || priced.WeeklyBudgetUsd == nil || priced.PlanUsdPerMonth == nil {
+		t.Fatalf("missing baseline pricing for %s: %#v", model, priced)
+	}
+	const taskCost = 20.0
+	burn := accounts.MeanBurnWeeklyPct(taskCost, priced.WeeklyBudgetUsd, *priced.PlanUsdPerMonth, priced.PlanUsdPerMonth)
+	// At 4% remaining, one estimated task stays above the 1% floor;
+	// a held placement plus another estimated task falls below it.
+	if burn <= 1.5 || burn >= 3 {
+		t.Fatalf("weekly burn = %v%%; fixture needs 1.5%% < burn < 3%%", burn)
+	}
+	state.quotaTelemetry.ReplaceCategoryStats(map[string]accounts.CategoryBurnStats{"straightforward": {MeanAPIUsd: taskCost, RunwayDurationHours: 1}})
 	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
 			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: 1}, nil
 		}
 	})
-	onlyNear := core.DeepClone(config)
-	peer := onlyNear.Profiles["peer"]
-	peer.Enabled = false
-	onlyNear.Profiles["peer"] = peer
-	catalog.SyncNow(t.Context(), &onlyNear)
+	catalog.SyncNow(t.Context(), &config)
 	if !state.profileCatalog.Set(catalog) {
 		t.Fatal("catalog already installed")
 	}
@@ -79,7 +89,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	for _, spec := range []struct {
 		id  string
 		pct uint8
-	}{{"nearly-empty", 3}, {"peer", 80}} {
+	}{{"nearly-empty", 4}} {
 		profile := config.Profiles[spec.id]
 		request := accounts.QuotaRefreshRequestForProfile(spec.id, &profile, cwd)
 		report := client.ProfileQuota{ProfileID: spec.id, Harness: core.HarnessKindClaude, Windows: []client.QuotaWindow{{Label: "weekly", RemainingPercent: &spec.pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
@@ -107,14 +117,20 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 		t.Fatalf("first destination = %s", first.destination)
 	}
 	defer first.reservation.Release()
-	catalog.SyncNow(t.Context(), &config)
+	// An unknown-quota peer ranks between a safe and an unsafe subscription.
+	// Keeping both candidates unchanged makes the held reservation the only
+	// reason that nearly-empty falls below the peer.
+	telemetry := state.quotaTelemetry.Snapshot()
+	held := telemetry.ReservedPct("nearly-empty", accounts.WindowKindLong, nil, priced.WeeklyBudgetUsd, *priced.PlanUsdPerMonth, priced.PlanUsdPerMonth, nil, now)
+	if held <= 1.5 || held >= 3 {
+		t.Fatalf("held weekly reservation = %v%%", held)
+	}
 	second := choose()
 	if second.destination != "peer" {
 		t.Fatalf("second destination = %s", second.destination)
 	}
 	defer second.reservation.Release()
 	first.reservation.Release()
-	catalog.SyncNow(t.Context(), &onlyNear)
 	third := choose()
 	if third.destination != "nearly-empty" {
 		t.Fatalf("after release destination = %s", third.destination)
