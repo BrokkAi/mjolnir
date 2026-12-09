@@ -655,15 +655,56 @@ func parseHookPid(body []byte) (int, bool) {
 	return pid, err == nil && pid > 0
 }
 
+// hookedProcess is the process paused at a test hook: a receiver in its own
+// ssh session, or the migration itself. It is killed when the test ends,
+// before the storage it works in is removed, unless the test killed it.
+type hookedProcess struct {
+	pid    int
+	killed bool
+}
+
+// kill kills the paused process now, as the test does to crash it.
+func (h *hookedProcess) kill(t testing.TB) {
+	t.Helper()
+	if err := syscall.Kill(h.pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	h.killed = true
+}
+
+// reap is the cleanup of a test that failed with the process still paused: the
+// hook holds it for up to two minutes, in a session no fixture owns.
+func (h *hookedProcess) reap(t testing.TB) {
+	if h.killed || !processExists(uint32(h.pid)) {
+		return
+	}
+	if err := syscall.Kill(h.pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("kill the process paused at a hook (%d): %v", h.pid, err)
+		return
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for processExists(uint32(h.pid)) {
+		if !time.Now().Before(deadline) {
+			t.Errorf("the process paused at a hook (%d) did not exit", h.pid)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // waitForHook waits until the hook's marker holds its complete record while
-// migration runs, failing with the log of a migration that exits first.
-func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeout string) {
+// migration runs, failing with the log of a migration that exits first. The
+// process it names is reaped when the test ends, however it ends; the cleanup
+// runs before those of the fixture storage registered earlier.
+func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeout string) *hookedProcess {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		if body, err := os.ReadFile(marker); err == nil {
-			if _, complete := parseHookPid(body); complete {
-				return
+			if pid, complete := parseHookPid(body); complete {
+				hooked := &hookedProcess{pid: pid}
+				t.Cleanup(func() { hooked.reap(t) })
+				return hooked
 			}
 		}
 		if status := migration.tryWait(); status != nil {
@@ -689,27 +730,6 @@ func waitChild(t testing.TB, c *groupChild) *os.ProcessState {
 			t.Fatal("child did not finish")
 		}
 		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-// hookPid is the process that reached a test hook, from its marker.
-func hookPid(t testing.TB, marker string) int {
-	t.Helper()
-	body, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, ok := parseHookPid(body)
-	if !ok {
-		t.Fatalf("hook marker %q is not a complete pid record", body)
-	}
-	return pid
-}
-
-func killProcess(t testing.TB, pid int) {
-	t.Helper()
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -864,8 +884,8 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
 	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
 	marker := filepath.Join(hooks, "migrate_before_unfence.reached")
-	waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
-	killProcess(t, hookPid(t, marker))
+	receiver := waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
+	receiver.kill(t)
 	if waitChild(t, migration).Success() {
 		t.Fatal("the migration succeeded after its receiver was killed")
 	}
@@ -913,7 +933,7 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			log := filepath.Join(w.a.path(), "migration-test.log")
 			migration := startMigration(t, w.migrationCommand(nil, hook), log)
 			marker := filepath.Join(hooks, hook+".reached")
-			waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
+			receiver := waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
 			var competing *groupChild
 			if hook == "migrate_before_unfence" {
 				command := w.command(true, "daemon", "endpoint", "--json")
@@ -928,7 +948,7 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			} else if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
 				t.Fatal("the destination database exists before store placement")
 			}
-			killProcess(t, hookPid(t, marker))
+			receiver.kill(t)
 			if waitChild(t, migration).Success() {
 				t.Fatal("the migration succeeded after its receiver was killed")
 			}

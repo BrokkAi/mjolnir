@@ -49,7 +49,7 @@ func TestPodmanBundleUsesAHostOnlyGitSourceWithoutLaterHistory(t *testing.T) {
 	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
 		t.Skip("requires Podman, a locally available session-base image, and a matching portable MJ_WORKER_BINARY (Rust: #[ignore]); set " + targets.IncludeIgnoredEnv + "=1")
 	}
-	root := t.TempDir()
+	root := newTempRoot(t, "mj-gitcache-")
 	repository := filepath.Join(root, "project")
 	profile := filepath.Join(root, "profile")
 	mustMkdirAll(t, repository, profile)
@@ -116,6 +116,10 @@ func runCheckoutTest(t *testing.T, root, profile, repository, source, at, base, 
 	if err := os.Mkdir(config, 0o777); err != nil {
 		t.Fatal(err)
 	}
+	// The storage stops the daemon the fixture's `mj` starts, verifies it has
+	// exited, and only then removes root; it keeps root and fails the test when
+	// it cannot. The containers go first, in the test body below.
+	newDaemonStorage(t, root, config, filepath.Join(root, "data"))
 	quote := func(value string) string {
 		body, err := json.Marshal(value)
 		if err != nil {
