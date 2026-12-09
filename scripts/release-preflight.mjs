@@ -492,6 +492,15 @@ const githubReleasePublished = async () => {
     expected.add(`brokk-mjolnir-${tag}-${target}.${suffix}.sha256`);
   }
   const assets = new Map(release.assets.map(asset => [asset.name, asset]));
+  // The Go build is published for Linux only when it passed check-go-linux:
+  // both archives with their sidecars, or none of them.
+  const go = ['amd64', 'arm64'].flatMap(arch => {
+    const name = `brokk-mjolnir-go-${tag}-linux-${arch}.tar.gz`;
+    return [name, `${name}.sha256`];
+  });
+  const goPublished = go.filter(name => assets.has(name));
+  assert.ok(goPublished.length === 0 || goPublished.length === go.length, `GitHub release has part of the Go build: ${goPublished.join(', ')}`);
+  for (const name of goPublished) expected.add(name);
   for (const name of expected) {
     assert.ok(assets.has(name), `GitHub release is missing ${name}`);
     assert.ok(assets.get(name).size > 0, `GitHub release asset is empty: ${name}`);
@@ -517,7 +526,7 @@ const githubReleasePublished = async () => {
 
   const latest = JSON.parse(gh(['api', `repos/${REPO}/releases/latest`]));
   assert.equal(latest.tag_name, tag, 'GitHub latest update feed does not point at this release');
-  console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all 11 verified assets, tag ${tag} resolves to ${commit}, and it is the latest update feed`);
+  console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all ${expected.size} verified assets${goPublished.length ? ' (with the Go build)' : ''}, tag ${tag} resolves to ${commit}, and it is the latest update feed`);
 }
 const cratesPublished = async () => {
   for (const crate of CRATES) {

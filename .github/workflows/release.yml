@@ -921,6 +921,162 @@ jobs:
             brokk-mjolnir-*.zip.sha256
           if-no-files-found: error
 
+  # The Go build of Mjolnir is published for Linux beside the Rust archives,
+  # as brokk-mjolnir-go-<tag>-linux-<goarch>.tar.gz: names without a Rust
+  # target triple, so no Rust updater or install.sh ever takes one. It never
+  # decides the release. publish-npm.yml publishes only after a successful
+  # run, so every step of these two jobs continues on error, the jobs succeed
+  # whatever happens to the Go build, and check-go-linux reports a failure as
+  # an error annotation that names it; the release then leaves the Go
+  # archives out, and Go installs keep their version until a release carries
+  # the Go build again. Step timeouts keep a hung Go step from holding the
+  # release, which waits for check-go-linux. A backfill publishes what its
+  # tag has and builds no Go archives.
+  build-go-linux:
+    name: Build the Go build for Linux
+    needs: [verify-version, release-notices]
+    if: >-
+      !cancelled() && !inputs.backfill_tag && needs.release-notices.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.package.outcome == 'success' && steps.upload.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v6
+        continue-on-error: true
+        with:
+          ref: ${{ needs.verify-version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        continue-on-error: true
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            go/voice-worker/go.sum
+      - uses: actions/setup-node@v6
+        continue-on-error: true
+        with:
+          node-version: 24
+      - name: Download generated notices
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notices
+          path: release-notices
+      # The arm64 dictation helper is the one cgo build; everything else is
+      # pure Go and cross-compiles without a C toolchain. The timeout is twice
+      # what go.yml gives its build, vet and four cross-compiles (30 minutes),
+      # for about twice the builds.
+      - name: Package the Go archives
+        id: package
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --assume-yes gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          go/scripts/package-linux-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --notices release-notices --out go-release
+      # Not archive-*: the release and npm jobs download every archive-*
+      # artifact, and only check-go-linux decides whether these are published.
+      - name: Upload archives
+        id: upload
+        if: steps.package.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-linux-archives
+          path: |
+            go-release/brokk-mjolnir-go-*.tar.gz
+            go-release/brokk-mjolnir-go-*.tar.gz.sha256
+          if-no-files-found: error
+
+  # A person switches builds in Settings, and the other build of the same
+  # release takes over the daemon and the running sessions. The Go build is
+  # published only when the tag's two x86_64 archives do that on one store,
+  # from Rust to Go and back.
+  check-go-linux:
+    name: Check the switch between the Rust and Go builds
+    needs: [verify-version, build-go-linux, package-x86_64-unknown-linux-gnu]
+    if: >-
+      !cancelled() && !inputs.backfill_tag
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.verdict.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        continue-on-error: true
+        with:
+          ref: ${{ needs.verify-version.outputs.commit }}
+          persist-credentials: false
+      - name: Download the Go archives
+        id: go
+        if: needs.build-go-linux.outputs.built == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: go-linux-archives
+          path: switch
+      - name: Download the Rust archive
+        id: rust
+        if: steps.go.outcome == 'success' && needs.package-x86_64-unknown-linux-gnu.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: archive-x86_64-unknown-linux-gnu
+          path: switch
+      # Two worker swaps, each of which the daemon bounds by its own
+      # WORKER_UPGRADE_TIMEOUT of 15 minutes (mj-daemon/src/worker_upgrade.rs),
+      # and the rest of the check, which takes under a minute locally.
+      - name: Hand one store from Rust to Go and back
+        id: switch
+        if: steps.rust.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 35
+        working-directory: switch
+        env:
+          MJ_RELIABILITY_ARTIFACTS: ${{ runner.temp }}/switch-artifacts
+        run: |
+          sha256sum -c brokk-mjolnir-*.sha256
+          tar xzf "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz"
+          tar xzf "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64.tar.gz"
+          python3 ../tests/e2e/implementation_switch.py \
+            --rust "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu" \
+            --go "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64"
+      - name: Keep the switch check's artifacts
+        if: steps.switch.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-switch-check
+          path: ${{ runner.temp }}/switch-artifacts
+          if-no-files-found: ignore
+      - name: Decide whether the Go build is published
+        id: verdict
+        continue-on-error: true
+        env:
+          BUILD: ${{ needs.build-go-linux.result }}
+          BUILT: ${{ needs.build-go-linux.outputs.built }}
+          DOWNLOAD: ${{ steps.go.outcome }}/${{ steps.rust.outcome }}
+          SWITCH: ${{ steps.switch.outcome }}
+        run: |
+          if [ "$SWITCH" = success ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "The Go build of $RELEASE_TAG passed its checks and is published for Linux." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$BUILT" != true ]; then
+            reason="the Go build did not build or package (build-go-linux: $BUILD; see its log)"
+          elif [ "$DOWNLOAD" != success/success ]; then
+            reason="the archives for the switch check could not be downloaded ($DOWNLOAD)"
+          else
+            reason="the switch between the Rust and Go builds failed (see this job's log and the go-switch-check artifact)"
+          fi
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          echo "::error title=Go build not published::$RELEASE_TAG leaves the Go build out: $reason. Go installs keep their version."
+          echo "$RELEASE_TAG leaves the Go build out: $reason." >> "$GITHUB_STEP_SUMMARY"
+
 
   # Preflight packages the exact crate and npm deliverables against the
   # proposed tag. Public release jobs continue to use publish.yml and
@@ -1010,7 +1166,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [ci, verify-version, import, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc, package-crates, package-npm, publish-daemon-image]
+    needs: [ci, verify-version, import, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc, package-crates, package-npm, check-go-linux, publish-daemon-image]
     # A normal release needs CI, its image and every archive. A backfill skips
     # CI and every part that already exists, but each archive it planned must
     # have been packaged.
@@ -1058,6 +1214,14 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      # Only a Go build that passed check-go-linux is published.
+      - name: Download the Go archives
+        if: needs.verify-version.outputs.publish_release == 'true' && needs.check-go-linux.outputs.publish == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: go-linux-archives
+          path: artifacts
+
       # The release binaries name daemon:<version>; publish the digest of the
       # multi-arch manifest list beside them so a host can pin the exact image.
       - name: Stage the release image reference
@@ -1095,6 +1259,7 @@ jobs:
         if: needs.verify-version.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GO_PUBLISHED: ${{ needs.check-go-linux.outputs.publish }}
         run: |
           set -euo pipefail
           mkdir uploaded-assets
@@ -1102,7 +1267,13 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --dir uploaded-assets \
             --pattern '*'
-          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq 11
+          # Five Rust archives and their sidecars, the image pointer, and the
+          # two Go archives and their sidecars when the Go build is published.
+          expected=11
+          if [ "$GO_PUBLISHED" = true ]; then
+            expected=15
+          fi
+          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq "$expected"
           for expected in daemon-image.txt artifacts/*; do
             name="$(basename "$expected")"
             test -f "uploaded-assets/$name"
