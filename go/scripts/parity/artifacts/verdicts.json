@@ -458,14 +458,14 @@
             [
               {
                 "expression": "SUSPEND_CONSENT_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "SuspendConsentProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -509,14 +509,14 @@
             [
               {
                 "expression": "SUPERVISORS_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "SupervisorsProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -526,14 +526,14 @@
             [
               {
                 "expression": "ORCHESTRATORS_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "OrchestratorsProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -543,7 +543,7 @@
             [
               {
                 "expression": "PRE_HTTP_SESSION_ACTIONS_PROTOCOL + 7",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               },
               {
@@ -560,7 +560,7 @@
             [
               {
                 "expression": "preHTTPSessionActionsProtocol + 7",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               },
               {
@@ -575,14 +575,14 @@
             [
               {
                 "expression": "SUSPEND_ONLY_CHECKPOINT_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "SuspendOnlyCheckpointProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -847,14 +847,14 @@
             [
               {
                 "expression": "RUNTIME_HOST_CAPACITY_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "RuntimeHostCapacityProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -864,14 +864,14 @@
             [
               {
                 "expression": "TOOL_PERMISSION_CALL_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "ToolPermissionCallProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -881,14 +881,14 @@
             [
               {
                 "expression": "RUNTIME_SHELL_INTERRUPT_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "RuntimeShellInterruptProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -898,14 +898,14 @@
             [
               {
                 "expression": "RUNTIME_AVAILABILITY_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "RuntimeAvailabilityProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -915,14 +915,14 @@
             [
               {
                 "expression": "RUNTIME_SESSION_MATERIALIZED_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "RuntimeSessionMaterializedProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -932,14 +932,14 @@
             [
               {
                 "expression": "RUNTIME_SESSION_VERDICTS_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "RuntimeSessionVerdictsProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -1005,14 +1005,14 @@
             [
               {
                 "expression": "MOVE_ORIGIN_DELTA_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "MoveOriginDeltaProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -1022,14 +1022,14 @@
             [
               {
                 "expression": "RUNTIME_REVIEW_IDENTITY_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "RuntimeReviewIdentityProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -1056,14 +1056,14 @@
             [
               {
                 "expression": "QUIESCENT_ADOPTION_PROTOCOL + 1",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "QuiescentAdoptionProtocol + 1",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -1089,13 +1089,8 @@
             ],
             [
               {
-                "expression": "core.PackageVersion",
-                "file_sha256": "053854f4535c67b448e9eeb52b06008d90623c4b1c12eef2476ba5c7e8a7c521",
-                "path": "go/internal/cli/root.go"
-              },
-              {
                 "expression": "1",
-                "file_sha256": "68043835292f353e0ec9fb85065d095eeaf11fc8405b79848541329573780600",
+                "file_sha256": "5cbba984e8dea98e89b19708b35ed0e7dbc113d711126fe7c95932b523e7c548",
                 "path": "go/internal/transcript/handoff.go"
               }
             ]
@@ -1141,14 +1136,14 @@
             [
               {
                 "expression": "109",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "109",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -1233,7 +1228,7 @@
             [
               {
                 "expression": "2",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1250,7 +1245,7 @@
             [
               {
                 "expression": "7",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1267,7 +1262,7 @@
             [
               {
                 "expression": "4",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1284,7 +1279,7 @@
             [
               {
                 "expression": "8",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1301,7 +1296,7 @@
             [
               {
                 "expression": "6",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1318,7 +1313,7 @@
             [
               {
                 "expression": "5",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1335,7 +1330,7 @@
             [
               {
                 "expression": "11",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1352,7 +1347,7 @@
             [
               {
                 "expression": "13",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1369,7 +1364,7 @@
             [
               {
                 "expression": "9",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1386,7 +1381,7 @@
             [
               {
                 "expression": "15",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1403,7 +1398,7 @@
             [
               {
                 "expression": "12",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1420,7 +1415,7 @@
             [
               {
                 "expression": "14",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1437,7 +1432,7 @@
             [
               {
                 "expression": "16",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1454,7 +1449,7 @@
             [
               {
                 "expression": "17",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1471,7 +1466,7 @@
             [
               {
                 "expression": "10",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1488,7 +1483,7 @@
             [
               {
                 "expression": "3",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1505,7 +1500,7 @@
             [
               {
                 "expression": "18",
-                "file_sha256": "7424e527f34293bf300608328566ce5a0a1c4393d6c4382bc65ed49886d33b07",
+                "file_sha256": "67892bc57481d056197ee74f8fe47f7b5959624994cd0b7f80557575cc4c68fa",
                 "path": "go/internal/core/archive.go"
               }
             ]
@@ -1828,7 +1823,7 @@
             [
               {
                 "expression": "\"2022-11-28\"",
-                "file_sha256": "62b44c65e723459e4b64090f563ffdb0d3ee1d522aeb664efd713f4e02c6dadc",
+                "file_sha256": "d157da0cc6e6c466d8f3d3d1bf4d16f02ad31625834f12deaeb4545429aa4b93",
                 "path": "go/internal/sessionruntime/github_app.go"
               }
             ]
@@ -3640,14 +3635,14 @@
             [
               {
                 "expression": "110",
-                "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+                "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
                 "path": "mj-client/src/daemon.rs"
               }
             ],
             [
               {
                 "expression": "110",
-                "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+                "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
                 "path": "go/internal/client/daemon.go"
               }
             ]
@@ -3674,14 +3669,14 @@
             [
               {
                 "expression": "\"vX.Y.Z\"",
-                "file_sha256": "4459958192de53991be511da779f581d1eeb980ef179de3285e44b5cdb75ba6b",
+                "file_sha256": "94759af33405f6c8bb9b65732a6ae9bae861fd1ad0c3d9f2eca89ff350a835d7",
                 "path": "mj-tui/src/lib.rs"
               }
             ],
             [
               {
                 "expression": "\"vX.Y.Z\"",
-                "file_sha256": "9c07fff31e022f1b1ba6947ed653b7a5e6bcd8de5786dda483775521c7442b65",
+                "file_sha256": "d7b59f6b4a2f192d04e1b80128b8472722589696cb8fc494a4e49daf6e5f162c",
                 "path": "go/internal/tui/lib.go"
               }
             ]
@@ -4472,14 +4467,14 @@
         "go": [
           {
             "expression": "SuspendConsentProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "SUSPEND_CONSENT_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -4544,14 +4539,14 @@
         "go": [
           {
             "expression": "SupervisorsProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "SUPERVISORS_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -4568,14 +4563,14 @@
         "go": [
           {
             "expression": "OrchestratorsProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "ORCHESTRATORS_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -4585,14 +4580,14 @@
     },
     "constant:PROTOCOL_VERSION": {
       "consequence": "No value divergence was identified for this declaration pair.",
-      "evidence": "**PROTOCOL_VERSION — same effective value (syntax differs):** Rust `mj-controller/src/migrate/protocol.rs` = `1`, `mj-client/src/daemon.rs` = `PRE_HTTP_SESSION_ACTIONS_PROTOCOL + 7`, `mj-microvm/src/protocol.rs` = `1`; Go `go/internal/controller/migrate_protocol.go` = `1`, `go/internal/client/daemon.go` = `preHTTPSessionActionsProtocol + 7`. Verified equivalent in the paired source contexts after resolving aliases, comments, duration units, raw-string delimiters and numeric separators; no compatibility consequence.",
+      "evidence": "**PROTOCOL_VERSION — same effective value (syntax differs):** Rust `mj-controller/src/migrate/protocol.rs` = `1`, `mj-client/src/daemon.rs` = `PRE_HTTP_SESSION_ACTIONS_PROTOCOL + 7`, `mj-microvm/src/protocol.rs` = `1`; Go `go/internal/controller/migrate_protocol.go` = `1`, `go/internal/client/daemon.go` = `preHTTPSessionActionsProtocol + 7`. Verified equivalent in the paired source contexts after resolving aliases, comments, duration units, raw-string delimiters and numeric separators; no compatibility consequence. Re-read at Rust b788a94f9: the daemon protocol chain of `mj-client/src/daemon.rs` and `go/internal/client/daemon.go` resolves to the same 16 values, ALERT_EVENTS 109 up to PROTOCOL_VERSION 130.",
       "kind": "constant-pair",
       "snapshot": {
         "evidence_watch": {},
         "go": [
           {
             "expression": "preHTTPSessionActionsProtocol + 7",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           },
           {
@@ -4604,7 +4599,7 @@
         "rust": [
           {
             "expression": "PRE_HTTP_SESSION_ACTIONS_PROTOCOL + 7",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           },
           {
@@ -4631,14 +4626,14 @@
         "go": [
           {
             "expression": "SuspendOnlyCheckpointProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "SUSPEND_ONLY_CHECKPOINT_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5015,14 +5010,14 @@
         "go": [
           {
             "expression": "RuntimeHostCapacityProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "RUNTIME_HOST_CAPACITY_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5039,14 +5034,14 @@
         "go": [
           {
             "expression": "ToolPermissionCallProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "TOOL_PERMISSION_CALL_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5063,14 +5058,14 @@
         "go": [
           {
             "expression": "RuntimeShellInterruptProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "RUNTIME_SHELL_INTERRUPT_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5087,14 +5082,14 @@
         "go": [
           {
             "expression": "RuntimeAvailabilityProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "RUNTIME_AVAILABILITY_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5111,14 +5106,14 @@
         "go": [
           {
             "expression": "RuntimeSessionMaterializedProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "RUNTIME_SESSION_MATERIALIZED_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5135,14 +5130,14 @@
         "go": [
           {
             "expression": "RuntimeSessionVerdictsProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "RUNTIME_SESSION_VERDICTS_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5236,14 +5231,14 @@
         "go": [
           {
             "expression": "MoveOriginDeltaProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "MOVE_ORIGIN_DELTA_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5260,14 +5255,14 @@
         "go": [
           {
             "expression": "RuntimeReviewIdentityProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "RUNTIME_REVIEW_IDENTITY_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5308,14 +5303,14 @@
         "go": [
           {
             "expression": "QuiescentAdoptionProtocol + 1",
-            "file_sha256": "0fd392dab380d13fa8cc96be4181f31a28893ce764e5de1cd66f3a2bc47f1147",
+            "file_sha256": "a6c6d969c462bf813116662eabc3758fc5e708df15ff166be6e967be0dfd4a2b",
             "path": "go/internal/client/daemon.go"
           }
         ],
         "rust": [
           {
             "expression": "QUIESCENT_ADOPTION_PROTOCOL + 1",
-            "file_sha256": "193285ceb6953895f4ed6b65cdeb30d2996b79ed5f8f7dcf6a82757f60c5a940",
+            "file_sha256": "78a19b91c5a26799bf3343758e416c2a673b85ad41f52ec9c0903ec7349da7bc",
             "path": "mj-client/src/daemon.rs"
           }
         ]
@@ -5325,19 +5320,14 @@
     },
     "constant:VERSION": {
       "consequence": "No format-version compatibility drift was identified; package version is a separate value.",
-      "evidence": "**VERSION — same-name grouping contains unrelated declarations:** Rust `mj-core/src/worker_launch.rs` `WorkerOwnership::VERSION = 3` matches Go `go/internal/core/worker_launch.go` `WorkerOwnershipVersion = 3`; Rust `mj-transcript/src/handoff.rs` `VERSION = 1` matches Go `go/internal/transcript/handoff.go` `version = 1`; Rust `mj-store/src/database/tool_details.rs` `VERSION = 1` matches Go `go/internal/store/database_tool_details.go` `toolDetailsVersion = 1`. Go `go/internal/cli/root.go` `Version = core.PackageVersion` is the package version, equal to Rust workspace `Cargo.toml` version `3.1.0`, not a counterpart of those format versions. No compatibility consequence.",
+      "evidence": "**VERSION — same-name grouping contains unrelated declarations:** Rust `mj-core/src/worker_launch.rs` `WorkerOwnership::VERSION = 3` matches Go `go/internal/core/worker_launch.go` `WorkerOwnershipVersion = 3`; Rust `mj-transcript/src/handoff.rs` `VERSION = 1` matches Go `go/internal/transcript/handoff.go` `version = 1`; Rust `mj-store/src/database/tool_details.rs` `VERSION = 1` matches Go `go/internal/store/database_tool_details.go` `toolDetailsVersion = 1`. Go `go/internal/cli/root.go:18` `Version` is no longer a constant in this grouping: since 4f9232e64 it is the variable `core.RunningVersion()`, the release and the build (`3.1.0 (go)`), as Rust's `Implementation::running_version()` is `3.1.0 (rust)`. No compatibility consequence.",
       "kind": "constant-pair",
       "snapshot": {
         "evidence_watch": {},
         "go": [
           {
-            "expression": "core.PackageVersion",
-            "file_sha256": "053854f4535c67b448e9eeb52b06008d90623c4b1c12eef2476ba5c7e8a7c521",
-            "path": "go/internal/cli/root.go"
-          },
-          {
             "expression": "1",
-            "file_sha256": "68043835292f353e0ec9fb85065d095eeaf11fc8405b79848541329573780600",
+            "file_sha256": "5cbba984e8dea98e89b19708b35ed0e7dbc113d711126fe7c95932b523e7c548",
             "path": "go/internal/transcript/handoff.go"
           }
         ],
@@ -5657,7 +5647,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/config_harness.go": "2f4878644304cad3b170c495ec90473ef342e8b43f526d5cfa2a5a5443a7a6cf"
+          "go/internal/core/config_harness.go": "e512c23baa7f2323277b9a6959b71c001daf6b3075d39a53ef394c46728a5816"
         },
         "go_embedded_copies": [
           "go/internal/core/assets/opencode-provider-environment.txt"
@@ -5685,7 +5675,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/guardian.go": "ce4a2bd55201b6b1967ee392b8d569c102608bcc1c1a0e8c3d97d103d6882ac0"
+          "go/internal/core/guardian.go": "5bfe80e0713b07dcb1452a02816d55bc72afb8b288f05e12e10a33d4607a45a9"
         },
         "go_embedded_copies": [
           "go/internal/core/data/guardian/policy.md"
@@ -5711,7 +5701,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/guardian.go": "ce4a2bd55201b6b1967ee392b8d569c102608bcc1c1a0e8c3d97d103d6882ac0"
+          "go/internal/core/guardian.go": "5bfe80e0713b07dcb1452a02816d55bc72afb8b288f05e12e10a33d4607a45a9"
         },
         "go_embedded_copies": [
           "go/internal/core/data/guardian/policy_template.md"
@@ -5812,11 +5802,11 @@
     },
     "embed:mj-core/src/skills/managed.rs::../../assets/skills/mj/SKILL.md": {
       "consequence": "The embedded runtime or test data matches now; changed source bytes or embed wiring make the item STALE.",
-      "evidence": "Rust `mj-core/src/skills/managed.rs` embeds `mj-core/assets/skills/mj/SKILL.md` (SHA-256 68967fc5b9dac26374626e19d1a5b640d8512e922ccf7a2fa321e22291d317db); identical Go embedded file(s): go/internal/core/assets/skills/mj/SKILL.md; Go embed source(s): go/internal/core/skills_managed.go.",
+      "evidence": "Rust `mj-core/src/skills/managed.rs` embeds `mj-core/assets/skills/mj/SKILL.md` (SHA-256 6f3800f032dcda33b3c860fe0dc54cf90dd1566d1f0c2da97c4653ba04c68b66); identical Go embedded file(s): go/internal/core/assets/skills/mj/SKILL.md; Go embed source(s): go/internal/core/skills_managed.go.",
       "kind": "embed",
       "snapshot": {
         "asset": "mj-core/assets/skills/mj/SKILL.md",
-        "asset_sha256": "68967fc5b9dac26374626e19d1a5b640d8512e922ccf7a2fa321e22291d317db",
+        "asset_sha256": "6f3800f032dcda33b3c860fe0dc54cf90dd1566d1f0c2da97c4653ba04c68b66",
         "evidence_watch": {
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
@@ -17971,14 +17961,14 @@
     },
     "fixture:mj-tui/tests/golden/dashboard-layout-render.txt": {
       "consequence": "Fixture bytes are available under go/.",
-      "evidence": "SHA-256 f2ad2809e3e5a6b4cae6d4f7d87833d7a15b23fe6e7e4251ea6589c8a183b431 matches Go file(s): go/internal/tui/testdata/tests/golden/dashboard-layout-render.txt.",
+      "evidence": "SHA-256 5d41202a85af7a3a156cc45b7c3fad5062a96079ae2d039def2af96d60a5b770 matches Go file(s): go/internal/tui/testdata/tests/golden/dashboard-layout-render.txt.",
       "kind": "artifact",
       "snapshot": {
         "evidence_watch": {},
         "exact_go_copies": [
           "go/internal/tui/testdata/tests/golden/dashboard-layout-render.txt"
         ],
-        "rust_sha256": "f2ad2809e3e5a6b4cae6d4f7d87833d7a15b23fe6e7e4251ea6589c8a183b431",
+        "rust_sha256": "5d41202a85af7a3a156cc45b7c3fad5062a96079ae2d039def2af96d60a5b770",
         "same_name_go_candidates": []
       },
       "verdict": "Byte-identical Go copy recorded.",
@@ -19456,7 +19446,7 @@
       "snapshot": {
         "evidence_watch": {},
         "go_embed_sources": {
-          "go/internal/core/config_harness.go": "2f4878644304cad3b170c495ec90473ef342e8b43f526d5cfa2a5a5443a7a6cf",
+          "go/internal/core/config_harness.go": "e512c23baa7f2323277b9a6959b71c001daf6b3075d39a53ef394c46728a5816",
           "go/internal/core/session_instructions.go": "c93a3bb0f62eaa1509107e4b06fbeaebdcd56c17302cef3cf0e49a2cdd798cbe",
           "go/internal/core/session_keep.go": "ff52dbd77442e6f3996ba23f9dc0c237512899b91ace6d8b7e2d7968675f968f",
           "go/internal/core/skills_managed.go": "a1f9d3a8babf6d90fc9631afe4dc68e00017b57c212f0eb670579439f6ed61fc",
@@ -19468,7 +19458,7 @@
           "opencode-provider-environment.txt": "e08c06aafff09db4c215515a2ad363418a1d25d70ad845aa51aedf22ef667474",
           "orchestrator-delegation.md": "5e385635f5b2e340233f25e54978642b132dcb6ffc5213efbe759e15782e5d3f",
           "session-state.md": "a7ee28d012f9e3a7bfdc5d7e0b6af81832b4176d81c967b68ee2a6af822bfe71",
-          "skills/mj/SKILL.md": "68967fc5b9dac26374626e19d1a5b640d8512e922ccf7a2fa321e22291d317db",
+          "skills/mj/SKILL.md": "6f3800f032dcda33b3c860fe0dc54cf90dd1566d1f0c2da97c4653ba04c68b66",
           "skills/mj/references/configuration.md": "ff8076778dd5290f6758fd7467a52f012885061dd53fd529562c83924412301a",
           "subagent-delegation.md": "ce16f4dc463cf95475fde2c25ff423bd5d9958361c9f800fc5fb133456fe436c"
         },
@@ -19478,7 +19468,7 @@
           "opencode-provider-environment.txt": "e08c06aafff09db4c215515a2ad363418a1d25d70ad845aa51aedf22ef667474",
           "orchestrator-delegation.md": "5e385635f5b2e340233f25e54978642b132dcb6ffc5213efbe759e15782e5d3f",
           "session-state.md": "a7ee28d012f9e3a7bfdc5d7e0b6af81832b4176d81c967b68ee2a6af822bfe71",
-          "skills/mj/SKILL.md": "68967fc5b9dac26374626e19d1a5b640d8512e922ccf7a2fa321e22291d317db",
+          "skills/mj/SKILL.md": "6f3800f032dcda33b3c860fe0dc54cf90dd1566d1f0c2da97c4653ba04c68b66",
           "skills/mj/references/configuration.md": "ff8076778dd5290f6758fd7467a52f012885061dd53fd529562c83924412301a",
           "subagent-delegation.md": "ce16f4dc463cf95475fde2c25ff423bd5d9958361c9f800fc5fb133456fe436c"
         },
