@@ -142,7 +142,10 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 	}{{commandID, step}}, nil, context.Background())
 }
 
-func configureStartup(ctx context.Context, handle *client.SessionHandle, commandID string, key string, value string, optional bool) (uint64, bool, error) {
+// configureStartup applies one startup configuration step. delivering says an
+// earlier round already handed commandID to the worker, whose reply may have
+// been lost after it applied the setting.
+func configureStartup(ctx context.Context, handle *client.SessionHandle, commandID string, key string, value string, optional bool, delivering bool) (uint64, bool, error) {
 	viewHandle := handle.Clone()
 	deadline := time.Now().Add(core.NativeSessionStartupTimeout)
 	for {
@@ -161,6 +164,25 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 			return 0, false, err
 		}
 	}
+	if delivering {
+		// The worker's result for this command id decides an earlier round:
+		// resubmitting after the worker pruned that receipt would apply this
+		// value again over a newer selection.
+		rejection, done, err := recordedConfigurationResult(ctx, handle, commandID)
+		switch {
+		// A stopping daemon is no answer: Rust drops the future instead.
+		case err != nil && optional && ctx.Err() == nil:
+			slog.Warn("optional startup configuration could not be reconciled", "key", key, "value", value, "error", err)
+			return 0, false, nil
+		case err != nil:
+			return 0, false, err
+		case done:
+			if reason, rejected := settleConfigurationResult(handle.SessionID(), rejection, optional, key, value); rejected {
+				return 0, false, &startupRejected{Value: reason}
+			}
+			return 0, false, nil
+		}
+	}
 	snapshot := handle.View().Snapshot
 	if snapshot == nil {
 		return 0, false, errors.New("session configuration is unavailable")
@@ -172,7 +194,10 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 			break
 		}
 	}
-	if !offered {
+	// Only a first delivery is refused here; a delivering retry the worker
+	// has not settled goes back to the worker, which may have queued it
+	// before the offered values changed.
+	if !offered && !delivering {
 		if optional {
 			return 0, false, nil
 		}
@@ -187,7 +212,40 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	case optional:
 		slog.Warn("optional startup configuration was rejected", "key", key, "value", value, "error", err)
 		return 0, false, nil
+	case errors.Is(err, client.DeliveryUnconfirmed{}):
+		// A lost acknowledgement is no refusal: the step stays delivering and
+		// the next round settles it from the worker's result.
+		return 0, false, err
 	default:
 		return 0, false, &startupRejected{Value: errorChainText(err)}
 	}
+}
+
+// settleConfigurationResult is what the worker's result for a startup setting
+// decides. Applied (rejection nil), or an optional setting the worker
+// rejected, settles the step; a required setting it rejected fails the
+// startup with the worker's reason.
+func settleConfigurationResult(sessionID string, rejection *string, optional bool, key, value string) (reason string, rejected bool) {
+	switch {
+	case rejection == nil:
+		return "", false
+	case optional:
+		slog.Warn("optional startup configuration was rejected",
+			"session_id", sessionID, "key", key, "value", value, "error", *rejection)
+		return "", false
+	default:
+		return *rejection, true
+	}
+}
+
+// recordedConfigurationResult is the worker's projected result for commandID,
+// synchronizing once when none has been projected yet.
+func recordedConfigurationResult(ctx context.Context, handle *client.SessionHandle, commandID string) (*string, bool, error) {
+	if rejection, done, err := handle.ConfigResult(ctx, commandID); err != nil || done {
+		return rejection, done, err
+	}
+	if err := handle.SyncNow(ctx); err != nil {
+		return nil, false, err
+	}
+	return handle.ConfigResult(ctx, commandID)
 }
