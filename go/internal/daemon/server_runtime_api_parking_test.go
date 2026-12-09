@@ -2,13 +2,16 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // parkingTestExports is the stateful ParkingExports fixture shared by the
@@ -69,7 +72,7 @@ func (e *parkingTestExports) ChildParkSnapshot(id string) (core.SessionRecord, c
 func (e *parkingTestExports) UnparkSubagent(_ context.Context, id string) error {
 	e.unparks.Add(1)
 	if e.deferUnpark.Swap(false) {
-		return errors.New("a daemon upgrade handoff is waiting")
+		return core.RefusalPrecondition("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)
 	}
 	if e.unparkFailure != nil {
 		return e.unparkFailure
@@ -127,3 +130,107 @@ func (c parkingViewControl) Session(_ context.Context, id string) (client.Sessio
 	}
 	return client.NewSessionHandle(&parkingViewSession{id: id, view: c.view}), nil
 }
+
+func (e *parkingTestExports) QueueStartupSessionMessage(_ context.Context, id string, message queuedSessionMessage) error {
+	commandID, step := sessionMessageStartupStep(&message)
+	encoded, err := json.Marshal(step)
+	if err != nil {
+		return err
+	}
+	_, err = store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: id, CommandID: commandID, StepJSON: string(encoded), Phase: "pending"}})
+	return err
+}
+
+type parkingSubmission struct {
+	commandID string
+	command   core.RelayCommand
+}
+type parkingScript struct {
+	mu             sync.Mutex
+	failures       []bool
+	onFailure      func()
+	reservedSyncs  atomic.Int64
+	connectedAfter time.Time
+	submitted      *core.Unbounded[parkingSubmission]
+}
+type parkingScriptedSession struct {
+	parkingViewSession
+	script  *parkingScript
+	ordinal uint64
+}
+
+func (s *parkingScriptedSession) CloneBox() client.SessionHandleBackend { copy := *s; return &copy }
+func (s *parkingScriptedSession) View() client.ManagedSessionView {
+	view := s.view
+	if !s.script.connectedAfter.IsZero() && time.Now().Before(s.script.connectedAfter) {
+		view.Connected = false
+	}
+	return view
+}
+func (s *parkingScriptedSession) HasChanged() (bool, error) { return false, nil }
+func (s *parkingScriptedSession) Changed(ctx context.Context) (client.ManagedSessionView, error) {
+	<-ctx.Done()
+	return client.ManagedSessionView{}, ctx.Err()
+}
+func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, command core.RelayCommand) (client.PendingRelaySubmit, error) {
+	s.script.mu.Lock()
+	var failure *bool
+	if len(s.script.failures) > 0 {
+		v := s.script.failures[0]
+		failure = &v
+		s.script.failures = s.script.failures[1:]
+	}
+	s.script.mu.Unlock()
+	if failure != nil {
+		if s.script.onFailure != nil {
+			s.script.onFailure()
+		}
+		return client.NewPendingRelaySubmit(func(context.Context) (uint64, error) {
+			err := errors.New("session target is changing")
+			if *failure {
+				return 0, errors.Join(client.DeliveryUnconfirmed{}, err)
+			}
+			return 0, err
+		}), nil
+	}
+	if err := s.script.submitted.Send(parkingSubmission{commandID: id, command: command}); err != nil {
+		return client.PendingRelaySubmit{}, err
+	}
+	return client.NewPendingRelaySubmit(func(context.Context) (uint64, error) { return s.ordinal, nil }), nil
+}
+func (s *parkingScriptedSession) EnqueueSync(context.Context) (client.PendingRelaySync, error) {
+	refused := false
+	for {
+		n := s.script.reservedSyncs.Load()
+		if n == 0 {
+			break
+		}
+		if s.script.reservedSyncs.CompareAndSwap(n, n-1) {
+			refused = true
+			break
+		}
+	}
+	return client.NewPendingRelaySync(func(context.Context) error {
+		if refused {
+			return errors.New("session is reserved for a lifecycle operation")
+		}
+		return nil
+	}), nil
+}
+func (s *parkingScriptedSession) RespondElicitation(context.Context, string, core.ElicitationResponse) error {
+	return nil
+}
+func (s *parkingScriptedSession) StopBackgroundTask(context.Context, string) error { return nil }
+func (s *parkingScriptedSession) Reviewer(context.Context, *string, client.ReviewerAction) (client.ReviewerOutcome, error) {
+	return nil, errors.New("no reviewer in this fake")
+}
+
+type parkingScriptedControl struct{ session *parkingScriptedSession }
+
+func (c parkingScriptedControl) Session(_ context.Context, id string) (client.SessionHandle, error) {
+	if c.session.id != id {
+		return client.SessionHandle{}, errors.New("unknown session")
+	}
+	return client.NewSessionHandle(c.session), nil
+}
+func (e *parkingTestExports) DismissStartupStatus(context.Context, string, *string) error { return nil }
