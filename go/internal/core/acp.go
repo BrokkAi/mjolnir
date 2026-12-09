@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // PlanReviewIDPrefix is the identity prefix every normalized plan decision
@@ -1760,16 +1761,8 @@ func agentDecodeStrict(data []byte, v any) error {
 // agentRequireFields refuses a JSON object that lacks one of names, with
 // serde's "missing field" error. A non-object is left to the decoder.
 func agentRequireFields(data []byte, names ...string) error {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) != nil {
-		return nil
-	}
-	for _, name := range names {
-		if _, ok := members[name]; !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	return nil
+	_, err := serdejson.Check(data, nil, serdejson.Options{Required: names, LenientNonObject: true})
+	return err
 }
 
 // agentDecodeInto decodes data as the variant T of the sealed interface I.

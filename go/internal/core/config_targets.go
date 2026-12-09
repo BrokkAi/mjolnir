@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // ContainerGpus is the GPUs a container is given: all of them, or the named
@@ -1795,16 +1797,7 @@ func validateEnvironment(owner string, environment Environment) error {
 
 // requireFields is serde's missing-field check for required members.
 func requireFields(data []byte, names ...string) error {
-	fields, err := decodeObject(data)
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		if _, ok := fields[name]; !ok {
-			return missingField(name)
-		}
-	}
-	return nil
+	return serdejson.RequireFields(data, names...)
 }
 
 // serdeTag is the string value of an internally tagged enum's tag member.
