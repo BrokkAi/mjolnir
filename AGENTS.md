@@ -45,11 +45,40 @@ label to any issue you begin working on to avoid overlapping work. Remove the
 label if you stand down without resolving the issue. Avoid working on
 tasks assigned to other people unless explicitly directed to do so.
 
-# Go port
+# The Go build is the product
 
-Only work on go/ if you are explicitly instructed to do so.
-When authorized, build runnable `go/bin/mj` and `go/bin/mj-worker` binaries with `go/scripts/build.sh` (which defaults to fast dev flags `-gcflags="all=-N -l -dwarf=false" -ldflags="-w"` + `GOGC=400` and embeds the required worker stamp), and use `go/scripts/go-dev` for fast `go test` and compile checks (~40–55% less CPU, sharing `GOCACHE` with dev `build.sh`; it does not stamp runnable `mj-worker` binaries).
+Mjolnir is released as the Go build under `go/` on every platform (owner
+decision, 2026-12-09; `.agents/plans/go-only-releases.md` tracks the release
+workflows). Make every behaviour change in `go/`.
+
+The Rust workspace at the repository root is no longer released. Do not port a
+Go change to it, and do not treat it as the specification for new work. Change
+Rust only when the user asks, or when `ci.yml` (the Rust check-in CI, which
+still runs) would fail otherwise. Files both builds read still live under the
+Rust crates: `mj-core/assets`, `mj-harness-install/assets`, `mj-accounts/assets`
+and `mj-server/src/web/dist`. Edit them there and copy them into `go/` with
+`go/scripts/sync-assets.sh`; the asset tests fail while the copies differ.
+
+Build runnable `go/bin/mj` and `go/bin/mj-worker` binaries with `go/scripts/build.sh` (which defaults to fast dev flags `-gcflags="all=-N -l -dwarf=false" -ldflags="-w"` + `GOGC=400` and embeds the required worker stamp), and use `go/scripts/go-dev` for fast `go test`, `go vet` and compile checks (~40–55% less CPU, sharing `GOCACHE` with dev `build.sh`; it does not stamp runnable `mj-worker` binaries; package paths are relative to `go/`).
 Keep release/CI checks on plain `go` or `MJ_BUILD_CHANNEL=release go/scripts/build.sh`.
+
+The move from a Rust install to the Go build is one way: the Go build upgrades
+the store to a revision the Rust build refuses to open
+(`core.Implementation.CanSwitchTo`). Never add a path that takes a store or a
+daemon back to the Rust build.
+
+Every surface that names a version must say which build it is, for the client
+and for the daemon separately, because a bug report has to name both:
+`mj --version` prints `(go)` or `(rust)`, `mj daemon status` names the daemon's
+build, and the dashboard's Workspaces pane shows the client on its top border
+and the daemon in use on its bottom border (`core.RunningImplementation`,
+`client.BuildIdentity`). Keep that true when adding a surface.
+
+`go/scripts/parity/` compares the Go source with the Rust source at the commit
+in `go/RUST_TARGET`, and `go/scripts/blackbox/` compares the two builds'
+command line and HTTP API by running them. They are evidence for the port, not
+a gate on new Go work: where Go is ahead on purpose, record the difference
+there as decided rather than changing Go back.
 
 # ExecPlans
 
@@ -82,8 +111,8 @@ open work. When the work an entry describes is finished, delete the entry
 unless it carries guidance beyond the record.
 
 Keep each memory index under both startup limits: 200 lines and 25 KiB
-(`STARTUP_INDEX_LINES` and `STARTUP_INDEX_BYTES` in
-`mj-core/src/project_memory.rs`). The harness loads the index only up to
+(`StartupIndexLines` and `StartupIndexBytes` in
+`go/internal/core/project_memory.go`). The harness loads the index only up to
 whichever limit it reaches first, so entries past that point are silently
 lost. Keep index lines short and put detail in the topic files.
 
@@ -99,8 +128,9 @@ Follow `RELEASING.md` for every release. Tag the prepared commit; it need not
 be current master or merged into master, and it need not wait for branch CI.
 The release workflow runs the full CI suite on the tag and publishes only if
 it passes, so do not rerun validation locally for the release. The committed
-workspace version, internal dependency constraints, and `Cargo.lock` must match
-the tag; the release workflow checks version consistency and generates license
+workspace version, internal dependency constraints, `Cargo.lock` and Go's
+`PackageVersion` (`go/internal/core/worker_build.go`, which `cargo release`
+rewrites through `scripts/sync-go-version.sh`) must match the tag; the release workflow checks version consistency and generates license
 reports from that tagged commit instead of committing them.
 Do not add a new pre-tag checklist or repeat registry authorization audits.
 
@@ -353,7 +383,15 @@ process. Wait or kill by the real PID (from `ps -eo pid,args` excluding
 `bash -c`) or a `[x]` bracket pattern, and run kill and restart in separate
 shell calls.
 
-Unit tests are colocated in module-level `#[cfg(test)]` blocks. `mj-cli/tests/` holds the PTY termination test, and `tests/e2e/` holds the shell/expect harness.
+In Go, run child processes through `core.RunWithInput` and the `RunCapturing*`
+helpers in `go/internal/core/subprocess.go`; do not hand-roll `os/exec` pipe
+handling at call sites.
+
+Go tests sit beside the code in `_test.go` files; `go/cmd/mj` and
+`go/cmd/mj-worker` hold the tests that run the real binaries (daemon startup,
+upgrade, handoff, PTY termination), and `tests/e2e/` holds the scripts that
+drive an installed `mj`. In Rust, unit tests are colocated in module-level
+`#[cfg(test)]` blocks and `mj-cli/tests/` holds the integration tests.
 
 ## macOS and Windows CI
 
@@ -364,8 +402,10 @@ the next night's run; `-f lanes=windows` or `-f lanes=macos` runs one lane.
 
 ## Harness pins
 
-Harness versions are pinned in `mj-core/src/harness_runtime.rs`. Update the
-corresponding managed-install assets when changing a pin.
+Harness versions are pinned in `go/internal/core/harness_runtime.go`. Update
+the corresponding managed-install assets when changing a pin. The asset
+sources below stay under the Rust crate directories; after editing one, run
+`go/scripts/sync-assets.sh` so the copy under `go/` matches.
 
 - Codex, Claude, and DSH bridges: update their managed npm package files in
   `mj-harness-install/assets/harnesses/`; DSH uses
@@ -394,7 +434,7 @@ corresponding managed-install assets when changing a pin.
 - Muse: update `mj-harness-install/assets/muse/runtime.json`, which the managed
   installer uses to verify the native binary.
 - dsh-acp: update `DSH_ACP_VERSION` and
-  `pin(HarnessKind::Dsh).install_id` in `mj-core/src/harness_runtime.rs`, then
+  `pin(HarnessKind::Dsh).install_id` in `go/internal/core/harness_runtime.go`, then
   regenerate `mj-harness-install/assets/harnesses/dsh/{package.json,package-lock.json}`
   while preserving its `allowScripts` policy. Run
   `python3 tests/e2e/dsh_native_subagent_patch.py`: Mjolnir's DSH home patch
@@ -402,13 +442,17 @@ corresponding managed-install assets when changing a pin.
   still exist and still remove the root-agent identity.
 - OpenCode: regenerate `mj-core/assets/opencode-provider-environment.txt`
   with `scripts/generate-opencode-provider-environment.py` from a checkout of
-  the new tag. The test
-  `opencode_provider_environment_was_generated_from_the_pinned_opencode`
-  fails until you do.
+  the new tag, then sync the assets. The test
+  `TestOpencodeProviderEnvironmentWasGeneratedFromThePinnedOpencode`
+  (`go/internal/core`) fails until you do.
 
 ## Coding Style & Naming Conventions
 
-Use idiomatic Rust formatted by rustfmt. Prefer clear module boundaries that match the existing runtime/UI split. Name files and modules with `snake_case`; use `PascalCase` for types and enum variants, `snake_case` for functions and variables, and `SCREAMING_SNAKE_CASE` for constants. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
+Write idiomatic Go formatted by gofmt (CI fails on `gofmt -l`). A closed set of
+variants is a sealed interface marked `//sumtype:decl`, and every switch over
+one must be exhaustive (`go/scripts/sumcheck`, run in CI). Rust, where it is
+still touched, is formatted by rustfmt, with `snake_case` modules and functions,
+`PascalCase` types and `SCREAMING_SNAKE_CASE` constants. Prefer clear module boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
 ## Testing Guidelines
 
@@ -421,8 +465,10 @@ Separate instances are for short-lived testing. Stop a test instance's daemon
 daemon refreshes quotas on its own, so leftover daemons add load on shared
 logins. Run long-running work, such as campaigns, experiments and judges, on
 the main instance.
-A binary run from a Cargo target directory, test binaries included, enforces
-this: it refuses to start, replace, stop, or migrate the default instance's
+A development build enforces this: a Go binary that sits beside a
+`.mj-development-build` marker directory (`go/scripts/build.sh` writes one into
+`go/bin`), or a Rust binary run from a Cargo target directory, test binaries
+included. It refuses to start, replace, stop, or migrate the default instance's
 daemon and store. When it refuses, add `--instance` (or, in a unit test, give
 the test its own `MJ_DATA_DIR`); do not work around the refusal.
 Session shells export `MJ_CONFIG_DIR` and `MJ_DATA_DIR` for the default
@@ -436,8 +482,8 @@ to a running daemon's committed-state cache; back up first, then restart and
 verify the daemon afterward.
 Keep automated tests' existing isolated configuration and data directories.
 
-Classify every new database migration as compatible or breaking, with a short
-reason beside it. Advance the migration revision for every change; raise the
+Migrations live in `go/internal/store/database_schema.go`. Classify every new
+database migration as compatible or breaking, with a short reason beside it. Advance the migration revision for every change; raise the
 minimum compatible read/write revision only for breaking changes, in the same
 transaction. Compatibility includes older reads and writes, stored JSON and enum
 values, constraints, and preservation of new data by older updates. Additive SQL
@@ -452,25 +498,28 @@ Keep startup migrations O(1) on large tables (`materialized_transcript_items`,
 `api_events`, `native_agent_transcript`): never run a blocking full-table
 `UPDATE` or table rebuild over multi-GB blob tables during startup. Use a narrow
 sidecar table, an expression index or `VIRTUAL` generated column, or O(1) DDL
-plus a cancellable background backfill (as `backfill_tool_details` does) with
+plus a cancellable background backfill (as `BackfillToolDetailsBatch` does) with
 fallback reads for unbackfilled rows. Keep large `TEXT`/`BLOB` payload columns
 last on any new or rebuilt table, and do not append frequently indexed or
 filtered columns after a large blob column via `ALTER TABLE ADD COLUMN` (SQLite
 places trailing columns at the end of the overflow chain). Do not put evolving
-enums in SQLite `CHECK(col IN (...))` constraints; validate them in Rust instead
+enums in SQLite `CHECK(col IN (...))` constraints; validate them in code instead
 so new values never force a table rebuild. When a rebuild with
 `PRAGMA foreign_keys = OFF` is unavoidable, check integrity with
-`has_foreign_key_violation_for_tables` (scoped `PRAGMA foreign_key_check(<table>)`)
+`hasForeignKeyViolationForTables` (scoped `PRAGMA foreign_key_check(<table>)`)
 instead of unscoped `PRAGMA foreign_key_check`, and if a JSON scan is
-unavoidable, parse each row once in Rust with a streaming zero-allocation
+unavoidable, parse each row once in code with a streaming zero-allocation
 visitor rather than repeating `json_valid`/`json_extract` in SQL. See
 `.agents/docs/schema-migrations.md` for details.
 
-Plain Cargo commands build for the current host. Build a portable container
-worker explicitly with `--target x86_64-unknown-linux-musl` or
-`--target aarch64-unknown-linux-musl`.
+The Go module is pure Go (`CGO_ENABLED=0`), so `mj` and `mj-worker` build for
+another platform with `GOOS` and `GOARCH`; the Linux session worker is static
+and is named by its target triple (`mj-worker-x86_64-unknown-linux-musl`) in a
+release archive. Only the voice helper (`go/voice-worker`) needs cgo. Plain
+Cargo commands build for the current host; a portable Rust worker needs
+`--target x86_64-unknown-linux-musl` or `--target aarch64-unknown-linux-musl`.
 
-Run every `cargo test` invocation outside the restricted sandbox with elevated permissions. The suite exercises loopback TCP and Unix sockets; sandboxed runs can fail with `EPERM` or hang and do not provide a valid test result.
+Run every `go test` and `cargo test` invocation outside the restricted sandbox with elevated permissions. The suite exercises loopback TCP and Unix sockets; sandboxed runs can fail with `EPERM` or hang and do not provide a valid test result.
 
 ### Which tests to add
 
@@ -516,9 +565,9 @@ attribute or call:
 `#` in Python). Do not mark pre-merge review findings, tests written with a new
 feature, or control tests that only show a fix does not over-apply.
 
-Put Rust tests near the code under test in `#[cfg(test)] mod tests`, and
-follow the existing descriptive naming style, e.g.
-`autocomplete_updates_matches_for_prefix`. For state-machine changes, test the
+Put a test near the code under test (a `_test.go` file in the same Go package;
+`#[cfg(test)] mod tests` in Rust), and follow the existing descriptive naming
+style, e.g. `TestAutocompleteUpdatesMatchesForPrefix`. For state-machine changes, test the
 event transition or input handling directly rather than relying only on manual
 TUI checks.
 
@@ -526,32 +575,45 @@ Local validation catches failures sooner than CI; it does not need to repeat
 CI. Pick the cheapest check that would catch the failures your change can
 plausibly cause. For docs or comment changes, review the diff; no test run is
 needed. For agent-configuration changes, run applicable format or configuration
-checks. For a compile fix or rename, `cargo check -p <crate>` on the edited
-crates is enough. For a behavior change, run the tests that exercise it and
-`cargo clippy -p <crate> --all-targets -- -D warnings` on the affected crates.
+checks. For a compile fix or rename, `go/scripts/go-dev build ./...` is enough.
+For a behavior change, run the tests that exercise it
+(`go/scripts/go-dev test ./internal/<pkg> -run <filter> -count=1`), then
+`go/scripts/go-dev vet ./internal/<pkg>` and `gofmt -l` on the changed files.
+Test code must compile for macOS and Windows too: `GOOS=darwin go vet ./...`
+and `GOOS=windows go vet ./...` in `go/` (CI runs both). Do not run the whole
+module under `-race` locally; it takes over half an hour, and every leg of
+`go.yml` runs under it after the push. For a Rust change the equivalents are
+`cargo check -p <crate>` and
+`cargo clippy -p <crate> --all-targets -- -D warnings`.
 Reserve broad runs for changes to shared APIs, schemas, relay protocols, or
 persisted formats, and run the suites at that boundary, including affected
 consumers. Release work must still pass all validations in `RELEASING.md`.
 
-Run those checks on the dev profile, which is where `debug_assert!` and
+Run Rust checks on the dev profile, which is where `debug_assert!` and
 overflow checks run; the workspace's `[profile.release]` turns neither on, so a
 release test run silently drops both. The build scripts defaulting to release is
 not a reason to validate there.
 
 When work takes several rounds, such as review fixes or follow-up changes, run
 only the tests for what changed in each round: the affected modules or test
-names, with `cargo test -p <crate> <filter>`. Verify each filter actually ran
-tests (Cargo reports success on zero matches), and treat flaky tests as real
-defects to investigate rather than load noise. Keep the `-p` package selection
-consistent across focused and final runs to avoid rebuilding different feature
-graphs (`mj-worker/`'s Cargo package is `brokk-mj-worker-runtime`). Use `TZ=UTC`
-for `mj-chat` golden tests, and run all `golden` tests for dashboard layout
-changes. Regenerate `*-macos.txt` platform goldens (`assert_platform_golden`) on
-a Mac with `TZ=UTC MJ_UPDATE_GOLDEN=1 cargo test -p <crate> --lib` instead of
+names, with `go/scripts/go-dev test ./internal/<pkg> -run <filter> -count=1`
+(or `cargo test -p <crate> <filter>`). Verify each filter actually ran tests
+(Go prints `[no tests to run]` and Cargo reports success on zero matches), and
+treat flaky tests as real defects to investigate rather than load noise. A test
+that passes on CI can still depend on the shell it runs from: a session's shell
+exports `BASH_ENV`, `MJ_NO_SPLASH`, `MJ_SESSION_*` and provider API keys, and a
+host's Git may not speak English, so pin what the test reads (and `LC_ALL=C`
+for a command whose output the code matches). In Rust, keep the `-p` package
+selection consistent across focused and final runs to avoid rebuilding
+different feature graphs (`mj-worker/`'s Cargo package is
+`brokk-mj-worker-runtime`). Use `TZ=UTC` for the chat golden tests, and run all
+`Golden` tests for dashboard layout changes. Regenerate a golden with
+`TZ=UTC MJ_UPDATE_GOLDEN=1` in front of the focused test run. Regenerate
+`*-macos.txt` platform goldens (`AssertPlatformGolden`) on a Mac instead of
 hand-editing them; text replacement misses layout shifts such as `Ctrl-V` vs
-`Cmd-V` (`#1383`), and `mj-chat` macOS goldens should match their Linux
+`Cmd-V` (`#1383`), and the chat macOS goldens should match their Linux
 counterparts after `s/Ctrl-V/Cmd-V/g`. When a change alters a shared projection or wire type, also run each
-changed crate's `--lib` suite, `cargo fmt --all --check`, and (from
+changed package's tests whole, and (from
 `tests/e2e/web`) the web unit (`node --test *.unit.test.mjs`) plus
 deterministic browser (`npx playwright test --project deterministic`) suites. When a test fails, fix
 it and rerun only the failing tests; do not rerun a whole suite to confirm one
