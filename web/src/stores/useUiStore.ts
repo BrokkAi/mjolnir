@@ -39,6 +39,14 @@ export type Route =
   | { name: 'usage' }
   | { name: 'settings'; path: string[] };
 
+/** A Decision Card's unsent answer: the highlighted option and the Quick Reply text. */
+export interface DecisionDraft {
+  selected: string | null;
+  draft: string;
+}
+
+const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '' };
+
 export type PriorityFilter = 'all' | 'decisions';
 
 export type RouteName = Route['name'];
@@ -203,6 +211,10 @@ interface UiState {
   /** Priority view state that survives opening a session and coming Back. */
   priorityFilter: PriorityFilter;
   setPriorityFilter: (filter: PriorityFilter) => void;
+  /** Unsent Decision Card answers by decision id; they survive Open Session and Back. */
+  decisionDrafts: Record<string, DecisionDraft>;
+  setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
+  clearDecisionDraft: (decisionId: string) => void;
   priorityScrollTop: number;
   setPriorityScrollTop: (scrollTop: number) => void;
   drawerOpen: boolean;
@@ -252,6 +264,20 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   priorityFilter: 'all',
   setPriorityFilter: priorityFilter => set({ priorityFilter }),
+  decisionDrafts: {},
+  setDecisionDraft: (decisionId, patch) =>
+    set(state => ({
+      decisionDrafts: {
+        ...state.decisionDrafts,
+        [decisionId]: { ...EMPTY_DRAFT, ...state.decisionDrafts[decisionId], ...patch },
+      },
+    })),
+  clearDecisionDraft: decisionId =>
+    set(state => {
+      if (!(decisionId in state.decisionDrafts)) return state;
+      const { [decisionId]: _removed, ...rest } = state.decisionDrafts;
+      return { decisionDrafts: rest };
+    }),
   priorityScrollTop: 0,
   setPriorityScrollTop: priorityScrollTop => set({ priorityScrollTop }),
   drawerOpen: false,

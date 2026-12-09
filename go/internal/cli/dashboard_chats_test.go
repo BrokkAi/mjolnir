@@ -242,3 +242,64 @@ func TestTheConversationTitleKeepsTheTargetProfileAndTitleWhole(t *testing.T) {
 		t.Fatalf("%s", title)
 	}
 }
+
+// An attached conversation hidden behind Priority is not being read: it is
+// not on screen, so it neither advances read receipts nor hides its own
+// notification card; showing it again restores both.
+func TestAConversationBehindPriorityIsNotOnScreen(t *testing.T) {
+	dashboard := populatedDashboard()
+	chats := focusedChats(dashboard, titledPaneChat())
+	context := &dashboardContext{dashboard: dashboard, chats: chats}
+	card := wiretypes.NotificationCard{
+		SinceMs: 1,
+		Badge:   core.NotificationKindImportant,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs: 1, CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{},
+		}},
+		Dismissal: core.NotificationDismissalReadThrough{Value: 1},
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("session-1", card)
+	dashboard.SetNotificationCards(&cards)
+	waiting := func() bool {
+		dashboard.SetConversationsOnScreen(context.conversationsOnScreen())
+		return dashboard.HasNotificationForSession("session-1")
+	}
+
+	if got := context.conversationsOnScreen(); len(got) != 1 || got[0] != "session-1" || waiting() {
+		t.Fatalf("a shown conversation is read: on screen %v, card waiting %v", got, waiting())
+	}
+	dashboard.ShowPriority()
+	if got := context.conversationsOnScreen(); len(got) != 0 {
+		t.Fatalf("on screen behind Priority: %v", got)
+	}
+	if context.visibleChat() != nil {
+		t.Fatal("the attached chat is visible behind Priority")
+	}
+	if !waiting() {
+		t.Fatal("the hidden conversation still suppresses its card")
+	}
+	dashboard.ShowSession()
+	if got := context.conversationsOnScreen(); len(got) != 1 || waiting() {
+		t.Fatalf("showing the session restores it: on screen %v", got)
+	}
+
+	// Events arriving for the hidden conversation do not move its read
+	// receipt.
+	dashboard.ShowPriority()
+	projection := core.MaterializedSessionEmpty("session-1")
+	projection.AppliedEventOrdinal = 40
+	chats["session-1"].ApplyMaterialized(&projection, nil, nil)
+	if chats["session-1"].LatestEventOrdinal() == 0 {
+		t.Fatal("the fixture received no events")
+	}
+	state := core.NewStateState()
+	record := *dashboard.SessionRecord("session-1")
+	record.ViewedThroughEventOrdinal = 0
+	state.Sessions.Insert("session-1", record)
+	context.controller = controller.Controller{State: state}
+	context.acknowledgeVisibleChats()
+	if through := context.controller.State.Sessions.GetShared("session-1").ViewedThroughEventOrdinal; through != 0 {
+		t.Fatalf("the hidden conversation's receipt advanced to %d", through)
+	}
+}

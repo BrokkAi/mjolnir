@@ -174,7 +174,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		case index == top+window-1 && top+window < len(deck):
 			more = fmt.Sprintf(" ▼%d", len(deck)-(top+window))
 		}
-		control := SurfaceControlPriority{Kind: priorityControlCard, Index: index}
+		control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: entry.sessionID, DecisionID: entry.decisionID()}
 		dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, row, true)
 		style := chat.Muted()
 		if dashboard.surfaceForm.IsArmed(control) {

@@ -10,8 +10,14 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
-  const [selected, setSelected] = useState<string>();
-  const [draft, setDraft] = useState('');
+  // Held in the UI store so Open Session and Back keep the unsent answer.
+  const stored = useUiStore(state => state.decisionDrafts[card.decision_id]);
+  const setDecisionDraft = useUiStore(state => state.setDecisionDraft);
+  const clearDecisionDraft = useUiStore(state => state.clearDecisionDraft);
+  const selected = stored?.selected ?? undefined;
+  const draft = stored?.draft ?? '';
+  const setSelected = (optionId: string) => setDecisionDraft(card.decision_id, { selected: optionId });
+  const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text });
   const [expanded, setExpanded] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -21,7 +27,7 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
     try {
       await dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: card.decision_id,
         kind, ...(optionId ? { option_id: optionId } : {}), ...(kind === 'note' ? { note: draft } : {}) });
-      if (kind === 'note') setDraft('');
+      clearDecisionDraft(card.decision_id);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setPending(false); }
   };

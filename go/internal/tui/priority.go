@@ -81,16 +81,22 @@ func (d *DashboardState) priorityShortcutLabel() string {
 	return d.keybinds.PrefixLabel() + " " + core.FormatKeyCombo(priorityPrefixChord)
 }
 
-// SurfaceControlPriority is a click on the Priority deck itself.
+// SurfaceControlPriority is a click on the Priority deck itself. A card
+// control names its card, not its place in the deck: the deck can change
+// between the press and the release.
 type SurfaceControlPriority struct {
-	Kind  priorityControlKind
+	Kind priorityControlKind
+	// SessionID and DecisionID name the card for priorityControlCard.
+	SessionID  string
+	DecisionID string
+	// Index is the filter for priorityControlFilter.
 	Index int
 }
 
 type priorityControlKind uint8
 
 const (
-	// priorityControlCard selects the card at Index.
+	// priorityControlCard selects the named card.
 	priorityControlCard priorityControlKind = iota
 	// priorityControlFilter sets the filter to PriorityFilter(Index).
 	priorityControlFilter
@@ -297,8 +303,16 @@ func (d *DashboardState) togglePriorityFilter() DashboardAction {
 func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
 	switch control.Kind {
 	case priorityControlCard:
-		d.selectPriorityCard(control.Index)
-		d.focus = FocusNotifications
+		// A card that resolved before the release is gone, and nothing
+		// takes its place under the pointer.
+		deck := d.priorityDeck()
+		index := slices.IndexFunc(deck, func(entry NotificationEntry) bool {
+			return entry.sessionID == control.SessionID && entry.decisionID() == control.DecisionID
+		})
+		if index >= 0 {
+			d.selectPriorityCard(index)
+			d.focus = FocusNotifications
+		}
 	case priorityControlFilter:
 		d.SetPriorityFilter(PriorityFilter(control.Index))
 	case priorityControlWaiting:

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DecisionCard, NotificationCard, SessionRow } from '../../../api/types';
 import { RouteOutlet } from '../../../components/shell/RouteOutlet';
@@ -6,6 +6,7 @@ import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
+import { inboxItems, priorityEntries } from '../notificationsLogic';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { liveRow, metadata, mockFetch } from '../../../test-utils';
@@ -72,6 +73,16 @@ describe('Priority feed', () => {
     render(<NotificationsView />);
     expect(order()).toEqual([expect.stringContaining('Newest failure'), 'Decide a', 'Decide b', expect.stringContaining('Tied failure'), 'Decide c', expect.stringContaining('Old failure')]);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Priority');
+  });
+
+  it('orders equal-timestamp notifications by id, not by badge, to match the Go TUI', () => {
+    const rows = [
+      liveRow('b', { title: 'B', attention: 'needs_input', notification_card: notification({ since_ms: NOW }) }),
+      liveRow('a', { title: 'A', attention: 'failed', last_message_at_ms: NOW }),
+    ];
+    // `inboxItems` ranks needs-input first; the Priority feed breaks the tie by id.
+    expect(inboxItems(rows).map(item => item.row.id)).toEqual(['b', 'a']);
+    expect(priorityEntries(inboxItems(rows), []).map(entry => entry.id)).toEqual(['a', 'b']);
   });
 
   it('filters to decisions, persists the choice in the store, and offers a way back when none are open', () => {
@@ -153,6 +164,29 @@ describe('Priority feed', () => {
 });
 
 describe('Priority navigation', () => {
+  it('keeps the selected option and Quick Reply text across Open Session and Back, and clears them on submit', async () => {
+    const dispatch = vi.fn().mockResolvedValue({ accepted: true });
+    hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+    useSessionStore.setState({ dispatchAction: dispatch });
+    useUiStore.setState({ decisionDrafts: {} });
+    mockFetch({});
+    render(<AppShell><RouteOutlet /></AppShell>);
+    fireEvent.click(await screen.findByRole('button', { name: /1\. Alpha/ }));
+    fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'half typed' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
+    await waitFor(() => expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument());
+    act(() => useUiStore.getState().navigate({ name: 'priority' }));
+
+    expect(await screen.findByRole('button', { name: /1\. Alpha/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Quick Reply')).toHaveValue('half typed');
+
+    fireEvent.click(screen.getByText('Confirm selection'));
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined());
+    expect(screen.getByLabelText('Quick Reply')).toHaveValue('');
+    expect(screen.getByRole('button', { name: /1\. Alpha/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('labels the route and navigation item Priority', () => {
     expect(routeTitle({ name: 'priority' }, () => undefined)).toBe('Priority');
     expect(NAV_ITEMS[0]).toMatchObject({ name: 'priority', label: 'Priority' });

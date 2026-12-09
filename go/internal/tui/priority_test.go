@@ -541,7 +541,7 @@ func TestPriorityPreviewsAndFilterChipsAreClickable(t *testing.T) {
 		t.Fatalf("head %q", head)
 	}
 	// dec_1, q1, q2, i1: click the preview of q2.
-	preview, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, Index: 2})
+	preview, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
 	if !ok {
 		t.Fatal("the third card has no preview row")
 	}
@@ -639,5 +639,65 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 	}
 	if dashboard.PriorityWaiting() != waiting {
 		t.Fatal("the count follows the filter")
+	}
+}
+
+// A preview's click is bound to the card it was drawn for. If the deck
+// changes between the press and the release, the release selects that card,
+// not whichever one now sits at its old position, and a card that resolved
+// meanwhile selects nothing.
+func TestAPreviewClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
+	dashboard.focus = FocusSessions
+	drawn(dashboard, 140, 40)
+	// dec_1, q1, q2, i1: press on the preview of q2.
+	preview, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
+	if !ok {
+		t.Fatal("q2 has no preview row")
+	}
+	at := uv.Pos(preview.Min.X+2, preview.Min.Y)
+	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, at))
+	// A newer card arrives above q2 before the release.
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "d2", 90), decisionAt("dec_1", "d1", 40)})
+	dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at))
+	if head := entryIDs(dashboard)[0]; head != "q2" {
+		t.Fatalf("the click selected %q, not the card it pressed", head)
+	}
+
+	// A card that resolves between press and release selects nothing.
+	dashboard.clearPriorityPin()
+	drawn(dashboard, 140, 40)
+	preview, ok = dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "i1"})
+	if !ok {
+		t.Fatal("i1 has no preview row")
+	}
+	at = uv.Pos(preview.Min.X+2, preview.Min.Y)
+	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, at))
+	dashboard.notificationDismissals.Mut().Insert("i1", core.NotificationDismissalReadThrough{Value: 99})
+	dashboard.state.Mut().Sessions.GetMut("i1").NotificationsIgnored = true
+	dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at))
+	if head := entryIDs(dashboard)[0]; head != "dec_new" {
+		t.Fatalf("a resolved card's click selected %q", head)
+	}
+}
+
+// Skipping a notification, then a decision under Decisions only, keeps the
+// notification deferred when All returns.
+func TestASkippedNotificationSurvivesSkippingADecisionUnderTheFilter(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 5), decisionAt("dec_2", "d2", 4)})
+	dashboard.focus = FocusNotifications
+	// The decisions (5 and 4 ms) are older than q1, q2 and i1 (30, 20, 10).
+	if got := entryIDs(dashboard)[0]; got != "q1" {
+		t.Fatalf("head %q", got)
+	}
+	dashboard.HandleKey(altKey('s')) // skip q1
+	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	dashboard.HandleKey(altKey('s')) // skip dec_1
+	dashboard.SetPriorityFilter(PriorityFilterAll)
+	want := []string{"q2", "i1", "dec_2", "q1", "dec_1"}
+	if got := entryIDs(dashboard); !slices.Equal(got, want) {
+		t.Fatalf("deck %q, want %q: q1 is still deferred", got, want)
 	}
 }

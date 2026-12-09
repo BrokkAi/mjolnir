@@ -1040,10 +1040,12 @@ func (c *dashboardContext) acknowledgeVisibleChats() {
 
 // conversationsOnScreen is the conversations the user is reading: those the
 // last frame drew plus the one the focused pane would draw. Nothing while a
-// modal covers them. Read receipts and the notification cards both follow
+// modal covers them or Priority is the main viewport. Read receipts and the notification cards both follow
 // this set.
 func (c *dashboardContext) conversationsOnScreen() []string {
-	if c.login != nil {
+	// Priority replaces the conversation in the one main viewport: the chat
+	// stays attached behind it, but nobody is reading it.
+	if c.login != nil || c.dashboard.ViewingPriority() {
 		return []string{}
 	}
 	sessions := slices.Clone(c.drawnChatSessions)

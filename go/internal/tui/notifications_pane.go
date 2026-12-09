@@ -1282,7 +1282,10 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
 		d.notifications.decisions.qaArmed = false
-		entries := d.notificationEntries()
+		// Deferrals follow the whole deck, not the filtered view: skipping a
+		// decision under Decisions only must not forget a skipped
+		// notification the filter is hiding.
+		entries := d.priorityEntries(PriorityFilterAll)
 		skipped := identity.skipIdentity()
 		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
 			return skippedCardEqual(previous, skipped) || !slices.ContainsFunc(entries, func(entry NotificationEntry) bool {
