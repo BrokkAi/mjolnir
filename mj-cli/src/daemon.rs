@@ -7407,9 +7407,12 @@ esac
                 };
                 assert_eq!(environment.get(name).copied(), Some(expected.as_str()));
             }
-            if mode == "session"
-                || mj_core::daemon_ancestry::worker_ancestor(std::process::id()).is_some()
-            {
+            // The session markers alone decide here. Both children name
+            // their configuration and data directories, and such a client
+            // keeps its caller's environment even beneath a worker
+            // (`restore_daemon_login`), so running these tests from a
+            // session's shell must not change what the ordinary child sees.
+            if mode == "session" {
                 for name in [
                     "MJ_SESSION_ID",
                     "MJ_SESSION_BASH_ENV",
