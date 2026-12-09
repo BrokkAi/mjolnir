@@ -587,7 +587,6 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		offsetInLine   uint64
 		lineHasBytes   bool
 		startLineBytes uint64
-		globalSeen     uint64
 		returnedLines  uint64
 		lineCounted    bool
 		firstReturned  uint64
@@ -602,13 +601,11 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		segment, readErr := reader.ReadSlice('\n')
 		lineComplete := false
 		if len(segment) > 0 {
-			if globalSeen < 8192 {
-				head := segment[:min(uint64(len(segment)), 8192-globalSeen)]
-				if bytes.IndexByte(head, 0) >= 0 {
-					return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
-				}
+			// The whole file is streamed anyway, so a NUL anywhere refuses
+			// it, not only one inside the requested slice.
+			if bytes.IndexByte(segment, 0) >= 0 {
+				return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
 			}
-			globalSeen += uint64(len(segment))
 			skip := uint64(0)
 			if lineNum == start && offsetInLine < byteOffset {
 				skip = min(byteOffset-offsetInLine, uint64(len(segment)))
@@ -691,8 +688,10 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 			}
 		}
 	}
-	// A NUL past the head probe is valid UTF-8, so check the slice too.
-	if bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
+	if byteOffset > 0 && len(content) > 0 && !utf8.RuneStart(content[0]) {
+		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start))
+	}
+	if !utf8.Valid(content) {
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
 	}
 	result := ReadLinesResult{

@@ -200,8 +200,14 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 
 	lateBinary := filepath.Join(directory, "late.bin")
 	archiveWriteFile(t, lateBinary, append([]byte(strings.Repeat("text line\n", 1000)), "bad\x00line\n"...))
-	_, err = ReadSessionLines(lateBinary, roots, false, uint64Ptr(1001), nil, 0)
+	// The NUL lies past 8 KiB and past the requested range.
+	_, err = ReadSessionLines(lateBinary, roots, false, uint64Ptr(1), uint64Ptr(2), 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
+
+	accented := filepath.Join(directory, "accented.txt")
+	archiveWriteFile(t, accented, []byte("\u00e9t\u00e9\n"))
+	_, err = ReadSessionLines(accented, roots, false, nil, nil, 1)
+	readLinesRefusal(t, err, "byte_offset 1 falls inside a UTF-8 character of line 1")
 
 	invalid := filepath.Join(directory, "invalid.txt")
 	archiveWriteFile(t, invalid, []byte("ok line\nbad \xff line\n"))
