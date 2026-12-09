@@ -1,11 +1,13 @@
 # The Rust commit the Go build matches, and how far the replay has got.
 # target: the Rust commit the Go build is meant to match (master at the end
-#   of 2026-12-09; it replaced 82030a9f3, master earlier that day, 3f3033e24
-#   and 2097d8203, master on 2026-12-08, 1087a9799, master on 2026-12-07,
-#   3217ae3ec, master on 2026-12-04, b8e8ee112 and 5b68df737). From
-#   491096012 the rest is ported as one net diff, not commit by commit (plan
-#   Decision Log, 2026-12-07). The newest commit behind it that changes
-#   anything outside go/ is 932bd7979 (the dashboard's daemon stamp).
+#   of 2026-12-09; it replaced b788a94f9 and 82030a9f3, master earlier that
+#   day, 3f3033e24 and 2097d8203, master on 2026-12-08, 1087a9799, master on
+#   2026-12-07, 3217ae3ec, master on 2026-12-04, b8e8ee112 and 5b68df737).
+#   From 491096012 the rest is ported as one net diff, not commit by commit
+#   (plan Decision Log, 2026-12-07). The newest commit behind it that changes
+#   Rust source is 932bd7979 (the dashboard's daemon stamp); the six after
+#   it that touch anything outside go/ (#1889, f97c626ec to 9509c9e78)
+#   change only web/ and the web bundle in mj-server/src/web/dist.
 # replayed-through: the Rust commit whose changes are all in go/. The commits
 #   between it and the target still have to be replayed one by one;
 #   go/scripts/rust-replay.py lists them (see "How to work" rule 6 in
@@ -33,7 +35,14 @@
 #   the viewer's server_version) and 932bd7979 (the dashboard names its
 #   daemon). The marker's value differs on purpose, Rust in one build and Go
 #   in the other, and so does every text made from it (`(rust)`/`(go)`,
-#   `v3.1.0 rust`/`v3.1.0 go`).
+#   `v3.1.0 rust`/`v3.1.0 go`). From b788a94f9 to this target Rust source
+#   did not change. Decision Cards (#1889, .agents/plans/
+#   priority-decision-cards.md) landed in go/ and web/ only, by the owner's
+#   decision that new features are Go-only now; the web bundle the two
+#   builds embed changed with it and Go's copy is byte-identical. So the Go
+#   build is ahead of this target on purpose: relay protocol 112 (Rust 111),
+#   store revision 189 (Rust 188), the decision-card wire types and one
+#   session-instructions golden. The parity verdicts record each.
 #   Earlier: 1f2e72944 (stale daemon_startup fixture and close refusal
 #   assertions, after 2097d8203) is behind replayed-through; 0fc96c573,
 #   b1200383e and e14e4a6fe were taken off on 2026-12-02 because overwriting a
@@ -41,6 +50,6 @@
 #   and applies the brief's "already there" rule instead; e818721b6 and
 #   8a8ea94d0, behind replayed-through, were checked and completed on
 #   2026-12-02.
-target b788a94f9021430e6e9122ea4e7b68620beb8c92
-replayed-through b788a94f9021430e6e9122ea4e7b68620beb8c92
+target 42f0d04f4eeadaec5d44bedf4b77719c1e38f6bf
+replayed-through 42f0d04f4eeadaec5d44bedf4b77719c1e38f6bf
 already-applied
