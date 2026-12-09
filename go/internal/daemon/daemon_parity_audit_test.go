@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"reflect"
 	"strings"
 	"testing"
@@ -52,8 +54,10 @@ func TestAGithubQueryMatchReachesOlderWorkersAsEscapedText(t *testing.T) {
 	}
 }
 func TestADashboardRequestIsPublishedOnlyWholeAndOnlyToAnAttachedDashboard(t *testing.T) {
-	isolateTestStore(t)
-	state := testRuntimeState(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::ui_requests::tests") {
+		return
+	}
+	state := parityRuntimeState(t, controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()})
 	good := client.SettingEdit{Path: []string{"notify", "bell"}, Value: json.RawMessage(`false`)}
 	stage := func(edits ...client.SettingEdit) client.UiRequestBody {
 		return client.UiRequestBody{Action: client.UiActionStageSettings{Edits: edits}}
@@ -137,4 +141,16 @@ func TestAModelProbeCannotExemptAHiddenRequestedModel(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing p-model: %#v", choices.Models)
+}
+
+func parityRuntimeState(t *testing.T, loaded controller.Controller) *RuntimeState {
+	t.Helper()
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, testControllerLoader)
 }
