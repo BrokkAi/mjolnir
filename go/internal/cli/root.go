@@ -51,6 +51,10 @@ type commandGo struct{ args goArgs }
 // Ctrl-key commands.
 type commandSimple struct{ args simpleArgs }
 
+// commandApp is `mj app`: open the Mjolnir Desktop app, downloading its
+// installer first when it is not installed.
+type commandApp struct{ args appArgs }
+
 // commandWorkspaces is `mj workspaces`.
 type commandWorkspaces struct{ args workspacesArgs }
 
@@ -242,6 +246,7 @@ type commandCancelTurn struct{ args removedCommandArgs }
 func (commandImage) isCommand()            {}
 func (commandGo) isCommand()               {}
 func (commandSimple) isCommand()           {}
+func (commandApp) isCommand()              {}
 func (commandWorkspaces) isCommand()       {}
 func (commandDaemon) isCommand()           {}
 func (commandDaemonRun) isCommand()        {}
@@ -388,6 +393,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	simpleCmd := subcommand("simple", "Open a minimal local session with direct Ctrl-key commands")
 	add(simpleCmd)
 	simple.bind(simpleCmd, func() error { return done(commandSimple{simple})() })
+
+	var app appArgs
+	appCmd := subcommand("app", "Open the Mjolnir Desktop app, downloading its installer first when it is not installed")
+	add(appCmd)
+	app.bind(appCmd, func() error { return done(commandApp{app})() })
 
 	var workspaces workspacesArgs
 	workspacesCmd := subcommand("workspaces", "Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal")

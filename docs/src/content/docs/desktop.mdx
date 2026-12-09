@@ -25,8 +25,26 @@ the desktop app can all be open on the same session.
 
 ## Install
 
+There are two ways in, and either one gets you both the app and Mjolnir.
+
+**You already have Mjolnir.** Run:
+
+```console
+mj app
+```
+
+It opens the desktop app. The first time, it downloads the installer for your
+`mj` version, checks it against the checksum published with the release, and
+opens it. On Linux that is all; on macOS and Windows, finish the installer and
+run `mj app` again. The app it opens uses the same `mj`, and the same
+`--instance`, that you ran.
+
+**You are starting with the app.** Download an installer below and open it.
+If Mjolnir is not on the computer, the app offers to install it with Mjolnir's
+own [installer](/install/), then connects.
+
 Installers are attached to each [GitHub release](https://github.com/BrokkAi/mjolnir/releases),
-starting with the release after 3.0.0:
+starting with the first release after 3.1.0:
 
 | System | File |
 | --- | --- |
@@ -34,9 +52,8 @@ starting with the release after 3.0.0:
 | Windows | `Mjolnir-Desktop-<version>-win-x64.exe` |
 | Linux | `Mjolnir-Desktop-<version>-linux-x86_64.AppImage` or `-linux-amd64.deb` |
 
-The app needs Mjolnir itself: [install `mj`](/install/) first. On Windows,
-install the [native Windows preview](/install/#native-windows-preview), or
-connect to a daemon on another machine.
+On Windows the app installs the [native Windows preview](/install/#native-windows-preview)
+of Mjolnir; you can also connect to a daemon on another machine.
 
 On Windows and with the Linux AppImage, the app downloads new versions in the
 background and installs them when you quit. The `.deb` package and macOS builds
@@ -47,12 +64,14 @@ old one.
 
 When it starts, the app looks for the `mj` command on this computer, starts
 the daemon if it is not running, and signs in. There is nothing to configure.
-It works with either implementation of `mj`.
+It works with either implementation of `mj`. If there is no `mj`, it offers to
+install it.
 
 It looks for `mj` on your `PATH` and in the directories the installers use
 (`~/.cargo/bin`, `~/.local/bin`, Homebrew, and
 `%LOCALAPPDATA%\Programs\Mjolnir\bin`). Set `MJ_BIN` to the full path of `mj`
-to use another one. Start the app with `--instance <name>` to use an isolated
+to use another one; `mj app` sets it for you. Start the app with
+`--instance <name>`, or run `mj --instance <name> app`, to use an isolated
 [instance](/cli-reference/).
 
 If the daemon restarts, for example for an upgrade, the status bar shows

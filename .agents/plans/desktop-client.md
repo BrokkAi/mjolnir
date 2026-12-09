@@ -20,6 +20,8 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 - [x] (2026-12-09) Tests: `npm test` (connection handling and diff parsing) and `npm run test:e2e` (the built app against a real `mj`), passing against the Rust and the Go build, and against the packaged Linux build.
 - [x] (2026-12-09) Packaging: electron-builder configuration; Linux AppImage and `.deb` built and run locally. `.github/workflows/desktop.yml` checks pull requests and builds installers for a tag; `release.yml` calls it after publishing.
 - [x] (2026-12-09) Documentation: `docs/src/content/docs/desktop.mdx`, README, the T3 Code comparison, and `RELEASING.md`.
+- [x] (2026-12-09) First run without Mjolnir: the app offers to install it by running the project's own `install.sh` or `install.ps1` (`desktop/electron/installer.ts`). Verified from an empty home directory against the real 3.0.0 release.
+- [x] (2026-12-09) `mj app` in both implementations (`mj-cli/src/app_command.rs`, `go/internal/cli/app_command.go`): opens the installed app with `MJ_BIN` set to itself, or downloads the installer, verifies its SHA-512 against the release's update manifest, and opens it. Verified on Linux for both builds against a local copy of a release.
 - [ ] Not verified here: the macOS and Windows installers (no such machine in this session; the workflow builds them on a release), and Apple signing (needs the secrets named in `RELEASING.md`).
 - [ ] Later: one API contract with generated types (Milestone 1 below), several daemons merged in one inbox, a terminal and commit/pull-request actions that need new routes in both daemons (Milestone 7 below).
 
@@ -104,6 +106,14 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 
 - Decision: Installers take their version from the release tag, are built by `desktop.yml` after the release is published, and never block it.
   Rationale: Follows the Go build's rule that a secondary artifact cannot fail a release, and avoids another per-release version edit.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: Two ways in, as the user chose: the app installs Mjolnir when it is missing, and `mj app` fetches and opens the app. The installer is not bundled with `mj` and `mj` is not bundled in the installer.
+  Rationale: Bundling ties the app to one build of one implementation and adds about 100 MB per platform. Each side already has an installer; each now knows how to call the other's.
+  Date/Author: 2026-12-09 / user.
+
+- Decision: The product is named "Mjolnir Desktop".
+  Rationale: A per-user Windows install of "Mjolnir" would use `%LOCALAPPDATA%\Programs\Mjolnir`, the parent of the folder `install.ps1` puts `mj` in, and uninstalling the app would remove `mj`.
   Date/Author: 2026-12-09 / Claude.
 
 ## Outcomes & Retrospective
