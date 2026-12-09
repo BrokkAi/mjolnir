@@ -3241,7 +3241,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/worker/worker_runtime_daemon_presence.go:207 openDaemonPresenceOn",
+      "go_location": "go/internal/worker/worker_runtime_daemon_presence.go:208 openDaemonPresenceOn",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust daemon_presence.rs:154-186 and Go read the notice file the same way (unreadable and unreadable-JSON warnings, absent is none) and start both links disconnected at the clock's now with connection id 1. Go takes the clock as a parameter where Rust's tests pause tokio's.",
       "evidence": {
         "rust_hash": "aea89c3157fca9b6ed2a8b8bd447ed0a6ee2e51aeb0f9adfe7b5b32a01ba048f",
         "rust_count": 1,
@@ -3249,7 +3250,7 @@
           "file": "go/internal/worker/worker_runtime_daemon_presence.go",
           "name": "openDaemonPresenceOn",
           "owner": "",
-          "hash": "f53f35a1cd43e68ce06b942fe9810c8afe2b802d45da0495c82a92d4d771a9c9",
+          "hash": "a81a86240b737d46e9e1e09ce4e6484cfd4bac527b3292fb1d3da6dca32c14a9",
           "lines": 30
         }
       }
@@ -3509,7 +3510,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:167 startRefMonitor",
+      "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:168 startRefMonitor",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust dispatch.rs:12-52 and Go probe once, then after each trigger change, and bump the ref-change count when the refs differ or on the first completion seen. Go adds stop/done because it has no drop. A panic inside the probe ends Go's monitor with the monitor warning, where Rust logs the task failure and keeps looping.",
       "evidence": {
         "rust_hash": "05132fc97325bfb98fec7db7a4a452348dae4fe3ba2d4f9ae8918f3dbe1b982b",
         "rust_count": 1,
@@ -3517,7 +3519,7 @@
           "file": "go/internal/worker/worker_runtime_unix_dispatch.go",
           "name": "startRefMonitor",
           "owner": "",
-          "hash": "cd31fe3e190257c61b5cc90d1c0b83072f90f18fabbfd46e4ebffb312f9d0a5e",
+          "hash": "833657c866ccfcf0cdbac434a8644bc21fe4f5e3a7801c6168f8dc261285f2c0",
           "lines": 55
         }
       }
@@ -4388,7 +4390,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/client/session.go:944 NewReplacementSessionTestFixture",
+      "go_location": "go/internal/client/session.go:899 NewReplacementSessionTestFixture",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust session.rs:799-840 and Go build a stopped session whose view never changes, a replacement with a submitted queue and a live view, and a control that hands out the replacement for the same session id only.",
       "evidence": {
         "rust_hash": "76bcb5ed58b7ef46746607cd869765002f0a5fcae38141bd2bffee9712ba16e2",
         "rust_count": 1,
@@ -4396,7 +4399,7 @@
           "file": "go/internal/client/session.go",
           "name": "NewReplacementSessionTestFixture",
           "owner": "",
-          "hash": "a793ca2613a4410d63c5d66a63f80b21fc110e6bae82fb9d5aa64ca74f781d5b",
+          "hash": "d1ecdf51bdd017bf6234345a524ea30023531becd1ec6ff2ebbd6b8d23e77fbd",
           "lines": 30
         }
       }
@@ -6109,7 +6112,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/sessionruntime/session_manager_standalone.go:205 connectStandaloneInner",
+      "go_location": "go/internal/sessionruntime/session_manager_standalone.go:219 connectStandaloneInner",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust standalone.rs:149-306 and Go follow the same order: generation read, connect, status, projection load and supersession check, protocol record, optional baseline install, sync, title backfill, retention reconciliation. The re-read found the three blocking steps wrapping the work's own error in the task-failure context, which Rust applies to a failed task only; fixed in the commit before this verdict.",
       "evidence": {
         "rust_hash": "6c3196d2c61eb63b0517aabab03f61df4658de032e543eee5aeaddb57dcc0fae",
         "rust_count": 1,
@@ -6117,8 +6121,8 @@
           "file": "go/internal/sessionruntime/session_manager_standalone.go",
           "name": "connectStandaloneInner",
           "owner": "",
-          "hash": "c26cd4e68d24e594b6ca667fad045c3362dfb8e34dda0b708d7577077e3d1cb3",
-          "lines": 146
+          "hash": "8b0cdff454c07456ca4f5a4c0a8a968ca45422af5a9d6da4a351aa8b61fa765c",
+          "lines": 148
         }
       }
     },
@@ -6135,7 +6139,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/sessionruntime/session_manager_subagent_queue.go:82 SpawnSubagentQueueObserver and :120 runSubagentQueueObserver",
+      "go_location": "go/internal/sessionruntime/session_manager_subagent_queue.go:83 SpawnSubagentQueueObserver and :121 runSubagentQueueObserver",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust subagent_queue.rs spawn and Go (the task body is runSubagentQueueObserver at :121) connect, read the queue when due, publish on change, wait for a change, and on failure drop the client, clear waiting, bump the ordinary count and back off, with the same warning and debug texts.",
       "evidence": {
         "rust_hash": "f3632458b4e6e2f434f093bcb91c8f22a1b59f4cc21fa019e5c12ba90ba7f4d2",
         "rust_count": 1,
@@ -6143,7 +6148,7 @@
           "file": "go/internal/sessionruntime/session_manager_subagent_queue.go",
           "name": "SpawnSubagentQueueObserver",
           "owner": "",
-          "hash": "8bb76e09f626df2877dec2f62e0bcb72b7d9440d1f534de650540e3c9f01ef96",
+          "hash": "869522220b92363142bb8447253356dc0b25fe8d04822bcd9ad0cab0a509fe79",
           "lines": 28
         }
       }
@@ -6187,7 +6192,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:634 spawnCredentialSyncCoordinator",
+      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:635 spawnCredentialSyncCoordinator",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust credential_sync.rs:604 onwards and Go set up the same channels, renewal environment, registries and first consumed publication before the loop (Go's coordinatorLoop.run).",
       "evidence": {
         "rust_hash": "aca1ce0ce944d7f1ce29215f2201c4878d16c964d9d9bdb4d38eeb568f97a258",
         "rust_count": 1,
@@ -6195,7 +6201,7 @@
           "file": "go/internal/sessionruntime/worker_client_credential_sync.go",
           "name": "spawnCredentialSyncCoordinator",
           "owner": "",
-          "hash": "9f31eaf463b176f7997763fd707fa48583f619b44126f8aa0c84e9c2693bdc4d",
+          "hash": "1193ae3b9e2d23e66696061c8677e26b14ac85137055916ecc44daa33b968e4b",
           "lines": 49
         }
       }
@@ -6213,7 +6219,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:2274 CollectCanonicalSkills",
+      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:2275 CollectCanonicalSkills",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust credential_sync.rs:2348-2369 and Go collect the isolated archive per format and derive the localhost one from it, keeping each failure as its chained text, in [localhost, isolated] order.",
       "evidence": {
         "rust_hash": "0df7bfd5e4c8b07fb9f6776ae51105bad55e105d47baeaa8365d096aed6c2d7e",
         "rust_count": 1,
@@ -6221,7 +6228,7 @@
           "file": "go/internal/sessionruntime/worker_client_credential_sync.go",
           "name": "CollectCanonicalSkills",
           "owner": "",
-          "hash": "207820911195693120ff88c6b491489f437c6c62f735f2a099835639cadc47bc",
+          "hash": "3bf1a180295801b1f47d0308e25a6c0531d7c378ff35d38babdbfbe995946f2d",
           "lines": 25
         }
       }
@@ -6239,7 +6246,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:2768 ReadSessionCanonical",
+      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:2771 ReadSessionCanonical",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust credential_sync.rs:2838-2861 and Go answer \"not synchronized\" for a profile without a login file, else read the canonical login, and keep the shared profile owner.",
       "evidence": {
         "rust_hash": "3befda4f0f7241b5227d79740d8ffeed4baa865d472e698e265f0f95606b0ba0",
         "rust_count": 1,
@@ -6247,7 +6255,7 @@
           "file": "go/internal/sessionruntime/worker_client_credential_sync.go",
           "name": "ReadSessionCanonical",
           "owner": "",
-          "hash": "e913f6a21b38c9f54ed0bab68bf6cae9ade34e090a9520d02f09602b825986bc",
+          "hash": "85313eac4dbf8e9e51174804e8c4b9a9a8577668b275a644ba727d71a6cb4b40",
           "lines": 18
         }
       }
@@ -7239,7 +7247,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/chat/chat_remote.go:536 spawnChatRemoteSupervisor",
+      "go_location": "go/internal/chat/chat_remote.go:537 spawnChatRemoteSupervisor",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust remote.rs:382-407 and Go create the bounded operation queue, the unbounded results queue and the attached flag, and start the worker with them.",
       "evidence": {
         "rust_hash": "4858bb64746b9746b979e6f40a61ce0560f0e720833a3c9e15c32f49d5e8e701",
         "rust_count": 1,
@@ -7247,7 +7256,7 @@
           "file": "go/internal/chat/chat_remote.go",
           "name": "spawnChatRemoteSupervisor",
           "owner": "",
-          "hash": "75217ddb96add18f65c95cc15958821a0cf2e1e031a31100565a495ae9590918",
+          "hash": "776f58db524fc8d94d7687ca324c58f14f70172914a0b6acfbbff567c870a78e",
           "lines": 17
         }
       }
@@ -7733,7 +7742,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/chat/speech.go:251 driveVoiceWorker",
+      "go_location": "go/internal/chat/speech.go:252 driveVoiceWorker",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust speech.rs:126 onwards and Go run the same loop: Finish writes a newline once, Cancel or a closed command queue closes stdin, the cancel, transcription and capture deadlines stop the worker with the same messages, events after a cancel are dropped, and EOF without a verdict is the crash error.",
       "evidence": {
         "rust_hash": "0e8da1e66dab176d46412429ebc9bd8c9751123bc5b66506fcbeb3be01b2a098",
         "rust_count": 1,
@@ -7741,7 +7751,7 @@
           "file": "go/internal/chat/speech.go",
           "name": "driveVoiceWorker",
           "owner": "",
-          "hash": "925c7ca93c7f54138fd549c0eb00ef680e76f7797c5062c103b3434a51909fab",
+          "hash": "bb1e437c3537e93e8bf0d29253063d38611a7eafc5c18bb17b337a9db9379358",
           "lines": 147
         }
       }
@@ -8480,7 +8490,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/cli/dashboard_login_terminal.go:159 startActiveLogin",
+      "go_location": "go/internal/cli/dashboard_login_terminal.go:160 startActiveLogin",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust login_terminal.rs:85-122 and Go size the pane, start the connection with an unbounded input queue and a one-slot update channel, and report a failed or panicked connection with the same retry message.",
       "evidence": {
         "rust_hash": "5f60d5b37124c46965d81c63729e788da32dafda91fd02f0ad519211a800baa4",
         "rust_count": 1,
@@ -8488,7 +8499,7 @@
           "file": "go/internal/cli/dashboard_login_terminal.go",
           "name": "startActiveLogin",
           "owner": "",
-          "hash": "96da042e76dfd063ec2484dfb1584c7ac04ea3ccd423c96df61c1478d5716818",
+          "hash": "13ba8b9b94661f19f769db1dd6c1bb6f85610fc4cc82b8d17ef86b21ec4e1988",
           "lines": 55
         }
       }
@@ -8637,6 +8648,7 @@
       ],
       "verdict": "moved",
       "go_location": "go/internal/cli/dashboard_workspace_settings.go:152 newWorkspaceSettingPersistence",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust workspace_settings.rs:97-173 and Go save each changed or failed workspace value per snapshot, forget deleted workspaces, report a failed save only while the workspace still exists, and end with the first workspace's failure.",
       "evidence": {
         "rust_hash": "24a0b84459246c78108cf7c7b4667f79aac72d34502ca8a4fa45d5de5d3fa911",
         "rust_count": 1,
@@ -8644,7 +8656,7 @@
           "file": "go/internal/cli/dashboard_workspace_settings.go",
           "name": "newWorkspaceSettingPersistence",
           "owner": "",
-          "hash": "50f5e535b016ffc55fb245b9300c1f152fe6c04d474c435b658f5f6f89eabd5b",
+          "hash": "d5f6f7851eb7a3be110f99b827e905c4eebed6f8129d62d955d3e13efbc08d12",
           "lines": 90
         }
       }
@@ -8662,7 +8674,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/cli/dashboard_run.go:1062 openDashboardContext",
+      "go_location": "go/internal/cli/dashboard_run.go:1072 openDashboardContext",
+      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e) and of the wire types to internal/wiretypes (35f391998); Rust dashboard.rs:1900-2144 and Go seed the dashboard state from the bootstrap in the same order, start the remote worker poller, apply the first runtime state, start after queued notices and UI requests, start the three setting persistences, and build the context with the same feeds.",
       "evidence": {
         "rust_hash": "e11447b018d505b72b8af192d51a9b4ef2087fa5e4a131084f08ad78efcf867f",
         "rust_count": 1,
@@ -8670,7 +8683,7 @@
           "file": "go/internal/cli/dashboard_run.go",
           "name": "openDashboardContext",
           "owner": "",
-          "hash": "18d27192d12afaeb6107f512c636e8d24759d39c065e09e6e65fd4e0aea933d8",
+          "hash": "eb305726178fcaffc1e48debd43174d8c54bb7be6d7424f7c08d6c1e2ca56264",
           "lines": 168
         }
       }
@@ -8987,6 +9000,168 @@
           "owner": "importArgs",
           "hash": "5e8f1e45baea9da976b9849e5919a280794a4c041e9ec0ee490a192a3a69691f",
           "lines": 1
+        }
+      }
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/controller/backend.rs",
+        "session_storage_paths",
+        "Controller",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/deployment_capacity.go:14 sessionStoragePaths",
+      "reason": "Moved with deployment_capacity_targets into package targets. Rust backend.rs:150-167 and Go both keep the active sessions of the target, skip one without a checkout or recorded target, and append session_storage_paths(target, id, project directory).all().",
+      "evidence": {
+        "rust_hash": "8065869eb55beb23763117dd135ce1f44bcdf01a5bbb378f9e9e63e659259012",
+        "rust_count": 1,
+        "go": {
+          "file": "go/internal/targets/deployment_capacity.go",
+          "name": "sessionStoragePaths",
+          "owner": "",
+          "hash": "9c61377d1ac0a516a4b1fd317f67563301e08af186343a13094fe704fd715850",
+          "lines": 19
+        }
+      }
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/controller/backend.rs",
+        "ssh_storage_paths",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/deployment_capacity.go:264 sshStoragePaths",
+      "reason": "Moved into package targets. Rust backend.rs:423-452 and Go list the same directories in the same order: remote cache, default build cache, temporary; workers, profiles and the workspace prefix for SshBare; the engine's storage for SshPodman, SshDocker and SshNitro; then the configured build cache directory.",
+      "evidence": {
+        "rust_hash": "85c821f9da19b2d465bb0c970f32637b07b5994815fc3d5f1ec5deb361f9d788",
+        "rust_count": 1,
+        "go": {
+          "file": "go/internal/targets/deployment_capacity.go",
+          "name": "sshStoragePaths",
+          "owner": "",
+          "hash": "5004e8fc6fe15d7ebea1f0d4d28a36e787577a20c83a5f7ac395abeffb3ed4dc",
+          "lines": 24
+        }
+      }
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/controller/backend.rs",
+        "local_storage_paths",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/deployment_capacity.go:299 localStoragePaths",
+      "reason": "Moved into package targets. Rust backend.rs:465-488 and Go list the data root, the temporary directory, the mbx paths, the home-relative Podman storage for LocalPodman or Docker's for LocalDocker, then the configured build cache directory.",
+      "evidence": {
+        "rust_hash": "6b655fdb987bd756beb1205b7f2ff493b3518e98d4f185c4fbdbfee88a2b1ba2",
+        "rust_count": 1,
+        "go": {
+          "file": "go/internal/targets/deployment_capacity.go",
+          "name": "localStoragePaths",
+          "owner": "",
+          "hash": "87d704a9d5dea87c1c3f77c70241b1011ed2372dcd09e77922f33f311bfd880d",
+          "lines": 18
+        }
+      }
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/app_command.rs",
+        "installer_for",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/app_command.go:59 desktopInstallerFor",
+      "reason": "Renamed for the flat package. Rust app_command.rs:34-58 and Go map the same four (os, arch) pairs to the same asset and manifest names and refuse any other pair with the same message.",
+      "evidence": {
+        "rust_hash": "cbccf87b04135cb46b86004230aa5aaac6016dc4a19aeb1205604275b5bbd761",
+        "rust_count": 1,
+        "go": {
+          "file": "go/internal/cli/app_command.go",
+          "name": "desktopInstallerFor",
+          "owner": "",
+          "hash": "386ef5b29c7a546eba997afdaa3c7569c5aece2a1330faf060c0414a5dbdc55c",
+          "lines": 15
+        }
+      }
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/app_command.rs",
+        "installed_app",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/app_command.go:177 installedDesktopApp",
+      "reason": "Renamed for the flat package. Rust app_command.rs:130-167 and Go return MJ_DESKTOP_APP when set, else the first regular file among /Applications and ~/Applications on macOS, LOCALAPPDATA\\Programs on Windows, and each PATH entry's mjolnir-desktop followed by the managed AppImage elsewhere (an empty PATH is one empty entry on both sides since 5edfcc607).",
+      "evidence": {
+        "rust_hash": "c9b72b149f2027737c35d45c04fbfca212a818d303cdab556971902c116a6a55",
+        "rust_count": 1,
+        "go": {
+          "file": "go/internal/cli/app_command.go",
+          "name": "installedDesktopApp",
+          "owner": "",
+          "hash": "763e83c2502b060baf25dfad1c412d736cbe3ad5b92b23fb0cdcf272ef048968",
+          "lines": 34
+        }
+      }
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/app_command.rs",
+        "app",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/app_command.go:276 runApp",
+      "reason": "Renamed for the flat package. Rust app_command.rs:193-263 and Go start an installed client with MJ_BIN, else fetch the manifest (404 is the no-installers refusal), download the asset, verify and place it, then start the AppImage on Linux or open the installer elsewhere, printing the same lines. Download errors carry reqwest's status text since 5edfcc607.",
+      "evidence": {
+        "rust_hash": "b55598eb89cba8e1dfb133e4aa5a56e55450bcb586f77f3a6b980d0586935071",
+        "rust_count": 1,
+        "go": {
+          "file": "go/internal/cli/app_command.go",
+          "name": "runApp",
+          "owner": "",
+          "hash": "2811eca3728243e18e5a123de53e14a95b78de44e6ecad8ab2de4067ab1b0082",
+          "lines": 81
         }
       }
     }
