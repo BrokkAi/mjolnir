@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -649,64 +648,5 @@ func TestASessionKeepsItsOwnToolNameWhenNoAdapterIsRegistered(t *testing.T) {
 	}
 	if session.Tool != "mjolnir" {
 		t.Fatalf("tool = %q", session.Tool)
-	}
-}
-
-// indexOne owns the files row's ended: an adapter whose end time froze
-// behind its newest message must not hold the header back, and every write
-// stamps indexed_at. A timestamp at the epoch is no timestamp, so it never
-// fills an unset ended.
-func TestIndexOneRaisesEndedToNewestMessageAndStampsIndexedAt(t *testing.T) {
-	c := openMemory(t)
-	if err := createCacheSchema(c); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
-	frozenEnd := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	middle := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	newest := time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)
-	epoch := time.Unix(0, 0).UTC()
-
-	write := func(session *Session) {
-		t.Helper()
-		tx, err := c.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := indexOne(tx, session, "/s-"+session.ID+".jsonl", 0, 0, ToolOutputModeSummary); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	raised := syncTestSession("raised", "claude-code", "/s-raised.jsonl", "/p", "t",
-		Message{Role: RoleUser, Text: "a", Ts: &middle},
-		Message{Role: RoleAssistant, Text: "b", Ts: &newest})
-	raised.Started = &started
-	raised.Ended = &frozenEnd
-	write(raised)
-	if got, want := syncTestString(t, c, "SELECT ended FROM files WHERE session_id = 'raised'"), indexRFC3339(newest); got != want {
-		t.Fatalf("ended = %q, want newest message %q", got, want)
-	}
-	indexedAt := syncTestString(t, c, "SELECT indexed_at FROM files WHERE session_id = 'raised'")
-	if _, err := time.Parse(time.RFC3339Nano, indexedAt); err != nil {
-		t.Fatalf("indexed_at %q does not parse: %v", indexedAt, err)
-	}
-	// The caller's session is not mutated: the guard picks a row value.
-	if raised.Ended == nil || !raised.Ended.Equal(frozenEnd) {
-		t.Fatalf("session ended mutated to %v", raised.Ended)
-	}
-
-	epochOnly := syncTestSession("epochonly", "claude-code", "/s-epochonly.jsonl", "/p", "t",
-		Message{Role: RoleUser, Text: "a", Ts: &epoch})
-	write(epochOnly)
-	var ended sql.NullString
-	if err := c.QueryRow("SELECT ended FROM files WHERE session_id = 'epochonly'").Scan(&ended); err != nil {
-		t.Fatal(err)
-	}
-	if ended.Valid {
-		t.Fatalf("epoch-only ended = %q, want NULL", ended.String)
 	}
 }

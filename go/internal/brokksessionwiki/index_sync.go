@@ -56,22 +56,6 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if session.Subagent {
 		kind = "sub"
 	}
-	// ended is last activity: an adapter whose own end time froze (its
-	// record only moves on lifecycle changes) must not hold the header
-	// behind its newest message. This is the one place every adapter's
-	// Session passes through before the files row is written. A
-	// timestamp at the epoch is no timestamp (an item that carried
-	// none), so it never wins.
-	ended := session.Ended
-	for _, message := range session.Messages {
-		if message.Ts == nil || message.Ts.Unix() <= 0 {
-			continue
-		}
-		if ended == nil || message.Ts.After(*ended) {
-			ts := *message.Ts
-			ended = &ts
-		}
-	}
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
@@ -85,7 +69,7 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 		ProjectKey(session.Project),
 		Redact(session.Title),
 		optionalRFC3339(session.Started),
-		optionalRFC3339(ended),
+		optionalRFC3339(session.Ended),
 		int64(len(session.Messages)),
 		kind,
 		Reader,

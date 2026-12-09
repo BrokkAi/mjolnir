@@ -1446,13 +1446,13 @@ func TestAdaptersCoverEverySupportedHarnessAndNoUnsupportedTool(t *testing.T) {
 	}
 }
 
-// ended is last activity. A live session whose items carry no per-message
-// timestamp (CreatedAtMs stays at the epoch) and whose record UpdatedAt
-// never moves — turns do not move it — used to keep the header's ended at
-// the record's last lifecycle change, days behind the conversation. The
-// transcript activity watermark carries ended then; when a message does
-// carry a later timestamp, it wins instead.
-func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testing.T) {
+// ended is the newest message's timestamp. The record's UpdatedAt moves only
+// on lifecycle changes, so taking ended from it froze a running session's
+// header days behind its conversation. Lifecycle changes that re-index the
+// row without a new message (a restart moves the activity watermark, a
+// rename moves UpdatedAt) must not move ended either; UpdatedAt is only the
+// fallback when no message carries a timestamp.
+func TestEndedFollowsTheNewestMessageAndNotLifecycleChanges(t *testing.T) {
 	TagsTestingLock(t)
 	connection := TagsTestingIsolatedIndex(t)
 	directory := t.TempDir()
@@ -1469,10 +1469,6 @@ func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testi
 	state.Sessions.Insert(sessionID, record)
 	state.EnvironmentOwners.Insert(sessionID, sessionID)
 
-	const (
-		watermark1 = int64(1_900_000_000_000)
-		watermark2 = int64(1_900_100_000_000)
-	)
 	item := func(position uint64, createdAtMs int64, text string) *core.TranscriptItem {
 		return &core.TranscriptItem{
 			StableID:        "prompt-" + strconv.FormatUint(position, 10),
@@ -1484,8 +1480,10 @@ func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testi
 			},
 		}
 	}
-	saveProjection := func(ordinal uint64, watermarkMs int64, items ...*core.TranscriptItem) {
+	ordinal := uint64(0)
+	saveProjection := func(watermarkMs int64, items ...*core.TranscriptItem) {
 		t.Helper()
+		ordinal++
 		projection := core.MaterializedSessionEmpty(sessionID)
 		projection.LastActivityAtMs = &watermarkMs
 		projection.AppliedEventOrdinal = ordinal
@@ -1511,13 +1509,12 @@ func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testi
 		}
 		return live
 	}
-	refreshLive := func(adapter *MjolnirAdapter) {
-		t.Helper()
-		adapter.mu.Lock()
-		adapter.sessions.live = liveOf()
-		adapter.mu.Unlock()
-	}
-	saveProjection(1, watermark1, item(1, 1000, "first prompt"))
+
+	const (
+		firstMs  = int64(1_900_000_000_000)
+		secondMs = int64(1_900_200_000_000)
+	)
+	saveProjection(firstMs, item(1, firstMs, "first prompt"))
 	adapter := &MjolnirAdapter{
 		sessionsDir: directory,
 		sessions: indexedSessions{
@@ -1530,16 +1527,6 @@ func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testi
 		reload:       false,
 		databasePath: &database,
 	}
-
-	readRow := func(step string) (started, ended, indexedAt string, msgCount int64) {
-		t.Helper()
-		if err := connection.QueryRow(
-			"SELECT started, ended, indexed_at, msg_count FROM files WHERE session_id = ?1", sessionID,
-		).Scan(&started, &ended, &indexedAt, &msgCount); err != nil {
-			t.Fatalf("%s: read the indexed row: %v", step, err)
-		}
-		return started, ended, indexedAt, msgCount
-	}
 	parse := func(step, value string) time.Time {
 		t.Helper()
 		at, ok := parseTime(value)
@@ -1548,75 +1535,54 @@ func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testi
 		}
 		return at
 	}
-	createdAt, ok := parseTime(record.CreatedAt)
-	if !ok {
-		t.Fatalf("record CreatedAt %q does not parse", record.CreatedAt)
+	var lastIndexedAt time.Time
+	// sync re-indexes the session and checks that the row was rewritten
+	// (indexed_at advanced) and that ended is wantEnded.
+	sync := func(step string, wantEnded time.Time, wantMessages int64) {
+		t.Helper()
+		adapter.mu.Lock()
+		adapter.sessions.records = state.Sessions
+		adapter.sessions.live = liveOf()
+		adapter.mu.Unlock()
+		adapterTestSync(t, connection, adapter)
+		var ended, indexedAt string
+		var msgCount int64
+		if err := connection.QueryRow(
+			"SELECT ended, indexed_at, msg_count FROM files WHERE session_id = ?1", sessionID,
+		).Scan(&ended, &indexedAt, &msgCount); err != nil {
+			t.Fatalf("%s: read the indexed row: %v", step, err)
+		}
+		if msgCount != wantMessages {
+			t.Fatalf("%s: msg_count = %d, want %d", step, msgCount, wantMessages)
+		}
+		indexed := parse(step+" indexed_at", indexedAt)
+		if !indexed.After(lastIndexedAt) {
+			t.Fatalf("%s: indexed_at = %v, want after %v (the row was not rewritten)", step, indexed, lastIndexedAt)
+		}
+		lastIndexedAt = indexed
+		if got := parse(step+" ended", ended); got.Unix() != wantEnded.Unix() {
+			t.Errorf("%s: ended = %v, want %v", step, got, wantEnded)
+		}
 	}
 
-	adapterTestSync(t, connection, adapter)
-	started, ended, indexedAt1, msgCount := readRow("first sync")
-	if msgCount != 1 {
-		t.Fatalf("first sync: msg_count = %d, want 1", msgCount)
-	}
-	if got := parse("started", started).Unix(); got != createdAt.Unix() {
-		t.Errorf("started = %d, want the record CreatedAt %d", got, createdAt.Unix())
-	}
-	if got, want := parse("ended", ended).Unix(), watermark1/1000; got != want {
-		t.Errorf("ended = %d, want the activity watermark %d (the record UpdatedAt froze at %s)", got, want, record.UpdatedAt)
-	}
-	indexedAt := parse("indexed_at", indexedAt1)
+	sync("first sync", time.UnixMilli(firstMs), 1)
 
-	// A new turn arrives with no timestamp of its own; only the watermark
-	// moves. The record UpdatedAt does not.
-	saveProjection(2, watermark2, item(1, 1000, "first prompt"), item(2, 1000, "second prompt"))
-	refreshLive(adapter)
-	adapterTestSync(t, connection, adapter)
-	_, ended, indexedAt2, msgCount := readRow("second sync")
-	if msgCount != 2 {
-		t.Fatalf("second sync: msg_count = %d, want 2", msgCount)
-	}
-	if got, want := parse("ended", ended).Unix(), watermark2/1000; got != want {
-		t.Errorf("ended after the watermark advanced = %d, want %d", got, want)
-	}
-	if got := parse("indexed_at", indexedAt2); !got.After(indexedAt) {
-		t.Errorf("indexed_at = %v, want after the first write %v", got, indexedAt)
-	}
-	indexedAt = parse("indexed_at", indexedAt2)
+	// A restart moves the activity watermark and adds no message.
+	saveProjection(firstMs+3_600_000, item(1, firstMs, "first prompt"))
+	sync("after a restart", time.UnixMilli(firstMs), 1)
 
-	// A message carrying its own later timestamp wins over the watermark
-	// (the watermark still advances a little so the token moves and the
-	// sync re-parses).
-	stamped := watermark2 + 60_000
-	saveProjection(3, watermark2+1_000,
-		item(1, 1000, "first prompt"), item(2, 1000, "second prompt"), item(3, stamped, "third prompt"))
-	refreshLive(adapter)
-	adapterTestSync(t, connection, adapter)
-	_, ended, indexedAt3, msgCount := readRow("third sync")
-	if msgCount != 3 {
-		t.Fatalf("third sync: msg_count = %d, want 3", msgCount)
-	}
-	if got, want := parse("ended", ended).Unix(), stamped/1000; got != want {
-		t.Errorf("ended with a stamped message = %d, want its timestamp %d", got, want)
-	}
-	if got := parse("indexed_at", indexedAt3); !got.After(indexedAt) {
-		t.Errorf("indexed_at = %v, want after the second write %v", got, indexedAt)
-	}
+	// A new turn moves ended to its message.
+	saveProjection(secondMs, item(1, firstMs, "first prompt"), item(2, secondMs, "second prompt"))
+	sync("after a new turn", time.UnixMilli(secondMs), 2)
 
-	// A rename moves the record's UpdatedAt and the change token, so the
-	// sync re-parses, but it is not conversation activity: ended stays at
-	// the newest message.
+	// A rename moves UpdatedAt (and the change token) and adds no message.
 	renamed := record
-	renamed.UpdatedAt = "2099-01-01T00:00:00Z"
+	renamed.UpdatedAt = core.FormatChronoRFC3339(time.UnixMilli(secondMs + 3_600_000))
 	state.Sessions.Insert(sessionID, renamed)
-	adapter.mu.Lock()
-	adapter.sessions.records = state.Sessions
-	adapter.mu.Unlock()
-	adapterTestSync(t, connection, adapter)
-	_, ended, indexedAt4, _ := readRow("sync after a rename")
-	if got := parse("indexed_at", indexedAt4); !got.After(parse("indexed_at", indexedAt3)) {
-		t.Fatalf("indexed_at = %v, want the rename to re-index the row", got)
-	}
-	if got, want := parse("ended", ended).Unix(), stamped/1000; got != want {
-		t.Errorf("ended after a rename = %d, want the newest message %d", got, want)
-	}
+	sync("after a rename", time.UnixMilli(secondMs), 2)
+
+	// Messages without a timestamp of their own leave only the fallback.
+	// The watermark passes UpdatedAt so the change token moves.
+	saveProjection(secondMs+7_200_000, item(1, 0, "first prompt"), item(2, 0, "second prompt"))
+	sync("without message timestamps", parse("UpdatedAt", renamed.UpdatedAt), 2)
 }
