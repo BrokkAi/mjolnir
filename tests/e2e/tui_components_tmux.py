@@ -858,8 +858,38 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def host_capacity() -> tuple[int, int]:
+    """Return (logical_cpus, total_memory_bytes) matching the daemon's host probe."""
+    cpus = os.cpu_count() or 0
+    meminfo = pathlib.Path("/proc/meminfo")
+    if meminfo.is_file():
+        for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("MemTotal:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return cpus, int(parts[1]) * 1024
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return cpus, pages * page_size
+    except (AttributeError, OSError, ValueError):
+        pass
+    return cpus, 0
+
+
 def main() -> int:
     args = parse_args()
+    if not args.navigation_only and not args.subagents_only:
+        cpus, mem_bytes = host_capacity()
+        min_mem = 4 * 1024**3
+        if cpus < 2 or mem_bytes < min_mem:
+            print(
+                f"live tmux setup gap: container settings probe requires at least 2 CPUs and 4 GiB host RAM "
+                f"(host reports {cpus} CPUs, {mem_bytes / 1024**3:.2f} GiB)",
+                file=sys.stderr,
+            )
+            return 2
     binary = args.hel.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         print(

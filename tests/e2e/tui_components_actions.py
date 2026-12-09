@@ -1,5 +1,6 @@
 """Real dialog submissions: verify both domain effects and modal dismissal."""
 import json
+import os
 import re
 import time
 import tomllib
@@ -152,21 +153,31 @@ def save_target_id(lab, tmux, evidence):
 
 
 def save_container_settings(lab, tmux, evidence):
+    cpus = min(4, max(2, os.cpu_count() or 2))
+    memory_gib = 4
+
+    def editor_shows() -> bool:
+        screen = tmux.capture()
+        return (
+            re.search(rf"│CPUs: {cpus}\s+│", screen) is not None
+            and re.search(rf"│Memory \(GiB\): {memory_gib}\s+│", screen) is not None
+        )
+
     command(tmux, "container settings", "Edit container")
-    tmux.send_text("4")
+    tmux.send_text(str(cpus))
     tmux.send_key("Tab")
-    tmux.send_text("4")
-    tmux.wait_for("Memory (GiB): 4")
+    tmux.send_text(str(memory_gib))
+    tmux.wait_until(editor_shows, f"container editor shows {cpus} CPUs and {memory_gib} GiB")
     click(tmux, "  Save  ")
     absent(tmux, "Edit container")
     # Notices can be replaced by attach progress. Check the durable write
     # itself before reopening, rather than depending on a transient notice.
     def persisted():
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"{(lab.data / 'mj.sqlite3').as_uri()}?mode=ro", uri=True) as db:
             rows = db.execute("SELECT resource_allocation FROM sessions").fetchall()
         def allocation(value):
             if isinstance(value, dict):
-                if value.get("cpus") == 4 and value.get("memory_bytes") == 4 * 1024**3:
+                if value.get("cpus") == cpus and value.get("memory_bytes") == memory_gib * 1024**3:
                     return True
                 return any(allocation(item) for item in value.values())
             if isinstance(value, list):
@@ -177,8 +188,8 @@ def save_container_settings(lab, tmux, evidence):
         )
     tmux.wait_until(persisted, "container settings persisted")
     command(tmux, "container settings", "Edit container")
-    tmux.wait_for("Memory (GiB): 4")
-    record(tmux, evidence, "container-save-reopen", "Save 4 CPUs / 4 GiB; reopen settings", "Save closes the editor and reopening loads the stored settings")
+    tmux.wait_until(editor_shows, f"reopened container editor shows {cpus} CPUs and {memory_gib} GiB")
+    record(tmux, evidence, "container-save-reopen", f"Save {cpus} CPUs / {memory_gib} GiB; reopen settings", "Save closes the editor and reopening loads the stored settings")
     click(tmux, "  Cancel  ")
     absent(tmux, "Edit container")
 
