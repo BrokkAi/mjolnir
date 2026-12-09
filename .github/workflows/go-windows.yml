@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ''
+      isolate:
+        description: Packages (space-separated, such as ./internal/worker) to run one process per test instead of the lane's tests
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -85,10 +90,26 @@ jobs:
     # A failing package does not stop the others, and a failing step above
     # does not stop this one, so one run reports every failure.
     - name: go test
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && inputs.isolate == '' }}
       env:
         CGO_ENABLED: "0"
       run: go test -count=1 -timeout 45m ./...
+
+    # Manual dispatch only. A panic or a timeout ends a package's test process
+    # and hides every test after it; this names every failing test of the
+    # given packages in one run (go/scripts/test-isolated.sh).
+    - name: go test, one process per test
+      if: ${{ !cancelled() && inputs.isolate != '' }}
+      shell: bash
+      env:
+        CGO_ENABLED: "0"
+        ISOLATE: ${{ inputs.isolate }}
+      run: |
+        status=0
+        for package in $ISOLATE; do
+          scripts/test-isolated.sh "$package" || status=1
+        done
+        exit "$status"
 
     - name: Test the Windows installer
       if: ${{ !cancelled() }}
