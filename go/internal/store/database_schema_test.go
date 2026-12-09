@@ -5131,3 +5131,87 @@ func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
 		t.Fatalf("idleReaders still retained deleted store %s after a newer store closed", deletedPath)
 	}
 }
+
+func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T) {
+	previous := testsAllowUnpooledReaders
+	testsAllowUnpooledReaders = false
+	t.Cleanup(func() { testsAllowUnpooledReaders = previous })
+
+	missingPath := filepath.Join(t.TempDir(), "nested", "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(missingPath) })
+	first, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("first openReader on missing test store failed: %v", err)
+	}
+	if first.home != nil {
+		first.Close()
+		t.Fatal("bootstrap reader must not return a writable handle to idleReaders")
+	}
+	first.Close()
+
+	before := openedReaders.Load()
+	second, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("second openReader failed: %v", err)
+	}
+	second.Close()
+	third, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("third openReader failed: %v", err)
+	}
+	third.Close()
+	if runtime.GOOS != "windows" {
+		if delta := openedReaders.Load() - before; delta != 1 {
+			t.Fatalf("subsequent openReader calls opened %d connections, want 1 (reused from pool)", delta)
+		}
+	}
+
+	unmigratedPath := filepath.Join(t.TempDir(), "unmigrated.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(unmigratedPath) })
+	raw, err := OpenConnection(unmigratedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("PRAGMA user_version = 0"); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	migrated, err := openReader(unmigratedPath)
+	if err != nil {
+		t.Fatalf("openReader on unmigrated test store failed: %v", err)
+	}
+	migrated.Close()
+
+	futurePath := filepath.Join(t.TempDir(), "future.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(futurePath) })
+	writer, err := openWriter(futurePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	futureRev := schemaVersion + 1
+	if _, err := writer.Exec(
+		fmt.Sprintf(
+			"INSERT INTO schema_migrations(version, applied_at) VALUES (%d, '2026-01-01T00:00:00Z'); "+
+				"UPDATE schema_compatibility SET minimum_compatible_version = %d; "+
+				"PRAGMA user_version = %d;",
+			futureRev, futureRev, futureRev,
+		),
+	); err != nil {
+		_ = writer.Close()
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	if reader, err := openReader(futurePath); err == nil {
+		reader.Close()
+		t.Fatal("openReader must still refuse a future incompatible schema")
+	} else {
+		var mismatch core.StoreSchemaMismatch
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("future schema error = %v, want StoreSchemaMismatch", err)
+		}
+		if _, incompatible := mismatch.Reason.(core.StoreSchemaMismatchReasonIncompatible); !incompatible {
+			t.Fatalf("future schema reason = %T, want Incompatible", mismatch.Reason)
+		}
+	}
+}

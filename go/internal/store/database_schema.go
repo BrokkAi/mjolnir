@@ -541,6 +541,10 @@ func openReader(path string) (*reader, error) {
 		}
 		return &reader{Connection: connection}, nil
 	}
+	var (
+		r   *reader
+		err error
+	)
 	if inSynctestBubble() || (runtime.GOOS == "windows" && core.TestFixturesEnabled()) {
 		// Test-only unpooled reads: inside a synctest bubble a pooled
 		// connection's database/sql opener goroutine would be stranded at
@@ -548,13 +552,43 @@ func openReader(path string) (*reader, error) {
 		// t.TempDir() cleanup. Production (fixtures disabled) always
 		// pools, on every OS. Home is nil, so Close closes the connection
 		// instead of parking it in idleReaders.
-		connection, err := openReadOnlyConnection(path)
-		if err != nil {
-			return nil, err
+		var connection *Connection
+		connection, err = openReadOnlyConnection(path)
+		if err == nil {
+			r = &reader{Connection: connection}
+		}
+	} else {
+		r, err = openReaderStrict(path)
+	}
+	if err != nil && core.TestFixturesEnabled() && shouldBootstrapTestReader(path, err) {
+		// Downstream test fixtures routinely call store readers on a fresh
+		// TempDir before any writer has created or migrated mj.sqlite3
+		// (matching Rust's open_reader when test_fixtures_enabled() is true).
+		// Bootstrap once with openWritable (home is nil so Close closes it
+		// cleanly); every later read on this path sees the initialized store
+		// and uses the read-only path.
+		connection, writeErr := openWritable(path)
+		if writeErr != nil {
+			return nil, writeErr
 		}
 		return &reader{Connection: connection}, nil
 	}
-	return openReaderStrict(path)
+	return r, err
+}
+
+// shouldBootstrapTestReader reports whether a failed read-only open under
+// test fixtures only lacked an initialized store (missing file or pre-migration
+// schema). Future-incompatible or corrupted stores are never masked.
+func shouldBootstrapTestReader(path string, err error) bool {
+	if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+		return true
+	}
+	var mismatch core.StoreSchemaMismatch
+	if errors.As(err, &mismatch) {
+		_, needsMigration := mismatch.Reason.(core.StoreSchemaMismatchReasonNeedsMigration)
+		return needsMigration
+	}
+	return false
 }
 
 // idleReadersPerStore is the idle read-only connections kept per database
