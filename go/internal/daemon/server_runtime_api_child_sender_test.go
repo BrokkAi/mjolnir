@@ -110,3 +110,70 @@ func TestSendMessageAcceptsChildSendersButPreservesRecipientRefusals(t *testing.
 		t.Fatal("unexpected prompt turn")
 	}
 }
+
+func TestSendMessageNamesTheSenderAsTheSessionListDoes(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	peer := apiParentRecord("peer-1", "peer")
+	peer.NoGithubEvents = true
+	if err := store.SaveSession(&peer); err != nil {
+		t.Fatal(err)
+	}
+	exports := newParkingTestExports(core.SessionStateRunning, nil, true)
+	exports.protocol = core.RelaySessionMessageProtocol
+	backend, _ := parkedScriptedBackend(exports, "peer-1")
+	senderName := func(id string) string {
+		t.Helper()
+		request := core.SubagentToolRequest{RequestID: id, CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionSendMessage{ChildSessionID: "peer-1", Message: "hello"}}
+		answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		if answer.IsError {
+			t.Fatal(answer.Message)
+		}
+		pending, err := store.PendingMailboxEvents(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range pending {
+			var event core.MailboxEvent
+			if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Key == "session-message-"+id {
+				body, ok := event.Body.(core.MailboxEventBodySessionMessage)
+				if !ok || body.From.Type != core.SenderSession || body.From.ID != "parent-1" {
+					t.Fatalf("event = %#v", event)
+				}
+				return body.From.Title
+			}
+		}
+		t.Fatal("message not queued")
+		return ""
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	parent.Title = "Fix the parser\n\n" + strings.Repeat("The prompt goes on for paragraphs. ", 20)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	name := senderName("sender-created-with")
+	if strings.Contains(name, "\n") || !strings.HasPrefix(name, "Fix the parser The prompt goes on") || !strings.HasSuffix(name, "…") || len([]rune(name)) > core.MessageNameChars {
+		t.Fatalf("created name = %q", name)
+	}
+	harness := "Harness name"
+	parent.ACPSessionTitle = &harness
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if name := senderName("sender-harness"); name != "Harness name" {
+		t.Fatalf("harness name = %q", name)
+	}
+	typed := "Typed name"
+	parent.SessionTitleOverride = &typed
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if name := senderName("sender-typed"); name != "Typed name" {
+		t.Fatalf("typed name = %q", name)
+	}
+}
