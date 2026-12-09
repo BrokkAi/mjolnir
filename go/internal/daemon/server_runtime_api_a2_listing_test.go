@@ -128,12 +128,7 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 	view.Connected = true
 	projection.Sessions.Insert("child-1", view)
 
-	// The listing reads the parent's queue through subagent_input.rs; the
-	// test skips while that function is a stub.
-	var response core.SubagentToolResult
-	skipWhenUnported(t, func() {
-		response = runListing(t, projection, core.SubagentToolActionListAgents{})
-	})
+	response := runListing(t, projection, core.SubagentToolActionListAgents{})
 	if response.IsError {
 		t.Fatal(response.Message)
 	}
