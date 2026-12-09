@@ -42,7 +42,7 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 				starts := make(chan core.QuotaMoveContinuation, 2)
 				finish := make(chan struct{})
 				var moved atomic.Bool
-				var planned atomic.Bool
+				var planned atomic.Int32
 				environment := continuationEnvironment(remote)
 				environment.profile = func(string) (string, bool) {
 					if moved.Load() {
@@ -51,7 +51,7 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 					return "test", true
 				}
 				environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
-					if planned.Swap(true) {
+					if planned.Add(1) != 1 {
 						return nil, fmt.Errorf("Move planned twice")
 					}
 					r := core.EpochMillis() + 3_600_000
@@ -162,6 +162,9 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 				}
 				time.Sleep(elapsed)
 				synctest.Wait()
+				if got := planned.Load(); got != 1 {
+					t.Fatalf("quota resolver called %d times, want 1", got)
+				}
 				select {
 				case <-starts:
 					t.Fatal("Move restarted")

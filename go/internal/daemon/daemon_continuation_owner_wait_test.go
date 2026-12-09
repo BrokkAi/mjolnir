@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -255,14 +256,20 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				continuationReceive(t, &updates)
 			}
 			if tc == "identity" {
+				config.Profiles = maps.Clone(config.Profiles)
 				p := config.Profiles["claude"]
 				p.Home = filepath.Join(home, "other-account")
 				config.Profiles["claude"] = p
-				withOwner(state, func(owner *runtimeStateOwner) struct{} {
+				published := withOwner(state, func(owner *runtimeStateOwner) bool {
+					prior := owner.configSnapshot.Get()
 					old := owner.controller().State
 					owner.installController(controller.Controller{Config: config, State: old})
-					return struct{}{}
+					current := owner.configSnapshot.Get()
+					return prior != current && prior.Profiles["claude"].Home == home && current.Profiles["claude"].Home == p.Home
 				})
+				if !published {
+					t.Fatal("profile home change was not published as a new config snapshot")
+				}
 				catalog.Sync(&config)
 				publishReport(identity, report)
 				if !nextPrepared() {
