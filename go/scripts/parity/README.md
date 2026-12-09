@@ -2,8 +2,11 @@
 
 These scripts check the claim in `go/RUST_TARGET` that the Go port matches the
 Rust workspace at the recorded commit. They read source only and never build
-the main Rust workspace or the main Go module. Run each one from the
-repository root after every Rust sync. Each `--check` exits 2 when it finds
+the main Rust workspace or the main Go module. They always read Rust at that
+commit: in place when the checkout outside `go/` and `.agents/` matches it,
+otherwise from an export (`rust_source.py`), so Rust master moving ahead of
+the last sync never changes a result. Run each one from the repository root
+after every Rust sync. Each `--check` exits 2 when it finds
 something nobody has judged yet, or a recorded verdict the code no longer
 matches.
 

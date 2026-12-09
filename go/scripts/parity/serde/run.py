@@ -15,9 +15,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import pathlib
 
 here = os.path.dirname(os.path.abspath(__file__))
 repo = os.path.abspath(os.path.join(here, "..", "..", "..", ".."))
+sys.path.insert(0, os.path.join(here, ".."))  # scripts run with -I, which drops the script directory
+from rust_source import rust_source  # noqa: E402
 args = sys.argv[1:]
 out = None
 if "--out" in args:
@@ -28,15 +31,20 @@ os.makedirs(out, exist_ok=True)
 
 rust_json = os.path.join(out, "rust_shapes.json")
 go_json = os.path.join(out, "go_types.json")
-with open(rust_json, "w") as f:
-    subprocess.run([sys.executable, "-I", os.path.join(here, "rust_serde.py"), repo], check=True, stdout=f)
-with open(go_json, "w") as f:
-    subprocess.run(["go", "run", ".", os.path.join(repo, "go")], cwd=os.path.join(here, "gotypes"), check=True, stdout=f)
-cmd = [sys.executable, "-I", os.path.join(here, "compare.py"), rust_json, go_json, out]
-if "--check" in args:
-    cmd.append("--check")
-rc = subprocess.run(cmd).returncode
-if "--selftest" in args:
-    subprocess.run([sys.executable, "-I", os.path.join(here, "selftest.py"), rust_json, go_json, os.path.join(out, "selftest")], check=True)
+rc = 0
+# Rust is read from the commit go/RUST_TARGET names (in place when the
+# checkout matches it, from an export otherwise); Go stays in the checkout.
+with rust_source(pathlib.Path(repo)) as rust:
+    with open(rust_json, "w") as f:
+        subprocess.run([sys.executable, "-I", os.path.join(here, "rust_serde.py"), str(rust.root), rust.commit],
+                       check=True, stdout=f)
+    with open(go_json, "w") as f:
+        subprocess.run(["go", "run", ".", os.path.join(repo, "go")], cwd=os.path.join(here, "gotypes"), check=True, stdout=f)
+    cmd = [sys.executable, "-I", os.path.join(here, "compare.py"), rust_json, go_json, out]
+    if "--check" in args:
+        cmd.append("--check")
+    rc = subprocess.run(cmd).returncode
+    if "--selftest" in args:
+        subprocess.run([sys.executable, "-I", os.path.join(here, "selftest.py"), rust_json, go_json, os.path.join(out, "selftest")], check=True)
 print("output:", out)
 sys.exit(rc)

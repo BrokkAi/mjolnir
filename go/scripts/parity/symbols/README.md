@@ -6,9 +6,14 @@ From the repository root, run:
 python3 -I go/scripts/parity/symbols/run.py --out /path/to/output --check
 ```
 
-The script builds its standalone `rustitems` Cargo workspace using the normal
-Cargo/mbx configuration, and runs the `goitems` Go module using only the Go
-standard library. It does not build the main Rust or Go workspace. Without
+The script reads Rust at the commit in `go/RUST_TARGET`, exporting that tree
+when the checkout differs. Set `MJ_PARITY_EXPORT_RUST=1` to force an export.
+The inventory records the commit as `rust_commit`; Rust paths stay relative to
+that source tree. Go files and the helpers come from the checkout.
+
+It builds its standalone `rustitems` Cargo workspace using the normal Cargo/mbx
+configuration, and runs the `goitems` Go module using only the Go standard
+library. It does not build the main Rust or Go workspace. Without
 `--out`, it writes the inventory JSON to stdout. With `--out DIR`, it writes
 `DIR/symbols.json`; `--check` also writes `DIR/unreviewed.json`. The script
 exits 2 if any current large unmatched function, tiny-body pair, unmapped

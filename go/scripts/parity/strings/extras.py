@@ -17,7 +17,7 @@ def sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def run(repo, includes, out):
+def run(rust_root, repo, includes, out):
     lines = ["# Extra cross-checks\n"]
 
     # 1. migration revisions: every `if version < N` in the Rust store has a Go twin.
@@ -25,7 +25,7 @@ def run(repo, includes, out):
              ("mj-store/src/database/legacy_schema.rs", "go/internal/store/database_legacy_schema.go")]
     lines.append("## Store migration revisions (`version < N` guards)\n")
     for rs, go in pairs:
-        r, g = migration_versions(os.path.join(repo, rs)), migration_versions(os.path.join(repo, go))
+        r, g = migration_versions(os.path.join(rust_root, rs)), migration_versions(os.path.join(repo, go))
         lines.append(f"- {rs}: {len(r)} revisions; {go}: {len(g)}; "
                      f"missing in Go: {sorted(r - g)}; Go only: {sorted(g - r)}")
     lines.append("")
@@ -47,13 +47,13 @@ def run(repo, includes, out):
             continue
         seen.add((rel, inc))
         if not os.path.isfile(inc):
-            lines.append(f"| {crate} | {rel}:{line} | {os.path.relpath(inc, repo)} | NOT A FILE |")
+            lines.append(f"| {crate} | {rel}:{line} | {os.path.relpath(inc, rust_root)} | NOT A FILE |")
             continue
         h = sha(inc)
         copies = gohash.get(h, [])
-        lines.append(f"| {crate} | {rel}:{line} | {os.path.relpath(inc, repo)} | {', '.join(copies[:2]) or '**none**'} |")
+        lines.append(f"| {crate} | {rel}:{line} | {os.path.relpath(inc, rust_root)} | {', '.join(copies[:2]) or '**none**'} |")
         if not copies:
-            missing.append((crate, rel, line, os.path.relpath(inc, repo)))
+            missing.append((crate, rel, line, os.path.relpath(inc, rust_root)))
     lines.append("")
     lines.append(f"Included files with no byte-identical Go file: {len(missing)}")
     with open(os.path.join(out, "extras.md"), "w") as fh:

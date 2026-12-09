@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -14,6 +16,11 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[4]
 GO = ROOT / "go"
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+from rust_source import rust_source
+
+RUST_ROOT = ROOT
+RUST_TRACKED_PATHS = set()
 VERDICTS_PATH = SCRIPT_DIR / "verdicts.json"
 _WATCH_CACHE = {}
 
@@ -21,7 +28,24 @@ _WATCH_CACHE = {}
 def files_under(base: Path):
     if not base.exists():
         return
-    yield from (p for p in base.rglob("*") if p.is_file() and ".git" not in p.parts)
+    for path in base.rglob("*"):
+        if not path.is_file() or ".git" in path.parts:
+            continue
+        if base.is_relative_to(RUST_ROOT) and not base.is_relative_to(RUST_ROOT / "go"):
+            if path.is_relative_to(RUST_ROOT / "go") or not rust_tracked(path):
+                continue
+        yield path
+
+
+def rust_tracked(path: Path) -> bool:
+    try:
+        return path.relative_to(RUST_ROOT).as_posix() in RUST_TRACKED_PATHS
+    except ValueError:
+        return False
+
+
+def rust_exists(path: Path) -> bool:
+    return path.is_file() and rust_tracked(path)
 
 
 def digest(path: Path) -> str:
@@ -53,14 +77,14 @@ def evidence_snapshot(record):
             result[item] = _WATCH_CACHE[item]
             continue
         if item == "@rust_sources":
-            paths = [p for p in files_under(ROOT) if p.suffix == ".rs"]
+            paths = [p for p in files_under(RUST_ROOT) if p.suffix == ".rs" and not rel(p).startswith(".agents/")]
             value = tree_digest(paths)
         elif item == "@go_sources":
             paths = [p for p in files_under(GO) if p.suffix == ".go"]
             value = tree_digest(paths)
         else:
-            path = ROOT / item
-            value = digest(path) if path.is_file() else None
+            path = ROOT / item if item.startswith("go/") else RUST_ROOT / item
+            value = digest(path) if path.is_file() and (item.startswith("go/") or rust_tracked(path)) else None
         _WATCH_CACHE[item] = value
         result[item] = value
     return result
@@ -92,12 +116,15 @@ def json_bytes(value):
 
 
 def rel(path: Path) -> str:
-    return path.relative_to(ROOT).as_posix()
+    try:
+        return path.relative_to(RUST_ROOT).as_posix()
+    except ValueError:
+        return path.relative_to(ROOT).as_posix()
 
 
 def rust_artifact(path: Path) -> bool:
     # The parity scope is Rust workspace crates, not agent plans/evals/docs.
-    if not path.relative_to(ROOT).parts[0].startswith("mj-"):
+    if not path.relative_to(RUST_ROOT).parts[0].startswith("mj-"):
         return False
     parts = path.parts
     name = path.name.lower()
@@ -115,14 +142,19 @@ def rust_artifact(path: Path) -> bool:
 
 
 def rust_production_files():
-    for base in ROOT.iterdir():
+    for base in RUST_ROOT.iterdir():
         if base.is_dir() and base.name.startswith("mj-"):
             for p in base.rglob("*.rs"):
-                if "/tests/" not in p.as_posix() and not p.name.endswith(("_test.rs", "_tests.rs")) and p.name != "tests.rs":
+                if rust_tracked(p) and "/tests/" not in p.as_posix() and not p.name.endswith(("_test.rs", "_tests.rs")) and p.name != "tests.rs":
                     yield p
             bp = base / "build.rs"
             if bp.exists():
                 yield bp
+
+
+def is_migration_sql_embed(embed):
+    _, _, asset, _ = embed
+    return rel(asset).startswith("mj-store/src/database/") and asset.suffix.lower() == ".sql"
 
 
 def find_embeds():
@@ -281,7 +313,7 @@ def constant_report():
 
 
 def harness_pin_report():
-    rust_path = ROOT / "mj-core/src/harness_runtime.rs"
+    rust_path = RUST_ROOT / "mj-core/src/harness_runtime.rs"
     go_path = GO / "internal/core/harness_runtime.go"
     rust_text = rust_path.read_text(encoding="utf-8")
     go_text = go_path.read_text(encoding="utf-8")
@@ -350,7 +382,7 @@ def mask_code(text: str) -> str:
 
 
 def migration_sql_report():
-    rust_path = ROOT / "mj-store/src/database/schema.rs"
+    rust_path = RUST_ROOT / "mj-store/src/database/schema.rs"
     go_path = GO / "internal/store/database_schema.go"
     rust_full, go_full = rust_path.read_text(encoding="utf-8"), go_path.read_text(encoding="utf-8")
     def function_body(text, signature):
@@ -434,20 +466,18 @@ def migration_sql_report():
     return rust_path, go_path, result
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Check Rust/Go artifact and shared-constant parity.")
-    parser.add_argument("--out", metavar="DIR", help="write findings.md into DIR (default: stdout)")
-    parser.add_argument("--check", action="store_true", help="exit 2 if any item is unverified or stale")
-    parser.add_argument("--observations", metavar="PATH", help="write current measured snapshots as JSON")
-    parser.add_argument("--record", metavar="ITEM", help="refresh one reviewed item's snapshot in verdicts.json")
-    args = parser.parse_args()
+def run_audit(args, rust):
+    global RUST_ROOT
+    RUST_ROOT = rust.root
     try:
         verdict_data = json.loads(VERDICTS_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
         verdict_data = {"schema": 1, "items": {}}
 
-    rust_files = sorted(p for p in files_under(ROOT) if p.is_relative_to(GO) is False and rust_artifact(p) and p.suffix != ".rs")
-    embeds, test_embeds = find_embeds()
+    rust_files = sorted(p for p in files_under(RUST_ROOT) if rust_artifact(p) and p.suffix != ".rs")
+    all_embeds, test_embeds = find_embeds()
+    migration_embeds = [embed for embed in all_embeds if is_migration_sql_embed(embed)]
+    embeds = [embed for embed in all_embeds if embed not in migration_embeds]
     test_fixture_name = re.compile(r"(?:fixture|sample|example|baseline|golden|recorded|corpus)", re.I)
     test_embed_artifacts = []
     for _, _, asset, _ in test_embeds:
@@ -477,7 +507,7 @@ def main():
     for p in go_files:
         go_hashes[digest(p)].append(p)
     for source, literal, asset, kind in embeds:
-        if not asset.exists():
+        if not rust_exists(asset):
             embed_unhandled.append((source, literal, "Rust asset path missing")); continue
         if go_hashes[digest(asset)]:
             # A matching ordinary file may be generated or copied, but require it to be
@@ -498,7 +528,7 @@ def main():
     sync_dirs = re.findall(r'^copy\s+(\S+)\s+(\S+)', sync, re.M)
     sync_results = []
     for source_root, go_root in sync_dirs:
-        source_path, go_path = ROOT / source_root, GO / go_root
+        source_path, go_path = RUST_ROOT / source_root, GO / go_root
         source_files = {
             p.relative_to(source_path).as_posix(): digest(p)
             for p in files_under(source_path)
@@ -517,7 +547,7 @@ def main():
                              sum((go_path / name).resolve() in embedded_go for name in go_root_files),
                              missing_go, extra_go, content_diffs))
     # The static embed inventory exposes path families not covered by explicit copy rules.
-    embed_files = [p for _, _, p, kind in embeds if kind == "include" and p.is_file()]
+    embed_files = [p for _, _, p, kind in embeds if kind == "include" and rust_exists(p)]
     uncopied = set()
     for p in embed_files:
         if not any(rel(p).startswith(src.rstrip("/") + "/") or rel(p) == src for src, _ in sync_dirs):
@@ -529,7 +559,9 @@ def main():
     observations = {}
     for src in rust_files:
         exact = sorted(rel(p) for p in by_hash[digest(src)])
-        same_name = sorted((rel(p), digest(p)) for p in by_name[src.name])
+        # Filename fallback is relevant only when SHA-256 found no exact copy;
+        # unrelated same-name files must not stale a confirmed exact match.
+        same_name = [] if exact else sorted((rel(p), digest(p)) for p in by_name[src.name])
         state = "byte-identical" if exact else "same-name-different" if same_name else "missing"
         observations[f"fixture:{rel(src)}"] = {"kind": "artifact", "state": state, "snapshot": {
             "rust_sha256": digest(src), "exact_go_copies": exact, "same_name_go_candidates": same_name,
@@ -537,7 +569,7 @@ def main():
     for source, literal, asset, kind in embeds:
         exact_files = []
         link_sources = {}
-        asset_hash = digest(asset) if asset.is_file() else None
+        asset_hash = digest(asset) if rust_exists(asset) else None
         if asset_hash:
             exact_files = sorted(p for p in go_hashes[asset_hash] if p in embedded_go)
             link_sources = {rel(go_src): digest(go_src) for go_src in sorted({
@@ -573,7 +605,7 @@ def main():
                          "rust_file_sha256": digest(pin_rust_path), "go_file_sha256": digest(pin_go_path)}}
     sync_snapshot_by_key = {}
     for source_root, go_root, rust_count, go_count, embed_count, missing_go, extra_go, content_diffs in sync_results:
-        source_path, go_path = ROOT / source_root, GO / go_root
+        source_path, go_path = RUST_ROOT / source_root, GO / go_root
         source_map = {p.relative_to(source_path).as_posix(): digest(p) for p in files_under(source_path)}
         go_map = {p.relative_to(go_path).as_posix(): digest(p) for p in files_under(go_path)}
         owner_sources = sorted({owner for name in go_map for owner in embed_owners.get((go_path / name).resolve(), set())})
@@ -583,8 +615,8 @@ def main():
         key = f"sync-root:{source_root}"
         observations[key] = {"kind": "sync-root", "state": "all-exact-and-embedded" if source_map == go_map and embed_count == go_count else "different", "snapshot": snapshot}
         sync_snapshot_by_key[source_root] = snapshot
-    for manifest in sorted((ROOT / "mj-harness-install/assets").rglob("runtime.json")):
-        go_copy = GO / "internal/harnessinstall/assets" / manifest.relative_to(ROOT / "mj-harness-install/assets")
+    for manifest in sorted((RUST_ROOT / "mj-harness-install/assets").rglob("runtime.json")):
+        go_copy = GO / "internal/harnessinstall/assets" / manifest.relative_to(RUST_ROOT / "mj-harness-install/assets")
         observations[f"runtime-manifest:{rel(manifest)}"] = {"kind": "runtime-manifest",
             "state": "byte-identical" if go_copy.is_file() and digest(manifest) == digest(go_copy) else "different-or-missing",
             "snapshot": {"rust_sha256": digest(manifest), "go_path": rel(go_copy),
@@ -611,7 +643,7 @@ def main():
     statuses = assess_verdicts(observations, verdict_data)
     migration_record = verdict_data.get("items", {}).get("scope:migration-sql", {})
     lines = ["# Rust/Go artifact and shared-constant parity", "",
-             f"Run: `python3 -I {rel(Path(__file__))}`. `--check` exits 2 for UNVERIFIED or STALE in-scope items. Rust target: `{next((line.strip().removeprefix('target ') for line in (GO / 'RUST_TARGET').read_text().splitlines() if line.strip() and not line.lstrip().startswith('#')), 'unknown')}`.", "",
+             f"Run: `python3 -I {rel(Path(__file__))}`. `--check` exits 2 for UNVERIFIED or STALE in-scope items. Rust commit read: `{rust.commit}`.", "",
              "## Summary", "", "| Area | Count | Status counts |", "|---|---:|---|"]
     groups = defaultdict(list)
     for key, observation in observations.items():
@@ -669,7 +701,7 @@ def main():
             lines.append(f"- Additional test-only embedded asset outside sync-assets roots: `{record['external_embed_asset']}`.")
         if observation["kind"] == "artifact":
             snap = observation["snapshot"]
-            rust_path = ROOT / key.removeprefix("fixture:")
+            rust_path = RUST_ROOT / key.removeprefix("fixture:")
             different_names = [(p, h) for p, h in snap["same_name_go_candidates"] if h != snap["rust_sha256"]]
             differences = ", ".join(f"`{peer}` ({short_diff(rust_path, ROOT / peer)})" for peer, _ in different_names) or "none"
             lines.append(f"- Rust: `{rel(rust_path)}` ({snap['rust_sha256']}); Go exact copies: {', '.join(f'`{p}`' for p in snap['exact_go_copies']) or 'none'}; same-name different-content candidates: {differences}.")
@@ -691,6 +723,10 @@ def main():
               "| Revision | Rust SQL snippets | Go SQL snippets | Extracted text equal |", "|---:|---:|---:|---|"]
     for rev, has_r, has_g, same, rc, gc, _, _ in migration_results:
         lines.append(f"| {rev} | {rc if has_r else 'missing'} | {gc if has_g else 'missing'} | {'yes' if same else 'no/incomplete'} |")
+    lines += ["", f"Embedded SQL files excluded from gated embed checks: {len(migration_embeds)} references across {len({rel(asset) for _, _, asset, _ in migration_embeds})} unique assets. Their byte comparisons are informational only.", ""]
+    for source, literal, asset, _ in sorted(migration_embeds, key=lambda row: (rel(row[0]), row[1])):
+        peers = sorted(rel(path) for path in go_hashes.get(digest(asset), [])) if rust_exists(asset) else []
+        lines.append(f"- Rust `{rel(source)}` embeds `{literal}` → `{rel(asset)}`; Go byte matches: {', '.join(f'`{peer}`' for peer in peers) or 'none'}.")
     lines += ["", "## Coverage limits", "",
               "Rust embed discovery recognizes literal `include_str!`, `include_bytes!`, and `include_dir!` paths in production Rust sources. It does not resolve assets loaded dynamically by build scripts or macros such as `rust-embed`; those mechanisms need a separate source audit.",
               "Fixture discovery uses conventional fixture/testdata/golden directories, test-data extensions, and names indicating expected output, transcripts, or recorded frames. Files outside those conventions may not be discovered.", ""]
@@ -710,6 +746,20 @@ def main():
         print(f"--check failed: {len(failures)} UNVERIFIED/STALE item(s)", file=sys.stderr)
         return 2
     return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check Rust/Go artifact and shared-constant parity.")
+    parser.add_argument("--out", metavar="DIR", help="write findings.md into DIR (default: stdout)")
+    parser.add_argument("--check", action="store_true", help="exit 2 if any item is unverified or stale")
+    parser.add_argument("--observations", metavar="PATH", help="write current measured snapshots as JSON")
+    parser.add_argument("--record", metavar="ITEM", help="refresh one reviewed item's snapshot in verdicts.json")
+    args = parser.parse_args()
+    global RUST_TRACKED_PATHS
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True).stdout
+    RUST_TRACKED_PATHS = {os.fsdecode(path) for path in tracked.split(b"\0") if path}
+    with rust_source(ROOT) as rust:
+        return run_audit(args, rust)
 
 
 if __name__ == "__main__":

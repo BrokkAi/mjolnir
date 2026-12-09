@@ -5,13 +5,9 @@
    "verdict": "false-positive",
    "note": "Function-local untagged helper enum (legacy bool or policy). Go reads both forms in go/internal/checkpoint/checkpoint_restore.go:165-214."
   },
-  "mj-controller/src/controller/move_session/transport/ec2_grant.rs::Ec2GrantRecord::type-class": {
+  "mj-controller/src/controller/move_session/transport/ec2_grant.rs::Ec2GrantRecord::type-class::key=users; rust_type=BTreeSet<String>; go_type=map[string]struct{}": {
    "verdict": "false-positive",
    "note": "Go Ec2GrantRecord is never JSON-encoded whole: SqliteEc2GrantStore writes rows and users go through sortedUsers() (controller_move_session_transport_ec2_grant.go:165, 440). Store-only data."
-  },
-  "mj-core/src/archive.rs::CanonicalQueuedPrompt::emit-policy": {
-   "verdict": "false-positive",
-   "note": "Go MarshalJSON adds `kind` only when !Kind.isPrompt() (archive.go:1297-1306)."
   },
   "mj-core/src/aws_credentials.rs::Output::missing-type": {
    "verdict": "false-positive",
@@ -21,19 +17,31 @@
    "verdict": "false-positive",
    "note": "Function-local AWS CLI output type; Go reads AccessKeyId/SecretAccessKey/SessionToken/Expiration in aws_credentials.go:289-292."
   },
-  "mj-core/src/config.rs::SessionReviewInput::representation": {
+  "mj-core/src/config.rs::SessionReviewInput::representation::detail=Rust enum has data variants; Go type is a plain struct without custom marshalling": {
    "verdict": "false-positive",
    "note": "Private decode proxy of SessionReview; Go reads it with sessionReviewInput + UnmarshalSessionReviewJSON (config.go:501-541), including the turn/on aliases."
   },
-  "mj-core/src/config.rs::SessionReviewOutput::variant-type-missing": {
+  "mj-core/src/config.rs::SessionReviewOutput::variant-type-missing::variant=LegacyInherit": {
    "verdict": "intentional",
    "note": "Private write proxy; Go folds LegacyInherit/LegacyPush into SessionReviewLegacy, whose MarshalJSON writes mode inherit or push with count/model/effort (config.go:470-481)."
   },
-  "mj-core/src/config.rs::SessionReviewOutput::variant-only-in-go": {
+  "mj-core/src/config.rs::SessionReviewOutput::variant-type-missing::variant=LegacyPush": {
+   "verdict": "intentional",
+   "note": "Private write proxy; Go folds LegacyInherit/LegacyPush into SessionReviewLegacy, whose MarshalJSON writes mode inherit or push with count/model/effort (config.go:470-481)."
+  },
+  "mj-core/src/config.rs::SessionReviewOutput::variant-only-in-go::variant=SessionReviewLegacy": {
    "verdict": "intentional",
    "note": "SessionReviewLegacy is the Go form of Rust LegacyInherit/LegacyPush (see above)."
   },
-  "mj-core/src/harness_runtime.rs::ManagedHarnessManifest::option-vs-value": {
+  "mj-core/src/harness_runtime.rs::ManagedHarnessManifest::option-vs-value::key=schema; rust_type=u32; go_type=*uint32": {
+   "verdict": "false-positive",
+   "note": "managedHarnessManifestWire uses pointers to detect missing fields; MarshalJSON always fills them (harness_runtime.go:63-71)."
+  },
+  "mj-core/src/harness_runtime.rs::ManagedHarnessManifest::option-vs-value::key=harness; rust_type=HarnessKind; go_type=*HarnessKind": {
+   "verdict": "false-positive",
+   "note": "managedHarnessManifestWire uses pointers to detect missing fields; MarshalJSON always fills them (harness_runtime.go:63-71)."
+  },
+  "mj-core/src/harness_runtime.rs::ManagedHarnessManifest::option-vs-value::key=install_id; rust_type=String; go_type=*string": {
    "verdict": "false-positive",
    "note": "managedHarnessManifestWire uses pointers to detect missing fields; MarshalJSON always fills them (harness_runtime.go:63-71)."
   },
@@ -41,7 +49,7 @@
    "verdict": "false-positive",
    "note": "Local untagged enum in MailboxEvent::deserialize; Go MailboxEvent.UnmarshalJSON tries structured then legacy (mailbox.go:63-92)."
   },
-  "mj-core/src/state.rs::LaunchPreferences::alias-not-mirrored": {
+  "mj-core/src/state.rs::LaunchPreferences::alias-not-mirrored::key=last_subagent_policies; aliases=last_subagent_policy": {
    "verdict": "intentional",
    "note": "Documented: the owner decoders apply the `last_subagent_policy` alias (state.go:3946 comment, stateRenameAliases at state.go:4030, client runtime_feed.go:944)."
   },
@@ -53,7 +61,7 @@
    "verdict": "false-positive",
    "note": "Local untagged helper of deserialize_optional_policy; Go DeserializeOptionalPolicy (subagent.go:272-294)."
   },
-  "mj-core/src/worker_launch.rs::WorkerLaunchConfig::emit-predicate": {
+  "mj-core/src/worker_launch.rs::WorkerLaunchConfig::emit-predicate::key=subtle_subagents; rust_pred=is_default_subtle_subagents; go_type=*bool": {
    "verdict": "false-positive",
    "note": "Go MarshalJSON sets the pointer only when !isDefaultSubtleSubagents (worker_launch.go:514-517); same condition as Rust is_default_subtle_subagents."
   },
@@ -65,15 +73,15 @@
    "verdict": "false-positive",
    "note": "Private decode proxy; Go GithubWatchConfig.UnmarshalJSON (config_github.go:99) reads the retired local_inference/use_gpu keys."
   },
-  "mj-core/src/config/machines.rs::Machine::variant-field-only-in-go": {
+  "mj-core/src/config/machines.rs::Machine::variant-field-only-in-go::variant=Local; key=TargetBuildCache": {
    "verdict": "false-positive",
    "note": "Untagged Go field TargetBuildCache is written as `build_cache` by marshalMachineJSON (config_machines.go:211,215)."
   },
-  "mj-core/src/config/machines.rs::StoredTarget::variant-field-only-in-go": {
+  "mj-core/src/config/machines.rs::StoredTarget::variant-field-only-in-go::variant=Bare; key=MachineID": {
    "verdict": "false-positive",
    "note": "Untagged Go field MachineID is written as `machine` by marshalStoredTargetJSON."
   },
-  "mj-core/src/config/targets.rs::SshHostOs::variant-only-in-go": {
+  "mj-core/src/config/targets.rs::SshHostOs::variant-only-in-go::wire=": {
    "verdict": "intentional",
    "note": "Go zero value \"\" means posix (SshHostOsPosix, config_targets.go:1043-1045); MarshalText writes the Rust spelling."
   },
@@ -89,9 +97,9 @@
    "verdict": "false-positive",
    "note": "Go legacyFlaggedObservationSessionOpened (relay_snapshot_digest.go:34-60), used at :288."
   },
-  "mj-core/src/usage/report.rs::ProfileQuotaProjection::emit-policy": {
-   "verdict": "false-positive",
-   "note": "Go writes `is_short_window` only when true (usage_report.go:528-531)."
+  "mj-core/src/targets/capacity_report.rs::HostCapacityRow::key-order::rust_order=id,host,target_ids,kind,fleet_instances,has_reading,cpu_percent,ec2_instance_type,physical_memory,memory_used_bytes,memory_total_bytes,logical_cores,filesystems,storage_warning,sampled_at_epoch_seconds,probe_error,on_demand; go_order=storage_warning,id,host,target_ids,kind,fleet_instances,has_reading,cpu_percent,ec2_instance_type,physical_memory,memory_used_bytes,memory_total_bytes,logical_cores,filesystems,sampled_at_epoch_seconds,probe_error,on_demand": {
+   "verdict": "confirmed",
+   "note": "Minor. Rust writes storage_warning after filesystems (capacity_report.rs:135-155); Go declares StorageWarning first (targets_capacity_report.go:170), so the Go row prints it first. Same members, different byte order in the Targets capacity JSON."
   },
   "mj-import/src/handoff/antigravity.rs::RawStep::missing-type": {
    "verdict": "false-positive",
@@ -109,7 +117,7 @@
    "verdict": "false-positive",
    "note": "Decode-only external format, read in handoff_claude.go beside RawRecord."
   },
-  "mj-microvm/src/protocol.rs::Request::representation": {
+  "mj-microvm/src/protocol.rs::Request::representation::key=op": {
    "verdict": "false-positive",
    "note": "Go MicrovmRequest variants write/read tag `op` through microvmTagged (protocol.go:231-318)."
   },
@@ -117,11 +125,11 @@
    "verdict": "false-positive",
    "note": "Function-local XML type; Go reads `Code` (mbx_proxy_s3.go:265)."
   },
-  "mj-server/src/server/viewer_types.rs::ViewerSnapshot::alias-not-mirrored": {
+  "mj-server/src/server/viewer_types.rs::ViewerSnapshot::alias-not-mirrored::key=last_subagent_policies; aliases=last_subagent_policy": {
    "verdict": "intentional",
    "note": "Documented in server_viewer_types.go:168: the decoder also accepts `last_subagent_policy`."
   },
-  "mj-server/src/server/api/turns.rs::ToolCallDetailResponse::representation": {
+  "mj-server/src/server/api/turns.rs::ToolCallDetailResponse::representation::key=status": {
    "verdict": "false-positive",
    "note": "Tag `status` is written by marshalStatusTagged (server_api_turns.go:186)."
   },
@@ -129,7 +137,7 @@
    "verdict": "false-positive",
    "note": "Local untagged helper; Go decodeClosingConsent (database_sessions.go:1819). Store-only."
   },
-  "mj-worker/src/stand_in_relay.rs::StandInPeerConfig::option-vs-value": {
+  "mj-worker/src/stand_in_relay.rs::StandInPeerConfig::option-vs-value::key=max_protocol; rust_type=Option<u32>; go_type=uint32": {
    "verdict": "confirmed",
    "note": "Minor. Rust `max_protocol: Option<u32>` is a Go `uint32` (stand_in_relay.go:131), so None is written as 0 where Rust writes null. Test-hook configuration read back by the same binary; no cross-implementation reader known."
   },
@@ -140,10 +148,6 @@
   "mj-worker/src/worker_runtime/util_mcp/cron.rs::Job::missing-type": {
    "verdict": "false-positive",
    "note": "Serialize-only view; Go writes the same members (worker_runtime_util_mcp_cron.go:60-75)."
-  },
-  "mj-core/src/targets/capacity_report.rs::HostCapacityRow::key-order": {
-   "verdict": "confirmed",
-   "note": "Minor. Rust writes storage_warning after filesystems (capacity_report.rs:135-155); Go declares StorageWarning first (targets_capacity_report.go:170), so the Go row prints it first. Same members, different byte order in the Targets capacity JSON."
   }
  },
  "hand_read": [

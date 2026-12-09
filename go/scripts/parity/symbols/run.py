@@ -15,6 +15,9 @@ import tomllib
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parents[3]
 GO_ITEMS = SCRIPT_DIR / "goitems"
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+from rust_source import rust_source  # noqa: E402
+
 PLUMBING = set(
     (
         "Display Debug From Into TryFrom Default Clone PartialEq Eq Hash Ord PartialOrd "
@@ -56,9 +59,9 @@ def run_json_lines(command, cwd=None):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
-def rust_files(crate):
+def rust_files(crate, rust_root):
     """Find source files, excluding external test modules and obvious test paths."""
-    source = pathlib.Path(crate) / "src"
+    source = rust_root / crate / "src"
     excluded = set()
     for parent in source.rglob("*.rs"):
         text = parent.read_text(errors="replace")
@@ -67,10 +70,10 @@ def rust_files(crate):
             excluded.add(base / match[1])
             excluded.add((base / match[1]).with_suffix(".rs"))
     return [
-        path
+        path.relative_to(rust_root)
         for path in sorted(source.rglob("*.rs"))
         if not any(path == item or path.is_relative_to(item) for item in excluded)
-        and not any(TEST_PATH.search(part) for part in path.parts)
+        and not any(TEST_PATH.search(part) for part in path.relative_to(rust_root).parts)
     ]
 
 
@@ -94,16 +97,16 @@ def go_files(crate):
     ]
 
 
-def extract_items(crates):
+def extract_items(crates, rust_root):
     """Run the independent parsers and group their records by crate and file."""
     subprocess.run(
         ["cargo", "build", "--locked", "--manifest-path", str(SCRIPT_DIR / "rustitems/Cargo.toml")],
         check=True,
         stdout=sys.stderr,
     )
-    files = {crate: rust_files(crate) for crate in crates}
+    files = {crate: rust_files(crate, rust_root) for crate in crates}
     packages = {crate: go_files(crate) for crate in crates}
-    rust_paths = [str(path) for crate in crates for path in files[crate]]
+    rust_paths = [str(rust_root / path) for crate in crates for path in files[crate]]
     rust = run_json_lines([str(SCRIPT_DIR / "rustitems/target/debug/parity-rustitems"), *rust_paths])
     go_paths = sorted({str(path) for paths in packages.values() for path in paths})
     args = [os.path.relpath(ROOT / path, GO_ITEMS) for path in go_paths]
@@ -115,6 +118,7 @@ def extract_items(crates):
     by_crate = collections.defaultdict(list)
     tests = collections.defaultdict(list)
     for item in rust:
+        item["file"] = str(pathlib.Path(item["file"]).relative_to(rust_root))
         if item["kind"] == "testblock":
             tests[item["file"]].append((item["line"], item["end"]))
         else:
@@ -122,7 +126,7 @@ def extract_items(crates):
     return files, packages, go_paths, by_file, by_crate, tests
 
 
-def modules_for(crate, files, go_paths, tests):
+def modules_for(crate, files, go_paths, tests, rust_root):
     """Map filenames and count nonblank lines outside recognized test blocks."""
     modules = []
     for path in files:
@@ -137,7 +141,7 @@ def modules_for(crate, files, go_paths, tests):
         ]
         rust_lines = sum(
             bool(line.strip()) and not any(start <= index <= end for start, end in tests[str(path)])
-            for index, line in enumerate(path.read_text(errors="replace").splitlines(), 1)
+            for index, line in enumerate((rust_root / path).read_text(errors="replace").splitlines(), 1)
         )
         go_lines = sum(
             sum(bool(line.strip()) for line in candidate.read_text(errors="replace").splitlines())
@@ -255,7 +259,7 @@ def matching_items(crate, item, suffixes, values):
     return found
 
 
-def inventory_crate(crate, files, go_paths, rust_items, by_file, tests):
+def inventory_crate(crate, files, go_paths, rust_items, by_file, tests, rust_root):
     """Build one crate's module, unmatched and small-body candidate inventory."""
     go_items = [item for path in go_paths for item in by_file[str(path)]]
     suffixes, values = index_go_items(go_items)
@@ -282,7 +286,7 @@ def inventory_crate(crate, files, go_paths, rust_items, by_file, tests):
         ):
             hollow.append(pair)
     return dict(
-        modules=modules_for(crate, files, go_paths, tests),
+        modules=modules_for(crate, files, go_paths, tests, rust_root),
         items=len(rust_items),
         matched=len(matched),
         plumbing=plumbing,
@@ -304,17 +308,17 @@ def census(go_paths):
     return markers, platform_stubs
 
 
-def inventory():
+def inventory(rust):
     """Build the original JSON document without changing its shape or ordering."""
-    crates = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
-    files, packages, go_paths, by_file, by_crate, tests = extract_items(crates)
+    crates = tomllib.loads((rust.root / "Cargo.toml").read_text())["workspace"]["members"]
+    files, packages, go_paths, by_file, by_crate, tests = extract_items(crates, rust.root)
     output = {}
     for crate in crates:
         output[crate] = inventory_crate(
-            crate, files[crate], packages[crate], by_crate[crate], by_file, tests
+            crate, files[crate], packages[crate], by_crate[crate], by_file, tests, rust.root
         )
     markers, platform_stubs = census(go_paths)
-    return dict(crates=output, markers=markers, platform_stubs=platform_stubs)
+    return dict(rust_commit=rust.commit, crates=output, markers=markers, platform_stubs=platform_stubs)
 
 
 def rust_item_key(item):
@@ -329,7 +333,7 @@ def rust_item_key(item):
     ]
 
 
-def review_leads(result):
+def review_leads(result, rust_root):
     """Return deterministic identities for the four reviewed lead classes."""
     leads = []
     large = [
@@ -350,7 +354,7 @@ def review_leads(result):
             base = json.dumps(key, separators=(",", ":"))
             fingerprint = ""
             if identity_counts[base] > 1:
-                lines = pathlib.Path(item["file"]).read_text(errors="replace").splitlines(keepends=True)
+                lines = (rust_root / item["file"]).read_text(errors="replace").splitlines(keepends=True)
                 body = "".join(lines[item["line"] - 1 : item["end"]])
                 fingerprint = hashlib.sha256(body.encode()).hexdigest()
             occurrence_key = (base, fingerprint)
@@ -372,7 +376,7 @@ def review_leads(result):
     return leads
 
 
-def check_verdicts(result, output_dir=None):
+def check_verdicts(result, rust_root, output_dir=None):
     """Report review leads with no corresponding recorded verdict."""
     data = json.loads((SCRIPT_DIR / "verdicts.json").read_text())
     verdicts = {}
@@ -383,7 +387,7 @@ def check_verdicts(result, output_dir=None):
         if not verdict.get("verdict") or not verdict.get("go_location"):
             raise ValueError(f"verdict lacks classification or Go location: {key}")
         verdicts[key] = verdict
-    leads = review_leads(result)
+    leads = review_leads(result, rust_root)
     missing = [lead for lead in leads if json.dumps(lead["key"], separators=(",", ":")) not in verdicts]
     if output_dir:
         (output_dir / "unreviewed.json").write_text(json.dumps(missing, indent=2) + "\n")
@@ -402,15 +406,16 @@ def main():
     if args.out:
         args.out = args.out.resolve()
     os.chdir(ROOT)
-    result = inventory()
-    rendered = json.dumps(result, indent=2) + "\n"
-    if args.out:
-        args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / "symbols.json").write_text(rendered)
-    else:
-        sys.stdout.write(rendered)
-    if args.check:
-        return check_verdicts(result, args.out)
+    with rust_source(ROOT) as rust:
+        result = inventory(rust)
+        rendered = json.dumps(result, indent=2) + "\n"
+        if args.out:
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / "symbols.json").write_text(rendered)
+        else:
+            sys.stdout.write(rendered)
+        if args.check:
+            return check_verdicts(result, rust.root, args.out)
     return 0
 
 

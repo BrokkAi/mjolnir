@@ -19,15 +19,18 @@ import difflib
 import gzip
 import io
 import os
+import pathlib
 import re
 import sys
 from collections import Counter, defaultdict
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # go/scripts/parity
 import extras  # noqa: E402
 import golex  # noqa: E402
 import rustlex  # noqa: E402
+from rust_source import rust_source  # noqa: E402
 
 # ---- crate / package mapping -------------------------------------------------
 
@@ -539,7 +542,7 @@ def build_word_index(gi):
 
 def best_candidates(r, gi, widx):
     text = collapse(r["_norm"])
-    words = set(WORD.findall(r["_norm"]))
+    words = sorted(set(WORD.findall(r["_norm"])))
     if not words:
         return None
     score = Counter()
@@ -551,7 +554,7 @@ def best_candidates(r, gi, widx):
     if not score:
         return None
     pkgs = r["_pkgs"]
-    top = [i for i, _ in score.most_common(40)]
+    top = [i for i, _ in sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))[:40]]
     # prefer same package
     best = None
     for i in top:
@@ -559,7 +562,7 @@ def best_candidates(r, gi, widx):
         s = difflib.SequenceMatcher(None, text, l["_proc"], autojunk=False).ratio()
         if l["pkg"] in pkgs:
             s += 0.03
-        if best is None or s > best[0]:
+        if best is None or s > best[0] or (s == best[0] and i < best[1]):
             best = (s, i)
     if best is None:
         return None
@@ -658,10 +661,15 @@ def main():
                          "or a triage.tsv row matches no current literal")
     args = ap.parse_args()
     repo = os.path.abspath(args.repo)
+    with rust_source(pathlib.Path(repo)) as rust:
+        run(args, repo, str(rust.root), rust.commit)
+
+
+def run(args, repo, rust_root, rust_commit):
     os.makedirs(args.out, exist_ok=True)
 
-    rust, excl_files, name_flagged = collect_rust(repo)
-    extras.run(repo, collect_rust.includes, args.out)
+    rust, excl_files, name_flagged = collect_rust(rust_root)
+    extras.run(rust_root, repo, collect_rust.includes, args.out)
     go, gofiles = collect_go(repo)
     for r in rust:
         r["_pkgs"] = go_pkgs_for_crate(r["crate"])
@@ -703,6 +711,7 @@ def main():
     ]
     with open(os.path.join(args.out, "summary.md"), "w") as fh:
         fh.write("# String-literal inventory\n\n")
+        fh.write(f"Rust source: commit {rust_commit} (go/RUST_TARGET target)\n\n")
         fh.write(f"Rust production literals: {len(res)} in {len(set(r['file'] for r in res))} files "
                  f"({len(excl_files)} test-only files excluded by cfg(test) module resolution, "
                  f"{len(name_flagged)} more by test-infrastructure file name)\n\n")

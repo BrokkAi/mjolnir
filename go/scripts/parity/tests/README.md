@@ -4,6 +4,12 @@
 macro_rules-generated) across all Cargo workspace members and every Go
 `Test*` under `go/`, then matches Rust → Go by normalized name
 (exact in mapped package, exact anywhere, `t.Run` subtest, fuzzy rename).
+Rust is read from the tree `go/RUST_TARGET` names, via the shared
+`../rust_source.py` helper (in place when the checkout matches, else a
+`git archive` export; `MJ_PARITY_EXPORT_RUST=1` forces the export path —
+output is byte-identical either way). The output records it as
+`rust.commit`; Rust paths in output and verdict keys are relative to
+that root.
 
 ## What it proves
 
@@ -24,8 +30,11 @@ Deterministic (sorted JSON, no builds, stdlib only). `--check` exits 2
 when an unmatched Rust test has no verdict in `verdicts.json`, or a
 verdict is stale: a `missing` test that now has a Go port, a `rename`
 whose Go name changed/disappeared, an `intentional` test now ported, or
-a verdict for a Rust test that no longer exists. As tests get ported,
-delete their `missing` verdicts (the list shrinks).
+a verdict for a Rust test that no longer exists. Only exact and
+mechanically normalized matches count as ported without a verdict —
+every fuzzy (rename-tier) match needs a `rename` verdict naming that
+exact Go test, recorded only after reading both bodies. As tests get
+ported, delete their `missing` verdicts (the list shrinks).
 
 ## Recording a verdict
 

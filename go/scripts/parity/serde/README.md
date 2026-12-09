@@ -6,9 +6,11 @@ tag or emit policy the Go port forgot shows up after each Rust sync.
 
     python3 -I go/scripts/parity/serde/run.py --out /tmp/serde-parity --check [--selftest]
 
+Rust is read from the commit `go/RUST_TARGET` names, through `../rust_source.py` (in place when the checkout matches it, from a `git archive` export otherwise; `MJ_PARITY_EXPORT_RUST=1` forces the export). Go is read from the checkout. The commit is in `summary.md` and `results.json` (`rust_commit`; `types` holds the records).
+
 Needs Python 3 (stdlib only) and a Go toolchain. It never builds the main Go
 module or Rust. `--check` exits 2 when a finding has no verdict in
-`verdicts.json`. Output: `summary.md` (per-crate table, findings, verdicts),
+`verdicts.json` or a verdict matches no finding. Output: `summary.md` (per-crate table, findings, verdicts),
 `results.json` (one record per Rust type), plus the two intermediate extracts.
 
 ## Parts
@@ -29,7 +31,10 @@ module or Rust. `--check` exits 2 when a finding has no verdict in
   function-local by key set), then compares keys, emit policy, optionality, coarse
   type class, flatten, enum representation, variant names, aliases and variant fields.
 - `verdicts.json` holds a verdict (`false-positive`, `intentional`, `confirmed`) and
-  a reason for each finding someone verified by reading both sides. Add an entry only
+  a reason for each finding someone verified by reading both sides. A verdict is keyed
+  by `file::Type::class::discriminator`, where the discriminator names the field, variant
+  or key and the observed Rust and Go values, so it covers exactly that discrepancy.
+  `--check` also exits 2 on a stale verdict (its discrepancy is gone). Add an entry only
   after reading both sides. `hand_read` lists custom (de)serializers read by hand.
 - `selftest.py` deletes one tagged field from a sample of Go structs and checks that
   `compare.py` notices; it prints the detection rate.

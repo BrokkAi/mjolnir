@@ -5,13 +5,19 @@ Deterministic, stdlib only.
 Run:  python3 -I go/scripts/parity/tests/run.py [-o out.json]
 Check: python3 -I go/scripts/parity/tests/run.py --check
   --check (exit 2 on drift) verifies verdicts.json against the tree:
-  every unmatched Rust test must have a recorded verdict, and no
-  verdict may be stale (a "missing" test that now has a Go port, or a
-  rename/intentional verdict whose Go name/status changed).
+  every unmatched Rust test must have a recorded verdict; only exact
+  and mechanically normalized matches count as ported without one —
+  every fuzzy (rename-tier) match needs a `rename` verdict naming that
+  exact Go test; and no verdict may be stale (a "missing" test that
+  now has a Go port, or a rename/intentional verdict whose Go
+  name/status changed).
 
 Enumerates Rust #[test]/#[tokio::test] fns (incl. tests/ integration
 files, macro_rules-generated tests, proptest! blocks) across all Cargo
-workspace members, and Go func Test* plus t.Run subtest names under go/.
+workspace members — read from the go/RUST_TARGET tree via the shared
+rust_source helper (`rust.commit` in the output names it; Rust paths in
+output and verdict keys are relative to that root) — and Go func Test*
+plus t.Run subtest names under the checkout's go/.
 Matches Rust -> Go in tiers (exact in mapped package, exact anywhere,
 via subtest name, renamed/fuzzy) and reports unmatched Rust tests,
 Go-only tests, Go skips and empty/log-only Go tests.
@@ -34,6 +40,13 @@ import tomllib
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parents[3]  # go/scripts/parity/tests/run.py -> repo root
 VERDICTS_PATH = SCRIPT_DIR / 'verdicts.json'
+
+# Scripts run with -I (isolated): put go/scripts/parity on sys.path so
+# the shared rust_source helper is importable. Rust inputs are read
+# from rust_source's root (the go/RUST_TARGET tree), never assumed to
+# be the working tree; Go tests stay under the checkout's go/.
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+import rust_source
 
 # crate -> Go package dirs (relative to repo root). One Go package per
 # crate under go/internal/<crate without mj- and dashes>, with the
@@ -415,10 +428,10 @@ def rust_tests_in_file(path, rel):
                 ignore=False, gates=[]))
     return tests
 
-def crate_rust_files(crate):
+def crate_rust_files(rust_root, crate):
     out = []
     for sub in ('src', 'tests', 'benches', 'examples'):
-        d = ROOT / crate / sub
+        d = rust_root / crate / sub
         if d.is_dir():
             out += sorted(d.rglob('*.rs'))
     return out
@@ -609,8 +622,12 @@ def main():
                     help='verdicts JSON path (default: verdicts.json beside this script)')
     args = ap.parse_args()
     verdicts = load_verdicts(args.verdicts)
+    with rust_source.rust_source(ROOT) as rust:
+        _run(rust, args, verdicts)
+
+def _run(rust, args, verdicts):
     outcomes = []  # (key, tier, go_name) for every Rust test, for --check
-    crates = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['members']
+    crates = tomllib.loads((rust.root / 'Cargo.toml').read_text())['workspace']['members']
     go_tests, go_subs, go_skips = enumerate_go()
     go_by_dir = collections.defaultdict(list)
     for g in go_tests:
@@ -629,8 +646,8 @@ def main():
     macro_groups = []
     for crate in crates:
         rtests = []
-        for p in crate_rust_files(crate):
-            rel = str(p.relative_to(ROOT))
+        for p in crate_rust_files(rust.root, crate):
+            rel = str(p.relative_to(rust.root))
             rtests += rust_tests_in_file(p, rel)
         for t in rtests:
             if t['kind'] == 'macro_rules':
@@ -679,13 +696,14 @@ def main():
     # no Rust test tokens exactly (candidates for Go-only or renames).
     rust_norms = set()
     for crate in crates:
-        for p in crate_rust_files(crate):
-            for t in rust_tests_in_file(p, str(p.relative_to(ROOT))):
+        for p in crate_rust_files(rust.root, crate):
+            for t in rust_tests_in_file(p, str(p.relative_to(rust.root))):
                 rust_norms.add(name_norm(t['name']))
     go_only = [g for g in go_tests
                if name_norm(g['name']) not in rust_norms]
     weak = [g for g in go_tests if g['body'] != 'body']
     result = dict(
+        rust=dict(commit=rust.commit),
         crates=per_crate,
         totals=dict(
             rust_tests=sum(c['rust_total'] for c in per_crate.values()),
@@ -710,6 +728,15 @@ def main():
             if tier == 'missing' and v is None:
                 errors.append(f"no verdict: {key[0]} {key[1]}:{key[2]}")
                 continue
+            if tier.startswith('renamed'):
+                # Fuzzy (token-overlap) matches never count as ported
+                # on their own: a rename verdict naming this exact Go
+                # test (body-reviewed) is required.
+                if v is None or v.get('verdict') != 'rename' \
+                        or v.get('go_name') != go_name:
+                    errors.append(f"fuzzy match without rename verdict: "
+                                  f"{key[0]} {key[1]}:{key[2]} -> {go_name}")
+                    continue
             if v is None:
                 continue
             verdict = v.get('verdict', '')
@@ -725,7 +752,9 @@ def main():
                 if name_norm(recorded) not in go_all_by_norm:
                     errors.append(f"stale rename verdict (Go name gone): "
                                   f"{key[0]} {key[1]}:{key[2]} recorded={recorded}")
-                elif tier.startswith('renamed') and go_name != recorded:
+                elif tier != 'missing' and go_name != recorded:
+                    # Matched (exact/fuzzy/subtest) to a different Go
+                    # test than the verdict names: no longer matches.
                     errors.append(f"stale rename verdict (go={go_name}): "
                                   f"{key[0]} {key[1]}:{key[2]} recorded={recorded}")
             elif verdict == 'intentional' and tier != 'missing':

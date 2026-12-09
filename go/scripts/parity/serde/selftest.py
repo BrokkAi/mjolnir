@@ -17,7 +17,7 @@ rust_json, go_json, work = sys.argv[1:4]
 os.makedirs(work, exist_ok=True)
 base_out = os.path.join(work, "base")
 subprocess.run([sys.executable, "-I", os.path.join(here, "compare.py"), rust_json, go_json, base_out], check=True)
-base = json.load(open(os.path.join(base_out, "results.json")))
+base = json.load(open(os.path.join(base_out, "results.json")))["types"]
 go = json.load(open(go_json))
 index = {(t["dir"], t["name"]): t for t in go["types"]}
 
@@ -51,7 +51,7 @@ mut_json = os.path.join(work, "go_mutated.json")
 json.dump(mutated, open(mut_json, "w"))
 out = os.path.join(work, "mut")
 subprocess.run([sys.executable, "-I", os.path.join(here, "compare.py"), rust_json, mut_json, out], check=True)
-after = {(r["file"], r["name"], r["line"]): r for r in json.load(open(os.path.join(out, "results.json")))}
+after = {(r["file"], r["name"], r["line"]): r for r in json.load(open(os.path.join(out, "results.json")))["types"]}
 stats = {"plain": [0, 0], "custom": [0, 0]}
 missed = []
 for rec, g, field in picked:

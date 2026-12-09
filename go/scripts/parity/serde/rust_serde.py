@@ -2,7 +2,8 @@
 """Extract the serde shape of every production Rust type that derives (or
 hand-implements) Serialize/Deserialize.
 
-Usage: python3 -I rust_serde.py <repo-root> > rust_shapes.json
+Usage: python3 -I rust_serde.py <rust-root> [<commit>] > rust_shapes.json
+(run.py passes the tree of the commit go/RUST_TARGET names)
 
 Stdlib only. It is a purpose-built scanner, not a Rust parser: it strips
 comments, walks items (recursing into inline `mod`, skipping `#[cfg(test)]`
@@ -546,6 +547,7 @@ def collect_files(root):
 
 def main():
     root = os.path.abspath(sys.argv[1])
+    commit = sys.argv[2] if len(sys.argv) > 2 else "unknown"
     files = collect_files(root)
     test_files = set()
     scanners = {}
@@ -603,7 +605,7 @@ def main():
         types += sc.types
         manual += sc.manual
         local += sc.local_derives
-    json.dump({"types": types, "manual_impls": manual, "local_or_macro_derives": local,
+    json.dump({"rust_commit": commit, "types": types, "manual_impls": manual, "local_or_macro_derives": local,
                "test_files_skipped": sorted(skipped_test_files)}, sys.stdout, indent=1)
 
 

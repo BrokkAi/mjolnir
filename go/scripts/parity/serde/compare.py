@@ -671,9 +671,12 @@ def main():
             rec["notes"].append("Go types holding the same keys: " + ", ".join("%s(%.2f)" % (n, s_) for s_, n in best[:4]))
         rec["rust_keyset"] = sorted(rk)
     mark_store_only(results, rtypes)
-    unresolved = write_summary(results, rust, go, out_dir)
-    print("types: %d, findings without a verdict: %d (see %s)" % (len(results), unresolved, os.path.join(out_dir, "summary.md")))
-    if "--check" in sys.argv and unresolved:
+    unresolved, stale = write_summary(results, rust, go, out_dir)
+    json.dump({"rust_commit": rust.get("rust_commit", "unknown"), "types": results},
+              open(os.path.join(out_dir, "results.json"), "w"), indent=1)
+    print("types: %d, findings without a verdict: %d, stale verdicts: %d (see %s)" % (
+        len(results), unresolved, stale, os.path.join(out_dir, "summary.md")))
+    if "--check" in sys.argv and (unresolved or stale):
         sys.exit(2)
 
 
@@ -1253,19 +1256,38 @@ def load_verdicts():
     return {"verdicts": {}, "hand_read": []}
 
 
+DISCRIMINATOR_FIELDS = ("variant", "key", "wire", "go_key", "rust_field", "rust_pred", "skip_if", "rust_type",
+                        "go_type", "direction", "aliases", "rust_order", "go_order")
+
+
+def discriminator(dd):
+    """What a finding concerns: the field, variant or key and the observed Rust
+    and Go values that define it. A verdict is keyed by this, so a new
+    difference of the same class on the same type is not covered by it."""
+    parts = []
+    for name in DISCRIMINATOR_FIELDS:
+        value = dd.get(name)
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            value = ",".join(str(v) for v in value)
+        parts.append("%s=%s" % (name, value))
+    return "; ".join(parts) if parts else "detail=" + dd["detail"]
+
+
 def finding_keys(r):
     out = []
     if r["status"] == "missing":
         out.append(("%s::%s::missing-type" % (r["file"], r["name"]), "missing-type", "no Go counterpart found"))
     for dd in r["diffs"]:
-        out.append(("%s::%s::%s" % (r["file"], r["name"], dd["cls"]), dd["cls"], dd["detail"]))
+        out.append(("%s::%s::%s::%s" % (r["file"], r["name"], dd["cls"], discriminator(dd)), dd["cls"], dd["detail"]))
     return out
 
 
 def write_summary(results, rust, go, out_dir):
     ver = load_verdicts()
     verdicts, hand_read = ver["verdicts"], set(ver.get("hand_read", []))
-    lines = []
+    lines = ["Rust commit: %s (go/RUST_TARGET)" % rust.get("rust_commit", "unknown"), ""]
     per_crate = defaultdict(Counter)
     for r in results:
         pc = per_crate[r["crate"]]
@@ -1327,7 +1349,7 @@ def write_summary(results, rust, go, out_dir):
     lines.append("")
     live = {f["key"] for r in results for f in r["findings"]}
     stale = sorted(k for k in verdicts if k not in live)
-    lines.append("## Verdicts that no longer match a finding (delete or re-check): %d" % len(stale))
+    lines.append("## Stale verdicts (the discrepancy is gone; delete the entry): %d" % len(stale))
     for k in stale:
         lines.append("- `%s`" % k)
     lines.append("")
@@ -1342,8 +1364,7 @@ def write_summary(results, rust, go, out_dir):
         lines.append("- %s::%s -> %s: %s" % (r["file"], r["name"], r["go"], ", ".join(r["weak_variant_names"][:8])))
     open(os.path.join(out_dir, "summary.md"), "w").write("\n".join(lines) + "\n")
     unresolved_n = len(unresolved_all)
-    json.dump(results, open(os.path.join(out_dir, "results.json"), "w"), indent=1)
-    return unresolved_n
+    return unresolved_n, len(stale)
 
 
 if __name__ == "__main__":
