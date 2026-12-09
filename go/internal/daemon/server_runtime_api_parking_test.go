@@ -237,3 +237,18 @@ func (e *parkingTestExports) DismissStartupStatus(context.Context, string, *stri
 func (s *parkingScriptedSession) ConfigResult(context.Context, string) (*string, bool, error) {
 	return nil, true, nil
 }
+
+type parkingMultiControl struct {
+	mu    sync.Mutex
+	views map[string]client.ManagedSessionView
+}
+
+func (c *parkingMultiControl) Session(_ context.Context, id string) (client.SessionHandle, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	view, ok := c.views[id]
+	if !ok {
+		return client.SessionHandle{}, errors.New("unknown session")
+	}
+	return client.NewSessionHandle(&parkingViewSession{id: id, view: core.DeepClone(view)}), nil
+}
