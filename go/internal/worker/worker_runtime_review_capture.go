@@ -159,7 +159,7 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, d
 		delta.HeadCommit = &head
 		deltas = append(deltas, delta)
 		if tracked := chainHeads[root]; tracked != "" {
-			landed, err := workerreview.CommitLandedOnRemoteDefault(git, root, tracked)
+			landed, err := workerreview.CommitLandedOnRemoteDefault(git, root, tracked, capture)
 			if err != nil {
 				return nil, err
 			}

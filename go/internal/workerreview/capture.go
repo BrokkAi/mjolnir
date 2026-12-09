@@ -585,32 +585,59 @@ func defaultBranch(runner checkpoint.GitCommandRunner, root string) (*string, er
 	return nil, nil
 }
 
-// CommitLandedOnRemoteDefault reports whether revision is part of the default
-// branch as this checkout last fetched it. It reads only local refs and does
-// not fetch; a revision Git no longer knows (for example one a rebase left
-// unreachable) has not landed, and an empty or option-like revision is
-// refused without running Git.
-func CommitLandedOnRemoteDefault(runner checkpoint.GitCommandRunner, root, revision string) (bool, error) {
-	if revision == "" || strings.HasPrefix(revision, "-") {
+// CommitLandedOnRemoteDefault reports whether revision is part of origin's
+// confirmed default branch (refs/remotes/origin/HEAD) as last fetched locally
+// and is already excluded from capture's diff range. It reads only local refs
+// and does not fetch; without refs/remotes/origin/HEAD it returns (false, nil)
+// rather than guessing between origin/main and origin/master, and an empty,
+// option-like, or unreachable revision returns (false, nil).
+func CommitLandedOnRemoteDefault(runner checkpoint.GitCommandRunner, root, revision string, capture PushCapture) (bool, error) {
+	if revision == "" || strings.HasPrefix(revision, "-") || capture.HeadCommit == "" {
 		return false, nil
 	}
-	ref, err := defaultBranch(runner, root)
-	if err != nil {
+	ref, err := originHeadDefault(runner, root)
+	if err != nil || ref == nil {
 		return false, err
-	}
-	// Only a remote-tracking default branch counts: a local refs/heads/main
-	// in a repository without origin names no remote landing.
-	if ref == nil || !strings.HasPrefix(*ref, "refs/remotes/") {
-		return false, nil
 	}
 	resolved, err := resolveCommit(runner, root, revision)
+	if err != nil || resolved == nil {
+		return false, err
+	}
+	landed, err := isAncestor(runner, root, *resolved, *ref)
+	if err != nil || !landed {
+		return false, err
+	}
+	return commitExcludedFromCapture(runner, root, *resolved, capture)
+}
+
+// commitExcludedFromCapture prevents clearing declined findings when a capture
+// still covers commit (or an ancestor of it), such as re-reviewing HEAD right
+// after pushing it to the default branch when capture falls back to the
+// session-start base.
+func commitExcludedFromCapture(runner checkpoint.GitCommandRunner, root, commit string, capture PushCapture) (bool, error) {
+	if base := capture.Base.BaseCommit(); base != nil {
+		inBase, err := isAncestor(runner, root, commit, *base)
+		if err != nil || inBase {
+			return inBase, err
+		}
+	}
+	if capture.Delta.PushReviewWarning == nil {
+		for _, merged := range capture.Delta.MergedIn {
+			inMerged, err := isAncestor(runner, root, commit, merged)
+			if err != nil || inMerged {
+				return inMerged, err
+			}
+		}
+	}
+	inHead, err := isAncestor(runner, root, commit, capture.HeadCommit)
+	if err != nil || inHead {
+		return false, err
+	}
+	headInCommit, err := isAncestor(runner, root, capture.HeadCommit, commit)
 	if err != nil {
 		return false, err
 	}
-	if resolved == nil {
-		return false, nil
-	}
-	return isAncestor(runner, root, *resolved, *ref)
+	return !headInCommit, nil
 }
 
 func treeOf(runner checkpoint.GitCommandRunner, root, commit string) (string, error) {

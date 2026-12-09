@@ -766,16 +766,28 @@ func TestACaptureReportsLandingForTheChainHeadsItChecks(t *testing.T) {
 	testSupportGit(root, "commit", "-qam", "landed")
 	landed := testSupportGit(root, "rev-parse", "HEAD")
 	testSupportGit(root, "push", "-q", "origin", "main")
-	// Committed work after it that has not been pushed.
-	reviewCaptureTestWrite(t, filepath.Join(root, "tracked.rs"), "unpushed\n")
-	testSupportGit(root, "commit", "-qam", "unpushed")
-	unpushed := testSupportGit(root, "rev-parse", "HEAD")
 
 	relayDirectory := filepath.Join(tempRoot, "relay")
 	if err := os.Mkdir(relayDirectory, 0o777); err != nil {
 		t.Fatal(err)
 	}
 	capture := newTestReviewCapture(t, session, root, relayDirectory)
+	// Before a new commit exists after landing, capture falls back to the
+	// session start and still covers landed, so it is not reported as landed.
+	atLanded := reviewCaptureCapture(nil)
+	atLanded.ChainHeads = map[string]string{root: landed}
+	atLandedResult, err := capture.Handle(ctx, atLanded)
+	if err != nil {
+		t.Fatalf("at landed head: %v", err)
+	}
+	if delta := atLandedResult.(core.RelayResponseBodyOk).Payload.(core.RelayResponsePayloadReviewDelta); len(delta.LandedRoots) != 0 {
+		t.Fatalf("at landed head: landed roots %v, want empty", delta.LandedRoots)
+	}
+
+	// Committed work after it that has not been pushed.
+	reviewCaptureTestWrite(t, filepath.Join(root, "tracked.rs"), "unpushed\n")
+	testSupportGit(root, "commit", "-qam", "unpushed")
+	unpushed := testSupportGit(root, "rev-parse", "HEAD")
 	for _, scenario := range []struct {
 		name  string
 		heads map[string]string
