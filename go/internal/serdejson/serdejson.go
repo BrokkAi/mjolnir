@@ -190,15 +190,18 @@ func errAt(pos, length int) error {
 }
 
 // syntaxError is the error for data that ReadObject's scanner refused:
-// running out of input is unexpected EOF, anything else is encoding/json's
-// own wording.
+// encoding/json's own syntax error takes precedence even if the scanner also
+// ran out of input, while pure truncation stays unexpected EOF.
 func syntaxError(data []byte, scan error) error {
-	if scan == io.ErrUnexpectedEOF {
-		return scan
-	}
 	var ignored any
 	if err := json.Unmarshal(data, &ignored); err != nil {
+		if scan == io.ErrUnexpectedEOF && err.Error() == "unexpected end of JSON input" {
+			return io.ErrUnexpectedEOF
+		}
 		return err
+	}
+	if scan == io.ErrUnexpectedEOF {
+		return scan
 	}
 	return errors.New("invalid JSON")
 }

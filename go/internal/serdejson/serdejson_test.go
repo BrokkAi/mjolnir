@@ -68,6 +68,7 @@ func TestCheckWording(t *testing.T) {
 		{"missing colon", `{"name" "n"}`, Options{}},
 		{"truncated string", `{"name":"n`, Options{}},
 		{"truncated container", `{"items":["a"`, Options{}},
+		{"syntax error before EOF", `{"items":[wat`, Options{}},
 		{"bad value", `{"name":tru}`, Options{}},
 		{"empty object", ` { } `, Options{}},
 		{"escapes and unicode key", `{` + valid + `,"na\u006de":"q\"\\","x\"":1}`, Options{}},

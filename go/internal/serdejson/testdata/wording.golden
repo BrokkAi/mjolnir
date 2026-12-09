@@ -27,6 +27,7 @@ non-string key: invalid character '1' looking for beginning of object key string
 missing colon: invalid character '"' after object key
 truncated string: unexpected EOF
 truncated container: unexpected EOF
+syntax error before EOF: invalid character 'w' looking for beginning of value
 bad value: invalid character '}' in literal true (expecting 'e')
 empty object: missing field `shared`
 escapes and unicode key: <nil>
