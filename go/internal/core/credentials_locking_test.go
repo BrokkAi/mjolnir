@@ -46,9 +46,6 @@ func ageKimiLock(t *testing.T, path string, age time.Duration) {
 }
 
 func TestAKimiRefreshLockLeftByACrashedHolderIsBrokenAndReacquired(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1299: Windows file locking and directory times")
-	}
 	home := t.TempDir()
 	lock := filepath.Join(home, "oauth", "kimi-code.lock")
 	if err := os.MkdirAll(lock, 0o777); err != nil {
@@ -92,9 +89,6 @@ func TestAHeartbeatingKimiRefreshLockIsNotBrokenByAWaiter(t *testing.T) {
 // seconds old, so Mjolnir's beats have to be frequent enough that a stalled
 // heartbeat still cannot cost it a live lock.
 func TestAHeldKimiLockRepublishesItsMtimeSeveralTimesPerCLIBreakWindow(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1299: Windows file locking and directory times")
-	}
 	home := t.TempDir()
 	held, err := acquireKimiLock(context.Background(), home, kimiLockWait)
 	if err != nil {
