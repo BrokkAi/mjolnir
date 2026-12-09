@@ -280,6 +280,14 @@ func (f *Form[K]) HandleAt(event tea.Msg, now time.Time) EventResult[Interaction
 	return resultOf[K](f.core.HandleAt(event, now))
 }
 
+// WheelScrolls reports whether a wheel notch at (x, y) would scroll something
+// in the form, in the direction of button (tea.MouseWheelUp or
+// tea.MouseWheelDown). A form at the end of what it scrolls answers false, so
+// its owner can let the notch scroll what lies beyond.
+func (f *Form[K]) WheelScrolls(button tea.MouseButton, x, y int) bool {
+	return f.core.wheelScrolls(button == tea.MouseWheelUp, x, y)
+}
+
 // CapturesPointer reports whether a mouse control owns a press/release
 // gesture.
 func (f *Form[K]) CapturesPointer() bool {

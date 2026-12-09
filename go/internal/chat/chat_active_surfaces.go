@@ -59,6 +59,12 @@ func (c *ActiveChat) ElicitationInputAvailableIn(surface ElicitationSurface) boo
 	return c.elicitation != nil && c.elicitation.wasRenderedIn(surface)
 }
 
+// ElicitationHandlesWheelIn is whether the wheel notch would scroll something
+// in the form drawn on surface; false lets it scroll what is behind the form.
+func (c *ActiveChat) ElicitationHandlesWheelIn(surface ElicitationSurface, wheel tea.MouseWheelMsg) bool {
+	return c.elicitation != nil && c.elicitation.handlesWheelIn(surface, wheel)
+}
+
 func (c *ActiveChat) ElicitationComponentHandlesMouseIn(surface ElicitationSurface, mouse tea.Mouse) bool {
 	return c.elicitation != nil && c.elicitation.componentHandlesMouseIn(surface, mouse.X, mouse.Y)
 }

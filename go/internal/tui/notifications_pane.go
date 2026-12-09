@@ -974,7 +974,7 @@ func (d *DashboardState) SetNotificationFormError(session string, errorText *str
 // content before any next event.
 func (d *DashboardState) NotificationInputNeedsFrame() bool {
 	_, form := d.NotificationFormSession()
-	return form && d.notificationPresentationChanged()
+	return form && (d.notificationPresentationChanged() || d.priorityScrollUnseen())
 }
 
 func (d *DashboardState) NotificationFormOwnsKeyboard() bool {
@@ -1028,6 +1028,10 @@ func (d *DashboardState) NotificationFormMouseOwnership(chats map[string]*chat.A
 	}
 	position := mouse.Mouse()
 	if rectContains(*area, position.X, position.Y) {
+		// A notch the form cannot scroll belongs to the stream behind it.
+		if wheel, isWheel := mouse.(tea.MouseWheelMsg); isWheel {
+			return active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel), true
+		}
 		return active.ElicitationComponentHandlesMouseIn(chat.ElicitationSurfaceNotification, position), true
 	}
 	return false, false
@@ -1078,6 +1082,10 @@ func (d *DashboardState) HandleNotificationFormEvent(
 		routed = surface == chat.ElicitationSurfaceNotification
 	} else {
 		routed = d.notificationFormHandlesEvent(event)
+		// A wheel notch the form cannot scroll goes on to scroll the stream.
+		if wheel, isWheel := event.(tea.MouseWheelMsg); routed && isWheel {
+			routed = active.ElicitationHandlesWheelIn(chat.ElicitationSurfaceNotification, wheel)
+		}
 	}
 	if !routed {
 		return none, false
@@ -1088,7 +1096,9 @@ func (d *DashboardState) HandleNotificationFormEvent(
 // notificationFormHandlesEvent routes only the form body here; the host
 // still owns card buttons and menus.
 func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
-	if d.ModalOpen() || d.notifications.formArea == nil {
+	// A scroll no frame has drawn yet may have moved the form out of sight:
+	// input does not reach what the person has not seen.
+	if d.ModalOpen() || d.notifications.formArea == nil || d.priorityScrollUnseen() {
 		return false
 	}
 	switch event := event.(type) {

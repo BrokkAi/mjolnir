@@ -1612,6 +1612,111 @@ func TestSkipAlternatesWhenEveryDecisionGroupIsDeferred(t *testing.T) {
 	}
 }
 
+// inlineFormStream is a Priority stream whose newest card, q1, holds a live
+// inline form with the given message, and whose older card, q2, holds another
+// below it.
+func inlineFormStream(t *testing.T, message string) (*DashboardState, map[string]*chat.ActiveChat, *ratatuiTestTerminal) {
+	t.Helper()
+	dashboard := priorityDashboard()
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	chats := map[string]*chat.ActiveChat{}
+	for _, id := range []string{"q1", "q2"} {
+		request := booleanQuestion(id, false)
+		if id == "q1" {
+			request.Message = message
+		}
+		mutableSessionDetail(dashboard, id).pendingElicitations = []core.ElicitationRequest{request}
+		form := wiretypes.CardFormElicitation(&request, 0)
+		since := int64(100)
+		if id == "q2" {
+			since = 50
+		}
+		cards.Insert(id, wiretypes.NotificationCard{SinceMs: since, Badge: core.NotificationKindNeedsInput, Form: &form})
+		chats[id], _ = formChat(id, request)
+	}
+	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(120, 44)
+	terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("the form is not live")
+	}
+	return dashboard, chats, terminal
+}
+
+// A scroll no frame has drawn yet may have moved the inline form out of sight:
+// the form takes no input until a frame settles it, and the loop is told to
+// draw first.
+func TestAFormTakesNoInputUntilAFrameSettlesAScroll(t *testing.T) {
+	dashboard, chats, terminal := inlineFormStream(t, "Choose a path")
+	dashboard.scrollNotification(3)
+	if !dashboard.NotificationInputNeedsFrame() {
+		t.Fatal("a scrolled stream needs a frame before the next input")
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)); routed {
+		t.Fatal("Enter reached a form the person may have scrolled away from")
+	}
+	terminal.drawCombined(dashboard, chats)
+	if dashboard.NotificationInputNeedsFrame() {
+		t.Fatal("the frame did not settle the scroll")
+	}
+}
+
+// A form scrolls what it holds and no more: a wheel notch it cannot use goes on
+// to scroll the Priority stream, so a short Yes/No form does not trap it.
+func TestTheWheelPassesAFormThatCannotScrollAndStopsAtTheEndOfOneThatCan(t *testing.T) {
+	wheel := func(dashboard *DashboardState, kind tea.MouseButton) (tea.MouseMsg, uv.Position) {
+		area := *dashboard.notifications.formArea
+		at := uv.Pos(area.Min.X+area.Dx()/2, area.Min.Y+1)
+		return mouseAt(tea.MouseWheelMsg{Button: kind}, at), at
+	}
+
+	// A short form: nothing to scroll, so the stream gets the notch.
+	dashboard, chats, _ := inlineFormStream(t, "Choose a path")
+	down, _ := wheel(dashboard, tea.MouseWheelDown)
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, down); routed {
+		t.Fatal("a short form kept the wheel")
+	}
+	if owned, ok := dashboard.NotificationFormMouseOwnership(chats, down); !ok || owned {
+		t.Fatalf("pointer ownership %v, %v: a short form does not own the wheel", owned, ok)
+	}
+	before := dashboard.notifications.priority.current().scroll
+	dashboard.HandleMouse(down)
+	if dashboard.notifications.priority.current().scroll != before+3 {
+		t.Fatal("the wheel did not scroll the stream past the form")
+	}
+
+	// A form whose message overflows takes the wheel while it can scroll, and
+	// lets it go at the end.
+	var long []string
+	for line := range 120 {
+		long = append(long, fmt.Sprintf("message line %d", line))
+	}
+	dashboard, chats, terminal := inlineFormStream(t, strings.Join(long, "\n"))
+	taken := 0
+	for range 200 {
+		down, _ = wheel(dashboard, tea.MouseWheelDown)
+		if _, routed := dashboard.HandleNotificationFormEvent(chats, down); !routed {
+			break
+		}
+		taken++
+		terminal.drawCombined(dashboard, chats)
+	}
+	if taken == 0 || taken == 200 {
+		t.Fatalf("the form took %d notches: it should scroll, then let go", taken)
+	}
+	down, _ = wheel(dashboard, tea.MouseWheelDown)
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, down); routed {
+		t.Fatal("a form at the end of its message kept the wheel")
+	}
+	// Going back up, the form takes the notch again.
+	up, _ := wheel(dashboard, tea.MouseWheelUp)
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, up); !routed {
+		t.Fatal("a form scrolled down does not take a wheel up")
+	}
+}
+
 // The counts are made from the same candidates as the deck, so they equal its
 // length for every tab across every kind of card and every way one is
 // hidden.
