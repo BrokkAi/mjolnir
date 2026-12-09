@@ -22,6 +22,8 @@ from reliability_lab import TIMEOUT_SCALE, Lab, ScenarioFailure
 from tui_components_chat import COMPOSER_BORDER
 from tui_components_tmux import Evidence, REPO_ROOT, TmuxController, locate_text
 
+RESIZE_DIMENSIONS = ((79, 30), (80, 30), (140, 40), (200, 60))
+
 
 def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> None:
     def click(label: str, *, last: bool = True) -> None:
@@ -194,7 +196,7 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         tmux.wait_until(lambda: "Host / fleet" not in tmux.capture() if title == "Targets"
                         else "Harness" not in tmux.capture(), title + " minimized")
 
-    for width, height in ((59, 18), (70, 30), (80, 30), (140, 40), (200, 60)):
+    for width, height in ((59, 18), *RESIZE_DIMENSIONS):
         tmux.resize(width, height)
         if width < 60:
             tmux.wait_for("Terminal too small", f"dashboard width guard at {width} columns")
@@ -274,7 +276,7 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     # the preservation half of the contract is checked in the database.
     deadline = time.monotonic() + 15 * TIMEOUT_SCALE
     while True:
-        connection = sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True)
+        connection = sqlite3.connect(f"{(lab.data / 'mj.sqlite3').as_uri()}?mode=ro", uri=True)
         try:
             context = connection.execute(
                 "SELECT workspace_id FROM session_contexts WHERE session_id = ?",
@@ -346,7 +348,7 @@ def main() -> int:
     if terminal_binary is None:
         raise SystemExit("tmux must be on PATH")
     lab = Lab(binary, "mouse-commands", args.seed)
-    evidence = Evidence(lab.root, binary, args.seed, ((79, 30), (80, 30), (140, 40), (200, 60)))
+    evidence = Evidence(lab.root, binary, args.seed, RESIZE_DIMENSIONS)
     tmux = None
     result = 1
     print(f"mouse-commands: artifacts={lab.root}", flush=True)
