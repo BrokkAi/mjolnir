@@ -25,6 +25,7 @@ type forbiddenImport struct {
 }
 
 var forbiddenImports = []forbiddenImport{
+	{from: "internal/setup", to: "internal/controller", direct: true, why: "setup uses targets directly and must not depend on controller"},
 	{
 		from: "internal/client", to: "internal/workerbin",
 		why: "mj-client does not depend on mj-worker-bin; share logging through internal/logfmt",
@@ -36,6 +37,10 @@ var forbiddenImports = []forbiddenImport{
 	{
 		from: "internal/setup", to: "internal/sessionruntime", direct: true,
 		why: "mj-setup does not depend on mj-session-runtime; setup has its own Result",
+	},
+	{
+		from: "internal/sessionruntime", to: "internal/sessionwiki",
+		why: "sessionruntime receives history execution from daemon as a sessionruntime.HistoryExecutor, so sessionwiki edits do not rebuild sessionruntime, controller or setup",
 	},
 	{
 		from: "internal/cli", to: "internal/daemon",

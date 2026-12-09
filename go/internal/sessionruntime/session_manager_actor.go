@@ -1212,6 +1212,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 	if recorder, ok := a.updates.GuardianStats.Get(); ok {
 		reads.Recorder = recorder
 	}
+	reads.History = a.updates.History
 	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &tick.deferredRepair)
 	if err != nil {
 		tick.err = err
@@ -1857,6 +1858,15 @@ func (a *sessionActor) handleInstallPromptContext(command ActorCommandInstallPro
 const idleSuspendBarrierTimeout = 30 * time.Second
 
 func (a *sessionActor) handleLease(command ActorCommandLease) {
+	// A return can arrive after nextEvent's priority check but before its
+	// select chooses this command. Apply it at the ownership decision too.
+	for {
+		returned, ok, _ := a.releases.TryRecv()
+		if !ok {
+			break
+		}
+		a.handleReturned(returned)
+	}
 	id := a.target.SessionID
 	admission, reply, mode := command.Admission, command.Reply, command.Mode
 	activated := false
@@ -2766,6 +2776,7 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 			}
 		}
 		if actor != nil {
+			fresh.SetHistoryExecutor(actor.History)
 			reads, err := fresh.syncReads(ctx, actor, cpu)
 			if err != nil {
 				return nil, err
@@ -2782,6 +2793,9 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 		return &snapshot, nil
 	}
 	current := *connection
+	if actor != nil {
+		current.SetHistoryExecutor(actor.History)
+	}
 	reads, err := current.syncReads(ctx, actor, cpu)
 	if err != nil {
 		return nil, err

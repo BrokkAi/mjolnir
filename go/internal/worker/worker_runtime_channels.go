@@ -64,6 +64,16 @@ var (
 // The receiver takes values straight from the Go channel and tells no one,
 // so a full channel is looked at again on this interval as well as on every
 // permit release.
+//
+// Waking senders on receive would need receivers that are not raw channels,
+// and the receivers must stay raw: they sit in select statements (the ACP
+// loops, the relay coordinator), and callers poll them with a non-blocking
+// receive or len (runtimeEventReceiver.tryRecv and len,
+// dispatchPendingAsync), which see a value the moment its send returns.
+// A forwarding goroutine in front of an unbuffered channel would notify on
+// each take, but a value sent and then polled for right away would not be
+// there yet. A closed receiver is not polled: closeReceiver closes closed
+// and wakes every waiter at once.
 const boundedChannelRecheck = 10 * time.Millisecond
 
 func newBoundedChannel[T any](capacity int) *boundedChannel[T] {

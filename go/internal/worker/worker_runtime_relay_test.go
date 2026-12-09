@@ -5436,7 +5436,9 @@ func runtimeRelayConnectWhileRunning[T any](t *testing.T, root string, daemon *c
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
-		stream, err := net.Dial("unix", filepath.Join(root, "control.sock"))
+		// ConnectUnixStream shortens a path past sun_path, which a long test
+		// name under t.TempDir() reaches.
+		stream, err := core.ConnectUnixStream(filepath.Join(root, "control.sock"))
 		if err == nil {
 			return stream
 		}
@@ -9479,6 +9481,11 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "checkpoint-context")
+	// This test writes nine megabytes of context in 72 commits. Reloading and
+	// comparing the whole snapshot after each commit costs time quadratic in
+	// the context (seconds per commit under -race, 350 s in all) and says
+	// nothing the other tests' verified commits do not.
+	durable.db.skipVerify = true
 	relay := newTestRelayCell(t, durable)
 	server, client := runtimeRelayPair(t)
 	wakes := newDispatchWakeChannel()

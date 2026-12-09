@@ -46,6 +46,7 @@ func TestWorkerHistoryPollAbortsOnlyRequestsTheWorkerNoLongerLists(t *testing.T)
 		t.Fatal(err)
 	}
 	defer session.Close()
+	session.SetHistoryExecutor(sessionwiki.HistoryExecute)
 	// Written after connecting so the connection's own first poll cannot run it.
 	encoded, err := core.SerdeJSON(core.HistoryRequest{
 		RequestID: "keep",
@@ -194,6 +195,7 @@ func TestWorkerHistoryPollExecutesRealIndexQueriesWithoutDelegation(t *testing.T
 		t.Fatal(err)
 	}
 	defer session.Close()
+	session.SetHistoryExecutor(sessionwiki.HistoryExecute)
 	result := smAwaitHistoryResult(t, session, relayRoot)
 	if result.IsError {
 		t.Fatalf("the history query failed: %s", result.Value)
@@ -269,6 +271,7 @@ func TestWorkerSearchHistoryExcludesTheControllerBoundCallerSession(t *testing.T
 		t.Fatal(err)
 	}
 	defer session.Close()
+	session.SetHistoryExecutor(sessionwiki.HistoryExecute)
 	result := smAwaitHistoryResult(t, session, relayRoot)
 	if result.IsError {
 		t.Fatalf("the history query failed: %s", result.Value)

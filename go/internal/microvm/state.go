@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // MicrovmStateFormat is the format of `state.json` this build writes.
@@ -332,7 +333,7 @@ type MicrovmVmVolume struct {
 
 // UnmarshalJSON requires the members serde requires.
 func (v *MicrovmVmVolume) UnmarshalJSON(data []byte) error {
-	if err := microvmRequireFields(data, "name", "destination", "read_write"); err != nil {
+	if err := serdejson.RequireFields(data, "name", "destination", "read_write"); err != nil {
 		return err
 	}
 	type plain MicrovmVmVolume
@@ -360,7 +361,7 @@ func (r MicrovmMbxRemote) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON requires the members serde requires.
 func (r *MicrovmMbxRemote) UnmarshalJSON(data []byte) error {
-	if err := microvmRequireFields(data, "bucket", "prefix", "namespaces"); err != nil {
+	if err := serdejson.RequireFields(data, "bucket", "prefix", "namespaces"); err != nil {
 		return err
 	}
 	type plain MicrovmMbxRemote
@@ -412,7 +413,7 @@ func (s MicrovmVmState) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON requires every member but `mbx_remote` and `jailed`, as
 // serde does.
 func (s *MicrovmVmState) UnmarshalJSON(data []byte) error {
-	if err := microvmRequireFields(data, "format", "id", "name", "created", "image_reference",
+	if err := serdejson.RequireFields(data, "format", "id", "name", "created", "image_reference",
 		"image_id", "labels", "vcpus", "nano_cpus", "memory_bytes", "env", "user", "working_dir",
 		"entrypoint", "cmd", "volumes", "slot", "engine_build"); err != nil {
 		return err
@@ -586,7 +587,7 @@ func (m MicrovmVolumeMetadata) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON requires every member, as serde does.
 func (m *MicrovmVolumeMetadata) UnmarshalJSON(data []byte) error {
-	if err := microvmRequireFields(data, "format", "name", "created", "labels"); err != nil {
+	if err := serdejson.RequireFields(data, "format", "name", "created", "labels"); err != nil {
 		return err
 	}
 	type plain MicrovmVolumeMetadata
@@ -684,7 +685,7 @@ func (c MicrovmImageConfig) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON requires the members serde requires.
 func (c *MicrovmImageConfig) UnmarshalJSON(data []byte) error {
-	if err := microvmRequireFields(data, "format", "id", "architecture"); err != nil {
+	if err := serdejson.RequireFields(data, "format", "id", "architecture"); err != nil {
 		return err
 	}
 	type plain MicrovmImageConfig
