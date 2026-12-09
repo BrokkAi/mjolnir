@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // activeTestSnapshotChat is ChatState::new(&snapshot(), &[]).
@@ -604,7 +605,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 		Snapshot:             nil,
 		Connected:            false,
 		ConnectionGeneration: 0,
-		Error:                &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "database is busy"},
+		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "database is busy"},
 	}
 
 	if !applySessionView(chat, view, nil) {
@@ -737,9 +738,9 @@ func TestAnOpenChatHandsOffToAReplacementActorWithoutLosingItsDraft(t *testing.T
 }
 
 // activeTurnReview is the running review the reviewer tests project.
-func activeTurnReview(sessionID string, request core.ElicitationRequest) client.RuntimeReviewView {
+func activeTurnReview(sessionID string, request core.ElicitationRequest) wiretypes.RuntimeReviewView {
 	child := "reviewer-a"
-	return client.RuntimeReviewView{
+	return wiretypes.RuntimeReviewView{
 		ReviewID:       "",
 		Roots:          []string{},
 		ChildSessionID: nil,
@@ -753,7 +754,7 @@ func activeTurnReview(sessionID string, request core.ElicitationRequest) client.
 		}},
 		Status:  "Review running",
 		Verdict: nil,
-		Questions: []client.ReviewerQuestion{{
+		Questions: []wiretypes.ReviewerQuestion{{
 			Role:    "reviewer-a",
 			Request: request,
 		}},
@@ -805,7 +806,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat.setTurnReviews([]client.RuntimeReviewView{activeTurnReview("session-deferred-review", request)})
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{activeTurnReview("session-deferred-review", request)})
 	chat.showReviewRoleElicitation(&reviewerA, request)
 	drawElicitation := func(chat *ActiveChat) string {
 		return activeBufferText(activeDraw(120, 18, func(frame *Frame) {
@@ -843,8 +844,8 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 	childB := "reviewer-b"
 	roleB.ChildSessionID = &childB
 	reviewB.Roles = append(reviewB.Roles, roleB)
-	reviewB.Questions = append(reviewB.Questions, client.ReviewerQuestion{Role: "reviewer-b", Request: questionB})
-	chat.ApplyReviewViews([]client.RuntimeReviewView{reviewB})
+	reviewB.Questions = append(reviewB.Questions, wiretypes.ReviewerQuestion{Role: "reviewer-b", Request: questionB})
+	chat.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewB})
 	if chat.elicitation == nil || !chat.elicitation.request().Equal(&questionB) {
 		t.Fatal("reviewer B's question is on screen")
 	}
@@ -868,7 +869,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		t.Fatal(err)
 	}
 	upgraded.RestoreElicitationDrafts(restored)
-	upgraded.ApplyReviewViews([]client.RuntimeReviewView{reviewB})
+	upgraded.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewB})
 	recovered := drawElicitation(upgraded)
 	if !strings.Contains(recovered, "kept reviewer answer") {
 		t.Fatal(recovered)
@@ -877,7 +878,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		t.Fatal(recovered)
 	}
 	// B is resolved elsewhere; the authoritative refresh reveals A again.
-	chat.ApplyReviewViews([]client.RuntimeReviewView{reviewA})
+	chat.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewA})
 	if len(chat.deferredFormResults) != 0 {
 		t.Fatalf("%d deferred results", len(chat.deferredFormResults))
 	}
@@ -926,7 +927,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 	if len(replacement.deferredFormResults) != 1 {
 		t.Fatalf("the review projection is not known yet: %d deferred results", len(replacement.deferredFormResults))
 	}
-	replacement.ApplyReviewViews([]client.RuntimeReviewView{reviewA})
+	replacement.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewA})
 	if len(replacement.deferredFormResults) != 0 {
 		t.Fatalf("%d deferred results", len(replacement.deferredFormResults))
 	}
@@ -2758,8 +2759,8 @@ func (t *activeTerminal) cursorDebug() string {
 }
 
 // activeLaunchingReview is a review still launching its reviewer.
-func activeLaunchingReview(reviewID string, roots []string, status string) client.RuntimeReviewView {
-	return client.RuntimeReviewView{
+func activeLaunchingReview(reviewID string, roots []string, status string) wiretypes.RuntimeReviewView {
+	return wiretypes.RuntimeReviewView{
 		ReviewID:       reviewID,
 		Roots:          roots,
 		ChildSessionID: nil,
@@ -2768,7 +2769,7 @@ func activeLaunchingReview(reviewID string, roots []string, status string) clien
 		Roles:          []core.RoleStatus{},
 		Status:         status,
 		Verdict:        nil,
-		Questions:      []client.ReviewerQuestion{},
+		Questions:      []wiretypes.ReviewerQuestion{},
 	}
 }
 
@@ -2791,7 +2792,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	appendActiveGoldenState(&output, "running conversation follow-up", activeGoldenBuffer(chat, 100, 24), nil)
 
 	chat = activeTestSnapshotChat()
-	chat.setTurnReviews([]client.RuntimeReviewView{activeLaunchingReview("", []string{}, "Review running · 2 reviewers")})
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{activeLaunchingReview("", []string{}, "Review running · 2 reviewers")})
 	chat.setInput("Can you inspect the changes?")
 	buffer := activeGoldenBuffer(chat, 100, 24)
 	appendActiveGoldenState(&output, "review running with editable composer", buffer,
@@ -2806,13 +2807,13 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	failed.ReviewID = "failed-review"
 	failed.Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "reviewer could not start"}}
 	failed.Status = "the review failed: reviewer could not start"
-	chat.setTurnReviews([]client.RuntimeReviewView{failed})
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{failed})
 	buffer = activeGoldenBuffer(chat, 100, 24)
 	appendActiveGoldenState(&output, "failed review reason remains visible", buffer, nil)
 
 	// Several reviews at once leave the composer free of passive status text.
 	chat = activeTestSnapshotChat()
-	chat.setTurnReviews([]client.RuntimeReviewView{
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{
 		activeLaunchingReview("review-a", []string{"/workspace/a"}, "2 reviewers running"),
 		activeLaunchingReview("review-c", []string{"/workspace/c"}, "preparing the reviewer"),
 	})

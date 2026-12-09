@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // wrappedCandidate is the test's `Wrapped`: a candidate with its schedule.
@@ -381,7 +382,7 @@ func profileCandidate(profileID string, remaining *uint8, models ...string) acco
 			MonthlyPriceUsd:         nil,
 			RefreshedAtEpochSeconds: 0,
 			PaidCredits:             nil,
-			Windows: []client.QuotaWindow{{
+			Windows: []wiretypes.QuotaWindow{{
 				Label:                "Week",
 				RemainingPercent:     remaining,
 				DurationSeconds:      nil,
@@ -561,8 +562,8 @@ func TestScopedExhaustionRanksOnlyTheScopedModelLast(t *testing.T) {
 	if fable.Quota.Kind != accounts.CandidateQuotaSubscription {
 		t.Fatal("the fixture has a reading")
 	}
-	fable.Quota.PaidCredits = client.NewPaidCreditsLimited(1e12)
-	fable.Quota.Windows = append(fable.Quota.Windows, client.QuotaWindow{
+	fable.Quota.PaidCredits = wiretypes.NewPaidCreditsLimited(1e12)
+	fable.Quota.Windows = append(fable.Quota.Windows, wiretypes.QuotaWindow{
 		Label:            "Week (Fable)",
 		RemainingPercent: percentLeft(0),
 		DurationSeconds:  ptr(int64(604_800)),
@@ -632,7 +633,7 @@ func TestDrawingPicksInProportionToSubscriptionDollarsAndQuotaThenPaidBalances(t
 			} else {
 				balance = float64(entry.amount)
 			}
-			profile.Quota.PaidCredits = client.NewPaidCreditsLimited(balance)
+			profile.Quota.PaidCredits = wiretypes.NewPaidCreditsLimited(balance)
 			profile.MayConsumeCredits = !included
 			profiles = append(profiles, profile)
 		}

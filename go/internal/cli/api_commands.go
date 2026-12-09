@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -3960,7 +3961,7 @@ func models(ctx context.Context, args modelsArgs) error {
 	if err != nil {
 		return err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return errors.New("daemon did not return a runtime snapshot for cached quota reports")
 	}
 	metadata := &frame.Projection.Metadata
@@ -3992,7 +3993,7 @@ func models(ctx context.Context, args modelsArgs) error {
 		fmt.Println(rendered)
 		return nil
 	}
-	billing := client.QuotaBillingUnknown
+	billing := wiretypes.QuotaBillingUnknown
 	if report, ok := metadata.Quotas.Get().Reports[*args.profile]; ok {
 		billing = report.BillingClass()
 	}
@@ -4086,9 +4087,9 @@ func renderModelsAggregate(results []profileModels, json bool) (string, error) {
 
 // renderModels is one profile's models and efforts, with prices when the
 // profile bills by usage.
-func renderModels(choices *core.ProfileConfig, billing client.QuotaBilling, json bool) (string, error) {
+func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, json bool) (string, error) {
 	rates := func(model string) ([4]uint64, bool) {
-		if billing != client.QuotaBillingUsage {
+		if billing != wiretypes.QuotaBillingUsage {
 			return [4]uint64{}, false
 		}
 		return core.Rates(model)
@@ -4098,10 +4099,10 @@ func renderModels(choices *core.ProfileConfig, billing client.QuotaBilling, json
 		if err != nil {
 			return "", fmt.Errorf("serialize model catalog: %w", err)
 		}
-		value.Set("billing", map[client.QuotaBilling]string{
-			client.QuotaBillingUsage:        "usage",
-			client.QuotaBillingSubscription: "subscription",
-			client.QuotaBillingUnknown:      "unknown",
+		value.Set("billing", map[wiretypes.QuotaBilling]string{
+			wiretypes.QuotaBillingUsage:        "usage",
+			wiretypes.QuotaBillingSubscription: "subscription",
+			wiretypes.QuotaBillingUnknown:      "unknown",
 		}[billing])
 		models := make([]any, 0, len(choices.Models))
 		for _, model := range choices.Models {
@@ -4129,9 +4130,9 @@ func renderModels(choices *core.ProfileConfig, billing client.QuotaBilling, json
 		return string(pretty), nil
 	}
 	var lines []string
-	if billing != client.QuotaBillingUsage {
+	if billing != wiretypes.QuotaBillingUsage {
 		name := "unknown"
-		if billing == client.QuotaBillingSubscription {
+		if billing == wiretypes.QuotaBillingSubscription {
 			name = "subscription"
 		}
 		lines = append(lines, "billing: "+name)
@@ -4219,11 +4220,11 @@ const quotaRefreshWait = 120 * time.Second
 func pumpQuotaFeed(
 	ctx context.Context,
 	daemon *client.HttpDaemonClient,
-	cursor *client.RuntimeCursor,
-	metadata client.RuntimeMetadata,
+	cursor *wiretypes.RuntimeCursor,
+	metadata wiretypes.RuntimeMetadata,
 	deadline time.Time,
-	done func(*client.RuntimeMetadata) bool,
-) (*client.RuntimeCursor, client.RuntimeMetadata, error) {
+	done func(*wiretypes.RuntimeMetadata) bool,
+) (*wiretypes.RuntimeCursor, wiretypes.RuntimeMetadata, error) {
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	return pumpQuotaFeedUntil(ctx, daemon, cursor, metadata, timer.C, done)
@@ -4235,13 +4236,13 @@ func pumpQuotaFeed(
 func pumpQuotaFeedUntil(
 	ctx context.Context,
 	daemon *client.HttpDaemonClient,
-	cursor *client.RuntimeCursor,
-	metadata client.RuntimeMetadata,
+	cursor *wiretypes.RuntimeCursor,
+	metadata wiretypes.RuntimeMetadata,
 	expired <-chan time.Time,
-	done func(*client.RuntimeMetadata) bool,
-) (*client.RuntimeCursor, client.RuntimeMetadata, error) {
+	done func(*wiretypes.RuntimeMetadata) bool,
+) (*wiretypes.RuntimeCursor, wiretypes.RuntimeMetadata, error) {
 	type answer struct {
-		frame client.RuntimeFrame
+		frame wiretypes.RuntimeFrame
 		err   error
 	}
 	for !done(&metadata) {
@@ -4252,7 +4253,7 @@ func pumpQuotaFeedUntil(
 		}
 		exchange, cancel := context.WithCancel(ctx)
 		answered := make(chan answer, 1)
-		go func(cursor *client.RuntimeCursor) {
+		go func(cursor *wiretypes.RuntimeCursor) {
 			frame, err := daemon.RuntimeChanges(exchange, cursor, true)
 			answered <- answer{frame, err}
 		}(cursor)
@@ -4267,22 +4268,22 @@ func pumpQuotaFeedUntil(
 			return cursor, metadata, nil
 		}
 		if result.err != nil {
-			return nil, client.RuntimeMetadata{}, result.err
+			return nil, wiretypes.RuntimeMetadata{}, result.err
 		}
 		switch result.frame.Kind {
-		case client.RuntimeFrameSnapshot:
+		case wiretypes.RuntimeFrameSnapshot:
 			next := result.frame.Cursor
 			cursor = &next
 			if result.frame.Projection != nil {
 				metadata = result.frame.Projection.Metadata
 			}
-		case client.RuntimeFrameDelta:
+		case wiretypes.RuntimeFrameDelta:
 			next := result.frame.Cursor
 			cursor = &next
 			if result.frame.Changes != nil && result.frame.Changes.Metadata != nil {
 				metadata = *result.frame.Changes.Metadata
 			}
-		case client.RuntimeFrameResetRequired:
+		case wiretypes.RuntimeFrameResetRequired:
 			cursor = nil
 		}
 	}
@@ -4300,7 +4301,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 	if err != nil {
 		return err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return errors.New("daemon did not return a runtime snapshot for quota reports")
 	}
 	first := frame.Cursor
@@ -4318,7 +4319,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 			return err
 		}
 		if cursor, metadata, err = pumpQuotaFeed(ctx, feed, cursor, metadata, time.Now().Add(quotaRefreshWait),
-			func(metadata *client.RuntimeMetadata) bool { return metadata.Quotas.Get().Cycles > pending }); err != nil {
+			func(metadata *wiretypes.RuntimeMetadata) bool { return metadata.Quotas.Get().Cycles > pending }); err != nil {
 			return err
 		}
 	}
@@ -4342,7 +4343,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 				return err
 			}
 			if _, metadata, err = pumpQuotaFeed(ctx, feed, cursor, metadata, time.Now().Add(quotaRefreshWait),
-				func(metadata *client.RuntimeMetadata) bool {
+				func(metadata *wiretypes.RuntimeMetadata) bool {
 					for _, id := range probe {
 						if _, ok := metadata.Quotas.Get().Reports[id]; !ok {
 							return false
@@ -4366,16 +4367,16 @@ func quota(ctx context.Context, args quotaArgs) error {
 // cannot be read: the text line and the JSON entry (an object whose members
 // keep the order they were inserted in, as mj's serde_json Value does with
 // `preserve_order`).
-func quotaRow(id string, profile *core.HarnessProfile, snapshot *client.QuotaSnapshot, now uint64) (string, jsonvalue.Object) {
-	var report *client.ProfileQuota
+func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.QuotaSnapshot, now uint64) (string, jsonvalue.Object) {
+	var report *wiretypes.ProfileQuota
 	if found, ok := snapshot.Reports[id]; ok {
 		report = &found
 	}
-	billing := client.ProfileQuotaBillingFor(profile.Kind, report)
-	billingLabel := map[client.QuotaBilling]string{
-		client.QuotaBillingUsage:        "usage",
-		client.QuotaBillingSubscription: "subscription",
-		client.QuotaBillingUnknown:      "unknown",
+	billing := wiretypes.ProfileQuotaBillingFor(profile.Kind, report)
+	billingLabel := map[wiretypes.QuotaBilling]string{
+		wiretypes.QuotaBillingUsage:        "usage",
+		wiretypes.QuotaBillingSubscription: "subscription",
+		wiretypes.QuotaBillingUnknown:      "unknown",
 	}[billing]
 	_, probing := snapshot.Probing[id]
 	var encodedReport any
@@ -4437,7 +4438,7 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *client.QuotaSna
 	credits := ""
 	if report != nil && report.PaidCredits != nil {
 		switch report.PaidCredits.Kind {
-		case client.PaidCreditsLimited:
+		case wiretypes.PaidCreditsLimited:
 			balance, err := rustNumber(report.PaidCredits.Balance)
 			if err != nil {
 				// A balance decoded from the daemon's JSON always encodes;
@@ -4445,9 +4446,9 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *client.QuotaSna
 				balance = fmt.Sprint(report.PaidCredits.Balance)
 			}
 			credits = fmt.Sprintf("credits $%s left", balance)
-		case client.PaidCreditsUnlimited:
+		case wiretypes.PaidCreditsUnlimited:
 			credits = "unlimited credits"
-		case client.PaidCreditsAvailable:
+		case wiretypes.PaidCreditsAvailable:
 			credits = "credits available"
 		}
 	}
@@ -4483,7 +4484,7 @@ func rustNumber(value any) (string, error) {
 
 // reservedPercentFor is the weekly reserve percentage the daemon published
 // for one window, when it is nonzero. Short windows never carry one.
-func reservedPercentFor(snapshot *client.QuotaSnapshot, profileID, windowLabel string) (uint8, bool) {
+func reservedPercentFor(snapshot *wiretypes.QuotaSnapshot, profileID, windowLabel string) (uint8, bool) {
 	for _, projection := range snapshot.QuotaProjections {
 		if projection.ProfileID == profileID && !projection.IsShortWindow && projection.WindowLabel == windowLabel {
 			if projection.ReservedPercent != nil && *projection.ReservedPercent > 0 {
@@ -4513,12 +4514,12 @@ func quotaAge(now, epochSeconds uint64) string {
 }
 
 // renderQuota is renderQuotaAt now.
-func renderQuota(metadata *client.RuntimeMetadata, only *string, withDisabled, json bool) (string, error) {
+func renderQuota(metadata *wiretypes.RuntimeMetadata, only *string, withDisabled, json bool) (string, error) {
 	return renderQuotaAt(metadata, only, withDisabled, json, core.EpochSeconds())
 }
 
 // renderQuotaAt is what `mj quota` prints at now.
-func renderQuotaAt(metadata *client.RuntimeMetadata, only *string, withDisabled, json bool, now uint64) (string, error) {
+func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabled, json bool, now uint64) (string, error) {
 	config := metadata.InstalledConfig()
 	snapshot := metadata.Quotas.Get()
 	type row struct {

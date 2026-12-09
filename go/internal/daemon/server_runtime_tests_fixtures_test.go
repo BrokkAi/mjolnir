@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // phoneMoveAction is `phone_move_action`.
@@ -114,13 +115,13 @@ func snapshotWithProjectSourcesS2(controllerArg *controller.Controller, sources 
 		&phoneSessionViews{
 			nativeAgents:   map[string][]core.NativeAgent{},
 			conversations:  &core.SnapshotMap[string, conversationPreview]{},
-			sessions:       &core.SnapshotMap[string, client.RuntimeSessionView]{},
+			sessions:       &core.SnapshotMap[string, wiretypes.RuntimeSessionView]{},
 			projectSources: &resolved,
 			operations:     map[string]server.ViewerOperation{},
 			moveRecoveries: nil,
 			capacity:       nil,
 			launchFailures: nil,
-			reviews:        map[string][]client.RuntimeReviewView{},
+			reviews:        map[string][]wiretypes.RuntimeReviewView{},
 		},
 		1,
 	)
@@ -128,8 +129,8 @@ func snapshotWithProjectSourcesS2(controllerArg *controller.Controller, sources 
 
 // fixtureRuntimeSessions is `fixture_runtime_sessions`: a runtime view for
 // every session that has operational or materialized state.
-func fixtureRuntimeSessions(operational map[string]core.SharedSnapshot[core.RelayOperationalState], materialized map[string]client.RuntimeMaterializedSession) core.SnapshotMap[string, client.RuntimeSessionView] {
-	views := core.NewSnapshotMap[string, client.RuntimeSessionView]()
+func fixtureRuntimeSessions(operational map[string]core.SharedSnapshot[core.RelayOperationalState], materialized map[string]wiretypes.RuntimeMaterializedSession) core.SnapshotMap[string, wiretypes.RuntimeSessionView] {
+	views := core.NewSnapshotMap[string, wiretypes.RuntimeSessionView]()
 	build := func(id string) {
 		view := client.RuntimeSessionViewFromManaged(id, client.ManagedSessionView{})
 		if live, found := operational[id]; found {
@@ -153,14 +154,14 @@ func fixtureRuntimeSessions(operational map[string]core.SharedSnapshot[core.Rela
 
 // publishFixture is `publish_fixture`: the snapshot a publisher gives for a
 // runtime capture of controllerArg, as the daemon publishes it.
-func publishFixture(t *testing.T, publisher *viewerPublication, controllerArg *controller.Controller, runtimeArg *client.RuntimeProjection) server.ViewerSnapshot {
+func publishFixture(t *testing.T, publisher *viewerPublication, controllerArg *controller.Controller, runtimeArg *wiretypes.RuntimeProjection) server.ViewerSnapshot {
 	t.Helper()
 	// A copy of the projection shares nothing a later edit can reach: every
 	// map in it is copy-on-write and the rest is only read.
 	capture := *runtimeArg
 	capture.Metadata.Config = core.NewSharedSnapshot(controllerArg.Config)
-	projectActivity(&capture, &client.RuntimeProjection{}, nil, nil)
-	stampNeedsPerson(&capture, &client.RuntimeProjection{})
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	stampNeedsPerson(&capture, &wiretypes.RuntimeProjection{})
 	nativeAgents := map[string][]core.NativeAgent{}
 	moveRecoveries := viewerMoveRecoveries{}
 	publisher.observeRuntime(&capture, nativeAgents, moveRecoveries)
@@ -177,7 +178,7 @@ func publishFixture(t *testing.T, publisher *viewerPublication, controllerArg *c
 			moveRecoveries: moveRecoveries,
 			capacity:       nil,
 			launchFailures: nil,
-			reviews:        map[string][]client.RuntimeReviewView{},
+			reviews:        map[string][]wiretypes.RuntimeReviewView{},
 		},
 		capture.Revision,
 	)

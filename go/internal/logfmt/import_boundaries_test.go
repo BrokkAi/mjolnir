@@ -58,6 +58,10 @@ var forbiddenImports = []forbiddenImport{
 		from: "internal/daemonfeed", to: "internal/cli",
 		why: "daemonfeed is imported by cli and must not depend back on cli",
 	},
+	{
+		from: "internal/store", to: "internal/client",
+		why: "store shares wire types through internal/wiretypes, so client edits do not rebuild store",
+	},
 }
 
 // allowedDirectImports caps the direct workspace imports of narrow shared
@@ -70,12 +74,18 @@ var allowedDirectImports = map[string][]string{
 	"internal/logfmt": {
 		"internal/core",
 	},
+	// wiretypes holds the pure wire types and serde helpers that store and
+	// client share; it must stay free of transport and storage code.
+	"internal/wiretypes": {
+		"internal/core",
+	},
 	"internal/daemonfeed": {
 		"internal/async",
 		"internal/client",
 		"internal/core",
 		"internal/sessionruntime",
 		"internal/targets",
+		"internal/wiretypes",
 	},
 }
 

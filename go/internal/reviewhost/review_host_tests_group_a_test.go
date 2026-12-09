@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // gaTimeout is a context that ends with the test and after d.
@@ -111,7 +112,7 @@ func gaRequireActiveGroup(t *testing.T, environment *fakeEnvironment) *core.Acti
 }
 
 // gaRequireView is the host's view of the session's review.
-func gaRequireView(t *testing.T, host TurnReviewHost, session string) client.RuntimeReviewView {
+func gaRequireView(t *testing.T, host TurnReviewHost, session string) wiretypes.RuntimeReviewView {
 	t.Helper()
 	shown, ok := host.View(session)
 	if !ok {
@@ -121,7 +122,7 @@ func gaRequireView(t *testing.T, host TurnReviewHost, session string) client.Run
 }
 
 // gaHasReviewerChild reports whether the view lists child among its reviewers.
-func gaHasReviewerChild(shown client.RuntimeReviewView, child string) bool {
+func gaHasReviewerChild(shown wiretypes.RuntimeReviewView, child string) bool {
 	return slices.Contains(slices.Collect(shown.ReviewerChildren()), child)
 }
 

@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestQuotaMoveCandidatesFilterModelHealthAndKeepUsagePricedLast(t *testing.T) {
@@ -45,9 +45,9 @@ func TestQuotaMoveCandidatesFilterModelHealthAndKeepUsagePricedLast(t *testing.T
 				pct = 90
 				label = "5h"
 			}
-			c.Quota = accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, Windows: []client.QuotaWindow{{Label: label, RemainingPercent: &pct}}}
+			c.Quota = accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, Windows: []wiretypes.QuotaWindow{{Label: label, RemainingPercent: &pct}}}
 			if id == "paid" || id == "unhealthy" {
-				c.Quota.PaidCredits = client.NewPaidCreditsLimited(75)
+				c.Quota.PaidCredits = wiretypes.NewPaidCreditsLimited(75)
 			}
 		}
 		candidates = append(candidates, c)

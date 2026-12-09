@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -876,7 +877,7 @@ func openedRelay(t *testing.T, version string) *worker.DurableRelay {
 
 // workerView is the view of a live (or lost) actor around one worker
 // publication.
-func workerView(materialized core.MaterializedSession, operational core.RelayOperationalState, connected bool, generation uint64, viewError *client.ViewError) client.ManagedSessionView {
+func workerView(materialized core.MaterializedSession, operational core.RelayOperationalState, connected bool, generation uint64, viewError *wiretypes.ViewError) client.ManagedSessionView {
 	return client.ManagedSessionView{
 		Connected:            connected,
 		ConnectionGeneration: generation,
@@ -1042,8 +1043,8 @@ func TestWaitPreservesMatchingJevAssessmentWhenRelayDisconnects(t *testing.T) {
 		operational := relay.OperationalState()
 		operational.Execution = core.RelayExecutionStateIdle
 		operational.Assessment = &assessment
-		return workerView(materialized, operational, false, 1, &client.ViewError{
-			Kind:    client.ViewErrorKindUnreachable,
+		return workerView(materialized, operational, false, 1, &wiretypes.ViewError{
+			Kind:    wiretypes.ViewErrorKindUnreachable,
 			Message: "disconnected while Jev assessed",
 		})
 	}
@@ -1119,8 +1120,8 @@ func TestWaitForPromptStaysOpenWhenRelayDisconnectsWithStaleRunningSnapshot(t *t
 		CompletedAtMs:     6,
 		Outcome:           core.TurnOutcomeKindCompleted{StopReason: "end_turn"},
 	}
-	liveTx, liveRx := async.NewWatch(workerView(running, runningOperational, false, 1, &client.ViewError{
-		Kind:    client.ViewErrorKindUnreachable,
+	liveTx, liveRx := async.NewWatch(workerView(running, runningOperational, false, 1, &wiretypes.ViewError{
+		Kind:    wiretypes.ViewErrorKindUnreachable,
 		Message: "disconnected before publishing completion",
 	}))
 	// The committed store already has the prompt completion, but the worker

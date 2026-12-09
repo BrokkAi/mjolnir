@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestIdleDashboardHasNoClockToAdvance(t *testing.T) {
@@ -43,7 +43,7 @@ func TestVisibleOperationClockAdvancesWithoutRendering(t *testing.T) {
 func TestQuotaReadingCrossingItsResetChangesTheClock(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	now := epochSeconds()
-	var quota client.ProfileQuota
+	var quota wiretypes.ProfileQuota
 	if err := json.Unmarshal([]byte(fmt.Sprintf(`{
 		"profile_id": "claude",
 		"harness": "claude",

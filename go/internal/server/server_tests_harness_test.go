@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // skipIfUnported skips the test when it reached a stub that panics with
@@ -124,10 +125,10 @@ func testBrowserSource(snapshotRx *async.WatchReceiver[ViewerSnapshot]) BrowserS
 	revisions, rx := async.NewWatch(uint64(0))
 	return BrowserSource{
 		Revisions: rx,
-		Views: func(*client.RuntimeCursor) (BrowserViews, error) {
+		Views: func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
 			_ = revisions
 			current := snapshotRx.Borrow()
-			return BrowserViews{Cursor: client.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: &current}, nil
+			return BrowserViews{Cursor: wiretypes.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: &current}, nil
 		},
 	}
 }

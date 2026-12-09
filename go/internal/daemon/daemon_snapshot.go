@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // sleepUnlessDone waits for d and reports true, or reports false as soon as
@@ -155,7 +156,7 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 // Definitive missing-target evidence belongs to the daemon, including
 // when no terminal is attached. Generic connection failures stay transient.
 func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.ManagedSessionView) (string, string, bool) {
-	if view.Error == nil || view.Error.Kind != client.ViewErrorKindTargetMissing {
+	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindTargetMissing {
 		return "", "", false
 	}
 	detail := view.Error.Detail()

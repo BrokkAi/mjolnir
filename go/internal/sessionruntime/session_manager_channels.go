@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SyncInputs is what a session's live sync captures: its repositories and the
@@ -53,7 +54,7 @@ func SessionManagerUpdateFromView(sessionID string, view client.ManagedSessionVi
 }
 
 // SessionCpuTable is the per-session CPU feed's current table.
-type SessionCpuTable = core.SnapshotMap[string, client.SessionCpuView]
+type SessionCpuTable = core.SnapshotMap[string, wiretypes.SessionCpuView]
 
 // SessionManagerChannels are the ends a control surface holds on a spawned
 // session manager.
@@ -656,7 +657,7 @@ func (s CoalescedUpdateSender) Release() {
 	}
 }
 
-func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *client.SessionCpuView) {
+func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *wiretypes.SessionCpuView) {
 	s.producers.mu.Lock()
 	defer s.producers.mu.Unlock()
 	if s.producer != nil && s.producers.tokens[sessionID] != s.producer.identity {

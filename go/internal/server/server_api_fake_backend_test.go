@@ -51,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // recorder is a `Mutex<Vec<T>>` a fake appends to and a test reads.
@@ -624,7 +625,7 @@ func (b *FakeBackend) WikiRestore(ctx context.Context, request client.WikiRestor
 	}
 	return &client.RegisteredSession{
 		Session: session,
-		RememberedContainerSize: &client.DaemonPair[string, core.HostContainerSize]{
+		RememberedContainerSize: &wiretypes.DaemonPair[string, core.HostContainerSize]{
 			First:  "host-1",
 			Second: core.HostContainerSize{Cpus: 4, MemoryBytes: 8192},
 		},

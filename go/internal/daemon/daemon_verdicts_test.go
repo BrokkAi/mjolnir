@@ -16,11 +16,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // verdProject is the test-only `project` of verdicts.rs: the activity
 // verdicts, then the person stamp.
-func verdProject(runtime *client.RuntimeProjection, previous *client.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
+func verdProject(runtime *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
 	projectActivity(runtime, previous, committed, previousCommitted)
 	stampNeedsPerson(runtime, previous)
 }
@@ -39,7 +40,7 @@ func verdNative(id string, cancellable bool, state core.NativeAgentState) core.N
 }
 
 // verdictOf is `capture.verdicts[id]`, which panics when absent.
-func verdictOf(t *testing.T, capture *client.RuntimeProjection, id string) client.SessionVerdict {
+func verdictOf(t *testing.T, capture *wiretypes.RuntimeProjection, id string) wiretypes.SessionVerdict {
 	t.Helper()
 	verdict := capture.Verdicts.GetShared(id)
 	if verdict == nil {
@@ -48,7 +49,7 @@ func verdictOf(t *testing.T, capture *client.RuntimeProjection, id string) clien
 	return *verdict
 }
 
-func verdInsertRunningSession(capture *client.RuntimeProjection, id string) {
+func verdInsertRunningSession(capture *wiretypes.RuntimeProjection, id string) {
 	capture.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
 	live := runtimeTestOperational(id)
 	live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
@@ -64,16 +65,16 @@ func verdSubagentLink(parent string, child string) core.SubagentMetadata {
 	}
 }
 
-func verdInsertManagedChild(capture *client.RuntimeProjection) {
+func verdInsertManagedChild(capture *wiretypes.RuntimeProjection) {
 	verdInsertRunningSession(capture, "child")
 	capture.Subagents.Insert("child", verdSubagentLink("parent", "child"))
 }
 
-func verdInsertSubagentLink(capture *client.RuntimeProjection, parent string, child string) {
+func verdInsertSubagentLink(capture *wiretypes.RuntimeProjection, parent string, child string) {
 	capture.Subagents.Insert(child, verdSubagentLink(parent, child))
 }
 
-func verdInsertActivePromptSession(capture *client.RuntimeProjection, id string, promptID string, turnControls core.TurnControls) {
+func verdInsertActivePromptSession(capture *wiretypes.RuntimeProjection, id string, promptID string, turnControls core.TurnControls) {
 	capture.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
 	live := runtimeTestOperational(id)
 	live.ActivePrompt = &core.ActiveRelayPrompt{CommandID: promptID, CreatedAtMs: 1, StartedAtMs: 1}
@@ -82,7 +83,7 @@ func verdInsertActivePromptSession(capture *client.RuntimeProjection, id string,
 }
 
 // verdSetBusy is the `set_busy` closure of the suspend test.
-func verdSetBusy(t *testing.T, capture *client.RuntimeProjection, id string, busy bool) {
+func verdSetBusy(t *testing.T, capture *wiretypes.RuntimeProjection, id string, busy bool) {
 	t.Helper()
 	editOperational(t, capture, id, func(live *core.RelayOperationalState) {
 		live.HarnessTurn = nil
@@ -158,7 +159,7 @@ func verdJoinHeldSubmissions(manager *testRemoteManager, failures []client.Submi
 }
 
 func TestRetainedNativeChildrenOnlyCountAsWorkingWhenRunning(t *testing.T) {
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	verdInsertRunningSession(&capture, "parent")
 	for _, entry := range []struct {
 		id    string
@@ -171,7 +172,7 @@ func TestRetainedNativeChildrenOnlyCountAsWorkingWhenRunning(t *testing.T) {
 		child := verdNative(entry.id, true, entry.state)
 		capture.NativeAgents.Insert(child.Agent.ViewID(), child)
 	}
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	if got := verdictOf(t, &capture, "parent").WorkingChildren; got != 1 {
 		t.Fatalf("working children = %d, want 1", got)
 	}
@@ -213,7 +214,7 @@ func TestRetainedNativeChildrenOnlyCountAsWorkingWhenRunning(t *testing.T) {
 }
 
 func TestSuspendNamesTheUnfinishedDescendantNotTheBranchThatHandedBack(t *testing.T) {
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	capture.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
 	for _, id := range []string{"parent", "child", "grandchild", "sibling"} {
 		verdInsertRunningSession(&capture, id)
@@ -225,7 +226,7 @@ func TestSuspendNamesTheUnfinishedDescendantNotTheBranchThatHandedBack(t *testin
 	verdInsertSubagentLink(&capture, "parent", "child")
 	verdInsertSubagentLink(&capture, "parent", "sibling")
 	verdInsertSubagentLink(&capture, "child", "grandchild")
-	var previous client.RuntimeProjection
+	var previous wiretypes.RuntimeProjection
 	var observed [][]string
 	for _, busy := range []struct{ grandchild, sibling bool }{{false, false}, {true, false}, {true, true}} {
 		verdSetBusy(t, &capture, "grandchild", busy.grandchild)
@@ -249,7 +250,7 @@ func TestSuspendNamesTheUnfinishedDescendantNotTheBranchThatHandedBack(t *testin
 }
 
 func TestNativeDescendantAliasesAreDeduplicatedWithinEachOwner(t *testing.T) {
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	verdInsertRunningSession(&capture, "parent")
 	verdInsertManagedChild(&capture)
 	capture.Subagents.GetMut("child").Kind = core.SubagentKindOracle
@@ -271,7 +272,7 @@ func TestNativeDescendantAliasesAreDeduplicatedWithinEachOwner(t *testing.T) {
 		capture.NativeAgents.Insert(agent.Agent.ViewID(), agent)
 	}
 
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	parent := verdictOf(t, &capture, "parent")
 	if parent.WorkingDescendants != 2 || parent.WorkingChildren != 2 || parent.UnfinishedChildren != 2 {
 		t.Fatalf("parent verdict = descendants %d, children %d, unfinished %d; want 2, 2, 2",
@@ -288,7 +289,7 @@ func TestNativeDescendantAliasesAreDeduplicatedWithinEachOwner(t *testing.T) {
 }
 
 func TestAParkedIntermediateRollsUpOnlyCurrentDescendantWork(t *testing.T) {
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	capture.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
 	for _, id := range []string{"parent", "child", "grandchild"} {
 		verdInsertRunningSession(&capture, id)
@@ -302,9 +303,9 @@ func TestAParkedIntermediateRollsUpOnlyCurrentDescendantWork(t *testing.T) {
 	materialized := core.MaterializedSessionEmpty("parent")
 	unread := uint64(10)
 	window := core.ProjectionWindow{LatestUnreadEventOrdinal: &unread}
-	capture.Transcripts.Insert("parent", client.SessionTailOf(&materialized, &window, 0))
+	capture.Transcripts.Insert("parent", wiretypes.SessionTailOf(&materialized, &window, 0))
 
-	var previous client.RuntimeProjection
+	var previous wiretypes.RuntimeProjection
 	for _, busy := range []bool{false, true, false} {
 		verdSetBusy(t, &capture, "grandchild", busy)
 		projectActivity(&capture, &previous, nil, nil)
@@ -357,7 +358,7 @@ func TestInterruptAllOfferAndExecutionCoverTheOnlyCancellableNativeChild(t *test
 	manager := newTestRemoteManager(t, "parent")
 	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	capture.Records.Insert("parent", runtimeTestSession("parent", "default", core.SessionStateRunning))
 	for _, summary := range []core.NativeAgentSummary{
 		verdNative("running", true, core.NativeAgentStateRunning),
@@ -366,7 +367,7 @@ func TestInterruptAllOfferAndExecutionCoverTheOnlyCancellableNativeChild(t *test
 	} {
 		capture.NativeAgents.Insert(summary.Agent.ViewID(), summary)
 	}
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	scoped := capture.ForSubagentParents(map[string]struct{}{})
 	scopedParent := scoped.Verdicts.GetShared("parent")
 	if scopedParent == nil || !scopedParent.Equal(verdictOf(t, &capture, "parent")) {
@@ -428,13 +429,13 @@ func TestInterruptAllOfferAndExecutionCoverTheOnlyCancellableNativeChild(t *test
 }
 
 func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	record := runtimeTestSession("mirror", "default", core.SessionStateError)
 	record.Target = nil
 	record.Checkpoint = nil
 	capture.Records.Insert("mirror", record)
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
-	if got := verdictOf(t, &capture, "mirror").Resume; got != client.SessionOfferNoRecoveryCopy {
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if got := verdictOf(t, &capture, "mirror").Resume; got != wiretypes.SessionOfferNoRecoveryCopy {
 		t.Fatalf("resume = %v, want NoRecoveryCopy", got)
 	}
 	before := capture
@@ -442,7 +443,7 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	capture.Records.GetMut("mirror").PublishedMirrorAtMs = &zero
 	verdProject(&capture, &before, nil, nil)
 	mirror := verdictOf(t, &capture, "mirror")
-	if mirror.Resume != client.SessionOfferReady || mirror.Restart != client.SessionOfferReady {
+	if mirror.Resume != wiretypes.SessionOfferReady || mirror.Restart != wiretypes.SessionOfferReady {
 		t.Fatalf("resume = %v, restart = %v; want Ready, Ready", mirror.Resume, mirror.Restart)
 	}
 	encoded, err := json.Marshal(capture)
@@ -463,7 +464,7 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	if _, present := wire["records"].(map[string]any)["mirror"].(map[string]any)["published_mirror_at_ms"]; present {
 		t.Fatal("the record carries published_mirror_at_ms")
 	}
-	var decoded client.RuntimeProjection
+	var decoded wiretypes.RuntimeProjection
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
@@ -473,13 +474,13 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	before = capture
 	capture.Records.GetMut("mirror").State = core.SessionStateStopped
 	verdProject(&capture, &before, nil, nil)
-	if got := verdictOf(t, &capture, "mirror").Restart; got != client.SessionOfferReady {
+	if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferReady {
 		t.Fatalf("restart = %v, want Ready", got)
 	}
 	before = capture
 	capture.Records.GetMut("mirror").PublishedMirrorAtMs = nil
 	verdProject(&capture, &before, nil, nil)
-	if got := verdictOf(t, &capture, "mirror").Restart; got != client.SessionOfferNoRecoveryCopy {
+	if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferNoRecoveryCopy {
 		t.Fatalf("restart = %v, want NoRecoveryCopy", got)
 	}
 }
@@ -489,13 +490,13 @@ func TestSingleInterruptExcludesUntargetableAutonomousGoal(t *testing.T) {
 	manager := newTestRemoteManager(t, "parent", "child")
 	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	capture.Records.Insert("parent", runtimeTestSession("parent", "default", core.SessionStateRunning))
 	live := runtimeTestOperational("parent")
 	turnID := "goal"
 	live.Goal.Execution = &core.GoalExecution{Version: 1, Status: "running", TurnID: &turnID}
 	capture.Sessions.Insert("parent", operationalView("parent", live))
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	parent := verdictOf(t, &capture, "parent")
 	if parent.Interrupt || !parent.Unfinished || parent.InterruptAll || parent.InterruptCount != 0 {
 		t.Fatalf("parent = %+v; want no interrupt, unfinished, no interrupt all", parent)
@@ -562,12 +563,12 @@ func TestInterruptAllVisitsManagedChildUnderHeldMove(t *testing.T) {
 	manager := newTestRemoteManager(t, "parent", "child")
 	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	verdInsertRunningSession(&capture, "parent")
 	verdInsertManagedChild(&capture)
 	native := verdNative("native", true, core.NativeAgentStateRunning)
 	capture.NativeAgents.Insert(native.Agent.ViewID(), native)
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	if got := verdictOf(t, &capture, "parent").InterruptCount; got != 3 {
 		t.Fatalf("interrupt count = %d, want 3", got)
 	}
@@ -646,7 +647,7 @@ func TestNonpromptInterruptUsesTheCurrentWorkerOffer(t *testing.T) {
 		manager := newTestRemoteManager(t, "child")
 		isolateTestStore(t)
 		runtime := testRuntimeStateWithManager(t, manager)
-		var capture client.RuntimeProjection
+		var capture wiretypes.RuntimeProjection
 		var command core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: target}
 		verdInsertActivePromptSession(&capture, "child", "unused", core.TurnControls{
 			Status: core.TurnControlStatusReady, Interrupt: command,
@@ -656,7 +657,7 @@ func TestNonpromptInterruptUsesTheCurrentWorkerOffer(t *testing.T) {
 			version := uint32(86)
 			live.RelayProtocolVersion = &version
 		})
-		verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+		verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 		child := verdictOf(t, &capture, "child")
 		if !child.Interrupt || !child.InterruptMember {
 			t.Fatalf("%T: child interrupt = %v, member = %v; want true, true", target, child.Interrupt, child.InterruptMember)
@@ -705,12 +706,12 @@ func TestPendingCancellationWithActivePromptNeverFallsBackToRawCancel(t *testing
 	manager := newTestRemoteManager(t, "child")
 	isolateTestStore(t)
 	runtime := testRuntimeStateWithManager(t, manager)
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	interrupting := "Interrupting…"
 	verdInsertActivePromptSession(&capture, "child", "p1", core.TurnControls{
 		Status: core.TurnControlStatusPending, Message: &interrupting,
 	})
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	child := verdictOf(t, &capture, "child")
 	if child.Interrupt || child.InterruptMember || child.InterruptAll || child.InterruptCount != 0 {
 		t.Fatalf("child = %+v; want no interrupt offers", child)
@@ -753,8 +754,8 @@ func TestPendingCancellationWithActivePromptNeverFallsBackToRawCancel(t *testing
 
 // verdOverlapCapture is the projection the overlapping Interrupt All tests
 // share: grandparent, parent and a child running prompt p1 with interrupt.
-func verdOverlapCapture(interrupt core.RelayCommand) client.RuntimeProjection {
-	var capture client.RuntimeProjection
+func verdOverlapCapture(interrupt core.RelayCommand) wiretypes.RuntimeProjection {
+	var capture wiretypes.RuntimeProjection
 	for _, id := range []string{"grandparent", "parent"} {
 		capture.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
 		capture.Sessions.Insert(id, operationalView(id, runtimeTestOperational(id)))
@@ -778,7 +779,7 @@ func TestOverlappingInterruptAllFromDifferentRootsDeduplicatesSharedChild(t *tes
 		version := core.RelayCancelTurnTargetProtocol
 		live.RelayProtocolVersion = &version
 	})
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 	if got := verdictOf(t, &capture, "grandparent").InterruptCount; got != 1 {
 		t.Fatalf("grandparent interrupt count = %d, want 1", got)
 	}
@@ -855,7 +856,7 @@ func TestOverlappingInterruptAllLeavesChildQueuedPromptRunning(t *testing.T) {
 	runtime := testRuntimeStateWithManager(t, manager)
 	var cancelP1 core.RelayCommand = core.RelayCommandCancelTurnFor{ActivePromptID: "p1"}
 	capture := verdOverlapCapture(cancelP1)
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 
 	// First Interrupt All from grandparent cancels p1 with CancelTurnFor("p1").
 	var grandparentResult client.InterruptAllResult
@@ -902,7 +903,7 @@ func TestOverlappingInterruptAllPropagatesInFlightFailureToDuplicateCallers(t *t
 	runtime := testRuntimeStateWithManager(t, manager)
 	var cancelP1 core.RelayCommand = core.RelayCommandCancelTurnFor{ActivePromptID: "p1"}
 	capture := verdOverlapCapture(cancelP1)
-	verdProject(&capture, &client.RuntimeProjection{}, nil, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
 
 	var grandparentResult, parentResult client.InterruptAllResult
 	var grandparentErr, parentErr error
@@ -985,7 +986,7 @@ func TestOverlappingInterruptAllPropagatesInFlightFailureToDuplicateCallers(t *t
 }
 
 func TestHeldSubagentWaitingForBackgroundProcessesCountsAsWorking(t *testing.T) {
-	var capture client.RuntimeProjection
+	var capture wiretypes.RuntimeProjection
 	verdInsertRunningSession(&capture, "parent")
 	liveness := func(live *core.RelayOperationalState) {
 		live.HarnessTurn = nil
@@ -1015,7 +1016,7 @@ func TestHeldSubagentWaitingForBackgroundProcessesCountsAsWorking(t *testing.T) 
 		},
 	})
 
-	verdProject(&capture, &client.RuntimeProjection{}, &committed, nil)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, &committed, nil)
 	if parent := verdictOf(t, &capture, "parent"); !parent.Working || parent.WorkingDescendants != 1 || parent.WorkingChildren != 1 {
 		t.Fatalf("parent = working %v, descendants %d, children %d; want true, 1, 1",
 			parent.Working, parent.WorkingDescendants, parent.WorkingChildren)

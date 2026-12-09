@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // transcriptPretty is serde_json::to_string_pretty of a value whose JSON
@@ -32,7 +33,7 @@ func transcriptPretty(t *testing.T, encoded []byte) string {
 
 func transcriptEncode(t *testing.T, v any) []byte {
 	t.Helper()
-	encoded, err := feedMarshalJSON(v)
+	encoded, err := wiretypes.FeedMarshalJSON(v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +440,7 @@ func transcriptAssertProjection(t *testing.T, projector *BrowserTranscriptProjec
 		return value
 	}
 	fresh := MaterializedBrowserTranscript(session)
-	if !settingsEqual(withoutCursors(cached), withoutCursors(fresh)) {
+	if !wiretypes.SettingsEqual(withoutCursors(cached), withoutCursors(fresh)) {
 		t.Fatalf("cached projection differs from a fresh one:\n%s\n%s", transcriptEncode(t, cached), transcriptEncode(t, fresh))
 	}
 	return cached

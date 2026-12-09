@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func pushTestSubscription() Subscription {
@@ -21,17 +21,17 @@ func pushTestSubscription() Subscription {
 	}
 }
 
-func pushTestRuntime(away bool) client.RuntimeProjection {
-	var runtime client.RuntimeProjection
+func pushTestRuntime(away bool) wiretypes.RuntimeProjection {
+	var runtime wiretypes.RuntimeProjection
 	runtime.Metadata.OperatorPresence.Away = away
-	cards := core.NewSnapshotMap[string, client.NotificationCard]()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	runtime.Metadata.NotificationCards = &cards
 	runtime.Revision = 40
 	return runtime
 }
 
-func pushTestShow(runtime *client.RuntimeProjection, sessionID string, entries []core.NotificationStackEntry) {
-	runtime.Metadata.NotificationCards.Insert(sessionID, client.NotificationCard{
+func pushTestShow(runtime *wiretypes.RuntimeProjection, sessionID string, entries []core.NotificationStackEntry) {
+	runtime.Metadata.NotificationCards.Insert(sessionID, wiretypes.NotificationCard{
 		SinceMs: 0,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: entries,
@@ -47,7 +47,7 @@ func pushTestCompletion(ordinal uint64, message core.EntryMessage) core.Notifica
 	}
 }
 
-func pushTestTurnOnly(runtime *client.RuntimeProjection, ids ...string) {
+func pushTestTurnOnly(runtime *wiretypes.RuntimeProjection, ids ...string) {
 	runtime.Metadata.NotificationCards.Clear()
 	for _, id := range ids {
 		pushTestShow(runtime, id, []core.NotificationStackEntry{pushTestCompletion(1, core.EntryMessageNone{})})
@@ -63,7 +63,7 @@ func pushTestResult(t *testing.T, db *Connection, delivery *PushDelivery, status
 
 func pushTestStatus(status uint16) *uint16 { return &status }
 
-func pushTestClaim(t *testing.T, db *Connection, runtime *client.RuntimeProjection, now int64) []PushDelivery {
+func pushTestClaim(t *testing.T, db *Connection, runtime *wiretypes.RuntimeProjection, now int64) []PushDelivery {
 	t.Helper()
 	due, _, err := pushReconcileWith(db, runtime, now, true)
 	if err != nil {
@@ -131,7 +131,7 @@ func pushTestNotice(t *testing.T, delivery *PushDelivery) Notice {
 	return notice
 }
 
-func pushTestAlerts(t *testing.T, db *Connection, after *uint64) (uint64, []client.AlertEvent) {
+func pushTestAlerts(t *testing.T, db *Connection, after *uint64) (uint64, []wiretypes.AlertEvent) {
 	t.Helper()
 	high, events, err := alertEventsSinceWith(db, after)
 	if err != nil {
@@ -228,7 +228,7 @@ func TestPushLocatorSettlesOnceAcrossWorkingRestartAndReclassification(t *testin
 	pushTestAddMessage(&transcript, "agent:original", 9, "Keep the old format?")
 	pushTestAddMessage(&transcript, "agent:latest", 20, "New unrelated reply")
 	window := core.ProjectionWindowOf(&transcript)
-	runtime.Transcripts.Insert("s", client.SessionTailOf(&transcript, &window, 10))
+	runtime.Transcripts.Insert("s", wiretypes.SessionTailOf(&transcript, &window, 10))
 	entry := pushTestCompletion(10, core.EntryMessageFound{Value: "agent:original"})
 	pushTestShow(&runtime, "s", []core.NotificationStackEntry{entry})
 	due := pushTestClaim(t, db, &runtime, 0)
@@ -315,8 +315,8 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 		card := runtime.Metadata.NotificationCards.GetMut(c.owner)
 		holder := "child"
 		card.Holder = &holder
-		card.Form = &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		card.Form = &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 1,
 			RequestID:  "approval",
 			Message:    "Approve?",
@@ -368,8 +368,8 @@ func TestAlertDecisionIsIndependentOfPresenceDevicesAndReusedFormIDs(t *testing.
 	card := runtime.Metadata.NotificationCards.GetMut("parent")
 	holderID := "child"
 	card.Holder = &holderID
-	card.Form = &client.CardForm{
-		Source:     client.CardFormSourceElicitation,
+	card.Form = &wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
 		RaisedAtMs: 1,
 		RequestID:  "elicitation-1",
 		Message:    "Which branch?",
@@ -450,8 +450,8 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 	card := runtime.Metadata.NotificationCards.GetMut("s")
 	holder := "child"
 	card.Holder = &holder
-	card.Form = &client.CardForm{
-		Source:     client.CardFormSourceElicitation,
+	card.Form = &wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
 		RaisedAtMs: 1,
 		RequestID:  "form:1",
 		Message:    "Accept changes?",
@@ -621,7 +621,7 @@ func TestPushCompatibleMigrationBaselinesFirstAuthoritativeMap(t *testing.T) {
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
 		t.Fatalf("an absent card map admitted %d", len(due))
 	}
-	cards := core.NewSnapshotMap[string, client.NotificationCard]()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	runtime.Metadata.NotificationCards = &cards
 	pushTestTurnOnly(&runtime, "s")
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
@@ -716,7 +716,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	if err := pushTestWith(db, subscription.Endpoint); err != nil {
 		t.Fatal(err)
 	}
-	var defaultRuntime client.RuntimeProjection
+	var defaultRuntime wiretypes.RuntimeProjection
 	test := pushTestClaim(t, db, &defaultRuntime, 100)[0]
 	pushTestResult(t, db, &test, pushTestStatus(201), 0)
 

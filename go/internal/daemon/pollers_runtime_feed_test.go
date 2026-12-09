@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func feedSessionRecord(id string) core.SessionRecord {
@@ -38,7 +39,7 @@ func feedSessionRecord(id string) core.SessionRecord {
 
 // runtimeFeedView is `runtime_view` of runtime_feed_tests.rs: a session with
 // operational state.
-func runtimeFeedView(sessionID string, projectionOrdinal uint64, projectionDigest string) client.RuntimeSessionView {
+func runtimeFeedView(sessionID string, projectionOrdinal uint64, projectionDigest string) wiretypes.RuntimeSessionView {
 	view := operationalView(sessionID, runtimeTestOperational(sessionID))
 	view.ProjectionOrdinal = projectionOrdinal
 	view.ProjectionDigest = projectionDigest
@@ -48,8 +49,8 @@ func runtimeFeedView(sessionID string, projectionOrdinal uint64, projectionDiges
 
 // runtimeView is `runtime_view` of tests.rs: a session with no operational
 // state.
-func runtimeView(sessionID string, projectionOrdinal uint64, projectionDigest string) client.RuntimeSessionView {
-	return client.RuntimeSessionView{
+func runtimeView(sessionID string, projectionOrdinal uint64, projectionDigest string) wiretypes.RuntimeSessionView {
+	return wiretypes.RuntimeSessionView{
 		SessionID:         sessionID,
 		ProjectionOrdinal: projectionOrdinal,
 		ProjectionDigest:  projectionDigest,
@@ -71,8 +72,8 @@ func feedProjection(sessionID string, ordinal uint64, digest string) *struct {
 	}{V0: materialized, V1: window}
 }
 
-func feedSnapshot(revision uint64, sessions []client.RuntimeSessionView, records []core.SessionRecord) client.RuntimeProjection {
-	projection := client.RuntimeProjection{Revision: revision}
+func feedSnapshot(revision uint64, sessions []wiretypes.RuntimeSessionView, records []core.SessionRecord) wiretypes.RuntimeProjection {
+	projection := wiretypes.RuntimeProjection{Revision: revision}
 	for _, record := range records {
 		projection.Records.Insert(record.ID, record)
 	}
@@ -90,12 +91,12 @@ type feedPoll struct {
 }
 
 type feedPollAnswer struct {
-	projection client.RuntimeProjection
+	projection wiretypes.RuntimeProjection
 	err        error
 }
 
 // answer completes the poll.
-func (p feedPoll) answer(projection client.RuntimeProjection, err error) {
+func (p feedPoll) answer(projection wiretypes.RuntimeProjection, err error) {
 	p.finish <- feedPollAnswer{projection: projection, err: err}
 }
 
@@ -108,14 +109,14 @@ type scriptedFeed struct {
 func spawnScriptedFeed(t *testing.T, load func(context.Context, string) (storedProjection, error)) *scriptedFeed {
 	t.Helper()
 	polls := make(chan feedPoll, 16)
-	feed := spawnRuntimeFeedWith("workspace-1", func(ctx context.Context, _ string, after uint64) (client.RuntimeProjection, error) {
+	feed := spawnRuntimeFeedWith("workspace-1", func(ctx context.Context, _ string, after uint64) (wiretypes.RuntimeProjection, error) {
 		request := feedPoll{afterRevision: after, finish: make(chan feedPollAnswer, 1)}
 		polls <- request
 		select {
 		case answer := <-request.finish:
 			return answer.projection, answer.err
 		case <-ctx.Done():
-			return client.RuntimeProjection{}, ctx.Err()
+			return wiretypes.RuntimeProjection{}, ctx.Err()
 		}
 	}, load)
 	t.Cleanup(feed.Drop)
@@ -164,7 +165,7 @@ func TestRuntimeFeedPublishesRecordsSnapshotBeforeSessionProjection(t *testing.T
 	if poll.afterRevision != 0 {
 		t.Fatalf("the initial poll asked after %d", poll.afterRevision)
 	}
-	poll.answer(feedSnapshot(1, []client.RuntimeSessionView{runtimeFeedView("session-1", 4, "digest-4")},
+	poll.answer(feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 4, "digest-4")},
 		[]core.SessionRecord{feedSessionRecord("session-1")}), nil)
 
 	switch first := recvFeedUpdate(t, &feed.feed).(type) {
@@ -232,7 +233,7 @@ func TestRuntimeFeedSkipsUnchangedFingerprintsAndLoadsChangedProjections(t *test
 		}
 	}
 
-	feed.nextPoll(t).answer(feedSnapshot(1, []client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil)
+	feed.nextPoll(t).answer(feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil)
 	expect("snapshot")
 	expect("session")
 
@@ -240,7 +241,7 @@ func TestRuntimeFeedSkipsUnchangedFingerprintsAndLoadsChangedProjections(t *test
 	if poll.afterRevision != 1 {
 		t.Fatalf("the unchanged poll asked after %d", poll.afterRevision)
 	}
-	poll.answer(feedSnapshot(2, []client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil)
+	poll.answer(feedSnapshot(2, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil)
 	expect("snapshot")
 	if got := loadCount.Load(); got != 1 {
 		t.Fatalf("loads = %d", got)
@@ -250,7 +251,7 @@ func TestRuntimeFeedSkipsUnchangedFingerprintsAndLoadsChangedProjections(t *test
 	if poll.afterRevision != 2 {
 		t.Fatalf("the changed poll asked after %d", poll.afterRevision)
 	}
-	poll.answer(feedSnapshot(3, []client.RuntimeSessionView{runtimeFeedView("session-1", 2, "digest-2")}, nil), nil)
+	poll.answer(feedSnapshot(3, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 2, "digest-2")}, nil), nil)
 	expect("snapshot")
 	expect("session")
 	if got := loadCount.Load(); got != 2 {
@@ -263,7 +264,7 @@ func TestASessionLeavingTheSnapshotIsAnnouncedAndRepublishedOnReturn(t *testing.
 	feed := spawnScriptedFeed(t, func(_ context.Context, sessionID string) (storedProjection, error) {
 		return feedProjection(sessionID, 1, "digest-1"), nil
 	})
-	answer := func(sessions []client.RuntimeSessionView) RuntimeFeedUpdate {
+	answer := func(sessions []wiretypes.RuntimeSessionView) RuntimeFeedUpdate {
 		t.Helper()
 		feed.nextPoll(t).answer(feedSnapshot(1, sessions, nil), nil)
 		if _, ok := recvFeedUpdate(t, &feed.feed).(RuntimeFeedUpdateSnapshot); !ok {
@@ -272,7 +273,7 @@ func TestASessionLeavingTheSnapshotIsAnnouncedAndRepublishedOnReturn(t *testing.
 		return recvFeedUpdate(t, &feed.feed)
 	}
 
-	published := answer([]client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")})
+	published := answer([]wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")})
 	if session, ok := published.(RuntimeFeedUpdateSession); !ok || session.SessionID != "session-1" {
 		t.Fatalf("published = %#v", published)
 	}
@@ -280,7 +281,7 @@ func TestASessionLeavingTheSnapshotIsAnnouncedAndRepublishedOnReturn(t *testing.
 	if gone, ok := removed.(RuntimeFeedUpdateSessionRemoved); !ok || gone.Value != "session-1" {
 		t.Fatalf("removed = %#v", removed)
 	}
-	republished := answer([]client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")})
+	republished := answer([]wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")})
 	if session, ok := republished.(RuntimeFeedUpdateSession); !ok || session.SessionID != "session-1" {
 		t.Fatalf("republished = %#v", republished)
 	}
@@ -293,7 +294,7 @@ func TestRuntimeFeedReportsPollFailureAndRecovers(t *testing.T) {
 	if poll.afterRevision != 0 {
 		t.Fatalf("the failing poll asked after %d", poll.afterRevision)
 	}
-	poll.answer(client.RuntimeProjection{}, errors.New("first poll failed"))
+	poll.answer(wiretypes.RuntimeProjection{}, errors.New("first poll failed"))
 	switch update := recvFeedUpdate(t, &feed.feed).(type) {
 	case RuntimeFeedUpdateError:
 		if !strings.Contains(update.Value, "first poll failed") {
@@ -322,7 +323,7 @@ func TestAWorkerWithoutAProjectionIsNotRetriedUntilItsViewChanges(t *testing.T) 
 		view := runtimeFeedView("session", 0, "")
 		view.Operational = nil
 		view.Connected = false
-		feed.nextPoll(t).answer(feedSnapshot(revision, []client.RuntimeSessionView{view}, nil), nil)
+		feed.nextPoll(t).answer(feedSnapshot(revision, []wiretypes.RuntimeSessionView{view}, nil), nil)
 		if _, ok := recvFeedUpdate(t, &feed.feed).(RuntimeFeedUpdateSnapshot); !ok {
 			t.Fatal("expected a snapshot")
 		}
@@ -342,11 +343,11 @@ func TestAWorkerWithoutAProjectionIsNotRetriedUntilItsViewChanges(t *testing.T) 
 func TestDroppingRuntimeFeedCancelsADelayedPoll(t *testing.T) {
 	var pollDropped atomic.Bool
 	started := make(chan struct{}, 1)
-	feed := spawnRuntimeFeedWith("workspace-1", func(ctx context.Context, _ string, _ uint64) (client.RuntimeProjection, error) {
+	feed := spawnRuntimeFeedWith("workspace-1", func(ctx context.Context, _ string, _ uint64) (wiretypes.RuntimeProjection, error) {
 		started <- struct{}{}
 		<-ctx.Done()
 		pollDropped.Store(true)
-		return client.RuntimeProjection{}, ctx.Err()
+		return wiretypes.RuntimeProjection{}, ctx.Err()
 	}, func(context.Context, string) (storedProjection, error) { return nil, nil })
 	select {
 	case <-started:
@@ -361,8 +362,8 @@ func TestDroppingRuntimeFeedCancelsADelayedPoll(t *testing.T) {
 func TestDroppingRuntimeFeedCancelsADelayedProjectionLoad(t *testing.T) {
 	var loadDropped atomic.Bool
 	started := make(chan struct{}, 1)
-	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (client.RuntimeProjection, error) {
-		return feedSnapshot(1, []client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil
+	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
+		return feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil
 	}, func(ctx context.Context, _ string) (storedProjection, error) {
 		started <- struct{}{}
 		<-ctx.Done()
@@ -384,13 +385,13 @@ func TestDroppingRuntimeFeedCancelsADelayedProjectionLoad(t *testing.T) {
 }
 
 func TestABlockedSessionLoadDoesNotStopOtherSessionsWithFourWorkers(t *testing.T) {
-	var sessions []client.RuntimeSessionView
+	var sessions []wiretypes.RuntimeSessionView
 	for id := 1; id <= 5; id++ {
 		sessions = append(sessions, runtimeFeedView(fmt.Sprintf("session-%d", id), 1, "digest-1"))
 	}
 	loadStarted := make(chan string, 16)
 	var blockedDropped atomic.Bool
-	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (client.RuntimeProjection, error) {
+	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
 		return feedSnapshot(1, sessions, nil), nil
 	}, func(ctx context.Context, sessionID string) (storedProjection, error) {
 		loadStarted <- sessionID
@@ -460,7 +461,7 @@ func TestRuntimeProjectionViewReportsAPersistentMismatchAfterBoundedRetries(t *t
 	if view.Connected {
 		t.Fatal("an integrity failure view is connected")
 	}
-	if view.Error == nil || view.Error.Kind != client.ViewErrorKindProjectionIntegrity ||
+	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindProjectionIntegrity ||
 		!strings.Contains(view.Error.Message, "contains only 6") {
 		t.Fatalf("error = %#v", view.Error)
 	}
@@ -470,15 +471,15 @@ func TestRuntimeProjectionViewReportsAPersistentMismatchAfterBoundedRetries(t *t
 }
 
 // scriptedPolls answers each poll with the next snapshot, then waits.
-func scriptedPolls(snapshots ...client.RuntimeProjection) func(context.Context, string, uint64) (client.RuntimeProjection, error) {
+func scriptedPolls(snapshots ...wiretypes.RuntimeProjection) func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
 	var next atomic.Int64
-	return func(ctx context.Context, _ string, _ uint64) (client.RuntimeProjection, error) {
+	return func(ctx context.Context, _ string, _ uint64) (wiretypes.RuntimeProjection, error) {
 		index := int(next.Add(1)) - 1
 		if index < len(snapshots) {
 			return snapshots[index], nil
 		}
 		<-ctx.Done()
-		return client.RuntimeProjection{}, ctx.Err()
+		return wiretypes.RuntimeProjection{}, ctx.Err()
 	}
 }
 
@@ -499,8 +500,8 @@ func nextSessionUpdate(t *testing.T, feed *RuntimeFeed) client.ManagedSessionVie
 // broken session: the feed takes a new snapshot and fetches again.
 func TestAnExpiredTailCursorIsFetchedAgainRatherThanReported(t *testing.T) {
 	poll := scriptedPolls(
-		feedSnapshot(1, []client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil),
-		feedSnapshot(1, []client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil),
+		feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil),
+		feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil),
 	)
 	var reads atomic.Int64
 	feed := spawnRuntimeFeedWith("workspace-1", poll, func(_ context.Context, sessionID string) (storedProjection, error) {
@@ -541,13 +542,13 @@ func TestATailThatChangedAtTheSameOrdinalIsPublishedAgain(t *testing.T) {
 		}}
 		return session
 	}
-	tail := func(text string) client.SessionTail {
+	tail := func(text string) wiretypes.SessionTail {
 		session := materialized("session-1", text)
 		window := core.ProjectionWindow{}
-		return client.SessionTailOf(&session, &window, 16)
+		return wiretypes.SessionTailOf(&session, &window, 16)
 	}
-	withTail := func(revision uint64, text string) client.RuntimeProjection {
-		projection := feedSnapshot(revision, []client.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil)
+	withTail := func(revision uint64, text string) wiretypes.RuntimeProjection {
+		projection := feedSnapshot(revision, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil)
 		projection.Transcripts.Insert("session-1", tail(text))
 		return projection
 	}

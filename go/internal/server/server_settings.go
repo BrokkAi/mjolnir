@@ -33,7 +33,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // maxSettingsBodyBytes: a whole draft and its original travel with every
@@ -154,7 +156,7 @@ func settingsRequestMembers(data []byte, name string, known, required []string) 
 		}
 		field := key.(string)
 		if !slices.Contains(known, field) {
-			return nil, fmt.Errorf("unknown field `%s`, %s", field, expectedFields(quoteAll(known)))
+			return nil, fmt.Errorf("unknown field `%s`, %s", field, serdejson.Expected(known))
 		}
 		if _, repeated := members[field]; repeated {
 			return nil, fmt.Errorf("duplicate field `%s`", field)
@@ -170,14 +172,6 @@ func settingsRequestMembers(data []byte, name string, known, required []string) 
 		}
 	}
 	return members, nil
-}
-
-func quoteAll(names []string) []string {
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = "`" + name + "`"
-	}
-	return quoted
 }
 
 func settingsTokenKind(token json.Token) string {
@@ -638,7 +632,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraf
 		usagePriced = accounts.UsagePricedProfiles(&candidates)
 	}
 	for id, profile := range config.EnabledProfiles() {
-		if client.HarnessBilling(profile.Kind) == client.QuotaBillingUsage {
+		if wiretypes.HarnessBilling(profile.Kind) == wiretypes.QuotaBillingUsage {
 			usagePriced[id] = true
 		}
 	}

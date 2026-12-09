@@ -11,18 +11,18 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // recentLaunchChoice is the launch the new-session wizard seeds its choices
 // from: the last interactive launch when this client made one, else the
 // newest session. Nil when there is none.
-func (d *DashboardState) recentLaunchChoice() *client.LaunchRecency {
+func (d *DashboardState) recentLaunchChoice() *wiretypes.LaunchRecency {
 	config := d.config.Get()
-	var choice *client.LaunchRecency
+	var choice *wiretypes.LaunchRecency
 	if recent := d.recentLaunch; recent != nil {
-		interactive := []client.LaunchRecency{{
+		interactive := []wiretypes.LaunchRecency{{
 			BundleID:         recent.BundleID,
 			LastProfile:      recent.ProfileID,
 			TargetTemplateID: recent.TargetID,
@@ -221,11 +221,11 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	if !offer.Offered() {
 		var message string
 		switch offer {
-		case client.SessionOfferActive:
+		case wiretypes.SessionOfferActive:
 			message = "This session is active; press Enter to open it."
-		case client.SessionOfferMoveQueueHeld, client.SessionOfferMoveEnvironmentRetained:
+		case wiretypes.SessionOfferMoveQueueHeld, wiretypes.SessionOfferMoveEnvironmentRetained:
 			message = "Retry Move to recover this session."
-		case client.SessionOfferTransitioning, client.SessionOfferOperationInProgress:
+		case wiretypes.SessionOfferTransitioning, wiretypes.SessionOfferOperationInProgress:
 			message = "This session already has an operation in progress."
 		default:
 			message = "This session has no verified recovery copy to resume."

@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust derives: Default
@@ -282,7 +282,7 @@ func isLocalBare(target core.TargetTemplate) bool {
 type targetFinding interface{ isTargetFinding() }
 
 type targetFindingVerdict struct {
-	value client.AvailabilityVerdict
+	value wiretypes.AvailabilityVerdict
 }
 
 type targetFindingUnreachable struct {
@@ -297,17 +297,17 @@ func (targetFindingUnreachable) isTargetFinding() {}
 
 // Rust: `TargetFinding::reason`.
 func targetFindingReason(reason string) targetFinding {
-	return targetFindingVerdict{value: client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: reason}}
+	return targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: reason}}
 }
 
 // Rust: `TargetFinding::verdict`.
-func availabilityTargetFindingVerdict(self targetFinding) client.AvailabilityVerdict {
+func availabilityTargetFindingVerdict(self targetFinding) wiretypes.AvailabilityVerdict {
 	switch finding := self.(type) {
 	case targetFindingVerdict:
 		return finding.value
 	case targetFindingUnreachable:
-		return client.AvailabilityVerdict{
-			Kind: client.AvailabilityVerdictMissing,
+		return wiretypes.AvailabilityVerdict{
+			Kind: wiretypes.AvailabilityVerdictMissing,
 			Reason: sentence(
 				fmt.Sprintf("%s. %s", sshFailure(&finding.machine, finding.answeredNothing), strings.TrimSpace(finding.detail)),
 				finding.remediation,
@@ -327,11 +327,11 @@ type unreachableMachine struct {
 	answeredNothing bool
 }
 
-func project(report *setup.AvailabilityReport, config *core.Config, engines *installedEngines) client.RuntimeAvailability {
-	projection := client.RuntimeAvailability{
-		Profiles:               map[string]client.AvailabilityVerdict{},
-		Targets:                map[string]client.AvailabilityVerdict{},
-		TargetNotes:            []client.AvailabilityNote{},
+func project(report *setup.AvailabilityReport, config *core.Config, engines *installedEngines) wiretypes.RuntimeAvailability {
+	projection := wiretypes.RuntimeAvailability{
+		Profiles:               map[string]wiretypes.AvailabilityVerdict{},
+		Targets:                map[string]wiretypes.AvailabilityVerdict{},
+		TargetNotes:            []wiretypes.AvailabilityNote{},
 		MachinesWithoutRuntime: map[string]string{},
 		UninstalledEngines:     map[string]struct{}{},
 	}
@@ -360,13 +360,13 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 				checked = &found
 			}
 		}
-		verdict := client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
+		verdict := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
 		switch {
 		case checked != nil && checked.Missing != nil:
 			browserReason(&projection.Browser.Profiles, id, checked.Missing.BrowserReason)
-			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: checked.Missing.Detail}
+			verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: checked.Missing.Detail}
 		case checked != nil:
-			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}
+			verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
 		}
 		projection.Profiles[id] = verdict
 	}
@@ -435,8 +435,8 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 				if reason, missing := verdict.MissingReason(); missing && browserText != nil {
 					text := fmt.Sprintf("%s: %s", id, reason)
 					noteText := fmt.Sprintf("%s: %s", id, *browserText)
-					projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{Full: noteText, Text: noteText, Routine: false})
-					projection.TargetNotes = append(projection.TargetNotes, client.AvailabilityNote{Full: text, Text: text, Routine: false})
+					projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, wiretypes.AvailabilityNote{Full: noteText, Text: noteText, Routine: false})
+					projection.TargetNotes = append(projection.TargetNotes, wiretypes.AvailabilityNote{Full: text, Text: text, Routine: false})
 				}
 			}
 		}
@@ -445,7 +445,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 	for _, machine := range slices.Sorted(maps.Keys(unreachable)) {
 		group := unreachable[machine]
 		brief := fmt.Sprintf("%s; not listing %s.", sshFailure(&machine, group.answeredNothing), strings.Join(group.ids, ", "))
-		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{
+		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, wiretypes.AvailabilityNote{
 			Full:    brief + " Check the connection in Settings › Runtimes.",
 			Text:    brief,
 			Routine: group.answeredNothing,
@@ -455,7 +455,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		if group.answeredNothing {
 			text = brief
 		}
-		projection.TargetNotes = append(projection.TargetNotes, client.AvailabilityNote{Text: text, Full: full, Routine: group.answeredNothing})
+		projection.TargetNotes = append(projection.TargetNotes, wiretypes.AvailabilityNote{Text: text, Full: full, Routine: group.answeredNothing})
 	}
 	for id := range config.MachinesWithoutRuntimes() {
 		name := string(id)
@@ -464,16 +464,16 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 			continue
 		}
 		reason := findingReason(probe)
-		var note client.AvailabilityNote
+		var note wiretypes.AvailabilityNote
 		if unreachableOutcome, ok := probe.Outcome.(setup.MachineProbeOutcomeUnreachable); ok && unreachableOutcome.AnsweredNothing {
-			note = client.AvailabilityNote{
+			note = wiretypes.AvailabilityNote{
 				Text:    name + " did not answer.",
 				Full:    fmt.Sprintf("%s: %s", name, reason),
 				Routine: true,
 			}
 		} else {
 			text := fmt.Sprintf("Machine %s has no runtime: %s", name, reason)
-			note = client.AvailabilityNote{Full: text, Text: text, Routine: false}
+			note = wiretypes.AvailabilityNote{Full: text, Text: text, Routine: false}
 		}
 		var browserText string
 		switch outcome := probe.Outcome.(type) {
@@ -482,7 +482,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		case setup.MachineProbeOutcomeAnswered:
 			browserText = fmt.Sprintf("Machine %s has no configured runtime.", name)
 		}
-		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, client.AvailabilityNote{
+		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, wiretypes.AvailabilityNote{
 			Full:    browserText + " Verify it in Settings › Runtimes.",
 			Text:    browserText,
 			Routine: note.Routine,
@@ -494,8 +494,8 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 }
 
 func availabilityTargetFinding(config *core.Config, id string, target core.TargetTemplate, report *setup.AvailabilityReport, machines map[string]*setup.MachineProbe) targetFinding {
-	unknown := targetFindingVerdict{value: client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}}
-	available := targetFindingVerdict{value: client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}}
+	unknown := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}}
+	available := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}}
 	if report == nil {
 		return unknown
 	}

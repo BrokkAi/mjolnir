@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SpawnRemoteDashboardWorkerPoller starts the remote session manager and the
@@ -27,7 +28,7 @@ import (
 //
 // The poller's task ends when the session manager's does: the owner calls
 // the returned Shutdown, as Rust's dropping the poller drops it.
-func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
+func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
 	channels, err := sessionruntime.SpawnRemoteSessionManager(context.Background())
 	if err != nil {
 		return daemonfeed.RemoteDashboardWorkerPoller{}, err
@@ -92,7 +93,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		feed := spawnRuntimeFeedWith(workspaceID,
-			func(ctx context.Context, _ string, revision uint64) (client.RuntimeProjection, error) {
+			func(ctx context.Context, _ string, revision uint64) (wiretypes.RuntimeProjection, error) {
 				return pollDaemonRuntime(ctx, replica, revision, scopes)
 			},
 			func(ctx context.Context, sessionID string) (storedProjection, error) {
@@ -239,7 +240,7 @@ func optionalStringEqual(a, b *string) bool {
 }
 
 // Only a new frontier or a nonempty batch can wake the alert consumer.
-func publishAlerts(tx *async.Unbounded[daemonfeed.AlertBatch], previous *uint64, metadata *client.RuntimeMetadata) error {
+func publishAlerts(tx *async.Unbounded[daemonfeed.AlertBatch], previous *uint64, metadata *wiretypes.RuntimeMetadata) error {
 	if *previous == metadata.AlertHighSequence && len(metadata.AlertEvents) == 0 {
 		return nil
 	}
@@ -265,7 +266,7 @@ func sendIfChanged[T any](tx *async.WatchCell[T], value T) bool {
 	})
 }
 
-func runtimeStateUpdate(snapshot client.RuntimeProjection, nativeAgents core.SnapshotMap[string, core.NativeAgentView]) daemonfeed.RuntimeStateUpdate {
+func runtimeStateUpdate(snapshot wiretypes.RuntimeProjection, nativeAgents core.SnapshotMap[string, core.NativeAgentView]) daemonfeed.RuntimeStateUpdate {
 	metadata := snapshot.Metadata
 	return daemonfeed.RuntimeStateUpdate{
 		SubagentParents:          maps.Clone(map[string]struct{}(snapshot.SubagentParents)),
@@ -299,21 +300,21 @@ func runtimeStateUpdate(snapshot client.RuntimeProjection, nativeAgents core.Sna
 
 // runtimeStateUpdateEqual is daemonfeed.RuntimeStateUpdate's derived PartialEq.
 func runtimeStateUpdateEqual(a, b *daemonfeed.RuntimeStateUpdate) bool {
-	return a.Verdicts.Equal(b.Verdicts, func(x, y *client.SessionVerdict) bool { return x.Equal(*y) }) &&
+	return a.Verdicts.Equal(b.Verdicts, func(x, y *wiretypes.SessionVerdict) bool { return x.Equal(*y) }) &&
 		maps.Equal(a.SubagentParents, b.SubagentParents) &&
 		reflect.DeepEqual(a.OperatorPresence, b.OperatorPresence) &&
-		a.SessionCPU.Equal(b.SessionCPU, serdeEqualValues[client.SessionCpuView]) &&
+		a.SessionCPU.Equal(b.SessionCPU, serdeEqualValues[wiretypes.SessionCpuView]) &&
 		reflect.DeepEqual(a.LaunchPreferences, b.LaunchPreferences) &&
 		a.NativeAgents.Equal(b.NativeAgents, deepEqualValues[core.NativeAgentView]) &&
 		maps.Equal(a.WorkspaceNames, b.WorkspaceNames) &&
 		a.Revision == b.Revision &&
 		a.Records.Equal(b.Records, serdeEqualValues[core.SessionRecord]) &&
 		a.EnvironmentOwners.Equal(b.EnvironmentOwners, func(x, y *string) bool { return *x == *y }) &&
-		a.Sessions.Equal(b.Sessions, client.RuntimeSessionViewEqual) &&
+		a.Sessions.Equal(b.Sessions, wiretypes.RuntimeSessionViewEqual) &&
 		runtimeLifecyclesEqual(a.Lifecycles, b.Lifecycles) &&
 		a.Moves.Equal(b.Moves, serdeEqualValues[core.MoveOperation]) &&
 		a.Subagents.Equal(b.Subagents, serdeEqualValues[core.SubagentMetadata]) &&
-		slices.EqualFunc(a.LaunchRecency, b.LaunchRecency, func(x, y client.LaunchRecency) bool { return serdeEqualValues(&x, &y) }) &&
+		slices.EqualFunc(a.LaunchRecency, b.LaunchRecency, func(x, y wiretypes.LaunchRecency) bool { return serdeEqualValues(&x, &y) }) &&
 		optionalCardsEqual(a.NotificationCards, b.NotificationCards) &&
 		a.UnreadFrontiers.Equal(b.UnreadFrontiers, func(x, y *uint64) bool { return *x == *y }) &&
 		a.NotificationDismissals.Equal(b.NotificationDismissals, serdeEqualValues[core.NotificationDismissal]) &&
@@ -327,15 +328,15 @@ func runtimeStateUpdateEqual(a, b *daemonfeed.RuntimeStateUpdate) bool {
 		serdeEqualValues(&a.ContainerCapacities, &b.ContainerCapacities)
 }
 
-func runtimeLifecyclesEqual(a, b []client.RuntimeLifecycleView) bool {
-	return slices.EqualFunc(a, b, func(x, y client.RuntimeLifecycleView) bool { return serdeEqualValues(&x, &y) })
+func runtimeLifecyclesEqual(a, b []wiretypes.RuntimeLifecycleView) bool {
+	return slices.EqualFunc(a, b, func(x, y wiretypes.RuntimeLifecycleView) bool { return serdeEqualValues(&x, &y) })
 }
 
-func optionalCardsEqual(a, b *core.SnapshotMap[string, client.NotificationCard]) bool {
+func optionalCardsEqual(a, b *core.SnapshotMap[string, wiretypes.NotificationCard]) bool {
 	if (a == nil) != (b == nil) {
 		return false
 	}
-	return a == nil || a.Equal(*b, serdeEqualValues[client.NotificationCard])
+	return a == nil || a.Equal(*b, serdeEqualValues[wiretypes.NotificationCard])
 }
 
 // The same for the records snapshot, whose revision moves with every
@@ -388,7 +389,7 @@ func mirrorDaemonRemoval(targetsArg *async.WatchSender[[]WorkerPollTarget], sess
 // Deltas keep a held tail at the replica's cursor, so it is current. A tail
 // not held yet is fetched from the daemon as it was at that same cursor, so
 // the deltas that follow apply to it. Nothing here reads the store.
-func loadSessionTail(ctx context.Context, replica *async.Mutex[client.RuntimeReplica], sessionID string) (storedProjection, error) {
+func loadSessionTail(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], sessionID string) (storedProjection, error) {
 	held, ok := lockUnlessDone(ctx, replica)
 	if !ok {
 		return nil, ctx.Err()
@@ -425,11 +426,11 @@ func loadSessionTail(ctx context.Context, replica *async.Mutex[client.RuntimeRep
 	}
 	defer replica.Unlock()
 	switch reply.Kind {
-	case client.SessionTailReplyTail:
+	case wiretypes.SessionTailReplyTail:
 		if reply.Header == nil {
 			return nil, errors.New("a tail reply has no header")
 		}
-		tail := client.SessionTailFromParts(*reply.Header, reply.Window, reply.Items)
+		tail := wiretypes.SessionTailFromParts(*reply.Header, reply.Window, reply.Items)
 		projection := &struct {
 			V0 core.MaterializedSession
 			V1 core.ProjectionWindow
@@ -440,7 +441,7 @@ func loadSessionTail(ctx context.Context, replica *async.Mutex[client.RuntimeRep
 			held.Projection.Transcripts.Insert(sessionID, tail)
 		}
 		return projection, nil
-	case client.SessionTailReplyNoTail:
+	case wiretypes.SessionTailReplyNoTail:
 		return nil, nil
 	default:
 		if held.Cursor != nil && held.Cursor.Equal(cursor) {
@@ -450,7 +451,7 @@ func loadSessionTail(ctx context.Context, replica *async.Mutex[client.RuntimeRep
 	}
 }
 
-func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeReplica], afterRevision uint64, scopes *async.WatchCell[map[string]struct{}]) (client.RuntimeProjection, error) {
+func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], afterRevision uint64, scopes *async.WatchCell[map[string]struct{}]) (wiretypes.RuntimeProjection, error) {
 	for {
 		// Subscribing before the read marks the current scope seen: a
 		// change after it ends this long poll, as `borrow_and_update` then
@@ -460,15 +461,15 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeR
 		held, ok := lockUnlessDone(ctx, replica)
 		if !ok {
 			forget()
-			return client.RuntimeProjection{}, ctx.Err()
+			return wiretypes.RuntimeProjection{}, ctx.Err()
 		}
 		// Invalidated history and scope changes keep the durable alert frontier.
-		var heldCursor *client.RuntimeCursor
+		var heldCursor *wiretypes.RuntimeCursor
 		if held.Cursor != nil {
 			copied := *held.Cursor
 			heldCursor = &copied
 		}
-		cursor := client.RuntimeCursor{
+		cursor := wiretypes.RuntimeCursor{
 			AlertSequence:   held.Projection.Metadata.AlertHighSequence,
 			Incarnation:     "",
 			Sequence:        0,
@@ -482,19 +483,19 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeR
 		daemon, err := client.ConnectExisting(ctx)
 		if err != nil {
 			forget()
-			return client.RuntimeProjection{}, err
+			return wiretypes.RuntimeProjection{}, err
 		}
 		api, err := daemon.HTTP(ctx)
 		if err != nil {
 			forget()
-			return client.RuntimeProjection{}, err
+			return wiretypes.RuntimeProjection{}, err
 		}
 		wait := cursor.Incarnation != "" && maps.Equal(map[string]struct{}(cursor.SubagentParents), parents) &&
 			afterRevision != 0 && afterRevision == revision
 		// A pending read never owns the replica: transcript-tail requests must
 		// be able to use its current cursor while the daemon waits for changes.
 		type answer struct {
-			frame client.RuntimeFrame
+			frame wiretypes.RuntimeFrame
 			err   error
 		}
 		pollCtx, cancelPoll := context.WithCancel(ctx)
@@ -504,7 +505,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeR
 			frame, err := api.RuntimeChangesForSubagentParents(pollCtx, &cursor, wait, sortedParents)
 			answered <- answer{frame: frame, err: err}
 		}()
-		var frame client.RuntimeFrame
+		var frame wiretypes.RuntimeFrame
 		select {
 		case <-changed:
 			cancelPoll()
@@ -515,7 +516,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeR
 			cancelPoll()
 			forget()
 			if result.err != nil {
-				return client.RuntimeProjection{}, result.err
+				return wiretypes.RuntimeProjection{}, result.err
 			}
 			frame = result.frame
 		}
@@ -524,7 +525,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeR
 		}
 		held, ok = lockUnlessDone(ctx, replica)
 		if !ok {
-			return client.RuntimeProjection{}, ctx.Err()
+			return wiretypes.RuntimeProjection{}, ctx.Err()
 		}
 		// An expired tail can invalidate a cursor while this request waits.
 		if (held.Cursor == nil) != (heldCursor == nil) || (heldCursor != nil && !held.Cursor.Equal(*heldCursor)) {
@@ -535,7 +536,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeR
 		if _, err := held.Apply(frame); err != nil {
 			held.Cursor = nil
 			replica.Unlock()
-			return client.RuntimeProjection{}, err
+			return wiretypes.RuntimeProjection{}, err
 		}
 		if held.Cursor == nil {
 			replica.Unlock()

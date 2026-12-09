@@ -26,10 +26,10 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // RefreshProfiles and Probe are the two QuotaManager methods
@@ -205,23 +205,23 @@ func quotaI64(value int64) *int64   { return &value }
 func quotaStr(value string) *string { return &value }
 
 func TestGoldenQuotaCompactRow(t *testing.T) {
-	window := func(label string, remaining uint8, resets *string, epoch *int64) client.QuotaWindow {
-		return client.QuotaWindow{
+	window := func(label string, remaining uint8, resets *string, epoch *int64) wiretypes.QuotaWindow {
+		return wiretypes.QuotaWindow{
 			Label:                label,
 			RemainingPercent:     quotaU8(remaining),
 			Resets:               resets,
 			ResetsAtEpochSeconds: epoch,
 		}
 	}
-	report := func(profileID string, harness core.HarnessKind, windows []client.QuotaWindow, failure *string) client.ProfileQuota {
-		return client.ProfileQuota{
+	report := func(profileID string, harness core.HarnessKind, windows []wiretypes.QuotaWindow, failure *string) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
 			ProfileID: profileID,
 			Harness:   harness,
 			Windows:   windows,
 			Error:     failure,
 		}
 	}
-	row := func(report client.ProfileQuota) string {
+	row := func(report wiretypes.ProfileQuota) string {
 		label, ok := report.ErrorLabel()
 		if !ok {
 			label = "none"
@@ -231,26 +231,26 @@ func TestGoldenQuotaCompactRow(t *testing.T) {
 
 	var out strings.Builder
 	ordinary := report("codex-1", core.HarnessKindCodex,
-		[]client.QuotaWindow{window("5H", 70, quotaStr("10:00 Jun 17"), quotaI64(14_400))}, nil)
+		[]wiretypes.QuotaWindow{window("5H", 70, quotaStr("10:00 Jun 17"), quotaI64(14_400))}, nil)
 	fmt.Fprintln(&out, "=== reset and healthy usage (1 profile row) ===")
 	fmt.Fprintln(&out, row(ordinary))
 
-	expired := report("claude2", core.HarnessKindClaude, []client.QuotaWindow{}, quotaStr(LoginExpired))
+	expired := report("claude2", core.HarnessKindClaude, []wiretypes.QuotaWindow{}, quotaStr(LoginExpired))
 	fmt.Fprintln(&out, "=== expired login (1 profile row) ===")
 	fmt.Fprintln(&out, row(expired))
 
-	unavailable := report("claude2", core.HarnessKindClaude, []client.QuotaWindow{}, quotaStr("query Claude usage: HTTP 429"))
+	unavailable := report("claude2", core.HarnessKindClaude, []wiretypes.QuotaWindow{}, quotaStr("query Claude usage: HTTP 429"))
 	fmt.Fprintln(&out, "=== other provider error (1 profile row) ===")
 	fmt.Fprintln(&out, row(unavailable))
 
-	sharedReset := report("codex-1", core.HarnessKindCodex, []client.QuotaWindow{
+	sharedReset := report("codex-1", core.HarnessKindCodex, []wiretypes.QuotaWindow{
 		window("5H", 70, quotaStr("10:00 Jun 17"), quotaI64(14_400)),
 		window("Week", 55, quotaStr("10:00 Jun 17"), quotaI64(14_400)),
 	}, nil)
 	fmt.Fprintln(&out, "=== shared reset (1 profile row) ===")
 	fmt.Fprintln(&out, row(sharedReset))
 
-	exhausted := report("claude", core.HarnessKindClaude, []client.QuotaWindow{
+	exhausted := report("claude", core.HarnessKindClaude, []wiretypes.QuotaWindow{
 		window("5H", 100, nil, nil),
 		window("Week", 0, quotaStr("03:59 Aug 14"), nil),
 	}, nil)
@@ -259,11 +259,11 @@ func TestGoldenQuotaCompactRow(t *testing.T) {
 
 	fmt.Fprintln(&out, "=== weekly and monthly long windows (2 profile rows) ===")
 	for _, label := range []string{"Week", "Month"} {
-		monthly := report("grok", core.HarnessKindGrok, []client.QuotaWindow{window(label, 60, nil, nil)}, nil)
+		monthly := report("grok", core.HarnessKindGrok, []wiretypes.QuotaWindow{window(label, 60, nil, nil)}, nil)
 		fmt.Fprintf(&out, "%s | long-window: %s\n", row(monthly), monthly.WeeklyWindow().Label)
 	}
 
-	kimi := report("kimi", core.HarnessKindKimi, []client.QuotaWindow{
+	kimi := report("kimi", core.HarnessKindKimi, []wiretypes.QuotaWindow{
 		{
 			Label:                "Week",
 			RemainingPercent:     quotaU8(94),
@@ -288,8 +288,8 @@ func TestGoldenQuotaCompactRow(t *testing.T) {
 	sustainable := burning
 	sustainable.RemainingPercent = quotaU8(80)
 	fmt.Fprintln(&out, "=== short-window projection (2 window rows) ===")
-	for _, sample := range []client.QuotaWindow{burning, sustainable} {
-		compact := report("codex-1", core.HarnessKindCodex, []client.QuotaWindow{sample}, nil)
+	for _, sample := range []wiretypes.QuotaWindow{burning, sustainable} {
+		compact := report("codex-1", core.HarnessKindCodex, []wiretypes.QuotaWindow{sample}, nil)
 		fmt.Fprintf(&out, "%d%% remaining | exhausts before reset: %t | %s\n",
 			*sample.RemainingPercent, ProjectsExhaustion(&sample, 0), compact.Compact())
 	}
@@ -451,12 +451,12 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 		}
 	}
 	now := core.EpochSeconds()
-	window := func(label string, remaining uint8, reset *int64) client.QuotaWindow {
+	window := func(label string, remaining uint8, reset *int64) wiretypes.QuotaWindow {
 		duration := int64(18_000)
 		if label == "Week" {
 			duration = 604_800
 		}
-		return client.QuotaWindow{
+		return wiretypes.QuotaWindow{
 			Label:                label,
 			RemainingPercent:     quotaU8(remaining),
 			DurationSeconds:      &duration,
@@ -464,9 +464,9 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 			ResetsAtEpochSeconds: reset,
 		}
 	}
-	saved := func(profileID string, ago uint64, windows []client.QuotaWindow, extra *string) {
+	saved := func(profileID string, ago uint64, windows []wiretypes.QuotaWindow, extra *string) {
 		t.Helper()
-		report := client.ProfileQuota{
+		report := wiretypes.ProfileQuota{
 			ProfileID:               profileID,
 			Harness:                 core.HarnessKindMuse,
 			Windows:                 windows,
@@ -478,7 +478,7 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	probe := func(profileID string) client.ProfileQuota {
+	probe := func(profileID string) wiretypes.ProfileQuota {
 		outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request(profileID), nil, nil)
 		return outcome.Report
 	}
@@ -487,12 +487,12 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 
 	// An hour after a reading with a window open: the week holds, and the
 	// five-hour window is idle, so it is left out.
-	saved("muse", 3_600, []client.QuotaWindow{week, window("5H", 94, quotaI64(int64(now)-600))}, nil)
+	saved("muse", 3_600, []wiretypes.QuotaWindow{week, window("5H", 94, quotaI64(int64(now)-600))}, nil)
 	report := probe("muse")
 	if report.Error != nil {
 		t.Fatalf("error = %q", *report.Error)
 	}
-	if !reflect.DeepEqual(report.Windows, []client.QuotaWindow{week}) {
+	if !reflect.DeepEqual(report.Windows, []wiretypes.QuotaWindow{week}) {
 		t.Fatalf("windows = %#v", report.Windows)
 	}
 	if report.Extra != nil {
@@ -502,14 +502,14 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 		t.Fatalf("compact = %q", compact)
 	}
 	// The idle probe is itself saved, so the next one carries from it.
-	if windows := probe("muse").Windows; !reflect.DeepEqual(windows, []client.QuotaWindow{week}) {
+	if windows := probe("muse").Windows; !reflect.DeepEqual(windows, []wiretypes.QuotaWindow{week}) {
 		t.Fatalf("windows = %#v", windows)
 	}
 
 	// Probes served during a rate limit observed nothing, and the last one
 	// that did is too old: a window could have come and gone since.
-	saved("muse-held", 6*3_600, []client.QuotaWindow{week}, nil)
-	saved("muse-held", 3_600, []client.QuotaWindow{week}, quotaStr("rate limited"))
+	saved("muse-held", 6*3_600, []wiretypes.QuotaWindow{week}, nil)
+	saved("muse-held", 3_600, []wiretypes.QuotaWindow{week}, quotaStr("rate limited"))
 	report = probe("muse-held")
 	if report.Error != nil {
 		t.Fatalf("error = %q", *report.Error)
@@ -525,15 +525,15 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 	}
 
 	// Just past the five-hour window less the gate's cache age.
-	saved("muse-gap", 4*3_600+55*60, []client.QuotaWindow{week}, nil)
+	saved("muse-gap", 4*3_600+55*60, []wiretypes.QuotaWindow{week}, nil)
 	gap := probe("muse-gap")
 	if label, ok := gap.WindowlessLabel(); !ok || label != IdleLabel {
 		t.Fatalf("windowless label = %q, %t", label, ok)
 	}
 
 	// The week reset while nothing ran: it is full, next reset unknown.
-	saved("muse-reset", 1_800, []client.QuotaWindow{window("Week", 60, quotaI64(int64(now)-600))}, nil)
-	if windows := probe("muse-reset").Windows; !reflect.DeepEqual(windows, []client.QuotaWindow{window("Week", 100, nil)}) {
+	saved("muse-reset", 1_800, []wiretypes.QuotaWindow{window("Week", 60, quotaI64(int64(now)-600))}, nil)
+	if windows := probe("muse-reset").Windows; !reflect.DeepEqual(windows, []wiretypes.QuotaWindow{window("Week", 100, nil)}) {
 		t.Fatalf("windows = %#v", windows)
 	}
 
@@ -666,13 +666,13 @@ func quotaFailureAndRecoveryAreLoggedOnce(t *testing.T, log *core.CapturedLog) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reports []client.ProfileQuota
+	var reports []wiretypes.ProfileQuota
 	for rows.Next() {
 		var body string
 		if err := rows.Scan(&body); err != nil {
 			t.Fatal(err)
 		}
-		var report client.ProfileQuota
+		var report wiretypes.ProfileQuota
 		if err := json.Unmarshal([]byte(body), &report); err != nil {
 			t.Fatal(err)
 		}
@@ -736,15 +736,15 @@ func TestRetryAfterIsSecondsOrAnHTTPDateAndTheHoldIsBounded(t *testing.T) {
 	}
 }
 
-func quotaReport(refreshedAt uint64, remaining *uint8) client.ProfileQuota {
-	report := client.ProfileQuota{
+func quotaReport(refreshedAt uint64, remaining *uint8) wiretypes.ProfileQuota {
+	report := wiretypes.ProfileQuota{
 		ProfileID:               "claude",
 		Harness:                 core.HarnessKindClaude,
-		Windows:                 []client.QuotaWindow{},
+		Windows:                 []wiretypes.QuotaWindow{},
 		RefreshedAtEpochSeconds: refreshedAt,
 	}
 	if remaining != nil {
-		report.Windows = append(report.Windows, client.QuotaWindow{Label: "Week", RemainingPercent: remaining})
+		report.Windows = append(report.Windows, wiretypes.QuotaWindow{Label: "Week", RemainingPercent: remaining})
 	} else {
 		report.Error = quotaStr("unavailable")
 	}

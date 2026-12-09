@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func actionsOpenChat(sessionID string) *chat.ActiveChat {
@@ -95,7 +96,7 @@ func actionsPopulatedDashboard() *tui.DashboardState {
 			UpdatedAt:        "2026-08-14T00:00:00Z",
 		})
 	}
-	return tui.NewDashboardState(config, state, map[string]client.ProfileQuota{})
+	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
 }
 
 // Stopping a session retires its relay actor, which closes the open chat's

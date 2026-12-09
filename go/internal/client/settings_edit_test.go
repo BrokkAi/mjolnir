@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // settingsJSON reads a test value the way serde_json's json! macro builds
@@ -65,7 +66,7 @@ func TestDisablingAProfileLeavesReviewUnchanged(t *testing.T) {
 	if notice == nil || *notice != `Disabled profile "codex".` {
 		t.Fatalf("notice %v", notice)
 	}
-	if !settingsEqual(settingsGet(draft, "review"), review) {
+	if !wiretypes.SettingsEqual(settingsGet(draft, "review"), review) {
 		t.Fatalf("review changed: %s", settingsDisplay(settingsGet(draft, "review")))
 	}
 }
@@ -127,7 +128,7 @@ func TestAProfileModelsListIsEditedAsAListOfStrings(t *testing.T) {
 	}
 	config.Profiles["ds8bit"] = profile
 	_, draft := DraftOpen(&config)
-	if !settingsEqual(settingsPath(draft, "profiles", "ds8bit", "models"), []any{}) {
+	if !wiretypes.SettingsEqual(settingsPath(draft, "profiles", "ds8bit", "models"), []any{}) {
 		t.Fatalf("models %s", settingsDisplay(settingsPath(draft, "profiles", "ds8bit", "models")))
 	}
 	opened, err := ConfigFromDraft(settingsClone(draft))

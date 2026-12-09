@@ -18,9 +18,9 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // antigravityRuntimeEnvironment is the environment the quota CLI is
@@ -59,7 +59,7 @@ func antigravityManagedRuntime(ctx context.Context, environment map[string]strin
 
 // AntigravityUsageQuery runs `agy -p /usage` against a disposable copy of
 // the profile's login and returns its quota windows.
-func AntigravityUsageQuery(ctx context.Context, home string, environment map[string]string) ([]client.QuotaWindow, error) {
+func AntigravityUsageQuery(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, error) {
 	// Only the managed runtime, which is Unix's, adds to the environment.
 	runEnvironment := antigravityRuntimeEnvironment(home, environment)
 	var program string
@@ -158,7 +158,7 @@ func antigravityPoolDebug(pool core.AntigravityQuotaPool) string {
 	panic(fmt.Sprintf("unclassified Antigravity quota pool %d", pool))
 }
 
-func antigravityUsageParse(bytes []byte) ([]client.QuotaWindow, error) {
+func antigravityUsageParse(bytes []byte) ([]wiretypes.QuotaWindow, error) {
 	response, err := jsonvalue.Parse(bytes)
 	if err != nil {
 		return nil, fmt.Errorf("decode agy /usage JSON: %w", err)
@@ -279,7 +279,7 @@ func antigravityUsageParse(bytes []byte) ([]client.QuotaWindow, error) {
 			separateArgon = true
 		}
 	}
-	windows := make([]client.QuotaWindow, 0, len(buckets))
+	windows := make([]wiretypes.QuotaWindow, 0, len(buckets))
 	for _, bucket := range buckets {
 		percent := bucket.percent
 		duration := bucket.durationSeconds
@@ -288,7 +288,7 @@ func antigravityUsageParse(bytes []byte) ([]client.QuotaWindow, error) {
 		if bucket.reset != nil {
 			resets = FormatResetLocalSeconds(*bucket.reset)
 		}
-		windows = append(windows, client.QuotaWindow{
+		windows = append(windows, wiretypes.QuotaWindow{
 			Label:                bucket.label,
 			RemainingPercent:     &percent,
 			DurationSeconds:      &duration,

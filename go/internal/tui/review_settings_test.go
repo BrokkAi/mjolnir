@@ -13,8 +13,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func reviewTestChoice(value string) core.SessionConfigChoice {
@@ -191,12 +191,12 @@ func reviewTestBillingSnapshot(config *core.Config, api []string) core.ProfileCa
 	return snapshot
 }
 
-func reviewTestAPIQuota(profile string, harness core.HarnessKind) client.ProfileQuota {
-	extra := client.APILabel
-	return client.ProfileQuota{
+func reviewTestAPIQuota(profile string, harness core.HarnessKind) wiretypes.ProfileQuota {
+	extra := wiretypes.APILabel
+	return wiretypes.ProfileQuota{
 		ProfileID:               profile,
 		Harness:                 harness,
-		Windows:                 []client.QuotaWindow{},
+		Windows:                 []wiretypes.QuotaWindow{},
 		Extra:                   &extra,
 		RefreshedAtEpochSeconds: 0,
 	}
@@ -226,7 +226,7 @@ func reviewTestPressAutoconfigure(t *testing.T, dashboard *DashboardState) {
 }
 
 func reviewTestSetupDashboard(config core.Config) *DashboardState {
-	dashboard := NewDashboardState(config, core.StateState{}, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config, core.StateState{}, map[string]wiretypes.ProfileQuota{})
 	dashboard.BeginSetup()
 	dashboard.beginSetupReview()
 	return dashboard
@@ -242,7 +242,7 @@ func TestAutoconfigureButtonUsesTheQuotaReportsPresentWhenPressed(t *testing.T) 
 	}
 	// The reports arrive without any event that refreshes the dialog.
 	if dashboard.quotas == nil {
-		dashboard.quotas = map[string]client.ProfileQuota{}
+		dashboard.quotas = map[string]wiretypes.ProfileQuota{}
 	}
 	for _, id := range []string{"codex-1", "codex-2"} {
 		dashboard.quotas[id] = reviewTestAPIQuota(id, core.HarnessKindCodex)
@@ -276,7 +276,7 @@ func TestAnOpencodeProfileWithoutAReportIsUsagePriced(t *testing.T) {
 	profile.Home = "/profiles/openrouter/opencode"
 	config.Profiles = maps.Clone(config.Profiles)
 	config.Profiles["openrouter"] = profile
-	dashboard := NewDashboardState(config, core.StateState{}, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config, core.StateState{}, map[string]wiretypes.ProfileQuota{})
 	if got := dashboard.usagePricedProfiles(dashboard.config.Get()); !slices.Equal(slices.Sorted(maps.Keys(got)), []string{"openrouter"}) {
 		t.Fatalf("usage-priced profiles = %v, want [openrouter]", slices.Sorted(maps.Keys(got)))
 	}

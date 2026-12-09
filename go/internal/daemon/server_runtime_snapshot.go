@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // The live, per-session projections the phone snapshot layers on top of the
@@ -25,7 +26,7 @@ import (
 type phoneSessionViews struct {
 	nativeAgents   map[string][]core.NativeAgent
 	conversations  *core.SnapshotMap[string, conversationPreview]
-	sessions       *core.SnapshotMap[string, client.RuntimeSessionView]
+	sessions       *core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	projectSources *core.SnapshotMap[string, resolvedProjectSource]
 	// Lifecycle operations running now, keyed by session.
 	operations map[string]server.ViewerOperation
@@ -36,12 +37,12 @@ type phoneSessionViews struct {
 	launchFailures []server.ViewerLaunchFailure
 	// Reviews the daemon is running, by session. The phone shows the most
 	// notable review of a session and every review's questions.
-	reviews map[string][]client.RuntimeReviewView
+	reviews map[string][]wiretypes.RuntimeReviewView
 }
 
 // The open reviews of each session that has any.
-func viewerReviews(reviews []client.RuntimeReviewView) map[string][]client.RuntimeReviewView {
-	bySession := map[string][]client.RuntimeReviewView{}
+func viewerReviews(reviews []wiretypes.RuntimeReviewView) map[string][]wiretypes.RuntimeReviewView {
+	bySession := map[string][]wiretypes.RuntimeReviewView{}
 	for _, review := range reviews {
 		bySession[review.SessionID] = append(bySession[review.SessionID], review)
 	}
@@ -49,7 +50,7 @@ func viewerReviews(reviews []client.RuntimeReviewView) map[string][]client.Runti
 }
 
 // Project the capacity service's readings and refresh status for the phone.
-func viewerCapacity(metadata *client.RuntimeMetadata, now uint64) []server.ViewerTargetCapacity {
+func viewerCapacity(metadata *wiretypes.RuntimeMetadata, now uint64) []server.ViewerTargetCapacity {
 	hostCapacities := *metadata.HostCapacities.Get()
 	storageViews := *metadata.Storage.Get()
 	containerCapacities := *metadata.ContainerCapacities.Get()
@@ -99,7 +100,7 @@ func viewerCapacity(metadata *client.RuntimeMetadata, now uint64) []server.Viewe
 	return result
 }
 
-func hostCapacityForTarget(metadata *client.RuntimeMetadata, targetID string) *client.RuntimeHostCapacity {
+func hostCapacityForTarget(metadata *wiretypes.RuntimeMetadata, targetID string) *wiretypes.RuntimeHostCapacity {
 	hostCapacities := *metadata.HostCapacities.Get()
 	for i := range hostCapacities {
 		if slices.Contains(hostCapacities[i].Reading.TargetIDs, targetID) {
@@ -115,7 +116,7 @@ type targetContainerSizing struct {
 	def        core.HostContainerSize
 }
 
-func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *client.RuntimeMetadata, host *client.RuntimeHostCapacity) (targetContainerSizing, bool) {
+func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity) (targetContainerSizing, bool) {
 	container := template.Container()
 	if container == nil {
 		return targetContainerSizing{}, false
@@ -147,24 +148,24 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *clien
 }
 
 // Turn one lifecycle operation into the projection a phone follows.
-func viewerOperation(view *client.RuntimeLifecycleView) server.ViewerOperation {
+func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperation {
 	var kind server.ViewerOperationKind
 	switch view.Kind {
-	case client.RuntimeLifecycleKindCreate:
+	case wiretypes.RuntimeLifecycleKindCreate:
 		kind = server.ViewerOperationKindCreate
-	case client.RuntimeLifecycleKindResume:
+	case wiretypes.RuntimeLifecycleKindResume:
 		kind = server.ViewerOperationKindResume
-	case client.RuntimeLifecycleKindMove:
+	case wiretypes.RuntimeLifecycleKindMove:
 		kind = server.ViewerOperationKindMove
 	// Stop, destroy, and retained cleanup remain distinct so a phone
 	// can describe which part of teardown owns the session.
-	case client.RuntimeLifecycleKindSuspend:
+	case wiretypes.RuntimeLifecycleKindSuspend:
 		kind = server.ViewerOperationKindSuspend
-	case client.RuntimeLifecycleKindDestroyStopped, client.RuntimeLifecycleKindForceDestroy:
+	case wiretypes.RuntimeLifecycleKindDestroyStopped, wiretypes.RuntimeLifecycleKindForceDestroy:
 		kind = server.ViewerOperationKindDestroy
-	case client.RuntimeLifecycleKindStopSubagent:
+	case wiretypes.RuntimeLifecycleKindStopSubagent:
 		kind = server.ViewerOperationKindStop
-	case client.RuntimeLifecycleKindCleanup:
+	case wiretypes.RuntimeLifecycleKindCleanup:
 		kind = server.ViewerOperationKindCleanup
 	default:
 		panic("unknown runtime lifecycle kind " + string(view.Kind))
@@ -359,10 +360,10 @@ type viewerRecordSelection struct {
 }
 
 // Rust notes: param 4 pattern `(revision, now)`
-func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]client.ProfileQuota, views *phoneSessionViews, revisionNow struct {
+func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]wiretypes.ProfileQuota, views *phoneSessionViews, revisionNow struct {
 	V0 uint64
 	V1 uint64
-}, selection viewerRecordSelection, capture *client.RuntimeProjection) server.ViewerSnapshot {
+}, selection viewerRecordSelection, capture *wiretypes.RuntimeProjection) server.ViewerSnapshot {
 	revision, now := revisionNow.V0, revisionNow.V1
 	metadata := &capture.Metadata
 	verdicts := capture.Verdicts
@@ -453,8 +454,8 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		// the pools the account has; a failed one shows every pool as failed.
 		if quota.Harness == core.HarnessKindAntigravity && len(quota.Windows) != 0 {
 			profile.QuotaPools = slices.DeleteFunc(profile.QuotaPools, func(label string) bool {
-				return !slices.ContainsFunc(quota.Windows, func(window client.QuotaWindow) bool {
-					pool, ok := client.AntigravityPoolOfWindow(&window)
+				return !slices.ContainsFunc(quota.Windows, func(window wiretypes.QuotaWindow) bool {
+					pool, ok := wiretypes.AntigravityPoolOfWindow(&window)
 					return ok && pool.Label() == label
 				})
 			})
@@ -491,13 +492,13 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 				ResetCountdownStyle:  window.ResetCountdownStyle(),
 				BankedResets:         quota.BankedResetsForWindow(window),
 				ResetsAt:             clonedPointer(window.Resets),
-				ProjectsExhaustionBeforeReset: client.ProjectsExhaustion(
+				ProjectsExhaustionBeforeReset: wiretypes.ProjectsExhaustion(
 					window,
 					quota.RefreshedAtEpochSeconds,
 				),
 			}
 			if quota.Harness == core.HarnessKindAntigravity {
-				if pool, ok := client.AntigravityPoolOfWindow(window); ok {
+				if pool, ok := wiretypes.AntigravityPoolOfWindow(window); ok {
 					label := pool.Label()
 					row.Pool = &label
 				}
@@ -548,7 +549,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			state := server.RelayStateOf(view.Connected, view.Error)
 			session.RelayState = &state
 		}
-		var materialized *client.RuntimeMaterializedSession
+		var materialized *wiretypes.RuntimeMaterializedSession
 		if view != nil && view.Materialized != nil {
 			materialized = view.Materialized.Get()
 		}
@@ -602,7 +603,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if operation, found := views.operations[session.ID]; found {
 			session.Operation = &operation
 		}
-		session.Verdict = client.SessionVerdict{}
+		session.Verdict = wiretypes.SessionVerdict{}
 		if verdict := verdicts.GetShared(session.ID); verdict != nil {
 			session.Verdict = *verdict
 		}
@@ -797,14 +798,14 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		// The phone has one review slot per session: the most notable review.
 		session.TurnReview = nil
 		if reviews := views.reviews[session.ID]; len(reviews) != 0 {
-			pointers := func(yield func(*client.RuntimeReviewView) bool) {
+			pointers := func(yield func(*wiretypes.RuntimeReviewView) bool) {
 				for i := range reviews {
 					if !yield(&reviews[i]) {
 						return
 					}
 				}
 			}
-			chosen := client.MostNotable(pointers)
+			chosen := wiretypes.MostNotable(pointers)
 			if chosen == nil {
 				chosen = &reviews[0]
 			}
@@ -836,7 +837,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 }
 
 // optionalVerdict is `map.get(key)`.
-func lookedUpVerdict(verdicts map[string]client.AvailabilityVerdict, key string) *client.AvailabilityVerdict {
+func lookedUpVerdict(verdicts map[string]wiretypes.AvailabilityVerdict, key string) *wiretypes.AvailabilityVerdict {
 	if verdict, found := verdicts[key]; found {
 		return &verdict
 	}
@@ -851,21 +852,21 @@ func lookedUpString(values map[string]string, key string) *string {
 	return nil
 }
 
-func browserAvailability(verdict *client.AvailabilityVerdict, publicReason *string) client.AvailabilityVerdict {
+func browserAvailability(verdict *wiretypes.AvailabilityVerdict, publicReason *string) wiretypes.AvailabilityVerdict {
 	if verdict == nil {
-		return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
+		return wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
 	}
 	switch verdict.Kind {
-	case client.AvailabilityVerdictAvailable:
-		return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}
-	case client.AvailabilityVerdictMissing:
+	case wiretypes.AvailabilityVerdictAvailable:
+		return wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
+	case wiretypes.AvailabilityVerdictMissing:
 		reason := "Failed its availability check."
 		if publicReason != nil {
 			reason = *publicReason
 		}
-		return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: reason}
-	case client.AvailabilityVerdictUnknown:
-		return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
+		return wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: reason}
+	case wiretypes.AvailabilityVerdictUnknown:
+		return wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
 	default:
 		panic(fmt.Sprintf("unclassified availability verdict %v", verdict.Kind))
 	}

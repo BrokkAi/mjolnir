@@ -25,10 +25,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // lifecycleRegistryTestTimeout bounds every wait of these tests, so a
@@ -559,7 +559,7 @@ func TestCompletedStopStaysVisibleUntilCleanupTakesOwnership(t *testing.T) {
 	if len(view) != 1 {
 		t.Fatalf("active lifecycles = %+v, want the cleanup", view)
 	}
-	if view[0].Kind != client.RuntimeLifecycleKindCleanup {
+	if view[0].Kind != wiretypes.RuntimeLifecycleKindCleanup {
 		t.Fatalf("kind = %v, want Cleanup", view[0].Kind)
 	}
 	if view[0].OperationID == "closing-operation" {

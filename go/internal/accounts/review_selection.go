@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // AvailableProfile is one profile on offer with its discovered choices
@@ -38,7 +38,7 @@ func UsagePricedProfiles(candidates *SubagentCandidates) map[string]bool {
 	priced := map[string]bool{}
 	for i := range candidates.Offered {
 		candidate := &candidates.Offered[i]
-		if candidate.Quota.Billing(candidate.Harness) == client.QuotaBillingUsage {
+		if candidate.Quota.Billing(candidate.Harness) == wiretypes.QuotaBillingUsage {
 			priced[candidate.ProfileID] = true
 		}
 	}

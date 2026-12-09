@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func recoveryScoringWindow(remaining uint8, reset, duration *int64) client.QuotaWindow {
-	return client.QuotaWindow{
+func recoveryScoringWindow(remaining uint8, reset, duration *int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{
 		Label:                "window",
 		RemainingPercent:     &remaining,
 		DurationSeconds:      duration,
@@ -18,8 +18,8 @@ func recoveryScoringWindow(remaining uint8, reset, duration *int64) client.Quota
 	}
 }
 
-func recoveryWindow(label string, remaining uint8, reset *int64) client.QuotaWindow {
-	return client.QuotaWindow{Label: label, RemainingPercent: &remaining, ResetsAtEpochSeconds: reset}
+func recoveryWindow(label string, remaining uint8, reset *int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{Label: label, RemainingPercent: &remaining, ResetsAtEpochSeconds: reset}
 }
 
 func recoveryAt(value int64) *int64 { return &value }
@@ -33,7 +33,7 @@ func recoveryRFC3339(t *testing.T, text string) time.Time {
 	return parsed
 }
 
-func recoveryScoreIs(t *testing.T, windows []client.QuotaWindow, model string, now int64, want float64) {
+func recoveryScoreIs(t *testing.T, windows []wiretypes.QuotaWindow, model string, now int64, want float64) {
 	t.Helper()
 	if score, ok := QuotaScore(windows, model, now); !ok || score != want {
 		t.Fatalf("score = %v, %t; want %v", score, ok, want)
@@ -44,11 +44,11 @@ func TestQuotaScoreAccountsForResetPacingAndScopedWindows(t *testing.T) {
 	now := int64(1_000_000)
 	short := recoveryScoringWindow(5, recoveryAt(now+180), recoveryAt(18_000))
 	weekly := recoveryScoringWindow(5, recoveryAt(now+6*24*60*60), recoveryAt(604_800))
-	shortScore, ok := QuotaScore([]client.QuotaWindow{short}, "claude-opus-5", now)
+	shortScore, ok := QuotaScore([]wiretypes.QuotaWindow{short}, "claude-opus-5", now)
 	if !ok {
 		t.Fatal("the short window scores")
 	}
-	weeklyScore, ok := QuotaScore([]client.QuotaWindow{weekly}, "claude-opus-5", now)
+	weeklyScore, ok := QuotaScore([]wiretypes.QuotaWindow{weekly}, "claude-opus-5", now)
 	if !ok {
 		t.Fatal("the weekly window scores")
 	}
@@ -59,24 +59,24 @@ func TestQuotaScoreAccountsForResetPacingAndScopedWindows(t *testing.T) {
 		t.Fatalf("short %v <= weekly %v", shortScore, weeklyScore)
 	}
 
-	recoveryScoreIs(t, []client.QuotaWindow{recoveryScoringWindow(0, recoveryAt(now+5), recoveryAt(10))}, "x", now, 0.0)
-	recoveryScoreIs(t, []client.QuotaWindow{recoveryScoringWindow(20, recoveryAt(now), recoveryAt(10))}, "x", now, 1.0)
-	recoveryScoreIs(t, []client.QuotaWindow{recoveryScoringWindow(0, recoveryAt(now), recoveryAt(10))}, "x", now, 1.0)
-	recoveryScoreIs(t, []client.QuotaWindow{recoveryScoringWindow(25, nil, nil)}, "x", now, 0.5)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{recoveryScoringWindow(0, recoveryAt(now+5), recoveryAt(10))}, "x", now, 0.0)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{recoveryScoringWindow(20, recoveryAt(now), recoveryAt(10))}, "x", now, 1.0)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{recoveryScoringWindow(0, recoveryAt(now), recoveryAt(10))}, "x", now, 1.0)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{recoveryScoringWindow(25, nil, nil)}, "x", now, 0.5)
 	usage := recoveryScoringWindow(0, nil, nil)
 	usage.RemainingPercent = nil
 	usage.Used = recoveryAt(75)
 	usage.Limit = recoveryAt(100)
-	recoveryScoreIs(t, []client.QuotaWindow{usage}, "x", now, 0.5)
-	recoveryScoreIs(t, []client.QuotaWindow{short, weekly}, "x", now, weeklyScore)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{usage}, "x", now, 0.5)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{short, weekly}, "x", now, weeklyScore)
 
 	scoped := recoveryScoringWindow(0, recoveryAt(now+10), recoveryAt(10))
 	scope := "fable"
 	scoped.ModelScope = &scope
-	if score, ok := QuotaScore([]client.QuotaWindow{scoped}, "claude-opus-5", now); ok {
+	if score, ok := QuotaScore([]wiretypes.QuotaWindow{scoped}, "claude-opus-5", now); ok {
 		t.Fatalf("a Fable window scores an Opus model: %v", score)
 	}
-	recoveryScoreIs(t, []client.QuotaWindow{scoped}, "CLAUDE-FABLE-5-1", now, 0.0)
+	recoveryScoreIs(t, []wiretypes.QuotaWindow{scoped}, "CLAUDE-FABLE-5-1", now, 0.0)
 }
 
 func recoveryResetIs(t *testing.T, got *int64, want *int64) {
@@ -94,7 +94,7 @@ func recoveryText(value *int64) any {
 }
 
 func TestWaitsForEveryExhaustedWindowAndNeverReusesAReset(t *testing.T) {
-	windows := []client.QuotaWindow{recoveryWindow("5H", 0, recoveryAt(500)), recoveryWindow("Week", 0, recoveryAt(900))}
+	windows := []wiretypes.QuotaWindow{recoveryWindow("5H", 0, recoveryAt(500)), recoveryWindow("Week", 0, recoveryAt(900))}
 	recoveryResetIs(t, RecoveryReset(windows, nil, 100, nil), recoveryAt(900))
 	recoveryResetIs(t, RecoveryReset(windows, nil, 600, recoveryAt(500)), recoveryAt(900))
 	windows[1].RemainingPercent = func() *uint8 { value := uint8(50); return &value }()
@@ -118,23 +118,23 @@ func TestLongWindowDecisionRespectsScopeUnknownResetsAndFiveHourBoundary(t *test
 	duration.DurationSeconds = recoveryAt(604_800)
 	for _, decision := range []struct {
 		name     string
-		windows  []client.QuotaWindow
+		windows  []wiretypes.QuotaWindow
 		model    string
 		explicit *int64
 		expected bool
 	}{
-		{"exactly five hours", []client.QuotaWindow{recoveryWindow("Week", 0, recoveryAt(now+18_000))}, "x", nil, false},
-		{"distant weekly", []client.QuotaWindow{weekly}, "x", nil, true},
-		{"short only", []client.QuotaWindow{short}, "x", nil, false},
-		{"unknown weekly", []client.QuotaWindow{recoveryWindow("Week", 0, nil)}, "x", nil, true},
-		{"both exhausted", []client.QuotaWindow{short, weekly}, "x", nil, true},
-		{"scoped applies", []client.QuotaWindow{scoped}, "claude-fable", nil, true},
-		{"scoped excludes", []client.QuotaWindow{scoped}, "claude-opus", nil, false},
-		{"duration", []client.QuotaWindow{duration}, "x", nil, true},
+		{"exactly five hours", []wiretypes.QuotaWindow{recoveryWindow("Week", 0, recoveryAt(now+18_000))}, "x", nil, false},
+		{"distant weekly", []wiretypes.QuotaWindow{weekly}, "x", nil, true},
+		{"short only", []wiretypes.QuotaWindow{short}, "x", nil, false},
+		{"unknown weekly", []wiretypes.QuotaWindow{recoveryWindow("Week", 0, nil)}, "x", nil, true},
+		{"both exhausted", []wiretypes.QuotaWindow{short, weekly}, "x", nil, true},
+		{"scoped applies", []wiretypes.QuotaWindow{scoped}, "claude-fable", nil, true},
+		{"scoped excludes", []wiretypes.QuotaWindow{scoped}, "claude-opus", nil, false},
+		{"duration", []wiretypes.QuotaWindow{duration}, "x", nil, true},
 		{"explicit only", nil, "x", recoveryAt(now + 18_001), true},
 		{"explicit boundary", nil, "x", recoveryAt(now + 18_000), false},
 	} {
-		var applicable []client.QuotaWindow
+		var applicable []wiretypes.QuotaWindow
 		for i := range decision.windows {
 			if WindowApplies(&decision.windows[i], decision.model) {
 				applicable = append(applicable, decision.windows[i])
@@ -197,7 +197,7 @@ func TestAntigravityDurationResetBecomesTheRetryInsteadOfTheWeeklyWindow(t *test
 	fiveHour := recoveryWindow("5H", 55, recoveryAt(now+3_600))
 	fiveHour.DurationSeconds = recoveryAt(5 * 3_600)
 	weekly := recoveryWindow("Week", 0, recoveryAt(now+6*86_400))
-	windows := []client.QuotaWindow{fiveHour, weekly}
+	windows := []wiretypes.QuotaWindow{fiveHour, weekly}
 	recoveryResetIs(t, RetryDeadline(windows, stated, now, nil), recoveryAt(now+40))
 	// Each refusal is decided on what that refusal reported, and each
 	// attempt is spaced by the reset it names, so repeated refusals pace
@@ -215,12 +215,12 @@ func TestAntigravityDurationResetBecomesTheRetryInsteadOfTheWeeklyWindow(t *test
 	recoveryResetIs(t, RetryDeadline(windows, stated, now+200, nil), recoveryAt(now+200))
 	// An available allowance's earlier reset never shortens the deadline
 	// the message gave: nothing says that allowance refused the turn.
-	availableSoon := []client.QuotaWindow{recoveryWindow("Week", 80, recoveryAt(now+600))}
+	availableSoon := []wiretypes.QuotaWindow{recoveryWindow("Week", 80, recoveryAt(now+600))}
 	recoveryResetIs(t, RetryDeadline(availableSoon, stated, now, nil), recoveryAt(now+40))
 	recoveryResetIs(t, RetryDeadline(availableSoon, &StatedReset{At: now + 7_200, Relative: false}, now, nil), recoveryAt(now+7_200))
 	// With no message the report alone decides: the furthest reset of the
 	// exhausted allowances, or the earliest reset there is.
-	reported := []client.QuotaWindow{
+	reported := []wiretypes.QuotaWindow{
 		recoveryWindow("5H", 0, recoveryAt(now+600)),
 		recoveryWindow("Week", 0, recoveryAt(now+6*86_400)),
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SetCurrentSession records the conversation the focused pane shows, which
@@ -84,9 +85,9 @@ func (d *DashboardState) ChatInputAvailable(sessionID string) bool {
 }
 
 // dashboardVerdictEqual is SessionVerdict's PartialEq for snapshot maps.
-func dashboardVerdictEqual(a, b *client.SessionVerdict) bool { return a.Equal(*b) }
+func dashboardVerdictEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(*b) }
 
-func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, client.SessionVerdict]) {
+func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, wiretypes.SessionVerdict]) {
 	if !d.sessionVerdicts.Get().Equal(verdicts, dashboardVerdictEqual) {
 		d.sessionVerdicts.Set(verdicts)
 		d.SetState(*d.state.Get())
@@ -95,7 +96,7 @@ func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, cl
 }
 
 // setSessionVerdict is a test helper (Rust #[cfg(test)]).
-func (d *DashboardState) setSessionVerdict(sessionID string, verdict client.SessionVerdict) {
+func (d *DashboardState) setSessionVerdict(sessionID string, verdict wiretypes.SessionVerdict) {
 	if current, ok := d.sessionVerdicts.Get().Get(sessionID); !ok || !current.Equal(verdict) {
 		d.sessionVerdicts.Mut().Insert(sessionID, verdict)
 		d.RebuildResumeRows()
@@ -106,21 +107,21 @@ func (d *DashboardState) setSessionVerdict(sessionID string, verdict client.Sess
 // one its loaded stopped record carries.
 func sessionVerdict(
 	id string,
-	verdicts core.SnapshotMap[string, client.SessionVerdict],
+	verdicts core.SnapshotMap[string, wiretypes.SessionVerdict],
 	stopped core.SnapshotMap[string, client.SessionRecordWithVerdict],
-) client.SessionVerdict {
+) wiretypes.SessionVerdict {
 	if verdict, ok := verdicts.Get(id); ok {
 		return verdict
 	}
 	if cached := stopped.GetShared(id); cached != nil {
 		return cached.Verdict
 	}
-	return client.SessionVerdict{}
+	return wiretypes.SessionVerdict{}
 }
 
 // sessionTransition is the session's lifecycle transition: the daemon's, or
 // the local operation still waiting for the daemon to own it.
-func sessionTransition(verdict client.SessionVerdict, operation *SessionOperationDisplay) *core.SessionTransitionKind {
+func sessionTransition(verdict wiretypes.SessionVerdict, operation *SessionOperationDisplay) *core.SessionTransitionKind {
 	if verdict.Transition != nil {
 		return verdict.Transition
 	}
@@ -130,7 +131,7 @@ func sessionTransition(verdict client.SessionVerdict, operation *SessionOperatio
 	return nil
 }
 
-func (d *DashboardState) verdict(sessionID string) client.SessionVerdict {
+func (d *DashboardState) verdict(sessionID string) wiretypes.SessionVerdict {
 	return sessionVerdict(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
 }
 

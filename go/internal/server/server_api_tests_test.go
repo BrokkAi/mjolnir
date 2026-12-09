@@ -15,8 +15,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 var sampleSecrets = []string{
@@ -107,22 +107,22 @@ func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T
 // Hard-won: ba563efa: options said Docker was ready while doctor and the dashboard found no engine.
 func TestOptionsPublishTheDaemonVerdictsWithoutClassifyingHostCapacity(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
-		snapshot.Profiles[0].Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Codex is not installed here."}
+		snapshot.Profiles[0].Availability = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "Codex is not installed here."}
 		podman := &snapshot.Targets[0]
-		podman.Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Start Podman and try again."}
+		podman.Availability = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "Start Podman and try again."}
 		docker := *podman
 		docker.ID = "docker"
 		docker.Kind = "local-docker"
 		docker.RuntimeMissing = true
-		docker.Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Docker is not installed on this host"}
+		docker.Availability = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "Docker is not installed on this host"}
 		snapshot.Targets = append(snapshot.Targets, docker)
 		for _, entry := range []struct {
 			id, kind     string
-			availability client.AvailabilityVerdict
+			availability wiretypes.AvailabilityVerdict
 		}{
-			{"apple", "apple-container", client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}},
-			{"remote-apple", "ssh-apple-container", client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}},
-			{"broken-apple", "ssh-apple-container", client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Apple container check exited with status 64."}},
+			{"apple", "apple-container", wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}},
+			{"remote-apple", "ssh-apple-container", wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}},
+			{"broken-apple", "ssh-apple-container", wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "Apple container check exited with status 64."}},
 		} {
 			apple := snapshot.Targets[0]
 			apple.ID = entry.id
@@ -335,7 +335,7 @@ func TestProfileDiscoveryRefusalsKeepTheirStatusAndOtherFailuresAreUnavailable(t
 }
 
 func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *testing.T) {
-	failure := client.RefusedLoginMessage("claude")
+	failure := wiretypes.RefusedLoginMessage("claude")
 	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
 		ids := slices.Collect(snapshot.Sessions.Rows.Keys())
 		for _, id := range ids {

@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const simpleTargetID = "localhost"
@@ -77,9 +78,9 @@ func (d *DashboardState) switchGoWorkspace(workspaceID *string) {
 
 // SetGoContext records where a session's checkout is and on which branch
 // (First and Second), or why that could not be read.
-func (d *DashboardState) SetGoContext(sessionID string, result client.DaemonResult[client.DaemonPair[string, string]]) {
+func (d *DashboardState) SetGoContext(sessionID string, result client.DaemonResult[wiretypes.DaemonPair[string, string]]) {
 	if d.goContexts == nil {
-		d.goContexts = map[string]client.DaemonResult[client.DaemonPair[string, string]]{}
+		d.goContexts = map[string]client.DaemonResult[wiretypes.DaemonPair[string, string]]{}
 	}
 	d.goContexts[sessionID] = result
 }

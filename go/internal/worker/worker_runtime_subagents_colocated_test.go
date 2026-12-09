@@ -178,8 +178,9 @@ func TestOfflineColocatedLifecycleReportsLocallyAndRecoversOnDaemonReturn(t *tes
 	pair := newWorkerPair(t, peerTestInstance)
 	parentRelay := NewRelayCell(rtMust(DurableRelayOpen(pair.parentRoot, peerTestParentID, "test")))
 	childRelay := NewRelayCell(rtMust(DurableRelayOpen(pair.childRoot, peerTestChildID, "test")))
-	parentPresence := openDaemonPresenceWithGrace(pair.parentRoot, 80*time.Millisecond)
-	childPresence := openDaemonPresenceWithGrace(pair.childRoot, 80*time.Millisecond)
+	clock := newPausedClock()
+	parentPresence := openDaemonPresenceOn(pair.parentRoot, 80*time.Millisecond, clock)
+	childPresence := openDaemonPresenceOn(pair.childRoot, 80*time.Millisecond, clock)
 	parent, err := SubagentEndpointOpen(pair.parentRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +260,8 @@ func TestOfflineColocatedLifecycleReportsLocallyAndRecoversOnDaemonReturn(t *tes
 
 	// Daemon-only calls fail cleanly once the 80 ms grace expires, and leave
 	// no ghost requests behind.
-	time.Sleep(120 * time.Millisecond)
+	clock.advance(120 * time.Millisecond)
+	clock.settle()
 	for _, call := range []struct {
 		id      string
 		request core.SubagentToolRequest
@@ -347,7 +349,8 @@ func TestOfflineColocatedLifecycleReportsLocallyAndRecoversOnDaemonReturn(t *tes
 func TestAClaimedSpawnRecoversWhenTheDaemonVanishes(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	relay := NewRelayCell(rtMust(DurableRelayOpen(pair.parentRoot, peerTestParentID, "test")))
-	presence := openDaemonPresenceWithGrace(pair.parentRoot, 80*time.Millisecond)
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(pair.parentRoot, 80*time.Millisecond, clock)
 	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +364,8 @@ func TestAClaimedSpawnRecoversWhenTheDaemonVanishes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(120 * time.Millisecond)
+	clock.advance(120 * time.Millisecond)
+	clock.settle()
 	reply := localReportCallOnce(t, endpoint, colocatedSpawnRequest("claimed-spawn"))
 	payload := localReportReplyJSON(t, reply)
 	if payload["status"] != "daemon_unavailable_outcome_unknown" || payload["accepted"] != true || payload["claimed"] != true {
@@ -420,7 +424,8 @@ func TestAClaimedSpawnRecoversWhenTheDaemonVanishes(t *testing.T) {
 func TestAPeerMessageWaitsForTheDaemonQueuedPredecessor(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	childRelay := NewRelayCell(rtMust(DurableRelayOpen(pair.childRoot, peerTestChildID, "test")))
-	childPresence := openDaemonPresenceWithGrace(pair.childRoot, 80*time.Millisecond)
+	clock := newPausedClock()
+	childPresence := openDaemonPresenceOn(pair.childRoot, 80*time.Millisecond, clock)
 	child, err := SubagentEndpointOpen(pair.childRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -430,7 +435,7 @@ func TestAPeerMessageWaitsForTheDaemonQueuedPredecessor(t *testing.T) {
 	child.presence = childPresence
 	child.subagentKind = &worker
 	abortChild := colocatedServeRoot(t, pair.childRoot, childRelay, child, childPresence)
-	presence := openDaemonPresenceWithGrace(pair.parentRoot, 80*time.Millisecond)
+	presence := openDaemonPresenceOn(pair.parentRoot, 80*time.Millisecond, clock)
 	parent, err := SubagentEndpointOpen(pair.parentRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -442,7 +447,8 @@ func TestAPeerMessageWaitsForTheDaemonQueuedPredecessor(t *testing.T) {
 	parent.state.mu.Lock()
 	parent.state.state.unconfirmedSendOrder[peerTestChildID] = [][2]string{{"message-1", "subagent-message-message-1"}}
 	parent.state.mu.Unlock()
-	time.Sleep(120 * time.Millisecond)
+	clock.advance(120 * time.Millisecond)
+	clock.settle()
 	reply := localReportCallOnce(t, parent, colocatedSendRequest("message-2", peerTestChildID, "second"))
 	payload := localReportReplyJSON(t, reply)
 	if payload["status"] != "daemon_unavailable" {

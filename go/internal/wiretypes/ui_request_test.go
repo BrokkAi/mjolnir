@@ -1,6 +1,6 @@
 // Port of the tests in mj-client/src/ui_request.rs.
 
-package client
+package wiretypes
 
 import (
 	"reflect"

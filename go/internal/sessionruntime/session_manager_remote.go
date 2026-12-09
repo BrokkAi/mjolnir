@@ -374,7 +374,7 @@ func (m *remoteManager) run() {
 					return 0, false
 				}
 				view := actor.View.Borrow()
-				protocol := store.PublishedWorkerRelayProtocol(&view)
+				protocol := store.PublishedWorkerRelayProtocol(view.Snapshot)
 				if protocol == nil {
 					return 0, false
 				}

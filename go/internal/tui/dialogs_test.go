@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dialogsRender is Rust's test-only `crate::render::render`: the combined
@@ -1202,9 +1203,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
 
 	cpu := dashboardWithSession(runningSession())
-	sessionCPU := core.NewSnapshotMap[string, client.SessionCpuView]()
-	sessionCPU.Insert("session-1", client.SessionCpuView{
-		State: client.SessionCpuViewMeasured,
+	sessionCPU := core.NewSnapshotMap[string, wiretypes.SessionCpuView]()
+	sessionCPU.Insert("session-1", wiretypes.SessionCpuView{
+		State: wiretypes.SessionCpuViewMeasured,
 		Usage: core.SessionCpuUsage{
 			RecentPermille:    230,
 			HourlyPermille:    180,
@@ -1220,8 +1221,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		session.Title = fmt.Sprintf("CPU session %02d", index)
 		session.ACPSessionTitle = nil
 		cpu.state.Mut().Sessions.Insert(id, session)
-		sessionCPU.Insert(id, client.SessionCpuView{
-			State: client.SessionCpuViewMeasured,
+		sessionCPU.Insert(id, wiretypes.SessionCpuView{
+			State: wiretypes.SessionCpuViewMeasured,
 			Usage: core.SessionCpuUsage{
 				RecentPermille:    uint16(100 + index),
 				HourlyPermille:    uint16(80 + index),

@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestConfirmedMoveActionForwardsTheFingerprintedRequest(t *testing.T) {
@@ -42,7 +43,7 @@ func TestConfirmedMoveActionForwardsTheFingerprintedRequest(t *testing.T) {
 func TestARunningReviewProjectsToThePhone(t *testing.T) {
 	const findings = "[P1] src/lib.rs:1 -- unbounded retry"
 	firstChild, secondChild := "reviewer-child", "second-child"
-	review := client.RuntimeReviewView{
+	review := wiretypes.RuntimeReviewView{
 		SessionID: "session-1",
 		Phase: core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{
 			Synthesis: findings,
@@ -52,7 +53,7 @@ func TestARunningReviewProjectsToThePhone(t *testing.T) {
 			{Role: "reviewer-2", Label: "Reviewer 2", State: core.RoleStateFailed, ChildSessionID: &secondChild},
 		},
 		Status:  "Enter to act",
-		Verdict: &client.VerdictView{Kind: client.VerdictKindFindings, Text: findings},
+		Verdict: &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: findings},
 	}
 
 	projected := ViewerTurnReviewFromRuntime(&review)
@@ -129,7 +130,7 @@ func TestSnapshotClockAnchorIsFreshEvenWhenTheProjectionHasNotChanged(t *testing
 
 func TestSnapshotWireCursorAndDetailRouteShareRevisionAndResolveInternedFields(t *testing.T) {
 	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
-		snapshot.Notices = append(snapshot.Notices, client.RuntimeNotice{
+		snapshot.Notices = append(snapshot.Notices, wiretypes.RuntimeNotice{
 			ID:        1,
 			SessionID: "removed-session",
 			Text:      "Cleanup failed; resources may remain.",

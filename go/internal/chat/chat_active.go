@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ChatDaemonRequest is what the chat asks the controller daemon to do:
@@ -333,13 +334,13 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 		}
 		detail := view.Error.Detail()
 		switch view.Error.Kind {
-		case client.ViewErrorKindUnreachable:
+		case wiretypes.ViewErrorKindUnreachable:
 			slog.Warn("chat session became unreachable", "detail", detail)
 			state.setConnectionNotice("connection lost: " + detail)
-		case client.ViewErrorKindTargetMissing:
+		case wiretypes.ViewErrorKindTargetMissing:
 			slog.Warn("chat session target is missing", "detail", detail)
 			state.setConnectionNotice("managed target lost: " + detail)
-		case client.ViewErrorKindProjectionIntegrity:
+		case wiretypes.ViewErrorKindProjectionIntegrity:
 			slog.Error("chat transcript projection failed", "detail", detail)
 			state.setConnectionNotice("transcript projection failed: " + detail)
 		}

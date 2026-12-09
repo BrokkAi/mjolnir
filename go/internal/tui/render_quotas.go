@@ -16,8 +16,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SummaryReading is one reading in a minimized pane: a name, its value, and
@@ -171,7 +171,7 @@ func summaryRow(label string, readings []SummaryReading, width int, pressed bool
 // quotaRemainingPercent is the share of a window left, from its reported
 // percentage or else from its used and limit counts; false when neither is
 // readable.
-func quotaRemainingPercent(window *client.QuotaWindow) (uint8, bool) {
+func quotaRemainingPercent(window *wiretypes.QuotaWindow) (uint8, bool) {
 	if window.RemainingPercent != nil {
 		return min(*window.RemainingPercent, 100), true
 	}
@@ -201,7 +201,7 @@ func quotaRemainingPercent(window *client.QuotaWindow) (uint8, bool) {
 
 // weeklyQuotaExhausted reports whether the profile's weekly window has less
 // than one percent left.
-func weeklyQuotaExhausted(quota *client.ProfileQuota) bool {
+func weeklyQuotaExhausted(quota *wiretypes.ProfileQuota) bool {
 	window := quota.WeeklyWindow()
 	if window == nil {
 		return false
@@ -243,8 +243,8 @@ func renderQuotas(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardStat
 // reading among profiles the daemon is free to check; a profile whose check
 // was refused is waiting for its next check, which a refresh does not bring
 // forward, so it is named as pending instead of holding the age back.
-func quotaRefreshStatus(quotas map[string]client.ProfileQuota, now uint64) string {
-	pending := func(quota *client.ProfileQuota) bool {
+func quotaRefreshStatus(quotas map[string]wiretypes.ProfileQuota, now uint64) string {
+	pending := func(quota *wiretypes.ProfileQuota) bool {
 		next, ok := quota.NextCheckAt()
 		return ok && next > now
 	}
@@ -351,20 +351,20 @@ func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(laid.lines...)).WithScroll(min(offset, math.MaxUint16), 0), inner)
 	dashboard.quotaScroll = offset
-	var poolAreas []client.DaemonPair[QuotaRow, uv.Rectangle]
+	var poolAreas []wiretypes.DaemonPair[QuotaRow, uv.Rectangle]
 	for _, poolRow := range laid.poolRows {
 		if poolRow.Line >= offset && poolRow.Line < offset+viewport {
-			poolAreas = append(poolAreas, client.DaemonPair[QuotaRow, uv.Rectangle]{
+			poolAreas = append(poolAreas, wiretypes.DaemonPair[QuotaRow, uv.Rectangle]{
 				First:  poolRow.Row,
 				Second: uv.Rect(inner.Min.X, inner.Min.Y+(poolRow.Line-offset), inner.Dx(), 1),
 			})
 		}
 	}
 	dashboard.quotaPoolAreas = poolAreas
-	var rowAreas []client.DaemonPair[string, uv.Rectangle]
+	var rowAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 	for _, profileRow := range laid.profileRows {
 		if profileRow.Line >= offset && profileRow.Line < offset+viewport {
-			rowAreas = append(rowAreas, client.DaemonPair[string, uv.Rectangle]{
+			rowAreas = append(rowAreas, wiretypes.DaemonPair[string, uv.Rectangle]{
 				First:  profileRow.ID,
 				Second: uv.Rect(inner.Min.X, inner.Min.Y+(profileRow.Line-offset), inner.Dx(), 1),
 			})
@@ -696,7 +696,7 @@ func otherLongBlocked(member *PoolMember, now uint64) bool {
 
 // fableSameReset reports whether the Fable window resets with the member's
 // primary window.
-func fableSameReset(member *PoolMember, fable *client.QuotaWindow) bool {
+func fableSameReset(member *PoolMember, fable *wiretypes.QuotaWindow) bool {
 	if fable.ResetsAtEpochSeconds == nil && member.Reset == nil {
 		return ingestOptionEqual(fable.Resets, member.ResetText)
 	}

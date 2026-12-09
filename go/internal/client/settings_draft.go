@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // StoragePath is where a page path is stored. The Interface page is
@@ -73,7 +74,7 @@ func OnlyUnsetFields(value any) bool {
 // which is the base a save merges against. The draft adds this machine and
 // every optional field, so each page can show what is unset.
 func DraftOpen(config *core.Config) (original, draft any) {
-	original, err := settingsToValue(config)
+	original, err := wiretypes.SettingsToValue(config)
 	if err != nil {
 		panic(fmt.Sprintf("configuration serializes: %v", err))
 	}

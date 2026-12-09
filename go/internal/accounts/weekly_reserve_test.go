@@ -8,9 +8,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func reservePrice(price uint32) *uint32 { return &price }
@@ -428,8 +428,8 @@ func reserveU8(value uint8) *uint8 { return &value }
 
 func reserveI64(value int64) *int64 { return &value }
 
-func reserveWeekWindow(remaining *uint8, resetsAt *int64, scope *string) client.QuotaWindow {
-	return client.QuotaWindow{
+func reserveWeekWindow(remaining *uint8, resetsAt *int64, scope *string) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{
 		Label:                "Week",
 		RemainingPercent:     remaining,
 		DurationSeconds:      reserveI64(7 * 86_400),
@@ -438,14 +438,14 @@ func reserveWeekWindow(remaining *uint8, resetsAt *int64, scope *string) client.
 	}
 }
 
-func reserveMeasuredWindow(used, limit, resetsAt int64) client.QuotaWindow {
+func reserveMeasuredWindow(used, limit, resetsAt int64) wiretypes.QuotaWindow {
 	window := reserveWeekWindow(nil, &resetsAt, nil)
 	window.Used, window.Limit = &used, &limit
 	return window
 }
 
-func reserveReport(profileID string, harness core.HarnessKind, windows []client.QuotaWindow, identityHash *string, price *uint32) client.ProfileQuota {
-	return client.ProfileQuota{
+func reserveReport(profileID string, harness core.HarnessKind, windows []wiretypes.QuotaWindow, identityHash *string, price *uint32) wiretypes.ProfileQuota {
+	return wiretypes.ProfileQuota{
 		MonthlyPriceUsd:         price,
 		ProfileID:               profileID,
 		Harness:                 harness,
@@ -459,7 +459,7 @@ func reserveChoiceOf(value, name string) core.SessionConfigChoice {
 	return core.SessionConfigChoice{Value: value, Name: name}
 }
 
-func subProfile(profileID string, harness core.HarnessKind, models []string, windows []client.QuotaWindow, identityHash *string, price *uint32) ReserveProfileInput {
+func subProfile(profileID string, harness core.HarnessKind, models []string, windows []wiretypes.QuotaWindow, identityHash *string, price *uint32) ReserveProfileInput {
 	report := reserveReport(profileID, harness, windows, identityHash, price)
 	choices := make([]core.SessionConfigChoice, 0, len(models))
 	for _, model := range models {
@@ -475,7 +475,7 @@ func subProfile(profileID string, harness core.HarnessKind, models []string, win
 
 func apiProfile(profileID string, harness core.HarnessKind, models []string) ReserveProfileInput {
 	priced := subProfile(profileID, harness, models, nil, nil, nil)
-	label := client.APILabel
+	label := wiretypes.APILabel
 	priced.Report.Extra = &label
 	return priced
 }
@@ -510,7 +510,7 @@ func TestSharedLoginReportsCoalesceIntoOnePhysicalPool(t *testing.T) {
 	var profiles []ReserveProfileInput
 	for _, id := range []string{"codex", "codex-review_arms_rql", "codex-review_arms_rql-2"} {
 		profiles = append(profiles, subProfile(id, core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(0), &reset, nil)}, schedulerText("deadbeef"), reservePrice(200)))
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(0), &reset, nil)}, schedulerText("deadbeef"), reservePrice(200)))
 	}
 	resolution := ResolvePhysicalPools(profiles, now)
 	if len(resolution.Pools) != 1 {
@@ -536,16 +536,16 @@ func TestSameResetAndReadingCoalesceWithoutAnAccountID(t *testing.T) {
 	reset := now + 86_400
 	profiles := []ReserveProfileInput{
 		subProfile("codex-a", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveMeasuredWindow(597, 1000, reset)}, nil, reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveMeasuredWindow(597, 1000, reset)}, nil, reservePrice(200)),
 		// 40.0% remaining within 0.5 points and 60s of codex-a.
 		subProfile("codex-b", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(40), reserveI64(reset+60), nil)}, nil, reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(40), reserveI64(reset+60), nil)}, nil, reservePrice(200)),
 		// Same harness but a reset hours away: a different account.
 		subProfile("codex-c", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(40), reserveI64(reset+3600), nil)}, nil, reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(40), reserveI64(reset+3600), nil)}, nil, reservePrice(200)),
 		// A different harness never coalesces with a Codex reading.
 		subProfile("claude-a", core.HarnessKindClaude, []string{"claude-opus-5-5"},
-			[]client.QuotaWindow{reserveMeasuredWindow(597, 1000, reset)}, nil, reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveMeasuredWindow(597, 1000, reset)}, nil, reservePrice(200)),
 	}
 	resolution := ResolvePhysicalPools(profiles, now)
 	if len(resolution.Pools) != 3 {
@@ -632,15 +632,15 @@ func TestShortageWeekReservesOpenaiFullyForSubscriptionOnlyRoles(t *testing.T) {
 	var profiles []ReserveProfileInput
 	for i, id := range codex {
 		profiles = append(profiles, subProfile(id, core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(remaining[i]), reserveI64(reserveTestNow+resets[i]*3600), nil)},
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(remaining[i]), reserveI64(reserveTestNow+resets[i]*3600), nil)},
 			schedulerText("hash-"+id), reservePrice(200)))
 	}
 	profiles = append(profiles,
 		subProfile("kimi", core.HarnessKindKimi, []string{"kimi-k3.1-pro"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil),
 		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}),
 		subProfile("grok", core.HarnessKindGrok, []string{"grok-4.7"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, nil, nil))
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, nil, nil))
 	roles := []ReserveRoleInput{
 		reserveRole("primary", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
 		reserveRole("reviewer", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
@@ -731,12 +731,12 @@ func TestHealthyWeekReservesOnlyTheInflatedReviewerShare(t *testing.T) {
 	var profiles []ReserveProfileInput
 	for _, id := range codex {
 		profiles = append(profiles, subProfile(id, core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)},
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)},
 			schedulerText("hash-"+id), reservePrice(200)))
 	}
 	profiles = append(profiles,
 		subProfile("kimi", core.HarnessKindKimi, []string{"kimi-k3.1-pro"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil),
 		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}))
 	roles := []ReserveRoleInput{
 		reserveRole("primary", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
@@ -779,11 +779,11 @@ func TestPinnedLegacySessionReservesItsMovePeerSet(t *testing.T) {
 	gemini := "gemini"
 	profiles := []ReserveProfileInput{
 		subProfile("gemini", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &gemini)}, schedulerText("hash-gemini"), nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &gemini)}, schedulerText("hash-gemini"), nil),
 		subProfile("gemini2", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &gemini)}, schedulerText("hash-gemini2"), nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &gemini)}, schedulerText("hash-gemini2"), nil),
 		subProfile("codex5", core.HarnessKindCodex, []string{"gpt-6.1-sol"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex5"), reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex5"), reservePrice(200)),
 	}
 	roles := []ReserveRoleInput{
 		reserveRole("primary", reserveChoiceSpec{"gpt-6.1-sol", core.HarnessKindCodex}),
@@ -830,14 +830,14 @@ func TestAntigravityScopedPoolsAreIsolatedAndUnknownSupplyAddsNoCapacity(t *test
 	geminiScope, argonScope := "gemini,!argon", "argon"
 	profiles := []ReserveProfileInput{
 		subProfile("agy", core.HarnessKindAntigravity, []string{"gemini-4-neon", "argon-1"},
-			[]client.QuotaWindow{
+			[]wiretypes.QuotaWindow{
 				reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &geminiScope),
 				reserveWeekWindow(reserveU8(50), reserveI64(reserveTestNow+144*3600), &argonScope),
 			}, schedulerText("hash-agy"), nil),
 		// A weekly reading with unknown remaining contributes no LP capacity
 		// but still resolves to an identity.
 		subProfile("kimi2", core.HarnessKindKimi, []string{"kimi-k3.1-pro"},
-			[]client.QuotaWindow{reserveWeekWindow(nil, nil, nil)}, nil, nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(nil, nil, nil)}, nil, nil),
 	}
 	roles := []ReserveRoleInput{
 		reserveRole("primary", reserveChoiceSpec{"argon-1", core.HarnessKindAntigravity}),
@@ -880,9 +880,9 @@ func TestAntigravityScopedPoolsAreIsolatedAndUnknownSupplyAddsNoCapacity(t *test
 func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T) {
 	reset := reserveTestNow + 144*3600
 	claudeReport := reserveReport("claude", core.HarnessKindClaude,
-		[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-claude"), reservePrice(200))
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-claude"), reservePrice(200))
 	agyReport := reserveReport("agy", core.HarnessKindAntigravity,
-		[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-agy"), nil)
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-agy"), nil)
 	profiles := []ReserveProfileInput{
 		{
 			ProfileID: "claude",
@@ -897,7 +897,7 @@ func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T)
 			Report:    &agyReport,
 		},
 		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
 		apiProfile("opencode", core.HarnessKindOpenCode, []string{"gpt-6.1-terra"}),
 	}
 	roles := []ReserveRoleInput{
@@ -926,7 +926,7 @@ func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T)
 func TestPaidReviewerLegsDoNotInflateProtectedReviewerReserves(t *testing.T) {
 	profiles := []ReserveProfileInput{
 		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex"), reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex"), reservePrice(200)),
 		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}),
 	}
 	roles := []ReserveRoleInput{reserveRole("reviewer",
@@ -954,7 +954,7 @@ func TestPaidReviewerLegsDoNotInflateProtectedReviewerReserves(t *testing.T) {
 func TestPinnedSessionScopesSelectOnlyItsOwnModelPools(t *testing.T) {
 	reset := reserveTestNow + 144*3600
 	gptScope, geminiScope := "claude,gpt", "gemini,!argon"
-	report := reserveReport("agy", core.HarnessKindAntigravity, []client.QuotaWindow{
+	report := reserveReport("agy", core.HarnessKindAntigravity, []wiretypes.QuotaWindow{
 		reserveWeekWindow(reserveU8(80), &reset, &gptScope),
 		reserveWeekWindow(reserveU8(80), &reset, &geminiScope),
 	}, schedulerText("hash-agy"), nil)
@@ -1010,7 +1010,7 @@ func TestAPaidFallbackWithoutTheConfiguredEffortKeepsTheRoleProtected(t *testing
 	dsh.ModelEfforts = map[string][]string{"gpt-6.1-terra": {"low", "medium"}}
 	profiles := []ReserveProfileInput{
 		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(50), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(50), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
 		dsh,
 	}
 	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
@@ -1037,7 +1037,7 @@ func TestAPoolFindsAWeeklyBudgetPastAModelWithOnlyAPIPricing(t *testing.T) {
 	// subscription budget; the `opus` alias sorts after it and resolves to a
 	// model that does have one.
 	report := reserveReport("claude", core.HarnessKindClaude,
-		[]client.QuotaWindow{reserveWeekWindow(reserveU8(100), &reset, nil)}, schedulerText("hash-claude"), reservePrice(200))
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(100), &reset, nil)}, schedulerText("hash-claude"), reservePrice(200))
 	profiles := []ReserveProfileInput{{
 		ProfileID: "claude",
 		Harness:   core.HarnessKindClaude,
@@ -1066,14 +1066,14 @@ func TestAPoolFindsAWeeklyBudgetPastAModelWithOnlyAPIPricing(t *testing.T) {
 func TestIncludedSubscriptionWindowsKeepCreditsFromFlexingARole(t *testing.T) {
 	reset := reserveTestNow + 144*3600
 	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
-	creditProfile := func(profileID string, windows []client.QuotaWindow) ReserveProfileInput {
+	creditProfile := func(profileID string, windows []wiretypes.QuotaWindow) ReserveProfileInput {
 		profile := subProfile(profileID, core.HarnessKindCodex, []string{"gpt-6.1-terra"}, windows, schedulerText("hash-codex"), reservePrice(200))
 		profile.MayConsumeCredits = true
-		profile.Report.PaidCredits = &client.PaidCredits{Kind: client.PaidCreditsUnlimited}
+		profile.Report.PaidCredits = &wiretypes.PaidCredits{Kind: wiretypes.PaidCreditsUnlimited}
 		return profile
 	}
 	subscription := subProfile("codex-sub", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
-		[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200))
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200))
 	buckets := spreadBuckets("primary", "codex-sub", "gpt-6.1-terra", 50.0, 168, nil)
 	planFor := func(profiles []ReserveProfileInput) CrossRoleReservePlan {
 		return BuildCrossRoleReservePlan(
@@ -1082,7 +1082,7 @@ func TestIncludedSubscriptionWindowsKeepCreditsFromFlexingARole(t *testing.T) {
 			reserveBudgets(reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}),
 			map[string]PinnedSession{}, 0.5, reserveTestNow)
 	}
-	included := planFor([]ReserveProfileInput{creditProfile("codex-sub", []client.QuotaWindow{reserveWeekWindow(reserveU8(40), &reset, nil)})})
+	included := planFor([]ReserveProfileInput{creditProfile("codex-sub", []wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(40), &reset, nil)})})
 	if got := requireMembership(t, included.RoleMembership, "primary"); !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
 		t.Fatalf("a subscription with included windows stays protected despite usable credits: %+v", got)
 	}
@@ -1107,7 +1107,7 @@ func TestOrchestratorResolvesOnlyOverDelegationCapableHarnesses(t *testing.T) {
 	profiles := []ReserveProfileInput{
 		apiProfile("kimi-paid", core.HarnessKindKimi, []string{"kimi-k3.1-pro"}),
 		subProfile("agy", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-agy"), nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-agy"), nil),
 	}
 	roles := []ReserveRoleInput{reserveRole("primary",
 		reserveChoiceSpec{"kimi-k3.1-pro", core.HarnessKindKimi},
@@ -1136,9 +1136,9 @@ func TestLegacyPinDetectionKeepsPoolsTheCurrentPrimaryStillOffers(t *testing.T) 
 	profiles := []ReserveProfileInput{
 		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}),
 		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-sol"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
 		subProfile("agy", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
-			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-agy"), nil),
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-agy"), nil),
 	}
 	roles := []ReserveRoleInput{reserveRole("primary",
 		reserveChoiceSpec{"deepseek-flash", core.HarnessKindDsh},

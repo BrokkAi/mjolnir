@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // deferredCleanupTestTimeout bounds every wait of this test, so a cleanup
@@ -76,7 +77,7 @@ func TestDeferredCleanupYieldsHandoffReapsRemovalAndRetriesOnStartup(t *testing.
 	pids := resumeWaitForCleanupRemoval(t, root, result.Clone())
 	removingStorage := false
 	for _, active := range state.ActiveLifecycles() {
-		if active.Kind != client.RuntimeLifecycleKindCleanup {
+		if active.Kind != wiretypes.RuntimeLifecycleKindCleanup {
 			continue
 		}
 		for _, stage := range active.ActiveStages {

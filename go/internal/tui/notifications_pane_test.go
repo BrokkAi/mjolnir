@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // historyAnswer is one form response the backend observed: the request id
@@ -236,7 +237,7 @@ func cloneFrameSurfaces(surfaces *chat.FrameSurfaces) *chat.FrameSurfaces {
 
 // cloneNotificationCard is a deep copy of a published card, so a test can
 // edit it without touching the snapshot the dashboard holds.
-func cloneNotificationCard(card *client.NotificationCard) {
+func cloneNotificationCard(card *wiretypes.NotificationCard) {
 	card.Entries = slices.Clone(card.Entries)
 	if card.Form != nil {
 		form := *card.Form
@@ -246,12 +247,12 @@ func cloneNotificationCard(card *client.NotificationCard) {
 
 // mutableNotificationCards is a copy of the published cards whose records
 // can be edited in place.
-func mutableNotificationCards(dashboard *DashboardState) core.SnapshotMap[string, client.NotificationCard] {
+func mutableNotificationCards(dashboard *DashboardState) core.SnapshotMap[string, wiretypes.NotificationCard] {
 	cards := *dashboard.notificationCards
 	return cards
 }
 
-func editCard(cards *core.SnapshotMap[string, client.NotificationCard], id string) *client.NotificationCard {
+func editCard(cards *core.SnapshotMap[string, wiretypes.NotificationCard], id string) *wiretypes.NotificationCard {
 	card := cards.GetMut(id)
 	cloneNotificationCard(card)
 	return card
@@ -721,7 +722,7 @@ func TestThePaneIsDrawnHiddenWithoutCardsAndReturnsWithTheNext(t *testing.T) {
 	assertSize(core.PaneSizeMaximized)
 
 	// No card: drawn minimized, while the user's choice is kept.
-	empty := core.NewSnapshotMap[string, client.NotificationCard]()
+	empty := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	dashboard.SetNotificationCards(&empty)
 	frame(dashboard)
 	assertSize(core.PaneSizeMinimized)
@@ -735,7 +736,7 @@ func TestThePaneIsDrawnHiddenWithoutCardsAndReturnsWithTheNext(t *testing.T) {
 	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMinimized)
 	frame(dashboard)
 	assertSize(core.PaneSizeMinimized)
-	empty = core.NewSnapshotMap[string, client.NotificationCard]()
+	empty = core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	dashboard.SetNotificationCards(&empty)
 	frame(dashboard)
 	published = cards
@@ -750,8 +751,8 @@ func TestThePaneIsDrawnHiddenWithoutCardsAndReturnsWithTheNext(t *testing.T) {
 func publishedDashboard() *DashboardState {
 	dashboard := notificationsPaneDashboard()
 	holder := "q2"
-	cards := core.NewSnapshotMap[string, client.NotificationCard]()
-	cards.Insert("q1", client.NotificationCard{
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("q1", wiretypes.NotificationCard{
 		SinceMs: 20,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: []core.NotificationStackEntry{{
@@ -762,14 +763,14 @@ func publishedDashboard() *DashboardState {
 		}},
 		Dismissal: core.NotificationDismissalStack{Revision: 50},
 		Holder:    &holder,
-		Form: &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		Form: &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 60,
 			RequestID:  "request",
 			Message:    "Which approach should we take?\nThe question stays here until you answer or clear it.",
 		},
 	})
-	cards.Insert("i1", client.NotificationCard{
+	cards.Insert("i1", wiretypes.NotificationCard{
 		SinceMs: 10,
 		Badge:   core.NotificationKindImportant,
 		Entries: []core.NotificationStackEntry{{
@@ -797,9 +798,9 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 			Message:          core.EntryMessageNone{},
 		}
 	}
-	cards := func() *core.SnapshotMap[string, client.NotificationCard] {
-		published := core.NewSnapshotMap[string, client.NotificationCard]()
-		published.Insert("i1", client.NotificationCard{
+	cards := func() *core.SnapshotMap[string, wiretypes.NotificationCard] {
+		published := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+		published.Insert("i1", wiretypes.NotificationCard{
 			SinceMs:   10,
 			Badge:     core.NotificationKindImportant,
 			Entries:   []core.NotificationStackEntry{entry(7, core.NotificationKindImportant, 10)},
@@ -807,7 +808,7 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 			Holder:    nil,
 			Form:      nil,
 		})
-		published.Insert("q1", client.NotificationCard{
+		published.Insert("q1", wiretypes.NotificationCard{
 			SinceMs: 10,
 			Badge:   core.NotificationKindNeedsInput,
 			Entries: []core.NotificationStackEntry{
@@ -1132,7 +1133,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		}
 	}
 
-	empty := core.NewSnapshotMap[string, client.NotificationCard]()
+	empty := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	dashboard.SetNotificationCards(&empty)
 	if len(dashboard.notificationEntries()) != 0 {
 		t.Fatal("no cards, no entries")
@@ -1143,15 +1144,15 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 
 	// Hard-won: b817d9202: a native child's projected form suppressed its owner's quick reply forever.
 	owner := "q1"
-	native := core.NewSnapshotMap[string, client.NotificationCard]()
-	native.Insert("q1", client.NotificationCard{
+	native := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	native.Insert("q1", wiretypes.NotificationCard{
 		SinceMs:   1,
 		Badge:     core.NotificationKindNeedsInput,
 		Entries:   []core.NotificationStackEntry{},
 		Dismissal: nil,
 		Holder:    &owner,
-		Form: func() *client.CardForm {
-			form := client.CardFormNative("child", 1, "native-request", 1, "Approve native action?")
+		Form: func() *wiretypes.CardForm {
+			form := wiretypes.CardFormNative("child", 1, "native-request", 1, "Approve native action?")
 			return &form
 		}(),
 	})
@@ -1172,15 +1173,15 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	}
 	// Hard-won: e1b4abc81: completed review findings entered the inline loader without any elicitation to serve.
 	dashboard.NotificationReplyFinished("q1", reply.Prompt.CommandID, nil)
-	findings := core.NewSnapshotMap[string, client.NotificationCard]()
-	findings.Insert("q1", client.NotificationCard{
+	findings := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	findings.Insert("q1", wiretypes.NotificationCard{
 		SinceMs:   2,
 		Badge:     core.NotificationKindNeedsInput,
 		Entries:   []core.NotificationStackEntry{},
 		Dismissal: nil,
 		Holder:    &owner,
-		Form: func() *client.CardForm {
-			form := client.CardFormReviewFindings("reviewer-a", 2, "Review found issues")
+		Form: func() *wiretypes.CardForm {
+			form := wiretypes.CardFormReviewFindings("reviewer-a", 2, "Review found issues")
 			return &form
 		}(),
 	})

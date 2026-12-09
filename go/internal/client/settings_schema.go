@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // settingsTasks is the sub-agent categories, in the order a page lists them.
@@ -551,7 +552,7 @@ func NullLabel(path []string, draft any) string {
 	case settingsPathIs(path, "notify", "delay_seconds"):
 		return fmt.Sprintf("%d (default)", core.DefaultNotifyConfig().DelaySeconds)
 	case settingsPathIs(path, "subagents", "*", "*", "effort") && isSettingsTask(path[1]):
-		if settingsEqual(settingsPath(draft, "_subagent_options", path[1], path[2], EffortsPending), true) {
+		if wiretypes.SettingsEqual(settingsPath(draft, "_subagent_options", path[1], path[2], EffortsPending), true) {
 			return "Discovering efforts…"
 		}
 		return "Harness default"
@@ -653,16 +654,16 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 	case "advanced":
 		on := 0
 		for _, field := range []string{"detailed_activity_clocks"} {
-			if settingsEqual(settingsGet(section, field), true) {
+			if wiretypes.SettingsEqual(settingsGet(section, field), true) {
 				on++
 			}
 		}
 		order := ""
-		if settingsEqual(settingsGet(section, "session_order"), "priority") {
+		if wiretypes.SettingsEqual(settingsGet(section, "session_order"), "priority") {
 			order = " · priority order"
 		}
 		tools := ""
-		if settingsEqual(settingsGet(section, "tool_output"), "inline") {
+		if wiretypes.SettingsEqual(settingsGet(section, "tool_output"), "inline") {
 			tools = " · inline tools"
 		}
 		autoAfk := ""
@@ -685,7 +686,7 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 	case "profiles", "machines", "targets", "bundles":
 		return namedEntries(section), true
 	case "phone":
-		if settingsEqual(settingsGet(section, "enabled"), false) {
+		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
 			return "Off", true
 		}
 		if bind, ok := settingsString(settingsGet(section, "bind")); ok {
@@ -702,21 +703,21 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		switch {
 		case reviewers > 0:
 			return fmt.Sprintf("Before push · %d reviewer%s", reviewers, pluralS(reviewers)), true
-		case !settingsHas(section, "reviewers") && settingsEqual(settingsGet(section, "trigger"), "push"):
+		case !settingsHas(section, "reviewers") && wiretypes.SettingsEqual(settingsGet(section, "trigger"), "push"):
 			return "Before push · automatic reviewers", true
 		}
 		return "Off", true
 	case "github":
 		switch {
-		case settingsEqual(settingsPath(section, "watch", "enabled"), false):
+		case wiretypes.SettingsEqual(settingsPath(section, "watch", "enabled"), false):
 			return "Off", true
 		}
 		return "On · GitHub activity", true
 	case "guardian":
 		switch {
-		case settingsEqual(settingsGet(section, "enabled"), false):
+		case wiretypes.SettingsEqual(settingsGet(section, "enabled"), false):
 			return "Off", true
-		case settingsEqual(settingsGet(section, "local_classifier"), false):
+		case wiretypes.SettingsEqual(settingsGet(section, "local_classifier"), false):
 			return "On · utility/ACP only", true
 		}
 		return "On · local classifier", true
@@ -730,7 +731,7 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		}
 		return "Host", true
 	case "jev":
-		if settingsEqual(settingsGet(section, "enabled"), false) {
+		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
 			return "Off · new sessions send nothing", true
 		}
 		return "On · sends turn text for classification", true
@@ -881,7 +882,7 @@ func OptionLabel(path []string, value, draft any) string {
 		index, _ := settingsU64(value)
 		if gpus, ok := settingsArray(settingsGet(draft, "__guardian_gpus")); ok {
 			for _, gpu := range gpus {
-				if !settingsEqual(settingsGet(gpu, "index"), value) {
+				if !wiretypes.SettingsEqual(settingsGet(gpu, "index"), value) {
 					continue
 				}
 				if name, ok := settingsString(settingsGet(gpu, "name")); ok {
@@ -1037,7 +1038,7 @@ func Choices(path []string, draft any) []any {
 	if len(path) == 1 && key == "theme" {
 		var choices []any
 		for _, choice := range core.ThemeChoiceAll() {
-			value, err := settingsToValue(choice)
+			value, err := wiretypes.SettingsToValue(choice)
 			if err != nil {
 				panic(fmt.Sprintf("theme serializes: %v", err))
 			}

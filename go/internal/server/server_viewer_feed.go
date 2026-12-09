@@ -15,8 +15,8 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const maxDeltaBytes = 16 * 1024 * 1024
@@ -26,7 +26,7 @@ var alwaysMetadata = [3]string{"revision", "server_time_ms", "generated_at"}
 
 // BrowserViews is what the daemon hands the browser feed for one read.
 type BrowserViews struct {
-	Cursor  client.RuntimeCursor
+	Cursor  wiretypes.RuntimeCursor
 	Current *ViewerSnapshot
 	// Base is present only when the requested cursor belongs to a retained
 	// capture.
@@ -34,7 +34,7 @@ type BrowserViews struct {
 }
 
 // ReadBrowserViews reads the views at or after a cursor.
-type ReadBrowserViews func(cursor *client.RuntimeCursor) (BrowserViews, error)
+type ReadBrowserViews func(cursor *wiretypes.RuntimeCursor) (BrowserViews, error)
 
 // BrowserSource is where the browser feed reads: a revision that moves when
 // anything is published, and a reader of the retained captures.
@@ -68,15 +68,15 @@ type viewerFrame interface {
 
 // viewerFrameSnapshot is the whole projection (`"kind":"snapshot"`).
 type viewerFrameSnapshot struct {
-	Cursor               client.RuntimeCursor           `json:"cursor"`
+	Cursor               wiretypes.RuntimeCursor        `json:"cursor"`
 	Snapshot             jsonvalue.Object               `json:"snapshot"`
 	ConversationVersions map[string]conversationVersion `json:"conversation_versions,omitempty" serde:"default"`
 }
 
 // viewerFrameDelta is what changed since a retained capture (`"kind":"delta"`).
 type viewerFrameDelta struct {
-	From                 client.RuntimeCursor           `json:"from"`
-	Cursor               client.RuntimeCursor           `json:"cursor"`
+	From                 wiretypes.RuntimeCursor        `json:"from"`
+	Cursor               wiretypes.RuntimeCursor        `json:"cursor"`
 	Metadata             jsonvalue.Object               `json:"metadata"`
 	Sessions             []viewerDeltaSession           `json:"sessions"`
 	DetailChanged        []string                       `json:"detail_changed"`
@@ -202,12 +202,12 @@ type viewerFeed struct {
 }
 
 type viewerFeedCapture struct {
-	cursor   client.RuntimeCursor
+	cursor   wiretypes.RuntimeCursor
 	snapshot *ViewerSnapshot
 }
 
 // encode turns one read into the frames the client needs.
-func (f *viewerFeed) encode(views BrowserViews, reconnect *client.RuntimeCursor, conversationVersions map[string]conversationVersion) ([]encodedFrame, error) {
+func (f *viewerFeed) encode(views BrowserViews, reconnect *wiretypes.RuntimeCursor, conversationVersions map[string]conversationVersion) ([]encodedFrame, error) {
 	cursor, current := views.Cursor, views.Current
 	var resumed *viewerFeedCapture
 	if reconnect != nil && views.Base != nil {
@@ -291,7 +291,7 @@ func (f *viewerFeed) takeChangedVersions(current map[string]conversationVersion)
 	return changed
 }
 
-func (f *viewerFeed) encodeFrame(cursor client.RuntimeCursor, frame viewerFrame) ([]encodedFrame, error) {
+func (f *viewerFeed) encodeFrame(cursor wiretypes.RuntimeCursor, frame viewerFrame) ([]encodedFrame, error) {
 	data, err := frame.MarshalJSON()
 	if err != nil {
 		return nil, err
@@ -301,7 +301,7 @@ func (f *viewerFeed) encodeFrame(cursor client.RuntimeCursor, frame viewerFrame)
 
 func (f *viewerFeed) delta(
 	previous, current *ViewerSnapshot,
-	from, cursor client.RuntimeCursor,
+	from, cursor wiretypes.RuntimeCursor,
 	changedVersions, allVersions map[string]conversationVersion,
 ) ([]encodedFrame, error) {
 	now := core.EpochMillis()
@@ -395,7 +395,7 @@ func (f *viewerFeed) delta(
 	return []encodedFrame{resetFrame, snapshotFrame}, nil
 }
 
-func (f *viewerFeed) snapshotFrame(cursor client.RuntimeCursor, body jsonvalue.Object, conversationVersions map[string]conversationVersion) (encodedFrame, error) {
+func (f *viewerFeed) snapshotFrame(cursor wiretypes.RuntimeCursor, body jsonvalue.Object, conversationVersions map[string]conversationVersion) (encodedFrame, error) {
 	data, err := viewerFrameSnapshot{Cursor: cursor, Snapshot: body, ConversationVersions: conversationVersions}.MarshalJSON()
 	if err != nil {
 		return encodedFrame{}, err
@@ -403,11 +403,11 @@ func (f *viewerFeed) snapshotFrame(cursor client.RuntimeCursor, body jsonvalue.O
 	return encodedFrame{id: cursorText(cursor), data: string(data)}, nil
 }
 
-func cursorText(cursor client.RuntimeCursor) string {
+func cursorText(cursor wiretypes.RuntimeCursor) string {
 	return fmt.Sprintf("%s:%d", cursor.Incarnation, cursor.Sequence)
 }
 
-func parseCursor(text string) *client.RuntimeCursor {
+func parseCursor(text string) *wiretypes.RuntimeCursor {
 	split := strings.LastIndex(text, ":")
 	if split < 0 {
 		return nil
@@ -420,7 +420,7 @@ func parseCursor(text string) *client.RuntimeCursor {
 	if !ok {
 		return nil
 	}
-	return &client.RuntimeCursor{Incarnation: incarnation, Sequence: parsed}
+	return &wiretypes.RuntimeCursor{Incarnation: incarnation, Sequence: parsed}
 }
 
 func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Object, error) {

@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ReportState is the open Detection results view: how far the blocks are
@@ -31,7 +32,7 @@ func (r *ReportState) scrollTo(target int) {
 // setupReportLines is each refusal as its own block (Rust's
 // setup::report::report_lines). The reason stands alone and the fix sits on
 // an indented `Fix:` line of its own, never folded back into the reason.
-func setupReportLines(rejected []RejectedRuntime) []chat.Line {
+func setupReportLines(rejected []wiretypes.RejectedRuntime) []chat.Line {
 	var lines []chat.Line
 	for index, runtime := range rejected {
 		if index > 0 {

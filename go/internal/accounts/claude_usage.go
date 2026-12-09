@@ -34,8 +34,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const usageTimeout = 20 * time.Second
@@ -57,7 +57,7 @@ const LoginExpired = "login expired"
 
 type ClaudeUsageReport struct {
 	MonthlyPriceUsd *uint32
-	PaidCredits     *client.PaidCredits
+	PaidCredits     *wiretypes.PaidCredits
 	BankedResets    *uint64
 	FiveHour        *ClaudeUsageWindow
 	Week            *ClaudeUsageWindow
@@ -424,59 +424,59 @@ func claudeIsTimeout(err error) bool {
 // queryPaidCredits is the wallet balance plus the account identity from the
 // profile answer. The identity is returned whenever the profile read
 // succeeded, even if the wallet read failed afterwards.
-func queryPaidCredits(ctx context.Context, httpClient *http.Client, usageEndpoint string, token string, extra any) (*string, client.PaidCredits, error) {
+func queryPaidCredits(ctx context.Context, httpClient *http.Client, usageEndpoint string, token string, extra any) (*string, wiretypes.PaidCredits, error) {
 	invalid := ClaudeUsageErrorQuery{Value: "invalid paid-credit balance or spending cap"}
 	endpoint, err := url.Parse(usageEndpoint)
 	if err != nil {
-		return nil, client.PaidCredits{}, invalid
+		return nil, wiretypes.PaidCredits{}, invalid
 	}
 	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.ForceQuery = "/api/oauth/profile", "", "", false
 	profile, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, nil)
 	if err != nil {
-		return nil, client.PaidCredits{}, err
+		return nil, wiretypes.PaidCredits{}, err
 	}
 	accountIdentityHash := accountIdentityHashAt(profile, core.HarnessKindClaude, "/account/uuid", "/organization/uuid", "/account/email")
-	credits, err := func() (client.PaidCredits, error) {
+	credits, err := func() (wiretypes.PaidCredits, error) {
 		uuid, _ := quotaJSONPointer(profile, "/organization/uuid")
 		organization, ok := uuid.(string)
 		if !ok || organization == "" {
-			return client.PaidCredits{}, invalid
+			return wiretypes.PaidCredits{}, invalid
 		}
 		endpoint.Path = "/api/oauth/organizations/" + organization + "/prepaid/credits"
 		endpoint.RawPath = "/api/oauth/organizations/" + claudePathSegment(organization) + "/prepaid/credits"
 		wallet, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, &organization)
 		if err != nil {
-			return client.PaidCredits{}, err
+			return wiretypes.PaidCredits{}, err
 		}
 		amount, _ := quotaJSONGet(wallet, "amount")
 		balance, ok := quotaJSONF64(amount)
 		if !ok {
-			return client.PaidCredits{}, invalid
+			return wiretypes.PaidCredits{}, invalid
 		}
 		limit, hasLimit := quotaJSONGet(extra, "monthly_limit")
 		switch {
 		case hasLimit && limit != nil:
 			cap, ok := quotaJSONF64(limit)
 			if !ok {
-				return client.PaidCredits{}, invalid
+				return wiretypes.PaidCredits{}, invalid
 			}
 			spent, _ := quotaJSONGet(extra, "used_credits")
 			used, ok := quotaJSONF64(spent)
 			if !ok {
-				return client.PaidCredits{}, invalid
+				return wiretypes.PaidCredits{}, invalid
 			}
 			balance = min(balance, cap-used)
 		case !hasLimit:
-			return client.PaidCredits{}, invalid
+			return wiretypes.PaidCredits{}, invalid
 		}
 		spend, spendOK := quotaJSONGetString(extra, "currency")
 		funds, fundsOK := quotaJSONGetString(wallet, "currency")
 		if spendOK && fundsOK && core.ASCIILowercase(spend) != core.ASCIILowercase(funds) {
-			return client.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
+			return wiretypes.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
 		}
-		credits := client.NewPaidCreditsLimited(balance)
+		credits := wiretypes.NewPaidCreditsLimited(balance)
 		if credits == nil {
-			return client.PaidCredits{}, invalid
+			return wiretypes.PaidCredits{}, invalid
 		}
 		return *credits, nil
 	}()

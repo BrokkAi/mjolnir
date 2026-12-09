@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Notification is one thing worth interrupting the person for.
@@ -29,7 +29,7 @@ type Notification struct {
 
 // PendingAlert is an alert event waiting out the configured notify delay.
 type PendingAlert struct {
-	event    client.AlertEvent
+	event    wiretypes.AlertEvent
 	received time.Time
 }
 
@@ -81,7 +81,7 @@ func (d *DashboardState) TakeDrawnFailureDismissals() []DashboardAction {
 
 // SetAlertEvents advances the durable stream, suppressing history on initial
 // attachment.
-func (d *DashboardState) SetAlertEvents(high uint64, events []client.AlertEvent) {
+func (d *DashboardState) SetAlertEvents(high uint64, events []wiretypes.AlertEvent) {
 	if d.alertSequence == nil {
 		d.alertSequence = &high
 		return
@@ -143,7 +143,7 @@ func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 
 // alertItemStillPublished reports whether a published card still holds the
 // item an alert event was made from, on a session that is not muted.
-func (d *DashboardState) alertItemStillPublished(event *client.AlertEvent) bool {
+func (d *DashboardState) alertItemStillPublished(event *wiretypes.AlertEvent) bool {
 	if d.notificationCards == nil {
 		return false
 	}
@@ -222,7 +222,7 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 			message := detail.pendingElicitations[len(detail.pendingElicitations)-1].Message
 			facts.PendingRequest = &message
 		}
-		if activity, ok := client.CombinedActivityLabel(notifyReviewViews(d.sessionReviews(sessionID))); ok {
+		if activity, ok := wiretypes.CombinedActivityLabel(notifyReviewViews(d.sessionReviews(sessionID))); ok {
 			facts.ReviewActivity = &activity
 		}
 		if detail != nil {
@@ -276,8 +276,8 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 
 // notifyReviewViews yields each review view by reference, for
 // client.CombinedActivityLabel.
-func notifyReviewViews(reviews []client.RuntimeReviewView) iter.Seq[*client.RuntimeReviewView] {
-	return func(yield func(*client.RuntimeReviewView) bool) {
+func notifyReviewViews(reviews []wiretypes.RuntimeReviewView) iter.Seq[*wiretypes.RuntimeReviewView] {
+	return func(yield func(*wiretypes.RuntimeReviewView) bool) {
 		for index := range reviews {
 			if !yield(&reviews[index]) {
 				return

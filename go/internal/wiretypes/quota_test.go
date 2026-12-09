@@ -1,6 +1,6 @@
 // Port of the tests in mj-client/src/quota.rs.
 
-package client
+package wiretypes
 
 import (
 	"encoding/json"
@@ -30,7 +30,7 @@ func TestQuotaSnapshotAcceptsOlderWireDataAndRoundTripsPreferences(t *testing.T)
 	if _, present := value["preferred_profiles"]; present {
 		t.Fatalf("an empty set is written: %s", encoded)
 	}
-	snapshot.PreferredProfiles = sortedStringSet{"pinned": {}}
+	snapshot.PreferredProfiles = SortedStringSet{"pinned": {}}
 	wire, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)

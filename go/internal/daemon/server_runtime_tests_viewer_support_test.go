@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // bareProjectConfig is `bare_preflight_config`.
@@ -110,8 +111,8 @@ func phoneSessionS1(id string, viewedThroughEventOrdinal uint64) core.SessionRec
 }
 
 // fixtureRuntimeSessionsS1 is `fixture_runtime_sessions`.
-func fixtureRuntimeSessionsS1(operational map[string]core.SharedSnapshot[core.RelayOperationalState], materialized map[string]client.RuntimeMaterializedSession) *core.SnapshotMap[string, client.RuntimeSessionView] {
-	views := core.NewSnapshotMap[string, client.RuntimeSessionView]()
+func fixtureRuntimeSessionsS1(operational map[string]core.SharedSnapshot[core.RelayOperationalState], materialized map[string]wiretypes.RuntimeMaterializedSession) *core.SnapshotMap[string, wiretypes.RuntimeSessionView] {
+	views := core.NewSnapshotMap[string, wiretypes.RuntimeSessionView]()
 	ids := map[string]struct{}{}
 	for id := range operational {
 		ids[id] = struct{}{}
@@ -138,7 +139,7 @@ func fixtureRuntimeSessionsS1(operational map[string]core.SharedSnapshot[core.Re
 // viewerTestViews is `PhoneSessionViews` with every view `Default::default()`.
 func viewerTestViews() phoneSessionViews {
 	var conversations core.SnapshotMap[string, conversationPreview]
-	var sessions core.SnapshotMap[string, client.RuntimeSessionView]
+	var sessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	var projectSources core.SnapshotMap[string, resolvedProjectSource]
 	return phoneSessionViews{
 		conversations:  &conversations,

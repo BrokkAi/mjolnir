@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // CpuMetric is which CPU figure the report shows, sorts by and totals.
@@ -219,9 +220,9 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 		return CpuSummary{main: "included in parent", muted: true, detail: detail}
 	}
 	rollup := dashboard.cpuRollup(sessionID)
-	var own *client.SessionCpuView
+	var own *wiretypes.SessionCpuView
 	if usage, ok := dashboard.cpuSample(sessionID); ok {
-		own = &client.SessionCpuView{State: client.SessionCpuViewMeasured, Usage: usage}
+		own = &wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: usage}
 	} else {
 		own = dashboard.sessionCPU.Get().GetShared(sessionID)
 	}
@@ -237,7 +238,7 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 			marker = "+"
 		}
 		ownText := "own unmeasured"
-		if own != nil && own.State == client.SessionCpuViewMeasured {
+		if own != nil && own.State == wiretypes.SessionCpuViewMeasured {
 			figure := CpuMetricRecent
 			if metric != nil {
 				figure = *metric
@@ -263,7 +264,7 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 		return CpuSummary{main: main, detail: &detail, tree: true}
 	}
 	switch {
-	case own != nil && own.State == client.SessionCpuViewMeasured:
+	case own != nil && own.State == wiretypes.SessionCpuViewMeasured:
 		usage := own.Usage
 		// The covered period qualifies only the hourly average.
 		seconds := usage.HourlyCoveredSecs

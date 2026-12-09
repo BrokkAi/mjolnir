@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testing.T) {
@@ -33,7 +34,7 @@ func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testin
 		t.Fatalf("restored %v", values)
 	}
 	RehideRestored(&restored, shown)
-	if !settingsEqual(restored, shown) {
+	if !wiretypes.SettingsEqual(restored, shown) {
 		t.Fatal("rehiding does not give back the shown draft")
 	}
 
@@ -103,11 +104,11 @@ func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedValue, err := settingsToValue(saved)
+	savedValue, err := wiretypes.SettingsToValue(saved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !settingsEqual(settingsPath(savedValue, "jev", "fastino_key"), settingsJSON(t, `{"from_secret": "FASTINO"}`)) {
+	if !wiretypes.SettingsEqual(settingsPath(savedValue, "jev", "fastino_key"), settingsJSON(t, `{"from_secret": "FASTINO"}`)) {
 		t.Fatalf("key %s", settingsDisplay(settingsPath(savedValue, "jev", "fastino_key")))
 	}
 

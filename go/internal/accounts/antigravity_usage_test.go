@@ -11,9 +11,9 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Recorded from agy 1.5.11 on a Pro plan: Gemini, third-party (unused, so
@@ -58,7 +58,7 @@ func antigravityExhaustGroup(t *testing.T, response any, group int) {
 	}
 }
 
-func antigravityParseValue(t *testing.T, response any) []client.QuotaWindow {
+func antigravityParseValue(t *testing.T, response any) []wiretypes.QuotaWindow {
 	t.Helper()
 	encoded, err := jsonvalue.Marshal(response)
 	if err != nil {
@@ -90,17 +90,17 @@ func antigravityNow() int64 {
 	return at.Unix()
 }
 
-func antigravityPoolWindows(windows []client.QuotaWindow, pool core.AntigravityQuotaPool) []client.QuotaWindow {
-	scoped := []client.QuotaWindow{}
+func antigravityPoolWindows(windows []wiretypes.QuotaWindow, pool core.AntigravityQuotaPool) []wiretypes.QuotaWindow {
+	scoped := []wiretypes.QuotaWindow{}
 	for _, window := range windows {
-		if found, ok := client.AntigravityPoolOfWindow(&window); ok && found == pool {
+		if found, ok := wiretypes.AntigravityPoolOfWindow(&window); ok && found == pool {
 			scoped = append(scoped, window)
 		}
 	}
 	return scoped
 }
 
-func antigravityScore(t *testing.T, windows []client.QuotaWindow, model string, now int64) *float64 {
+func antigravityScore(t *testing.T, windows []wiretypes.QuotaWindow, model string, now int64) *float64 {
 	t.Helper()
 	score, ok := QuotaScore(windows, model, now)
 	if !ok {
@@ -126,7 +126,7 @@ func TestRecordedUsageKeepsExhaustedThirdPartyQuotaOutOfGeminiSelection(t *testi
 		t.Fatalf("unrelated-model score = %v", *score)
 	}
 
-	var geminiWeek *client.QuotaWindow
+	var geminiWeek *wiretypes.QuotaWindow
 	for _, window := range antigravityPoolWindows(windows, core.AntigravityQuotaPoolGemini) {
 		if window.Label == "Week" {
 			geminiWeek = &window

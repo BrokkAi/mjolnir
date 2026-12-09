@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // capacityTestModule is `module_path!()` of the Rust test module.
@@ -753,7 +754,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			return targets.TestStorageSample(host, free, 30<<30)
 		}
 		targets.RecordSamples([]core.HostStorageSample{storageSample(20 << 30)}, 100)
-		publication := func() client.RuntimeMetadata {
+		publication := func() wiretypes.RuntimeMetadata {
 			projection, err := state.runtimePublication()
 			if err != nil {
 				t.Fatal(err)

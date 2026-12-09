@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type conversationPreview struct {
@@ -75,7 +76,7 @@ type browserInputs struct {
 	actionErrors      core.SnapshotMap[string, string]
 	projectSources    core.SnapshotMap[string, resolvedProjectSource]
 	retiredSessionIDs core.SharedSnapshot[map[string]struct{}]
-	notices           core.SharedSnapshot[[]client.RuntimeNotice]
+	notices           core.SharedSnapshot[[]wiretypes.RuntimeNotice]
 }
 
 // maxBrowserLaunchFailures is how many launch notices the browser keeps; the
@@ -117,7 +118,7 @@ func (b *browserInputs) sameAs(other *browserInputs) bool {
 		snapshotMapUnchanged(b.actionErrors, other.actionErrors) &&
 		snapshotMapUnchanged(b.projectSources, other.projectSources) &&
 		b.retiredSessionIDs.Equal(other.retiredSessionIDs, func(x, y *map[string]struct{}) bool { return maps.Equal(*x, *y) }) &&
-		b.notices.Equal(other.notices, func(x, y *[]client.RuntimeNotice) bool { return slices.Equal(*x, *y) })
+		b.notices.Equal(other.notices, func(x, y *[]wiretypes.RuntimeNotice) bool { return slices.Equal(*x, *y) })
 }
 
 type browserState struct {
@@ -135,7 +136,7 @@ func defaultBrowserState() browserState {
 	return browserState{transcripts: transcripts}
 }
 
-func (b *browserState) capture(owner *runtimeStateOwner, before *client.RuntimeProjection, records *core.SnapshotMap[string, core.SessionRecord]) browserInputs {
+func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.RuntimeProjection, records *core.SnapshotMap[string, core.SessionRecord]) browserInputs {
 	controllerView := owner.controller()
 	tails := owner.transcripts
 	changedIDs := func(yield func(string) bool) {
@@ -144,7 +145,7 @@ func (b *browserState) capture(owner *runtimeStateOwner, before *client.RuntimeP
 				return
 			}
 		}
-		for id := range before.Transcripts.Changes(tails, client.SessionTailEqual) {
+		for id := range before.Transcripts.Changes(tails, wiretypes.SessionTailEqual) {
 			if !yield(id) {
 				return
 			}

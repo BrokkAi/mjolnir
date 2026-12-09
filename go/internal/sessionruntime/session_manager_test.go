@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 8bf21ad0: A definite relay refusal must not return as an unconfirmed delivery or leak its error chain.
@@ -649,9 +650,9 @@ func TestReplacingADelegationActorRevokesItsQueuedObservation(t *testing.T) {
 func TestRetiredCpuProducersCannotEraseOrOverwriteTheirReplacement(t *testing.T) {
 	updates, _ := CoalescedUpdateChannel()
 	old := updates.ForActor("session")
-	old.PublishCPU("session", &client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: "old"})
+	old.PublishCPU("session", &wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewUnavailable, Reason: "old"})
 	current := updates.ForActor("session")
-	expected := client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: "current"}
+	expected := wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewUnavailable, Reason: "current"}
 	current.PublishCPU("session", &expected)
 	old.PublishCPU("session", nil)
 	old.Release()

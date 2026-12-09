@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -47,7 +48,7 @@ func (s *startupSteps) finished(step string) {
 	s.last = now
 }
 
-func installCapturedRecords(controllerArg *controller.Controller, runtimeArg *client.RuntimeProjection) {
+func installCapturedRecords(controllerArg *controller.Controller, runtimeArg *wiretypes.RuntimeProjection) {
 	controllerArg.State.Sessions = runtimeArg.Records
 	controllerArg.State.Subagents = runtimeArg.Subagents
 	controllerArg.State.EnvironmentOwners = runtimeArg.EnvironmentOwners
@@ -162,7 +163,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
 			Revisions: daemonRuntime.revisions.subscribe(),
-			Views: func(cursor *client.RuntimeCursor) (server.BrowserViews, error) {
+			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return daemonRuntime.browserViews(cursor)
 			},
 		},
@@ -324,7 +325,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						}
 					}
 				}
-				for id, tail := range transcripts.Changes(published.Transcripts, client.SessionTailEqual) {
+				for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 					if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
 						conversationProjections.enqueue(tail.Materialized())
 					} else {

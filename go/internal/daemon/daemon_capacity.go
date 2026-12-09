@@ -25,11 +25,11 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type containerCapacityInput struct {
@@ -340,7 +340,7 @@ func (c *capacityReading) summary() (core.CapacityWindowSummary, bool) {
 type hostCapacityProjection struct {
 	targets *async.WatchReceiver[capacityProbeSet]
 	states  *async.WatchReceiver[capacityReadings]
-	rows    core.SharedSnapshot[[]client.RuntimeHostCapacity]
+	rows    core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]
 	storage core.SharedSnapshot[[]core.TargetStorageView]
 }
 
@@ -353,7 +353,7 @@ func newHostCapacityProjection(feed *capacityFeed) hostCapacityProjection {
 	return hostCapacityProjection{targets: probes, states: states}
 }
 
-func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]client.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
+func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
 	h.states.BorrowAndUpdateWith(func(states capacityReadings, statesChanged bool) {
 		h.targets.BorrowAndUpdateWith(func(inputs capacityProbeSet, probesChanged bool) {
 			// Keep the reading lock until the storage snapshot is captured. A
@@ -361,7 +361,7 @@ func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]client.Runtime
 			storage := targets.ViewsSnapshot()
 			if statesChanged || probesChanged || !storage.PtrEq(h.storage) {
 				rows := projectHostRows(&inputs, states, *storage.Get())
-				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b client.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
+				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b wiretypes.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
 					h.rows = core.NewSharedSnapshot(rows)
 				}
 				h.storage = storage
@@ -416,7 +416,7 @@ func (c *capacityFeed) usageForTarget(targetID string) (core.DeploymentCapacityU
 
 // Every host and fleet with its latest reading and storage verdicts.
 func (c *capacityFeed) hostRows() []core.HostCapacityRow {
-	var rows []client.RuntimeHostCapacity
+	var rows []wiretypes.RuntimeHostCapacity
 	c.states.BorrowWith(func(states capacityReadings) {
 		c.targets.BorrowWith(func(inputs capacityProbeSet) {
 			storage := targets.ViewsSnapshot()
@@ -438,9 +438,9 @@ func (c *capacityFeed) requestRefresh() bool {
 	return !c.refresh.IsClosed()
 }
 
-func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage []core.TargetStorageView) []client.RuntimeHostCapacity {
+func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage []core.TargetStorageView) []wiretypes.RuntimeHostCapacity {
 	empty := core.TargetCapacityState{}
-	rows := make([]client.RuntimeHostCapacity, 0, len(inputs.targets))
+	rows := make([]wiretypes.RuntimeHostCapacity, 0, len(inputs.targets))
 	for index := range inputs.targets {
 		target := &inputs.targets[index]
 		entry, known := states[target.ID]
@@ -448,7 +448,7 @@ func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage 
 		if known {
 			state = &entry.latest
 		}
-		row := client.RuntimeHostCapacity{
+		row := wiretypes.RuntimeHostCapacity{
 			Reading:    core.NewHostCapacityRow(target, state, storage),
 			Refreshing: inputs.refreshing(state),
 		}
@@ -842,10 +842,10 @@ type containerCapacityProjection struct {
 	}
 	retired      store.RetiredContainerAllocations
 	reservations map[string]containerCapacityReservation
-	publication  core.SharedSnapshot[map[string]client.RuntimeContainerCapacity]
+	publication  core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity]
 }
 
-func (c *containerCapacityProjection) project(state *RuntimeState, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]client.RuntimeContainerCapacity] {
+func (c *containerCapacityProjection) project(state *RuntimeState, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
 	changed := false
 	for id, record := range c.records.Changes(*records, deepEqualValues[core.SessionRecord]) {
 		var owner *core.SessionRecord
@@ -905,9 +905,9 @@ func (c *containerCapacityProjection) project(state *RuntimeState, records *core
 		!maps.EqualFunc(c.reservations, reservations, func(a, b containerCapacityReservation) bool { return a.equal(&b) }) ||
 		!snapshotMapEqualBy(c.retired, retired, retiredAllocationsEqual) {
 		owners := slices.Collect(c.owners.Values())
-		published := make(map[string]client.RuntimeContainerCapacity, len(hosts))
+		published := make(map[string]wiretypes.RuntimeContainerCapacity, len(hosts))
 		for _, host := range hosts {
-			published[host.V0] = client.RuntimeContainerCapacity{
+			published[host.V0] = wiretypes.RuntimeContainerCapacity{
 				TargetIDs: slices.Clone(host.V1.targetIDs),
 				Capacity:  capacityWithReservationsAfter(&host.V1, owners, reservations, nil, retired),
 			}

@@ -38,6 +38,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // The imports of the second half of this file (dmn-a2), kept apart so the
@@ -176,7 +177,7 @@ type ExportRuntime interface {
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
 	// (Rust provides a default body.)
-	RuntimeProjection() (client.RuntimeProjection, bool, error)
+	RuntimeProjection() (wiretypes.RuntimeProjection, bool, error)
 	// Whether a close the daemon admitted is still running for this session.
 	//
 	// The record alone cannot answer this: a close cancels the previous owner
@@ -243,7 +244,7 @@ type ExportRuntime interface {
 	WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error)
 	// Publish a dashboard request (`mj ui`) to the attached dashboards.
 	// (Rust provides a default body.)
-	RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, error)
+	RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, error)
 }
 
 // Rust: `ExportRuntime::record_supervisor_checkin`.
@@ -543,10 +544,10 @@ func (r *RuntimeState) SessionRecord2(sessionID string) (core.SessionRecord, boo
 }
 
 // Rust: `ExportRuntime::runtime_projection`.
-func (r *RuntimeState) RuntimeProjection() (client.RuntimeProjection, bool, error) {
+func (r *RuntimeState) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
 	projection, err := r.runtimePublication()
 	if err != nil {
-		return client.RuntimeProjection{}, false, err
+		return wiretypes.RuntimeProjection{}, false, err
 	}
 	return projection, true, nil
 }
@@ -716,7 +717,7 @@ func (r *RuntimeState) WikiRestore(ctx context.Context, request client.WikiResto
 }
 
 // Rust: `ExportRuntime::request_ui`.
-func (r *RuntimeState) RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, error) {
+func (r *RuntimeState) RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, error) {
 	return r.requestUI(body)
 }
 
@@ -803,7 +804,7 @@ type notificationChildSnapshot struct {
 type quotaRead interface{ isQuotaRead() }
 
 type quotaReadReady struct {
-	value client.ProfileQuota
+	value wiretypes.ProfileQuota
 }
 
 type quotaReadPending struct {
@@ -3364,7 +3365,7 @@ func finishFacts(progress *childProgress) core.WorkFacts {
 // What the session list calls a child now, bounded to one line, or the task
 // name it was spawned with when the daemon holds no record. A person may
 // have renamed the child since it was spawned.
-func listTargets(projection *client.RuntimeProjection, parentID string, now uint64) (any, error) {
+func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now uint64) (any, error) {
 	parent := projection.Records.GetShared(parentID)
 	if parent == nil {
 		return nil, errors.New("parent session disappeared")
@@ -3514,7 +3515,7 @@ func listedAgentRole(relation *core.SubagentRecord, category *string) string {
 	return "straightforward"
 }
 
-func liveDirectChildren(projection *client.RuntimeProjection) map[string]int {
+func liveDirectChildren(projection *wiretypes.RuntimeProjection) map[string]int {
 	counts := map[string]int{}
 	for relation := range projection.Subagents.Values() {
 		// Use the same live-worker states that count against delegation slots.
@@ -3527,7 +3528,7 @@ func liveDirectChildren(projection *client.RuntimeProjection) map[string]int {
 	return counts
 }
 
-func agentRepoURLs(record *core.SessionRecord, projection *client.RuntimeProjection) []string {
+func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProjection) []string {
 	urls := []string{}
 	if record == nil || record.ProjectDirectory != nil || record.ManagedWorktree != nil || projection == nil {
 		return urls
@@ -3552,7 +3553,7 @@ func agentRepoURLs(record *core.SessionRecord, projection *client.RuntimeProject
 	return urls
 }
 
-func liveAgentSelection(projection *client.RuntimeProjection, detail *store.SubagentListingDetails, currentProfile *string) core.UsageSelection {
+func liveAgentSelection(projection *wiretypes.RuntimeProjection, detail *store.SubagentListingDetails, currentProfile *string) core.UsageSelection {
 	var current core.EffectiveSessionConfig
 	if projection != nil {
 		if view := projection.Sessions.GetShared(detail.Relation.ChildSessionID); view != nil && view.Connected && view.Operational != nil {
@@ -4192,14 +4193,14 @@ func refusalReason(stdout []byte, stderr []byte, purpose string) string {
 	return purpose + " was refused by the target"
 }
 
-func (a *ApiBackend) viewerProjection() (client.RuntimeProjection, error) {
+func (a *ApiBackend) viewerProjection() (wiretypes.RuntimeProjection, error) {
 	projection, found, err := a.exports.RuntimeProjection()
 	if err != nil {
 		slog.Warn("viewer could not read daemon publication", "error", err)
-		return client.RuntimeProjection{}, viewerUnavailable()
+		return wiretypes.RuntimeProjection{}, viewerUnavailable()
 	}
 	if !found {
-		return client.RuntimeProjection{}, viewerUnavailable()
+		return wiretypes.RuntimeProjection{}, viewerUnavailable()
 	}
 	return projection, nil
 }
@@ -5356,16 +5357,16 @@ func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int) (c
 
 // Rust: `SubagentBackend::request_ui`.
 // Rust: `SubagentBackend::request_ui`.
-func (a *ApiBackend) RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, client.UiRequestRefusal) {
+func (a *ApiBackend) RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, wiretypes.UiRequestRefusal) {
 	receipt, err := a.exports.RequestUI(body)
 	if err == nil {
 		return receipt, nil
 	}
-	var refusal client.UiRequestRefusal
+	var refusal wiretypes.UiRequestRefusal
 	if errors.As(err, &refusal) {
-		return client.UiRequestReceipt{}, refusal
+		return wiretypes.UiRequestReceipt{}, refusal
 	}
-	return client.UiRequestReceipt{}, client.UiRequestRefusalInvalid{Reason: err.Error()}
+	return wiretypes.UiRequestReceipt{}, wiretypes.UiRequestRefusalInvalid{Reason: err.Error()}
 }
 
 // Rust: `SubagentBackend::wiki_brief`.

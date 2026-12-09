@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func notifyQuestion(sessionID string) core.ElicitationRequest {
@@ -42,7 +42,7 @@ func notifyDashboard() *DashboardState {
 	dashboard := NewDashboardState(config(), core.StateState{
 		Version:  core.StateVersion,
 		Sessions: sessions,
-	}, map[string]client.ProfileQuota{})
+	}, map[string]wiretypes.ProfileQuota{})
 	details := *dashboard.sessionDetails.Mut()
 	details["asks"].pendingElicitations = []core.ElicitationRequest{notifyQuestion("asks")}
 	done := details["done"]
@@ -99,25 +99,25 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 		owner, muted, parent := testCase.owner, testCase.muted, testCase.parent
 		dashboard.state.Mut().Sessions.GetMut(owner).NotificationsIgnored = false
 		dashboard.state.Mut().Sessions.GetMut(muted).NotificationsIgnored = true
-		card := func(id string) client.NotificationCard {
+		card := func(id string) wiretypes.NotificationCard {
 			holder := id
-			return client.NotificationCard{
+			return wiretypes.NotificationCard{
 				SinceMs: 1,
 				Badge:   core.NotificationKindNeedsInput,
 				Holder:  &holder,
-				Form: &client.CardForm{
-					Source:     client.CardFormSourceElicitation,
+				Form: &wiretypes.CardForm{
+					Source:     wiretypes.CardFormSourceElicitation,
 					RaisedAtMs: 1,
 					RequestID:  id + "-approval",
 					Message:    "Approve?",
 				},
 			}
 		}
-		var published core.SnapshotMap[string, client.NotificationCard]
+		var published core.SnapshotMap[string, wiretypes.NotificationCard]
 		for _, id := range []string{owner, muted, root} {
 			published.Insert(id, card(id))
 		}
-		for _, cards := range []*core.SnapshotMap[string, client.NotificationCard]{nil, &published} {
+		for _, cards := range []*core.SnapshotMap[string, wiretypes.NotificationCard]{nil, &published} {
 			dashboard.SetNotificationCards(cards)
 			queue := dashboard.AttentionQueue()
 			if len(queue) != 1 || queue[0].SessionID != owner {
@@ -135,10 +135,10 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 				t.Fatalf("entries = %+v", entries)
 			}
 		}
-		event := func(sequence uint64, id string) client.AlertEvent {
+		event := func(sequence uint64, id string) wiretypes.AlertEvent {
 			current := card(id)
 			identity, _ := current.ItemIdentity(id, 0)
-			return client.AlertEvent{
+			return wiretypes.AlertEvent{
 				Sequence:     sequence,
 				Destination:  id,
 				Identity:     identity,
@@ -148,7 +148,7 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 			}
 		}
 		sequence := 2*uint64(index) + 1
-		dashboard.SetAlertEvents(sequence+1, []client.AlertEvent{event(sequence, owner), event(sequence+1, muted)})
+		dashboard.SetAlertEvents(sequence+1, []wiretypes.AlertEvent{event(sequence, owner), event(sequence+1, muted)})
 		notices := dashboard.notificationEventsAt(time.Now().Add(time.Second))
 		if got := notifySessionIDs(notices); !slices.Equal(got, []string{owner}) {
 			t.Fatalf("notices = %q", got)
@@ -261,13 +261,13 @@ func TestUnreachableEpisodeStaysDismissedUntilRecoveryAndNewFailure(t *testing.T
 func TestAlertCursorSuppressesHistoryDuplicatesAndVisibleDestinations(t *testing.T) {
 	dashboard := notifyDashboard()
 	dashboard.config.Mut().Notify.DelaySeconds = 0
-	var cards core.SnapshotMap[string, client.NotificationCard]
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
 	for _, id := range []string{"asks", "done"} {
-		cards.Insert(id, client.NotificationCard{
+		cards.Insert(id, wiretypes.NotificationCard{
 			SinceMs: 0,
 			Badge:   core.NotificationKindNeedsInput,
-			Form: &client.CardForm{
-				Source:     client.CardFormSourceElicitation,
+			Form: &wiretypes.CardForm{
+				Source:     wiretypes.CardFormSourceElicitation,
 				RaisedAtMs: 1,
 				RequestID:  "elicitation-1",
 				Message:    "Question?",
@@ -275,12 +275,12 @@ func TestAlertCursorSuppressesHistoryDuplicatesAndVisibleDestinations(t *testing
 		})
 	}
 	dashboard.notificationCards = &cards
-	event := func(sequence uint64, destination string) client.AlertEvent {
+	event := func(sequence uint64, destination string) wiretypes.AlertEvent {
 		identity, err := json.Marshal([]any{"form", destination, "elicitation-1", 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return client.AlertEvent{
+		return wiretypes.AlertEvent{
 			Sequence:     sequence,
 			Identity:     string(identity),
 			Destination:  destination,
@@ -290,47 +290,47 @@ func TestAlertCursorSuppressesHistoryDuplicatesAndVisibleDestinations(t *testing
 		}
 	}
 	asks, done := "asks", "done"
-	dashboard.SetAlertEvents(7, []client.AlertEvent{event(7, asks)})
+	dashboard.SetAlertEvents(7, []wiretypes.AlertEvent{event(7, asks)})
 	if len(dashboard.NotificationEvents()) != 0 {
 		t.Fatal("history on attachment is suppressed")
 	}
-	dashboard.SetAlertEvents(8, []client.AlertEvent{event(8, asks)})
+	dashboard.SetAlertEvents(8, []wiretypes.AlertEvent{event(8, asks)})
 	notices := dashboard.NotificationEvents()
 	if len(notices) != 1 || notices[0].SessionTitle != "Title" || notices[0].Body != "Question?" {
 		t.Fatalf("notices = %+v", notices)
 	}
-	dashboard.SetAlertEvents(8, []client.AlertEvent{event(8, asks)})
+	dashboard.SetAlertEvents(8, []wiretypes.AlertEvent{event(8, asks)})
 	if len(dashboard.NotificationEvents()) != 0 {
 		t.Fatal("a duplicate is suppressed")
 	}
 	dashboard.SetCurrentSession(&asks)
-	dashboard.SetAlertEvents(9, []client.AlertEvent{event(9, asks)})
+	dashboard.SetAlertEvents(9, []wiretypes.AlertEvent{event(9, asks)})
 	if len(dashboard.NotificationEvents()) != 0 {
 		t.Fatal("a visible destination is suppressed")
 	}
 	dashboard.SetCurrentSession(nil)
-	dashboard.SetAlertEvents(9, []client.AlertEvent{event(9, asks)})
+	dashboard.SetAlertEvents(9, []wiretypes.AlertEvent{event(9, asks)})
 	if len(dashboard.NotificationEvents()) != 0 {
 		t.Fatal("an already seen event is suppressed")
 	}
-	dashboard.SetAlertEvents(11, []client.AlertEvent{event(10, asks), event(11, done)})
+	dashboard.SetAlertEvents(11, []wiretypes.AlertEvent{event(10, asks), event(11, done)})
 	if got := len(dashboard.NotificationEvents()); got != 2 {
 		t.Fatalf("notices = %d", got)
 	}
-	dashboard.SetAlertEvents(12, []client.AlertEvent{event(12, asks)})
+	dashboard.SetAlertEvents(12, []wiretypes.AlertEvent{event(12, asks)})
 	dashboard.SetCurrentSession(&asks)
 	if len(dashboard.NotificationEvents()) != 0 {
 		t.Fatal("opening the destination before emission suppresses the ring")
 	}
 	dashboard.SetCurrentSession(nil)
-	dashboard.SetAlertEvents(13, []client.AlertEvent{event(13, done)})
+	dashboard.SetAlertEvents(13, []wiretypes.AlertEvent{event(13, done)})
 	dashboard.config.Mut().Notify.Mode = core.NotifyModeOff
 	if len(dashboard.NotificationEvents()) != 0 {
 		t.Fatal("turning notifications off before emission suppresses the ring")
 	}
 	dashboard.config.Mut().Notify.Mode = core.NotifyModeTerminal
 	dashboard.config.Mut().Notify.DelaySeconds = 5
-	dashboard.SetAlertEvents(14, []client.AlertEvent{event(14, asks)})
+	dashboard.SetAlertEvents(14, []wiretypes.AlertEvent{event(14, asks)})
 	received := dashboard.pendingAlerts[0].received
 	if len(dashboard.notificationEventsAt(received.Add(4*time.Second))) != 0 {
 		t.Fatal("the delay holds the ring")
@@ -342,7 +342,7 @@ func TestAlertCursorSuppressesHistoryDuplicatesAndVisibleDestinations(t *testing
 		t.Fatal("a ring is emitted once")
 	}
 
-	dashboard.SetAlertEvents(15, []client.AlertEvent{event(15, asks)})
+	dashboard.SetAlertEvents(15, []wiretypes.AlertEvent{event(15, asks)})
 	received = dashboard.pendingAlerts[0].received
 	// A new form reuses the request ID, but is a different published item.
 	asksCard := dashboard.notificationCards.GetMut("asks")
@@ -353,7 +353,7 @@ func TestAlertCursorSuppressesHistoryDuplicatesAndVisibleDestinations(t *testing
 		t.Fatal("a replaced item does not ring")
 	}
 
-	dashboard.SetAlertEvents(16, []client.AlertEvent{event(16, done)})
+	dashboard.SetAlertEvents(16, []wiretypes.AlertEvent{event(16, done)})
 	received = dashboard.pendingAlerts[0].received
 	dashboard.notificationCards.Remove("done")
 	if len(dashboard.notificationEventsAt(received.Add(5*time.Second))) != 0 {

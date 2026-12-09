@@ -18,7 +18,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -133,7 +132,7 @@ func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLa
 	if !HoldsCreateIntent(session.State) {
 		return nil, nil
 	}
-	operationID, err := client.NewCommandID("create")
+	operationID, err := core.NewCommandID("create")
 	if err != nil {
 		return nil, err
 	}

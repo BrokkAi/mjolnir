@@ -12,8 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ingestDetail is `dashboard.session_details[id]`: it fails the test when
@@ -163,7 +163,7 @@ func TestACompletedRemoteLaunchRestoresTheReadyRowWithoutAnotherRecordChange(t *
 }
 
 func TestNoticeReplacementDoesNotOverwriteANewerNotice(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.StateState{}, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.StateState{}, map[string]wiretypes.ProfileQuota{})
 	dashboard.SetNotice("Refreshing profile quotas…")
 	if !dashboard.ReplaceNoticeIf("Refreshing profile quotas…", "Profile quotas refreshed.") {
 		t.Fatal("the matching notice should be replaced")
@@ -183,7 +183,7 @@ func TestNoticeReplacementDoesNotOverwriteANewerNotice(t *testing.T) {
 
 func TestRuntimeReviewProjectionRestoresAndRemovesSessionActivity(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
-	review := client.RuntimeReviewView{
+	review := wiretypes.RuntimeReviewView{
 		ReviewID:  "",
 		Roots:     []string{},
 		SessionID: "session-1",
@@ -196,7 +196,7 @@ func TestRuntimeReviewProjectionRestoresAndRemovesSessionActivity(t *testing.T) 
 	verdict := dashboard.verdict("session-1")
 	verdict.Working = true
 	dashboard.setSessionVerdict("session-1", verdict)
-	dashboard.SetSessionReviews([]client.RuntimeReviewView{review})
+	dashboard.SetSessionReviews([]wiretypes.RuntimeReviewView{review})
 	if len(dashboard.sessionReviews("session-1")) == 0 {
 		t.Fatal("the review should be listed")
 	}
@@ -207,7 +207,7 @@ func TestRuntimeReviewProjectionRestoresAndRemovesSessionActivity(t *testing.T) 
 	settled.ReviewID = "review-a"
 	settled.Roots = []string{"/workspace/a"}
 	settled.Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{Synthesis: "[P2] weak test"}}
-	dashboard.SetSessionReviews([]client.RuntimeReviewView{settled, review})
+	dashboard.SetSessionReviews([]wiretypes.RuntimeReviewView{settled, review})
 	if got := len(dashboard.sessionReviews("session-1")); got != 2 {
 		t.Fatalf("reviews = %d, want 2", got)
 	}
@@ -231,7 +231,7 @@ func TestRuntimeReviewProjectionRestoresAndRemovesSessionActivity(t *testing.T) 
 //
 // Hard-won: f3705cca23cc: background notices were invisible in chat because each view had its own slot.
 func TestASharedNoticeIsVisibleThroughEveryCloneOfTheHandle(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.StateState{}, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.StateState{}, map[string]wiretypes.ProfileQuota{})
 	shared := chat.NewNotices()
 	dashboard.ShareNotices(shared)
 

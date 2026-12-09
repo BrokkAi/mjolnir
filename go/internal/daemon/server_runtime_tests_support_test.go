@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // runNewPreflight is preflight.rs `run_new_preflight`: the preflight for a new
@@ -111,7 +112,7 @@ func newConversationProjectionDispatcherWithPermits(results async.MpscSender[con
 }
 
 // snapshot is publication.rs `ViewerPublication::snapshot`.
-func (v *viewerPublication) snapshot(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]client.ProfileQuota, views *phoneSessionViews, revision uint64) server.ViewerSnapshot {
+func (v *viewerPublication) snapshot(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]wiretypes.ProfileQuota, views *phoneSessionViews, revision uint64) server.ViewerSnapshot {
 	return v.snapshotAt(controllerArg, workspaces, quotas, views, struct {
 		V0 uint64
 		V1 uint64
@@ -125,42 +126,42 @@ func nowSeconds() uint64 {
 
 // viewerSnapshot is snapshot.rs `viewer_snapshot`: the snapshot of a
 // controller, with the capture a daemon would have published for it.
-func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]client.ProfileQuota, views *phoneSessionViews, revision uint64) server.ViewerSnapshot {
+func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]wiretypes.ProfileQuota, views *phoneSessionViews, revision uint64) server.ViewerSnapshot {
 	var children server.ViewerChildren
 	for _, relation := range controllerArg.State.Subagents.All() {
 		byChild := children.Entry(relation.ParentSessionID).OrInsertWith(core.NewSnapshotMap[string, core.SubagentKind])
 		byChild.Insert(relation.ChildSessionID, relation.Kind)
 	}
-	capture := client.RuntimeProjection{
+	capture := wiretypes.RuntimeProjection{
 		Records:   controllerArg.State.Sessions,
 		Subagents: controllerArg.State.Subagents,
 		Sessions:  *views.sessions,
-		Metadata: client.RuntimeMetadata{
+		Metadata: wiretypes.RuntimeMetadata{
 			Config:     core.NewSharedSnapshot(controllerArg.Config),
 			Workspaces: slices.Clone(workspaces),
 		},
 	}
 	for id, operation := range views.operations {
-		var kind client.RuntimeLifecycleKind
+		var kind wiretypes.RuntimeLifecycleKind
 		switch operation.Kind {
 		case server.ViewerOperationKindCreate:
-			kind = client.RuntimeLifecycleKindCreate
+			kind = wiretypes.RuntimeLifecycleKindCreate
 		case server.ViewerOperationKindResume:
-			kind = client.RuntimeLifecycleKindResume
+			kind = wiretypes.RuntimeLifecycleKindResume
 		case server.ViewerOperationKindSuspend:
-			kind = client.RuntimeLifecycleKindSuspend
+			kind = wiretypes.RuntimeLifecycleKindSuspend
 		case server.ViewerOperationKindDestroy:
-			kind = client.RuntimeLifecycleKindForceDestroy
+			kind = wiretypes.RuntimeLifecycleKindForceDestroy
 		case server.ViewerOperationKindStop:
-			kind = client.RuntimeLifecycleKindStopSubagent
+			kind = wiretypes.RuntimeLifecycleKindStopSubagent
 		case server.ViewerOperationKindCleanup:
-			kind = client.RuntimeLifecycleKindCleanup
+			kind = wiretypes.RuntimeLifecycleKindCleanup
 		case server.ViewerOperationKindMove:
-			kind = client.RuntimeLifecycleKindMove
+			kind = wiretypes.RuntimeLifecycleKindMove
 		case server.ViewerOperationKindCheckpoint:
 			continue
 		}
-		capture.Metadata.Lifecycles = append(capture.Metadata.Lifecycles, client.RuntimeLifecycleView{
+		capture.Metadata.Lifecycles = append(capture.Metadata.Lifecycles, wiretypes.RuntimeLifecycleView{
 			OperationID:           "fixture-" + id,
 			SessionID:             id,
 			Kind:                  kind,
@@ -169,7 +170,7 @@ func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.Work
 		})
 	}
 	// The lifecycles of a map are in session order, as a BTreeMap iterates.
-	slices.SortFunc(capture.Metadata.Lifecycles, func(left, right client.RuntimeLifecycleView) int {
+	slices.SortFunc(capture.Metadata.Lifecycles, func(left, right wiretypes.RuntimeLifecycleView) int {
 		return strings.Compare(left.SessionID, right.SessionID)
 	})
 	for _, agents := range views.nativeAgents {
@@ -188,8 +189,8 @@ func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.Work
 	if err != nil {
 		committed = nil
 	}
-	projectActivity(&capture, &client.RuntimeProjection{}, committed, nil)
-	stampNeedsPerson(&capture, &client.RuntimeProjection{})
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, committed, nil)
+	stampNeedsPerson(&capture, &wiretypes.RuntimeProjection{})
 	ids := map[string]struct{}{}
 	for id := range controllerArg.State.Sessions.Keys() {
 		ids[id] = struct{}{}
@@ -210,7 +211,7 @@ func viewerSnapshot(controllerArg *controller.Controller, workspaces []core.Work
 
 // turnStatusCorpusViewer is snapshot.rs `turn_status_corpus_viewer`: the
 // snapshot of a captured projection and its durable state.
-func turnStatusCorpusViewer(capture *client.RuntimeProjection, committed *store.CommittedState) server.ViewerSnapshot {
+func turnStatusCorpusViewer(capture *wiretypes.RuntimeProjection, committed *store.CommittedState) server.ViewerSnapshot {
 	controllerArg := controller.ConfigOnlyController(*capture.Metadata.Config.Get())
 	controllerArg.State = committed.State
 	var children server.ViewerChildren

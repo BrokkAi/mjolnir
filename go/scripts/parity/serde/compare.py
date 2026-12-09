@@ -23,10 +23,20 @@ CRATE_DIR = {
 }
 
 
+# Go packages that hold part of a crate's types besides its main package.
+CRATE_EXTRA_DIRS = {
+    "mj-client": ["internal/wiretypes"],
+}
+
+
 def go_dir_of(crate):
     if crate in CRATE_DIR:
         return CRATE_DIR[crate]
     return "internal/" + crate[3:].replace("-", "")
+
+
+def go_dirs_of(crate):
+    return [go_dir_of(crate)] + CRATE_EXTRA_DIRS.get(crate, [])
 
 
 def pascal(s):
@@ -504,7 +514,7 @@ def main():
     used_go = {}
 
     def candidates(rt):
-        d = go_dir_of(rt["crate"])
+        dirs = go_dirs_of(rt["crate"])
         found = []
         seen = set()
 
@@ -513,14 +523,16 @@ def main():
             if k not in seen:
                 seen.add(k)
                 found.append((g, how))
-        for cn in name_candidates(rt):
-            g = go.by_dir_name.get((d, cn))
-            if g:
-                add(g, "exact" if cn == rt["name"] else "module-prefixed")
-        for cn in name_candidates(rt):
-            g = go.by_dir_lower[d].get(low(cn))
-            if g:
-                add(g, "case-insensitive")
+        for d in dirs:
+            for cn in name_candidates(rt):
+                g = go.by_dir_name.get((d, cn))
+                if g:
+                    add(g, "exact" if cn == rt["name"] else "module-prefixed")
+        for d in dirs:
+            for cn in name_candidates(rt):
+                g = go.by_dir_lower[d].get(low(cn))
+                if g:
+                    add(g, "case-insensitive")
         for cn in name_candidates(rt):
             for g in go.by_name.get(cn, []):
                 add(g, "other-package")
@@ -575,7 +587,7 @@ def main():
             gk = {k["key"] for k in go_keys(go, g)} | set(g.get("literals", []))
         else:
             gk = {c_["value"] for c_ in g.get("consts", []) if isinstance(c_.get("value"), str)} | set(g.get("literals", []))
-        pen = 0 if g["dir"] == go_dir_of(rt["crate"]) else -0.05
+        pen = 0 if g["dir"] in go_dirs_of(rt["crate"]) else -0.05
         if not rkeys and not gk:
             return 0.5 + pen
         return len(rkeys & gk) / max(1, len(rkeys | gk)) + pen
@@ -594,7 +606,7 @@ def main():
                 keep.append((g, how))
         if not keep:
             # Renamed or private Go type: same keys, name contained in either.
-            pool_ = list(go.by_dir[go_dir_of(rt["crate"])])
+            pool_ = [t for d in go_dirs_of(rt["crate"]) for t in go.by_dir[d]]
             best = None
             for g in pool_:
                 sc = coverage(rt, g)
@@ -751,7 +763,7 @@ def compare_type(rt, cands, go, rindex, manual_by_type):
                 rk.add(v["ser"])
         hit = None
         for a in go.anon_structs:
-            if a["dir"] == go_dir_of(rt["crate"]) and rk and rk <= set(a["keys"]):
+            if a["dir"] in go_dirs_of(rt["crate"]) and rk and rk <= set(a["keys"]):
                 hit = a
                 break
         if hit is None and rk:

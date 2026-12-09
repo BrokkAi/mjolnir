@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) DashboardAction {
@@ -375,8 +376,8 @@ func (d *DashboardState) hostContainerCapacity(targetID string) *core.HostContai
 	return nil
 }
 
-func (d *DashboardState) SetContainerCapacities(capacities map[string]client.RuntimeContainerCapacity) {
-	same := func(left, right client.RuntimeContainerCapacity) bool {
+func (d *DashboardState) SetContainerCapacities(capacities map[string]wiretypes.RuntimeContainerCapacity) {
+	same := func(left, right wiretypes.RuntimeContainerCapacity) bool {
 		return slices.Equal(left.TargetIDs, right.TargetIDs) && left.Capacity == right.Capacity
 	}
 	affected := map[string]struct{}{}

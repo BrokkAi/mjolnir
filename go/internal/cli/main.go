@@ -45,6 +45,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -911,7 +912,7 @@ func sessionRoots(ctx context.Context, daemon *client.DaemonClient) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return nil, errors.New("the daemon answered a request for its sessions without a snapshot")
 	}
 	return sessionRootsFromProjection(&frame.Projection.Records, &frame.Projection.Subagents), nil
@@ -1936,7 +1937,7 @@ func queuedCommandsNeedChoice(pending int) string {
 // daemon protocol.
 type launchWarnings struct {
 	daemon     *client.DaemonClient
-	cursor     *client.RuntimeCursor
+	cursor     *wiretypes.RuntimeCursor
 	lastNotice uint64
 	// mu serializes reads: the notice poll and the final report share the
 	// one connection.
@@ -1966,7 +1967,7 @@ func launchWarningsConnect(ctx context.Context) (*launchWarnings, error) {
 		daemon.Close()
 		return nil, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		daemon.Close()
 		return nil, errors.New("the daemon did not return a runtime snapshot")
 	}
@@ -2004,21 +2005,21 @@ func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	var metadata *client.RuntimeMetadata
+	var metadata *wiretypes.RuntimeMetadata
 	switch frame.Kind {
-	case client.RuntimeFrameSnapshot:
+	case wiretypes.RuntimeFrameSnapshot:
 		cursor := frame.Cursor
 		w.cursor = &cursor
 		if frame.Projection != nil {
 			metadata = &frame.Projection.Metadata
 		}
-	case client.RuntimeFrameDelta:
+	case wiretypes.RuntimeFrameDelta:
 		cursor := frame.Cursor
 		w.cursor = &cursor
 		if frame.Changes != nil {
 			metadata = frame.Changes.Metadata
 		}
-	case client.RuntimeFrameResetRequired:
+	case wiretypes.RuntimeFrameResetRequired:
 		w.cursor = nil
 		return nil
 	}
@@ -2803,7 +2804,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+		if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 			return errors.New("daemon did not return a runtime snapshot")
 		}
 		away := "off"

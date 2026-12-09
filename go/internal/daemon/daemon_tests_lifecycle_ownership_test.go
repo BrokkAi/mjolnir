@@ -14,9 +14,9 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
@@ -144,7 +144,7 @@ func TestASessionWithoutARelayActorHasNoRuntimeView(t *testing.T) {
 	if err := state.publishSession(ctx, "session-1", live); err != nil {
 		t.Fatal(err)
 	}
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	if !replica.Projection.Sessions.ContainsKey("session-1") {
 		t.Fatal("the live session is missing from the replica")

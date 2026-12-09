@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SessionOperationDisplay is one daemon-owned lifecycle operation the
@@ -711,7 +712,7 @@ func (d *DashboardState) sessionDetailEntry(sessionID string) *SessionDetail {
 	return detail
 }
 
-func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, client.NotificationCard]) {
+func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, wiretypes.NotificationCard]) {
 	if ingestNotificationCardsEqual(d.publishedCards, cards) {
 		return
 	}
@@ -747,7 +748,7 @@ func (d *DashboardState) SetConversationsOnScreen(sessions []string) bool {
 // card for a conversation it has already read. Call after anything that
 // changes either input. It reports whether the cards readers see changed.
 func (d *DashboardState) refreshNotificationCards() bool {
-	var cards *core.SnapshotMap[string, client.NotificationCard]
+	var cards *core.SnapshotMap[string, wiretypes.NotificationCard]
 	if published := d.publishedCards; published != nil {
 		derived := *published
 		sessions := d.state.Get().Sessions
@@ -801,7 +802,7 @@ func (d *DashboardState) refreshNotificationCards() bool {
 		}
 		previous := d.notificationCards
 		for id := range d.notifications.errors {
-			var before *client.NotificationCard
+			var before *wiretypes.NotificationCard
 			if previous != nil {
 				before = previous.GetShared(id)
 			}
@@ -816,18 +817,18 @@ func (d *DashboardState) refreshNotificationCards() bool {
 
 // ingestNotificationCardsEqual compares two optional card publications as
 // Rust compares `Option<SnapshotMap<..>>`.
-func ingestNotificationCardsEqual(a, b *core.SnapshotMap[string, client.NotificationCard]) bool {
+func ingestNotificationCardsEqual(a, b *core.SnapshotMap[string, wiretypes.NotificationCard]) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Equal(*b, func(left, right *client.NotificationCard) bool {
+	return a.Equal(*b, func(left, right *wiretypes.NotificationCard) bool {
 		return ingestNotificationCardEqual(left, right)
 	})
 }
 
 // ingestNotificationCardEqual is NotificationCard's derived PartialEq on two
 // optional cards. A card is plain data, so equal cards serialize the same.
-func ingestNotificationCardEqual(a, b *client.NotificationCard) bool {
+func ingestNotificationCardEqual(a, b *wiretypes.NotificationCard) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
@@ -1324,18 +1325,18 @@ func (d *DashboardState) applyOperationProjection() {
 func (d *DashboardState) usagePricedProfiles(config *core.Config) map[string]struct{} {
 	priced := map[string]struct{}{}
 	for id, profile := range config.EnabledProfiles() {
-		var report *client.ProfileQuota
+		var report *wiretypes.ProfileQuota
 		if quota, ok := d.quotas[id]; ok {
 			report = &quota
 		}
-		if client.ProfileQuotaBillingFor(profile.Kind, report) == client.QuotaBillingUsage {
+		if wiretypes.ProfileQuotaBillingFor(profile.Kind, report) == wiretypes.QuotaBillingUsage {
 			priced[id] = struct{}{}
 		}
 	}
 	return priced
 }
 
-func (d *DashboardState) SetQuotas(quotas map[string]client.ProfileQuota) {
+func (d *DashboardState) SetQuotas(quotas map[string]wiretypes.ProfileQuota) {
 	for id := range d.quotaRefreshing {
 		if _, ok := quotas[id]; ok {
 			delete(d.quotaRefreshing, id)
@@ -1350,7 +1351,7 @@ func (d *DashboardState) SetQuotas(quotas map[string]client.ProfileQuota) {
 // the only process that probes, so this replaces what was held rather than
 // merging into it: the reports, and which profiles it is asking a provider
 // about now.
-func (d *DashboardState) SetQuotaSnapshot(snapshot client.QuotaSnapshot) {
+func (d *DashboardState) SetQuotaSnapshot(snapshot wiretypes.QuotaSnapshot) {
 	d.quotas = snapshot.Reports
 	d.quotaRefreshing = snapshot.Probing
 	d.QuotaPreferred = snapshot.PreferredProfiles
@@ -1358,10 +1359,10 @@ func (d *DashboardState) SetQuotaSnapshot(snapshot client.QuotaSnapshot) {
 	d.refreshReviewChoices()
 }
 
-func (d *DashboardState) ApplyQuota(quota client.ProfileQuota) {
+func (d *DashboardState) ApplyQuota(quota wiretypes.ProfileQuota) {
 	delete(d.quotaRefreshing, quota.ProfileID)
 	if d.quotas == nil {
-		d.quotas = map[string]client.ProfileQuota{}
+		d.quotas = map[string]wiretypes.ProfileQuota{}
 	}
 	d.quotas[quota.ProfileID] = quota
 	d.clampSelections()
@@ -1439,12 +1440,12 @@ func (d *DashboardState) sessionStorageProblem(sessionID string) (string, bool) 
 	return "", false
 }
 
-func (d *DashboardState) SetHostCapacities(capacities []client.RuntimeHostCapacity) {
-	held := make([]client.RuntimeHostCapacity, 0, len(d.capacityDetails))
+func (d *DashboardState) SetHostCapacities(capacities []wiretypes.RuntimeHostCapacity) {
+	held := make([]wiretypes.RuntimeHostCapacity, 0, len(d.capacityDetails))
 	for _, id := range slices.Sorted(maps.Keys(d.capacityDetails)) {
 		held = append(held, d.capacityDetails[id])
 	}
-	if slices.EqualFunc(held, capacities, func(a, b client.RuntimeHostCapacity) bool {
+	if slices.EqualFunc(held, capacities, func(a, b wiretypes.RuntimeHostCapacity) bool {
 		return ingestJSONEqual(&a, &b)
 	}) {
 		return
@@ -1456,7 +1457,7 @@ func (d *DashboardState) SetHostCapacities(capacities []client.RuntimeHostCapaci
 	for _, detail := range capacities {
 		affected = append(affected, detail.Reading.TargetIDs...)
 	}
-	d.capacityDetails = make(map[string]client.RuntimeHostCapacity, len(capacities))
+	d.capacityDetails = make(map[string]wiretypes.RuntimeHostCapacity, len(capacities))
 	for _, detail := range capacities {
 		d.capacityDetails[detail.Reading.ID] = detail
 	}
@@ -1818,8 +1819,8 @@ func (d *DashboardState) SetSessionConnectivity(sessionID string, connected bool
 // SetSessionReviews replaces the review projection published by the
 // controller. The full replacement is intentional: a missing session means
 // its review closed and must disappear from every row immediately.
-func (d *DashboardState) SetSessionReviews(reviews []client.RuntimeReviewView) {
-	next := map[string][]client.RuntimeReviewView{}
+func (d *DashboardState) SetSessionReviews(reviews []wiretypes.RuntimeReviewView) {
+	next := map[string][]wiretypes.RuntimeReviewView{}
 	for _, review := range reviews {
 		next[review.SessionID] = append(next[review.SessionID], review)
 	}
@@ -1828,7 +1829,7 @@ func (d *DashboardState) SetSessionReviews(reviews []client.RuntimeReviewView) {
 
 // sessionReviews is the authoritative reviews currently open for a session,
 // in the order the daemon published them.
-func (d *DashboardState) sessionReviews(sessionID string) []client.RuntimeReviewView {
+func (d *DashboardState) sessionReviews(sessionID string) []wiretypes.RuntimeReviewView {
 	return (*d.sessionReviewsField.Get())[sessionID]
 }
 
@@ -1935,6 +1936,6 @@ func (d *DashboardState) Notice() (string, bool) {
 	return d.notices.Current()
 }
 
-func (d *DashboardState) SetSessionCPU(cpu core.SnapshotMap[string, client.SessionCpuView]) {
+func (d *DashboardState) SetSessionCPU(cpu core.SnapshotMap[string, wiretypes.SessionCpuView]) {
 	*d.sessionCPU.Mut() = cpu
 }

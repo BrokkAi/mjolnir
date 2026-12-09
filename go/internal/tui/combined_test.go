@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // renderCombinedForTest is Rust's #[cfg(test)] render_combined_for_test:
@@ -994,8 +995,8 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		break
 	}
 	goDashboard.BeginGo(mode, false, startup)
-	goDashboard.SetGoContext(sessionID, client.DaemonResult[client.DaemonPair[string, string]]{
-		Ok: client.DaemonPair[string, string]{First: "/actual/checkout", Second: "feature-x"},
+	goDashboard.SetGoContext(sessionID, client.DaemonResult[wiretypes.DaemonPair[string, string]]{
+		Ok: wiretypes.DaemonPair[string, string]{First: "/actual/checkout", Second: "feature-x"},
 	})
 	buffer, _ = combinedDraw(140, 45, func(frame *chat.Frame) { combinedRender(frame, goDashboard) })
 	lines = bufferLines(buffer)
@@ -1086,8 +1087,8 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	appendCombinedGolden(&output, "notification and conversation share an inline form", 120, 44, lines)
 
 	// Hard-won: 1f62bc101: a dismissal failure was hidden when the form replaced the card text.
-	var cards core.SnapshotMap[string, client.NotificationCard]
-	cards.Insert("session-1", client.NotificationCard{
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert("session-1", wiretypes.NotificationCard{
 		SinceMs: 1,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: []core.NotificationStackEntry{{
@@ -1098,8 +1099,8 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		}},
 		Dismissal: core.NotificationDismissalStack{Revision: 1},
 		Holder:    nil,
-		Form: &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		Form: &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 2,
 			RequestID:  "mixed-question",
 			Message:    "Choose a path",

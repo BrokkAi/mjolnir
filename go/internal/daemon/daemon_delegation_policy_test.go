@@ -14,11 +14,11 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // policyTestModule is `module_path!()` of the tests of policy.rs.
@@ -50,10 +50,10 @@ func TestPreferredProfileExpiryIsLevelTriggeredByCleanCurrentWeeklyReports(t *te
 		insertReport("codex", "account")
 		now := core.EpochSeconds()
 		week := int64(now) + 604_800
-		report := client.ProfileQuota{
+		report := wiretypes.ProfileQuota{
 			ProfileID: "codex",
 			Harness:   core.HarnessKindCodex,
-			Windows: []client.QuotaWindow{{
+			Windows: []wiretypes.QuotaWindow{{
 				Label:                "Week",
 				RemainingPercent:     policyTestPtr(uint8(1)),
 				DurationSeconds:      policyTestPtr(int64(604_800)),
@@ -61,7 +61,7 @@ func TestPreferredProfileExpiryIsLevelTriggeredByCleanCurrentWeeklyReports(t *te
 			}},
 			RefreshedAtEpochSeconds: now,
 		}
-		var replica client.RuntimeReplica
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 		preferred := func() map[string]struct{} {
 			quotas := replica.Projection.Metadata.Quotas.Get()
@@ -160,11 +160,11 @@ func TestPreferredProfileExpiryIsLevelTriggeredByCleanCurrentWeeklyReports(t *te
 			insertReport(entry[0], entry[1])
 			setPreferred(entry[0])
 		}
-		agyReport := func(profileID string, gemini, claude uint8) client.ProfileQuota {
-			return client.ProfileQuota{
+		agyReport := func(profileID string, gemini, claude uint8) wiretypes.ProfileQuota {
+			return wiretypes.ProfileQuota{
 				ProfileID: profileID,
 				Harness:   core.HarnessKindAntigravity,
-				Windows: []client.QuotaWindow{
+				Windows: []wiretypes.QuotaWindow{
 					{
 						Label:                "Week",
 						RemainingPercent:     policyTestPtr(gemini),
@@ -459,20 +459,20 @@ func TestQuotaResultFromOldProfileIdentityCannotRepopulateEditedSlot(t *testing.
 			LoginError:    nil,
 			CacheIdentity: "old-profile",
 			LastGood:      nil,
-			Report: &client.ProfileQuota{
+			Report: &wiretypes.ProfileQuota{
 				ProfileID:               "codex",
 				Harness:                 core.HarnessKindCodex,
-				Windows:                 []client.QuotaWindow{},
+				Windows:                 []wiretypes.QuotaWindow{},
 				RefreshedAtEpochSeconds: 0,
 			},
 		},
 	}
 	outcome := accounts.QuotaRefreshOutcome{
 		CacheIdentity: "old-profile",
-		Report: client.ProfileQuota{
+		Report: wiretypes.ProfileQuota{
 			ProfileID:               "codex",
 			Harness:                 core.HarnessKindCodex,
-			Windows:                 []client.QuotaWindow{},
+			Windows:                 []wiretypes.QuotaWindow{},
 			Error:                   policyTestPtr("old request failed"),
 			RefreshedAtEpochSeconds: 1,
 		},
@@ -510,11 +510,11 @@ func TestFaultProbeDeduplicatesAndRespectsHoldsAndFreshReports(t *testing.T) {
 		t.Fatalf("forced probes = %v, want one", batch.ForcedProbes)
 	}
 	clear(pending)
-	report := client.ProfileQuota{
+	report := wiretypes.ProfileQuota{
 		AccountIdentityHash:          nil,
 		ProfileID:                    "claude",
 		Harness:                      core.HarnessKindClaude,
-		Windows:                      []client.QuotaWindow{},
+		Windows:                      []wiretypes.QuotaWindow{},
 		Error:                        policyTestPtr("hold"),
 		RefreshedAtEpochSeconds:      1,
 		RateLimitedUntilEpochSeconds: policyTestPtr(uint64(30)),
@@ -557,10 +557,10 @@ func TestFaultProbeCompletionReleasesOnlySettledProfiles(t *testing.T) {
 	outcome := func(refreshedAt uint64) QuotaUpdate {
 		return QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
 			CacheIdentity: "",
-			Report: client.ProfileQuota{
+			Report: wiretypes.ProfileQuota{
 				ProfileID:               "b",
 				Harness:                 core.HarnessKindClaude,
-				Windows:                 []client.QuotaWindow{},
+				Windows:                 []wiretypes.QuotaWindow{},
 				RefreshedAtEpochSeconds: refreshedAt,
 			},
 			CredentialsChanged: false,
@@ -588,11 +588,11 @@ func TestFaultProbeCompletionReleasesOnlySettledProfiles(t *testing.T) {
 }
 
 func TestFailedProbeKeepsTheLastGoodReading(t *testing.T) {
-	good := client.ProfileQuota{
+	good := wiretypes.ProfileQuota{
 		AccountIdentityHash: nil,
 		ProfileID:           "claude",
 		Harness:             core.HarnessKindClaude,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "5-hour",
 			RemainingPercent:     policyTestPtr(uint8(0)),
 			DurationSeconds:      policyTestPtr(int64(18_000)),
@@ -621,7 +621,7 @@ func TestFailedProbeKeepsTheLastGoodReading(t *testing.T) {
 		t.Fatalf("last good = %+v, want %+v", reports["claude"].LastGood, good)
 	}
 	failed := cloneProfileQuota(good)
-	failed.Windows = []client.QuotaWindow{}
+	failed.Windows = []wiretypes.QuotaWindow{}
 	failed.Error = policyTestPtr("connection reset by peer")
 	failed.RefreshedAtEpochSeconds = 20
 	failure := accounts.QuotaRefreshOutcome{
@@ -647,11 +647,11 @@ func TestFailedProbeKeepsTheLastGoodReading(t *testing.T) {
 }
 
 func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T) {
-	report := client.ProfileQuota{
+	report := wiretypes.ProfileQuota{
 		AccountIdentityHash: nil,
 		ProfileID:           "claude",
 		Harness:             core.HarnessKindClaude,
-		Windows: []client.QuotaWindow{
+		Windows: []wiretypes.QuotaWindow{
 			{
 				Label:                "Week",
 				RemainingPercent:     policyTestPtr(uint8(70)),
@@ -677,7 +677,7 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 	codex := report
 	codex.ProfileID = "codex"
 	codex.Harness = core.HarnessKindCodex
-	codex.Windows = []client.QuotaWindow{{
+	codex.Windows = []wiretypes.QuotaWindow{{
 		Label:            "Week (Scoped)",
 		RemainingPercent: policyTestPtr(uint8(9)),
 		DurationSeconds:  policyTestPtr(int64(604_800)),
@@ -685,8 +685,8 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 	}}
 	// An Antigravity profile with its third-party pool turned off: the
 	// stored report keeps every pool, people see only Gemini and Argon.
-	poolWindow := func(pool core.AntigravityQuotaPool) client.QuotaWindow {
-		return client.QuotaWindow{
+	poolWindow := func(pool core.AntigravityQuotaPool) wiretypes.QuotaWindow {
+		return wiretypes.QuotaWindow{
 			Label:            "Week",
 			RemainingPercent: policyTestPtr(uint8(50)),
 			DurationSeconds:  policyTestPtr(int64(604_800)),
@@ -700,7 +700,7 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 	for _, pool := range core.AntigravityQuotaPoolAll {
 		gemini.Windows = append(gemini.Windows, poolWindow(pool))
 	}
-	reports := map[string]client.ProfileQuota{
+	reports := map[string]wiretypes.ProfileQuota{
 		"claude": report,
 		"codex":  codex,
 		"gemini": gemini,
@@ -720,12 +720,12 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 			Report:        &held,
 		}
 	}
-	snapshot := client.QuotaSnapshot{Reports: surfaceQuotaReports(publications, &config)}
+	snapshot := wiretypes.QuotaSnapshot{Reports: surfaceQuotaReports(publications, &config)}
 	serialized, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatalf("serialize published snapshot: %v", err)
 	}
-	snapshot = client.QuotaSnapshot{}
+	snapshot = wiretypes.QuotaSnapshot{}
 	if err := json.Unmarshal(serialized, &snapshot); err != nil {
 		t.Fatalf("read published snapshot: %v", err)
 	}
@@ -755,7 +755,7 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 	if got := len(publications["gemini"].Report.Windows); got != 3 {
 		t.Fatalf("stored gemini windows = %d, want 3", got)
 	}
-	want := []client.QuotaWindow{
+	want := []wiretypes.QuotaWindow{
 		poolWindow(core.AntigravityQuotaPoolGemini),
 		poolWindow(core.AntigravityQuotaPoolArgon),
 	}

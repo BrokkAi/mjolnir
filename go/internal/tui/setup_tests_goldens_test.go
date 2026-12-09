@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // setupGoldenDirectory holds tests/golden, copied from mj-tui.
@@ -401,7 +402,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 	configuration.Machines = maps.Clone(configuration.Machines)
 	configuration.Machines["nas"] = machine("nas.example.test")
 	dashboard.SetConfig(configuration)
-	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+	answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
 		return availabilityAnswer(dashboard, nil, []string{"nas"})
 	})
 	dashboard.BeginSetup()
@@ -441,12 +442,12 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 		ProfileReadiness: map[string]*string{},
 		Scope:            DetectScopeRuntimes,
 		Config:           core.DefaultConfig(),
-		Machines: []client.MachineRuntimeProbe{
+		Machines: []wiretypes.MachineRuntimeProbe{
 			{
 				MachineID: "builder",
 				Machine:   discover.Machines[0].Second,
-				Finding: client.MachineFindingAnswered{
-					Runtimes: []client.DaemonPair[string, core.TargetTemplate]{
+				Finding: wiretypes.MachineFindingAnswered{
+					Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
 						{First: "builder", Second: core.TargetTemplateSshBare{
 							SSH:             builder.SSH,
 							Permissions:     core.PermissionModeGuardian,
@@ -461,7 +462,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 							},
 						}},
 					},
-					Rejected: []RejectedRuntime{{
+					Rejected: []wiretypes.RejectedRuntime{{
 						Kind:   "podman",
 						Label:  "Podman",
 						Detail: "Podman is not installed.",
@@ -471,7 +472,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 			{
 				MachineID: "nas",
 				Machine:   discover.Machines[1].Second,
-				Finding: client.MachineFindingUnreachable{
+				Finding: wiretypes.MachineFindingUnreachable{
 					AnsweredNothing: answeredNothing,
 					Detail:          "`ssh dev@nas.example.test true` failed: Connection timed out",
 					Remediation:     "Check that nas.example.test is up.",

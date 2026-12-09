@@ -9,9 +9,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func schedulerCandidate(quota CandidateQuota, mayConsumeCredits bool) SubagentCandidate {
@@ -31,10 +31,10 @@ func schedulerI64(value int64) *int64 { return &value }
 
 func schedulerU32(value uint32) *uint32 { return &value }
 
-func schedulerSubscription(remaining uint8, credits *client.PaidCredits) CandidateQuota {
+func schedulerSubscription(remaining uint8, credits *wiretypes.PaidCredits) CandidateQuota {
 	return CandidateQuota{
 		Kind:        CandidateQuotaSubscription,
-		Windows:     []client.QuotaWindow{{Label: "Week", RemainingPercent: schedulerU8(remaining)}},
+		Windows:     []wiretypes.QuotaWindow{{Label: "Week", RemainingPercent: schedulerU8(remaining)}},
 		PaidCredits: credits,
 	}
 }
@@ -49,7 +49,7 @@ func TestLoadBalancingExcludesSubscriptionsWithoutQuotaUnlessCreditsAreAllowed(t
 		return &ineligible
 	}
 	is := func(got *Ineligible, want Ineligible) bool { return got != nil && *got == want }
-	credits := client.NewPaidCreditsLimited(5.0)
+	credits := wiretypes.NewPaidCreditsLimited(5.0)
 	if credits == nil {
 		t.Fatal("finite credits")
 	}
@@ -75,12 +75,12 @@ func TestLoadBalancingExcludesSubscriptionsWithoutQuotaUnlessCreditsAreAllowed(t
 	}
 }
 
-func schedulerClaudeWindow(remaining uint8, resetsAt *int64, failure *string) client.ProfileQuota {
-	return client.ProfileQuota{
+func schedulerClaudeWindow(remaining uint8, resetsAt *int64, failure *string) wiretypes.ProfileQuota {
+	return wiretypes.ProfileQuota{
 		ProfileID:       "claude",
 		Harness:         core.HarnessKindClaude,
 		MonthlyPriceUsd: schedulerU32(200),
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "5-hour",
 			RemainingPercent:     schedulerU8(remaining),
 			DurationSeconds:      schedulerI64(5 * 60 * 60),
@@ -91,7 +91,7 @@ func schedulerClaudeWindow(remaining uint8, resetsAt *int64, failure *string) cl
 	}
 }
 
-func schedulerPublication(report, lastGood *client.ProfileQuota) *QuotaReportPublication {
+func schedulerPublication(report, lastGood *wiretypes.ProfileQuota) *QuotaReportPublication {
 	return &QuotaReportPublication{CacheIdentity: "claude-account", Report: report, LastGood: lastGood}
 }
 
@@ -158,7 +158,7 @@ func TestUsagePricedHarnessWithoutAReportIsNotUnknown(t *testing.T) {
 func TestPaidCreditsWithoutWindowsStaySchedulable(t *testing.T) {
 	lastGood := schedulerClaudeWindow(0, nil, nil)
 	lastGood.Windows = nil
-	lastGood.PaidCredits = client.NewPaidCreditsLimited(5.0)
+	lastGood.PaidCredits = wiretypes.NewPaidCreditsLimited(5.0)
 	failed := lastGood
 	failed.PaidCredits = nil
 	failed.Error = schedulerText("connection reset by peer")
@@ -187,7 +187,7 @@ func TestUndatedExhaustedLastGoodExpiresAfterWindowDuration(t *testing.T) {
 	}
 }
 
-func scheduledSub(profileID string, harness core.HarnessKind, model string, effort *string, monthlyPriceUsd *uint32, windows []client.QuotaWindow, paidCredits *client.PaidCredits, mayConsumeCredits bool) *ScheduledCandidate {
+func scheduledSub(profileID string, harness core.HarnessKind, model string, effort *string, monthlyPriceUsd *uint32, windows []wiretypes.QuotaWindow, paidCredits *wiretypes.PaidCredits, mayConsumeCredits bool) *ScheduledCandidate {
 	return &ScheduledCandidate{
 		ProfileID: profileID,
 		Harness:   harness,
@@ -205,8 +205,8 @@ func scheduledSub(profileID string, harness core.HarnessKind, model string, effo
 	}
 }
 
-func weekWindow(remaining uint8, resetsAt int64) client.QuotaWindow {
-	return client.QuotaWindow{
+func weekWindow(remaining uint8, resetsAt int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{
 		Label:                "Week",
 		RemainingPercent:     schedulerU8(remaining),
 		DurationSeconds:      schedulerI64(7 * 86_400),
@@ -287,7 +287,7 @@ func TestPreferredProfilesRankWithinTiersAndShareWeightedDraws(t *testing.T) {
 	telemetry := telemetryStore.Snapshot()
 	candidateOf := func(id string, price uint32, short, weekly uint8) *ScheduledCandidate {
 		return scheduledSub(id, core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(price),
-			[]client.QuotaWindow{
+			[]wiretypes.QuotaWindow{
 				schedulerClaudeWindow(short, schedulerI64(now+3600), nil).Windows[0],
 				weekWindow(weekly, now+6*86_400),
 			}, nil, false)
@@ -391,7 +391,7 @@ func TestPreferredBypassesWeeklyPacingAndCrossRoleReserve(t *testing.T) {
 	)
 	ranking := PowerRankingSnapshotBaseline()
 	candidate := scheduledSub("pin", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-		[]client.QuotaWindow{
+		[]wiretypes.QuotaWindow{
 			schedulerClaudeWindow(100, schedulerI64(now+3600), nil).Windows[0],
 			weekWindow(51, now+6*86_400),
 		}, nil, false)
@@ -445,7 +445,7 @@ func TestPrimaryWeeklyFloorRespectsResetAndAntigravityPool(t *testing.T) {
 		{2, nil, false},
 		{1, schedulerI64(now), false},
 	} {
-		report.Windows = []client.QuotaWindow{weekWindow(entry.remaining, now+1)}
+		report.Windows = []wiretypes.QuotaWindow{weekWindow(entry.remaining, now+1)}
 		report.Windows[0].ResetsAtEpochSeconds = entry.reset
 		if got := PrimaryWeeklyAtFloor(&report, now); got != entry.expected {
 			t.Fatalf("remaining %d reset %v: %v", entry.remaining, entry.reset, got)
@@ -454,7 +454,7 @@ func TestPrimaryWeeklyFloorRespectsResetAndAntigravityPool(t *testing.T) {
 	report.Harness = core.HarnessKindAntigravity
 	// Multi-pool Antigravity report stays above floor while another
 	// configured weekly pool still has quota.
-	report.Windows = []client.QuotaWindow{
+	report.Windows = []wiretypes.QuotaWindow{
 		scopedWeekWindow(90, now+1, schedulerText("claude,gpt")),
 		scopedWeekWindow(1, now+1, schedulerText("gemini,!argon")),
 	}
@@ -489,7 +489,7 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 		{"cheap", "gpt-6.2-sol", "medium", 100},
 		{"pricey", "gpt-6-astra", "medium", 200},
 	} {
-		candidates = append(candidates, scheduledSub(c.id, core.HarnessKindCodex, c.model, schedulerText(c.effort), schedulerU32(c.price), []client.QuotaWindow{weekWindow(100, now)}, nil, false))
+		candidates = append(candidates, scheduledSub(c.id, core.HarnessKindCodex, c.model, schedulerText(c.effort), schedulerU32(c.price), []wiretypes.QuotaWindow{weekWindow(100, now)}, nil, false))
 	}
 	ctx := SchedulingContext{
 		Placement:    PlacementChild,
@@ -579,7 +579,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		{"sol", core.HarnessKindCodex, "gpt-6.2-sol", "medium"},
 		{"kimi", core.HarnessKindKimi, "kimi-code/k3", "high"},
 	} {
-		candidates = append(candidates, scheduledSub(c.id, c.harness, c.model, schedulerText(c.effort), schedulerU32(200), []client.QuotaWindow{weekWindow(100, now)}, nil, false))
+		candidates = append(candidates, scheduledSub(c.id, c.harness, c.model, schedulerText(c.effort), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(100, now)}, nil, false))
 	}
 	for _, c := range []struct {
 		category  string
@@ -721,10 +721,10 @@ func TestPoolFirstDrawInvarianceDeduplicatesModelsSharingOnePool(t *testing.T) {
 		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{
-		scheduledSub("codex1", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, reset)}, nil, false),
-		scheduledSub("codex1", core.HarnessKindCodex, "gpt-6.1-luna", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, reset)}, nil, false),
-		scheduledSub("codex1", core.HarnessKindCodex, "gpt-5.4", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, reset)}, nil, false),
-		scheduledSub("claude1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("xhigh"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, reset)}, nil, false),
+		scheduledSub("codex1", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(80, reset)}, nil, false),
+		scheduledSub("codex1", core.HarnessKindCodex, "gpt-6.1-luna", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(80, reset)}, nil, false),
+		scheduledSub("codex1", core.HarnessKindCodex, "gpt-5.4", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(80, reset)}, nil, false),
+		scheduledSub("claude1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("xhigh"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(80, reset)}, nil, false),
 	}
 	RankScheduledCandidates(&candidates, &ctx)
 	// Three Codex models share one unscoped pool on `codex1`, so only 2
@@ -766,8 +766,8 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	candidates := []*ScheduledCandidate{
 		// 10% remaining is enough without reservations, but 30 * subtle
 		// (~11.7%) trips the gate.
-		scheduledSub("codex-hot", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(10, reset)}, nil, false),
-		scheduledSub("codex-cool", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(10, reset)}, nil, false),
+		scheduledSub("codex-hot", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(10, reset)}, nil, false),
+		scheduledSub("codex-cool", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(10, reset)}, nil, false),
 	}
 	RankScheduledCandidates(&candidates, &ctx)
 	if candidates[0].ProfileID != "codex-cool" || candidates[1].ProfileID != "codex-hot" {
@@ -781,7 +781,7 @@ func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *
 	window := weekWindow(0, reset)
 	window.Label = "5h"
 	window.DurationSeconds = schedulerI64(5 * 3600)
-	eval := evaluateApplyingWindows([]client.QuotaWindow{window}, "gpt-6.1-sol", now)
+	eval := evaluateApplyingWindows([]wiretypes.QuotaWindow{window}, "gpt-6.1-sol", now)
 	if eval[0].cycleStart == nil || *eval[0].cycleStart != reset {
 		t.Fatalf("cycle start = %v", eval[0].cycleStart)
 	}
@@ -810,7 +810,7 @@ func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *
 		return burst
 	}
 	telemetry.RecentPlacements["codex"] = placements(reset - 1)
-	candidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{window}, nil, false)
+	candidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{window}, nil, false)
 	tier := func(candidate *ScheduledCandidate, telemetry *QuotaTelemetrySnapshot) uint8 {
 		return prepareScoredPools(schedulerCloneCandidates([]*ScheduledCandidate{candidate}), &SchedulingContext{
 			Placement:    PlacementChild,
@@ -856,7 +856,7 @@ func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *
 	staleWindow := weekWindow(0, staleReset)
 	staleWindow.Label = "5h"
 	staleWindow.DurationSeconds = schedulerI64(5 * 3600)
-	staleEval := evaluateApplyingWindows([]client.QuotaWindow{staleWindow}, "gpt-6.1-sol", now)
+	staleEval := evaluateApplyingWindows([]wiretypes.QuotaWindow{staleWindow}, "gpt-6.1-sol", now)
 	if staleEval[0].cycleStart == nil || *staleEval[0].cycleStart != staleReset {
 		t.Fatalf("stale cycle start = %v", staleEval[0].cycleStart)
 	}
@@ -874,7 +874,7 @@ func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *
 		// 300).
 		RecentPlacements: map[string][]RecentPlacement{"codex": placements(now - 600)},
 	}
-	staleCandidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{staleWindow}, nil, false)
+	staleCandidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{staleWindow}, nil, false)
 	if got := tier(staleCandidate, &staleTelemetry); got != 3 {
 		t.Fatalf("stale tier = %d", got)
 	}
@@ -888,14 +888,14 @@ func TestPaidSpillReportsFailing5hWindowInsteadOfLowerSafeWeeklyWindow(t *testin
 			NewWindowKey("sub", "id-sub", WindowKindShort5h, nil): {Trailing60mPctPerHour: 120.0},
 		},
 	}
-	fiveHour := client.QuotaWindow{
+	fiveHour := wiretypes.QuotaWindow{
 		Label:                "5h",
 		RemainingPercent:     schedulerU8(60),
 		ResetsAtEpochSeconds: schedulerI64(now + 4*3600),
 		DurationSeconds:      schedulerI64(5 * 3600),
 	}
 	weekly := weekWindow(20, now+5*86_400)
-	sub := scheduledSub("sub", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{fiveHour, weekly}, nil, false)
+	sub := scheduledSub("sub", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{fiveHour, weekly}, nil, false)
 	paid := schedulerCloneCandidates([]*ScheduledCandidate{sub})[0]
 	paid.ProfileID = "dsf"
 	paid.Quota = CandidateQuota{Kind: CandidateQuotaUsagePriced}
@@ -974,8 +974,8 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 			Effort:    schedulerText("high"),
 			Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
 		},
-		scheduledSub("paid-small", core.HarnessKindClaude, "expensive-model", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(0, now+3600)}, client.NewPaidCreditsLimited(5.0), true),
-		scheduledSub("paid-large", core.HarnessKindClaude, "cheap-model", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(0, now+3600)}, client.NewPaidCreditsLimited(50.0), true),
+		scheduledSub("paid-small", core.HarnessKindClaude, "expensive-model", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(0, now+3600)}, wiretypes.NewPaidCreditsLimited(5.0), true),
+		scheduledSub("paid-large", core.HarnessKindClaude, "cheap-model", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(0, now+3600)}, wiretypes.NewPaidCreditsLimited(50.0), true),
 	}
 	for _, units := range [][]float64{
 		{schedulerMinPositive, 1.0, 1.0, 1.0},
@@ -1046,12 +1046,12 @@ func TestOrchestratorPlacementExcludesHarnessesWithoutDelegationTools(t *testing
 		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{
-		scheduledSub("kimi-1", core.HarnessKindKimi, "k2", nil, nil, []client.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
-		scheduledSub("grok-1", core.HarnessKindGrok, "grok-4", nil, nil, []client.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
-		scheduledSub("muse-1", core.HarnessKindMuse, "muse", nil, nil, []client.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
-		scheduledSub("codex-1", core.HarnessKindCodex, "gpt-5.4", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, now+3600)}, nil, false),
+		scheduledSub("kimi-1", core.HarnessKindKimi, "k2", nil, nil, []wiretypes.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
+		scheduledSub("grok-1", core.HarnessKindGrok, "grok-4", nil, nil, []wiretypes.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
+		scheduledSub("muse-1", core.HarnessKindMuse, "muse", nil, nil, []wiretypes.QuotaWindow{weekWindow(90, now+3600)}, nil, false),
+		scheduledSub("codex-1", core.HarnessKindCodex, "gpt-5.4", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(80, now+3600)}, nil, false),
 		// More headroom than codex-1, but behind a 5-hour window.
-		scheduledSub("claude-1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{shortWindow(100, now+3600), weekWindow(100, now+3600)}, nil, false),
+		scheduledSub("claude-1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{shortWindow(100, now+3600), weekWindow(100, now+3600)}, nil, false),
 	}
 	delegating := []*ScheduledCandidate{candidates[3], candidates[4]}
 	RankScheduledCandidates(&candidates, &ctx)
@@ -1068,14 +1068,14 @@ func TestOrchestratorPlacementExcludesHarnessesWithoutDelegationTools(t *testing
 	}
 }
 
-func scopedWeekWindow(remaining uint8, resetsAt int64, scope *string) client.QuotaWindow {
+func scopedWeekWindow(remaining uint8, resetsAt int64, scope *string) wiretypes.QuotaWindow {
 	window := weekWindow(remaining, resetsAt)
 	window.ModelScope = scope
 	return window
 }
 
-func shortWindow(remaining uint8, resetsAt int64) client.QuotaWindow {
-	return client.QuotaWindow{
+func shortWindow(remaining uint8, resetsAt int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{
 		Label:                "5h",
 		RemainingPercent:     schedulerU8(remaining),
 		DurationSeconds:      schedulerI64(5 * 3600),
@@ -1187,9 +1187,9 @@ func TestCrossRoleReserveSteersFlexibleSubtleToUnreservedThenPaid(t *testing.T) 
 	)
 	ranking := PowerRankingSnapshotBaseline()
 	codex := scheduledSub("codex5", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-		[]client.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
+		[]wiretypes.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
 	kimi := scheduledSub("kimi", core.HarnessKindKimi, "kimi-k3", nil, schedulerU32(200),
-		[]client.QuotaWindow{weekWindow(67, now+3*86_400)}, nil, false)
+		[]wiretypes.QuotaWindow{weekWindow(67, now+3*86_400)}, nil, false)
 	dsh := usagePricedCandidate("dsh", core.HarnessKindDsh, "deepseek-flash")
 
 	// OpenAI sits behind the reserve in Tier 4; Moonshot is the unreserved
@@ -1258,9 +1258,9 @@ func TestCrossRoleReserveMembershipSurvivesCooledPeers(t *testing.T) {
 	)
 	ranking := PowerRankingSnapshotBaseline()
 	codex5 := scheduledSub("codex5", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-		[]client.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
+		[]wiretypes.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
 	codex2 := scheduledSub("codex2", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-		[]client.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
+		[]wiretypes.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
 
 	// dsh and kimi are temporarily absent: subtle must still resolve
 	// Flexible from the refresh-time plan and keep OpenAI in Tier 4.
@@ -1291,9 +1291,9 @@ func TestCrossRoleReserveTapersTierZeroWeightQuadratically(t *testing.T) {
 	reset := now + 3*86_400 + 12*3600
 	candidates := []*ScheduledCandidate{
 		scheduledSub("reserved", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-			[]client.QuotaWindow{weekWindow(31, reset)}, nil, false),
+			[]wiretypes.QuotaWindow{weekWindow(31, reset)}, nil, false),
 		scheduledSub("free", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-			[]client.QuotaWindow{weekWindow(55, reset)}, nil, false),
+			[]wiretypes.QuotaWindow{weekWindow(55, reset)}, nil, false),
 	}
 	subtle := "subtle"
 	ctx := SchedulingContext{
@@ -1334,7 +1334,7 @@ func TestProtectedRolesStayDrawableInTierFourDuringShortage(t *testing.T) {
 	ranking := PowerRankingSnapshotBaseline()
 	decision := drawFor(t, telemetry, ranking, "primary", PlacementTopLevel, []*ScheduledCandidate{
 		scheduledSub("codex5", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
-			[]client.QuotaWindow{weekWindow(10, now+6*86_400)}, nil, false),
+			[]wiretypes.QuotaWindow{weekWindow(10, now+6*86_400)}, nil, false),
 	}, now)
 	if decision.ChosenTier != 4 {
 		t.Fatalf("shortage demotes, never drops: %+v", decision)
@@ -1363,9 +1363,9 @@ func TestScopedAntigravityReserveDoesNotGateArgon(t *testing.T) {
 	reset := now + 3*86_400
 	candidates := []*ScheduledCandidate{
 		scheduledSub("agy", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
-			[]client.QuotaWindow{scopedWeekWindow(40, reset, &geminiScope)}, nil, false),
+			[]wiretypes.QuotaWindow{scopedWeekWindow(40, reset, &geminiScope)}, nil, false),
 		scheduledSub("agy", core.HarnessKindAntigravity, "gemini-pro-orchestrator-g1-pro", nil, schedulerU32(200),
-			[]client.QuotaWindow{scopedWeekWindow(40, reset, &argonScope)}, nil, false),
+			[]wiretypes.QuotaWindow{scopedWeekWindow(40, reset, &argonScope)}, nil, false),
 	}
 	subtle := "subtle"
 	ctx := SchedulingContext{
@@ -1425,9 +1425,9 @@ func TestPeerPlacementsOnlyChargeTheScopeTheirModelBelongsTo(t *testing.T) {
 	ranking := PowerRankingSnapshotBaseline()
 	candidates := []*ScheduledCandidate{
 		scheduledSub("agy-b", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
-			[]client.QuotaWindow{scopedWeekWindow(20, reset, &geminiScope)}, nil, false),
+			[]wiretypes.QuotaWindow{scopedWeekWindow(20, reset, &geminiScope)}, nil, false),
 		scheduledSub("agy-b", core.HarnessKindAntigravity, "gpt-6.1-sol", nil, schedulerU32(200),
-			[]client.QuotaWindow{scopedWeekWindow(20, reset, &gptScope)}, nil, false),
+			[]wiretypes.QuotaWindow{scopedWeekWindow(20, reset, &gptScope)}, nil, false),
 	}
 	straightforward := "straightforward"
 	ctx := SchedulingContext{

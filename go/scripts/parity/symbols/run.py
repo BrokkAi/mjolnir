@@ -87,6 +87,9 @@ def go_files(crate):
     directories = [pathlib.Path("go/internal") / package]
     if crate == "mj-cli":
         directories.append(pathlib.Path("go/cmd/mj"))
+    if crate == "mj-client":
+        # The wire types the store shares with the client live in wiretypes.
+        directories.append(pathlib.Path("go/internal/wiretypes"))
     if crate == "mj-worker-bin":
         directories.append(pathlib.Path("go/cmd/mj-worker"))
     if crate == "voice-worker":

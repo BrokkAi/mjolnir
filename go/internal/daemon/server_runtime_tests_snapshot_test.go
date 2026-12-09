@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // emptyPhoneViews is `&PhoneSessionViews { .. }` with every view empty: the
@@ -26,13 +27,13 @@ func emptyPhoneViews() *phoneSessionViews {
 	return &phoneSessionViews{
 		nativeAgents:   map[string][]core.NativeAgent{},
 		conversations:  &core.SnapshotMap[string, conversationPreview]{},
-		sessions:       &core.SnapshotMap[string, client.RuntimeSessionView]{},
+		sessions:       &core.SnapshotMap[string, wiretypes.RuntimeSessionView]{},
 		projectSources: &core.SnapshotMap[string, resolvedProjectSource]{},
 		operations:     map[string]server.ViewerOperation{},
 		moveRecoveries: viewerMoveRecoveries{},
 		capacity:       nil,
 		launchFailures: nil,
-		reviews:        map[string][]client.RuntimeReviewView{},
+		reviews:        map[string][]wiretypes.RuntimeReviewView{},
 	}
 }
 
@@ -56,27 +57,27 @@ func TestSnapshotPublishesLaunchAvailabilityFromTheRuntimeCapture(t *testing.T) 
 	capacity := []server.ViewerTargetCapacity{reading("answering", true), reading("silent", false)}
 	sources := newPhoneProjectSources()
 	var publication viewerPublication
-	missing := client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "SSH to silent failed."}
+	missing := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "SSH to silent failed."}
 	const private = "private-credential-excerpt"
-	var runtimeArg client.RuntimeProjection
-	runtimeArg.Metadata.Availability = core.NewSharedSnapshot(client.RuntimeAvailability{
-		Profiles: map[string]client.AvailabilityVerdict{
-			"codex": {Kind: client.AvailabilityVerdictMissing, Reason: private},
+	var runtimeArg wiretypes.RuntimeProjection
+	runtimeArg.Metadata.Availability = core.NewSharedSnapshot(wiretypes.RuntimeAvailability{
+		Profiles: map[string]wiretypes.AvailabilityVerdict{
+			"codex": {Kind: wiretypes.AvailabilityVerdictMissing, Reason: private},
 		},
-		TargetNotes: []client.AvailabilityNote{{Full: private, Text: private, Routine: false}},
-		Browser: client.BrowserAvailabilityReasons{
+		TargetNotes: []wiretypes.AvailabilityNote{{Full: private, Text: private, Routine: false}},
+		Browser: wiretypes.BrowserAvailabilityReasons{
 			Profiles: map[string]string{"codex": "Verify the profile."},
 			Targets:  map[string]string{"silent": "SSH to silent failed."},
-			TargetNotes: []client.AvailabilityNote{{
+			TargetNotes: []wiretypes.AvailabilityNote{{
 				Full:    "SSH to silent failed.",
 				Text:    "SSH to silent failed.",
 				Routine: false,
 			}},
 		},
-		Targets: map[string]client.AvailabilityVerdict{
-			"answering": {Kind: client.AvailabilityVerdictAvailable},
-			"silent":    {Kind: client.AvailabilityVerdictMissing, Reason: private},
-			"unread":    {Kind: client.AvailabilityVerdictUnknown},
+		Targets: map[string]wiretypes.AvailabilityVerdict{
+			"answering": {Kind: wiretypes.AvailabilityVerdictAvailable},
+			"silent":    {Kind: wiretypes.AvailabilityVerdictMissing, Reason: private},
+			"unread":    {Kind: wiretypes.AvailabilityVerdictUnknown},
 		},
 	})
 	publication.observeRuntime(&runtimeArg, map[string][]core.NativeAgent{}, viewerMoveRecoveries{})
@@ -111,13 +112,13 @@ func TestSnapshotPublishesLaunchAvailabilityFromTheRuntimeCapture(t *testing.T) 
 		t.Fatalf("no target %s in %+v", id, snapshot.Targets)
 		return server.ViewerTarget{}
 	}
-	if got := target("answering").Availability; got != (client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}) {
+	if got := target("answering").Availability; got != (wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}) {
 		t.Fatalf("answering availability = %+v", got)
 	}
 	if got := target("silent").Availability; got != missing {
 		t.Fatalf("silent availability = %+v, want %+v", got, missing)
 	}
-	if got := target("unread").Availability; got != (client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}) {
+	if got := target("unread").Availability; got != (wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}) {
 		t.Fatalf("unread availability = %+v", got)
 	}
 	silent, err := core.SerdeJSON(target("silent"))
@@ -142,9 +143,9 @@ func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t
 		one, resetsAt := uint64(1), int64(now)+3600
 		remaining := uint8(70)
 		legacy := "legacy time"
-		var windows []client.QuotaWindow
+		var windows []wiretypes.QuotaWindow
 		for _, label := range []string{"Week", "5H"} {
-			windows = append(windows, client.QuotaWindow{
+			windows = append(windows, wiretypes.QuotaWindow{
 				Label:                label,
 				RemainingPercent:     &remaining,
 				Resets:               &legacy,
@@ -152,7 +153,7 @@ func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t
 			})
 		}
 		limited, next := now+600, now+600
-		quotas := map[string]client.ProfileQuota{
+		quotas := map[string]wiretypes.ProfileQuota{
 			"codex": {
 				BankedResets:                 &one,
 				ProfileID:                    "codex",
@@ -180,10 +181,10 @@ func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t
 		if got := projected.Windows[1].BankedResets; got != nil {
 			t.Fatalf("windows[1] banked resets = %v, want none", *got)
 		}
-		if got := projected.Windows[0].ResetCountdownStyle; got != client.ResetCountdownStyleLong {
+		if got := projected.Windows[0].ResetCountdownStyle; got != wiretypes.ResetCountdownStyleLong {
 			t.Fatalf("windows[0] countdown style = %v, want long", got)
 		}
-		if got := projected.Windows[1].ResetCountdownStyle; got != client.ResetCountdownStyleFiveHour {
+		if got := projected.Windows[1].ResetCountdownStyle; got != wiretypes.ResetCountdownStyleFiveHour {
 			t.Fatalf("windows[1] countdown style = %v, want five hour", got)
 		}
 		if got := projected.Windows[0].ResetsAtEpochSeconds; got == nil || *got != int64(now)+3600 {
@@ -325,12 +326,12 @@ func TestAReviewersQuestionIsOneOfTheSessionsQuestions(t *testing.T) {
 		Message: "claude-fable-5-1 declined this request (cyber). Retry with claude-opus-4-8?",
 		Fields:  []core.ElicitationField{},
 	}
-	reviews := map[string][]client.RuntimeReviewView{
+	reviews := map[string][]wiretypes.RuntimeReviewView{
 		"parent": {{
 			ReviewID:  "",
 			Roots:     []string{},
 			SessionID: "parent",
-			Questions: []client.ReviewerQuestion{{Role: "reviewer", Request: question}},
+			Questions: []wiretypes.ReviewerQuestion{{Role: "reviewer", Request: question}},
 			Phase:     core.TurnReviewPhaseRunning{Roles: []core.RoleStatus{}},
 			Roles:     []core.RoleStatus{},
 			Status:    "the reviewer is reading the change…",
@@ -355,7 +356,7 @@ func TestAReviewersQuestionIsOneOfTheSessionsQuestions(t *testing.T) {
 		t.Fatalf("message = %q, want %q", listed[0].Message, question.Message)
 	}
 	// The listed id says which reviewing role to answer.
-	role, inner, ok := client.ParseReviewerQuestionID(listed[0].ID)
+	role, inner, ok := wiretypes.ParseReviewerQuestionID(listed[0].ID)
 	if !ok || role != "reviewer" || inner != "fable-decline-1" {
 		t.Fatalf("ParseReviewerQuestionID(%q) = %q, %q, %v", listed[0].ID, role, inner, ok)
 	}
@@ -381,7 +382,7 @@ func TestChildWorkerTurnAndAttentionPublishTogetherAndUpdateTheParent(t *testing
 		CreatedAt:        "now",
 	}
 	controllerArg.State.Subagents.Insert("child", core.SubagentMetadataFrom(&subagent))
-	runtimeArg := client.RuntimeProjection{
+	runtimeArg := wiretypes.RuntimeProjection{
 		Records:   controllerArg.State.Sessions,
 		Subagents: controllerArg.State.Subagents,
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `run_in_isolated_child`. MJ_DATA_DIR is process-global, so every test
@@ -280,7 +281,7 @@ func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.
 	// Hard-won: 193e758af: error republication replaced raw catalogue options.
 	disconnected := handle.CurrentView()
 	disconnected.Connected = false
-	disconnected.Error = &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "test disconnect"}
+	disconnected.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "test disconnect"}
 	watch, _ := async.NewWatch(handle.CurrentView())
 	sender, receiver := sessionruntime.CoalescedUpdateChannel()
 	sessionruntime.PublishView(core.LeasedRelaySession, disconnected, watch, sender)

@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type RunFirstRunSetupRequest struct {
@@ -14,12 +15,12 @@ type RunFirstRunSetupRequest struct {
 
 func (v RunFirstRunSetupRequest) MarshalJSON() ([]byte, error) {
 	type plain RunFirstRunSetupRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RunFirstRunSetupRequest) UnmarshalJSON(data []byte) error {
 	type plain RunFirstRunSetupRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SaveSetupRequest struct {
@@ -29,12 +30,12 @@ type SaveSetupRequest struct {
 
 func (v SaveSetupRequest) MarshalJSON() ([]byte, error) {
 	type plain SaveSetupRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SaveSetupRequest) UnmarshalJSON(data []byte) error {
 	type plain SaveSetupRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RecoverWebViewerRequest struct {
@@ -43,12 +44,12 @@ type RecoverWebViewerRequest struct {
 
 func (v RecoverWebViewerRequest) MarshalJSON() ([]byte, error) {
 	type plain RecoverWebViewerRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RecoverWebViewerRequest) UnmarshalJSON(data []byte) error {
 	type plain RecoverWebViewerRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SaveSpinnerStyleRequest struct {
@@ -57,12 +58,12 @@ type SaveSpinnerStyleRequest struct {
 
 func (v SaveSpinnerStyleRequest) MarshalJSON() ([]byte, error) {
 	type plain SaveSpinnerStyleRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SaveSpinnerStyleRequest) UnmarshalJSON(data []byte) error {
 	type plain SaveSpinnerStyleRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SetQuotaPreferencesRequest struct {
@@ -71,12 +72,12 @@ type SetQuotaPreferencesRequest struct {
 
 func (v SetQuotaPreferencesRequest) MarshalJSON() ([]byte, error) {
 	type plain SetQuotaPreferencesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SetQuotaPreferencesRequest) UnmarshalJSON(data []byte) error {
 	type plain SetQuotaPreferencesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SetQuotaPreferredRequest struct {
@@ -86,12 +87,12 @@ type SetQuotaPreferredRequest struct {
 
 func (v SetQuotaPreferredRequest) MarshalJSON() ([]byte, error) {
 	type plain SetQuotaPreferredRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SetQuotaPreferredRequest) UnmarshalJSON(data []byte) error {
 	type plain SetQuotaPreferredRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ProbeQuotaProfilesRequest struct {
@@ -101,12 +102,12 @@ type ProbeQuotaProfilesRequest struct {
 
 func (v ProbeQuotaProfilesRequest) MarshalJSON() ([]byte, error) {
 	type plain ProbeQuotaProfilesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ProbeQuotaProfilesRequest) UnmarshalJSON(data []byte) error {
 	type plain ProbeQuotaProfilesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SubagentOptionsRequest struct {
@@ -117,12 +118,12 @@ type SubagentOptionsRequest struct {
 
 func (v SubagentOptionsRequest) MarshalJSON() ([]byte, error) {
 	type plain SubagentOptionsRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SubagentOptionsRequest) UnmarshalJSON(data []byte) error {
 	type plain SubagentOptionsRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type WarmProfileCapabilitiesRequest struct {
@@ -131,12 +132,12 @@ type WarmProfileCapabilitiesRequest struct {
 
 func (v WarmProfileCapabilitiesRequest) MarshalJSON() ([]byte, error) {
 	type plain WarmProfileCapabilitiesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WarmProfileCapabilitiesRequest) UnmarshalJSON(data []byte) error {
 	type plain WarmProfileCapabilitiesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RenameProfileRequest struct {
@@ -146,12 +147,12 @@ type RenameProfileRequest struct {
 
 func (v RenameProfileRequest) MarshalJSON() ([]byte, error) {
 	type plain RenameProfileRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RenameProfileRequest) UnmarshalJSON(data []byte) error {
 	type plain RenameProfileRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RenameTargetRequest struct {
@@ -161,12 +162,12 @@ type RenameTargetRequest struct {
 
 func (v RenameTargetRequest) MarshalJSON() ([]byte, error) {
 	type plain RenameTargetRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RenameTargetRequest) UnmarshalJSON(data []byte) error {
 	type plain RenameTargetRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // GuardianStats is the daemon's recorded Guardian reviews and the host's GPUs.

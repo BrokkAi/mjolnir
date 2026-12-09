@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // nativeHistoryQuery is the query of the stored-history route.
@@ -933,7 +934,7 @@ type destroyRequest struct{}
 func sessionNotices(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	snapshot := state.snapshotRx.Borrow()
-	notices := []client.RuntimeNotice{}
+	notices := []wiretypes.RuntimeNotice{}
 	for _, notice := range snapshot.Notices {
 		if notice.SessionID == sessionID {
 			notices = append(notices, notice)

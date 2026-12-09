@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // delegationTestsModule is `module_path!()` of the tests below.
@@ -236,8 +237,8 @@ func (delegationTestExports) DismissStartupStatus(context.Context, string, *stri
 	return nil
 }
 func (delegationTestExports) CancelStartup(context.Context, string) error { return nil }
-func (delegationTestExports) RuntimeProjection() (client.RuntimeProjection, bool, error) {
-	return client.RuntimeProjection{}, false, nil
+func (delegationTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	return wiretypes.RuntimeProjection{}, false, nil
 }
 func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
 

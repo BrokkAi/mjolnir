@@ -53,6 +53,7 @@ import rust_source
 # documented exceptions (core-brief.md, plan Decision Log 2026-11-20):
 GO_DIRS = {
     "mj-core": ["go/internal/core"],
+    "mj-client": ["go/internal/client", "go/internal/wiretypes"],
     "mj-import": ["go/internal/mjimport"],  # `import` is a Go keyword
     "mj-worker-bin": ["go/cmd/mj-worker", "go/internal/workerbin"],
     "mj-cli": ["go/internal/cli", "go/cmd/mj"],

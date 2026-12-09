@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
@@ -36,7 +37,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 	reset := now + 2*3600
 	duration := int64(5 * 3600)
 	percent := uint8(80)
-	observed := client.ProfileQuota{ProfileID: "profile-b", Harness: core.HarnessKindClaude, Windows: []client.QuotaWindow{{Label: "5H", RemainingPercent: &percent, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
+	observed := wiretypes.ProfileQuota{ProfileID: "profile-b", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{{Label: "5H", RemainingPercent: &percent, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

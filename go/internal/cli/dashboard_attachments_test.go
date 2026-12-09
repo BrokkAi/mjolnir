@@ -18,9 +18,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestEscapeCancelsOpeningWithoutStealingModalOrQuitKeys(t *testing.T) {
@@ -196,18 +196,18 @@ func TestCancellingAPaneAttachmentPreservesTheNotificationLease(t *testing.T) {
 	dashboard.SelectActiveSession("session-1")
 	pane := dashboard.FocusedPane()
 	assignment := requirePaneAssignment(t, dashboard, pane)
-	card := client.NotificationCard{
+	card := wiretypes.NotificationCard{
 		SinceMs: 1,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: []core.NotificationStackEntry{},
-		Form: &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		Form: &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 1,
 			RequestID:  "form",
 			Message:    "Answer",
 		},
 	}
-	cards := core.NewSnapshotMap[string, client.NotificationCard]()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert("session-1", card)
 	dashboard.SetNotificationCards(&cards)
 	if form, ok := dashboard.NotificationFormSession(); !ok || form != "session-1" {
@@ -290,7 +290,7 @@ func TestCancellingAPaneAttachmentPreservesTheNotificationLease(t *testing.T) {
 	attachment.selectSession("session-1")
 	// Without the notification, Esc really cancels. A later notification
 	// request or explicit pane retry can still start its own accepted work.
-	empty := core.NewSnapshotMap[string, client.NotificationCard]()
+	empty := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	dashboard.SetNotificationCards(&empty)
 	attachment.bindNotification(false)
 	attachment.releasePane(dashboard, pane, "session-1")

@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // nativeAgentReaders is how many native agents are read at once (Rust's
@@ -389,7 +389,7 @@ func nativeRead[T any](ctx context.Context, read func() (T, error)) (T, error) {
 	return joined.value, joined.err
 }
 
-func LoadNativeAgentHistory(ctx context.Context, owner string, child string, before *client.DaemonPair[uint64, string]) (core.NativeAgentHistoryPage, error) {
+func LoadNativeAgentHistory(ctx context.Context, owner string, child string, before *wiretypes.DaemonPair[uint64, string]) (core.NativeAgentHistoryPage, error) {
 	var cursor *core.TranscriptCursor
 	if before != nil {
 		cursor = &core.TranscriptCursor{Position: before.First, StableID: before.Second}

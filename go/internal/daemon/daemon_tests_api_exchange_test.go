@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Exercise the real authenticated control boundary: these directories exist
@@ -159,11 +160,11 @@ func TestDaemonAPIExchange(t *testing.T) {
 		{"/api/v1/terminal/availability/check", nil},
 		{"/api/v1/setup/discover", request(client.DiscoverSetupRequest{
 			Scope:    client.DetectScopeProfiles,
-			Machines: []client.DaemonPair[core.MachineID, core.Machine]{},
+			Machines: []wiretypes.DaemonPair[core.MachineID, core.Machine]{},
 		})},
 		{"/api/v1/setup/discover", request(client.DiscoverSetupRequest{
 			Scope:    client.DetectScopeRuntimes,
-			Machines: []client.DaemonPair[core.MachineID, core.Machine]{},
+			Machines: []wiretypes.DaemonPair[core.MachineID, core.Machine]{},
 		})},
 		{"/api/v1/projects/directories/check", request(client.CheckProjectDirectoriesRequest{
 			Paths: []string{project, filepath.Join(serverRoot, "absent")},
