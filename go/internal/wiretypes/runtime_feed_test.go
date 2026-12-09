@@ -498,3 +498,273 @@ func outcomeCarriesAnsweredThrough(t *testing.T, data []byte) bool {
 	_, found := decoded.Header.LastTurnOutcome["answered_through"]
 	return found
 }
+
+func TestDecisionRuntimeFeedDeltaRoundTrip(t *testing.T) {
+	var before, after RuntimeProjection
+	after.DecisionCards.Insert("dec_a", core.DecisionCard{DecisionID: "dec_a", SessionID: "s", Headline: "Choose", Suspended: true, Options: []core.DecisionOption{{ID: "a", Label: "A"}}})
+	delta := RuntimeDeltaBetween(&before, &after)
+	if delta.IsEmpty() || delta.Metadata != nil {
+		t.Fatalf("card change must be its own delta member: %#v", delta)
+	}
+	data, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded RuntimeDelta
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	decoded.apply(&before)
+	if card := before.DecisionCards.GetShared("dec_a"); card == nil || !card.Suspended {
+		t.Fatalf("round trip: %#v", core.SortedDecisionCards(before.DecisionCards))
+	}
+	after.DecisionCards.Remove("dec_a")
+	cleared := RuntimeDeltaBetween(&before, &after)
+	if len(cleared.DecisionCards) != 1 || cleared.DecisionCards[0].Value != nil {
+		t.Fatalf("card removal omitted from delta: %#v", cleared)
+	}
+}
+
+// oversizedDecisionCards is more open cards than fit in one frame, each as
+// large as a card may be.
+func oversizedDecisionCards(t *testing.T) RuntimeProjection {
+	t.Helper()
+	var projection RuntimeProjection
+	total := 0
+	for i := range 160 {
+		card := core.DecisionCard{
+			DecisionID:  fmt.Sprintf("dec_%03d", i),
+			SessionID:   "lead",
+			Status:      core.DecisionCardStatusOpen,
+			CreatedAtMs: int64(i),
+			Headline:    "Choose",
+			Options:     []core.DecisionOption{{ID: "a", Label: "A"}},
+			Evidence:    []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 60*1024)}},
+		}
+		if err := core.ValidateDecisionCardSize(card); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := core.SerdeJSON(card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(encoded)
+		projection.DecisionCards.Insert(card.DecisionID, card)
+	}
+	if total <= core.MaxFrameBytes {
+		t.Fatalf("the cards are %d bytes, which fit in one frame", total)
+	}
+	return projection
+}
+
+// The open cards have no size bound, so they never travel inside a snapshot
+// frame or a bootstrap, and a replica that took either has to stream them.
+func TestOpenDecisionCardsNeverRideInASnapshotAndLeaveTheReplicaUnsynced(t *testing.T) {
+	projection := oversizedDecisionCards(t)
+	cursor := RuntimeCursor{Incarnation: "runtime", Sequence: 4}
+	frame := RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: cursor, Projection: &projection}
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap, err := json.Marshal(RuntimeBootstrap{Cursor: cursor, Projection: projection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > core.MaxFrameBytes/100 || len(bootstrap) > core.MaxFrameBytes/100 || strings.Contains(string(encoded)+string(bootstrap), "decision_cards") {
+		t.Fatalf("snapshot %d bytes, bootstrap %d bytes", len(encoded), len(bootstrap))
+	}
+
+	replica := RuntimeBootstrap{Cursor: cursor, Projection: projection}.IntoReplica()
+	if replica.DecisionCardsSynced {
+		t.Fatal("a bootstrap carries no cards, so the replica is not synced")
+	}
+	replica.DecisionCardsSynced = true
+	next := cursor
+	next.Sequence++
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: cursor, Cursor: next, Changes: &RuntimeDelta{}}); err != nil || !replica.DecisionCardsSynced {
+		t.Fatalf("a delta keeps the cards held: synced %v, %v", replica.DecisionCardsSynced, err)
+	}
+	held := replica.Projection.DecisionCards.Len()
+	if held == 0 {
+		t.Fatal("the replica holds no cards to keep")
+	}
+	snapshot := func(cursor RuntimeCursor) {
+		t.Helper()
+		if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: cursor, Projection: &RuntimeProjection{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The cards are the same in every scope: a snapshot that only changes the
+	// scope, at the cursor the cards are held at, keeps them synced.
+	snapshot(next)
+	if !replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil || replica.Projection.DecisionCards.Len() != held {
+		t.Fatalf("a scope change at the same cursor: synced %v, from %v, %d cards", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom, replica.Projection.DecisionCards.Len())
+	}
+	// At a later cursor of the same daemon they are held at the earlier one,
+	// and only what changed since is read.
+	later := next
+	later.Sequence += 3
+	snapshot(later)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(next) || replica.Projection.DecisionCards.Len() != held {
+		t.Fatalf("a scope change at a later cursor: synced %v, from %v, %d cards", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom, replica.Projection.DecisionCards.Len())
+	}
+	// Still waiting for them: the earlier base is kept.
+	latest := later
+	latest.Sequence += 2
+	snapshot(latest)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(next) {
+		t.Fatalf("a scope change while waiting: synced %v, from %v", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom)
+	}
+	// Another daemon, or a reset, starts the cards again.
+	otherDaemon := latest
+	otherDaemon.Incarnation = "another-daemon"
+	snapshot(otherDaemon)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil || replica.Projection.DecisionCards.Len() != 0 {
+		t.Fatalf("a snapshot of another daemon: synced %v, from %v, %d cards", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom, replica.Projection.DecisionCards.Len())
+	}
+	replica.DecisionCardsSynced = true
+	replica.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held"})
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameResetRequired}); err != nil || replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil {
+		t.Fatalf("a reset leaves the cards behind: synced %v, %v", replica.DecisionCardsSynced, err)
+	}
+	snapshot(latest)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil || replica.Projection.DecisionCards.Len() != 0 {
+		t.Fatalf("a snapshot after a reset kept cards: synced %v, from %v", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom)
+	}
+}
+
+// One card among many, and a card in a stopped session, ride the delta and
+// keep their session in scope.
+func TestDecisionCardDeltaAppliesOneCardAndScopeKeepsItsSession(t *testing.T) {
+	before := oversizedDecisionCards(t)
+	after := before
+	after.DecisionCards.Insert("dec_new", core.DecisionCard{DecisionID: "dec_new", SessionID: "stopped", Headline: "Choose"})
+	after.Records.Insert("stopped", core.SessionRecord{ID: "stopped", State: core.SessionStateStopped})
+	delta := RuntimeDeltaBetween(&before, &after)
+	encoded, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delta.DecisionCards) != 1 || len(encoded) > 4096 {
+		t.Fatalf("one new card among 160 sent %d changes in %d bytes", len(delta.DecisionCards), len(encoded))
+	}
+	scoped := NewScopedProjection(&after, nil)
+	if !scoped.Projection.Records.ContainsKey("stopped") || scoped.Projection.DecisionCards.Len() != 161 {
+		t.Fatal("a stopped session with an open card left the scope")
+	}
+	base := NewScopedProjection(&before, nil)
+	advanced := base.Advance(&before, &after)
+	if !advanced.Projection.Records.ContainsKey("stopped") || advanced.Projection.DecisionCards.Len() != 161 {
+		t.Fatal("advancing did not follow the card")
+	}
+}
+
+// A delta that defers its cards is still a delta: its other changes apply,
+// and the replica reads the cards between the two cursors, keeping the ones it
+// holds. A replica already waiting for cards keeps the earlier base.
+func TestDeferredDecisionCardsKeepTheReplicaOnItsDeltaAndNameTheBase(t *testing.T) {
+	deferred := &RuntimeDelta{DecisionCardsDeferred: true}
+	if deferred.IsEmpty() {
+		t.Fatal("a delta that defers its cards is empty")
+	}
+	var revision uint64 = 7
+	deferred.Revision = &revision
+	base := RuntimeCursor{Incarnation: "runtime", Sequence: 1}
+	next := RuntimeCursor{Incarnation: "runtime", Sequence: 2}
+	last := RuntimeCursor{Incarnation: "runtime", Sequence: 3}
+
+	replica := RuntimeBootstrap{Cursor: base}.IntoReplica()
+	replica.DecisionCardsSynced = true
+	replica.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held"})
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: base, Cursor: next, Changes: deferred}); err != nil {
+		t.Fatal(err)
+	}
+	if replica.Projection.Revision != 7 || replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(base) {
+		t.Fatalf("revision %d, synced %v, from %v", replica.Projection.Revision, replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom)
+	}
+	if !replica.Projection.DecisionCards.ContainsKey("dec_held") {
+		t.Fatal("the cards held were dropped before the stream read")
+	}
+	// Still waiting: a later deferral keeps the earlier base.
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: next, Cursor: last, Changes: deferred}); err != nil {
+		t.Fatal(err)
+	}
+	if replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(base) {
+		t.Fatalf("the base moved to %v", replica.DecisionCardsDeltaFrom)
+	}
+	// A reset starts from nothing, and so does a snapshot after it.
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameResetRequired}); err != nil || replica.DecisionCardsDeltaFrom != nil {
+		t.Fatalf("a reset kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
+	}
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: last, Projection: &RuntimeProjection{}}); err != nil || replica.DecisionCardsDeltaFrom != nil || replica.DecisionCardsSynced {
+		t.Fatalf("a snapshot after a reset kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
+	}
+}
+
+// A session with open cards stays in the scope while it has any, and leaves
+// with the last one; the cards are followed by what changed, so a deck that
+// did not change is not looked at again.
+func TestScopedProjectionFollowsSessionsWithOpenCardsByTheCardsThatChange(t *testing.T) {
+	record := func(id string, state core.SessionState) core.SessionRecord {
+		return core.SessionRecord{ID: id, State: state}
+	}
+	card := func(id, session string) core.DecisionCard {
+		return core.DecisionCard{DecisionID: id, SessionID: session, Headline: "Choose"}
+	}
+	var full RuntimeProjection
+	for _, id := range []string{"stopped", "other"} {
+		full.Records.Insert(id, record(id, core.SessionStateStopped))
+	}
+	full.Records.Insert("live", record("live", core.SessionStateRunning))
+	full.DecisionCards.Insert("c1", card("c1", "stopped"))
+	full.DecisionCards.Insert("c2", card("c2", "stopped"))
+	full.DecisionCards.Insert("c3", card("c3", "other"))
+
+	scoped := NewScopedProjection(&full, nil)
+	if !scoped.Projection.Records.ContainsKey("stopped") || !scoped.Projection.Records.ContainsKey("other") {
+		t.Fatal("sessions with open cards are not in the scope")
+	}
+	advance := func(before, after *RuntimeProjection) {
+		t.Helper()
+		scoped = scoped.Advance(before, after)
+	}
+	step := func(edit func(*RuntimeProjection)) *RuntimeProjection {
+		after := full
+		edit(&after)
+		advance(&full, &after)
+		full = after
+		return &full
+	}
+	step(func(p *RuntimeProjection) { p.DecisionCards.Remove("c2") })
+	if !scoped.Projection.Records.ContainsKey("stopped") {
+		t.Fatal("a session left the scope with a card still open")
+	}
+	step(func(p *RuntimeProjection) { p.DecisionCards.Remove("c1") })
+	if scoped.Projection.Records.ContainsKey("stopped") || !scoped.Projection.Records.ContainsKey("other") {
+		t.Fatalf("closing the last card did not drop exactly its session: %v", scoped.Projection.Records.Keys())
+	}
+	step(func(p *RuntimeProjection) { p.DecisionCards.Insert("c4", card("c4", "stopped")) })
+	if !scoped.Projection.Records.ContainsKey("stopped") {
+		t.Fatal("a new card did not bring its session into the scope")
+	}
+	// A card that moves between sessions moves the session with it.
+	step(func(p *RuntimeProjection) { p.DecisionCards.Insert("c3", card("c3", "stopped")) })
+	if scoped.Projection.Records.ContainsKey("other") || !scoped.Projection.Records.ContainsKey("stopped") {
+		t.Fatal("a card that changed session left its old session in scope")
+	}
+
+	// An unrelated change with the deck untouched leaves the counts as they
+	// are: a card the selection never counted does not count after it.
+	ghost := full
+	ghost.Records.Insert("ghost", record("ghost", core.SessionStateStopped))
+	ghost.DecisionCards.Insert("ghost-card", card("ghost-card", "ghost"))
+	scoped = NewScopedProjection(&full, nil)
+	after := ghost
+	after.Records.Insert("live", core.SessionRecord{ID: "live", State: core.SessionStateRunning, LastError: new(string)})
+	before := ghost
+	scoped = scoped.Advance(&before, &after)
+	if scoped.Projection.Records.ContainsKey("ghost") {
+		t.Fatal("an unchanged deck was walked again")
+	}
+}

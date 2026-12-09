@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -41,6 +42,11 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	alertSequence := metadata.AlertHighSequence
 	reviews := async.NewWatchCell(metadata.Reviews)
 	notices := async.NewWatchCell(metadata.Notices)
+	// heldDecisionCards is the deck the watch below was last given, kept as a
+	// map so that an update that left the deck alone is told apart from one
+	// that changed it without copying and sorting it.
+	heldDecisionCards := bootstrap.Projection.DecisionCards
+	decisionCards := async.NewWatchCell(core.SortedDecisionCards(heldDecisionCards))
 	uiRequests := async.NewWatchCell(metadata.UIRequests)
 	quotas := async.NewWatchCell(metadata.Quotas.IntoInner())
 	capabilities := async.NewWatchCell(metadata.ProfileCapabilities.IntoInner())
@@ -69,6 +75,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 		SubagentParents:     scopes,
 		Reviews:             reviews,
 		Notices:             notices,
+		DecisionCards:       decisionCards,
 		UIRequests:          uiRequests,
 		Quotas:              quotas,
 		ProfileCapabilities: capabilities,
@@ -89,6 +96,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 			state.Close()
 			health.Close()
 		}()
+		ensurePublishedAlertSequence(&bootstrap)
 		replica := async.NewMutex(bootstrap)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
@@ -210,6 +218,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 					sendIfChanged(reviews, metadata.Reviews)
 					sendIfChanged(capabilities, metadata.ProfileCapabilities.IntoInner())
 					sendIfChanged(notices, metadata.Notices)
+					publishDecisionCards(&heldDecisionCards, snapshot.DecisionCards, decisionCards)
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, metadata.Quotas.IntoInner())
 				case RuntimeFeedUpdateSession:
@@ -256,6 +265,20 @@ func publishAlerts(tx *async.Unbounded[daemonfeed.AlertBatch], previous *uint64,
 // republishes the whole snapshot whenever any session moves. Sending only
 // what changed keeps a streaming session from waking the surface for
 // reviews, notices, or quotas it already has.
+// publishDecisionCards gives target the deck next, in display order, when it
+// differs from the deck held. An unchanged deck is not copied or sorted: one
+// that shares its tree with the held deck is equal at once, and one that does
+// not but holds the same cards is adopted, so the updates after it share its
+// tree.
+func publishDecisionCards(held *core.SnapshotMap[string, core.DecisionCard], next core.SnapshotMap[string, core.DecisionCard], target *async.WatchCell[[]core.DecisionCard]) bool {
+	changed := !held.Equal(next, server.DecisionCardWireEqual)
+	if changed {
+		sendIfChanged(target, core.SortedDecisionCards(next))
+	}
+	*held = next
+	return changed
+}
+
 func sendIfChanged[T any](tx *async.WatchCell[T], value T) bool {
 	return tx.SendIfModified(func(current *T) bool {
 		if reflect.DeepEqual(*current, value) {
@@ -446,9 +469,23 @@ func loadSessionTail(ctx context.Context, replica *async.Mutex[wiretypes.Runtime
 	default:
 		if held.Cursor != nil && held.Cursor.Equal(cursor) {
 			held.Cursor = nil
+			held.DecisionCardsDeltaFrom = nil
 		}
 		return nil, &tailCursorExpired{}
 	}
+}
+
+// ensurePublishedAlertSequence gives a replica that was not made from a
+// bootstrap the frontier it has published: what it holds.
+func ensurePublishedAlertSequence(replica *wiretypes.RuntimeReplica) {
+	if replica.PublishedAlertSequence != nil {
+		return
+	}
+	published := replica.Projection.Metadata.AlertHighSequence
+	if replica.Cursor != nil {
+		published = max(published, replica.Cursor.AlertSequence)
+	}
+	replica.PublishedAlertSequence = &published
 }
 
 func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], afterRevision uint64, scopes *async.WatchCell[map[string]struct{}]) (wiretypes.RuntimeProjection, error) {
@@ -463,6 +500,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 			forget()
 			return wiretypes.RuntimeProjection{}, ctx.Err()
 		}
+		ensurePublishedAlertSequence(held)
 		// Invalidated history and scope changes keep the durable alert frontier.
 		var heldCursor *wiretypes.RuntimeCursor
 		if held.Cursor != nil {
@@ -470,7 +508,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 			heldCursor = &copied
 		}
 		cursor := wiretypes.RuntimeCursor{
-			AlertSequence:   held.Projection.Metadata.AlertHighSequence,
+			AlertSequence:   held.AlertFrontier(),
 			Incarnation:     "",
 			Sequence:        0,
 			SubagentParents: parents,
@@ -479,6 +517,8 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 			cursor = *heldCursor
 		}
 		revision := held.Projection.Revision
+		cardsSynced := held.DecisionCardsSynced
+		cardsFrom := cloneCursor(held.DecisionCardsDeltaFrom)
 		replica.Unlock()
 		daemon, err := client.ConnectExisting(ctx)
 		if err != nil {
@@ -489,6 +529,19 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 		if err != nil {
 			forget()
 			return wiretypes.RuntimeProjection{}, err
+		}
+		// The open Decision Cards are not part of a snapshot: they are read
+		// at the cursor the replica holds before its deltas are followed.
+		if heldCursor != nil && !cardsSynced {
+			projection, ready, err := catchUpDecisionCards(ctx, api, replica, cardsFrom, cursor)
+			forget()
+			if err != nil {
+				return wiretypes.RuntimeProjection{}, err
+			}
+			if ready {
+				return projection, nil
+			}
+			continue
 		}
 		wait := cursor.Incarnation != "" && maps.Equal(map[string]struct{}(cursor.SubagentParents), parents) &&
 			afterRevision != 0 && afterRevision == revision
@@ -535,6 +588,7 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 		// A snapshot can replace an expired base while preserving alerts.
 		if _, err := held.Apply(frame); err != nil {
 			held.Cursor = nil
+			held.DecisionCardsDeltaFrom = nil
 			replica.Unlock()
 			return wiretypes.RuntimeProjection{}, err
 		}
@@ -542,15 +596,81 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 			replica.Unlock()
 			continue
 		}
-		// Cursor acknowledgement remains in the replica; the transient batch
-		// belongs to this publication only, including across unchanged polls.
-		events := held.Projection.Metadata.AlertEvents
-		held.Projection.Metadata.AlertEvents = nil
-		projection := held.Projection
-		projection.Metadata.AlertEvents = events
+		// A snapshot or a reset leaves the cards behind: read them at its
+		// cursor before publishing, so they never flash empty.
+		if !held.DecisionCardsSynced {
+			snapshotCursor := *held.Cursor
+			snapshotFrom := cloneCursor(held.DecisionCardsDeltaFrom)
+			replica.Unlock()
+			projection, ready, err := catchUpDecisionCards(ctx, api, replica, snapshotFrom, snapshotCursor)
+			if err != nil {
+				return wiretypes.RuntimeProjection{}, err
+			}
+			if ready {
+				return projection, nil
+			}
+			continue
+		}
+		projection := held.TakePublication()
 		replica.Unlock()
 		return projection, nil
 	}
+}
+
+func cloneCursor(cursor *wiretypes.RuntimeCursor) *wiretypes.RuntimeCursor {
+	if cursor == nil {
+		return nil
+	}
+	copied := *cursor
+	copied.SubagentParents = maps.Clone(cursor.SubagentParents)
+	return &copied
+}
+
+// catchUpDecisionCards reads the open Decision Cards at cursor into the
+// replica: the changes since from when the replica holds the cards at from,
+// else every card. It publishes the replica's projection when the cards are
+// held at the replica's cursor; false means the cursor moved or the daemon no
+// longer holds a cursor, and the caller starts again, from a snapshot when
+// the daemon dropped one. A failed stream leaves the replica as it was, to
+// read the same changes again.
+func catchUpDecisionCards(ctx context.Context, api *client.HttpDaemonClient, replica *async.Mutex[wiretypes.RuntimeReplica], from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (wiretypes.RuntimeProjection, bool, error) {
+	var changes wiretypes.KeyChanges[core.DecisionCard]
+	resetRequired, err := api.StreamDecisionCards(ctx, from, cursor, func(change wiretypes.KeyChange[core.DecisionCard]) error {
+		changes = append(changes, change)
+		return nil
+	})
+	if err != nil {
+		return wiretypes.RuntimeProjection{}, false, err
+	}
+	held, ok := lockUnlessDone(ctx, replica)
+	if !ok {
+		return wiretypes.RuntimeProjection{}, false, ctx.Err()
+	}
+	defer replica.Unlock()
+	if held.Cursor == nil || !held.Cursor.Equal(cursor) {
+		return wiretypes.RuntimeProjection{}, false, nil
+	}
+	if resetRequired {
+		held.Cursor = nil
+		held.DecisionCardsSynced = false
+		held.DecisionCardsDeltaFrom = nil
+		return wiretypes.RuntimeProjection{}, false, nil
+	}
+	cards := held.Projection.DecisionCards
+	if from == nil {
+		cards = core.SnapshotMap[string, core.DecisionCard]{}
+	}
+	for _, change := range changes {
+		if change.Value != nil {
+			cards.Insert(change.ID, *change.Value)
+		} else {
+			cards.Remove(change.ID)
+		}
+	}
+	held.Projection.DecisionCards = cards
+	held.DecisionCardsSynced = true
+	held.DecisionCardsDeltaFrom = nil
+	return held.TakePublication(), true, nil
 }
 
 // A submit the daemon answered with an error was refused, not lost, unless

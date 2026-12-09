@@ -133,6 +133,7 @@ func (c *dashboardContext) drainFeeds() bool {
 	c.drainWorkerUpdates()
 	c.drainRuntimeReviews()
 	c.drainRuntimeNotices()
+	c.drainRuntimeDecisionCards()
 	c.drainUIRequests()
 	c.drainRuntimeConfig()
 	for {
@@ -167,6 +168,7 @@ func (c *dashboardContext) drainFeeds() bool {
 		c.runtimeHealth.TakeDelivered(),
 		c.runtimeReviews.TakeDelivered(),
 		c.runtimeNotices.TakeDelivered(),
+		c.runtimeDecisionCards.TakeDelivered(),
 		c.runtimeUIRequests.TakeDelivered(),
 		c.runtimeConfig.TakeDelivered(),
 		c.lifecycle.TakeDelivered(),
@@ -355,6 +357,27 @@ func (c *dashboardContext) drainRuntimeNotices() {
 		c.reportedNoticeID = &id
 		text := c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text)
 		c.dashboard.SetNotice(text)
+	}
+}
+
+// drainRuntimeDecisionCards gives the dashboard the daemon's latest open
+// Decision Cards. The dashboard alerts once per newly seen decision id.
+func (c *dashboardContext) drainRuntimeDecisionCards() {
+	drainDecisionCards(c.runtimeDecisionCards, c.dashboard)
+}
+
+func drainDecisionCards(feed *daemonfeed.Feed[[]core.DecisionCard], dashboard *tui.DashboardState) {
+	var latest []core.DecisionCard
+	arrived := false
+	for {
+		cards, ok := feed.NextReady()
+		if !ok {
+			break
+		}
+		latest, arrived = cards, true
+	}
+	if arrived {
+		dashboard.SetDecisionCards(latest)
 	}
 }
 

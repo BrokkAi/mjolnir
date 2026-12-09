@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFetch, configureApi, dispatchAction } from '../client';
-import { MAX_BACKOFF_MS, MIN_BACKOFF_MS, ViewerEventStream, type StreamStatus } from '../events';
+import { MAX_BACKOFF_MS, MIN_BACKOFF_MS, ViewerEventStream, eventsUrl, type StreamStatus } from '../events';
 import { UnknownInternedReferenceError, type RuntimeCursor, type ViewerFrame } from '../types';
 import { FakeEventSource, cursor, jsonResponse, snapshot } from '../../test-utils';
 
@@ -103,6 +103,26 @@ describe('ViewerEventStream', () => {
   });
 
   afterEach(() => stream.stop());
+
+  it('uses the completed cards cursor on reconnect and omits cursors for fresh streams', () => {
+    expect(eventsUrl(cursor(5), cursor(4))).toContain('cards_since=inc%3A4');
+    expect(eventsUrl(cursor(5), null)).not.toContain('cards_since');
+    expect(eventsUrl(null, cursor(4))).not.toContain('cards_since');
+    const local = new ViewerEventStream({
+      getCursor: () => cursor(5), getDecisionCardsCursor: () => cursor(4),
+      onStatus: () => {}, onFrame: () => {},
+    }, { EventSource: FakeEventSource as unknown as typeof EventSource, isVisible: () => true, isOnline: () => true });
+    try {
+      local.start();
+      expect(FakeEventSource.last.url).toContain('since=inc%3A5');
+      expect(FakeEventSource.last.url).toContain('cards_since=inc%3A4');
+      FakeEventSource.last.emit('error');
+      vi.advanceTimersByTime(MIN_BACKOFF_MS);
+      expect(FakeEventSource.last.url).toContain('cards_since=inc%3A4');
+      local.restartFresh();
+      expect(FakeEventSource.last.url).toBe('/api/v1/viewer/events?format=changes');
+    } finally { local.stop(); }
+  });
 
   it('parses snapshot, delta and reset_required frames, including conversation_versions', () => {
     stream.start();

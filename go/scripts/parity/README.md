@@ -23,11 +23,13 @@ a verdict after reading both sides. Verdicts live in data files next to each
 script, so a rerun reports only new or changed leads.
 
 None of the checks proves behaviour is the same. A name, a string or a field
-that matches only shows that the Go counterpart exists. The black-box
-comparison of Rust and Go binaries built at the same commit (CLI help and
-usage errors, HTTP API responses, mixed CLI/daemon pairs) and the live
-scenario suite (`tests/e2e/go_port_scenarios.py`) cover behaviour. The first
-audit and its findings are in issue #1885.
+that matches only shows that the Go counterpart exists. Behaviour is covered
+by the black-box comparison in `go/scripts/blackbox/` (see its README), which
+runs the Rust and Go binaries built at the same commit on the same input (CLI
+help and usage errors, commands that need no model, HTTP API responses, mixed
+CLI/daemon pairs), and by the live scenario suite
+(`tests/e2e/go_port_scenarios.py`). The first audit and its findings are in
+issue #1885.
 
 The Rust-to-Go switch is a flag day for the SQLite store. Migration SQL and
 store-row compatibility between the two builds are therefore out of scope:

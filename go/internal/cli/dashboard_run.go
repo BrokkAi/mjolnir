@@ -372,6 +372,7 @@ loop:
 		startFeedArm(arms, "worker", feedGate, c.worker, stashed)
 		startFeedArm(arms, "runtime_reviews", feedGate, c.runtimeReviews, stashed)
 		startFeedArm(arms, "runtime_notices", feedGate, c.runtimeNotices, stashed)
+		startFeedArm(arms, "runtime_decision_cards", feedGate, c.runtimeDecisionCards, stashed)
 		startFeedArm(arms, "runtime_alerts", feedGate, c.runtimeAlerts, stashed)
 		startFeedArm(arms, "runtime_ui_requests", feedGate, c.runtimeUIRequests, stashed)
 		startFeedArm(arms, "runtime_config", feedGate, c.runtimeConfig, stashed)
@@ -1143,6 +1144,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		reviews = append(reviews, runtimeReviewViews[sessionID]...)
 	}
 	dashboard.SetSessionReviews(reviews)
+	dashboard.SetDecisionCards(remoteWorker.DecisionCards.Borrow())
 	// Notices already queued when this surface attaches belong to whatever
 	// was on screen before it, so start after them rather than replaying
 	// them into the notice bar.
@@ -1226,6 +1228,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
 		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
 		reportedNoticeID:                reportedNoticeID,
+		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](daemonfeed.NewWatchSource(remoteWorker.DecisionCards)),
 		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
 		uiRequestCursor:                 uiRequestCursor,
 		runtimeReviewViews:              runtimeReviewViews,

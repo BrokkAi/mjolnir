@@ -25,7 +25,7 @@
 //     structs (DashboardActionOpen{SessionID: id}). Mode's variants embed a
 //     pointer to the open dialog (ModeNew{NewWizard: wizard}), so a type
 //     switch can edit the dialog in place.
-//   - Rust tuples are client.DaemonPair values, except terminal coordinates,
+//   - Rust tuples are wiretypes.DaemonPair values, except terminal coordinates,
 //     which are uv.Position, and the few named structs declared beside the
 //     fields that hold them.
 //   - BTreeSet<String> is map[string]struct{}; BTreeMap<String, T> is
@@ -301,6 +301,19 @@ type DashboardActionNotificationReply struct {
 
 type DashboardActionNotificationSkip struct {
 	Card NotificationCard
+}
+
+// DashboardActionRespondDecision answers one Decision Card through the
+// daemon's respond endpoint. It is deliberately not a notification reply:
+// a card answer is not a prompt, and submitting it as one would leave the
+// card open. CommandID only matches the completion to this submission.
+type DashboardActionRespondDecision struct {
+	SessionID  string
+	DecisionID string
+	CommandID  string
+	Kind       core.DecisionResponseKind
+	OptionID   string
+	Note       string
 }
 
 // DashboardActionPinSession opens a session in a new conversation pane beside
@@ -950,6 +963,7 @@ func (DashboardActionGoPrepareProject) isDashboardAction()               {}
 func (DashboardActionOpen) isDashboardAction()                           {}
 func (DashboardActionNotificationReply) isDashboardAction()              {}
 func (DashboardActionNotificationSkip) isDashboardAction()               {}
+func (DashboardActionRespondDecision) isDashboardAction()                {}
 func (DashboardActionPinSession) isDashboardAction()                     {}
 func (DashboardActionUnpinSession) isDashboardAction()                   {}
 func (DashboardActionSplitConversation) isDashboardAction()              {}
@@ -1628,7 +1642,7 @@ type DashboardState struct {
 	// resumeFactsInputs are the session-facts revisions the last build read,
 	// so derived attention and activity changes without their own
 	// invalidation still rebuild.
-	resumeFactsInputs *[7]uint64
+	resumeFactsInputs *[8]uint64
 	// resumeBuildGeneration is bumped by every invalidation. One build is in
 	// flight at most (resumeBuildInFlight is its generation), and the dirty
 	// flag asks for exactly one more when the inputs changed since it took
@@ -1667,6 +1681,11 @@ type DashboardState struct {
 	pendingAlerts             []PendingAlert
 	attentionNavigation       *AttentionNavigation
 	renderedFailureDismissals map[string]struct{}
+	// decisionCards are the daemon's open Decision Cards in the order it
+	// publishes them (see decision_cards.go). Tracked because the Sessions
+	// `?` badge derives from them.
+	decisionCards    Tracked[[]core.DecisionCard]
+	decisionSessions map[string]struct{}
 	// lastRowClick is the pane, row index, and time of the most recent left
 	// click on a session row, so the next click can be recognized as a
 	// double click.

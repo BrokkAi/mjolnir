@@ -110,6 +110,7 @@ func (v *viewerPublication) project(runtimeArg *wiretypes.RuntimeProjection, bro
 	v.nativeAgents = nativeAgents
 	v.moveRecoveries = moveRecoveries
 	snapshot.Notices = slices.Clone(*browser.notices.Get())
+	snapshot.DecisionCards = runtimeArg.DecisionCards
 	snapshot.RetiredSessionIDs = browser.retiredSessionIDs
 	return snapshot
 }

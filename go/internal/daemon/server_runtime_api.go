@@ -94,6 +94,10 @@ func (GithubSubscriptionQuery) isGithubSubscription() {}
 // built in a test without one. Startup admission and status also go through
 // this runtime, keeping their durable owner shared by every control surface.
 type ExportRuntime interface {
+	ProposeDecision(context.Context, store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error)
+	AppendDecisionContext(context.Context, store.AppendDecisionContextInput) (core.DecisionCard, error)
+	WithdrawDecision(context.Context, string, string) (store.WithdrawDecisionOutcome, error)
+	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	// (Rust provides a default body.)
 	RecordSupervisorCheckin(sessionID string)
 	// (Rust provides a default body.)
@@ -1269,7 +1273,7 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 		core.SubagentToolActionAskOracle, core.SubagentToolActionOverrideReview, core.SubagentToolActionSetReviewBaseline,
 		core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator, core.SubagentToolActionListAgents,
 		core.SubagentToolActionListTargets, core.SubagentToolActionSendInput, core.SubagentToolActionLegacyWaitAgents,
-		core.SubagentToolActionLegacyAwaitChildren, core.SubagentToolActionLegacyInterruptAgent, core.SubagentToolActionHandback:
+		core.SubagentToolActionLegacyAwaitChildren, core.SubagentToolActionLegacyInterruptAgent, core.SubagentToolActionHandback, core.SubagentToolActionProposeDecision, core.SubagentToolActionAppendDecisionContext, core.SubagentToolActionWithdrawDecision:
 		panic("only target-bearing actions are canonicalized")
 	default:
 		panic(fmt.Sprintf("unclassified subagent tool action %T", action))
@@ -1509,6 +1513,38 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			{Key: "child_session_id", Value: childSessionID},
 			{Key: "closed", Value: true},
 		}, nil
+	case core.SubagentToolActionProposeDecision:
+		out, err := a.exports.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: parentSessionID, RequestID: request.RequestID, Proposal: action.Proposal})
+		if err != nil {
+			return nil, err
+		}
+		note := "Card is open in Notifications. Continue independent work while waiting for the mailbox reply."
+		if out.OperatorAway {
+			note = "The operator is currently away. The card remains open for their return. You may proceed with a safe reversible recommendation then call withdraw_decision, or continue independent work while waiting."
+		}
+		return jsonvalue.Object{{Key: "decision_id", Value: out.Card.DecisionID}, {Key: "status", Value: out.Card.Status}, {Key: "operator_away", Value: out.OperatorAway}, {Key: "note", Value: note}}, nil
+	case core.SubagentToolActionAppendDecisionContext:
+		card, err := a.exports.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: parentSessionID, RequestID: request.RequestID, DecisionID: action.DecisionID, Append: action.Append})
+		if err != nil {
+			return nil, err
+		}
+		return jsonvalue.Object{{Key: "decision_id", Value: card.DecisionID}, {Key: "status", Value: card.Status}, {Key: "updated_at_ms", Value: card.UpdatedAtMs}}, nil
+	case core.SubagentToolActionWithdrawDecision:
+		out, err := a.exports.WithdrawDecision(ctx, parentSessionID, action.DecisionID)
+		if err != nil {
+			return nil, err
+		}
+		result := jsonvalue.Object{{Key: "decision_id", Value: out.Card.DecisionID}, {Key: "status", Value: out.Status}}
+		if out.Card.ChosenOptionID != "" {
+			result.Set("chosen_option_id", out.Card.ChosenOptionID)
+		}
+		if out.Card.ResponseNote != "" {
+			result.Set("response_note", out.Card.ResponseNote)
+		}
+		if out.Card.ResponseKind != "" {
+			result.Set("response_kind", out.Card.ResponseKind)
+		}
+		return result, nil
 	case core.SubagentToolActionHandback:
 		// The requester is the child itself: only a child's worker serves
 		// this action.

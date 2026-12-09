@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,15 +83,51 @@ type viewerFrameDelta struct {
 	DetailChanged        []string                       `json:"detail_changed"`
 	Interned             map[string]any                 `json:"interned"`
 	ConversationVersions map[string]conversationVersion `json:"conversation_versions,omitempty" serde:"default"`
+	// DecisionCardsChanged: the open cards changed, and a batch of them
+	// follows this delta. A client that holds the cards does not move its
+	// card cursor until the batch ends; without it, the cursor moves with the
+	// delta.
+	DecisionCardsChanged bool `json:"decision_cards_changed,omitempty" serde:"default"`
 }
 
 // viewerFrameResetRequired tells the client to start again from a snapshot
 // (`"kind":"reset_required"`).
 type viewerFrameResetRequired struct{}
 
-func (viewerFrameSnapshot) isViewerFrame()      {}
-func (viewerFrameDelta) isViewerFrame()         {}
-func (viewerFrameResetRequired) isViewerFrame() {}
+// The open Decision Cards are not part of a snapshot or a delta: the
+// collection has no size bound. A client is sent them one frame per card,
+// from decision_cards_reset to decision_cards_synced, then one frame per
+// card that changed or closed.
+
+// viewerFrameDecisionCardsReset starts a full catch-up: the client drops the
+// cards it holds (`"kind":"decision_cards_reset"`).
+type viewerFrameDecisionCardsReset struct{}
+
+// viewerFrameDecisionCardsBatch starts a batch of changes: the client holds
+// its publishing until the synced marker that ends it
+// (`"kind":"decision_cards_batch"`).
+type viewerFrameDecisionCardsBatch struct{}
+
+// viewerFrameDecisionCard is one open card, new or changed
+// (`"kind":"decision_card"`).
+type viewerFrameDecisionCard struct{ Card core.DecisionCard }
+
+// viewerFrameDecisionCardsSynced ends a catch-up
+// (`"kind":"decision_cards_synced"`).
+type viewerFrameDecisionCardsSynced struct{}
+
+// viewerFrameDecisionCardRemoved is a card that is no longer open
+// (`"kind":"decision_card_removed"`).
+type viewerFrameDecisionCardRemoved struct{ DecisionID string }
+
+func (viewerFrameSnapshot) isViewerFrame()            {}
+func (viewerFrameDelta) isViewerFrame()               {}
+func (viewerFrameResetRequired) isViewerFrame()       {}
+func (viewerFrameDecisionCardsReset) isViewerFrame()  {}
+func (viewerFrameDecisionCardsBatch) isViewerFrame()  {}
+func (viewerFrameDecisionCard) isViewerFrame()        {}
+func (viewerFrameDecisionCardsSynced) isViewerFrame() {}
+func (viewerFrameDecisionCardRemoved) isViewerFrame() {}
 
 // viewerDeltaSession is Rust's `(String, Option<Value>)`: a two-element array,
 // the session id and its row, or null when the session is gone.
@@ -182,12 +219,50 @@ func (f viewerFrameDelta) MarshalJSON() ([]byte, error) {
 		}
 		frame.Set("conversation_versions", versions)
 	}
+	if f.DecisionCardsChanged {
+		frame.Set("decision_cards_changed", true)
+	}
 	return frame.MarshalJSON()
 }
 
 // MarshalJSON writes a frame with its `kind` tag.
 func (f viewerFrameResetRequired) MarshalJSON() ([]byte, error) {
 	return []byte(`{"kind":"reset_required"}`), nil
+}
+
+// MarshalJSON writes a frame with its `kind` tag.
+func (viewerFrameDecisionCardsReset) MarshalJSON() ([]byte, error) {
+	return []byte(`{"kind":"decision_cards_reset"}`), nil
+}
+
+// MarshalJSON writes a frame with its `kind` tag.
+func (viewerFrameDecisionCardsBatch) MarshalJSON() ([]byte, error) {
+	return []byte(`{"kind":"decision_cards_batch"}`), nil
+}
+
+// MarshalJSON writes a frame with its `kind` tag.
+func (f viewerFrameDecisionCard) MarshalJSON() ([]byte, error) {
+	card, err := core.SerdeJSON(f.Card)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		Kind string          `json:"kind"`
+		Card json.RawMessage `json:"card"`
+	}{"decision_card", card})
+}
+
+// MarshalJSON writes a frame with its `kind` tag.
+func (viewerFrameDecisionCardsSynced) MarshalJSON() ([]byte, error) {
+	return []byte(`{"kind":"decision_cards_synced"}`), nil
+}
+
+// MarshalJSON writes a frame with its `kind` tag.
+func (f viewerFrameDecisionCardRemoved) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind       string `json:"kind"`
+		DecisionID string `json:"decision_id"`
+	}{"decision_card_removed", f.DecisionID})
 }
 
 // viewerFeed is one client's feed: the capture it last saw, the interned
@@ -199,6 +274,9 @@ type viewerFeed struct {
 	// this client. Transcripts publish on their own watch channel, so they can
 	// move while the runtime cursor stays put.
 	previousConversationVersions map[string]conversationVersion
+	// decisionCardsSent is whether this client has been caught up on the open
+	// Decision Cards; until it has, changes to them mean nothing to it.
+	decisionCardsSent bool
 }
 
 type viewerFeedCapture struct {
@@ -206,8 +284,25 @@ type viewerFeedCapture struct {
 	snapshot *ViewerSnapshot
 }
 
-// encode turns one read into the frames the client needs.
+// encode is write collected: every frame the client needs for one read.
 func (f *viewerFeed) encode(views BrowserViews, reconnect *wiretypes.RuntimeCursor, conversationVersions map[string]conversationVersion) ([]encodedFrame, error) {
+	var frames []encodedFrame
+	err := f.write(views, reconnect, false, conversationVersions, func(frame encodedFrame) bool {
+		frames = append(frames, frame)
+		return true
+	})
+	return frames, err
+}
+
+// write turns one read into the frames the client needs, handing each to
+// emit as soon as it is encoded. The open cards have no size bound, so none
+// is encoded before the one ahead of it has been taken; emit returning false
+// ends the write at once, without encoding what remains.
+//
+// reconnectCardsSynced is whether a client resuming at reconnect has already
+// taken every open card through that cursor: then a retained base is all the
+// cards need, and only what changed since is sent.
+func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCursor, reconnectCardsSynced bool, conversationVersions map[string]conversationVersion, emit func(encodedFrame) bool) error {
 	cursor, current := views.Cursor, views.Current
 	var resumed *viewerFeedCapture
 	if reconnect != nil && views.Base != nil {
@@ -217,47 +312,166 @@ func (f *viewerFeed) encode(views BrowserViews, reconnect *wiretypes.RuntimeCurs
 	f.previous = &viewerFeedCapture{cursor: cursor, snapshot: current}
 	if previous == nil {
 		previous = resumed
+		if resumed != nil && reconnectCardsSynced && resumed.cursor.Incarnation == cursor.Incarnation {
+			f.decisionCardsSent = true
+		}
 	}
 	if previous != nil && previous.cursor.Incarnation == cursor.Incarnation {
 		from, base := previous.cursor, previous.snapshot
 		if len(f.knownInterned) == 0 {
 			keys, err := internedKeysFromSessions(&base.Sessions)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			f.knownInterned = keys
 		}
 		changedVersions := f.takeChangedVersions(conversationVersions)
 		if from.Sequence == cursor.Sequence {
+			if !f.decisionCardsSent {
+				// A client that took its snapshot from the snapshot endpoint
+				// has no cards yet, even with nothing else to send.
+				if more, err := f.writeDecisionCardCatchUp(cursor, current, emit); err != nil || !more {
+					return err
+				}
+			}
 			if len(changedVersions) == 0 {
-				return nil, nil
+				return nil
 			}
 			// Only a transcript moved: wake the client without a runtime row.
-			return f.encodeFrame(cursor, viewerFrameDelta{
+			transcript, err := f.encodeFrame(cursor, viewerFrameDelta{
 				From:                 from,
 				Cursor:               cursor,
 				Metadata:             jsonvalue.Object{},
 				ConversationVersions: changedVersions,
 			})
+			if err != nil {
+				return err
+			}
+			emitAll(transcript, emit)
+			return nil
 		}
-		return f.delta(base, current, from, cursor, changedVersions, conversationVersions)
+		cardsChanged := f.decisionCardsSent && !base.DecisionCards.Equal(current.DecisionCards, DecisionCardWireEqual)
+		frames, reset, err := f.delta(base, current, from, cursor, changedVersions, conversationVersions, cardsChanged)
+		if err != nil {
+			return err
+		}
+		if reset {
+			// The client starts over, so it is not caught up until the
+			// whole deck has been sent.
+			f.decisionCardsSent = false
+		}
+		if !emitAll(frames, emit) {
+			return nil
+		}
+		if !f.decisionCardsSent {
+			_, err = f.writeDecisionCardCatchUp(cursor, current, emit)
+		} else {
+			_, err = f.writeDecisionCardDelta(cursor, base, current, emit)
+		}
+		return err
 	}
 
 	body, err := wireSnapshot(current, &cursor, core.EpochMillis())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	known, err := internedKeysOf(body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	f.knownInterned = known
 	f.previousConversationVersions = maps.Clone(conversationVersions)
 	frame, err := f.snapshotFrame(cursor, body, conversationVersions)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return []encodedFrame{frame}, nil
+	if !emit(frame) {
+		return nil
+	}
+	_, err = f.writeDecisionCardCatchUp(cursor, current, emit)
+	return err
+}
+
+// emitAll hands frames to emit in order; false once emit has refused one.
+func emitAll(frames []encodedFrame, emit func(encodedFrame) bool) bool {
+	for _, frame := range frames {
+		if !emit(frame) {
+			return false
+		}
+	}
+	return true
+}
+
+// emitViewerFrame encodes one frame and hands it to emit; false once emit has
+// refused it.
+func emitViewerFrame(cursor wiretypes.RuntimeCursor, frame viewerFrame, emit func(encodedFrame) bool) (bool, error) {
+	data, err := frame.MarshalJSON()
+	if err != nil {
+		return false, err
+	}
+	return emit(encodedFrame{id: cursorText(cursor), data: string(data)}), nil
+}
+
+// writeDecisionCardCatchUp sends every open card, newest first, between a
+// reset and a synced marker. The client counts as caught up only once the
+// synced marker has been taken; false means emit stopped before that.
+func (f *viewerFeed) writeDecisionCardCatchUp(cursor wiretypes.RuntimeCursor, current *ViewerSnapshot, emit func(encodedFrame) bool) (bool, error) {
+	if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardsReset{}, emit); err != nil || !more {
+		return false, err
+	}
+	for _, card := range core.SortedDecisionCards(current.DecisionCards) {
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCard{Card: card}, emit); err != nil || !more {
+			return false, err
+		}
+	}
+	if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardsSynced{}, emit); err != nil || !more {
+		return false, err
+	}
+	f.decisionCardsSent = true
+	return true, nil
+}
+
+// writeDecisionCardDelta sends the cards that changed or closed between two
+// publications, as one batch from a batch marker to a synced marker, so a
+// client catching up on many publishes once: changed cards newest first, then
+// closed ones by ID. Nothing is sent when no card changed.
+func (f *viewerFeed) writeDecisionCardDelta(cursor wiretypes.RuntimeCursor, previous, current *ViewerSnapshot, emit func(encodedFrame) bool) (bool, error) {
+	var changed []*core.DecisionCard
+	var removed []string
+	for id, card := range previous.DecisionCards.Changes(current.DecisionCards, DecisionCardWireEqual) {
+		if card == nil {
+			removed = append(removed, id)
+		} else {
+			changed = append(changed, card)
+		}
+	}
+	if len(changed) == 0 && len(removed) == 0 {
+		return true, nil
+	}
+	slices.SortFunc(changed, func(a, b *core.DecisionCard) int { return core.CompareDecisionCards(*a, *b) })
+	slices.Sort(removed)
+	if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardsBatch{}, emit); err != nil || !more {
+		return false, err
+	}
+	for _, card := range changed {
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCard{Card: *card}, emit); err != nil || !more {
+			return false, err
+		}
+	}
+	for _, id := range removed {
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardRemoved{DecisionID: id}, emit); err != nil || !more {
+			return false, err
+		}
+	}
+	return emitViewerFrame(cursor, viewerFrameDecisionCardsSynced{}, emit)
+}
+
+// DecisionCardWireEqual is whether two cards serialize alike: the same to
+// every client.
+func DecisionCardWireEqual(a, b *core.DecisionCard) bool {
+	left, leftErr := core.SerdeJSON(a)
+	right, rightErr := core.SerdeJSON(b)
+	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
 // internedKeysOf is the keys of a snapshot body's interned table.
@@ -303,11 +517,12 @@ func (f *viewerFeed) delta(
 	previous, current *ViewerSnapshot,
 	from, cursor wiretypes.RuntimeCursor,
 	changedVersions, allVersions map[string]conversationVersion,
-) ([]encodedFrame, error) {
+	cardsChanged bool,
+) ([]encodedFrame, bool, error) {
 	now := core.EpochMillis()
 	metadata, err := changedMetadata(previous, current, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var sessions []viewerDeltaSession
 	var detailChanged []string
@@ -325,13 +540,13 @@ func (f *viewerFeed) delta(
 		}
 		projected, err := WireRowOf(nextRow)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		unchanged := false
 		if previousRow != nil {
 			before, err := WireRowOf(previousRow)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			unchanged = before.Row.Equal(projected.Row)
 		}
@@ -363,36 +578,37 @@ func (f *viewerFeed) delta(
 		DetailChanged:        detailChanged,
 		Interned:             interned,
 		ConversationVersions: changedVersions,
+		DecisionCardsChanged: cardsChanged,
 	}
 	data, err := delta.MarshalJSON()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(data) <= maxDeltaBytes {
-		return []encodedFrame{{id: cursorText(cursor), data: string(data)}}, nil
+		return []encodedFrame{{id: cursorText(cursor), data: string(data)}}, false, nil
 	}
 
 	body, err := wireSnapshot(current, &cursor, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	known, err := internedKeysOf(body)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f.knownInterned = known
 	reset, err := viewerFrameResetRequired{}.MarshalJSON()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The caller emits reset_required then this replacement snapshot. It uses
 	// the same event id so EventSource resumes from this boundary.
 	resetFrame := encodedFrame{id: cursorText(cursor), data: string(reset)}
 	snapshotFrame, err := f.snapshotFrame(cursor, body, allVersions)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return []encodedFrame{resetFrame, snapshotFrame}, nil
+	return []encodedFrame{resetFrame, snapshotFrame}, true, nil
 }
 
 func (f *viewerFeed) snapshotFrame(cursor wiretypes.RuntimeCursor, body jsonvalue.Object, conversationVersions map[string]conversationVersion) (encodedFrame, error) {
