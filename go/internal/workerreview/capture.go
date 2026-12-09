@@ -610,34 +610,48 @@ func CommitLandedOnRemoteDefault(runner checkpoint.GitCommandRunner, root, revis
 	return commitExcludedFromCapture(runner, root, *resolved, capture)
 }
 
-// commitExcludedFromCapture prevents clearing declined findings when a capture
-// still covers commit (or an ancestor of it), such as re-reviewing HEAD right
-// after pushing it to the default branch when capture falls back to the
-// session-start base.
+// commitExcludedFromCapture prevents clearing declined findings when capture
+// includes any commit shared with commit's history outside its already-excluded
+// baseline (for example re-reviewing HEAD, an ancestor, or a merged sibling
+// branch right after landing when capture falls back to the session-start
+// base). Every shared commit in the DAG lies at or below a maximal common
+// ancestor returned by `git merge-base --all`.
 func commitExcludedFromCapture(runner checkpoint.GitCommandRunner, root, commit string, capture PushCapture) (bool, error) {
-	if base := capture.Base.BaseCommit(); base != nil {
-		inBase, err := isAncestor(runner, root, commit, *base)
-		if err != nil || inBase {
-			return inBase, err
-		}
-	}
-	if capture.Delta.PushReviewWarning == nil {
-		for _, merged := range capture.Delta.MergedIn {
-			inMerged, err := isAncestor(runner, root, commit, merged)
-			if err != nil || inMerged {
-				return inMerged, err
-			}
-		}
-	}
-	inHead, err := isAncestor(runner, root, commit, capture.HeadCommit)
-	if err != nil || inHead {
-		return false, err
-	}
-	headInCommit, err := isAncestor(runner, root, capture.HeadCommit, commit)
+	output, err := captureRun(runner, root, []string{"merge-base", "--all", commit, capture.HeadCommit})
 	if err != nil {
 		return false, err
 	}
-	return !headInCommit, nil
+	switch output.Status {
+	case 0:
+	case 1:
+		return true, nil
+	default:
+		return false, fmt.Errorf("find shared commits: %s", captureLossy(output.Stderr))
+	}
+	var excluded []string
+	if base := capture.Base.BaseCommit(); base != nil {
+		excluded = append(excluded, *base)
+	}
+	if capture.Delta.PushReviewWarning == nil {
+		excluded = append(excluded, capture.Delta.MergedIn...)
+	}
+	for _, shared := range strings.Fields(string(output.Stdout)) {
+		covered := false
+		for _, boundary := range excluded {
+			inBoundary, err := isAncestor(runner, root, shared, boundary)
+			if err != nil {
+				return false, err
+			}
+			if inBoundary {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func treeOf(runner checkpoint.GitCommandRunner, root, commit string) (string, error) {

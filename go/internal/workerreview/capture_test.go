@@ -1599,6 +1599,31 @@ func TestCommitLandedOnRemoteDefaultTracksDirectAndMergedPushes(t *testing.T) {
 	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature, nextOnFeature); err != nil || !ok {
 		t.Fatalf("a merged commit excluded on its own branch resets: %v %v", ok, err)
 	}
+	// A sibling commit B sharing commit `earlier` with `landed` (both already on
+	// origin/main) must not reset when capture falls back to `start` before
+	// `earlier`, because the diff still includes `earlier`.
+	testsGit(root, "checkout", "-qb", "sibling", earlier)
+	if err := os.WriteFile(filepath.Join(root, "sibling.txt"), []byte("sibling\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "add", "sibling.txt")
+	testsGit(root, "commit", "-qm", "sibling")
+	sibling := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-q", "main")
+	testsGit(root, "merge", "-q", "--no-ff", "-m", "merge sibling", "sibling")
+	testsGit(root, "push", "-q", "origin", "main")
+	testsGit(root, "checkout", "-q", sibling)
+	siblingCapture := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, siblingCapture); err != nil || ok {
+		t.Fatalf("a merged sibling sharing commits after base must not reset: %v %v", ok, err)
+	}
+	// Adding a new commit on top of sibling advances the base to sibling
+	// (which contains `earlier`), so the next capture resets cleanly.
+	pushTestCommit(t, root, "after sibling")
+	afterSibling := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, afterSibling); err != nil || !ok {
+		t.Fatalf("a new commit past the merged sibling resets: %v %v", ok, err)
+	}
 }
 
 func TestCommitLandedOnRemoteDefaultIgnoresFeatureBranchPushes(t *testing.T) {
