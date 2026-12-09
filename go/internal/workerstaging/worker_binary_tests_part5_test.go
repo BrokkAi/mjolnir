@@ -1174,7 +1174,9 @@ func TestALocalContainerMbxIsCopiedCheckedAndOnlyThenPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := filepath.Join(mbxSessionWorkerRoot, "mbx"); installed != want {
+	// Rust compares the two as paths, component by component: the target's
+	// path keeps its `/` on a Windows controller, where Join writes `\`.
+	if want := filepath.Join(mbxSessionWorkerRoot, "mbx"); core.ComparePaths(installed, want) != 0 {
 		t.Fatalf("installed %s, want %s", installed, want)
 	}
 	lines := recorder.lines()
