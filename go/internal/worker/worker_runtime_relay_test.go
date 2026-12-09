@@ -5436,7 +5436,9 @@ func runtimeRelayConnectWhileRunning[T any](t *testing.T, root string, daemon *c
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
-		stream, err := net.Dial("unix", filepath.Join(root, "control.sock"))
+		// ConnectUnixStream shortens a path past sun_path, which a long test
+		// name under t.TempDir() reaches.
+		stream, err := core.ConnectUnixStream(filepath.Join(root, "control.sock"))
 		if err == nil {
 			return stream
 		}

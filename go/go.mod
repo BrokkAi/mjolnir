@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbletea/v2 v2.1.2
-	github.com/BrokkAi/acp-go v0.15.0
+	github.com/BrokkAi/acp-go v0.15.1
 	github.com/BurntSushi/toml v1.6.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.4.0
 	github.com/andybalholm/brotli v1.3.0

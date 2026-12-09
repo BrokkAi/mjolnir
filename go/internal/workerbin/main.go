@@ -674,23 +674,19 @@ func Main() int {
 	return 0
 }
 
-// workerBlockingGrace is how long the worker's exit waits for blocking work
-// to finish, both for guarded awaits and then for the rest. It is the grace
-// the Go port's other commands give runtime shutdown (runtimeShutdownGrace in
-// internal/cli). Rust's plain runtime drop waits without a bound; a blocking
-// call stuck in the kernel would then hold the root lock, and keep the next
-// worker out, for as long as it stays stuck.
-const workerBlockingGrace = 5 * time.Second
+// workerAwaitGrace is how long the worker's exit waits for guarded awaits
+// (core.BlockOn calls) to return before the runtime shuts down; it is the
+// grace internal/cli gives every command (runtimeShutdownGrace).
+const workerAwaitGrace = 5 * time.Second
 
 // shutdownWorkerRuntime joins the blocking work this process started through
-// core.SpawnBlocking (Rust: dropping the Tokio runtime) so none of it runs
-// once the root is released. Work still running when the grace ends is left
-// behind and named in the log.
+// core.SpawnBlocking (Rust: dropping the Tokio runtime, which waits for it
+// without a bound) so none of it runs once the root is released. A write or
+// fsync still running would otherwise race a successor that takes the root.
 func shutdownWorkerRuntime() {
-	report := core.Shutdown(core.CurrentRuntime(), core.BlockingWorkAwaitFor{Limit: workerBlockingGrace}, workerBlockingGrace)
-	if report != (core.ShutdownReport{}) {
-		slog.Warn("the worker exited leaving blocking work unfinished",
-			"awaits_left", report.AwaitsLeft, "blocking_left", report.BlockingLeft)
+	report := core.Shutdown(core.CurrentRuntime(), core.BlockingWorkAwait{}, workerAwaitGrace)
+	if report.AwaitsLeft > 0 {
+		slog.Warn("the worker's runtime shut down with blocking awaits still running", "awaits_left", report.AwaitsLeft)
 	}
 }
 

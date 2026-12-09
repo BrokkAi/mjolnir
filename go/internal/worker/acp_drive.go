@@ -809,21 +809,39 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		return nil, deniedEscalationPreface(riskLevel, rationale),
 			&guardianEscalation{reviewID: reviewID, toolCallID: string(request.ToolCall.ToolCallID)}, false, nil
 	}
-	// acp-go writes the answer after this handler returns, so unlike Rust a
-	// failed write is not seen here: the review is recorded once its answer
-	// is decided.
+	// The answer is written inside the settle, as Rust's responder.respond
+	// is, and the review is recorded only if the write succeeded: a peer that
+	// never received the allow must not have it remembered. A failed write
+	// leaves the slot unused.
 	var result schema.RequestPermissionResponse
 	ticket.settle(func(withdrawn bool) {
 		withdrawn = withdrawn || ctx.Err() != nil
+		result = response
 		if withdrawn {
-			journal.Release()
 			result = cancelledPermissionResponse()
+		}
+		answered := respondToRequest(ctx, result)
+		if withdrawn || answered != nil {
+			journal.Release()
 			return
 		}
-		result = response
 		d.guardian.recordSettledReview(review, journal)
 	})
 	return result, "", nil, true, nil
+}
+
+// respondToRequest writes value as the answer to the request ctx belongs to
+// and returns why the peer's transport did not take it (Rust:
+// responder.respond(value)). acp-go then ignores the handler's own return, so
+// a caller that acts only on a delivered answer uses this, not the return. A
+// context that belongs to no request (a direct call) has no write to fail:
+// the handler's return is the answer, and only the context's end counts.
+func respondToRequest(ctx context.Context, value any) error {
+	responder := acp.ResponderFrom(ctx)
+	if responder == nil {
+		return ctx.Err()
+	}
+	return responder.Respond(value, nil)
 }
 
 // planReview shows a plan permission request as a plan review and answers
@@ -912,11 +930,15 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 		}
 		answer = cancelledPermissionResponse()
 	}
+	// Written before the handoff is told, so completion reports whether the
+	// peer's transport took the answer (Rust: responder.respond(..).is_ok()).
+	delivered := respondToRequest(ctx, answer)
 	if handoffCompletion != nil {
-		// The answer is written as this handler returns; a connection that
-		// already ended cannot deliver it.
-		handoffCompletion <- ctx.Err() == nil
+		handoffCompletion <- delivered == nil
 		close(handoffCompletion)
+	}
+	if delivered != nil {
+		slog.Debug("plan permission response was not delivered", "id", id, "error", delivered)
 	}
 	return answer, nil
 }
