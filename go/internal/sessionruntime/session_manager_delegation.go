@@ -150,6 +150,9 @@ type delegationMailbox struct {
 	current        map[string]delegationCurrent
 	pending        map[string]*DelegationObservation
 	ready          []string
+	// closed is set by the sender side's Close: the feed has ended (Rust
+	// drops the last sender), so once ready drains the reader sees it closed.
+	closed bool
 }
 
 // delegationCurrent is the latest generation and observation per session.
@@ -192,6 +195,16 @@ type DelegationPublisher struct {
 // already holds a wake, which covers this one.
 func (s DelegationSender) wakeReader() {
 	_ = s.wake.TrySend(struct{}{})
+}
+
+// Close ends the feed, as dropping the last Rust sender does: the reader
+// takes what is queued, then sees the feed closed. Closing again does
+// nothing.
+func (s DelegationSender) Close() {
+	s.mailbox.mu.Lock()
+	s.mailbox.closed = true
+	s.mailbox.mu.Unlock()
+	s.wakeReader()
 }
 
 func (s DelegationSender) Register(session string) *DelegationPublisher {
@@ -259,7 +272,11 @@ func (u *DelegationUpdates) Recv(ctx context.Context) (sessionID string, observa
 			u.mailbox.mu.Unlock()
 			return id, value, true
 		}
+		closed := u.mailbox.closed
 		u.mailbox.mu.Unlock()
+		if closed {
+			return "", nil, false
+		}
 		if _, woken := u.wake.Recv(ctx); !woken {
 			return "", nil, false
 		}

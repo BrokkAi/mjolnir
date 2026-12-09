@@ -301,6 +301,11 @@ func (m *sessionManager) close() {
 	m.waiters = nil
 	m.shutdown.Drop()
 	m.wake.Close()
+	// The manager owns the delegation sender (Rust moves it in): its end,
+	// with the actors' publishers already gone, closes the feed.
+	if m.updates.Delegation != nil {
+		m.updates.Delegation.Close()
+	}
 }
 
 // dropStartingEvent is Rust dropping a launch message unanswered: its reply

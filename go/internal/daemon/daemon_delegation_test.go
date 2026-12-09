@@ -1432,6 +1432,33 @@ func TestAChangeWhileAFollowUpIsBeingSentIsJudgedWithoutWaitingForAnother(t *tes
 	})
 }
 
+// Rust's loop bails when the manager's sender drops and `updates.recv()`
+// returns None; the coordinator must stop with that error, not run on.
+func TestTheCoordinatorStopsWithAnErrorWhenTheObservationFeedCloses(t *testing.T) {
+	if !isolatedHeldTest(t, "delegation-feed-closed") {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		held := newHeldChildWith(t, "feed closed", false, false)
+		feed, updates := sessionruntime.DelegationChannel()
+		stop, cancelStop := context.WithCancel(t.Context())
+		defer cancelStop()
+		_, task := spawnWithQuotaSourceReader(held.state, held.manager.control, *updates, stop,
+			func(controller.Controller) []accounts.QuotaRefreshRequest { return nil })
+		publisher := feed.Register("child")
+		publisher.Close()
+		feed.Close()
+		joined, err := task.Join(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if joined.Err == nil || joined.Err.Error() != "delegation observation feed stopped" {
+			t.Fatalf("coordinator result = %v, want the observation feed stopped error", joined.Err)
+		}
+	})
+}
+
 // nextSubmit is `TestRemoteManager::next_submit`: the next command the daemon
 // submits, left unanswered so a test decides when it is acknowledged.
 func (m *testRemoteManager) nextSubmit() pendingSubmission {

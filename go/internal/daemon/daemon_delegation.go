@@ -597,7 +597,12 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 		case <-cancellation.Done():
 			return loop.stop()
 		case <-updates.Ready():
-			if id, observation, ok := updates.TryRecv(); ok {
+			id, observation, ok, closed := updates.TryRecv()
+			if closed {
+				_ = loop.stop()
+				return errors.New("delegation observation feed stopped")
+			}
+			if ok {
 				loop.observed(id, observation)
 			}
 		case <-loop.executed.Ready():
