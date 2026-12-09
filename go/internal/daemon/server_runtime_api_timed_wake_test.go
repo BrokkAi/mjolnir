@@ -97,8 +97,10 @@ func TestAnExpiredDeliveryLeavesABusyChildRunningAndIsReportedBesideItsRealState
 		delivered.connectedAfter = time.Now().Add(3 * time.Hour)
 		started := time.Now()
 		expired := sendMessageFixture(t, busy, "follow-up", core.EpochMillis(), "also run X")
-		if !expired.IsError || !strings.Contains(expired.Message, "within 30 minutes") || time.Since(started) < 30*time.Minute || len(deliveredPromptFixture(delivered)) != 0 {
-			t.Fatalf("expired = %#v, elapsed = %s", expired, time.Since(started))
+		elapsed := time.Since(started)
+		// The disconnected-worker retry polls at most once per startPoll interval.
+		if !expired.IsError || !strings.Contains(expired.Message, "within 30 minutes") || elapsed < 30*time.Minute || elapsed > 30*time.Minute+startPoll || len(deliveredPromptFixture(delivered)) != 0 {
+			t.Fatalf("expired = %#v, elapsed = %s", expired, elapsed)
 		}
 		parent := continuationTestView("parent-1", false)
 		parent.Snapshot.SubagentCompletions = core.NewSharedSnapshot([]core.SubagentCompletion{core.SubagentCompletionFrom(&expired)})
