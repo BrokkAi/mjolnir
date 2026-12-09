@@ -280,6 +280,12 @@ pub struct AdvancedConfig {
     /// disables automatic AFK.
     #[serde(skip_serializing_if = "is_zero")]
     pub auto_afk_minutes: u32,
+    /// Which build of Mjolnir this computer should run. `None` keeps the
+    /// installed one. The startup update check is the only reader: it
+    /// installs the other build of the newest release when this differs from
+    /// the running build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementation: Option<Implementation>,
 }
 
 impl Default for AdvancedConfig {
@@ -291,7 +297,53 @@ impl Default for AdvancedConfig {
             tool_output: ToolOutput::default(),
             tool_output_lines: DEFAULT_TOOL_OUTPUT_LINES,
             auto_afk_minutes: 0,
+            implementation: None,
         }
+    }
+}
+
+/// The two builds of Mjolnir. Both read the same configuration and store
+/// and speak the same protocols, so either can take over from the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Implementation {
+    Rust,
+    Go,
+}
+
+impl Implementation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Go => "Go",
+        }
+    }
+
+    /// The build the configuration at `path` asks for, read on its own so a
+    /// mistake elsewhere in the file cannot stop the startup update check.
+    /// A missing file asks for nothing.
+    pub fn load_preference(path: &std::path::Path) -> anyhow::Result<Option<Self>> {
+        use anyhow::Context;
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Preference {
+            advanced: Advanced,
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Advanced {
+            implementation: Option<Implementation>,
+        }
+        let contents = match std::fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("read {}", path.display()));
+            }
+        };
+        let preference: Preference = toml::from_str(&contents)
+            .with_context(|| format!("read advanced.implementation from {}", path.display()))?;
+        Ok(preference.advanced.implementation)
     }
 }
 

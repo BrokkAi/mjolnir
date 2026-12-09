@@ -66,17 +66,14 @@ type ShutdownState struct {
 	notifyOnce sync.Once
 	// notify is closed when shutdown is signalled.
 	notify chan struct{}
-	mu     sync.Mutex
-	// inFlight counts guarded BlockOn calls; drained is closed and replaced
-	// whenever it returns to zero.
-	inFlight int
-	drained  chan struct{}
+	// inFlight counts guarded BlockOn calls.
+	inFlight workCount
 }
 
 // NewShutdownState is a state with no shutdown signalled and nothing in
 // flight.
 func NewShutdownState() *ShutdownState {
-	return &ShutdownState{notify: make(chan struct{}), drained: make(chan struct{})}
+	return &ShutdownState{notify: make(chan struct{})}
 }
 
 // runtimeShutdown is the process's one shutdown state (Rust's SHUTDOWN).
@@ -105,8 +102,9 @@ func (s *ShutdownState) signalledChan() <-chan struct{} { return s.notify }
 // or refused.
 var errRuntimeShuttingDown = errors.New("runtime is shutting down")
 
-// IsRuntimeShuttingDown reports whether err is the error of a BlockOn or a
-// spawned off-worker task that shutdown cancelled or refused.
+// IsRuntimeShuttingDown reports whether err is the error of a BlockOn, a
+// spawned off-worker task or blocking work that shutdown cancelled or
+// refused.
 func IsRuntimeShuttingDown(err error) bool {
 	return errors.Is(err, errRuntimeShuttingDown)
 }
@@ -188,39 +186,28 @@ func (s *ShutdownState) ShutdownWith(runtime *Runtime, work BlockingWork, grace 
 	var report ShutdownReport
 	s.signalled.Store(true)
 	s.notifyOnce.Do(func() { close(s.notify) })
-	deadline := time.Now().Add(grace)
-	for {
-		s.mu.Lock()
-		inFlight, drained := s.inFlight, s.drained
-		s.mu.Unlock()
-		if inFlight == 0 {
-			break
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			slog.Warn("shutting the runtime down with blocking awaits still running", "in_flight", inFlight)
-			break
-		}
-		timer := time.NewTimer(remaining)
-		select {
-		case <-drained:
-			timer.Stop()
-		case <-timer.C:
-		}
+	drained, stopDrainWait := s.inFlight.whenIdle()
+	timer := time.NewTimer(grace)
+	select {
+	case <-drained:
+	case <-timer.C:
 	}
-	s.mu.Lock()
-	report.AwaitsLeft = s.inFlight
-	s.mu.Unlock()
+	timer.Stop()
+	stopDrainWait()
+	report.AwaitsLeft = s.inFlight.running()
+	if report.AwaitsLeft > 0 {
+		slog.Warn("shutting the runtime down with blocking awaits still running", "in_flight", report.AwaitsLeft)
+	}
+	// The runtime shuts down here, as Rust's runtime drop does: from now on
+	// no blocking work starts, so the count waited on below can only fall.
+	runtime.blocking.closeAdmission()
 	switch work := work.(type) {
 	case BlockingWorkAwait:
-		runtime.blocking.Wait()
+		finished, _ := runtime.blocking.whenIdle()
+		<-finished
 	case BlockingWorkAbandon:
 	case BlockingWorkAwaitFor:
-		finished := make(chan struct{})
-		go func() {
-			runtime.blocking.Wait()
-			close(finished)
-		}()
+		finished, stop := runtime.blocking.whenIdle()
 		timer := time.NewTimer(work.Limit)
 		select {
 		case <-finished:
@@ -229,6 +216,7 @@ func (s *ShutdownState) ShutdownWith(runtime *Runtime, work BlockingWork, grace 
 			// A wait that used the whole limit left work running.
 			report.BlockingLeft = true
 		}
+		stop()
 	}
 	return report
 }
@@ -239,20 +227,101 @@ type inFlightGuard struct {
 }
 
 func registerInFlight(state *ShutdownState) inFlightGuard {
-	state.mu.Lock()
-	state.inFlight++
-	state.mu.Unlock()
+	state.inFlight.add()
 	return inFlightGuard{state: state}
 }
 
 // release is the guard's Drop.
-func (g inFlightGuard) release() {
-	g.state.mu.Lock()
-	defer g.state.mu.Unlock()
-	g.state.inFlight--
-	if g.state.inFlight == 0 {
-		close(g.state.drained)
-		g.state.drained = make(chan struct{})
+func (g inFlightGuard) release() { g.state.inFlight.done() }
+
+// workCount counts running work and tells waiters when none is left.
+//
+// It replaces sync.WaitGroup and a shared "drained" channel, because the
+// counts it backs are process-wide and are touched from inside and outside
+// testing/synctest bubbles in one test binary. A WaitGroup whose Add first ran
+// in a bubble stays tied to that bubble, so the next Add from anywhere else is
+// a fatal error; a channel made in a bubble cannot be closed or received from
+// outside it. A mutex has no bubble, and each waiter makes the channel it
+// waits on, so a wait inside a bubble is durably blocked on a channel of its
+// own bubble (the rule async.WatchCell follows). A waiter is woken by
+// whichever goroutine finishes the last piece of work, so a wait inside a
+// bubble must only cover work started in that same bubble.
+type workCount struct {
+	mu    sync.Mutex
+	count int
+	// closed refuses tryAdd from closeAdmission on, so the count can only
+	// fall.
+	closed bool
+	// idle holds the channels of waiters, each made by its waiter and closed
+	// when the count next returns to zero.
+	idle map[chan struct{}]struct{}
+}
+
+func (c *workCount) add() {
+	c.mu.Lock()
+	c.count++
+	c.mu.Unlock()
+}
+
+// tryAdd counts one more piece of work, or refuses it once closeAdmission
+// has run.
+func (c *workCount) tryAdd() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.count++
+	return true
+}
+
+// closeAdmission makes every later tryAdd refuse.
+func (c *workCount) closeAdmission() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+}
+
+func (c *workCount) done() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.count--
+	if c.count < 0 {
+		panic("core: workCount went below zero")
+	}
+	if c.count > 0 {
+		return
+	}
+	for waiter := range c.idle {
+		close(waiter)
+	}
+	c.idle = nil
+}
+
+func (c *workCount) running() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count
+}
+
+// whenIdle is a channel, made by the caller, closed once nothing is running
+// (at once if nothing is now); stop withdraws it from a wait that gives up.
+func (c *workCount) whenIdle() (idle <-chan struct{}, stop func()) {
+	waiter := make(chan struct{})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.count == 0 {
+		close(waiter)
+		return waiter, func() {}
+	}
+	if c.idle == nil {
+		c.idle = map[chan struct{}]struct{}{}
+	}
+	c.idle[waiter] = struct{}{}
+	return waiter, func() {
+		c.mu.Lock()
+		delete(c.idle, waiter)
+		c.mu.Unlock()
 	}
 }
 
@@ -266,8 +335,19 @@ func BlockOn[T any](future func(ctx context.Context) T) (T, error) {
 // Runtime stands in for the tokio runtime Rust shuts down: it owns the
 // blocking work started through SpawnBlocking, so shutdown can wait for it,
 // leave it, or wait a bounded time.
+//
+// The runtime alone decides whether blocking work may start, under the lock
+// that counts it, as tokio's blocking pool does under its lock: once
+// shutdown has closed admission, new work is refused, as tokio cancels a
+// spawn_blocking task scheduled after its shutdown began. Unlike a tokio
+// task, a goroutine is not cancelled when the runtime shuts down, so one that
+// outlived its owner can hand over blocking work at any moment. Admitted,
+// that work would start while the process exits and could keep the count
+// shutdown waits on from falling. A daemon capacity probe handed work over
+// this way on exit and, while the count was a sync.WaitGroup, panicked the
+// daemon (#1902).
 type Runtime struct {
-	blocking sync.WaitGroup
+	blocking workCount
 }
 
 func NewRuntime() *Runtime { return &Runtime{} }
@@ -317,7 +397,7 @@ func Spawn[T any](future func() T) *JoinHandle[T] {
 }
 
 // SpawnBlocking runs blocking work on the current runtime, as
-// `tokio::task::spawn_blocking` does.
+// `tokio::task::spawn_blocking` does, refusing it as SpawnBlockingOn does.
 func SpawnBlocking[T any](work func() T) *JoinHandle[T] {
 	return SpawnBlockingOn(currentRuntime, work)
 }
@@ -351,23 +431,36 @@ func TrackBlockingWork[T any](ctx context.Context, tracker BlockingWorkTracker, 
 // TrackBlockingWork the work is counted by that tracker until it returns.
 func SpawnBlockingIn[T any](ctx context.Context, work func() T) *JoinHandle[T] {
 	owner, _ := ctx.Value(blockingOwnerKey{}).(BlockingWorkTracker)
-	if owner == nil {
-		return SpawnBlocking(work)
-	}
-	owner.Add(1)
-	return SpawnBlocking(func() T {
-		defer owner.Done()
-		return work()
-	})
+	return spawnBlockingOn(currentRuntime, owner, work)
 }
 
 // SpawnBlockingOn runs blocking work owned by runtime (Rust's
-// `runtime.spawn_blocking`).
+// `runtime.spawn_blocking`). Once runtime has begun shutting down the work
+// does not start, and the handle reports "runtime is shutting down".
 func SpawnBlockingOn[T any](runtime *Runtime, work func() T) *JoinHandle[T] {
+	return spawnBlockingOn(runtime, nil, work)
+}
+
+// spawnBlockingOn is SpawnBlockingOn with the work also counted by owner,
+// when there is one, from before it starts until it returns. Work the
+// runtime refuses never runs, so owner never counts it.
+func spawnBlockingOn[T any](runtime *Runtime, owner BlockingWorkTracker, work func() T) *JoinHandle[T] {
 	handle := newJoinHandle[T]()
-	runtime.blocking.Add(1)
+	if !runtime.blocking.tryAdd() {
+		handle.err = errRuntimeShuttingDown
+		close(handle.done)
+		return handle
+	}
+	if owner != nil {
+		owner.Add(1)
+		counted := work
+		work = func() T {
+			defer owner.Done()
+			return counted()
+		}
+	}
 	go func() {
-		defer runtime.blocking.Done()
+		defer runtime.blocking.done()
 		handle.run(work)
 	}()
 	return handle

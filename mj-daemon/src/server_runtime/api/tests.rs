@@ -1694,6 +1694,7 @@ async fn startup_configuration_retries_under_the_same_command_id() {
                 "model",
                 "gpt-5-codex",
                 false,
+                false,
             )
             .await
             .unwrap(),
