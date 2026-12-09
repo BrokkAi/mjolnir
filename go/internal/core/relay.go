@@ -1201,15 +1201,27 @@ func relayVariant[T any, I any](strict bool) func(json.RawMessage) (I, error) {
 
 // relayRequiredVariant is relayVariant(true) that also refuses a body missing
 // a required field, as serde does for every field that is not an Option: a
-// field is required unless it is a pointer or tagged omitempty.
+// field is required unless it is a pointer or tagged omitempty. It reads the
+// body once.
 func relayRequiredVariant[T any, I any]() func(json.RawMessage) (I, error) {
-	decode := relayVariant[T, I](true)
 	return func(body json.RawMessage) (I, error) {
-		if err := relayRequireFields(body, reflect.TypeFor[T]()); err != nil {
+		var value T
+		if trimmed := bytes.TrimSpace(body); len(trimmed) == 0 || string(trimmed) == "null" {
+			if len(serdejson.Of(reflect.TypeFor[T]()).Required) > 0 {
+				var zero I
+				return zero, missingField("params")
+			}
+			return any(value).(I), nil
+		}
+		if _, err := serdejson.Check(body, reflect.TypeFor[T](), serdejson.Options{Deny: true}); err != nil {
 			var zero I
 			return zero, err
 		}
-		return decode(body)
+		if err := json.Unmarshal(body, &value); err != nil {
+			var zero I
+			return zero, err
+		}
+		return any(value).(I), nil
 	}
 }
 

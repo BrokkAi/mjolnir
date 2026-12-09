@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 type fixtureInner struct {
@@ -61,6 +63,15 @@ func TestCheckWording(t *testing.T) {
 		{"unknown field not denied", `{` + valid + `,"zzz":1}`, Options{}},
 		{"unknown member comes before missing field", `{"zzz":1}`, Options{Deny: true}},
 		{"first unknown in input order", `{` + valid + `,"yyy":1,"aaa":2}`, Options{Deny: true}},
+		{"trailing comma", `{"name":"n",}`, Options{}},
+		{"non-string key", `{1:2}`, Options{}},
+		{"missing colon", `{"name" "n"}`, Options{}},
+		{"truncated string", `{"name":"n`, Options{}},
+		{"truncated container", `{"items":["a"`, Options{}},
+		{"bad value", `{"name":tru}`, Options{}},
+		{"empty object", ` { } `, Options{}},
+		{"escapes and unicode key", `{` + valid + `,"na\u006de":"q\"\\","x\"":1}`, Options{}},
+		{"repeated member keeps last", `{` + valid + `,"count":null,"count":2}`, Options{RejectNull: true}},
 		{"case mismatch is unknown", `{` + valid + `,"NAME":"x"}`, Options{Deny: true}},
 	}
 	var out strings.Builder
@@ -98,5 +109,29 @@ func TestCheckWording(t *testing.T) {
 	}
 	if string(want) != out.String() {
 		t.Fatalf("wording changed (MJ_UPDATE_GOLDEN=1 to accept)\n--- want\n%s--- got\n%s", want, out.String())
+	}
+}
+
+// TestReadObjectDoesNotCopyValues keeps a large member's value a subslice of
+// the input, as a relay body carrying a base64 attachment needs.
+func TestReadObjectDoesNotCopyValues(t *testing.T) {
+	payload := strings.Repeat("A", 2<<20)
+	data := []byte(`{"name":"` + payload + `","count":1,"items":[],"any":null,"shared":"s"}`)
+	members, err := Check(data, reflect.TypeFor[fixture](), Options{Deny: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := members["name"]
+	if len(value) != len(payload)+2 || unsafe.SliceData(value) != &data[len(`{"name":`)] {
+		t.Fatalf("name is not a subslice of the input")
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := Check(data, reflect.TypeFor[fixture](), Options{Deny: true}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 64<<10 {
+		t.Fatalf("Check allocated %d bytes for a %d byte body", grew, len(data))
 	}
 }

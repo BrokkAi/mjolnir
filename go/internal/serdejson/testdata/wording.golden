@@ -22,6 +22,15 @@ unknown field allowed as extra: <nil>
 unknown field not denied: <nil>
 unknown member comes before missing field: unknown field `zzz`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
 first unknown in input order: unknown field `yyy`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
+trailing comma: invalid character '}' looking for beginning of object key string
+non-string key: invalid character '1' looking for beginning of object key string
+missing colon: invalid character '"' after object key
+truncated string: unexpected EOF
+truncated container: unexpected EOF
+bad value: invalid character '}' in literal true (expecting 'e')
+empty object: missing field `shared`
+escapes and unicode key: <nil>
+repeated member keeps last: <nil>
 case mismatch is unknown: unknown field `NAME`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
 RequireFields [a] on {"b":1}: missing field `a`
 RequireFields [a b] on {"b":1}: missing field `a`
