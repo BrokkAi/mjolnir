@@ -174,7 +174,15 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 				}
 			}
 			if err != nil {
-				if isConsoleClosed(err) {
+				// A read that fails once teardown has closed the console is
+				// the expected end; the same failure earlier is not.
+				tearingDown := false
+				select {
+				case <-draining:
+					tearingDown = true
+				default:
+				}
+				if isConsoleClosed(err, tearingDown) {
 					err = nil
 				}
 				forwardErr = err
@@ -233,10 +241,13 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 	}
 }
 
-// isConsoleClosed is whether a read failed because the pseudo console closed:
-// ReadFile reports a closed ConPTY pipe as a broken pipe or end of file, and
-// a closed handle as os.ErrClosed, not only io.EOF.
-func isConsoleClosed(err error) bool {
+// isConsoleClosed is whether a read failed because the pseudo console
+// closed: ReadFile reports a closed ConPTY pipe as a broken pipe or end of
+// file, and a closed handle as os.ErrClosed, not only io.EOF. A read racing
+// the close of its handle can instead find it invalid, which only teardown
+// (tearingDown) makes an expected end.
+func isConsoleClosed(err error, tearingDown bool) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) ||
-		errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_HANDLE_EOF)
+		errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_HANDLE_EOF) ||
+		(tearingDown && errors.Is(err, windows.ERROR_INVALID_HANDLE))
 }

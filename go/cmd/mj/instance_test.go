@@ -38,6 +38,12 @@ func isolatedCommand(t testing.TB, root string, args ...string) *exec.Cmd {
 	return command
 }
 
+// withinOrSame is whether path is dir or inside it, by whole path components:
+// `instances/dev-other` is not inside `instances/dev`.
+func withinOrSame(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+"/")
+}
+
 // underInstance is whether a discovered path is the instance tree itself, one
 // of its ancestors (created as parents by MkdirAll), or something inside it.
 // Anything else under `mjolnir/` is state that leaked out of the instance.
@@ -47,7 +53,7 @@ func underInstance(path, instance string) bool {
 		return true
 	}
 	expected := "instances/" + instance
-	return strings.HasPrefix(rest, expected) || strings.HasPrefix(expected, rest)
+	return withinOrSame(rest, expected) || withinOrSame(expected, rest)
 }
 
 func allPaths(root string) []string {
@@ -83,7 +89,10 @@ func requireStoppedDaemonLookup(t *testing.T, stdout, instance string) {
 func requireInstanceState(t *testing.T, root, instance string) {
 	t.Helper()
 	paths := allPaths(root)
-	if !slices.ContainsFunc(paths, func(path string) bool { return strings.Contains(path, "instances/"+instance+"/logs") }) {
+	if !slices.ContainsFunc(paths, func(path string) bool {
+		_, rest, found := strings.Cut(path, "mjolnir/")
+		return found && withinOrSame(rest, "instances/"+instance+"/logs")
+	}) {
 		t.Fatalf("no instance log directory was created; found: %v", paths)
 	}
 	for _, path := range paths {

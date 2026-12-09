@@ -55,12 +55,21 @@ func startGroup(t testing.TB, command *exec.Cmd) *groupChild {
 	return group
 }
 
+// killGroup kills what is left of the group and reaps its leader. The group
+// is signalled even when the leader has already exited: a child it started
+// (git-upload-pack under git daemon, a hook's process) stays in the group and
+// must not outlive the test. A group with no member left is already gone,
+// which TerminateProcessGroup counts as success.
 func (g *groupChild) killGroup() {
-	if g.tryWait() == nil {
-		core.TerminateProcessGroup(int(g.id()), syscall.SIGKILL)
-	}
+	core.TerminateProcessGroup(int(g.id()), syscall.SIGKILL)
 	<-g.done
 }
+
+// noSSHConfig keeps the host's ~/.ssh/config out of an ssh the fixture runs:
+// OpenSSH reads the per-user file from the account's home directory, not
+// from $HOME, so a `Host *` rule (User, ProxyJump, ProxyCommand) of whoever
+// runs the tests would otherwise apply.
+var noSSHConfig = []string{"-F", "/dev/null"}
 
 type sshd struct {
 	*groupChild
@@ -259,13 +268,13 @@ func (w *world) migrationWithPaths(destination string, extra []string, hook stri
 	if hook != "" {
 		hookEnv = fmt.Sprintf(" MJ_CHAOS_ISOLATED=1 MJ_TEST_HOOK=%s MJ_TEST_HOOK_DIR=%s", hook, filepath.Join(w.b.path(), "hooks"))
 	}
-	for _, arg := range []string{
+	for _, arg := range append(slices.Clone(noSSHConfig), []string{
 		"-i", w.sshd.key,
 		"-p", strconv.Itoa(w.sshd.port),
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "UserKnownHostsFile=" + w.sshd.knownHosts,
 		"-o", fmt.Sprintf("SetEnv=HOME=%s SESSIONWIKI_DATA=%s MJ_DAEMON_OWNER_PID=%d%s", w.b.path(), w.wikiDir(true), os.Getpid(), hookEnv),
-	} {
+	}...) {
 		command.Args = append(command.Args, "--ssh-arg", arg)
 	}
 	command.Args = append(command.Args, extra...)
@@ -430,7 +439,7 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 	mustWrite(t, filepath.Join(ec2, "known_hosts"), []byte("known hosts fixture"), 0o666)
 	identity := marshalString(t, filepath.Join(ec2, "key"))
 	knownHostsArg := marshalString(t, "UserKnownHostsFile="+filepath.Join(ec2, "known_hosts"))
-	mustWrite(t, filepath.Join(w.a.path(), "config/config.toml"), []byte(fmt.Sprintf("version = 1\n[phone]\nenabled = false\n[github]\nsession_token_path = '~/secrets/token'\n[profiles.personal]\nkind = 'codex'\nhome = '~/personal-profile'\n[machines.ec2-box]\nkind = 'ssh'\nhost = 'ec2-box.invalid'\nidentity_file = %s\nextra_args = ['-o', %s]\n", identity, knownHostsArg)), 0o666)
+	mustWrite(t, filepath.Join(w.a.path(), "config/config.toml"), []byte(fmt.Sprintf("version = 1\n[phone]\nenabled = false\n[github]\nsession_token_path = '~/secrets/token'\n[profiles.personal]\nkind = 'codex'\nhome = '~/personal-profile'\n[machines.ec2-box]\nkind = 'ssh'\nhost = 'ec2-box.invalid'\nidentity_file = %s\nextra_args = ['-F', '/dev/null', '-o', %s]\n", identity, knownHostsArg)), 0o666)
 	success(t, w.endpoint(false))
 	seedRichStore(t, w)
 	instanceIdentity, err := os.ReadFile(filepath.Join(w.a.path(), "data/instance-identity"))
@@ -446,11 +455,12 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 		t.Fatal(err)
 	}
 	knownHosts := "--source-ssh-arg=UserKnownHostsFile=" + filepath.Join(w.a.path(), "config/ec2/fixture/known_hosts")
+	noConfig := []string{"--source-ssh-arg=-F", "--source-ssh-arg=/dev/null"}
 	destinationEntries := readDirNames(t, w.b.path())
 	logDir := filepath.Join(w.a.path(), "data/logs")
 	logsBefore := readDirNames(t, logDir)
 	slices.Sort(logsBefore)
-	dry := w.migrate("--dry-run", "--include-history", "--source-ssh-arg=-o", knownHosts)
+	dry := w.migrate(append([]string{"--dry-run", "--include-history", "--source-ssh-arg=-o", knownHosts}, noConfig...)...)
 	success(t, dry)
 	stderr := string(dry.Stderr)
 	if !strings.Contains(stderr, "Skipping preflight SSH probe for machine ec2-box") {
@@ -474,7 +484,7 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 		t.Fatalf("destination entries = %v, want %v", entriesAfter, destinationEntries)
 	}
 	success(t, w.endpoint(false))
-	migration := w.migrate("--include-history", "--source-ssh-arg=-o", knownHosts)
+	migration := w.migrate(append([]string{"--include-history", "--source-ssh-arg=-o", knownHosts}, noConfig...)...)
 	success(t, migration)
 	if !strings.Contains(string(migration.Stderr), "Skipping preflight SSH probe for machine ec2-box") {
 		t.Fatal(string(migration.Stderr))
@@ -1119,10 +1129,10 @@ func TestDryRunSourceProbeKeepsDestinationUntouched(t *testing.T) {
 		filepath.Join(w.b.path(), "receive-mj"),
 		"--dest-data-dir", filepath.Join(w.b.path(), "data"),
 		"--dest-config-dir", filepath.Join(w.b.path(), "config"))
-	for _, arg := range []string{"-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts} {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+knownHosts) {
 		command.Args = append(command.Args, "--ssh-arg", arg)
 	}
-	for _, arg := range []string{"-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile=" + knownHosts} {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+knownHosts) {
 		command.Args = append(command.Args, "--source-ssh-arg", arg)
 	}
 	success(t, run(t, command))
@@ -1138,10 +1148,10 @@ func TestDryRunSourceProbeKeepsDestinationUntouched(t *testing.T) {
 		filepath.Join(w.b.path(), "receive-mj"),
 		"--dest-data-dir", filepath.Join(w.b.path(), "data"),
 		"--dest-config-dir", filepath.Join(w.b.path(), "config"))
-	for _, arg := range []string{"-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile=" + knownHosts} {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+knownHosts) {
 		command.Args = append(command.Args, "--ssh-arg", arg)
 	}
-	for _, arg := range []string{"-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"} {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null") {
 		command.Args = append(command.Args, "--source-ssh-arg", arg)
 	}
 	success(t, run(t, command))
@@ -1258,7 +1268,7 @@ func TestLocalEngineAppearingDuringPresyncRequiresEngineProbe(t *testing.T) {
 	logPath := filepath.Join(w.a.path(), "new-engine.log")
 	command := w.migrationWithSource("127.0.0.1", nil, "", false)
 	command.Args = append(command.Args, "--source-host", "127.0.0.1")
-	for _, arg := range []string{"-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile=" + w.sshd.knownHosts} {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+w.sshd.knownHosts) {
 		command.Args = append(command.Args, "--source-ssh-arg", arg)
 	}
 	migration := startMigration(t, withHook(command, "migrate_after_phase1", hooks), logPath)
@@ -1341,7 +1351,7 @@ func TestUnavailableAwsIngressCheckWarnsAndContinues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contents = append(contents, "\n[machines.blocked]\nkind = 'ssh'\nhost = 'blocked.invalid'\n"...)
+	contents = append(contents, "\n[machines.blocked]\nkind = 'ssh'\nhost = 'blocked.invalid'\nextra_args = ['-F', '/dev/null']\n"...)
 	mustWrite(t, config, contents, 0o666)
 	output = run(t, migration())
 	if output.Status.Success() {
@@ -1375,7 +1385,7 @@ func TestThirdHostsWithoutCopiedCredentialsAreStillProbed(t *testing.T) {
 	mustMkdirAll(t, filepath.Dir(knownHosts))
 	mustWrite(t, knownHosts, []byte("known hosts fixture"), 0o666)
 	knownArg := marshalString(t, "-oUserKnownHostsFile="+knownHosts)
-	mustWrite(t, filepath.Join(w.a.path(), "config/config.toml"), []byte(fmt.Sprintf("version = 1\n[phone]\nenabled = false\n[machines.copied]\nkind = 'ssh'\nhost = 'copied.invalid'\nidentity_file = %s\n[machines.arg-key]\nkind = 'ssh'\nhost = 'arg-key.invalid'\nextra_args = ['-i', '~/arg-key']\n[machines.known-only]\nkind = 'ssh'\nhost = 'known-only.invalid'\nextra_args = [%s]\n[machines.ambient]\nkind = 'ssh'\nhost = 'ambient.invalid'\n", identity, knownArg)), 0o666)
+	mustWrite(t, filepath.Join(w.a.path(), "config/config.toml"), []byte(fmt.Sprintf("version = 1\n[phone]\nenabled = false\n[machines.copied]\nkind = 'ssh'\nhost = 'copied.invalid'\nidentity_file = %s\n[machines.arg-key]\nkind = 'ssh'\nhost = 'arg-key.invalid'\nextra_args = ['-i', '~/arg-key']\n[machines.known-only]\nkind = 'ssh'\nhost = 'known-only.invalid'\nextra_args = [%s]\n[machines.ambient]\nkind = 'ssh'\nhost = 'ambient.invalid'\nextra_args = ['-F', '/dev/null']\n", identity, knownArg)), 0o666)
 	success(t, w.endpoint(false))
 	output := w.migrate("--dry-run")
 	if output.Status.Success() {
@@ -1401,7 +1411,7 @@ func TestThirdHostsWithoutCopiedCredentialsAreStillProbed(t *testing.T) {
 func TestConfiguredDestinationSshToSelfIsProbedInPreflight(t *testing.T) {
 	w := newWorld(t)
 	writeConfig := func(withIdentity bool) {
-		extraArgs := []string{}
+		extraArgs := slices.Clone(noSSHConfig)
 		if withIdentity {
 			extraArgs = append(extraArgs, "-i", w.sshd.key)
 		}

@@ -133,8 +133,11 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"%s\"; exit 0; fi\ntarget=\"$HOME/.gemini\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in --gemini-dir) shift; target=\"$1\" ;; esac\n  shift\ndone\nmkdir -p \"$target/antigravity-cli\"\nprintf profile-account > \"$target/antigravity-cli/antigravity-oauth-token\"\n", core.AntigravityVersion)
 	installFakeManagedAntigravity(t, root, script)
 	writeExecutable(t, filepath.Join(tools, "agy"), script)
+	// The stand-in records that it ran, so a refusal that happened only after
+	// login invoked the CLI cannot pass.
+	dshInvoked := filepath.Join(root, "dsh-invoked")
 	core.InstallFakeCommand(tools, "dsh",
-		"#!/bin/sh\necho \"dsh should never be invoked by login\" >&2\nexit 99\n")
+		fmt.Sprintf("#!/bin/sh\n: > '%s'\necho \"dsh should never be invoked by login\" >&2\nexit 99\n", dshInvoked))
 
 	for _, kind := range core.HarnessKindAll {
 		// A harness that keeps its login outside its home has no login per
@@ -153,6 +156,19 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		if kind == core.HarnessKindDsh || kind == core.HarnessKindMcode {
 			if output.Status.Success() {
 				t.Fatal("API-key harness login should refuse without invoking its CLI")
+			}
+			// The refusal names the key the profile authenticates with.
+			apiKey, ok := kind.APIKeyVariable()
+			if !ok {
+				t.Fatalf("%s has no API key variable", kind.ID())
+			}
+			for _, expected := range []string{apiKey, "has no interactive login"} {
+				if !strings.Contains(string(output.Stderr), expected) {
+					t.Fatalf("%s login refusal lacks %q: %s", kind.ID(), expected, output.Stderr)
+				}
+			}
+			if exists(dshInvoked) {
+				t.Fatalf("%s login invoked the dsh CLI before refusing", kind.ID())
 			}
 			continue
 		}
