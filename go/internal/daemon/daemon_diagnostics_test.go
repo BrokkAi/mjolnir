@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -39,7 +40,7 @@ type diagnosticsObserved struct {
 func TestDiagnosticsReportAStalledRuntimeBeforeItCanRunAgain(t *testing.T) {
 	observed := &progress{started: time.Now()}
 	observed.serving.Store(notServing)
-	reports := core.NewUnbounded[diagnosticsObserved]()
+	reports := async.NewUnbounded[diagnosticsObserved]()
 	reportedStall := false
 	stopping := make(chan struct{})
 	finished := make(chan struct{})
@@ -144,7 +145,7 @@ func TestDiagnosticsReportAStalledRuntimeBeforeItCanRunAgain(t *testing.T) {
 // Hard-won: #1263: a starved process made the first stall sample show the runtime stalled too.
 // Hard-won: #1478: startup recovery can precede the serving-only stall.
 func TestDiagnosticsDistinguishAStuckServingLoopFromARunningRuntime(t *testing.T) {
-	reports := core.NewUnbounded[report]()
+	reports := async.NewUnbounded[report]()
 	// Report every stalled sample, so a sample taken while the whole test
 	// process was starved (both clocks stale, which is a correct report)
 	// is followed by later ones.

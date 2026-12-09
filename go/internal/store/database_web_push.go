@@ -14,8 +14,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func PushSubscribe(subscription Subscription) error {
@@ -134,7 +134,7 @@ func pushUnsubscribeWith(db Queryer, endpoint string) error {
 // AlertEventsSince reads a consistent durable frontier and only the events
 // this client needs. No retention cap: a cursor may resume after any length
 // of disconnection.
-func AlertEventsSince(after *uint64) (uint64, []client.AlertEvent, error) {
+func AlertEventsSince(after *uint64) (uint64, []wiretypes.AlertEvent, error) {
 	db, err := openReader(DatabasePath())
 	if err != nil {
 		return 0, nil, err
@@ -143,7 +143,7 @@ func AlertEventsSince(after *uint64) (uint64, []client.AlertEvent, error) {
 	return alertEventsSinceWith(db.Connection, after)
 }
 
-func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []client.AlertEvent, error) {
+func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []wiretypes.AlertEvent, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, nil, err
@@ -157,7 +157,7 @@ func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []client.Alert
 	if after != nil {
 		lower = *after
 	}
-	events := []client.AlertEvent{}
+	events := []wiretypes.AlertEvent{}
 	err = func() error {
 		rows, err := tx.Query("SELECT sequence,destination,session_title,text,kind,identity FROM alert_events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence",
 			lower, high)
@@ -166,7 +166,7 @@ func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []client.Alert
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var event client.AlertEvent
+			var event wiretypes.AlertEvent
 			var kind string
 			if err := rows.Scan(&event.Sequence, &event.Destination, &event.SessionTitle, &event.Text, &kind, &event.Identity); err != nil {
 				return err
@@ -196,7 +196,7 @@ type NotificationReconcile struct {
 
 // ReconcileNotifications is Rust's notification_reconcile, renamed because
 // the result type takes the name. Nil when a drain refused the observation.
-func ReconcileNotifications(runtime *client.RuntimeProjection) (*NotificationReconcile, error) {
+func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*NotificationReconcile, error) {
 	// The blocking owner holds admission from queueing through commit. A
 	// drain refuses this disposable observation; the next daemon rebuilds
 	// it.
@@ -233,7 +233,7 @@ func ReconcileNotifications(runtime *client.RuntimeProjection) (*NotificationRec
 }
 
 // PushReady claims the due deliveries, and the next deadline if any.
-func PushReady(runtime *client.RuntimeProjection) ([]PushDelivery, *int64, error) {
+func PushReady(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, error) {
 	type ready struct {
 		due  []PushDelivery
 		next *int64
@@ -248,7 +248,7 @@ func PushReady(runtime *client.RuntimeProjection) ([]PushDelivery, *int64, error
 // PushReconcile reconciles the authoritative card snapshot and admits its
 // sends in one transaction. Presence controls delivery and never changes
 // entry identity. It also reports whether the alert events changed.
-func PushReconcile(runtime *client.RuntimeProjection) ([]PushDelivery, *int64, bool, error) {
+func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, bool, error) {
 	type reconciled struct {
 		due     []PushDelivery
 		next    *int64
@@ -272,7 +272,7 @@ func PushReconcile(runtime *client.RuntimeProjection) ([]PushDelivery, *int64, b
 	return result.due, result.next, result.changed, err
 }
 
-func pushReconcileWith(db *Connection, runtime *client.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
+func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
 	entries, present := CardEntries(runtime)
 	automatic := runtime.Metadata.OperatorPresence.Away && present
 	tx, err := db.Begin()
@@ -304,7 +304,7 @@ func pushReconcileWith(db *Connection, runtime *client.RuntimeProjection, now in
 	return due, next, nil
 }
 
-func pushObserveIn(tx *sql.Tx, runtime *client.RuntimeProjection, entries map[string]PushEntry, now int64) (bool, error) {
+func pushObserveIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, now int64) (bool, error) {
 	complete := true
 	// The cutover baseline applies even to devices enrolled later. An absent
 	// card map cannot consume it, and a locator still in flight has no
@@ -441,7 +441,7 @@ const readyPush = `WITH ranked AS (
 
 // pushClaimIn admits the due sends. A nil entries is a snapshot without a
 // card map.
-func pushClaimIn(tx *sql.Tx, runtime *client.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, error) {
+func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, error) {
 	if automatic {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity)
              SELECT d.endpoint,e.identity FROM push_entries e CROSS JOIN push_devices d
@@ -540,7 +540,7 @@ func pushClaimIn(tx *sql.Tx, runtime *client.RuntimeProjection, entries map[stri
 }
 
 // pushTranscriptItems is the items of a transcript tail in tail order.
-func pushTranscriptItems(tail *client.SessionTail) []core.TranscriptItem {
+func pushTranscriptItems(tail *wiretypes.SessionTail) []core.TranscriptItem {
 	if tail == nil {
 		return nil
 	}
@@ -553,7 +553,7 @@ func pushTranscriptItems(tail *client.SessionTail) []core.TranscriptItem {
 	return items
 }
 
-func pushEntryText(db Queryer, runtime *client.RuntimeProjection, entry *PushEntry) (*string, error) {
+func pushEntryText(db Queryer, runtime *wiretypes.RuntimeProjection, entry *PushEntry) (*string, error) {
 	if entry.Text != nil {
 		text := *entry.Text
 		return &text, nil

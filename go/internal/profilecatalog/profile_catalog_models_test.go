@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -123,7 +124,7 @@ func TestAModelsAllowListFiltersTheSnapshotAndReadsUntilTheConfigChanges(t *test
 func TestAdmissionFollowsAReplacedPendingMuseOwner(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		probes := newCalls()
-		starts := core.NewUnbounded[string]()
+		starts := async.NewUnbounded[string]()
 		release := newGate(false)
 		catalog := withProbe(shutdown, gatedProbe(probes, starts, release))
 		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}, {ID: "p", Kind: core.HarnessKindMuse}})
@@ -246,7 +247,7 @@ func TestADisabledMuseProfileGetsAFreshOwnerOnRequest(t *testing.T) {
 // Hard-won: a2afafcb3: a pending read applied its starting allowlist.
 func TestAPendingDiscoveryUsesTheCurrentModelsSetting(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
-		started := core.NewUnbounded[struct{}]()
+		started := async.NewUnbounded[struct{}]()
 		release := newGate(false)
 		catalog := withProbe(shutdown, func(id string) ProbeRun {
 			return func(ctx context.Context) (core.ProfileConfig, error) {

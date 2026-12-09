@@ -10,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TerminalBytes is one chunk of a terminal stream (axum's `Bytes`).
@@ -50,7 +51,7 @@ func streamsRoutes() *Router {
 // TerminalStreams are the operations that stream: runtime changes, recovery
 // adoption and the login terminal.
 type TerminalStreams interface {
-	TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (client.RuntimeFrame, error)
+	TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (wiretypes.RuntimeFrame, error)
 	TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, shutdown context.Context, upgradeGate *core.Gate) TerminalStream
 	// TerminalOpenLogin answers the terminal id and its output stream.
 	TerminalOpenLogin(request client.LoginTerminalRequest, shutdown context.Context) (string, TerminalStream, error)
@@ -67,7 +68,7 @@ func runtimeChanges(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	frame, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.RuntimeFrame, error) {
+	frame, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (wiretypes.RuntimeFrame, error) {
 		return backend.TerminalRuntimeChanges(ctx, request)
 	})
 	if err != nil {

@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -79,8 +79,8 @@ func TestMirrorHandoffFailureKeepsReceiptsUntilProjectionRestoreCommits(t *testi
 	}
 
 	projection := core.MaterializedSessionEmpty(id)
-	build := core.SpawnBlocking(func() sessionruntime.Result[core.MaterializedSession] {
-		return sessionruntime.Result[core.MaterializedSession]{Value: projection}
+	build := core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
+		return async.Result[core.MaterializedSession]{Value: projection}
 	})
 	mailbox := &struct {
 		V0 core.CanonicalMailbox

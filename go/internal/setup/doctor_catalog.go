@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -35,7 +36,7 @@ type CatalogsNotChecked struct {
 // Per profile id: the advertised catalogue, or why this profile's could
 // not be read.
 type CatalogsRead struct {
-	Value map[string]Result[core.ProfileConfig]
+	Value map[string]async.Result[core.ProfileConfig]
 }
 
 func (CatalogsNotChecked) isCatalogs() {}

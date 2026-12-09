@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -90,7 +91,7 @@ func TestReviewCleanupPreservesStoppedReviewersAndRemovesOtherFinishedReviewers(
 		}
 
 		state := testRuntimeStateLoadingTheStore(t)
-		environment := &ControllerEnvironment{runtimeField: new(sessionruntime.OnceLock[*RuntimeState])}
+		environment := &ControllerEnvironment{runtimeField: new(async.OnceLock[*RuntimeState])}
 		environment.runtimeField.Set(state)
 		relations, err := environment.ReviewerChildren()
 		if err != nil {

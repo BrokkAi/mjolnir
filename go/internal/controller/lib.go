@@ -12,9 +12,8 @@
 // core). The same holds for what `controller.rs` re-exports
 // (`cache_host`, `mbx`, `worker_binary`, `github_app`, `readiness`, ...).
 //
-// Go-only support for the Rust lock and notification idioms is in
-// runtime_support.go; channels, one-shots, watches and join sets come from
-// sessionruntime and core. The Rust `#[cfg(test)]` modules are not ported
-// here (see the unit report); the `test_support` and `test_fixtures` modules
+// Go-only support for the Rust lock, notification, channel, one-shot,
+// watch and join-set idioms is in package async. The Rust `#[cfg(test)]`
+// modules are not ported here (see the unit report); the `test_support` and `test_fixtures` modules
 // that mj-daemon's tests reach through the `test-support` feature are.
 package controller

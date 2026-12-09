@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -99,11 +100,11 @@ type board struct {
 	// changes. generationMu makes each advance one read-modify-write (Rust:
 	// watch::Sender::send_modify).
 	generationMu sync.Mutex
-	generation   *core.Watch[uint64]
+	generation   *async.WatchCell[uint64]
 }
 
 func newBoard() *board {
-	return &board{hosts: map[string]*hostEntry{}, generation: core.NewWatch[uint64](0)}
+	return &board{hosts: map[string]*hostEntry{}, generation: async.NewWatchCell[uint64](0)}
 }
 
 func (b *board) changed() {
@@ -350,7 +351,7 @@ func ViewsSnapshot() core.SharedSnapshot[[]core.TargetStorageView] {
 
 // Subscribe is the board's generation, which changes whenever a
 // filesystem's verdict or free space changes.
-func Subscribe() *core.Watch[uint64] {
+func Subscribe() *async.WatchCell[uint64] {
 	return currentBoard().generation
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // apiParentRecord is `parent_record`: a running Mjolnir-delegating session of
@@ -315,7 +316,7 @@ func TestForcedRefreshUsesTheNewDefaultForTheAllowlist(t *testing.T) {
 // projection.
 type listingExports struct {
 	ExportRuntime
-	projection client.RuntimeProjection
+	projection wiretypes.RuntimeProjection
 }
 
 func (e listingExports) SessionRecord(id string) (core.SessionRecord, bool) {
@@ -344,11 +345,11 @@ func (listingExports) StartupStatus(context.Context, string) (sessionruntime.Sta
 	return nil, nil
 }
 
-func (e listingExports) RuntimeProjection() (client.RuntimeProjection, bool, error) {
+func (e listingExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
 	return e.projection, true, nil
 }
 
-func runListing(t *testing.T, projection client.RuntimeProjection, action core.SubagentToolAction) core.SubagentToolResult {
+func runListing(t *testing.T, projection wiretypes.RuntimeProjection, action core.SubagentToolAction) core.SubagentToolResult {
 	t.Helper()
 	// The Rust fixture gives the parent a connected view with an empty queue;
 	// here the parent has no actor, and the listing reads the mailbox alone.
@@ -365,7 +366,7 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 	size := func(cpus uint64, gib uint64) core.HostContainerSize {
 		return core.HostContainerSize{Cpus: cpus, MemoryBytes: gib << 30}
 	}
-	var projection client.RuntimeProjection
+	var projection wiretypes.RuntimeProjection
 	config := core.DefaultConfig()
 	nitro, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"ssh-nitro","host":"ec2-host","user":"ec2-user","cpus":"16","memory":"32g"}`))
 	if err != nil {
@@ -407,7 +408,7 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 	sampledAt := core.EpochSeconds() - 14
 	cpuPercent, cpuMax := uint8(38), uint8(74)
 	cpuAverage := 31.5
-	hostCapacities := []client.RuntimeHostCapacity{{
+	hostCapacities := []wiretypes.RuntimeHostCapacity{{
 		Reading: core.HostCapacityRow{
 			StorageWarning:        nil,
 			ID:                    "host",
@@ -439,7 +440,7 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 		},
 	}}
 	projection.Metadata.HostCapacities = core.NewSharedSnapshot(hostCapacities)
-	projection.Metadata.ContainerCapacities = core.NewSharedSnapshot(map[string]client.RuntimeContainerCapacity{
+	projection.Metadata.ContainerCapacities = core.NewSharedSnapshot(map[string]wiretypes.RuntimeContainerCapacity{
 		"host": {
 			TargetIDs: []string{"nitro"},
 			Capacity: core.HostContainerCapacity{

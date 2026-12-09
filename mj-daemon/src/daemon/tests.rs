@@ -17712,6 +17712,224 @@ async fn startup_retry_exhaustion_preserves_uncertain_command_identity() {
     state.cancel_and_join_startup_prompts().await.unwrap();
 }
 
+// Hard-won: #1895: a lost acknowledgement on a required startup setting failed its whole startup group.
+#[tokio::test]
+async fn startup_configuration_with_a_lost_acknowledgement_settles_from_the_worker_result() {
+    const NAME: &str =
+        "startup_configuration_with_a_lost_acknowledgement_settles_from_the_worker_result";
+    let Some(_writer) = startup_prompt_test_store(NAME) else {
+        return;
+    };
+    use mj_core::relay::{RELAY_EVENT_GENESIS_DIGEST, RelayCommandOutcome};
+    use mj_transcript::projection::{apply_committed_projection_event, project_relay_event};
+    const COMMAND: &str = "api-test-model";
+    let mut manager = TestRemoteManager::new().await;
+    let state = test_runtime_state_with_manager(&manager);
+    insert_starting_session(&state, "");
+    let mut ready = ready_startup_view();
+    let option: agent_client_protocol::v1::schema::SessionConfigOption =
+        serde_json::from_value(serde_json::json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "model-a",
+            "options": [{"value": "model-a", "name": "model-a"}],
+        }))
+        .unwrap();
+    ready.snapshot.as_mut().unwrap().operational.config_options = vec![option].into();
+    manager
+        .publisher
+        .publish("session-1".into(), ready.clone())
+        .await
+        .unwrap();
+    state
+        .queue_api_followup(
+            "session-1",
+            "api-test".into(),
+            crate::server::api::StartFollowup {
+                model: Some("model-a".into()),
+                effort: None,
+                fast_mode: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The first round's setting is accepted and then the connection drops
+    // before its result arrives; every later acknowledgement is lost, past the
+    // retry budget. Each round resubmits the step's own command id, and the
+    // group stays undecided.
+    for attempt in 0..=super::state::STARTUP_STEP_ATTEMPTS {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), manager.requests.recv())
+                .await
+                .expect("the startup setting is retried")
+                .unwrap()
+            {
+                RemoteSessionRequest::Sync { reply, .. } => reply.send(Ok(())).unwrap(),
+                RemoteSessionRequest::Submit {
+                    command_id,
+                    command,
+                    reply,
+                    ..
+                } => {
+                    assert_eq!(command_id, COMMAND);
+                    assert_eq!(
+                        command,
+                        RelayCommand::SetConfig {
+                            key: "model".into(),
+                            value: "model-a".into(),
+                        }
+                    );
+                    if attempt == 0 {
+                        let mut dropped = ready.clone();
+                        dropped.error =
+                            Some(ViewError::Unreachable("relay proxy disconnected".into()));
+                        manager
+                            .publisher
+                            .publish("session-1".into(), dropped)
+                            .await
+                            .unwrap();
+                        reply.send(Ok(41)).unwrap();
+                        wait_for_startup_pause(&state).await;
+                        manager
+                            .publisher
+                            .publish("session-1".into(), ready.clone())
+                            .await
+                            .unwrap();
+                    } else {
+                        reply
+                            .send(Err(unconfirmed("the acknowledgement was lost")))
+                            .unwrap();
+                    }
+                    break;
+                }
+                _ => panic!("unexpected worker request"),
+            }
+        }
+        let rows = mj_controller::database::load_latest_startup_group("session-1").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            matches!(rows[0].phase.as_str(), "pending" | "delivering"),
+            "an unknown outcome failed the group: {:?}",
+            rows[0]
+        );
+    }
+    // The worker had applied the setting; its receipt reaches the store only
+    // now, through the same projection a live sync uses.
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "test").unwrap();
+    let accepted = relay.handle(mj_core::relay::RelayRequestEnvelope {
+        request_id: "configure".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: mj_core::relay::RelayRequest::Submit {
+            command_id: COMMAND.into(),
+            command: RelayCommand::SetConfig {
+                key: "model".into(),
+                value: "model-a".into(),
+            },
+        },
+    });
+    assert!(
+        matches!(accepted.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+        "{accepted:?}"
+    );
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .record_command_completed(COMMAND, RelayCommandOutcome::Configured)
+        .unwrap();
+    let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+    mj_controller::database::apply_projection_page(
+        "session-1",
+        mj_controller::database::read_projection_generation("session-1").unwrap(),
+        move |page| {
+            let mut current = mj_core::state::MaterializedSession::empty("session-1");
+            for event in events {
+                let mutation = project_relay_event(&current, &event)?.mutation;
+                page.apply(
+                    event.ordinal,
+                    &event.previous_digest,
+                    &event.digest,
+                    &mutation,
+                )?;
+                apply_committed_projection_event(&mut current, &event, mutation)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    // The next round settles from that result without submitting again.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if mj_controller::database::load_latest_startup_group("session-1")
+                .unwrap()
+                .iter()
+                .all(|step| step.phase == "done")
+            {
+                break;
+            }
+            tokio::select! {
+                request = manager.requests.recv() => match request.unwrap() {
+                    RemoteSessionRequest::Sync { reply, .. } => reply.send(Ok(())).unwrap(),
+                    RemoteSessionRequest::Submit { command_id, .. } => {
+                        panic!("{command_id} was resubmitted after the worker applied it")
+                    }
+                    _ => panic!("unexpected worker request"),
+                },
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+    })
+    .await
+    .expect("the worker's result settles the startup setting");
+    // A refusal is the worker's own answer, so it still fails the group.
+    state
+        .queue_api_followup(
+            "session-1",
+            "api-refused".into(),
+            crate::server::api::StartFollowup {
+                model: Some("model-a".into()),
+                effort: None,
+                fast_mode: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), manager.requests.recv())
+            .await
+            .expect("the refused follow-up is submitted")
+            .unwrap()
+        {
+            RemoteSessionRequest::Sync { reply, .. } => reply.send(Ok(())).unwrap(),
+            RemoteSessionRequest::Submit {
+                command_id, reply, ..
+            } => {
+                assert_eq!(command_id, "api-refused-model");
+                reply
+                    .send(Err(refused("model-a is not available")))
+                    .unwrap();
+                break;
+            }
+            _ => panic!("unexpected worker request"),
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while mj_controller::database::load_latest_startup_group("session-1")
+            .unwrap()
+            .iter()
+            .any(|step| step.phase != "failed")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a refused startup setting fails its group");
+    state.cancel_and_join_startup_prompts().await.unwrap();
+}
+
 // Hard-won: 8c1ac6387: a failed Move notice held the lifecycle result indefinitely.
 #[tokio::test]
 async fn startup_without_move_origin_ignores_historical_failed_move_after_resume() {

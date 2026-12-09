@@ -30,6 +30,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -215,7 +216,7 @@ type preparationControlServer struct {
 	conn   *net.UnixConn
 }
 
-func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
+func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *async.WatchCell[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
 	t.Helper()
 	runtime := defaultConnectionRuntime()
 	runtime.preparation = preparation
@@ -352,7 +353,7 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 			temp := t.TempDir()
 			relay := preparationTestRelay(t, temp)
 			wake := newDispatchWakeChannel()
-			preparation := core.NewWatch(preparationSnapshot{})
+			preparation := async.NewWatchCell(preparationSnapshot{})
 			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
 			server.request(t, "hello", preparationHello())
 			for _, submitted := range []struct {
@@ -495,7 +496,7 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 			temp := t.TempDir()
 			relay := preparationTestRelay(t, temp)
 			wake := newDispatchWakeChannel()
-			preparation := core.NewWatch(preparationSnapshot{})
+			preparation := async.NewWatchCell(preparationSnapshot{})
 			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
 			server.request(t, "hello", preparationHello())
 			if mode == "barrier" {
@@ -616,7 +617,7 @@ func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) 
 		t.Fatal(err)
 	}
 	relay := preparationTestRelay(t, root)
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	config := launchConfig(root)
 	if config.Environment == nil {
 		config.Environment = map[string]string{}
@@ -707,7 +708,7 @@ func preparationStartedServices(t *testing.T, root string, relay *RelayCell, com
 func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatchWake := newDispatchWakeChannel()
@@ -768,7 +769,8 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		t.Fatalf("accepted prompt was not represented in relay state: %#v", state.State)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a command was dispatched before preparation completed: %#v", command)
 	default:
 	}
@@ -778,16 +780,17 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
 	}
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.out
+	events := eventsQueue
 	shellEventsQueue := newRuntimeEventQueue(1)
 	shells := NewUserShellRegistry(root, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	coordinator := core.Spawn(func() error {
 		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), dispatchWake, commands, shells, nil, nil, nil)
 	})
-	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		prompt, ok := command.(CommandRequestPrompt)
 		if !ok || prompt.RequestID != "prompt-during-preparation" {
 			t.Fatalf("dispatched %#v", command)
@@ -822,7 +825,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 		panic("fake profile step panicked")
 	}
 	temp := t.TempDir()
-	status := core.NewWatch(preparationSnapshot{
+	status := async.NewWatchCell(preparationSnapshot{
 		state: core.HarnessPreparationPreparing{Step: "subagent-profile", SinceMs: time.Now().UnixMilli()},
 	})
 	cancellation, cancel := context.WithCancel(context.Background())
@@ -844,7 +847,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 // once: the worker exits, which is the only way to end that thread.
 func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T) {
 	root := t.TempDir()
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	releaseBlocking := make(chan struct{})
@@ -925,7 +928,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 		t.Run(string(order), func(t *testing.T) {
 			root := t.TempDir()
 			relay := preparationTestRelay(t, root)
-			status := core.NewWatch(preparationSnapshot{
+			status := async.NewWatchCell(preparationSnapshot{
 				state: core.HarnessPreparationPreparing{Step: "acp-setup", SinceMs: 1},
 			})
 			cancellation, cancel := context.WithCancel(context.Background())
@@ -1028,7 +1031,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatchWake := newDispatchWakeChannel()
@@ -1594,7 +1597,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	if err := enforceExecutionPolicy(&startupConfig); err != nil {
 		t.Fatal(err)
 	}
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	startup, err := prepareHarnessEnvironment(context.Background(), root, &startupConfig, relay, status, true)
 	if err != nil {
 		t.Fatal(err)
@@ -1649,7 +1652,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		spec, shell map[string]string
 	}
 	reload := core.Spawn(func() reloaded {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		request, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
@@ -1899,7 +1902,8 @@ func exerciseTimedOutPreparationWriterRefusal(
 		t.Fatalf("message = %q", message)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a refused restart sent %#v", command)
 	default:
 	}
@@ -1932,7 +1936,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 	}
 
 	accepted := core.Spawn(func() struct{} {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		reload, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
@@ -2061,7 +2065,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	preparation := core.NewWatch(preparationSnapshot{
+	preparation := async.NewWatchCell(preparationSnapshot{
 		services: &preparedConnectionServices{
 			commands: newCommandChannel(1),
 			quiesce:  newQuiesceQueue(),
@@ -2216,7 +2220,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	shutdown := &sharedSubagentsShutdownGuard{owner: shared}
 	defer shutdown.Release()
 	commands := newCommandChannel(1)
-	preparation := core.NewWatch(preparationSnapshot{
+	preparation := async.NewWatchCell(preparationSnapshot{
 		state: core.HarnessPreparationStarted{},
 		services: &preparedConnectionServices{
 			commands: commands,
@@ -2257,7 +2261,8 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatal("the owner serves an endpoint")
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("the failure sent %#v", command)
 	default:
 	}
@@ -2278,7 +2283,8 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatalf("%+v", refusal.Error)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("the refusal sent %#v", command)
 	default:
 	}
@@ -2286,7 +2292,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatalf("the refusal bound the socket: %v", err)
 	}
 	acceptor := core.Spawn(func() (failure error) {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		reload, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return fmt.Errorf("expected reload, got %#v", command)
@@ -2496,7 +2502,8 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	}
 	unchanged()
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a refused restart sent %#v", command)
 	default:
 	}
@@ -2511,7 +2518,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		})
 	})
 	rejector := core.Spawn(func() struct{} {
-		if reload, ok := (<-commands.receiver()).(CommandRequestReloadLaunchConfig); ok {
+		if reload, ok := (recvTest(commands.rx)).(CommandRequestReloadLaunchConfig); ok {
 			reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
 		}
 		return struct{}{}
@@ -2539,7 +2546,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		delivered   bool
 	}
 	acceptor := core.Spawn(func() reloadedLaunch {
-		reload, ok := (<-okCommands.receiver()).(CommandRequestReloadLaunchConfig)
+		reload, ok := (recvTest(okCommands.rx)).(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return reloadedLaunch{}
 		}

@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // errorEvent is `error_event`: a session fault recorded for session-1.
@@ -127,7 +127,7 @@ func candidateOfferingWithEfforts(profileID string, remainingPercent uint8, mode
 		Quota: accounts.CandidateQuota{
 			Kind:                    accounts.CandidateQuotaSubscription,
 			RefreshedAtEpochSeconds: 0,
-			Windows:                 []client.QuotaWindow{{Label: "Week", RemainingPercent: &remainingPercent}},
+			Windows:                 []wiretypes.QuotaWindow{{Label: "Week", RemainingPercent: &remainingPercent}},
 		},
 	}
 }

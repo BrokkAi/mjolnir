@@ -6,3 +6,6 @@ pre-release-commit-message = "Release {{version}}"
 publish = false
 tag = false
 push = false
+# The Go build keeps its own copy of the version; give it the same one so
+# the release commit bumps both builds together.
+pre-release-hook = ["sh", "-c", "exec bash \"$WORKSPACE_ROOT/scripts/sync-go-version.sh\""]

@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func publishNotices(ctx context.Context, state *RuntimeState, cancellation context.Context) {
@@ -68,7 +68,7 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 		case <-cancellation.Done():
 		case err := <-revisionChanged:
 			revisionsDrained = true
-			revisionsClosed = errors.Is(err, sessionruntime.ErrChannelClosed)
+			revisionsClosed = errors.Is(err, async.ErrChannelClosed)
 		case <-localChanged:
 		}
 		stopWaiting()

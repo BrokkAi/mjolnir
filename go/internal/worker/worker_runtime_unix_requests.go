@@ -381,7 +381,7 @@ func awaitCommandResolution(ctx context.Context, commands *commandChannel, resol
 	select {
 	case err := <-resolution:
 		return err, false
-	case <-commands.closed:
+	case <-commands.Closed():
 		// A runtime that resolved before it stopped still answered.
 		select {
 		case err := <-resolution:
@@ -440,7 +440,7 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 			message string
 		}
 		var refused *admission
-		permit, err := commands.reserve(ctx)
+		permit, err := commands.Reserve(ctx)
 		if err != nil {
 			refused = &admission{core.RelayErrorCodeInternal, "ACP runtime stopped before accepting the elicitation answer"}
 		} else {
@@ -452,7 +452,7 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 				if err := guard.spoilCheckpointCut(); err != nil {
 					return &admission{core.RelayErrorCodeInternal, err.Error()}
 				}
-				permit.send(CommandRequestResolveElicitation{
+				permit.Send(CommandRequestResolveElicitation{
 					ElicitationID: request.ElicitationID,
 					Response:      request.Response,
 					Resolved:      resolution,
@@ -461,7 +461,7 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 				return nil
 			})
 			if !sent {
-				permit.release()
+				permit.Drop()
 			}
 		}
 		if refused != nil {
@@ -507,7 +507,7 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 		return respond(compactionError(core.RelayErrorCodeInvalidState,
 			"session is closed; no ACP runtime can stop the background task"))
 	}
-	permit, err := commands.reserve(ctx)
+	permit, err := commands.Reserve(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			// Aborted: Rust drops the request at this await. The caller
@@ -543,12 +543,12 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 			}
 			return admission{}, err
 		}
-		permit.send(CommandRequestStopBackgroundTask{Target: target, Resolved: resolution})
+		permit.Send(CommandRequestStopBackgroundTask{Target: target, Resolved: resolution})
 		sent = true
 		return admission{claudeTask: claude}, nil
 	})
 	if !sent {
-		permit.release()
+		permit.Drop()
 	}
 	if admitErr != nil {
 		return respond(compactionError(core.RelayErrorCodeInvalidState, admitErr.Error()))

@@ -6,9 +6,9 @@
 package cli
 
 import (
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // populatedDashboard is a dashboard with profiles and a target, so the
@@ -59,5 +59,5 @@ func populatedDashboardWith(adjust func(*core.StateState)) *tui.DashboardState {
 		})
 	}
 	adjust(&state)
-	return tui.NewDashboardState(config, state, map[string]client.ProfileQuota{})
+	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
 }

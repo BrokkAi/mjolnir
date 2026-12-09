@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -182,7 +183,7 @@ const (
 
 // runVoiceWorker is parent-side dictation: spawn the sidecar and relay its
 // events.
-func runVoiceWorker(outputPath string, onPartial func(string), onLevel func(float32), onStatus func(string), cancel *core.Unbounded[VoiceCommand]) (string, error) {
+func runVoiceWorker(outputPath string, onPartial func(string), onLevel func(float32), onStatus func(string), cancel *async.Unbounded[VoiceCommand]) (string, error) {
 	exe, err := voiceWorkerExecutable()
 	if err != nil {
 		return "", err
@@ -248,13 +249,13 @@ type voiceOutcome struct {
 // with piped stdin, stdout and stderr (stdin and stderr may be nil). A closed
 // and drained cancel channel is Rust's disconnected receiver and cancels like
 // VoiceCommandCancel.
-func driveVoiceWorker(child *exec.Cmd, stdin io.WriteCloser, stdout, stderr io.ReadCloser, onPartial func(string), onLevel func(float32), onStatus func(string), cancel *core.Unbounded[VoiceCommand]) (string, error) {
+func driveVoiceWorker(child *exec.Cmd, stdin io.WriteCloser, stdout, stderr io.ReadCloser, onPartial func(string), onLevel func(float32), onStatus func(string), cancel *async.Unbounded[VoiceCommand]) (string, error) {
 	if stdout == nil {
 		return "", errors.New("voice worker stdout was not captured")
 	}
 
 	// A nil event marks stdout EOF: the worker is gone without a verdict.
-	events := core.NewUnbounded[voiceWorkerEvent]()
+	events := async.NewUnbounded[voiceWorkerEvent]()
 	defer events.Close()
 	go func() {
 		reader := bufio.NewReader(stdout)
@@ -526,7 +527,7 @@ func VoiceInputUnavailableReason() (string, bool) {
 // saves the recording; VoiceCommandCancel, or closing cancel (Rust's dropped
 // command sender), closes the worker's stdin and returns a cancellation
 // error without a transcript.
-func RunDictation(outputPath string, onPartial func(string), onLevel func(float32), onStatus func(string), cancel *core.Unbounded[VoiceCommand]) (string, error) {
+func RunDictation(outputPath string, onPartial func(string), onLevel func(float32), onStatus func(string), cancel *async.Unbounded[VoiceCommand]) (string, error) {
 	if runtime.GOOS == "android" {
 		return "", errors.New("voice dictation is not supported on Android")
 	}

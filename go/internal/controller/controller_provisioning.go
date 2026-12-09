@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -137,7 +138,7 @@ const containerStartAdmission int = 2
 // Keyed by the container the children share. A bare target has no gate: a
 // child there is an ordinary process on a whole machine, and twenty
 // sequential and four concurrent starts measured 2.8 seconds each.
-func containerStartGate(locator *core.TargetsTargetLocator) *Semaphore {
+func containerStartGate(locator *core.TargetsTargetLocator) *async.Semaphore {
 	var container string
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalPodman,
@@ -154,27 +155,27 @@ func containerStartGate(locator *core.TargetsTargetLocator) *Semaphore {
 	gates, ok := containerStartGateGates.Get()
 	if !ok {
 		// A racing first use sets once; every caller then reads the winner.
-		containerStartGateGates.Set(NewMutex(map[string]*Semaphore{}))
+		containerStartGateGates.Set(async.NewMutex(map[string]*async.Semaphore{}))
 		gates, _ = containerStartGateGates.Get()
 	}
 	locked := gates.Lock()
 	defer gates.Unlock()
 	gate, ok := (*locked)[container]
 	if !ok {
-		gate = NewSemaphore(containerStartAdmission)
+		gate = async.NewSemaphore(containerStartAdmission)
 		(*locked)[container] = gate
 	}
 	return gate
 }
 
 // Nested in `container_start_gate` in Rust.
-var containerStartGateGates sessionruntime.OnceLock[*Mutex[map[string]*Semaphore]]
+var containerStartGateGates async.OnceLock[*async.Mutex[map[string]*async.Semaphore]]
 
 // Take a start slot of the container's gate. A child that has to queue shows
 // the wait as its own stage, from the moment it begins waiting until it is
 // admitted, so the queue is visible and is not mistaken for a stalled stage.
 // The wait ends with ctx, which Rust's dropped future does for it.
-func admitContainerStart(ctx context.Context, gate *Semaphore, executor core.CommandExecutor) (*SemaphorePermit, error) {
+func admitContainerStart(ctx context.Context, gate *async.Semaphore, executor core.CommandExecutor) (*async.SemaphorePermit, error) {
 	if permit, ok := gate.TryAcquire(); ok {
 		return permit, nil
 	}
@@ -759,7 +760,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 				requested := core.ContainerSettingsRequested(&session)
 				containerSettings = &requested
 			}
-			if err := applyNewSessionProvisioningResult(&c.State, sessionID, sessionruntime.Result[core.TargetLocator]{Value: created.locator}); err != nil {
+			if err := applyNewSessionProvisioningResult(&c.State, sessionID, async.Result[core.TargetLocator]{Value: created.locator}); err != nil {
 				return repositorySetup{}, err
 			}
 			// Holds a create after its target exists, so a test can restart
@@ -1473,7 +1474,7 @@ func pruneLaunchDiagnostics(directory string) error {
 	return nil
 }
 
-func applyNewSessionProvisioningResult(state *core.StateState, sessionID string, result sessionruntime.Result[core.TargetLocator]) error {
+func applyNewSessionProvisioningResult(state *core.StateState, sessionID string, result async.Result[core.TargetLocator]) error {
 	record := state.Sessions.GetMut(sessionID)
 	if result.Err == nil {
 		record.Target = result.Value

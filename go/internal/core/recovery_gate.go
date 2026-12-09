@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 	"weak"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // recoveryCancellationPoll is how often a wait checks an admission's
@@ -196,7 +198,7 @@ type RecoveryGate struct {
 	closeOnce sync.Once
 	// busy is which sessions are busy, for waiters. Published from inside
 	// the gate so every holder updates it, whatever started the work.
-	busy *Watch[recoveryBusy]
+	busy *async.WatchCell[recoveryBusy]
 }
 
 // recoveryBusy is one publication of the busy sessions; version counts
@@ -214,7 +216,7 @@ func NewRecoveryGate() *RecoveryGate {
 			leases:       map[string]string{},
 		},
 		closed: make(chan struct{}),
-		busy:   NewWatch(recoveryBusy{sessions: []string{}}),
+		busy:   async.NewWatchCell(recoveryBusy{sessions: []string{}}),
 	}
 }
 
@@ -1012,7 +1014,7 @@ func (g *RecoveryGate) BusySessions() []string {
 // RecoveryBusyReceiver follows the gate's busy sessions (Rust's
 // watch::Receiver): it remembers the last publication it saw.
 type RecoveryBusyReceiver struct {
-	watch *Watch[recoveryBusy]
+	watch *async.WatchCell[recoveryBusy]
 	seen  uint64
 }
 

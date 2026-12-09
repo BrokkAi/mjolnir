@@ -17,8 +17,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // installFakeManagedCodex installs script as the managed Codex CLI under
@@ -176,9 +176,9 @@ printf '%s\n' '{"id":9,"result":{"rateLimits":{"primary":{"usedPercent":50,"wind
 			(report.MonthlyPriceUsd != nil && *report.MonthlyPriceUsd != *expected.price) {
 			t.Fatalf("poll %d: price %v", index+1, report.MonthlyPriceUsd)
 		}
-		var wanted *client.PaidCredits
+		var wanted *wiretypes.PaidCredits
 		if expected.balance != nil {
-			wanted = client.NewPaidCreditsLimited(*expected.balance)
+			wanted = wiretypes.NewPaidCreditsLimited(*expected.balance)
 		}
 		if (report.PaidCredits == nil) != (wanted == nil) ||
 			(wanted != nil && (report.PaidCredits.Kind != wanted.Kind || !jsonvalue.Equal(report.PaidCredits.Balance, wanted.Balance))) {

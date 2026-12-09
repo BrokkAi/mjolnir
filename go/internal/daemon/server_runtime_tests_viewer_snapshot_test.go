@@ -13,9 +13,9 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // firstViewerRow is `snapshot.sessions[0]`.
@@ -44,14 +44,14 @@ func TestASessionWhoseTurnOutlivesTheDaemonIsNotReportedIdle(t *testing.T) {
 
 	project := func(execution core.MaterializedExecutionState) server.ViewerSnapshot {
 		lastActivity := int64(7_777)
-		materializedActivity := map[string]client.RuntimeMaterializedSession{
+		materializedActivity := map[string]wiretypes.RuntimeMaterializedSession{
 			"session-1": {LastActivityAtMs: &lastActivity, Execution: execution},
 		}
 		views := viewerTestViews()
 		// No live operational state: this is exactly the window after a
 		// daemon restart, before it has reattached to the worker.
 		views.sessions = fixtureRuntimeSessionsS1(map[string]core.SharedSnapshot[core.RelayOperationalState]{}, materializedActivity)
-		return viewerSnapshot(&controllerArg, nil, map[string]client.ProfileQuota{}, &views, 1)
+		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
 
 	running := project(core.MaterializedExecutionStateRunning{StartedAtMs: 1_000})
@@ -109,7 +109,7 @@ func TestOnlyAStoppedSubAgentCanReadItsHistory(t *testing.T) {
 		})
 	}
 	views := viewerTestViews()
-	snapshot := viewerSnapshot(&controllerArg, nil, map[string]client.ProfileQuota{}, &views, 1)
+	snapshot := viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	readHistory := func(id string) bool {
 		for session := range snapshot.Sessions.Iter() {
 			if session.ID == id {
@@ -177,13 +177,13 @@ func TestPhoneSnapshotProjectsCapabilityGatedAndAgentCommandsWithProvenance(t *t
 		operational["session-1"] = current
 	}
 	lastActivity := int64(7_777)
-	materializedActivity := map[string]client.RuntimeMaterializedSession{
+	materializedActivity := map[string]wiretypes.RuntimeMaterializedSession{
 		"session-1": {LastActivityAtMs: &lastActivity, Execution: core.MaterializedExecutionStateIdle{}},
 	}
 	project := func(operational map[string]core.SharedSnapshot[core.RelayOperationalState]) server.ViewerSnapshot {
 		views := viewerTestViews()
 		views.sessions = fixtureRuntimeSessionsS1(operational, materializedActivity)
-		return viewerSnapshot(&controllerArg, nil, map[string]client.ProfileQuota{}, &views, 1)
+		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
 	snapshot := project(operational)
 	session := firstViewerRow(t, snapshot)
@@ -395,14 +395,14 @@ func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 	lastActivity := int64(7_777)
 	sessions := fixtureRuntimeSessionsS1(
 		map[string]core.SharedSnapshot[core.RelayOperationalState]{id: core.NewSharedSnapshot(operational)},
-		map[string]client.RuntimeMaterializedSession{
+		map[string]wiretypes.RuntimeMaterializedSession{
 			id: {Execution: core.MaterializedExecutionStateIdle{}, LastActivityAtMs: &lastActivity},
 		},
 	)
 	project := func() server.ViewerSnapshot {
 		views := viewerTestViews()
 		views.sessions = sessions
-		return viewerSnapshot(&controllerArg, nil, map[string]client.ProfileQuota{}, &views, 1)
+		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
 	if !firstViewerRow(t, project()).IsIdle {
 		t.Fatal("a connected idle worker is not reported idle")
@@ -410,7 +410,7 @@ func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 
 	view := sessions.GetMut(id)
 	view.Connected = false
-	view.Error = &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "offline"}
+	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
 	session := firstViewerRow(t, project())
 	if session.Verdict.Idle {
 		t.Fatal("the verdict of a disconnected worker is idle")

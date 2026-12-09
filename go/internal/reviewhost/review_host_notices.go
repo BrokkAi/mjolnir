@@ -10,8 +10,10 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // RecordNotice puts one controller-authored line into the session's
@@ -43,27 +45,27 @@ func (s *HostState) RecordNotice(sessionID string, text string) {
 
 // ReviewStep runs one reviewer action for the default role and feeds its
 // outcome back to the review that asked for it.
-func (s *HostState) ReviewStep(key ReviewKey, action client.ReviewerAction, intoStep func(Result[client.ReviewerOutcome]) ReviewStep) {
+func (s *HostState) ReviewStep(key ReviewKey, action client.ReviewerAction, intoStep func(async.Result[client.ReviewerOutcome]) ReviewStep) {
 	slot, found := s.Reviews[key]
 	if !found {
 		return
 	}
 	epoch := slot.Epoch
 	owner := key.SessionID
-	s.SpawnReviewer(owner, nil, action, func(outcome Result[client.ReviewerOutcome]) HostEvent {
+	s.SpawnReviewer(owner, nil, action, func(outcome async.Result[client.ReviewerOutcome]) HostEvent {
 		return HostEventStep{SessionID: owner, Epoch: epoch, Step: intoStep(outcome)}
 	})
 }
 
 // SpawnReviewer runs one reviewer action and hands its outcome to intoEvent,
 // which returns the event to send the host, or nil for none.
-func (s *HostState) SpawnReviewer(sessionID string, role *string, action client.ReviewerAction, intoEvent func(Result[client.ReviewerOutcome]) HostEvent) {
+func (s *HostState) SpawnReviewer(sessionID string, role *string, action client.ReviewerAction, intoEvent func(async.Result[client.ReviewerOutcome]) HostEvent) {
 	control := s.Control
 	events := s.Events
 	ctx := s.taskContext()
 	spawnTask("reviewer action", func() {
 		outcome, err := ReviewerAction(ctx, control, sessionID, role, action)
-		if event := intoEvent(Result[client.ReviewerOutcome]{Value: outcome, Err: err}); event != nil {
+		if event := intoEvent(async.Result[client.ReviewerOutcome]{Value: outcome, Err: err}); event != nil {
 			_ = events.Send(event)
 		}
 	})
@@ -74,7 +76,7 @@ func (s *HostState) SpawnReviewer(sessionID string, role *string, action client.
 // flight. Called after every state change, so a snapshot poll and a phone
 // request see the same reviews.
 func (s *HostState) Publish(sessionID string) {
-	next := map[string]client.RuntimeReviewView{}
+	next := map[string]wiretypes.RuntimeReviewView{}
 	for _, key := range sortedKeys(s.Reviews) {
 		if key.SessionID != sessionID {
 			continue
@@ -93,7 +95,7 @@ func (s *HostState) Publish(sessionID string) {
 				}
 				for _, request := range watch.Materialized.PendingElicitations {
 					if !core.IsPlanReviewID(request.ID) {
-						view.Questions = append(view.Questions, client.ReviewerQuestion{Role: child, Request: request})
+						view.Questions = append(view.Questions, wiretypes.ReviewerQuestion{Role: child, Request: request})
 					}
 				}
 			}
@@ -102,8 +104,8 @@ func (s *HostState) Publish(sessionID string) {
 	}
 	// A placeholder sorts after every review (`~` follows the letters), so
 	// a surface that shows one view per session shows a real review first.
-	placeholder := func(status string) client.RuntimeReviewView {
-		return client.RuntimeReviewView{
+	placeholder := func(status string) wiretypes.RuntimeReviewView {
+		return wiretypes.RuntimeReviewView{
 			SessionID: sessionID,
 			Phase:     core.TurnReviewPhaseLaunchingReviewer{},
 			Status:    status,
@@ -127,7 +129,7 @@ func (s *HostState) Publish(sessionID string) {
 
 // updateViews makes the session's published views exactly next, and reports
 // whether anything changed.
-func (h *HostShared) updateViews(sessionID string, next map[string]client.RuntimeReviewView) bool {
+func (h *HostShared) updateViews(sessionID string, next map[string]wiretypes.RuntimeReviewView) bool {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	changed := false
@@ -176,7 +178,7 @@ func (s *HostState) Shutdown(ctx context.Context) error {
 		}
 		response, pending, err := operation.Result.TryRecv()
 		if pending || err != nil {
-			response = Result[any]{Err: StartRefusal("push review operation stopped during shutdown; repeat the request after restart. The worker may already have applied it")}
+			response = async.Result[any]{Err: StartRefusal("push review operation stopped during shutdown; repeat the request after restart. The worker may already have applied it")}
 		}
 		operation.Reply.Send(response)
 	}
@@ -294,11 +296,11 @@ func (s *HostState) Shutdown(ctx context.Context) error {
 func refuseShuttingDown(event HostEvent) {
 	switch event := event.(type) {
 	case HostEventStartPush:
-		event.Reply.Send(Result[any]{Err: StartRefusal("the daemon is shutting down")})
+		event.Reply.Send(async.Result[any]{Err: StartRefusal("the daemon is shutting down")})
 	case HostEventOverridePush:
-		event.Reply.Send(Result[any]{Err: StartRefusal("the daemon is shutting down")})
+		event.Reply.Send(async.Result[any]{Err: StartRefusal("the daemon is shutting down")})
 	case HostEventSetPushBase:
-		event.Reply.Send(Result[any]{Err: StartRefusal("the daemon is shutting down")})
+		event.Reply.Send(async.Result[any]{Err: StartRefusal("the daemon is shutting down")})
 	default:
 		dropHostEvent(event)
 	}

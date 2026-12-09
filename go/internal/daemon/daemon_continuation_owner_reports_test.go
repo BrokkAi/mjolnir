@@ -7,12 +7,12 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #1487: quota recovery queried providers again and could lose model-scoped poller data.
@@ -31,11 +31,11 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: stateData})
 	now := core.EpochMillis() / 1000
 	reset := now + 2*3600
-	window := func(label string, scope *string, remaining uint8, reset int64) client.QuotaWindow {
+	window := func(label string, scope *string, remaining uint8, reset int64) wiretypes.QuotaWindow {
 		duration := int64(5 * 3600)
-		return client.QuotaWindow{Label: label, ModelScope: scope, RemainingPercent: &remaining, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}
+		return wiretypes.QuotaWindow{Label: label, ModelScope: scope, RemainingPercent: &remaining, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}
 	}
-	stored := client.ProfileQuota{ProfileID: "claude", Harness: core.HarnessKindClaude, Windows: []client.QuotaWindow{window("5H", nil, 70, now+3*3600)}, RefreshedAtEpochSeconds: uint64(now)}
+	stored := wiretypes.ProfileQuota{ProfileID: "claude", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{window("5H", nil, 70, now+3*3600)}, RefreshedAtEpochSeconds: uint64(now)}
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -45,11 +45,11 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 	if err := store.SaveQuotaReport(identity, &stored); err != nil {
 		t.Fatal(err)
 	}
-	reports := controller.NewMutex(accounts.QuotaReportMap{})
-	publications, feed := sessionruntime.NewWatch(accounts.QuotaReportMap{})
+	reports := async.NewMutex(accounts.QuotaReportMap{})
+	publications, feed := async.NewWatch(accounts.QuotaReportMap{})
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	catalog.Sync(&config)
-	refresh := core.NewUnbounded[quotaRefreshIntent]()
+	refresh := async.NewUnbounded[quotaRefreshIntent]()
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 	backend = backend.withQuotaReports(reports)
 	backend = backend.withQuotaPublications(feed)
@@ -63,7 +63,7 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 	for _, remaining := range []uint8{0, 17} {
 		observed := core.DeepClone(stored)
 		opus, sonnet := "opus", "sonnet"
-		observed.Windows = []client.QuotaWindow{window("5H (Opus)", &opus, remaining, reset), window("5H (Sonnet)", &sonnet, 0, now+1800)}
+		observed.Windows = []wiretypes.QuotaWindow{window("5H (Opus)", &opus, remaining, reset), window("5H (Sonnet)", &sonnet, 0, now+1800)}
 		if got := accounts.SurfaceQuotaReport(&observed); len(got.Windows) != 0 {
 			t.Fatalf("surface windows = %v", got.Windows)
 		}

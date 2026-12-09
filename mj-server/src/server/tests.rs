@@ -5211,6 +5211,7 @@ async fn settings_routes_hide_literal_secrets_and_save_through_the_shared_model(
     }
     const SECRET: &str = "sk-literal-secret-6c1f2a";
     const RUNTIME_SECRET: &str = "runtime-literal-secret-91d0";
+    const MCP_SECRET: &str = "mcp-literal-secret-4e7b";
     let path = mj_core::config::config_path();
     let directory = path.parent().unwrap().to_path_buf();
     let home = directory.join("claude-home");
@@ -5228,7 +5229,10 @@ async fn settings_routes_hide_literal_secrets_and_save_through_the_shared_model(
              [targets.podman]\nkind = \"podman\"\nimage = \"{default_image}\"\n\n\
              [targets.docker]\nkind = \"docker\"\nimage = \"{default_image}\"\n\n\
              [targets.apple-container]\nkind = \"apple-container\"\nimage = \"example.test/apple:1\"\n\n\
-             [targets.localhost]\nkind = \"bare\"\n",
+             [targets.localhost]\nkind = \"bare\"\n\n\
+             [mcp.servers.docs]\ncommand = \"npx\"\nargs = [\"-y\", \"docs-mcp\"]\n\n\
+             [mcp.servers.docs.env]\nDOCS_KEY = \"{MCP_SECRET}\"\n\
+             DOCS_TOKEN = {{ from_secret = \"DOCS_TOKEN\" }}\n",
             version = mj_core::config::CONFIG_VERSION,
             default_image = mj_core::config::DEFAULT_SESSION_IMAGE,
         ),
@@ -5281,6 +5285,7 @@ async fn settings_routes_hide_literal_secrets_and_save_through_the_shared_model(
         serde_json::json!({
             "profiles.claude": value["profiles"]["claude"]["environment"],
             "targets.lab": value["targets"]["lab"]["environment"],
+            "mcp.servers.docs": value["mcp"]["servers"]["docs"]["env"],
         })
     };
     let mut exchange = Vec::new();
@@ -5456,10 +5461,15 @@ async fn settings_routes_hide_literal_secrets_and_save_through_the_shared_model(
             !body.contains(RUNTIME_SECRET),
             "a literal secret reached the browser: {body}"
         );
+        assert!(
+            !body.contains(MCP_SECRET),
+            "a literal secret reached the browser: {body}"
+        );
     }
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains(SECRET), "{saved}");
     assert!(saved.contains(RUNTIME_SECRET), "{saved}");
+    assert!(saved.contains(MCP_SECRET), "{saved}");
     let saved = Config::load_from(&path).unwrap();
     assert!(!saved.phone.enabled);
     let subagents = serde_json::to_value(&saved.subagents).unwrap();

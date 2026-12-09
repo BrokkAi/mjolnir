@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -66,8 +67,8 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	config.Profiles = map[string]core.HarnessProfile{"codex-missing": core.NewHarnessProfile(core.HarnessKindCodex, missingHome), "codex-healthy": core.NewHarnessProfile(core.HarnessKindCodex, healthyHome), "codex-api-key": apiProfile}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"codex-missing": {"luna"}, "codex-healthy": {"luna"}, "codex-api-key": {"luna"}}))
 	catalog.SyncNow(t.Context(), &config)
-	_, feed := sessionruntime.NewWatch(accounts.QuotaReportMap{})
-	refresh := core.NewUnbounded[quotaRefreshIntent]()
+	_, feed := async.NewWatch(accounts.QuotaReportMap{})
+	refresh := async.NewUnbounded[quotaRefreshIntent]()
 	exports := &recordingExports{parent: apiParentRecord("parent-1", "codex-healthy")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)

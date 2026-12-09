@@ -7,7 +7,8 @@
 // through ratatui over crossterm; here the cell buffer the screens draw into
 // (ultraviolet's) is diffed onto the terminal by ultraviolet's renderer, and
 // the input is read and decoded by the readers Bubble Tea v2 itself is made
-// of (ultraviolet's cancellable reader and terminal reader).
+// of (ultraviolet's cancellable reader and terminal reader), with the ESC
+// bytes that are the Escape key decided as crossterm decides them.
 //
 // Terminal modes are written as crossterm writes them (same sequences, same
 // order), so a terminal sees the same session from either build.
@@ -24,6 +25,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"sync"
 	"time"
 
@@ -370,7 +372,13 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 		return nil, nil, fmt.Errorf("read terminal input: %w", err)
 	}
 	ctx, stopReading := context.WithCancel(context.Background())
-	decoder := uv.NewTerminalReader(reader, console.Getenv("TERM"))
+	var source io.Reader = reader
+	// The decoder reads the Windows console's input records itself, and only
+	// from the console reader it is given unwrapped.
+	if runtime.GOOS != "windows" {
+		source = &crosstermEscapeReader{r: reader}
+	}
+	decoder := uv.NewTerminalReader(source, console.Getenv("TERM"))
 	// The Windows console reports mouse events through its own interface.
 	mouse := uv.MouseModeMotion
 	decoder.MouseMode = &mouse
@@ -433,6 +441,104 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 		close(events)
 	}()
 	return &terminalInput{reader: reader, stopReading: stopReading, done: done}, events, nil
+}
+
+// kittyEscapeKey is the Escape key as the Kitty keyboard protocol reports it
+// (CSI 27 u). The decoder reports it at once as the same Escape it reports
+// for a lone ESC.
+const kittyEscapeKey = "\x1b[27u"
+
+// crosstermReadSize is how much crossterm reads from the terminal at a time
+// (TTY_BUFFER_SIZE in crossterm 0.29's Unix event source). A read that fills
+// it may have more input waiting behind it.
+const crosstermReadSize = 1024
+
+// What a terminal sends around a bracketed paste.
+var (
+	pasteStartMarker = []byte("\x1b[200~")
+	pasteEndMarker   = []byte("\x1b[201~")
+)
+
+// crosstermEscapeReader is the terminal's input as the decoder reads it, with
+// the ESC bytes that crossterm takes as the Escape key decided as crossterm
+// decides them, read by read.
+//
+// crossterm parses each read as it arrives. An ESC followed by another ESC is
+// Escape, and takes both; an ESC that ends a read with no more input waiting
+// is Escape; what the terminal sends after either is reported after it.
+// ultraviolet's decoder instead decodes ESC ESC as Alt and whatever the second
+// ESC begins, and holds an ESC that ends a read for its escape timeout,
+// decoding it together with whatever the next read brings meanwhile: Escape
+// then Shift+Tab sent back to back arrived as Alt+Shift+Tab, and Escape twice
+// as Alt+Escape. So the decoder is given those ESC bytes as the Kitty keyboard
+// protocol's Escape, which it decodes at once and alone. An ESC that ends a
+// read that filled its buffer is left to the decoder and the next read.
+//
+// Inside a bracketed paste an ESC is text, or the start of the end marker the
+// next read may complete; crossterm holds a paste whole until its end marker
+// arrives. So the paste markers are followed here.
+type crosstermEscapeReader struct {
+	r     io.Reader
+	input [crosstermReadSize]byte
+	// pasting is whether a paste has started and not yet ended.
+	pasting bool
+	// marked is how much of the next paste marker the input has ended with.
+	marked int
+}
+
+// crosstermEscapeGrowth bounds what one read grows to. Each ESC pair becomes
+// the five bytes of kittyEscapeKey, and so does a final ESC alone, which only
+// a read short of crosstermReadSize ends with: five bytes for every two
+// crosstermReadSize holds, at most.
+const crosstermEscapeGrowth = crosstermReadSize / 2 * len(kittyEscapeKey)
+
+func (e *crosstermEscapeReader) Read(p []byte) (int, error) {
+	if len(p) < crosstermEscapeGrowth {
+		return 0, io.ErrShortBuffer
+	}
+	n, err := e.r.Read(e.input[:])
+	read := e.input[:n]
+	more := n == len(e.input)
+	given := p[:0]
+	for i := 0; i < len(read); i++ {
+		if read[i] == ansi.ESC && !e.pasting {
+			pair := i+1 < len(read) && read[i+1] == ansi.ESC
+			if pair || (i+1 == len(read) && !more) {
+				given = append(given, kittyEscapeKey...)
+				if pair {
+					i++
+				}
+				// The ESC is a key, not the start of a paste marker.
+				e.marked = 0
+				continue
+			}
+		}
+		given = append(given, read[i])
+		e.followPaste(read[i])
+	}
+	return len(given), err
+}
+
+// followPaste advances the paste marker the input may be in the middle of by
+// b, and starts or ends the paste the marker completes.
+func (e *crosstermEscapeReader) followPaste(b byte) {
+	marker := pasteStartMarker
+	if e.pasting {
+		marker = pasteEndMarker
+	}
+	switch {
+	case b == marker[e.marked]:
+		e.marked++
+		if e.marked == len(marker) {
+			e.pasting = !e.pasting
+			e.marked = 0
+		}
+	case b == marker[0]:
+		// The markers hold no other ESC, so an ESC begins one afresh.
+		e.marked = 1
+	default:
+		e.marked = 0
+	}
 }
 
 // stop ends the reading, and waits for it to end. Stopping again, or a guard

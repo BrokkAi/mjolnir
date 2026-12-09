@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestAvailabilityRequestsCoalesceIntoOneRerun(t *testing.T) {
@@ -95,7 +95,7 @@ func TestAvailabilityOffersStoppedAppleContainerTargetsAndExcludesBrokenOnes(t *
 		for _, id := range []string{"apple", "remote-apple"} {
 			verdict := verdicts.Targets[id]
 			if status == setup.CheckStatusWarning {
-				if verdict.Kind != client.AvailabilityVerdictAvailable {
+				if verdict.Kind != wiretypes.AvailabilityVerdictAvailable {
 					t.Fatalf("%s with a stopped service is %+v, not available", id, verdict)
 				}
 				continue
@@ -152,7 +152,7 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 	isolateTestStore(t)
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: core.NewStateState()})
 	skipWhenUnported(t, func() {
-		capture := func() client.RuntimeAvailability {
+		capture := func() wiretypes.RuntimeAvailability {
 			snapshot, err := state.runtimePublication()
 			if err != nil {
 				t.Fatal(err)
@@ -162,17 +162,17 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			var metadata client.RuntimeMetadata
+			var metadata wiretypes.RuntimeMetadata
 			if err := json.Unmarshal(wire, &metadata); err != nil {
 				t.Fatal(err)
 			}
 			return *metadata.Availability.Get()
 		}
 		before := capture()
-		if before.Profiles["agent"].Kind != client.AvailabilityVerdictUnknown {
+		if before.Profiles["agent"].Kind != wiretypes.AvailabilityVerdictUnknown {
 			t.Fatalf("an unchecked profile is %+v", before.Profiles["agent"])
 		}
-		if before.Targets["raw"].Kind != client.AvailabilityVerdictUnknown {
+		if before.Targets["raw"].Kind != wiretypes.AvailabilityVerdictUnknown {
 			t.Fatalf("an unchecked target is %+v", before.Targets["raw"])
 		}
 
@@ -193,7 +193,7 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 		if reason, missing := checked.Profiles["agent"].MissingReason(); !missing || reason != "daemon credential missing" {
 			t.Fatalf("the checked profile is %+v", checked.Profiles["agent"])
 		}
-		if checked.Targets["raw"].Kind != client.AvailabilityVerdictAvailable {
+		if checked.Targets["raw"].Kind != wiretypes.AvailabilityVerdictAvailable {
 			t.Fatalf("the checked target is %+v", checked.Targets["raw"])
 		}
 
@@ -228,10 +228,10 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 			return struct{}{}
 		})
 		after := capture()
-		if after.Profiles["agent"].Kind != client.AvailabilityVerdictUnknown {
+		if after.Profiles["agent"].Kind != wiretypes.AvailabilityVerdictUnknown {
 			t.Fatalf("an edited profile kept its verdict: %+v", after.Profiles["agent"])
 		}
-		if after.Targets["raw"].Kind != client.AvailabilityVerdictAvailable {
+		if after.Targets["raw"].Kind != wiretypes.AvailabilityVerdictAvailable {
 			t.Fatalf("an unedited target lost its verdict: %+v", after.Targets["raw"])
 		}
 	})

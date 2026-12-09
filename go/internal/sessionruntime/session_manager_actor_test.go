@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -78,7 +79,7 @@ func TestWatchedPlanIsAppliedOnceEvenWhenTheWakeWasMarkedSeen(t *testing.T) {
 		copied := *plan
 		return &copied
 	}
-	sender, receiver := NewWatch(clone(plan))
+	sender, receiver := async.NewWatch(clone(plan))
 	host := "host"
 	storageWait := &host
 	probe := time.Now()
@@ -86,7 +87,7 @@ func TestWatchedPlanIsAppliedOnceEvenWhenTheWakeWasMarkedSeen(t *testing.T) {
 	schedule := syncScheduleImmediately()
 	schedule.after(60 * time.Second)
 	deadline := schedule.deadline
-	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	apply := func() bool {
 		return applyWorkerRecoveryUpdate(receiver, &target, &storageWait, &lastRecoveryProbe, &schedule, viewTx, updates)

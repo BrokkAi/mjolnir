@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -766,8 +767,15 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	} else {
 		requests = store.SessionResumeOptions{AdditionalMounts: nil, ResourceAllocation: nil, DiscardQueue: discardQueue}
 	}
+	// A session with no size of its own, such as an imported one, takes the
+	// size a Move would give it; a container target refuses a launch without
+	// one. The daemon reserves capacity with the same rule.
+	inheritedSize := previous.ResourceAllocation
+	if inheritedSize == nil {
+		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate)
+	}
 	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
-		targetTemplate, previous.ResourceAllocation, previous.AdditionalMounts, resourceAllocation, additionalMounts,
+		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
 	)
 	if profile.Kind == core.HarnessKindMuse && len(destinationMounts) != 0 {
 		return none, fmt.Errorf("%s ACP supports one workspace root; attached directories are unsupported", profile.Kind.DisplayName())
@@ -969,11 +977,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// The computation still finishes on the blocking pool and its result is
 	// discarded; it owns nothing but its own inputs, so nothing leaks beyond
 	// that CPU.
-	var projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+	var projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
 	if rebuildProjection {
-		projectionBuild = core.SpawnBlocking(func() sessionruntime.Result[core.MaterializedSession] {
+		projectionBuild = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
 			materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
-			return sessionruntime.Result[core.MaterializedSession]{Value: materialized, Err: err}
+			return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 		})
 	}
 	var githubToken *string

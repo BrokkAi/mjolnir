@@ -24,6 +24,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -143,7 +144,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events *runtimeE
 type refMonitor struct {
 	// trigger counts tool completions; the loop probes once per change it has
 	// not yet seen, however many completions that is.
-	trigger *core.Watch[uint64]
+	trigger *async.WatchCell[uint64]
 	stop    context.CancelFunc
 	done    chan struct{}
 }
@@ -166,7 +167,7 @@ func gitRefsEqual(left, right []gitRefProbe) bool {
 // dropping the trigger and its runtime joins what is left, Go has no drop.
 func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
-	monitor := &refMonitor{trigger: core.NewWatch[uint64](0), stop: cancel, done: make(chan struct{})}
+	monitor := &refMonitor{trigger: async.NewWatchCell[uint64](0), stop: cancel, done: make(chan struct{})}
 	changes := relay.gitRefChanges
 	go func() {
 		defer close(monitor.done)
@@ -928,6 +929,13 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			}
 			return false, dispatch()
 		}
+		takeEvent := func() (bool, error) {
+			event, ok, closed := events.receiver().TryRecv()
+			if !ok && !closed {
+				return false, nil
+			}
+			return onEvent(event, ok)
+		}
 		onPendingText := func() (bool, error) {
 			return RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
 
@@ -1194,7 +1202,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					// A ready cut already holds dispatch; a reservation
 					// waiting on this coordinator cannot start another scan.
 					reply <- nil
-				case event, open := <-events.receiver():
+				case <-events.receiver().Ready():
+					event, open, _ := events.receiver().TryRecv()
 					if open {
 						stopped, err := recordOneRuntimeEvent(ctx, relay, inFlight, event, events, &configuration, userShells, monitors, capturing(), startup, subagents)
 						if err != nil {
@@ -1275,10 +1284,10 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			}
 		}
 		if action == nil {
-			select {
-			case event, open := <-events.receiver():
-				action = func() (bool, error) { return onEvent(event, open) }
-			default:
+			// A closed, drained queue is an event too: onEvent ends the
+			// coordinator on it, so it is never polled again.
+			if event, ok, closed := events.receiver().TryRecv(); ok || closed {
+				action = func() (bool, error) { return onEvent(event, ok) }
 			}
 		}
 		if action == nil {
@@ -1293,8 +1302,11 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				action = onStartup
 			case <-dispatchWakes.receive():
 				action = onWake
-			case event, open := <-events.receiver():
-				action = func() (bool, error) { return onEvent(event, open) }
+			case <-events.receiver().Ready():
+				// Only this goroutine takes events, so Ready means a queued
+				// event or a closed queue, which onEvent ends the
+				// coordinator on.
+				action = takeEvent
 			case <-textC:
 				action = onPendingText
 			case <-mailboxC:
@@ -1505,8 +1517,10 @@ func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *Rela
 			if endsForCommand() {
 				return core.WorkFactsUnavailable(commandAccepted)
 			}
-		case event, open := <-events.receiver():
-			if !open {
+		case <-events.receiver().Ready():
+			event, ok, _ := events.receiver().TryRecv()
+			if !ok {
+				// Closed and drained: nothing more can arrive.
 				return core.WorkFactsUnavailable("the harness exited while the turn's observation was being taken")
 			}
 			ends := false
@@ -2028,14 +2042,9 @@ func recordRuntimeEventBatch(ctx context.Context, relay *RelayCell, inFlight map
 // in flight and stops the coordinator.
 func recordQueuedRuntimeEvents(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, maximum int, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
 	for recorded := 0; recorded < maximum; recorded++ {
-		select {
-		case event, open := <-events.receiver():
-			if !open {
-				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
-					return false, err
-				}
-				return true, nil
-			}
+		event, ok, closed := events.receiver().TryRecv()
+		switch {
+		case ok:
 			stopped, err := recordOneRuntimeEvent(ctx, relay, inFlight, event, events, sessionConfiguration, userShells, monitors, capture, startup, subagents)
 			if err != nil || stopped {
 				return stopped, err
@@ -2043,6 +2052,11 @@ func recordQueuedRuntimeEvents(ctx context.Context, relay *RelayCell, inFlight m
 			if (recorded+1)%256 == 0 {
 				runtime.Gosched()
 			}
+		case closed:
+			if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+				return false, err
+			}
+			return true, nil
 		default:
 			return false, nil
 		}
@@ -2448,7 +2462,7 @@ func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.Relay
 // drains its preceding prefix, while an earlier one keeps its eligibility
 // across later dispatch attempts even under a continuous event flood. Rust's
 // `dispatch_pending_async`.
-func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.RuntimeEvent, relay *RelayCell, commands *commandChannel, inFlight map[string]core.RelayCommand, sessionConfigured bool, userShells *UserShellRegistry) error {
+func dispatchPendingAsync(checkpointWatermark *uint64, events *async.MpscReceiver[core.RuntimeEvent], relay *RelayCell, commands *commandChannel, inFlight map[string]core.RelayCommand, sessionConfigured bool, userShells *UserShellRegistry) error {
 	// Full means dispatch what fits now and reserve again on the next
 	// runtime event or wake. Closed means the ACP runtime is gone, so claim
 	// nothing: leaving the commands pending lets the next run dispatch them
@@ -2456,7 +2470,7 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.Runtim
 	// events channel is what ends this coordinator.
 	var permits []commandPermit
 	for {
-		permit, ok := commands.tryReserve()
+		permit, ok := commands.TryReserve()
 		if !ok {
 			break
 		}
@@ -2466,14 +2480,14 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.Runtim
 	// drops them).
 	defer func() {
 		for _, permit := range permits {
-			permit.release()
+			permit.Drop()
 		}
 	}()
 	observedOrdinal, err := dispatchUserShells(relay, userShells)
 	if err != nil {
 		return err
 	}
-	if len(events) == 0 {
+	if events.Len() == 0 {
 		*checkpointWatermark = max(*checkpointWatermark, observedOrdinal)
 	}
 	var maxCheckpointOrdinal *uint64
@@ -2488,7 +2502,7 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.Runtim
 	pending, root := claim.pending, claim.root
 	// Hand back capacity the claim did not need before doing anything else.
 	for _, permit := range permits[min(len(pending), len(permits)):] {
-		permit.release()
+		permit.Drop()
 	}
 	permits = permits[:min(len(pending), len(permits))]
 	for _, claimed := range pending {
@@ -2519,7 +2533,7 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.Runtim
 		if len(permits) == 0 {
 			panic("every claimed command holds a reserved ACP command permit")
 		}
-		permits[0].send(command)
+		permits[0].Send(command)
 		permits = permits[1:]
 		inFlight[claimed.relayCommand.CommandID] = claimed.relayCommand.Command
 	}

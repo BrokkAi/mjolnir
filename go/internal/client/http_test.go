@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const (
@@ -293,7 +294,7 @@ func TestAProviderSelectionRequiresItsProviderAsSerdeDoes(t *testing.T) {
 func TestRuntimeChangesReadsResetAndExposesShutdownWithoutReplay(t *testing.T) {
 	listener := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, listener, nil)
-	reset, err := json.Marshal(RuntimeFrame{Kind: RuntimeFrameResetRequired})
+	reset, err := json.Marshal(wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameResetRequired})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,14 +323,14 @@ func TestRuntimeChangesReadsResetAndExposesShutdownWithoutReplay(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	changes := func() (RuntimeFrame, error) {
+	changes := func() (wiretypes.RuntimeFrame, error) {
 		return client.RuntimeChangesForSubagentParents(ctx, nil, true, []string{"parent"})
 	}
 	frame, err := changes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame.Kind != RuntimeFrameResetRequired {
+	if frame.Kind != wiretypes.RuntimeFrameResetRequired {
 		t.Fatalf("frame %+v", frame)
 	}
 	if _, err := changes(); !errors.Is(err, DaemonTransportLost{}) {

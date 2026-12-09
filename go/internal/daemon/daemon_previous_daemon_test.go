@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // previousDaemonMetadata is the tests' `previous`: the published endpoint of
@@ -37,12 +37,12 @@ func previousDaemonMetadata(pid uint32) client.DaemonMetadata {
 	}
 }
 
-func previousDaemonMetadataOf(pid uint32) sessionruntime.Result[client.DaemonMetadata] {
-	return sessionruntime.Result[client.DaemonMetadata]{Value: previousDaemonMetadata(pid)}
+func previousDaemonMetadataOf(pid uint32) async.Result[client.DaemonMetadata] {
+	return async.Result[client.DaemonMetadata]{Value: previousDaemonMetadata(pid)}
 }
 
-func previousDaemonAbsent(dataDir string) sessionruntime.Result[client.DaemonMetadata] {
-	return sessionruntime.Result[client.DaemonMetadata]{
+func previousDaemonAbsent(dataDir string) async.Result[client.DaemonMetadata] {
+	return async.Result[client.DaemonMetadata]{
 		Err: client.DaemonNotRunning{MetadataPath: filepath.Join(dataDir, "daemon.json")},
 	}
 }
@@ -87,7 +87,7 @@ func previousDaemonWarnings(t *testing.T, report func()) string {
 	return trace.String()
 }
 
-func previousDaemonReport(t *testing.T, dataDir string, metadata sessionruntime.Result[client.DaemonMetadata], boot *time.Time) string {
+func previousDaemonReport(t *testing.T, dataDir string, metadata async.Result[client.DaemonMetadata], boot *time.Time) string {
 	t.Helper()
 	return previousDaemonWarnings(t, func() {
 		reportUncleanPreviousDaemonAt(dataDir, metadata, nil, func() (time.Time, bool) {
@@ -417,11 +417,11 @@ func TestPreviousDaemonExitRecordsSurviveAbsentContainerOrUnreadableMetadata(t *
 	dataDir := t.TempDir()
 	for _, entry := range []struct {
 		pid      uint32
-		metadata sessionruntime.Result[client.DaemonMetadata]
+		metadata async.Result[client.DaemonMetadata]
 	}{
 		{42, previousDaemonAbsent(dataDir)},
 		{43, previousDaemonMetadataOf(0)},
-		{44, sessionruntime.Result[client.DaemonMetadata]{Err: errors.New("invalid metadata fixture")}},
+		{44, async.Result[client.DaemonMetadata]{Err: errors.New("invalid metadata fixture")}},
 	} {
 		pid := entry.pid
 		log := previousDaemonLog(t, dataDir, pid)

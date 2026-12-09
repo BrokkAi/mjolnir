@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -23,7 +24,7 @@ func TestSendMessagePeerAcceptedKeepsTheMailboxRouteWithoutAProtocol(t *testing.
 	}
 	view := continuationTestView("peer-1", false)
 	view.Snapshot.Operational.Mut().RelayProtocolVersion = nil
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "peer-1", view: view}, script: script, ordinal: 9}
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateRunning, nil, true))
 	delivery, err := backend.deliverSessionMessage(t.Context(), "parent-1", "peer-1", "keep going", "peer-accepted-route", 7, core.PeerEvidenceFromMailbox(true))
@@ -75,7 +76,7 @@ func TestSendMessageToPeerQueuesTypedEventWithTheCallingSessionAsSender(t *testi
 	mode := core.MailboxDeliveryModeTurnBoundary
 	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
 	view.Snapshot.Operational.Mut().MailboxDelivery = &mode
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "peer-1", view: view}, script: script, ordinal: 9}
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
 	request := core.SubagentToolRequest{RequestID: "peer-message-1", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionSendMessage{ChildSessionID: "peer-1", Message: "Please check the retry path."}}
@@ -141,7 +142,7 @@ func TestPeerAcceptedSessionMessageBypassesTheStartupQueue(t *testing.T) {
 	view := continuationTestView("parent-1", false)
 	protocol := core.RelaySessionMessageProtocol
 	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "parent-1", view: view}, script: script, ordinal: 9}
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateRunning, nil, true))
 	startupMessages := func() int {

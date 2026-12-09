@@ -5,15 +5,15 @@ package daemon
 import (
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 type LifecycleUpdate struct {
 	SessionID       string
-	Result          sessionruntime.Result[daemonfeed.LifecycleSuccess]
+	Result          async.Result[daemonfeed.LifecycleSuccess]
 	DeferredCleanup bool
 }
 

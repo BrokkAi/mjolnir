@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -24,14 +25,14 @@ type ManagerCommand interface{ isManagerCommand() }
 // (no handle) while the session has no actor.
 type ManagerCommandSession struct {
 	SessionID string
-	Reply     *OneshotSender[*ManagedSessionHandle]
+	Reply     *async.OneshotSender[*ManagedSessionHandle]
 }
 
 // ManagerCommandWaitForSession waits for a live actor matching the session's
 // current target.
 type ManagerCommandWaitForSession struct {
 	SessionID string
-	Reply     *OneshotSender[Result[*ManagedSessionHandle]]
+	Reply     *async.OneshotSender[async.Result[*ManagedSessionHandle]]
 }
 
 func (ManagerCommandSession) isManagerCommand()        {}
@@ -47,20 +48,20 @@ type StartingEvent interface{ isStartingEvent() }
 // create.
 type StartingEventRestore struct {
 	SessionID string
-	Reply     *OneshotSender[error]
+	Reply     *async.OneshotSender[error]
 }
 
 // StartingEventRegister registers a pre-commit launch.
 type StartingEventRegister struct {
 	SessionID string
-	Launches  *core.Unbounded[StartingEvent]
-	Reply     *OneshotSender[Result[*StartingSessionRegistration]]
+	Launches  *async.Unbounded[StartingEvent]
+	Reply     *async.OneshotSender[async.Result[*StartingSessionRegistration]]
 }
 
 // StartingEventPublished marks the launch's record as durable.
 type StartingEventPublished struct {
 	SessionID string
-	Reply     *OneshotSender[error]
+	Reply     *async.OneshotSender[error]
 }
 
 // StartingEventAborted releases a launch that never published.
@@ -71,7 +72,7 @@ type StartingEventAborted struct {
 // StartingEventRoute asks how a parent's message reaches the session.
 type StartingEventRoute struct {
 	SessionID string
-	Reply     *OneshotSender[client.ParentMessageRoute]
+	Reply     *async.OneshotSender[client.ParentMessageRoute]
 }
 
 func (StartingEventRestore) isStartingEvent()   {}
@@ -92,12 +93,12 @@ type ActorCommandSubmit struct {
 	QueuedAt  time.Time
 	CommandID string
 	Command   core.RelayCommand
-	Reply     *OneshotSender[SubmitReply]
+	Reply     *async.OneshotSender[SubmitReply]
 }
 
 // ActorCommandSync asks the actor to sync now.
 type ActorCommandSync struct {
-	Reply *OneshotSender[error]
+	Reply *async.OneshotSender[error]
 }
 
 // ActorCommandFinalLiveSync runs a final live sync.
@@ -105,20 +106,20 @@ type ActorCommandFinalLiveSync struct {
 	Trigger      string
 	Repositories *[]core.SyncRepository
 	HistoryOnly  bool
-	Reply        *OneshotSender[Result[FinalSyncReceipt]]
+	Reply        *async.OneshotSender[async.Result[FinalSyncReceipt]]
 }
 
 // ActorCommandRespondElicitation answers a structured elicitation.
 type ActorCommandRespondElicitation struct {
 	ElicitationID string
 	Response      core.ElicitationResponse
-	Reply         *OneshotSender[error]
+	Reply         *async.OneshotSender[error]
 }
 
 // ActorCommandStopBackgroundTask stops one process-local background task.
 type ActorCommandStopBackgroundTask struct {
 	BackgroundTaskID string
-	Reply            *OneshotSender[error]
+	Reply            *async.OneshotSender[error]
 }
 
 // ActorCommandInstallPromptContext is background text only the target harness
@@ -126,7 +127,7 @@ type ActorCommandStopBackgroundTask struct {
 // hand-off this way.
 type ActorCommandInstallPromptContext struct {
 	Text  string
-	Reply *OneshotSender[error]
+	Reply *async.OneshotSender[error]
 }
 
 // ActorCommandReviewer drives the session's turn-review reviewer.
@@ -134,7 +135,7 @@ type ActorCommandReviewer struct {
 	QueuedAt time.Time
 	Role     *string
 	Action   client.ReviewerAction
-	Reply    *OneshotSender[Result[client.ReviewerOutcome]]
+	Reply    *async.OneshotSender[async.Result[client.ReviewerOutcome]]
 }
 
 // ActorCommandLease hands the connection over whole, and so is the failure: a
@@ -143,8 +144,8 @@ type ActorCommandReviewer struct {
 type ActorCommandLease struct {
 	Admission *core.RelayLeaseAdmission
 	Mode      LeaseMode
-	Reply     *OneshotSender[Result[*ManagedSessionLease]]
-	Returns   *core.Unbounded[ReturnedConnection]
+	Reply     *async.OneshotSender[async.Result[*ManagedSessionLease]]
+	Returns   *async.Unbounded[ReturnedConnection]
 }
 
 // ActorCommandRelayJob is periodic work on the actor's own connection. See
@@ -205,12 +206,12 @@ func (LeaseModeIdleSuspend) isLeaseMode()     {}
 // ActorCommandQueue owns the queue even if its actor task is aborted during
 // an await.
 type ActorCommandQueue struct {
-	commands  *MpscReceiver[ActorCommand]
+	commands  *async.MpscReceiver[ActorCommand]
 	sessionID string
 }
 
 // NewActorCommandQueue wraps the actor's command receiver.
-func NewActorCommandQueue(commands *MpscReceiver[ActorCommand], sessionID string) *ActorCommandQueue {
+func NewActorCommandQueue(commands *async.MpscReceiver[ActorCommand], sessionID string) *ActorCommandQueue {
 	return &ActorCommandQueue{commands: commands, sessionID: sessionID}
 }
 
@@ -269,7 +270,7 @@ func failureOf(message string) *SubmitFailure {
 }
 
 // Receiver is the wrapped receiver (Rust's Deref and DerefMut).
-func (q *ActorCommandQueue) Receiver() *MpscReceiver[ActorCommand] { return q.commands }
+func (q *ActorCommandQueue) Receiver() *async.MpscReceiver[ActorCommand] { return q.commands }
 
 // Close is Rust's Drop: it closes and drains the queue.
 func (q *ActorCommandQueue) Close() {
@@ -356,7 +357,7 @@ func ActorCommandReject(command ActorCommand, sessionID string, message string) 
 	case ActorCommandFinalLiveSync:
 		// The receiver is allowed to be gone: nobody waits on a final sync
 		// that was refused.
-		command.Reply.Send(Result[FinalSyncReceipt]{Err: errors.New(message)})
+		command.Reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New(message)})
 	case ActorCommandSync:
 		rejected(command.Reply.Send(errors.New(message)), "sync", "sync")
 	case ActorCommandRespondElicitation:
@@ -366,9 +367,9 @@ func ActorCommandReject(command ActorCommand, sessionID string, message string) 
 	case ActorCommandInstallPromptContext:
 		rejected(command.Reply.Send(errors.New(message)), "install_prompt_context", "prompt context")
 	case ActorCommandReviewer:
-		rejected(command.Reply.Send(Result[client.ReviewerOutcome]{Err: errors.New(message)}), "reviewer", "reviewer")
+		rejected(command.Reply.Send(async.Result[client.ReviewerOutcome]{Err: errors.New(message)}), "reviewer", "reviewer")
 	case ActorCommandLease:
-		rejected(command.Reply.Send(Result[*ManagedSessionLease]{Err: errors.New(message)}), "lease", "lease")
+		rejected(command.Reply.Send(async.Result[*ManagedSessionLease]{Err: errors.New(message)}), "lease", "lease")
 		// The command ends here, so the admission it brought ends with it.
 		command.Admission.Release()
 	case ActorCommandRelayJob:
@@ -392,7 +393,7 @@ type DeferredSubmit struct {
 	QueuedAt  time.Time
 	CommandID string
 	Command   core.RelayCommand
-	Reply     *OneshotSender[SubmitReply]
+	Reply     *async.OneshotSender[SubmitReply]
 }
 
 // ActorLifecycle is the actor's lease and retirement state: the one owner of
@@ -444,22 +445,22 @@ func (l *ActorLifecycle) ReturnLease(leaseID uint64) bool {
 // ActorRegistration is the manager's record of one session actor.
 type ActorRegistration struct {
 	Target         *sessiontypes.RelaySessionTarget
-	WorkerRecovery *WatchSender[*sessiontypes.WorkerRecoveryPlan]
-	Commands       MpscSender[ActorCommand]
-	Releases       *core.Unbounded[ReturnedConnection]
-	Retirement     *WatchSender[bool]
-	View           *WatchReceiver[client.ManagedSessionView]
-	Abort          AbortHandle
+	WorkerRecovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]
+	Commands       async.MpscSender[ActorCommand]
+	Releases       *async.Unbounded[ReturnedConnection]
+	Retirement     *async.WatchSender[bool]
+	View           *async.WatchReceiver[client.ManagedSessionView]
+	Abort          async.AbortHandle
 }
 
 // RemoteActorRegistration is the control surface's record of one remote
 // session actor.
 type RemoteActorRegistration struct {
-	Commands MpscSender[ActorCommand]
-	Releases *core.Unbounded[ReturnedConnection]
-	View     *WatchReceiver[client.ManagedSessionView]
-	ViewTx   *WatchSender[client.ManagedSessionView]
-	Abort    AbortHandle
+	Commands async.MpscSender[ActorCommand]
+	Releases *async.Unbounded[ReturnedConnection]
+	View     *async.WatchReceiver[client.ManagedSessionView]
+	ViewTx   *async.WatchSender[client.ManagedSessionView]
+	Abort    async.AbortHandle
 }
 
 // RemoteManagerUpdate is a sealed interface over RemoteManagerUpdatePublish.

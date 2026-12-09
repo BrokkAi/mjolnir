@@ -36,6 +36,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -780,19 +781,19 @@ func (a ActivePlanImplementation) release() {
 }
 
 // Run runs the ACP runtime until it stops, without a shutdown signal.
-func Run(spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender) error {
+func Run(spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender) error {
 	return RunWithShutdown(context.Background(), spec, requests, events)
 }
 
 // RunWithShutdown stops protocol work cooperatively when ctx ends, while
 // retaining bridge process cleanup.
-func RunWithShutdown(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender) error {
+func RunWithShutdown(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender) error {
 	return runWithGuardian(ctx, spec, requests, events, nil)
 }
 
 // runWithGuardian is RunWithShutdown whose guardian reviews through the
 // worker's daemon guardian endpoint; a nil endpoint reviews over ACP only.
-func runWithGuardian(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
+func runWithGuardian(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
 	result := runInner(ctx, spec, requests, events, guardianEndpoint)
 	// The final reports go out after shutdown too.
 	reporting := context.WithoutCancel(ctx)
@@ -1086,7 +1087,7 @@ type clearRollback struct {
 	goal     *Shared[core.GoalRecoveryContext]
 }
 
-func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
+func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
 	environment, err := loginEnvironmentWith(ctx, spec.Environment)
 	if err != nil {
 		return err
@@ -1465,7 +1466,7 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 // runBridge runs one ACP bridge process. A restart means reopen the native
 // session on a fresh bridge: a cancel that never acked, or a dead ACP child.
 // ctx is the runtime's shutdown signal.
-func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
+func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
 	launch := spec.Clone()
 	if launch.Harness.KeepsLoginsInDatabase() {
 		imported, err := importedLoginsPrepare(launch.Environment)

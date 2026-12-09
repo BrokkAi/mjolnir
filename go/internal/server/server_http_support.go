@@ -39,8 +39,8 @@
 //     named for what it cancels (`shutdown`, `cancellation`), taken after the
 //     call's own ctx; the token a struct owns is a context.Context plus its
 //     context.CancelFunc.
-//   - `watch`, `mpsc` and `oneshot` channels are the sessionruntime types
-//     (runtime_support.go there).
+//   - `watch`, `mpsc` and `oneshot` channels are the types of package
+//     async.
 //   - Option<T> is *T; BTreeMap is a map (serde_json sorts its keys on
 //     output, so Go's encoder matches); BTreeSet<String> is a
 //     map[string]struct{}; Arc<T> is *T or T by whether identity matters
@@ -77,6 +77,7 @@ import (
 	"github.com/andybalholm/brotli"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // Response is axum's `Response<Body>`: a status, headers and a body.
@@ -520,9 +521,9 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 			if deny {
 				names := make([]string, len(fields))
 				for i, known := range fields {
-					names[i] = "`" + known.name + "`"
+					names[i] = known.name
 				}
-				return fmt.Errorf("unknown field `%s`, %s", pair[0], expectedFields(names))
+				return fmt.Errorf("unknown field `%s`, %s", pair[0], serdejson.Expected(names))
 			}
 			continue
 		}
@@ -540,19 +541,6 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 		}
 	}
 	return nil
-}
-
-// expectedFields is serde's "expected ..." clause for an unknown field.
-func expectedFields(names []string) string {
-	switch len(names) {
-	case 0:
-		return "there are no fields"
-	case 1:
-		return "expected " + names[0]
-	case 2:
-		return "expected " + names[0] + " or " + names[1]
-	}
-	return "expected one of " + strings.Join(names, ", ")
 }
 
 func setQueryValue(target reflect.Value, text string) error {

@@ -10,19 +10,19 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // startAdoptionDelivery runs sendAdoptionResult on its own goroutine and
 // reports when it returns; the Rust tests poll the same future once.
 func startAdoptionDelivery(
-	output sessionruntime.MpscSender[*ndjsonLineLine],
+	output async.MpscSender[*ndjsonLineLine],
 	cancellation context.Context,
 	event client.AdoptionEvent,
 	admission *core.UpgradeWork,
-	acknowledged *sessionruntime.OneshotSender[struct{}],
+	acknowledged *async.OneshotSender[struct{}],
 ) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -52,8 +52,8 @@ func TestInstalledAcknowledgesAfterTheLastDeliveryBufferReleasesAdmission(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		output, rx := sessionruntime.NewMpsc[*ndjsonLineLine](1)
-		ack, delivered := sessionruntime.NewOneshot[struct{}]()
+		output, rx := async.NewMpsc[*ndjsonLineLine](1)
+		ack, delivered := async.NewOneshot[struct{}]()
 		event := client.AdoptionEventInstalled{SessionID: "worker"}
 		done := startAdoptionDelivery(output, context.Background(), event, admission, ack)
 		synctest.Wait()
@@ -98,14 +98,14 @@ func TestAdoptionDrainReleasesInstalledAdmissionWithoutAReader(t *testing.T) {
 			token, cancelToken := context.WithCancel(context.Background())
 			defer cancelToken()
 			control := adoptionCancellation{token: token, cancelToken: cancelToken, processes: new(atomic.Bool)}
-			output, rx := sessionruntime.NewMpsc[*ndjsonLineLine](1)
+			output, rx := async.NewMpsc[*ndjsonLineLine](1)
 			defer rx.Close()
 			if fillQueueFirst {
 				if err := output.TrySend(&ndjsonLineLine{bytes: []byte("waiting")}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			ack, delivered := sessionruntime.NewOneshot[struct{}]()
+			ack, delivered := async.NewOneshot[struct{}]()
 			event := client.AdoptionEventInstalled{SessionID: "worker"}
 			done := startAdoptionDelivery(output, control.token, event, admission, ack)
 			synctest.Wait()
@@ -113,7 +113,7 @@ func TestAdoptionDrainReleasesInstalledAdmissionWithoutAReader(t *testing.T) {
 				t.Fatal("the delivery finished without a reader")
 			}
 			// The queue holds one line: the filler, or the installed line.
-			if err := output.TrySend(&ndjsonLineLine{}); !errors.Is(err, sessionruntime.ErrChannelFull) {
+			if err := output.TrySend(&ndjsonLineLine{}); !errors.Is(err, async.ErrChannelFull) {
 				t.Fatalf("the queue was not full: %v", err)
 			}
 			if labels := gate.ActiveLabels(); !slices.Equal(labels, []string{"adoption install"}) {
@@ -133,7 +133,7 @@ func TestAdoptionDrainReleasesInstalledAdmissionWithoutAReader(t *testing.T) {
 			if !control.processes.Load() {
 				t.Fatal("draining did not stop the adoption's processes")
 			}
-			if err := output.TrySend(&ndjsonLineLine{}); !errors.Is(err, sessionruntime.ErrChannelFull) {
+			if err := output.TrySend(&ndjsonLineLine{}); !errors.Is(err, async.ErrChannelFull) {
 				t.Fatalf("the response body remained unpolled, yet the queue changed: %v", err)
 			}
 			if !gate.TryClose() {

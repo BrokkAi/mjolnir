@@ -12,10 +12,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestARecallCannotOvertakeItsAdmissionAndAnotherSessionRemainsIndependent(t *testing.T) {
@@ -89,7 +91,7 @@ func standbyDraft(t *testing.T, dashboard *tui.DashboardState, sessionID string)
 
 func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *testing.T) {
 	config := core.DefaultConfig()
-	dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	reference, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\ninstalled"), "image/png", 2, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +137,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	// A lost reply may already have an accepted receipt. Resume the
 	// complete original request and settle it without returning a second
 	// sendable draft.
-	var conflict error = client.StartupPromptIdentityConflict{}
+	var conflict error = wiretypes.StartupPromptIdentityConflict{}
 	if admissionFailureIsDefinite(conflict) {
 		t.Fatal("an identity conflict is not a definite refusal")
 	}
@@ -150,10 +152,10 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 		t.Fatal("the reopened composer has no retry prompt")
 	}
 	retry := retries[len(retries)-1]
-	acceptedDashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]client.ProfileQuota{})
+	acceptedDashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	acceptedDashboard.AdoptStandbyComposer("session", reopened.TakeLiveComposer())
 	accepted := startupPrompts{mailboxes: map[string]*sessionMailbox{"session": heldMailbox()}}
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	accepted.resume(namedSession{id: "session", name: "Session name"}, retry.Prompt, retry.InheritedDraft, updates, tracker)
 	if waiting, ok := accepted.pending["session"][prompt.CommandID].(*trackedPromptWaiting); !ok ||
@@ -161,7 +163,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 		t.Fatalf("resumed prompt = %#v", accepted.pending["session"][prompt.CommandID])
 	}
 	accepted.applyOutcomes("session",
-		map[string]client.StartupPromptOutcome{prompt.CommandID: client.StartupPromptOutcomeAccepted{}},
+		map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: wiretypes.StartupPromptOutcomeAccepted{}},
 		acceptedDashboard, map[string]*chat.ActiveChat{})
 	if got := standbyDraft(t, acceptedDashboard, "session"); got != "newer text" {
 		t.Fatalf("accepted draft = %q", got)
@@ -199,12 +201,12 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	if len(recoveredPayload.Images) != 1 {
 		t.Fatalf("recovered images = %d", len(recoveredPayload.Images))
 	}
-	recoveredDashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]client.ProfileQuota{})
+	recoveredDashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	recoveredDashboard.AdoptStandbyComposer("session", recoveredOwner.TakeLiveComposer())
 	recoveredBefore := standbyDraft(t, recoveredDashboard, "session")
 	var fresh startupPrompts
-	fresh.applyOutcomes("session", map[string]client.StartupPromptOutcome{
-		prompt.CommandID: client.StartupPromptOutcomeRefused{
+	fresh.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
+		prompt.CommandID: wiretypes.StartupPromptOutcomeRefused{
 			EncodedDraft: payload.EncodeDraft(),
 			Reason:       "already recovered atomically",
 		},
@@ -213,8 +215,8 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 		t.Fatalf("late terminal receipt cannot append the already recovered payload again: %q", got)
 	}
 
-	outcomes := map[string]client.StartupPromptOutcome{
-		prompt.CommandID: client.StartupPromptOutcomeRefused{
+	outcomes := map[string]wiretypes.StartupPromptOutcome{
+		prompt.CommandID: wiretypes.StartupPromptOutcomeRefused{
 			EncodedDraft: payload.EncodeDraft(),
 			Reason:       "destination move cancelled",
 		},
@@ -257,8 +259,8 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	if pending.admissionFailed("recalled", recalledPrompt.CommandID, "explicit admission refusal", true) {
 		t.Fatal("a recalled prompt must not restore")
 	}
-	pending.applyOutcomes("recalled", map[string]client.StartupPromptOutcome{
-		recalledPrompt.CommandID: client.StartupPromptOutcomeRefused{
+	pending.applyOutcomes("recalled", map[string]wiretypes.StartupPromptOutcome{
+		recalledPrompt.CommandID: wiretypes.StartupPromptOutcomeRefused{
 			EncodedDraft: recalledPrompt.Payload.EncodeDraft(),
 			Reason:       "not admitted",
 		},
@@ -298,9 +300,9 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 				sessionID, prompt := reply.SessionID, reply.Prompt
 				var pending startupPrompts
 				pending.insertPending(sessionID, prompt.CommandID, waitingPrompt(prompt, nil, false, 0))
-				var outcome client.StartupPromptOutcome = client.StartupPromptOutcomeAccepted{}
+				var outcome wiretypes.StartupPromptOutcome = wiretypes.StartupPromptOutcomeAccepted{}
 				if refused {
-					outcome = client.StartupPromptOutcomeRefused{
+					outcome = wiretypes.StartupPromptOutcomeRefused{
 						EncodedDraft: prompt.Payload.EncodeDraft(),
 						Reason:       "reply rejected",
 					}
@@ -311,7 +313,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 						t.Fatal("the card must be gone")
 					}
 				}
-				pending.applyOutcomes(sessionID, map[string]client.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
+				pending.applyOutcomes(sessionID, map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
 				if !pending.isSettled(sessionID, prompt.CommandID) {
 					t.Fatal("the quick reply must settle")
 				}
@@ -365,7 +367,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 
 func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *testing.T) {
 	var pending startupPrompts
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	moveA := "move-a"
 	pending.beginMove("session", &moveA)
@@ -398,7 +400,7 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 	if refusal.err != nil {
 		t.Fatal(refusal.err)
 	}
-	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.SeedStandbyPrompt("session", "newer draft")
 	pending.applyOutcomes(refusal.sessionID, refusal.outcomes, dashboard, map[string]*chat.ActiveChat{})
 	if got := standbyDraft(t, dashboard, "session"); got != "newer draft\n\noriginal queued input" {

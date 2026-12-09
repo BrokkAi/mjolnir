@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -72,7 +72,7 @@ func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
 		policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 		managed := false
 		request := client.CreateSessionRequest{RememberLaunchChoices: remember, CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "launch choices"}
-		publisher, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
 		if err != nil {
@@ -212,7 +212,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
-		publisher, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
 		explicitEnable := c.profile == "codex" && c.supplied != nil && c.supplied.Mode == core.SubagentPolicyNone
@@ -298,7 +298,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	if !reflect.DeepEqual(beforeSessions, afterSessions) {
 		t.Fatal("refused create changed sessions")
 	}
-	publisher, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
 	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness)
 	if err != nil {

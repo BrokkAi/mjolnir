@@ -13,10 +13,10 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
@@ -144,7 +144,7 @@ func TestASessionWithoutARelayActorHasNoRuntimeView(t *testing.T) {
 	if err := state.publishSession(ctx, "session-1", live); err != nil {
 		t.Fatal(err)
 	}
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	if !replica.Projection.Sessions.ContainsKey("session-1") {
 		t.Fatal("the live session is missing from the replica")
@@ -232,15 +232,15 @@ func TestMoveDestinationOwnershipIsTypedAndSurvivesCancellation(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
 	insertTestSession(state, runtimeTestSession("moving", "workspace", core.SessionStateRunning))
-	_, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	_, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.lifecycle["moving"] = &activeLifecycle{
 			origin:                core.LifecycleOriginPerson,
 			acceptance:            acceptance,
 			moveOperationID:       nil,
 			restartIntent:         nil,
-			upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+			upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 			phase:                 lifecyclePhaseExecuting{},
 			operationID:           "current",
 			control:               NewLifecycleControl(),

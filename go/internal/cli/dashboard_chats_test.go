@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestDetachingHiddenChatPreservesUnreadBackgroundEvents(t *testing.T) {
@@ -122,7 +123,7 @@ func TestATitleFromTheHarnessReachesTheConversationHeaderWithTheRow(t *testing.T
 	}
 	ctrl.State.Sessions = sessions
 	dashboard.SetState(ctrl.State)
-	refreshOpenChats(chats, ctrl, dashboard, core.NewSnapshotMap[string, client.RuntimeSessionView]())
+	refreshOpenChats(chats, ctrl, dashboard, core.NewSnapshotMap[string, wiretypes.RuntimeSessionView]())
 
 	row := dashboard.SessionRecord(sessionID)
 	if row == nil {

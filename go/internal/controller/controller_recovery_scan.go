@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -30,18 +31,18 @@ import (
 
 type AdoptionControl struct {
 	Cancelled     context.Context
-	Progress      *sessionruntime.WatchSender[*[]string]
-	Installed     *sessionruntime.OneshotSender[AdoptionPublication]
+	Progress      *async.WatchSender[*[]string]
+	Installed     *async.OneshotSender[AdoptionPublication]
 	LifecycleGate *core.RecoveryGate
 }
 
 type AdoptionPublication struct {
 	Admission    AdoptionInstall
-	Acknowledged *sessionruntime.OneshotSender[struct{}]
+	Acknowledged *async.OneshotSender[struct{}]
 }
 
 type AdoptionOutcome struct {
-	Result sessionruntime.Result[struct{}]
+	Result async.Result[struct{}]
 	// Bounded failure or connected-state publication owns the final reply.
 	// Earlier installation transfers its holders with AdoptionPublication.
 	Admission *AdoptionInstall
@@ -250,7 +251,7 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 			}
 		}
 	}
-	return AdoptionOutcome{Result: sessionruntime.Result[struct{}]{Err: result}, Admission: admission}
+	return AdoptionOutcome{Result: async.Result[struct{}]{Err: result}, Admission: admission}
 }
 
 func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor, control *AdoptionControl, installAdmission **AdoptionInstall, failureOwner **core.SessionRecord) error {
@@ -664,7 +665,7 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 	installed := control.Installed
 	control.Installed = nil
 	if installed != nil {
-		acknowledged, notice := sessionruntime.NewOneshot[struct{}]()
+		acknowledged, notice := async.NewOneshot[struct{}]()
 		if !installed.Send(AdoptionPublication{Admission: guard, Acknowledged: acknowledged}) {
 			guard.Release()
 			acknowledged.Drop()

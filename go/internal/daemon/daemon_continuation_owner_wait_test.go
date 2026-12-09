@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #1487: a first quota check could strand recovery, and waiting for it must not hold daemon handoff.
@@ -41,11 +43,11 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				return request.CacheIdentity()
 			}
 			identity := identityFor(&config)
-			reports := controller.NewMutex(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
-			sender, feed := sessionruntime.NewWatch(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
+			reports := async.NewMutex(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
+			sender, feed := async.NewWatch(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
 			catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 			catalog.Sync(&config)
-			refresh := core.NewUnbounded[quotaRefreshIntent]()
+			refresh := async.NewUnbounded[quotaRefreshIntent]()
 			backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 			backend = backend.withQuotaReports(reports)
 			backend = backend.withQuotaPublications(feed)
@@ -183,8 +185,8 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 			reset := now + 3600
 			duration := int64(5 * 3600)
 			zero := uint8(0)
-			report := client.ProfileQuota{ProfileID: "claude", Harness: core.HarnessKindClaude, Windows: []client.QuotaWindow{{Label: "5H", RemainingPercent: &zero, DurationSeconds: &duration, ResetsAtEpochSeconds: &reset}}, RefreshedAtEpochSeconds: uint64(now)}
-			publishReport := func(identity string, report client.ProfileQuota) {
+			report := wiretypes.ProfileQuota{ProfileID: "claude", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{{Label: "5H", RemainingPercent: &zero, DurationSeconds: &duration, ResetsAtEpochSeconds: &reset}}, RefreshedAtEpochSeconds: uint64(now)}
+			publishReport := func(identity string, report wiretypes.ProfileQuota) {
 				held := reports.Lock()
 				(*held)["claude"] = accounts.QuotaReportPublication{CacheIdentity: identity, Report: &report}
 				copy := core.DeepClone(*held)

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -162,7 +163,7 @@ func TestCredentialPreparationCannotInstallAfterOwnershipOrConfigChanges(t *test
 			t.Fatal("operational views cannot rebuild worker input records")
 		}
 	}
-	publication := core.NewWatch([]core.CredentialSyncTarget{})
+	publication := async.NewWatchCell([]core.CredentialSyncTarget{})
 	changed, stop := publication.Subscribe()
 	defer stop()
 	unchanged := func(message string) {
@@ -229,7 +230,7 @@ func TestCredentialFanoutRevalidatesOnlyTheSessionWhoseRecordChanged(t *testing.
 	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})
 	prepared := owner.pollableWorkerInputs()
 	closing := closingSnapshot{}
-	published := core.NewWatch([]core.CredentialSyncTarget{})
+	published := async.NewWatchCell([]core.CredentialSyncTarget{})
 	owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
 		sessions.GetMut("b").State = core.SessionStateCheckpointing
 		return nil
@@ -391,7 +392,7 @@ func TestInPlaceMoveFencesCredentialSyncUntilRestartedOrCleared(t *testing.T) {
 	// credential sync is excluded AND any in-flight preparation is rejected.
 	op.InPlaceState.FenceDispatch("store-1")
 	owner.observeCommitted(commit(2, &op))
-	published := core.NewWatch([]core.CredentialSyncTarget{})
+	published := async.NewWatchCell([]core.CredentialSyncTarget{})
 	if owner.installCredentials(before, closingSnapshot{}, []core.CredentialSyncTarget{target}, published, nil) {
 		t.Fatal("an in-flight preparation was accepted under the fence")
 	}

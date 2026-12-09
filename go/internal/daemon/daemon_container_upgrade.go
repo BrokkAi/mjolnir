@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -221,7 +222,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 	if existing != nil && existing.Phase == store.SessionRestartPhaseRecreatingContainer {
 		phase = lifecyclePhaseRetiringContainer{}
 	}
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	start := lifecycleStartRequest(requestKey, nil, nil)
 	start.phase = phase
 	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindUpgradeContainer, start, acceptance,
@@ -292,7 +293,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if err := state.bindRestartIntent(sessionID, intent.OperationID); err != nil {
 				return nil, err
 			}
-			accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+			accepted.SendReplace(&async.Result[struct{}]{})
 			return state.restartAdmitted(ctx, &sessionAdmission, sessionID, control, intent)
 		})
 	if err != nil {

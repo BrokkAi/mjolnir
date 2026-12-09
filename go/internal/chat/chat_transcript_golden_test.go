@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func goldenChatBuffer(chat *ChatState, width int, height int) *uv.Buffer {
@@ -404,26 +405,26 @@ func TestGoldenConversationTitle(t *testing.T) {
 	}
 
 	draw("idle", chat)
-	view := client.RuntimeReviewView{
+	view := wiretypes.RuntimeReviewView{
 		ReviewID:  "",
 		Roots:     []string{},
 		SessionID: "session",
-		Questions: []client.ReviewerQuestion{},
+		Questions: []wiretypes.ReviewerQuestion{},
 		Phase:     core.TurnReviewPhaseLaunchingReviewer{},
 		Roles:     []core.RoleStatus{},
 		Status:    "starting the reviewer",
 	}
 	viewTemplate := view
-	chat.setTurnReviews([]client.RuntimeReviewView{view})
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{view})
 	draw("reviewing", chat)
 	view.Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{
 		Synthesis: "[P2] src/lib.rs:1 -- weak test",
 	}}
-	chat.setTurnReviews([]client.RuntimeReviewView{view})
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{view})
 	draw("findings", chat)
 	// Two reviews of different worktrees: the one still working stands for
 	// the session, though the other has findings.
-	review := func(reviewID string, root string, phase core.TurnReviewPhase) client.RuntimeReviewView {
+	review := func(reviewID string, root string, phase core.TurnReviewPhase) wiretypes.RuntimeReviewView {
 		review := viewTemplate
 		review.ReviewID = reviewID
 		review.Roots = []string{root}
@@ -431,7 +432,7 @@ func TestGoldenConversationTitle(t *testing.T) {
 		review.Status = "reviewing"
 		return review
 	}
-	chat.setTurnReviews([]client.RuntimeReviewView{
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{
 		review(
 			"review-a",
 			"/workspace/a",
@@ -446,7 +447,7 @@ func TestGoldenConversationTitle(t *testing.T) {
 		),
 	})
 	draw("two reviews, one working", chat)
-	chat.setTurnReviews([]client.RuntimeReviewView{})
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{})
 	draw("idle restored", chat)
 
 	core.AssertGolden(t, "testdata", "conversation-title", output.String())

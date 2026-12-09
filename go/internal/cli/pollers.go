@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dashboardLifecycleUpdate is one lifecycle operation's result. Completion
@@ -82,14 +83,14 @@ const workerDiagnosisTimeout = 15 * time.Second
 func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.WorkerPollUpdate) *materializedProjection {
 	failure := update.View.Error
 	switch {
-	case failure != nil && failure.Kind == client.ViewErrorKindUnreachable:
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable:
 		dashboard.MarkTranscriptUnavailable(update.SessionID)
 		slog.Warn(fmt.Sprintf("relay unreachable: %s", failure.Message), "session_id", update.SessionID)
 		dashboard.ReportSessionUnreachable(update.SessionID)
-	case failure != nil && failure.Kind == client.ViewErrorKindTargetMissing:
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindTargetMissing:
 		dashboard.MarkTranscriptUnavailable(update.SessionID)
 		dashboard.ClearSessionUnreachable(update.SessionID)
-	case failure != nil && failure.Kind == client.ViewErrorKindProjectionIntegrity:
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindProjectionIntegrity:
 		// Deterministic failure: no worker diagnostics. Like an unreachable
 		// relay, it is a live poll fact and is never persisted as a session
 		// last_error.

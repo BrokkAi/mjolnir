@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -44,6 +45,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -910,7 +912,7 @@ func sessionRoots(ctx context.Context, daemon *client.DaemonClient) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return nil, errors.New("the daemon answered a request for its sessions without a snapshot")
 	}
 	return sessionRootsFromProjection(&frame.Projection.Records, &frame.Projection.Subagents), nil
@@ -1935,7 +1937,7 @@ func queuedCommandsNeedChoice(pending int) string {
 // daemon protocol.
 type launchWarnings struct {
 	daemon     *client.DaemonClient
-	cursor     *client.RuntimeCursor
+	cursor     *wiretypes.RuntimeCursor
 	lastNotice uint64
 	// mu serializes reads: the notice poll and the final report share the
 	// one connection.
@@ -1965,7 +1967,7 @@ func launchWarningsConnect(ctx context.Context) (*launchWarnings, error) {
 		daemon.Close()
 		return nil, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		daemon.Close()
 		return nil, errors.New("the daemon did not return a runtime snapshot")
 	}
@@ -2003,21 +2005,21 @@ func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	var metadata *client.RuntimeMetadata
+	var metadata *wiretypes.RuntimeMetadata
 	switch frame.Kind {
-	case client.RuntimeFrameSnapshot:
+	case wiretypes.RuntimeFrameSnapshot:
 		cursor := frame.Cursor
 		w.cursor = &cursor
 		if frame.Projection != nil {
 			metadata = &frame.Projection.Metadata
 		}
-	case client.RuntimeFrameDelta:
+	case wiretypes.RuntimeFrameDelta:
 		cursor := frame.Cursor
 		w.cursor = &cursor
 		if frame.Changes != nil {
 			metadata = frame.Changes.Metadata
 		}
-	case client.RuntimeFrameResetRequired:
+	case wiretypes.RuntimeFrameResetRequired:
 		w.cursor = nil
 		return nil
 	}
@@ -2802,7 +2804,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+		if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 			return errors.New("daemon did not return a runtime snapshot")
 		}
 		away := "off"
@@ -3195,7 +3197,7 @@ const catalogWait = 10 * time.Second
 func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	ids := setup.CatalogProfileIDs(config)
 	if len(ids) == 0 {
-		return setup.CatalogsRead{Value: map[string]setup.Result[core.ProfileConfig]{}}
+		return setup.CatalogsRead{Value: map[string]async.Result[core.ProfileConfig]{}}
 	}
 	connecting, cancel := context.WithTimeout(ctx, catalogWait)
 	api, err := apiClientConnectRunning(connecting)
@@ -3203,7 +3205,7 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	if err != nil {
 		return setup.CatalogsNotChecked{Value: "no running Mjolnir daemon reported the models"}
 	}
-	read := make([]setup.Result[core.ProfileConfig], len(ids))
+	read := make([]async.Result[core.ProfileConfig], len(ids))
 	var reading sync.WaitGroup
 	for index, id := range ids {
 		reading.Add(1)
@@ -3214,17 +3216,17 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 			choices, err := api.models(asking, id, nil, true, false)
 			switch {
 			case err == nil:
-				read[index] = setup.Result[core.ProfileConfig]{Value: choices}
+				read[index] = async.Result[core.ProfileConfig]{Value: choices}
 			case errors.Is(asking.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
-				read[index] = setup.Result[core.ProfileConfig]{Err: fmt.Errorf(
+				read[index] = async.Result[core.ProfileConfig]{Err: fmt.Errorf(
 					"its models were still being discovered after %d seconds", uint64(catalogWait/time.Second))}
 			default:
-				read[index] = setup.Result[core.ProfileConfig]{Err: err}
+				read[index] = async.Result[core.ProfileConfig]{Err: err}
 			}
 		}()
 	}
 	reading.Wait()
-	catalogs := make(map[string]setup.Result[core.ProfileConfig], len(ids))
+	catalogs := make(map[string]async.Result[core.ProfileConfig], len(ids))
 	for index, id := range ids {
 		catalogs[id] = read[index]
 	}

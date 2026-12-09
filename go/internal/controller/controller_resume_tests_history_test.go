@@ -1,0 +1,265 @@
+// Port of the missing-native-history tests of
+// mj-controller/src/controller/resume/tests.rs: a session whose harness lost
+// its conversation while the checkout and Mjolnir's transcript survived
+// (issue #1710).
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+const missingNativeHistoryChild = "MJ_MISSING_NATIVE_HISTORY_CHILD"
+
+// inMissingNativeHistoryChild is the first lines of each Rust test of this
+// file: run alone in a child with its own store, the parent returning once
+// the child passed.
+func inMissingNativeHistoryChild(t *testing.T) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(missingNativeHistoryChild); ok {
+		return true
+	}
+	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).
+		Env(missingNativeHistoryChild, "1").
+		IsolatedStore(t.TempDir()))
+	return false
+}
+
+func missingNativeHistoryController(directory string, session core.SessionRecord) *Controller {
+	config := ResumeCompatibilityConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(directory, "profile-config"))
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	state.Sessions.Insert(session.ID, session)
+	return &Controller{Config: config, State: state}
+}
+
+// missingNativeHistoryExecutor: the harness home is absent, so
+// recoverMissingParentData cannot rebuild the runtime from durable state; the
+// target still has the checkout.
+func missingNativeHistoryExecutor() *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "probe retained environment directory":
+			return core.CommandOutput{Status: 0, Stdout: []byte("absent"), Stderr: []byte{}}, nil
+		case "stop Mjolnir worker daemon":
+			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+		default:
+			panic(fmt.Sprintf("unexpected command in missing native history test: %s", command.Purpose))
+		}
+	}}
+}
+
+func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessionPath(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, checkout := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(t.TempDir(), session)
+
+	_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, missingNativeHistoryExecutor())
+	if err == nil {
+		t.Fatal("recovering a session without native history succeeded")
+	}
+	if !isMissingNativeHistoryError(err) {
+		t.Fatalf("not a missing native history error: %s", alternateErrorText(err))
+	}
+	message := alternateErrorText(err)
+	for _, want := range []string{
+		"Codex",
+		"missing-native-thread",
+		"no recovery archive holds it",
+		checkout,
+		"kept untouched",
+		"no blank conversation was started",
+		"mj transcript --session",
+		"mj diff --session",
+		"mj export --session",
+		"mj fetch --session",
+		"mj new",
+		"mj destroy --session",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("missing %q: %s", want, message)
+		}
+	}
+	if strings.Contains(message, "retry Resume") {
+		t.Fatal(message)
+	}
+
+	record := controller.State.Sessions.Index(sessionID)
+	if record.State != core.SessionStateError {
+		t.Fatalf("state = %v, want error", record.State)
+	}
+	if record.LastError == nil || *record.LastError != message {
+		t.Fatalf("last error = %v, want %q", record.LastError, message)
+	}
+	stored, err := store.LoadSessionRecord(sessionID)
+	requireNoError(t, err)
+	if stored == nil {
+		t.Fatal("the session was not stored")
+	}
+	if stored.State != core.SessionStateError {
+		t.Fatalf("stored state = %v, want error", stored.State)
+	}
+	if stored.LastError == nil || *stored.LastError != message {
+		t.Fatalf("the actionable diagnostic must be the one mj sessions shows: %v", stored.LastError)
+	}
+}
+
+func TestARecoveryArchiveForAnotherNativeSessionIsRefusedWithBothIdsAndTheFreshPath(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, checkout := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	archive := WriteCheckpointGateArchive(directory, sessionID, 3)
+	session.Checkpoint = &archive
+	different := "different-native-thread"
+	session.NativeSessionID = &different
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+
+	_, err := controller.recoverMissingParentData(
+		context.Background(),
+		sessionID,
+		false,
+		&RefusingExecutor{Value: "a mismatched archive must not touch the target"},
+	)
+	if err == nil {
+		t.Fatal("recovering from a mismatched archive succeeded")
+	}
+	if !isMissingNativeHistoryError(err) {
+		t.Fatalf("not a missing native history error: %s", alternateErrorText(err))
+	}
+	message := alternateErrorText(err)
+	for _, want := range []string{
+		"Codex",
+		"native-session",
+		"different-native-thread",
+		checkout,
+		"children were kept untouched",
+		"Supply a matching recovery archive",
+		"mj new",
+		"mj destroy --session",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("missing %q: %s", want, message)
+		}
+	}
+	if strings.Contains(message, "retry Resume") {
+		t.Fatal(message)
+	}
+
+	record := controller.State.Sessions.Index(sessionID)
+	if record.State != core.SessionStateError {
+		t.Fatalf("state = %v, want error", record.State)
+	}
+	if record.LastError == nil || *record.LastError != message {
+		t.Fatalf("last error = %v, want %q", record.LastError, message)
+	}
+	stored, err := store.LoadSessionRecord(sessionID)
+	requireNoError(t, err)
+	if stored == nil || stored.LastError == nil || *stored.LastError != message {
+		t.Fatalf("stored session = %+v, want last error %q", stored, message)
+	}
+}
+
+func TestRepairExistingEnvironmentKeepsTheMissingNativeHistoryInstruction(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(t.TempDir(), session)
+
+	err := store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+		_, err := controller.repairExistingEnvironment(
+			ctx,
+			sessionID,
+			retainedWorkerMissing{},
+			false,
+			missingNativeHistoryExecutor(),
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("repairing a session without native history succeeded")
+	}
+	if !isMissingNativeHistoryError(err) {
+		t.Fatalf("not a missing native history error: %s", alternateErrorText(err))
+	}
+	message := alternateErrorText(err)
+	if strings.Contains(message, "Resume repair failed") {
+		t.Fatal(message)
+	}
+	if strings.Contains(message, "retry Resume") {
+		t.Fatal(message)
+	}
+	if !strings.Contains(message, "mj new") {
+		t.Fatal(message)
+	}
+	stored, loadErr := store.LoadSessionRecord(sessionID)
+	requireNoError(t, loadErr)
+	if stored == nil {
+		t.Fatal("the session was not stored")
+	}
+	if stored.State != core.SessionStateError {
+		t.Fatalf("stored state = %v, want error", stored.State)
+	}
+	if stored.LastError == nil || *stored.LastError != message {
+		t.Fatalf("stored last error = %v, want %q", stored.LastError, message)
+	}
+}
+
+func TestAStartedResumeFailureForMissingNativeHistoryIsNotWrappedAsRetryable(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(t.TempDir(), session)
+	message := "Codex has no native history for session 0123456789abcdef0123456789abcdef; the existing conversation or goal cannot be resumed. The session, checkout, and Mjolnir transcript were kept; read the transcript, export any work, and start a fresh session instead of retrying Resume."
+
+	kept, err := controller.keepStartedResumeAfterFailure(sessionID, newMissingNativeHistoryError(message))
+	requireNoError(t, err)
+	if !isMissingNativeHistoryError(kept) {
+		t.Fatalf("not a missing native history error: %s", alternateErrorText(kept))
+	}
+	if got := alternateErrorText(kept); got != message {
+		t.Fatalf("error = %q, want %q", got, message)
+	}
+	record := controller.State.Sessions.Index(sessionID)
+	if record.State != core.SessionStateError {
+		t.Fatalf("state = %v, want error", record.State)
+	}
+	if record.LastError == nil || *record.LastError != message {
+		t.Fatalf("last error = %v, want %q", record.LastError, message)
+	}
+	if strings.Contains(*record.LastError, "retry Resume") {
+		t.Fatal(*record.LastError)
+	}
+	stored, loadErr := store.LoadSessionRecord(sessionID)
+	requireNoError(t, loadErr)
+	if stored == nil || stored.LastError == nil || *stored.LastError != message {
+		t.Fatalf("stored session = %+v, want last error %q", stored, message)
+	}
+}

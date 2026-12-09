@@ -277,10 +277,6 @@ def create_session(lab: Lab, tmux: TmuxController, evidence: Evidence) -> str:
     click_text(tmux, "Native")
     tmux.wait_for(" Values ")
     tmux.send_key("Escape")
-    # A lone ESC immediately followed by the Create click's mouse
-    # sequence can be merged into it by the Go build's input parser;
-    # let the Escape land on its own first.
-    time.sleep(0.3 * TIMEOUT_SCALE)
     tmux.wait_until(lambda: " Values " not in tmux.capture(), "delegation editor closed")
     click_text(tmux, "  Create  ")
     created = lab.wait_snapshot(

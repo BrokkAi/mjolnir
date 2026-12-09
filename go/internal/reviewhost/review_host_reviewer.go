@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -246,7 +247,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	}
 	delta, isDelta := outcome.(client.ReviewerOutcomeDelta)
 	if !isDelta {
-		return Prepared{}, StartRefusal(Unexpected(Result[client.ReviewerOutcome]{Value: outcome}))
+		return Prepared{}, StartRefusal(Unexpected(async.Result[client.ReviewerOutcome]{Value: outcome}))
 	}
 	captured := delta.Repositories
 	if len(captured) == 0 || !slices.ContainsFunc(captured, func(delta core.RepoDelta) bool { return !sameOptional(delta.BaseCommit, delta.HeadCommit) }) {

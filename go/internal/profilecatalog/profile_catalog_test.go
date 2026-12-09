@@ -23,6 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -48,7 +49,7 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		ctx := context.Background()
 		calls := newCalls()
-		started := core.NewUnbounded[string]()
+		started := async.NewUnbounded[string]()
 		release := newGate(false)
 		catalog := build(shutdown,
 			func(id string) ProbeRun {
@@ -262,7 +263,7 @@ func TestMuseReadsProbeLiveWhileOtherHarnessesStayWarm(t *testing.T) {
 func TestConcurrentReadersJoinStartupHydration(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		calls := newCalls()
-		started := core.NewUnbounded[string]()
+		started := async.NewUnbounded[string]()
 		release := newGate(false)
 		catalog := withProbe(shutdown, gatedProbe(calls, started, release))
 		config := TestConfig([]ProfileCandidate{
@@ -302,7 +303,7 @@ func TestConcurrentReadersJoinStartupHydration(t *testing.T) {
 func TestProfileDefinitionChangesDoNotRetireUnrelatedReadsOrPublishOldChoices(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		calls := newCalls()
-		started := core.NewUnbounded[string]()
+		started := async.NewUnbounded[string]()
 		release := newGate(false)
 		catalog := withProbe(shutdown, func(id string) ProbeRun {
 			number := calls.Add(1) - 1
@@ -838,7 +839,7 @@ func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 func TestShutdownCancelsReadersAndBackgroundHydration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls := newCalls()
-		started := core.NewUnbounded[string]()
+		started := async.NewUnbounded[string]()
 		release := newGate(false)
 		cancellation, cancel := context.WithCancel(context.Background())
 		defer cancel()

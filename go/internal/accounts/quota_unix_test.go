@@ -21,9 +21,9 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // managedCodexCacheRoot is where a test's managed-install `codex
@@ -163,7 +163,7 @@ printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"r
 	if outcome.Report.BankedResets == nil || *outcome.Report.BankedResets != 1 {
 		t.Fatalf("banked resets = %v", outcome.Report.BankedResets)
 	}
-	if want := client.NewPaidCreditsLimited(12.75); outcome.Report.PaidCredits == nil || !jsonvalue.Equal(outcome.Report.PaidCredits.Balance, want.Balance) || outcome.Report.PaidCredits.Kind != want.Kind {
+	if want := wiretypes.NewPaidCreditsLimited(12.75); outcome.Report.PaidCredits == nil || !jsonvalue.Equal(outcome.Report.PaidCredits.Balance, want.Balance) || outcome.Report.PaidCredits.Kind != want.Kind {
 		t.Fatalf("paid credits = %#v", outcome.Report.PaidCredits)
 	}
 	if window := outcome.Report.FiveHourWindow(); window == nil || *window.RemainingPercent != 75 {

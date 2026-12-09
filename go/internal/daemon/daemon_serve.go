@@ -10,12 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"syscall"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // cancellationKey is the context key under which a daemon cancellation token
@@ -117,12 +118,66 @@ func closedPeer(err error) bool {
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
+// replyFirst is the daemon cancellation a request's handler sees on a client
+// connection: raising it cancels the daemon, but never before that request's
+// reply has been written.
+//
+// Rust's Stop and PrepareUpgrade handlers cancel the daemon before the reply
+// is written. That is safe there: the epilogue then aborts this client task,
+// and a tokio abort takes effect only at the next await that has to wait,
+// which writing a small reply never does. Go's abort closes the stream at
+// once (the AfterFunc in serveClient), so a fast epilogue could close it
+// before the reply went out and the client saw the connection drop instead
+// of the acknowledgement (#1904). Holding the handler's cancellation until
+// the reply is written makes that order impossible.
+type replyFirst struct {
+	cancellation context.Context
+	mu           sync.Mutex
+	replied      bool
+	requested    bool
+}
+
+// token is the cancellation to hand the handler: it reports the daemon's own
+// cancellation, and cancelling it asks r.
+func (r *replyFirst) token() context.Context {
+	return context.WithValue(r.cancellation, cancellationKey{}, context.CancelFunc(r.request))
+}
+
+func (r *replyFirst) request() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.replied {
+		cancelToken(r.cancellation)
+		return
+	}
+	r.requested = true
+}
+
+// written records that the reply was written, or could not be, and raises
+// a cancellation the handler asked for meanwhile.
+func (r *replyFirst) written() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replied = true
+	if r.requested {
+		cancelToken(r.cancellation)
+	}
+}
+
 // serveClient answers one client's requests until it disconnects, and closes
 // stream when it returns, as Rust's by-value stream is dropped. Ending ctx
 // closes the stream too, which stops a read the way dropping the task does.
 func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMetadata, state *RuntimeState, cancellation context.Context) error {
 	defer stream.Close()
 	defer context.AfterFunc(ctx, func() { _ = stream.Close() })()
+	// A request whose reply is not written yet; whatever way serveClient
+	// leaves, a stop its handler asked for still takes effect.
+	var held *replyFirst
+	defer func() {
+		if held != nil {
+			held.written()
+		}
+	}()
 	for {
 		request, err := client.ReadFrame[client.RequestEnvelope](stream)
 		if err != nil {
@@ -162,7 +217,8 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			// stop should not be refused.
 			result = client.DaemonErr[client.DaemonReply]("daemon is shutting down; retry to reach a fresh daemon")
 		} else {
-			reply, err := handleAction(ctx, request.Action, &metadata, state, cancellation)
+			held = &replyFirst{cancellation: cancellation}
+			reply, err := handleAction(ctx, request.Action, &metadata, state, held.token())
 			if err != nil {
 				result = client.DaemonErr[client.DaemonReply](err.Error())
 			} else {
@@ -171,11 +227,16 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 		}
 		// Echo the caller's protocol version: replies must stay readable in the
 		// client's own dialect, and the shapes it can receive here are frozen.
-		if err := writeResponse(ctx, stream, client.ResponseEnvelope{
+		err = writeResponse(ctx, stream, client.ResponseEnvelope{
 			ProtocolVersion: request.ProtocolVersion,
 			RequestID:       requestID,
 			Result:          result,
-		}); err != nil {
+		})
+		if held != nil {
+			held.written()
+			held = nil
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -221,7 +282,7 @@ type writeResponseReplyKind struct {
 
 // Nested in `write_response` in Rust.
 type writeResponseResponseKind struct {
-	result sessionruntime.Result[writeResponseReplyKind]
+	result async.Result[writeResponseReplyKind]
 }
 
 // UnmarshalJSON reads `{"result": {"Ok": {"reply": ..}} | {"Err": ..}}`,
@@ -238,7 +299,7 @@ func (v *writeResponseResponseKind) UnmarshalJSON(data []byte) error {
 	case len(wire.Result) != 1:
 		return errors.New("expected an externally tagged result with one variant")
 	case wire.Result["Err"] != nil:
-		*v = writeResponseResponseKind{result: sessionruntime.Result[writeResponseReplyKind]{Err: errors.New("error")}}
+		*v = writeResponseResponseKind{result: async.Result[writeResponseReplyKind]{Err: errors.New("error")}}
 		return nil
 	case wire.Result["Ok"] != nil:
 		var reply struct {
@@ -250,7 +311,7 @@ func (v *writeResponseResponseKind) UnmarshalJSON(data []byte) error {
 		if reply.Reply == nil {
 			return errors.New("missing field `reply`")
 		}
-		*v = writeResponseResponseKind{result: sessionruntime.Result[writeResponseReplyKind]{Value: writeResponseReplyKind{reply: *reply.Reply}}}
+		*v = writeResponseResponseKind{result: async.Result[writeResponseReplyKind]{Value: writeResponseReplyKind{reply: *reply.Reply}}}
 		return nil
 	}
 	return errors.New("unknown variant of result, expected `Ok` or `Err`")

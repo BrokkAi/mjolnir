@@ -144,9 +144,9 @@ func TestGrokUsageCrossesACPWithMetadataDuplicatesAndLateNotifications(t *testin
 		}
 	}()
 	transport := NewByteStreams(client, client)
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -158,15 +158,16 @@ func TestGrokUsageCrossesACPWithMetadataDuplicatesAndLateNotifications(t *testin
 		driver <- err
 	}()
 	for index := 1; index <= 3; index++ {
-		requests <- CommandRequestPrompt{
+		sendTestCommand(requests, CommandRequestPrompt{
 			RequestID: fmt.Sprintf("prompt-%d", index),
 			Prompt:    []schema.ContentBlock{acpFeaturesText("test")},
-		}
+		})
 	prompt:
 		for {
 			var event core.RuntimeEvent
 			select {
-			case event = <-events:
+			case <-events.Ready():
+				event, _, _ = events.TryRecv()
 			case <-time.After(10 * time.Second):
 				t.Fatal("the bridge must make progress")
 			}
@@ -201,7 +202,7 @@ func TestGrokUsageCrossesACPWithMetadataDuplicatesAndLateNotifications(t *testin
 			}
 		}
 	}
-	close(requests)
+	requests.rx.Close()
 	select {
 	case err := <-driver:
 		if err != nil {
@@ -256,22 +257,23 @@ func TestGrokLiveUsageReachesRuntimeCompletion(t *testing.T) {
 	environment["GROK_HOME"] = home
 	launch := spec(program, environment, cwd)
 	launch.Args = []string{"agent", "--no-leader", "stdio"}
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	shutdown, stop := context.WithCancel(context.Background())
 	driver := make(chan error, 1)
-	go func() { driver <- RunWithShutdown(shutdown, launch, requests, RuntimeEventSenderFrom(eventsQueue)) }()
-	requests <- CommandRequestPrompt{
+	go func() { driver <- RunWithShutdown(shutdown, launch, requests.rx, RuntimeEventSenderFrom(eventsQueue)) }()
+	sendTestCommand(requests, CommandRequestPrompt{
 		RequestID: "live-usage",
 		Prompt:    []schema.ContentBlock{acpFeaturesText("Reply with exactly OK. Do not use tools.")},
-	}
+	})
 	var finished *core.RuntimeEventPromptFinished
 	deadline := time.After(120 * time.Second)
 live:
 	for {
 		select {
-		case event := <-events:
+		case <-events.Ready():
+			event, _, _ := events.TryRecv()
 			switch event := event.(type) {
 			case core.RuntimeEventPromptFinished:
 				finished = &event
@@ -289,7 +291,10 @@ live:
 	stop()
 	// Keep draining while cleanup sends its final events.
 	go func() {
-		for range events {
+		for {
+			if _, ok := events.Recv(context.Background()); !ok {
+				return
+			}
 		}
 	}()
 	select {

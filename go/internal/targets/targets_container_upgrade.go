@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // RetainedContainer is a confirmed storage-preserving container upgrade: the
@@ -338,24 +339,9 @@ func (s *inspectState) UnmarshalJSON(data []byte) error {
 // makes that encoding/json does not: each required field is present, and a
 // field that is not an Option is not null. It returns the object's members.
 func containerUpgradeCheckFields(data []byte, required []string, nonNull []string) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil, err
-	}
-	if fields == nil {
-		return nil, errors.New("invalid type: null, expected a struct")
-	}
-	for _, name := range required {
-		if _, ok := fields[name]; !ok {
-			return nil, fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	for _, name := range nonNull {
-		if raw, ok := fields[name]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return nil, fmt.Errorf("invalid type: null, expected a value for field `%s`", name)
-		}
-	}
-	return fields, nil
+	return serdejson.Check(data, nil, serdejson.Options{
+		Required: required, NonNull: nonNull, RejectNull: true, Noun: "struct",
+	})
 }
 
 // isNvidiaGpuDevicePath is a device an NVIDIA GPU request adds: its CDI name,

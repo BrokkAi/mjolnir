@@ -170,12 +170,14 @@ func discoveryProbe(ctx context.Context, launch LaunchSpec, model *string) (core
 
 func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string, closeTimeout time.Duration) (core.ProfileConfig, error) {
 	harness := launch.Harness
-	commands := make(chan CommandRequest, 8)
+	// At most the model request and the close are ever queued, so a send
+	// never finds the channel full.
+	commands := newCommandChannel(8)
 	updates := newRuntimeEventQueue(128)
 	shutdownContext, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 	task := core.Spawn(func() error {
-		return RunWithShutdown(shutdownContext, launch, commands, RuntimeEventSenderFrom(updates))
+		return RunWithShutdown(shutdownContext, launch, commands.rx, RuntimeEventSenderFrom(updates))
 	})
 	discovery := func() discoveryOutcome {
 		timeout := time.NewTimer(240 * time.Second)
@@ -185,14 +187,18 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 		var initialModels *[]core.SessionConfigChoice
 		for {
 			var event core.RuntimeEvent
+			stopped := discoveryOutcome{kind: discoveryHarnessStopped, warning: warning, fault: fault}
 			select {
-			case event = <-updates.receiver():
+			case <-updates.rx.Ready():
+				var ok bool
+				if event, ok, _ = updates.rx.TryRecv(); !ok {
+					return stopped
+				}
 			case <-task.Done():
 				// The runtime has stopped: its last events are still queued.
-				select {
-				case event = <-updates.receiver():
-				default:
-					return discoveryOutcome{kind: discoveryHarnessStopped, warning: warning, fault: fault}
+				var ok bool
+				if event, ok, _ = updates.rx.TryRecv(); !ok {
+					return stopped
 				}
 			case <-timeout.C:
 				return discoveryOutcome{kind: discoveryFailed, err: errors.New("profile discovery timed out")}
@@ -229,12 +235,8 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 					return discoveryOutcome{kind: discoveryReady, config: discovered(harness, event.ConfigOptions, models)}
 				}
 				initialModels = &models
-				select {
-				case commands <- CommandRequestSetConfig{RequestID: "discover-model", Key: "model", Value: *value}:
-				case <-task.Done():
-					return discoveryOutcome{kind: discoveryHarnessStopped, warning: warning, fault: fault}
-				case <-timeout.C:
-					return discoveryOutcome{kind: discoveryFailed, err: errors.New("profile discovery timed out")}
+				if err := commands.TrySend(CommandRequestSetConfig{RequestID: "discover-model", Key: "model", Value: *value}); err != nil {
+					return discoveryOutcome{kind: discoveryFailed, err: fmt.Errorf("request the model configuration: %w", err)}
 				}
 			case core.RuntimeEventConfigApplied:
 				if event.RequestID != "discover-model" {
@@ -265,20 +267,22 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 	cleanup := func(deadline <-chan time.Time, closing bool) (bool, error) {
 		sent := !closing
 		for {
-			var send chan<- CommandRequest
-			if !sent {
-				send = commands
+			// Tried again after every event, so a send that fails is not lost.
+			if !sent && commands.TrySend(CommandRequestClose{RequestID: "discovery-close"}) == nil {
+				sent = true
 			}
 			select {
-			case send <- CommandRequestClose{RequestID: "discovery-close"}:
-				sent = true
 			case <-task.Done():
 				result, err := task.Join(context.Background())
 				if err != nil {
 					return true, fmt.Errorf("discovery task panicked: %w", err)
 				}
 				return true, result
-			case <-updates.receiver():
+			case <-updates.rx.Ready():
+				// Dropped. This queue is local and never closed, so Ready
+				// is closed only while an event is queued, and taking it
+				// ends the wake.
+				updates.rx.TryRecv()
 			case <-deadline:
 				return false, nil
 			}

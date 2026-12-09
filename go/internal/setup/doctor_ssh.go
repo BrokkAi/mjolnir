@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -857,7 +858,7 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, execut
 	}
 
 	observation, err := targets.ObserveSSHAppleContainer(ssh, executor)
-	check := appleContainerObservationCheck(checkID, title, Result[targets.AppleContainerObservation]{Value: observation, Err: err})
+	check := appleContainerObservationCheck(checkID, title, async.Result[targets.AppleContainerObservation]{Value: observation, Err: err})
 	if (check.Status != CheckStatusReady && check.Status != CheckStatusWarning) ||
 		(!smoke && check.Status == CheckStatusWarning) {
 		return check

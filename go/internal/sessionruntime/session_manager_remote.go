@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -60,7 +61,7 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // ReconcileActors starts, keeps and retires actors so they match targets. The
 // manager task is the only caller: it owns actors and tasks.
-func ReconcileActors(ctx context.Context, targets map[string]sessiontypes.RelaySessionTarget, actors map[string]ActorRegistration, tasks *JoinSet[string], updates CoalescedUpdateSender) {
+func ReconcileActors(ctx context.Context, targets map[string]sessiontypes.RelaySessionTarget, actors map[string]ActorRegistration, tasks *async.JoinSet[string], updates CoalescedUpdateSender) {
 	// A completed or cancelled task closes its command receiver before the
 	// JoinSet completion necessarily wins the manager's select. Do not let
 	// that dead registration suppress the replacement this reconciliation is
@@ -99,11 +100,11 @@ func ReconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 		if ReconcileActionFor(current, &target) != ReconcileActionSpawn {
 			continue
 		}
-		actorTx, actorRx := NewMpsc[ActorCommand](32)
-		releases := core.NewUnbounded[ReturnedConnection]()
-		retirementTx, retirementRx := NewWatch(false)
-		workerRecoveryTx, workerRecoveryRx := NewWatch(target.WorkerRecovery)
-		viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+		actorTx, actorRx := async.NewMpsc[ActorCommand](32)
+		releases := async.NewUnbounded[ReturnedConnection]()
+		retirementTx, retirementRx := async.NewWatch(false)
+		workerRecoveryTx, workerRecoveryRx := async.NewWatch(target.WorkerRecovery)
+		viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 		actorUpdates := updates.ForActor(sessionID)
 		if updates.Delegation != nil {
 			actorUpdates.Observer = updates.Delegation.Register(sessionID)
@@ -127,12 +128,12 @@ func ReconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 	}
 }
 
-func RunRemoteSessionActor(ctx context.Context, sessionID string, commands *MpscReceiver[ActorCommand], requests MpscSender[RemoteSessionRequest]) {
+func RunRemoteSessionActor(ctx context.Context, sessionID string, commands *async.MpscReceiver[ActorCommand], requests async.MpscSender[RemoteSessionRequest]) {
 	queue := NewActorCommandQueue(commands, sessionID)
 	runRemoteSessionActorInner(ctx, sessionID, queue, requests)
 }
 
-func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands *ActorCommandQueue, requests MpscSender[RemoteSessionRequest]) {
+func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands *ActorCommandQueue, requests async.MpscSender[RemoteSessionRequest]) {
 	// The queue closes and drains when the actor ends, as dropping it does.
 	defer commands.Close()
 	for {
@@ -149,7 +150,7 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 		var request RemoteSessionRequest
 		switch command := command.(type) {
 		case ActorCommandSubmit:
-			remoteReply, result := NewOneshot[ClientSubmitReply]()
+			remoteReply, result := async.NewOneshot[ClientSubmitReply]()
 			reply := command.Reply
 			go func() {
 				answer, err := result.Recv(ctx)
@@ -171,7 +172,7 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 				Reply:     remoteReply,
 			}
 		case ActorCommandFinalLiveSync:
-			command.Reply.Send(Result[FinalSyncReceipt]{Err: errors.New("final live sync requires the controller daemon")})
+			command.Reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("final live sync requires the controller daemon")})
 			continue
 		case ActorCommandSync:
 			request = RemoteSessionRequestSync{SessionID: sessionID, Reply: command.Reply}
@@ -201,7 +202,7 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 			command.Reply.Send(errors.New("prompt context can be installed only inside the controller daemon"))
 			continue
 		case ActorCommandLease:
-			command.Reply.Send(Result[*ManagedSessionLease]{Err: errors.New("relay connection leases are available only inside the controller daemon")})
+			command.Reply.Send(async.Result[*ManagedSessionLease]{Err: errors.New("relay connection leases are available only inside the controller daemon")})
 			continue
 		case ActorCommandRelayJob:
 			command.Job.Refuse(errors.New("relay connection jobs run only inside the controller daemon"))
@@ -217,10 +218,10 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 	}
 }
 
-func SpawnRemoteActor(ctx context.Context, sessionID string, view client.ManagedSessionView, requests MpscSender[RemoteSessionRequest], actors map[string]RemoteActorRegistration, updates CoalescedUpdateSender) {
-	actorTx, actorRx := NewMpsc[ActorCommand](32)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	viewTx, viewRx := NewWatch(view)
+func SpawnRemoteActor(ctx context.Context, sessionID string, view client.ManagedSessionView, requests async.MpscSender[RemoteSessionRequest], actors map[string]RemoteActorRegistration, updates CoalescedUpdateSender) {
+	actorTx, actorRx := async.NewMpsc[ActorCommand](32)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	viewTx, viewRx := async.NewWatch(view)
 	actorCtx, cancel := context.WithCancel(ctx)
 	go RunRemoteSessionActor(actorCtx, sessionID, actorRx, requests)
 	actors[sessionID] = RemoteActorRegistration{
@@ -228,7 +229,7 @@ func SpawnRemoteActor(ctx context.Context, sessionID string, view client.Managed
 		Releases: releases,
 		View:     viewRx,
 		ViewTx:   viewTx,
-		Abort:    AbortHandle{cancel: cancel},
+		Abort:    async.NewAbortHandle(cancel),
 	}
 	updates.Send(SessionManagerUpdate{SessionID: sessionID, View: view})
 }
@@ -243,18 +244,18 @@ type remoteManager struct {
 	// latest holds the reseed view of every live target.
 	latest   map[string]client.ManagedSessionView
 	desired  map[string]sessiontypes.RelaySessionTarget
-	waiters  map[string][]*OneshotSender[Result[*ManagedSessionHandle]]
-	targets  *WatchReceiver[[]sessiontypes.RelaySessionTarget]
-	commands *MpscReceiver[ManagerCommand]
-	launches *core.Unbounded[StartingEvent]
+	waiters  map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]
+	targets  *async.WatchReceiver[[]sessiontypes.RelaySessionTarget]
+	commands *async.MpscReceiver[ManagerCommand]
+	launches *async.Unbounded[StartingEvent]
 	// committed is the durable state feed; nil when this process has no
 	// database writer.
-	committed *core.Watch[store.CommittedPublication]
+	committed *async.WatchCell[store.CommittedPublication]
 	updates   CoalescedUpdateSender
-	published *core.Unbounded[RemoteManagerUpdate]
-	requests  MpscSender[RemoteSessionRequest]
-	shutdown  *OneshotReceiver[struct{}]
-	wake      *MpscReceiver[struct{}]
+	published *async.Unbounded[RemoteManagerUpdate]
+	requests  async.MpscSender[RemoteSessionRequest]
+	shutdown  *async.OneshotReceiver[struct{}]
+	wake      *async.MpscReceiver[struct{}]
 }
 
 func remoteHandle(sessionID string, actor RemoteActorRegistration) *ManagedSessionHandle {
@@ -280,7 +281,7 @@ func (m *remoteManager) answerWaiters(sessionID string) {
 	delete(m.waiters, sessionID)
 	for _, reply := range pending {
 		handle := remoteHandle(sessionID, actor)
-		if !reply.Send(Result[*ManagedSessionHandle]{Value: handle}) {
+		if !reply.Send(async.Result[*ManagedSessionHandle]{Value: handle}) {
 			handle.View.Close()
 		}
 	}
@@ -299,7 +300,7 @@ func (m *remoteManager) reconcile(latest []sessiontypes.RelaySessionTarget) {
 		if pending, waiting := m.waiters[sessionID]; waiting {
 			delete(m.waiters, sessionID)
 			for _, reply := range pending {
-				reply.Send(Result[*ManagedSessionHandle]{Err: fmt.Errorf("session %s was removed before its actor became ready", sessionID)})
+				reply.Send(async.Result[*ManagedSessionHandle]{Err: fmt.Errorf("session %s was removed before its actor became ready", sessionID)})
 			}
 		}
 	}
@@ -373,7 +374,7 @@ func (m *remoteManager) run() {
 					return 0, false
 				}
 				view := actor.View.Borrow()
-				protocol := store.PublishedWorkerRelayProtocol(&view)
+				protocol := store.PublishedWorkerRelayProtocol(view.Snapshot)
 				if protocol == nil {
 					return 0, false
 				}
@@ -447,7 +448,7 @@ func (m *remoteManager) handleCommand(command ManagerCommand) {
 		if _, wanted := m.desired[command.SessionID]; wanted {
 			if actor, found := m.actors[command.SessionID]; found {
 				handle := remoteHandle(command.SessionID, actor)
-				if !command.Reply.Send(Result[*ManagedSessionHandle]{Value: handle}) {
+				if !command.Reply.Send(async.Result[*ManagedSessionHandle]{Value: handle}) {
 					handle.View.Close()
 				}
 				return
@@ -516,10 +517,10 @@ func (m *remoteManager) close() {
 // decide which session handles exist, while RemoteSessionPublisher supplies
 // their latest views.
 func SpawnRemoteSessionManager(ctx context.Context) (*RemoteSessionManagerChannels, error) {
-	targetsTx, targetsRx := NewWatch([]sessiontypes.RelaySessionTarget{})
-	commandsTx, commands := NewMpsc[ManagerCommand](32)
-	launches := core.NewUnbounded[StartingEvent]()
-	var committed *core.Watch[store.CommittedPublication]
+	targetsTx, targetsRx := async.NewWatch([]sessiontypes.RelaySessionTarget{})
+	commandsTx, commands := async.NewMpsc[ManagerCommand](32)
+	launches := async.NewUnbounded[StartingEvent]()
+	var committed *async.WatchCell[store.CommittedPublication]
 	if store.DatabaseWriterInstalled() {
 		feed, err := store.SubscribeCommittedState()
 		if err != nil {
@@ -530,18 +531,18 @@ func SpawnRemoteSessionManager(ctx context.Context) (*RemoteSessionManagerChanne
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	sessionGate := updatesTx.SessionGate
 	credentialWakes := updatesTx.CredentialWakes
-	published := core.NewUnbounded[RemoteManagerUpdate]()
-	requestsTx, requestsRx := NewMpsc[RemoteSessionRequest](64)
-	shutdownTx, shutdownRx := NewOneshot[struct{}]()
-	modelPolicies, _ := NewWatch(map[string]SessionModelPolicy{})
-	_, sessionCPU := NewWatch(SessionCpuTable{})
+	published := async.NewUnbounded[RemoteManagerUpdate]()
+	requestsTx, requestsRx := async.NewMpsc[RemoteSessionRequest](64)
+	shutdownTx, shutdownRx := async.NewOneshot[struct{}]()
+	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
+	_, sessionCPU := async.NewWatch(SessionCpuTable{})
 	manager := &remoteManager{
 		ctx:       ctx,
 		starting:  NewStartingSessions(),
 		actors:    map[string]RemoteActorRegistration{},
 		latest:    map[string]client.ManagedSessionView{},
 		desired:   map[string]sessiontypes.RelaySessionTarget{},
-		waiters:   map[string][]*OneshotSender[Result[*ManagedSessionHandle]]{},
+		waiters:   map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]{},
 		targets:   targetsRx,
 		commands:  commands,
 		launches:  launches,
@@ -561,10 +562,10 @@ func SpawnRemoteSessionManager(ctx context.Context) (*RemoteSessionManagerChanne
 		Control: SessionManagerControl{
 			SessionGate:      sessionGate,
 			CredentialWakes:  credentialWakes,
-			HarnessFailure:   &OnceLock[HarnessFailureHandler]{},
-			GuardianStage1:   &OnceLock[GuardianStage1]{},
-			GuardianStats:    &OnceLock[GuardianStatsRecorder]{},
-			SyncRepositories: &OnceLock[SyncRepositoryProvider]{},
+			HarnessFailure:   &async.OnceLock[HarnessFailureHandler]{},
+			GuardianStage1:   &async.OnceLock[GuardianStage1]{},
+			GuardianStats:    &async.OnceLock[GuardianStatsRecorder]{},
+			SyncRepositories: &async.OnceLock[SyncRepositoryProvider]{},
 			ModelPolicies:    modelPolicies,
 			SessionCPU:       sessionCPU,
 			Commands:         commandsTx,

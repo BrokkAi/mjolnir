@@ -2,7 +2,7 @@
 
 // Review data shared by Mjolnir's control surfaces.
 
-package client
+package wiretypes
 
 import (
 	"fmt"
@@ -38,12 +38,12 @@ type RuntimeReviewView struct {
 
 func (v RuntimeReviewView) MarshalJSON() ([]byte, error) {
 	type plain RuntimeReviewView
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *RuntimeReviewView) UnmarshalJSON(data []byte) error {
 	type plain RuntimeReviewView
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // ReviewerQuestion is a form and the reviewer child session that owns it.
@@ -54,12 +54,12 @@ type ReviewerQuestion struct {
 
 func (v ReviewerQuestion) MarshalJSON() ([]byte, error) {
 	type plain ReviewerQuestion
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *ReviewerQuestion) UnmarshalJSON(data []byte) error {
 	type plain ReviewerQuestion
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // reviewerQuestionPrefix marks an elicitation id as a reviewing role's form
@@ -238,12 +238,12 @@ type VerdictView struct {
 
 func (v VerdictView) MarshalJSON() ([]byte, error) {
 	type plain VerdictView
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *VerdictView) UnmarshalJSON(data []byte) error {
 	type plain VerdictView
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 type VerdictKind string
@@ -260,5 +260,5 @@ func (k *VerdictKind) UnmarshalText(text []byte) error {
 		*k = value
 		return nil
 	}
-	return daemonUnknownVariant(string(text), []string{"clean", "findings", "failed"})
+	return DaemonUnknownVariant(string(text), []string{"clean", "findings", "failed"})
 }

@@ -16,12 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -56,7 +58,7 @@ func TestStartupActivityInAnotherWorkspaceCannotReplaceTheOpenedWorkspace(t *tes
 	state := core.NewStateState()
 	state.Sessions.Insert(local.ID, local)
 	state.Sessions.Insert(foreign.ID, foreign)
-	dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
 	dashboard.SetActiveWorkspace(stringPointer(local.WorkspaceID))
 	var active *string
 	if workspaceID, ok := dashboard.ActiveWorkspaceID(); ok {
@@ -304,7 +306,7 @@ func TestAProseQuestionSurvivesWorkerPollingAndBackgroundProjection(t *testing.T
 		t.Fatal("the assessed projection is queued")
 	}
 	delete(pending, "session-1")
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	skipWhileUnported(t, "spawn_materialized_session_projection (cli-io, dashboard/io/spawn.rs)", func() {
 		spawnMaterializedSessionProjection(queued.projection, 0, tui.MaterializedProjectionCache{}, updates, make(chan struct{}, 1))
 	})
@@ -478,7 +480,7 @@ func TestRememberedOracleChoiceReachesTheNewSessionDraftFromStartupAndUpdates(t 
 	daemonState := core.NewStateState()
 	daemonState.LastOracleChoices[key] = false
 	// The feed's wire shape keeps one key per preference.
-	encoded, err := json.Marshal(client.RuntimeMetadata{LaunchPreferences: daemonState.LaunchPreferences()})
+	encoded, err := json.Marshal(wiretypes.RuntimeMetadata{LaunchPreferences: daemonState.LaunchPreferences()})
 	if err != nil {
 		t.Fatalf("encode the runtime metadata: %v", err)
 	}
@@ -493,15 +495,15 @@ func TestRememberedOracleChoiceReachesTheNewSessionDraftFromStartupAndUpdates(t 
 	if _, isObject := wire["last_subagent_policies"].(map[string]any); !isObject {
 		t.Fatalf("wire last_subagent_policies = %v, want an object", wire["last_subagent_policies"])
 	}
-	var metadata client.RuntimeMetadata
+	var metadata wiretypes.RuntimeMetadata
 	if err := json.Unmarshal(encoded, &metadata); err != nil {
 		t.Fatalf("decode the runtime metadata: %v", err)
 	}
 
 	loaded := loadedDashboardFromDaemon("workspace", "client", []core.WorkspaceRecord{}, client.DashboardStartup{
-		Runtime: client.RuntimeBootstrap{
-			Cursor: client.RuntimeCursor{AlertSequence: 0, Incarnation: "test", Sequence: 0},
-			Projection: client.RuntimeProjection{
+		Runtime: wiretypes.RuntimeBootstrap{
+			Cursor: wiretypes.RuntimeCursor{AlertSequence: 0, Incarnation: "test", Sequence: 0},
+			Projection: wiretypes.RuntimeProjection{
 				Metadata: metadata,
 			},
 		},

@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // A profile whose probe needs no network: a custom provider that publishes no
@@ -42,12 +42,12 @@ func probelessRequest(id string) accounts.QuotaRefreshRequest {
 	}
 }
 
-func storedReport(id string, ageSeconds uint64) client.ProfileQuota {
+func storedReport(id string, ageSeconds uint64) wiretypes.ProfileQuota {
 	remaining := uint8(42)
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		ProfileID: id,
 		Harness:   core.HarnessKindCodex,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:            "Week",
 			RemainingPercent: &remaining,
 		}},
@@ -55,7 +55,7 @@ func storedReport(id string, ageSeconds uint64) client.ProfileQuota {
 	}
 }
 
-func quotaPollerWithStore(t *testing.T, stored []client.ProfileQuota) (*sessionruntime.WatchSender[QuotaRefreshBatch], *sessionruntime.MpscReceiver[QuotaUpdate]) {
+func quotaPollerWithStore(t *testing.T, stored []wiretypes.ProfileQuota) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
 	t.Helper()
 	return quotaPollerWithLauncher(t, stored, accounts.ClaudeLauncherManaged{})
 }
@@ -63,15 +63,15 @@ func quotaPollerWithStore(t *testing.T, stored []client.ProfileQuota) (*sessionr
 // quotaPollerWithLauncher is quotaPollerWithStore whose Claude grant renewals
 // run launcher, so a test never reaches the managed Claude Code installation.
 // The poller ends with the test.
-func quotaPollerWithLauncher(t *testing.T, stored []client.ProfileQuota, launcher accounts.ClaudeLauncher) (*sessionruntime.WatchSender[QuotaRefreshBatch], *sessionruntime.MpscReceiver[QuotaUpdate]) {
+func quotaPollerWithLauncher(t *testing.T, stored []wiretypes.ProfileQuota, launcher accounts.ClaudeLauncher) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
 	t.Helper()
-	profiles, updates := spawnQuotaRefresherWith(func(request *accounts.QuotaRefreshRequest) (client.ProfileQuota, bool) {
+	profiles, updates := spawnQuotaRefresherWith(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
 		for _, report := range stored {
 			if report.ProfileID == request.ProfileID {
 				return report, true
 			}
 		}
-		return client.ProfileQuota{}, false
+		return wiretypes.ProfileQuota{}, false
 	}, launcher)
 	t.Cleanup(func() {
 		profiles.Close()
@@ -107,7 +107,7 @@ func quotaBatch(generation uint64, refresh bool, ids ...string) QuotaRefreshBatc
 }
 
 // receiveWithin is `tokio::time::timeout(limit, updates.recv())`.
-func receiveWithin(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdate], limit time.Duration) (QuotaUpdate, bool) {
+func receiveWithin(t *testing.T, updates *async.MpscReceiver[QuotaUpdate], limit time.Duration) (QuotaUpdate, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
@@ -120,7 +120,7 @@ func receiveWithin(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdat
 
 // nextQuotaUpdate is the next update that is not a credential delivery
 // notice: these assertions concern usage probes.
-func nextQuotaUpdate(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdate]) QuotaUpdate {
+func nextQuotaUpdate(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) QuotaUpdate {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -135,7 +135,7 @@ func nextQuotaUpdate(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpd
 	}
 }
 
-func assertQuotaQuiet(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdate]) {
+func assertQuotaQuiet(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -180,7 +180,7 @@ func requireReport(t *testing.T, update QuotaUpdate) accounts.QuotaRefreshOutcom
 
 func TestAReportYoungerThanTheIntervalIsPublishedAndNotProbed(t *testing.T) {
 	stored := storedReport("a", 60)
-	profiles, updates := quotaPollerWithStore(t, []client.ProfileQuota{stored})
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{stored})
 	profiles.SendReplace(quotaBatch(1, false, "a"))
 	outcome := requireReport(t, nextQuotaUpdate(t, updates))
 	if !reflect.DeepEqual(outcome.Report, stored) {
@@ -198,7 +198,7 @@ func TestAReportYoungerThanTheIntervalIsPublishedAndNotProbed(t *testing.T) {
 
 func TestAReportOlderThanTheIntervalIsProbedAtStart(t *testing.T) {
 	stored := storedReport("a", uint64(accounts.QuotaRefreshInterval/time.Second)+60)
-	profiles, updates := quotaPollerWithStore(t, []client.ProfileQuota{stored})
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{stored})
 	profiles.SendReplace(quotaBatch(1, false, "a"))
 	requireRefreshing(t, nextQuotaUpdate(t, updates), "a")
 	outcome := requireReport(t, nextQuotaUpdate(t, updates))
@@ -209,7 +209,7 @@ func TestAReportOlderThanTheIntervalIsProbedAtStart(t *testing.T) {
 }
 
 func TestAReloadProbesOnlyTheProfileItAdded(t *testing.T) {
-	profiles, updates := quotaPollerWithStore(t, []client.ProfileQuota{storedReport("a", 60)})
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{storedReport("a", 60)})
 	profiles.SendReplace(quotaBatch(1, false, "a"))
 	requireReport(t, nextQuotaUpdate(t, updates))
 	assertQuotaQuiet(t, updates)
@@ -424,7 +424,7 @@ func TestARefreshAllRechecksAOneShotProbeThatWasRunning(t *testing.T) {
 // A cycle over profile "a" and a one-shot probe of "extra", which run
 // concurrently (#1595): the cycle reports "a" before it finishes, and the
 // extra reports whenever its own check ends.
-func cycleAndExtra(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdate], generation uint64) {
+func cycleAndExtra(t *testing.T, updates *async.MpscReceiver[QuotaUpdate], generation uint64) {
 	t.Helper()
 	requireRefreshing(t, nextQuotaUpdate(t, updates), "a")
 	var seen []string
@@ -454,7 +454,7 @@ func cycleAndExtra(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdat
 	position("extra")
 }
 
-func nextUpdateReport(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdate]) string {
+func nextUpdateReport(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) string {
 	t.Helper()
 	update := nextQuotaUpdate(t, updates)
 	report, ok := update.(QuotaUpdateReport)
@@ -465,7 +465,7 @@ func nextUpdateReport(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUp
 }
 
 func TestAnExplicitRefreshProbesEveryProfileEvenWhenFresh(t *testing.T) {
-	profiles, updates := quotaPollerWithStore(t, []client.ProfileQuota{storedReport("a", 60)})
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{storedReport("a", 60)})
 	profiles.SendReplace(quotaBatch(1, false, "a"))
 	requireReport(t, nextQuotaUpdate(t, updates))
 	profiles.SendReplace(quotaBatch(2, true, "a"))
@@ -477,7 +477,7 @@ func TestAnExplicitRefreshProbesEveryProfileEvenWhenFresh(t *testing.T) {
 // A named refresh probes even a fresh report, and a forced extra answers
 // again. The pulse is consumed once: the next batch change re-probes nothing.
 func TestAForcedProfileProbeAnswersNowAndOnlyOnce(t *testing.T) {
-	profiles, updates := quotaPollerWithStore(t, []client.ProfileQuota{storedReport("a", 60)})
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{storedReport("a", 60)})
 	profiles.SendReplace(quotaBatch(1, false, "a"))
 	// The fresh stored report is published without a probe.
 	requireReport(t, nextQuotaUpdate(t, updates))
@@ -520,7 +520,7 @@ func TestAShortHoldOnAnOldReadingWaitsAFullIntervalFromTheRefusedAttempt(t *test
 	retryAfter := 30 * time.Second
 	until, nextCheck := accounts.RefusedCheckSchedule(now, &retryAfter)
 	refused := storedReport("a", 0)
-	refused.Windows = []client.QuotaWindow{}
+	refused.Windows = []wiretypes.QuotaWindow{}
 	refused.Error = pointerTo("rate limited")
 	refused.RefreshedAtEpochSeconds = now
 	refused.RateLimitedUntilEpochSeconds = &until
@@ -551,7 +551,7 @@ func TestAHeldProfileIsNotProbedByTheScheduleOrByARefresh(t *testing.T) {
 		t.Fatal("the held reading is due")
 	}
 
-	profiles, updates := quotaPollerWithStore(t, []client.ProfileQuota{held})
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{held})
 	profiles.SendReplace(quotaBatch(1, false, "a", "b"))
 	// The held profile is published with its hold and its old reading.
 	outcome := requireReport(t, nextQuotaUpdate(t, updates))
@@ -653,7 +653,7 @@ mv "$CLAUDE_CONFIG_DIR/.credentials.json.new" "$CLAUDE_CONFIG_DIR/.credentials.j
 }
 
 // recvGrantUpdate is `timeout(20 s, updates.recv()).unwrap().unwrap()`.
-func recvGrantUpdate(t *testing.T, updates *sessionruntime.MpscReceiver[QuotaUpdate]) QuotaUpdate {
+func recvGrantUpdate(t *testing.T, updates *async.MpscReceiver[QuotaUpdate]) QuotaUpdate {
 	t.Helper()
 	update, ok := receiveWithin(t, updates, 20*time.Second)
 	if !ok {
@@ -675,8 +675,8 @@ func TestAnotherDaemonsClaudeLoginChangeIsForwardedToPolicy(t *testing.T) {
 	skipUnlessLinuxClaudeFixtures(t)
 	directory := t.TempDir()
 	request, credentials := renewableClaudeProfile(t, directory, "claude1", eightHoursMs, oneHourMs)
-	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
-	sender, updates := sessionruntime.NewMpsc[QuotaUpdate](4)
+	batches, receiver := async.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
+	sender, updates := async.NewMpsc[QuotaUpdate](4)
 	loop := core.Spawn(func() struct{} {
 		renewClaudeGrantWhenDue(context.Background(), request, receiver, accounts.QuotaRefreshInterval, openGateRenewal(directory), &sender)
 		return struct{}{}
@@ -707,7 +707,7 @@ func TestAnotherDaemonsClaudeLoginChangeIsForwardedToPolicy(t *testing.T) {
 
 // grantRefresherFixture starts spawnClaudeGrantRefresher over a batch and
 // ends it with the test.
-func spawnGrantRefresherForTest(t *testing.T, batches *sessionruntime.WatchSender[QuotaRefreshBatch], receiver *sessionruntime.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *sessionruntime.MpscSender[QuotaUpdate]) {
+func spawnGrantRefresherForTest(t *testing.T, batches *async.WatchSender[QuotaRefreshBatch], receiver *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
 	t.Helper()
 	spawnClaudeGrantRefresher(receiver, recheck, renewal, updates)
 	t.Cleanup(batches.Close)
@@ -733,10 +733,10 @@ func TestARefusedUnexpiredClaudeLoginWakesBothDaemonsAndIsExchangedOnce(t *testi
 	skipUnlessLinuxClaudeFixtures(t)
 	directory := t.TempDir()
 	request, credentials := renewableClaudeProfile(t, directory, "claude1", eightHoursMs, 7*oneHourMs)
-	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
-	var results []*sessionruntime.MpscReceiver[QuotaUpdate]
+	batches, receiver := async.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
+	var results []*async.MpscReceiver[QuotaUpdate]
 	for range 2 {
-		sender, updates := sessionruntime.NewMpsc[QuotaUpdate](32)
+		sender, updates := async.NewMpsc[QuotaUpdate](32)
 		spawnGrantRefresherForTest(t, batches, receiver.Clone(), accounts.QuotaRefreshInterval, openGateRenewal(directory), &sender)
 		results = append(results, updates)
 	}
@@ -804,7 +804,7 @@ func TestARefusedClaudeRenewalIsNotRetriedUntilTheLoginChanges(t *testing.T) {
 	core.InstallFakeCommand(filepath.Join(directory, "bin"), "claude",
 		"echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> "+attempts+"\n"+
 			"echo \"Couldn't log in: Request failed with status code 400\" >&2\nexit 1\n")
-	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
+	batches, receiver := async.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
 	spawnGrantRefresherForTest(t, batches, receiver, 100*time.Millisecond, openGateRenewal(directory), nil)
 	readAttempts := func() []string {
 		text, err := os.ReadFile(attempts)
@@ -849,7 +849,7 @@ func TestAClaudeRenewalThatHitAServerErrorIsRetried(t *testing.T) {
 	core.InstallFakeCommand(filepath.Join(directory, "bin"), "claude",
 		"echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> "+attempts+"\n"+
 			"echo \"Couldn't log in: Request failed with status code 503\" >&2\nexit 1\n")
-	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
+	batches, receiver := async.NewWatch(QuotaRefreshBatch{Grants: []accounts.QuotaRefreshRequest{request}})
 	spawnGrantRefresherForTest(t, batches, receiver, 100*time.Millisecond, openGateRenewal(directory), nil)
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -880,8 +880,8 @@ func TestARefusedClaudeLoginReportsFailedRenewalThenDeliversAReplacement(t *test
 		Grants:         []accounts.QuotaRefreshRequest{request},
 		RejectedLogins: map[string]map[string]struct{}{request.ProfileID: {rejected: {}}},
 	}
-	batches, receiver := sessionruntime.NewWatch(initial)
-	sender, updates := sessionruntime.NewMpsc[QuotaUpdate](32)
+	batches, receiver := async.NewWatch(initial)
+	sender, updates := async.NewMpsc[QuotaUpdate](32)
 	spawnGrantRefresherForTest(t, batches, receiver, accounts.QuotaRefreshInterval, openGateRenewal(directory), &sender)
 	check := requireGrant(t, recvGrantUpdate(t, updates)).Check
 	if _, failed := check.(accounts.ClaudeGrantCheckFailed); !failed {
@@ -941,7 +941,7 @@ func TestAHeldClaudeProfileStillRenewsItsGrantEarly(t *testing.T) {
 	held.Harness = core.HarnessKindClaude
 	holdUntil := core.EpochSeconds() + 3_600
 	held.RateLimitedUntilEpochSeconds = &holdUntil
-	profiles, updates := quotaPollerWithLauncher(t, []client.ProfileQuota{held}, quotaFakeClaude(directory))
+	profiles, updates := quotaPollerWithLauncher(t, []wiretypes.ProfileQuota{held}, quotaFakeClaude(directory))
 	profiles.SendReplace(QuotaRefreshBatch{
 		Generation: 1,
 		Refresh:    false,
@@ -1056,7 +1056,7 @@ func TestADueClaudeRenewalIsSkippedWhileAHandoffWaits(t *testing.T) {
 	if gate.TryClose() {
 		t.Fatal("the gate closes while control work runs")
 	}
-	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{
+	batches, receiver := async.NewWatch(QuotaRefreshBatch{
 		Generation: 1,
 		Grants:     []accounts.QuotaRefreshRequest{request},
 	})
@@ -1112,7 +1112,7 @@ func TestAReplacedClaudeLoginWithASoonerExpiryIsRenewedWithinARecheckInterval(t 
 	skipUnlessLinuxClaudeFixtures(t)
 	directory := t.TempDir()
 	request, credentials := renewableClaudeProfile(t, directory, "claude1", eightHoursMs, 7*oneHourMs)
-	batches, receiver := sessionruntime.NewWatch(QuotaRefreshBatch{
+	batches, receiver := async.NewWatch(QuotaRefreshBatch{
 		Generation: 1,
 		Profiles:   []accounts.QuotaRefreshRequest{request},
 	})

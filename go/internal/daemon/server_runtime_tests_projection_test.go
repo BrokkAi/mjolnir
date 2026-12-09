@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // projectionWait bounds every wait for a projection result. It is not a
@@ -18,7 +18,7 @@ import (
 const projectionWait = 30 * time.Second
 
 // nextConversationProjection is `timeout(.., completed.recv()).await`.
-func nextConversationProjection(t *testing.T, completed *sessionruntime.MpscReceiver[conversationProjectionResult], what string) conversationProjectionResult {
+func nextConversationProjection(t *testing.T, completed *async.MpscReceiver[conversationProjectionResult], what string) conversationProjectionResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), projectionWait)
 	defer cancel()
@@ -53,7 +53,7 @@ func TestFirstBrowserCaptureProjectsExistingTranscriptTails(t *testing.T) {
 		t.Fatalf("first capture changes = %d, want 1", len(firstCaptureChanges))
 	}
 
-	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](1)
+	results, completed := async.NewMpsc[conversationProjectionResult](1)
 	dispatcher := newConversationProjectionDispatcher(results, projectionShutdown(t))
 	for _, tail := range firstCaptureChanges {
 		dispatcher.enqueue(tail)
@@ -65,7 +65,7 @@ func TestFirstBrowserCaptureProjectsExistingTranscriptTails(t *testing.T) {
 }
 
 func TestBrowserProjectionEnqueueDoesNotWaitForABlockingPermit(t *testing.T) {
-	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](1)
+	results, completed := async.NewMpsc[conversationProjectionResult](1)
 	dispatcher := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
 
 	// The enqueue runs on its own goroutine so that a dispatcher that waits
@@ -93,7 +93,7 @@ func TestBrowserProjectionEnqueueDoesNotWaitForABlockingPermit(t *testing.T) {
 }
 
 func TestBrowserProjectionKeepsOnlyTheNewestPendingSnapshot(t *testing.T) {
-	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](4)
+	results, completed := async.NewMpsc[conversationProjectionResult](4)
 	dispatcher := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
 
 	dispatcher.enqueue(materializedAt(1))
@@ -129,7 +129,7 @@ func TestBrowserProjectionKeepsOnlyTheNewestPendingSnapshot(t *testing.T) {
 }
 
 func TestForgottenProjectionCannotRepopulateAfterASameCursorResume(t *testing.T) {
-	results, completed := sessionruntime.NewMpsc[conversationProjectionResult](4)
+	results, completed := async.NewMpsc[conversationProjectionResult](4)
 	dispatcher := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
 	snapshot := materializedAt(7)
 

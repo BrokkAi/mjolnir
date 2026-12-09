@@ -21,11 +21,13 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // loginRequest is the body of `POST /auth/session` (the six-digit code). Rust:
@@ -622,7 +624,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if err != nil {
 		return nil, err
 	}
-	reply, outcomeRx := sessionruntime.NewOneshot[ActionOutcome]()
+	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: decoded, Reply: reply}); err != nil {
 		return nil, apiErrorControllerUnavailable()
 	}
@@ -1383,7 +1385,7 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 		close(events)
 	}
 	if query.Format != nil && *query.Format == "changes" {
-		var requestedCursor *client.RuntimeCursor
+		var requestedCursor *wiretypes.RuntimeCursor
 		switch {
 		case query.Since != nil:
 			requestedCursor = parseCursor(*query.Since)
@@ -1421,7 +1423,7 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 // publication of the runtime or of a transcript for this one client, and
 // ends when send says the client or the server is gone, or on an encoding
 // failure.
-func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *client.RuntimeCursor, send func(SSEEvent) bool) {
+func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *wiretypes.RuntimeCursor, send func(SSEEvent) bool) {
 	revisions := source.Revisions.Clone()
 	defer revisions.Close()
 	// Transcripts publish on their own channel and can advance without a

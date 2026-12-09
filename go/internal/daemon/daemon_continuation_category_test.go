@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
@@ -103,8 +104,8 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	}
 	profile := config.Profiles["subscription"]
 	request := accounts.QuotaRefreshRequestForProfile("subscription", &profile, cwd)
-	report := client.ProfileQuota{ProfileID: "subscription", Harness: core.HarnessKindClaude, Windows: []client.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
-	reports := controller.NewMutex(accounts.QuotaReportMap{"subscription": {CacheIdentity: request.CacheIdentity(), Report: &report}})
+	report := wiretypes.ProfileQuota{ProfileID: "subscription", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
+	reports := async.NewMutex(accounts.QuotaReportMap{"subscription": {CacheIdentity: request.CacheIdentity(), Report: &report}})
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaReports(reports)

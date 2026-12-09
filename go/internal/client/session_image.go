@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ImageRequest asks the daemon to build a project image. Unknown fields are
@@ -30,7 +31,7 @@ func (r ImageRequest) MarshalJSON() ([]byte, error) {
 	if value.Files == nil {
 		value.Files = map[string]string{}
 	}
-	return feedMarshalJSON(value)
+	return wiretypes.FeedMarshalJSON(value)
 }
 
 // UnmarshalJSON requires `path` and `files`, defaults `print`, and refuses
@@ -38,7 +39,7 @@ func (r ImageRequest) MarshalJSON() ([]byte, error) {
 func (r *ImageRequest) UnmarshalJSON(data []byte) error {
 	type plain ImageRequest
 	var value plain
-	if err := feedDecodeStruct(data, &value, true, "path", "files"); err != nil {
+	if err := wiretypes.FeedDecodeStruct(data, &value, true, "path", "files"); err != nil {
 		return err
 	}
 	*r = ImageRequest(value)
@@ -52,7 +53,7 @@ type ImageStarted struct {
 
 func (s *ImageStarted) UnmarshalJSON(data []byte) error {
 	type plain ImageStarted
-	return feedDecodeStruct(data, (*plain)(s), false, "operation_id")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(s), false, "operation_id")
 }
 
 // ImageFollow is the log of an image operation from an offset, and its
@@ -66,7 +67,7 @@ type ImageFollow struct {
 
 func (f *ImageFollow) UnmarshalJSON(data []byte) error {
 	type plain ImageFollow
-	return feedDecodeStruct(data, (*plain)(f), false, "log", "next_offset")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(f), false, "log", "next_offset")
 }
 
 // ImageOutcome is Rust's Result<ImageResult, String>: exactly one of Ok and
@@ -79,12 +80,12 @@ type ImageOutcome struct {
 
 func (o ImageOutcome) MarshalJSON() ([]byte, error) {
 	if o.Err != nil {
-		return feedMarshalJSON(map[string]string{"Err": *o.Err})
+		return wiretypes.FeedMarshalJSON(map[string]string{"Err": *o.Err})
 	}
 	if o.Ok == nil {
 		return nil, errors.New("image outcome holds neither a result nor an error")
 	}
-	return feedMarshalJSON(map[string]ImageResult{"Ok": *o.Ok})
+	return wiretypes.FeedMarshalJSON(map[string]ImageResult{"Ok": *o.Ok})
 }
 
 func (o *ImageOutcome) UnmarshalJSON(data []byte) error {
@@ -130,12 +131,12 @@ func (r ImageResult) MarshalJSON() ([]byte, error) {
 	if value.Status == nil {
 		value.Status = []ImageStatus{}
 	}
-	return feedMarshalJSON(value)
+	return wiretypes.FeedMarshalJSON(value)
 }
 
 func (r *ImageResult) UnmarshalJSON(data []byte) error {
 	type plain ImageResult
-	return feedDecodeStruct(data, (*plain)(r), false, "skipped", "status")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(r), false, "skipped", "status")
 }
 
 // ImageStatus is whether one platform's image is current.
@@ -149,5 +150,5 @@ type ImageStatus struct {
 
 func (s *ImageStatus) UnmarshalJSON(data []byte) error {
 	type plain ImageStatus
-	return feedDecodeStruct(data, (*plain)(s), false, "platform", "image")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(s), false, "platform", "image")
 }

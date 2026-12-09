@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -387,18 +388,18 @@ type slot struct {
 }
 
 type state struct {
-	slot Mutex[slot]
+	slot async.Mutex[slot]
 	wake *sync.Cond
 }
 
 // slotLocker is the lock a purge pause's condition variable waits on: the
 // pause's slot mutex.
-type slotLocker struct{ guarded *Mutex[slot] }
+type slotLocker struct{ guarded *async.Mutex[slot] }
 
 func (l slotLocker) Lock()   { l.guarded.Lock() }
 func (l slotLocker) Unlock() { l.guarded.Unlock() }
 
-var pause Mutex[*state]
+var pause async.Mutex[*state]
 
 // Block the next purge commit until [`PurgeCommitPause::release`].
 func Arm() PurgeCommitPause {

@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestNewerDaemonProtocolRequiresUpdatingTheClient(t *testing.T) {
@@ -112,7 +113,7 @@ func TestRestartKeepsRelayOwnershipThroughCheckpointAndCanRecoverClosingState(t 
 			t.Errorf("lifecycleOwnsWorkerTarget(Restart, %s) = %v, want %v", tc.durable, got, tc.owns)
 		}
 	}
-	if got := fromRuntimeLifecycleKindFrom(lifecycleKindRestart); got != client.RuntimeLifecycleKindResume {
+	if got := fromRuntimeLifecycleKindFrom(lifecycleKindRestart); got != wiretypes.RuntimeLifecycleKindResume {
 		t.Fatalf("surfaces continue to present Restart as a resume-style operation: got %v", got)
 	}
 }

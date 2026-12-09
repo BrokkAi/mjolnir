@@ -8,12 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestHistorySearchYieldsUntilBackendRespondsAndPropagatesFailures(t *testing.T) {
-	history := core.NewUnbounded[historyTestRequest]()
-	view := core.NewWatch(ManagedSessionView{})
+	history := async.NewUnbounded[historyTestRequest]()
+	view := async.NewWatchCell(ManagedSessionView{})
 	session := NewSessionHandle(&replacementTestSession{
 		history:         history,
 		sessionID:       "session",

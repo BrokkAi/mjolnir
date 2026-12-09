@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // MachinesOperations are the machine and target checks the daemon runs for the
@@ -20,7 +21,7 @@ type MachinesOperations interface {
 	MachineProfileLoginStatuses(ctx context.Context) (client.ProfileLoginStatuses, error)
 	MachineDiscoverSetup(ctx context.Context, request client.DiscoverSetupRequest) (client.SetupDetection, error)
 	// MachineCheckProjectDirectories answers (path, exists) pairs.
-	MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]client.DaemonPair[string, bool], error)
+	MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]wiretypes.DaemonPair[string, bool], error)
 	MachineResolveContainerPath(ctx context.Context, request client.ResolveContainerPathRequest) (string, error)
 	MachineResolveSetupPath(ctx context.Context, request client.ResolveSetupPathRequest) (string, error)
 	MachineValidateMountSource(ctx context.Context, request client.ValidateMountSourceRequest) (client.MountValidation, error)
@@ -165,7 +166,7 @@ func checkProjectDirectories(ctx context.Context, state *serverState, r *http.Re
 	if err != nil {
 		return nil, err
 	}
-	return runTerminalRead(ctx, state, func(ctx context.Context) ([]client.DaemonPair[string, bool], error) {
+	return runTerminalRead(ctx, state, func(ctx context.Context) ([]wiretypes.DaemonPair[string, bool], error) {
 		return backend.MachineCheckProjectDirectories(ctx, request)
 	})
 }

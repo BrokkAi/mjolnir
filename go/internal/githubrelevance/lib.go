@@ -8,7 +8,7 @@
 // becomes the small binding in onnxruntime.go, and the tokenizers crate the
 // tokenizer in hf_tokenizer.go; reqwest is net/http, tokio's
 // CancellationToken a context.Context with its CancelFunc, and tokio's Notify
-// a core.Watch or a one-slot channel.
+// an async.WatchCell or a one-slot channel.
 //
 // Rust's test-only items (`enable_test_fixtures_on_startup!` and the
 // `signing_key` re-export from mj-targets) belong to this package's tests.

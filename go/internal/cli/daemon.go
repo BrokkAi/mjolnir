@@ -43,6 +43,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -170,7 +171,7 @@ const startTimeout = 300 * time.Second
 // terminal: a splash's receiver, or the dashboard's notices bar.
 type terminalNoticeSink struct {
 	splashRoute uint64
-	splash      *core.Unbounded[string]
+	splash      *async.Unbounded[string]
 	dashboard   *chat.Notices
 }
 
@@ -290,8 +291,8 @@ type startupNoticeRoute struct{ id uint64 }
 
 // openStartupNoticeRoute is Rust's `StartupNoticeRoute::open`: notices
 // buffered before the splash opened go to it first.
-func openStartupNoticeRoute() (*startupNoticeRoute, *core.Unbounded[string]) {
-	channel := core.NewUnbounded[string]()
+func openStartupNoticeRoute() (*startupNoticeRoute, *async.Unbounded[string]) {
+	channel := async.NewUnbounded[string]()
 	terminalNotices.mu.Lock()
 	defer terminalNotices.mu.Unlock()
 	terminalNotices.nextRoute++
@@ -4633,7 +4634,7 @@ func (DaemonPresenceUpgraded) isDaemonPresence() {}
 // Attachment is the keep-alive task and what it reports about the daemon.
 type Attachment struct {
 	Task     *core.JoinHandle[struct{}]
-	Presence *core.Watch[DaemonPresence]
+	Presence *async.WatchCell[DaemonPresence]
 }
 
 const attachmentRefreshDisplayTimeout = 5 * time.Second
@@ -4653,7 +4654,7 @@ const attachmentRefreshPeriod = 2 * time.Second
 // daemon answers, the surface says so and offers its explicit restart
 // instead.
 func MaintainAttachment(cancellation context.Context, clientID string) Attachment {
-	presence := core.NewWatch[DaemonPresence](DaemonPresenceAttached{})
+	presence := async.NewWatchCell[DaemonPresence](DaemonPresenceAttached{})
 	task := core.Spawn(func() struct{} {
 		// tokio's interval: the first tick is at once; a late tick delays
 		// the ones after it (MissedTickBehavior::Delay).

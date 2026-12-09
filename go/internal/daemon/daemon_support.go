@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -22,7 +23,7 @@ import (
 // takeUpgradeWork empties a lifecycle's admission slot and returns what it
 // held (Rust's `Option::take`); the caller owns the returned work and must
 // release it.
-func takeUpgradeWork(slot *controller.Mutex[*core.UpgradeWork]) *core.UpgradeWork {
+func takeUpgradeWork(slot *async.Mutex[*core.UpgradeWork]) *core.UpgradeWork {
 	held := slot.Lock()
 	defer slot.Unlock()
 	work := *held

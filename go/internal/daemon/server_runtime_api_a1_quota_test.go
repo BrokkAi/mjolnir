@@ -9,29 +9,29 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // quotaReport is the test helper `quota`: a report with windows of the given
 // remaining percentages.
-func quotaReport(profileID string, harness core.HarnessKind, remaining ...uint8) client.ProfileQuota {
-	windows := make([]client.QuotaWindow, 0, len(remaining))
+func quotaReport(profileID string, harness core.HarnessKind, remaining ...uint8) wiretypes.ProfileQuota {
+	windows := make([]wiretypes.QuotaWindow, 0, len(remaining))
 	for _, percent := range remaining {
 		percent := percent
-		windows = append(windows, client.QuotaWindow{Label: "window", RemainingPercent: &percent})
+		windows = append(windows, wiretypes.QuotaWindow{Label: "window", RemainingPercent: &percent})
 	}
-	return client.ProfileQuota{ProfileID: profileID, Harness: harness, Windows: windows}
+	return wiretypes.ProfileQuota{ProfileID: profileID, Harness: harness, Windows: windows}
 }
 
 // usagePricedReport is the test helper `usage_priced`: a pay-per-use
 // profile's report, no windows, the API label instead.
-func usagePricedReport(profileID string) client.ProfileQuota {
+func usagePricedReport(profileID string) wiretypes.ProfileQuota {
 	extra := accounts.APILabel
-	return client.ProfileQuota{ProfileID: profileID, Harness: core.HarnessKindCodex, Windows: []client.QuotaWindow{}, Extra: &extra}
+	return wiretypes.ProfileQuota{ProfileID: profileID, Harness: core.HarnessKindCodex, Windows: []wiretypes.QuotaWindow{}, Extra: &extra}
 }
 
 // modelsProbe is the test helper `models_probe`: a probe that answers each
@@ -85,7 +85,7 @@ func TestQuotaReaderWaitsForMatchingPublicationAndReturnsCompletedErrors(t *test
 	catalog.SyncNow(t.Context(), &config)
 	// Spawns draw profiles weighted by quota left, so any quota at all would
 	// let `parent` win some draws; with none it always ranks behind `codex-high`.
-	reports := map[string]client.ProfileQuota{
+	reports := map[string]wiretypes.ProfileQuota{
 		"parent":     quotaReport("parent", core.HarnessKindCodex, 80, 0),
 		"codex-high": quotaReport("codex-high", core.HarnessKindCodex, 60, 55),
 		"deepseek":   usagePricedReport("deepseek"),
@@ -95,11 +95,11 @@ func TestQuotaReaderWaitsForMatchingPublicationAndReturnsCompletedErrors(t *test
 		report := reports[id]
 		quotas[id] = accounts.QuotaReportPublication{CacheIdentity: "test-identity", Report: &report}
 	}
-	publications, updates := sessionruntime.NewWatch(maps.Clone(quotas))
-	refreshes := core.NewUnbounded[quotaRefreshIntent]()
+	publications, updates := async.NewWatch(maps.Clone(quotas))
+	refreshes := async.NewUnbounded[quotaRefreshIntent]()
 	backend := NewApiBackend(client.SessionControl{}, nil, refusingExports{})
 	backend = backend.WithProfileCatalog(catalog)
-	backend = backend.withQuotaReports(controller.NewMutex(quotas))
+	backend = backend.withQuotaReports(async.NewMutex(quotas))
 	backend = backend.withQuotaPublications(updates)
 	backend = backend.withQuotaRefresh(refreshes)
 

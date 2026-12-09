@@ -2,7 +2,7 @@
 
 // Quota data and display helpers shared by Mjolnir's control surfaces.
 
-package client
+package wiretypes
 
 import (
 	"crypto/sha256"
@@ -71,7 +71,7 @@ type QuotaWindow struct {
 
 func (w *QuotaWindow) UnmarshalJSON(data []byte) error {
 	type plain QuotaWindow
-	return feedDecodeStruct(data, (*plain)(w), false, "label")
+	return FeedDecodeStruct(data, (*plain)(w), false, "label")
 }
 
 // AppliesToModel is whether this window's allowance covers model.
@@ -144,13 +144,13 @@ func (w *QuotaWindow) RemainingPct() (float64, bool) {
 type QuotaSnapshot struct {
 	// PreferredProfiles are the profiles pinned as preferred for load
 	// balancing until weekly quota reaches the reserve floor.
-	PreferredProfiles sortedStringSet               `json:"preferred_profiles,omitempty"`
+	PreferredProfiles SortedStringSet               `json:"preferred_profiles,omitempty"`
 	QuotaProjections  []core.ProfileQuotaProjection `json:"quota_projections,omitempty"`
 	// Reports is the latest report for each enabled profile.
 	Reports map[string]ProfileQuota `json:"reports"`
 	// Probing is the profiles the daemon is asking a provider about right
 	// now.
-	Probing sortedStringSet `json:"probing"`
+	Probing SortedStringSet `json:"probing"`
 	// Cycles is the probe cycles the daemon has finished. A surface that
 	// asked for a refresh remembers the value it saw and knows the refresh
 	// is over when this grows.
@@ -168,14 +168,14 @@ func (s QuotaSnapshot) MarshalJSON() ([]byte, error) {
 		value.Reports = map[string]ProfileQuota{}
 	}
 	if value.Probing == nil {
-		value.Probing = sortedStringSet{}
+		value.Probing = SortedStringSet{}
 	}
-	return feedMarshalJSON(value)
+	return FeedMarshalJSON(value)
 }
 
 func (s *QuotaSnapshot) UnmarshalJSON(data []byte) error {
 	type plain QuotaSnapshot
-	return feedDecodeStruct(data, (*plain)(s), false, "reports", "probing", "cycles")
+	return FeedDecodeStruct(data, (*plain)(s), false, "reports", "probing", "cycles")
 }
 
 // ProfileQuota is the quota report shown for one harness profile.
@@ -227,12 +227,12 @@ func (q ProfileQuota) MarshalJSON() ([]byte, error) {
 	if value.Windows == nil {
 		value.Windows = []QuotaWindow{}
 	}
-	return feedMarshalJSON(value)
+	return FeedMarshalJSON(value)
 }
 
 func (q *ProfileQuota) UnmarshalJSON(data []byte) error {
 	type plain ProfileQuota
-	return feedDecodeStruct(data, (*plain)(q), false,
+	return FeedDecodeStruct(data, (*plain)(q), false,
 		"profile_id", "harness", "windows", "refreshed_at_epoch_seconds")
 }
 
@@ -817,7 +817,7 @@ func QuotaResetCountdown(now uint64, resetAtEpochSeconds int64) string {
 	if resetAtEpochSeconds < 0 {
 		return "now"
 	}
-	remaining := usageSaturatingSub(uint64(resetAtEpochSeconds), now)
+	remaining := UsageSaturatingSub(uint64(resetAtEpochSeconds), now)
 	if remaining == 0 {
 		return "now"
 	}
@@ -846,7 +846,7 @@ func FiveHourQuotaResetCountdown(now uint64, resetAtEpochSeconds int64) string {
 	if resetAtEpochSeconds < 0 {
 		return "now"
 	}
-	remaining := usageSaturatingSub(uint64(resetAtEpochSeconds), now)
+	remaining := UsageSaturatingSub(uint64(resetAtEpochSeconds), now)
 	switch {
 	case remaining == 0:
 		return "now"
@@ -871,7 +871,7 @@ func MergeResetWindows(windows *[]QuotaWindow, cached []QuotaWindow) bool {
 			if !isASCIIEqualFold(window.Label, old.Label) {
 				return false
 			}
-			if quotaOptionalEqual(window.ModelScope, old.ModelScope) {
+			if QuotaOptionalEqual(window.ModelScope, old.ModelScope) {
 				return true
 			}
 			pool, ok := AntigravityPoolOfWindow(&window)
@@ -913,7 +913,7 @@ func isASCIIEqualFold(a, b string) bool {
 	return true
 }
 
-func quotaOptionalEqual[T comparable](a, b *T) bool {
+func QuotaOptionalEqual[T comparable](a, b *T) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // mbxInstallCompletion is a finished mbx install with the build cache
@@ -592,7 +593,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			label := fmt.Sprintf("checking project directory %s", path)
 			spawnCancellableIO(c.criticalOperations, label, c.dashboardIoTx,
 				func(cancelled *atomic.Bool) (*bool, error) {
-					checked, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) ([]client.DaemonPair[string, bool], error) {
+					checked, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) ([]wiretypes.DaemonPair[string, bool], error) {
 						return api.CheckProjectDirectories(ctx, []string{path})
 					})
 					if err != nil || len(checked) == 0 {

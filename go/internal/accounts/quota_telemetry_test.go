@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestCellCostObservationMatchesUnknownEffortAndAggregatesNoneEffort(t *testing.T) {
@@ -49,10 +49,10 @@ type telemetryRemaining struct {
 	reset     *int64
 }
 
-func telemetrySampleReport(profileID string, ts uint64, remaining5h, remainingWeek *telemetryRemaining) client.ProfileQuota {
-	windows := []client.QuotaWindow{}
+func telemetrySampleReport(profileID string, ts uint64, remaining5h, remainingWeek *telemetryRemaining) wiretypes.ProfileQuota {
+	windows := []wiretypes.QuotaWindow{}
 	if remaining5h != nil {
-		windows = append(windows, client.QuotaWindow{
+		windows = append(windows, wiretypes.QuotaWindow{
 			Label:                "5-hour",
 			RemainingPercent:     schedulerU8(remaining5h.remaining),
 			DurationSeconds:      schedulerI64(5 * 3600),
@@ -60,14 +60,14 @@ func telemetrySampleReport(profileID string, ts uint64, remaining5h, remainingWe
 		})
 	}
 	if remainingWeek != nil {
-		windows = append(windows, client.QuotaWindow{
+		windows = append(windows, wiretypes.QuotaWindow{
 			Label:                "Week",
 			RemainingPercent:     schedulerU8(remainingWeek.remaining),
 			DurationSeconds:      schedulerI64(7 * 86_400),
 			ResetsAtEpochSeconds: remainingWeek.reset,
 		})
 	}
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		ProfileID:               profileID,
 		Harness:                 core.HarnessKindClaude,
 		MonthlyPriceUsd:         schedulerU32(200),
@@ -79,7 +79,7 @@ func telemetrySampleReport(profileID string, ts uint64, remaining5h, remainingWe
 func TestCorruptedIntervalsDoNotProduceNegativeOrInflatedVelocity(t *testing.T) {
 	now := int64(1_000_000)
 	reset := now + 4*3600
-	history := []client.ProfileQuota{
+	history := []wiretypes.ProfileQuota{
 		// Valid step: 10% -> 16% (+6% in 30 min = 12 %/hr)
 		telemetrySampleReport("p1", uint64(now-3600), nil, &telemetryRemaining{90, schedulerI64(reset)}),
 		telemetrySampleReport("p1", uint64(now-1800), nil, &telemetryRemaining{84, schedulerI64(reset)}),
@@ -114,7 +114,7 @@ func TestFiveHourToWeeklyRatioIncludesZeroWeeklyDeltaPairsAndExcludesResets(t *t
 		{100, 97},
 		{94, 100},
 	}
-	history := []client.ProfileQuota{}
+	history := []wiretypes.ProfileQuota{}
 	for i, reading := range readings {
 		history = append(history, telemetrySampleReport(
 			"p1",
@@ -145,10 +145,10 @@ func TestRatioLedgerPersistsAcrossIdleWindowAvoidsDoubleCountingAndRehydratesHou
 	twoDaysAgo := t0 - 2*86_400
 	key := NewWindowKey("p1", "id1", WindowKindShort5h, nil)
 	profile := [2]string{key.ProfileID, key.CacheIdentity}
-	report := func(ts uint64, short, week uint8) client.ProfileQuota {
+	report := func(ts uint64, short, week uint8) wiretypes.ProfileQuota {
 		return telemetrySampleReport("p1", ts, &telemetryRemaining{short, nil}, &telemetryRemaining{week, nil})
 	}
-	history := []client.ProfileQuota{
+	history := []wiretypes.ProfileQuota{
 		report(sevenDaysAgo, 100, 100),
 		report(sevenDaysAgo+600, 85, 99),
 		report(twoDaysAgo, 100, 100),
@@ -166,7 +166,7 @@ func TestRatioLedgerPersistsAcrossIdleWindowAvoidsDoubleCountingAndRehydratesHou
 		err := telemetryStore.refreshFromStoreWithLoaders(
 			profiles,
 			int64(now),
-			func(identity, profileID string, since uint64) ([]client.ProfileQuota, error) {
+			func(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error) {
 				loads++
 				if profileID != profiles[0][0] || identity != profiles[0][1] {
 					t.Fatalf("loaded (%s, %s), want %v", profileID, identity, profiles[0])
@@ -174,7 +174,7 @@ func TestRatioLedgerPersistsAcrossIdleWindowAvoidsDoubleCountingAndRehydratesHou
 				if since != now-lookback {
 					t.Fatalf("since = %d, want %d", since, now-lookback)
 				}
-				rows := []client.ProfileQuota{}
+				rows := []wiretypes.ProfileQuota{}
 				for _, row := range history {
 					ts := row.RefreshedAtEpochSeconds
 					if identity == "id1" && since <= ts && ts <= now {
@@ -259,7 +259,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 			Quota: CandidateQuota{
 				Kind:            CandidateQuotaSubscription,
 				MonthlyPriceUsd: schedulerU32(200),
-				Windows: []client.QuotaWindow{{
+				Windows: []wiretypes.QuotaWindow{{
 					Label:                "weekly",
 					RemainingPercent:     schedulerU8(pct),
 					ResetsAtEpochSeconds: schedulerI64(now + 7*86400),
@@ -376,17 +376,17 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 
 func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.T) {
 	const now int64 = 1_000_000
-	row := func(at int64, remaining uint8) client.ProfileQuota {
+	row := func(at int64, remaining uint8) wiretypes.ProfileQuota {
 		return telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{remaining, schedulerI64(now + 86400)})
 	}
 	current := row(now, 20)
 	telemetryStore := NewQuotaTelemetryStore()
 	reports := []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: current}}
-	loader := func(history []client.ProfileQuota) func(string, string, uint64) ([]client.ProfileQuota, error) {
-		return func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }
+	loader := func(history []wiretypes.ProfileQuota) func(string, string, uint64) ([]wiretypes.ProfileQuota, error) {
+		return func(string, string, uint64) ([]wiretypes.ProfileQuota, error) { return slices.Clone(history), nil }
 	}
 	// Two readings over one hour cannot establish either weekly rate.
-	sparse := []client.ProfileQuota{row(now-3600, 30), row(now, 20)}
+	sparse := []wiretypes.ProfileQuota{row(now-3600, 30), row(now, 20)}
 	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(sparse)); err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 		t.Fatalf("observed = %v", *observed)
 	}
 	// A high final-hour rate must not be extrapolated across the week.
-	covered := []client.ProfileQuota{row(now-24*3600, 44), row(now-3600, 30), row(now, 20)}
+	covered := []wiretypes.ProfileQuota{row(now-24*3600, 44), row(now-3600, 30), row(now, 20)}
 	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(covered)); err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	}
 
 	// A scoped window must use its own rate, not the shared week's rate.
-	scopedRow := func(at int64, shared, scoped uint8) client.ProfileQuota {
+	scopedRow := func(at int64, shared, scoped uint8) wiretypes.ProfileQuota {
 		report := row(at, shared)
 		window := report.Windows[0]
 		window.Label = "Week (scoped)"
@@ -422,7 +422,7 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 		report.Windows = append(report.Windows, window)
 		return report
 	}
-	history := []client.ProfileQuota{scopedRow(now-24*3600, 44, 80), scopedRow(now, 20, 68)}
+	history := []wiretypes.ProfileQuota{scopedRow(now-24*3600, 44, 80), scopedRow(now, 20, 68)}
 	reports = []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: history[1]}}
 	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
 		t.Fatal(err)
@@ -483,15 +483,15 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t *testing.T) {
 	const observedAt int64 = 1_000_000
 	reset := observedAt + 10*3600
-	row := func(at int64, remaining uint8) client.ProfileQuota {
+	row := func(at int64, remaining uint8) wiretypes.ProfileQuota {
 		return telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{remaining, schedulerI64(reset)})
 	}
 	// 10% left at observedAt with 5%/hr over the prior 10h: exhausts at
 	// observedAt + 2h.
-	history := []client.ProfileQuota{row(observedAt-10*3600, 60), row(observedAt, 10)}
+	history := []wiretypes.ProfileQuota{row(observedAt-10*3600, 60), row(observedAt, 10)}
 	staleReport := []QuotaProjectionInput{{ProfileID: "p", Identity: "acct-a", Report: history[1]}}
 	telemetryStore := NewQuotaTelemetryStore()
-	loader := func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }
+	loader := func(string, string, uint64) ([]wiretypes.ProfileQuota, error) { return slices.Clone(history), nil }
 
 	// 30m later, exhaustion stays anchored to observedAt + 2h (never
 	// pushed to now + 2h).
@@ -525,7 +525,7 @@ func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t
 
 	// Count-based headroom below 0.5% (rounds to 0% for display) must keep
 	// fractional headroom in forecast math instead of dropping the warning.
-	countRow := func(at int64, used int64) client.ProfileQuota {
+	countRow := func(at int64, used int64) wiretypes.ProfileQuota {
 		report := telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{0, schedulerI64(reset)})
 		report.Windows[0].RemainingPercent = nil
 		report.Windows[0].Used = &used
@@ -533,8 +533,8 @@ func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t
 		report.Windows[0].Limit = &limit
 		return report
 	}
-	countHistory := []client.ProfileQuota{countRow(observedAt-10*3600, 900), countRow(observedAt, 998)}
-	countLoader := func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(countHistory), nil }
+	countHistory := []wiretypes.ProfileQuota{countRow(observedAt-10*3600, 900), countRow(observedAt, 998)}
+	countLoader := func(string, string, uint64) ([]wiretypes.ProfileQuota, error) { return slices.Clone(countHistory), nil }
 	if err := telemetryStore.RefreshProjectionsWithLoader([]QuotaProjectionInput{{ProfileID: "p", Identity: "acct-a", Report: countHistory[1]}}, observedAt, countLoader); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +557,9 @@ func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t
 	agy := telemetrySampleReport("agy", uint64(observedAt), nil, &telemetryRemaining{20, schedulerI64(reset)})
 	agy.Harness = core.HarnessKindAntigravity
 	agy.Windows[0].ModelScope = schedulerText("gemini")
-	agyLoader := func(string, string, uint64) ([]client.ProfileQuota, error) { return []client.ProfileQuota{agy}, nil }
+	agyLoader := func(string, string, uint64) ([]wiretypes.ProfileQuota, error) {
+		return []wiretypes.ProfileQuota{agy}, nil
+	}
 	if err := telemetryStore.RefreshProjectionsWithLoader([]QuotaProjectionInput{{ProfileID: "agy", Identity: "acct-agy", Report: agy}}, observedAt, agyLoader); err != nil {
 		t.Fatal(err)
 	}
@@ -607,12 +609,12 @@ func TestDroppedPaidReservationDoesNotIncrementPaidSpillCounters(t *testing.T) {
 
 func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing.T) {
 	const T = int64(1_000_000)
-	week := func(at int64, used uint8, reset *int64) client.ProfileQuota {
+	week := func(at int64, used uint8, reset *int64) wiretypes.ProfileQuota {
 		return telemetrySampleReport("p1", uint64(T+at), nil, &telemetryRemaining{remaining: 100 - used, reset: reset})
 	}
 	at := func(value int64) *int64 { return &value }
 	steady := at(T + 500_000)
-	history := []client.ProfileQuota{
+	history := []wiretypes.ProfileQuota{
 		week(0, 10, steady),
 		week(3600, 20, steady),
 		week(7200, 20, steady),
@@ -623,7 +625,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 		partial     bool
 	}
 	// (basis points, partial), or nil
-	expect := func(history []client.ProfileQuota, since, until int64, want *measured) {
+	expect := func(history []wiretypes.ProfileQuota, since, until int64, want *measured) {
 		t.Helper()
 		got, ok := WeeklyConsumptionOver(history, T+since, T+until)
 		switch {
@@ -640,13 +642,13 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	// A selected hour inside an idle interval measured no growth, not an
 	// unknown.
 	expect(history, 3600, 7200, some(0, false))
-	gaps := []client.ProfileQuota{
+	gaps := []wiretypes.ProfileQuota{
 		week(0, 10, steady),
 		week(3600, 20, steady),
 		week(7200, 30, steady),
 		week(10_800, 40, steady),
 	}
-	expectSpans := func(history []client.ProfileQuota, spans [][2]int64, want measured) {
+	expectSpans := func(history []wiretypes.ProfileQuota, spans [][2]int64, want measured) {
 		t.Helper()
 		got, ok := weeklyConsumptionInSpans(history, spans)
 		if !ok || got.BasisPoints != want.basisPoints || got.Partial != want.partial {
@@ -657,7 +659,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	expect(gaps, 0, 10_800, some(3000, false))
 	// A probe interval crossing the artificial boundary between adjacent
 	// selected hours covers both; it must not create a partial marker.
-	crossingBoundary := []client.ProfileQuota{week(0, 10, steady), week(7200, 30, steady)}
+	crossingBoundary := []wiretypes.ProfileQuota{week(0, 10, steady), week(7200, 30, steady)}
 	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 3600, T + 7200}}, measured{2000, false})
 	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 7200, T + 10_800}}, measured{1000, true})
 	empty := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1", CacheIdentity: nil, MonthlyPriceUsd: nil}}, nil)
@@ -670,7 +672,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	identity := "id"
 	get := func(spans [][2]int64) []core.ProfileQuotaUsage {
 		profiles := []QuotaUsageProfile{{ProfileID: "p1", CacheIdentity: &identity, MonthlyPriceUsd: nil}}
-		return weeklyQuotaUsageWithLoader(profiles, spans, func(string, string, uint64, uint64) ([]client.ProfileQuota, error) {
+		return weeklyQuotaUsageWithLoader(profiles, spans, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
 			return slices.Clone(history), nil
 		})
 	}
@@ -717,14 +719,14 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	message := "provider down"
 	failed.Error = &message
 	failed.Windows = nil
-	bridged := []client.ProfileQuota{week(0, 10, steady), failed, week(3600, 20, steady)}
+	bridged := []wiretypes.ProfileQuota{week(0, 10, steady), failed, week(3600, 20, steady)}
 	expect(bridged, 0, 3600, some(1000, false))
 
 	// The weekly window reset at T+3000: the 5-point reading at T+4000 was
 	// used after it, and the 90 before it is not attributable to any span.
 	reset := at(T + 3000)
 	afterReset := at(T + 3000 + 604_800)
-	crossing := []client.ProfileQuota{week(0, 90, reset), week(4000, 5, afterReset)}
+	crossing := []wiretypes.ProfileQuota{week(0, 90, reset), week(4000, 5, afterReset)}
 	expect(crossing, 0, 4000, some(500, true))
 	expect(crossing, 3500, 4000, some(250, false))
 	expect(crossing, 0, 3000, nil)
@@ -732,9 +734,9 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	// cannot end an interval, so only the use before it is measured and the
 	// elapsed part of the span is partial; with nothing before it, nothing is
 	// measurable.
-	stale := []client.ProfileQuota{week(4000, 40, reset), week(8000, 5, afterReset)}
+	stale := []wiretypes.ProfileQuota{week(4000, 40, reset), week(8000, 5, afterReset)}
 	expect(stale, 4000, 8000, nil)
-	standing := []client.ProfileQuota{
+	standing := []wiretypes.ProfileQuota{
 		week(0, 10, reset),
 		week(2000, 15, reset),
 		week(4000, 20, reset),
@@ -743,11 +745,11 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	expect(standing, 3000, 4000, nil)
 	// Probes more than one weekly period apart hide whole cycles, so the
 	// interval between them is not interpolated.
-	weekS := client.WeeklyPeriodSeconds
+	weekS := wiretypes.WeeklyPeriodSeconds
 	far := at(T + 3*weekS)
-	apart := []client.ProfileQuota{week(0, 10, far), week(weekS+1, 40, far)}
+	apart := []wiretypes.ProfileQuota{week(0, 10, far), week(weekS+1, 40, far)}
 	expect(apart, 0, weekS+1, nil)
-	exactly := []client.ProfileQuota{week(0, 10, far), week(weekS, 40, far)}
+	exactly := []wiretypes.ProfileQuota{week(0, 10, far), week(weekS, 40, far)}
 	expect(exactly, 0, weekS, some(3000, false))
 	// The report's span ends at an inclusive millisecond: a completed hour's
 	// last second counts, so a probe pair across the next hour's start still
@@ -758,7 +760,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	if since != hourStartMs/1000 || until != hourStartMs/1000+3600 {
 		t.Fatalf("span (%d, %d)", since, until)
 	}
-	lastSecond := []client.ProfileQuota{
+	lastSecond := []wiretypes.ProfileQuota{
 		telemetrySampleReport("p1", uint64(until-1), nil, &telemetryRemaining{remaining: 90, reset: steady}),
 		telemetrySampleReport("p1", uint64(until), nil, &telemetryRemaining{remaining: 80, reset: steady}),
 	}
@@ -768,13 +770,13 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 
 	// A deadline that moved before it elapsed is provider jitter, and a fall
 	// in use with the same deadline is a top-up: neither is use.
-	jitter := []client.ProfileQuota{week(0, 10, steady), week(3600, 20, at(T+500_900))}
+	jitter := []wiretypes.ProfileQuota{week(0, 10, steady), week(3600, 20, at(T+500_900))}
 	expect(jitter, 0, 3600, nil)
-	topUp := []client.ProfileQuota{week(0, 20, steady), week(3600, 10, steady)}
+	topUp := []wiretypes.ProfileQuota{week(0, 20, steady), week(3600, 10, steady)}
 	expect(topUp, 0, 3600, nil)
 	// An unreadable interval beside a readable one leaves the span partial
 	// and keeps the readable part's use.
-	mixed := []client.ProfileQuota{
+	mixed := []wiretypes.ProfileQuota{
 		week(0, 10, steady),
 		week(3600, 20, at(T+500_900)),
 		week(7200, 25, at(T+500_900)),
@@ -784,7 +786,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	// Only the unscoped weekly allowance counts: a 5-hour window, a
 	// model-scoped weekly window or a month window is another allowance, and
 	// a probe carrying only those is no reading at the span's edge.
-	fiveHour := []client.ProfileQuota{
+	fiveHour := []wiretypes.ProfileQuota{
 		telemetrySampleReport("p1", uint64(T), &telemetryRemaining{remaining: 90, reset: steady}, nil),
 		telemetrySampleReport("p1", uint64(T+3600), &telemetryRemaining{remaining: 80, reset: steady}, nil),
 	}
@@ -800,8 +802,8 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	if HasWeeklyReading(&scoped) {
 		t.Fatal("a model-scoped window read as weekly")
 	}
-	expect([]client.ProfileQuota{scoped, week(3600, 20, steady)}, 0, 3600, nil)
-	monthly := []client.ProfileQuota{week(0, 10, steady), week(3600, 20, steady)}
+	expect([]wiretypes.ProfileQuota{scoped, week(3600, 20, steady)}, 0, 3600, nil)
+	monthly := []wiretypes.ProfileQuota{week(0, 10, steady), week(3600, 20, steady)}
 	for index := range monthly {
 		monthly[index].Windows[0].Label = "Month"
 		monthly[index].Windows[0].DurationSeconds = nil
@@ -818,22 +820,22 @@ func telemetryU64(value uint64) *uint64 { return &value }
 func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
 	now := int64(1_795_860_635)
 	reset := now + 4*86_400
-	antigravityProbe := func(ts uint64, geminiScope string, geminiRemaining, claudeRemaining uint8) client.ProfileQuota {
-		return client.ProfileQuota{
+	antigravityProbe := func(ts uint64, geminiScope string, geminiRemaining, claudeRemaining uint8) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
 			ProfileID: "gemini",
 			Harness:   core.HarnessKindAntigravity,
-			Windows: []client.QuotaWindow{
+			Windows: []wiretypes.QuotaWindow{
 				{
 					Label:                "Week",
 					RemainingPercent:     schedulerU8(claudeRemaining),
-					DurationSeconds:      schedulerI64(client.WeeklyPeriodSeconds),
+					DurationSeconds:      schedulerI64(wiretypes.WeeklyPeriodSeconds),
 					ModelScope:           schedulerText("claude"),
 					ResetsAtEpochSeconds: schedulerI64(reset),
 				},
 				{
 					Label:                "Week",
 					RemainingPercent:     schedulerU8(geminiRemaining),
-					DurationSeconds:      schedulerI64(client.WeeklyPeriodSeconds),
+					DurationSeconds:      schedulerI64(wiretypes.WeeklyPeriodSeconds),
 					ModelScope:           schedulerText(geminiScope),
 					ResetsAtEpochSeconds: schedulerI64(reset),
 				},
@@ -849,7 +851,7 @@ func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
 		}
 	}
 	for _, scope := range []string{"gemini", "gemini,!argon"} {
-		history := []client.ProfileQuota{
+		history := []wiretypes.ProfileQuota{
 			antigravityProbe(uint64(now-3600), scope, 80, 90),
 			antigravityProbe(uint64(now), scope, 70, 50),
 		}
@@ -864,7 +866,7 @@ func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
 		telemetryStore := NewQuotaTelemetryStore()
 		if err := telemetryStore.RefreshProjectionsWithLoader(
 			[]QuotaProjectionInput{{ProfileID: "gemini", Identity: "id-gemini", Report: history[1]}}, now,
-			func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }); err != nil {
+			func(string, string, uint64) ([]wiretypes.ProfileQuota, error) { return slices.Clone(history), nil }); err != nil {
 			t.Fatal(err)
 		}
 		projections := telemetryStore.Snapshot().Projections
@@ -983,13 +985,13 @@ func TestRoleDemandCacheFullLoadTailRefreshAndEviction(t *testing.T) {
 	}
 }
 
-func reserveRefreshReport(profile string, harness core.HarnessKind, remaining uint8, reset int64, price *uint32, identity *string, now int64) client.ProfileQuota {
-	return client.ProfileQuota{
+func reserveRefreshReport(profile string, harness core.HarnessKind, remaining uint8, reset int64, price *uint32, identity *string, now int64) wiretypes.ProfileQuota {
+	return wiretypes.ProfileQuota{
 		AccountIdentityHash: identity,
 		MonthlyPriceUsd:     price,
 		ProfileID:           profile,
 		Harness:             harness,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "Week",
 			RemainingPercent:     schedulerU8(remaining),
 			DurationSeconds:      schedulerI64(7 * 86_400),
@@ -999,14 +1001,14 @@ func reserveRefreshReport(profile string, harness core.HarnessKind, remaining ui
 	}
 }
 
-func reserveProbe(ts int64, remaining uint8, reset int64) client.ProfileQuota {
+func reserveProbe(ts int64, remaining uint8, reset int64) wiretypes.ProfileQuota {
 	if ts < 0 {
 		panic("a probe time is never negative")
 	}
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		ProfileID: "probe",
 		Harness:   core.HarnessKindCodex,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "Week",
 			RemainingPercent:     schedulerU8(remaining),
 			DurationSeconds:      schedulerI64(7 * 86_400),
@@ -1087,11 +1089,11 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 	}
 	// Both profiles sharing the login report the same 40 points of weekly
 	// consumption over the trailing week.
-	cleanHistory := func() []client.ProfileQuota {
-		return []client.ProfileQuota{reserveProbe(now-7*86_400, 90, reset), reserveProbe(now, 50, reset)}
+	cleanHistory := func() []wiretypes.ProfileQuota {
+		return []wiretypes.ProfileQuota{reserveProbe(now-7*86_400, 90, reset), reserveProbe(now, 50, reset)}
 	}
-	kimiHistory := func() []client.ProfileQuota {
-		return []client.ProfileQuota{reserveProbe(now-7*86_400, 100, now+3*86_400), reserveProbe(now, 70, now+3*86_400)}
+	kimiHistory := func() []wiretypes.ProfileQuota {
+		return []wiretypes.ProfileQuota{reserveProbe(now-7*86_400, 100, now+3*86_400), reserveProbe(now, 70, now+3*86_400)}
 	}
 	// $400 booked on `codex` and $200 on `codex-review` over the 24
 	// completed hours, all against one shared login: the summed USD pairs
@@ -1116,7 +1118,7 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 		ReserveReports:   reports,
 	}
 	if err := telemetryStore.refreshProjectionsAndReservesWithLoaders(reports, now, request,
-		func(_, profile string, _ uint64) ([]client.ProfileQuota, error) {
+		func(_, profile string, _ uint64) ([]wiretypes.ProfileQuota, error) {
 			loaderCalls++
 			if profile == "codex" || profile == "codex-review" {
 				return cleanHistory(), nil
@@ -1168,7 +1170,7 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 			Quota: CandidateQuota{
 				Kind:            CandidateQuotaSubscription,
 				MonthlyPriceUsd: schedulerU32(200),
-				Windows: []client.QuotaWindow{{
+				Windows: []wiretypes.QuotaWindow{{
 					Label:                "Week",
 					RemainingPercent:     schedulerU8(50),
 					DurationSeconds:      schedulerI64(7 * 86_400),
@@ -1203,8 +1205,8 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 	// the protected rate. Low priced-turn coverage skips empirical
 	// calibration here, so the reserve stays far below the pool's cap and a
 	// censoring failure would be visible.
-	censoredHistory := func() []client.ProfileQuota {
-		probes := []client.ProfileQuota{reserveProbe(now-7*86_400, 10, reset)}
+	censoredHistory := func() []wiretypes.ProfileQuota {
+		probes := []wiretypes.ProfileQuota{reserveProbe(now-7*86_400, 10, reset)}
 		for back := int64(6); back >= 2; back-- {
 			probes = append(probes, reserveProbe(currentHour/1000-back*3600+60, 0, reset))
 		}
@@ -1228,7 +1230,7 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 		// share no cached hourly buckets.
 		fresh := NewQuotaTelemetryStore()
 		if err := fresh.refreshProjectionsAndReservesWithLoaders(reports, now, request,
-			func(string, string, uint64) ([]client.ProfileQuota, error) { return censoredHistory(), nil },
+			func(string, string, uint64) ([]wiretypes.ProfileQuota, error) { return censoredHistory(), nil },
 			demandLoader(run.demand)); err != nil {
 			t.Fatal(err)
 		}
@@ -1244,15 +1246,15 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 	}
 }
 
-func scopedWeeklyProbe(profile string, harness core.HarnessKind, remaining uint8, reset int64, scope string, ts int64) client.ProfileQuota {
+func scopedWeeklyProbe(profile string, harness core.HarnessKind, remaining uint8, reset int64, scope string, ts int64) wiretypes.ProfileQuota {
 	if ts < 0 {
 		panic("a probe time is never negative")
 	}
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		MonthlyPriceUsd: schedulerU32(200),
 		ProfileID:       profile,
 		Harness:         harness,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "Week",
 			RemainingPercent:     schedulerU8(remaining),
 			DurationSeconds:      schedulerI64(7 * 86_400),
@@ -1273,14 +1275,14 @@ func TestEmpiricalBudgetInputsAttributeUsdToExactlyOneScopedPool(t *testing.T) {
 	advertised := map[string][]core.SessionConfigChoice{
 		"agy": {reserveChoice("gemini-4-neon"), reserveChoice("gemini-4-argon")},
 	}
-	combined := func(remaining uint8, ts int64) client.ProfileQuota {
+	combined := func(remaining uint8, ts int64) wiretypes.ProfileQuota {
 		probe := scopedWeeklyProbe("agy", core.HarnessKindAntigravity, remaining, reset, "gemini,!argon", ts)
 		argon := probe.Windows[0]
 		argon.ModelScope = schedulerText("argon,g1-pro")
 		probe.Windows = append(probe.Windows, argon)
 		return probe
 	}
-	histories := map[string][]client.ProfileQuota{"agy": {combined(90, now-7*86_400), combined(50, now)}}
+	histories := map[string][]wiretypes.ProfileQuota{"agy": {combined(90, now-7*86_400), combined(50, now)}}
 	reports := []QuotaProjectionInput{{"agy", "identity-agy", combined(50, now)}}
 	// The 24 completed hours lie inside the measured week; the current hour
 	// is still running and was never measured.
@@ -1346,7 +1348,7 @@ func TestReserveReportsKeepTransientLastGoodAndAPIEmptyWindows(t *testing.T) {
 	// whose windows are empty).
 	apiReport := reserveRefreshReport("codex-api", core.HarnessKindCodex, 0, reset, nil, nil, now)
 	apiReport.Windows = nil
-	apiReport.Extra = schedulerText(client.APILabel)
+	apiReport.Extra = schedulerText(wiretypes.APILabel)
 	reserveReports := []QuotaProjectionInput{
 		{"claude", "identity-claude", reserveRefreshReport("claude", core.HarnessKindClaude, 50, reset, schedulerU32(200), nil, now)},
 		{"codex", "identity-codex", reserveRefreshReport("codex", core.HarnessKindCodex, 50, reset, schedulerU32(200), nil, now)},
@@ -1358,7 +1360,7 @@ func TestReserveReportsKeepTransientLastGoodAndAPIEmptyWindows(t *testing.T) {
 		bucket.Model = schedulerText("claude-opus-5-5")
 		demandBuckets = append(demandBuckets, bucket)
 	}
-	plan := computeCrossRoleReservePlan(reserveReports, map[string][]client.ProfileQuota{}, demandBuckets, ReserveRefreshInputs{
+	plan := computeCrossRoleReservePlan(reserveReports, map[string][]wiretypes.ProfileQuota{}, demandBuckets, ReserveRefreshInputs{
 		Config:           &config,
 		AdvertisedModels: advertised,
 		PowerRanking:     PowerRankingSnapshotBaseline(),
@@ -1403,7 +1405,7 @@ func TestReviewerAliasMembershipMatchesIdentityAndLaunchValues(t *testing.T) {
 		{"claude", "identity-claude", reserveRefreshReport("claude", core.HarnessKindClaude, 80, reset, schedulerU32(200), nil, now)},
 		{"agy", "identity-agy", reserveRefreshReport("agy", core.HarnessKindAntigravity, 80, reset, nil, nil, now)},
 	}
-	plan := computeCrossRoleReservePlan(reports, map[string][]client.ProfileQuota{}, nil, ReserveRefreshInputs{
+	plan := computeCrossRoleReservePlan(reports, map[string][]wiretypes.ProfileQuota{}, nil, ReserveRefreshInputs{
 		Config:           &config,
 		AdvertisedModels: advertised,
 		PowerRanking:     PowerRankingSnapshotBaseline(),
@@ -1565,7 +1567,7 @@ func TestEmpiricalBudgetInputsPairDemandOnlyWithMeasuredIntervals(t *testing.T) 
 	}
 	// The account's probes only start two days ago and measured 25 points
 	// of use there.
-	histories := map[string][]client.ProfileQuota{
+	histories := map[string][]wiretypes.ProfileQuota{
 		"late": {reserveProbe(now-2*86_400, 100, reset), reserveProbe(now, 75, reset)},
 	}
 	// The 7 completed days: the newest 48 hourly buckets lie inside the
@@ -1633,8 +1635,8 @@ func drawCandidate(profileID string, harness core.HarnessKind, model string, quo
 	}
 }
 
-func subscriptionWeek(remaining uint8, resetsAt *int64) client.QuotaWindow {
-	return client.QuotaWindow{
+func subscriptionWeek(remaining uint8, resetsAt *int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{
 		Label:                "Week",
 		RemainingPercent:     schedulerU8(remaining),
 		DurationSeconds:      schedulerI64(7 * 86_400),
@@ -1656,7 +1658,7 @@ func TestAnInFlightDrawCountsAgainstAPeerProfilesSharedPoolReserve(t *testing.T)
 		return drawCandidate(profile, core.HarnessKindCodex, "gpt-6.1-terra", CandidateQuota{
 			Kind:                    CandidateQuotaSubscription,
 			MonthlyPriceUsd:         schedulerU32(100),
-			Windows:                 []client.QuotaWindow{subscriptionWeek(12, &reset)},
+			Windows:                 []wiretypes.QuotaWindow{subscriptionWeek(12, &reset)},
 			RefreshedAtEpochSeconds: uint64(now),
 		})
 	}
@@ -1716,7 +1718,7 @@ func TestAnUndatedWeeklyWindowStillEnforcesTheReserveAfterPendingBurn(t *testing
 		drawCandidate("codex", core.HarnessKindCodex, "gpt-6.1-terra", CandidateQuota{
 			Kind:                    CandidateQuotaSubscription,
 			MonthlyPriceUsd:         schedulerU32(100),
-			Windows:                 []client.QuotaWindow{subscriptionWeek(15, nil)},
+			Windows:                 []wiretypes.QuotaWindow{subscriptionWeek(15, nil)},
 			RefreshedAtEpochSeconds: uint64(now),
 		}),
 		drawCandidate("opencode", core.HarnessKindOpenCode, "deepseek-flash", CandidateQuota{Kind: CandidateQuotaUsagePriced}),

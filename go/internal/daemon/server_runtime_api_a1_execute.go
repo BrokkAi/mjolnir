@@ -22,12 +22,12 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // apiValueObject is the object a `serde_json::Value` holds, for `value[key] =
@@ -420,7 +420,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	if err != nil {
 		return nil, err
 	}
-	var projectionPtr *client.RuntimeProjection
+	var projectionPtr *wiretypes.RuntimeProjection
 	activeChildren := map[string]int{}
 	if hasProjection {
 		projectionPtr = &projection

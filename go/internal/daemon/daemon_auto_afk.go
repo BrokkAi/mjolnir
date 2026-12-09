@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // The config coordinator owns the clock as well as every presence transition.
@@ -115,14 +115,14 @@ func (r *RuntimeState) expireInactivity(ctx context.Context, cancellation contex
 // clock horizon, as Rust's timer does.
 const longestInactivityWait = 24 * time.Hour
 
-func spawn(state *RuntimeState, cancellation context.Context) *core.JoinHandle[sessionruntime.Result[struct{}]] {
-	return core.Spawn(func() sessionruntime.Result[struct{}] {
+func spawn(state *RuntimeState, cancellation context.Context) *core.JoinHandle[async.Result[struct{}]] {
+	return core.Spawn(func() async.Result[struct{}] {
 		for {
 			// NotifyOne leaves a permit when nobody waits, so activity between
 			// reading the clock and waiting for it cannot lose a wake.
 			clock, locked := lockUnlessDone(cancellation, &state.configMutation)
 			if !locked {
-				return sessionruntime.Result[struct{}]{}
+				return async.Result[struct{}]{}
 			}
 			remaining, scheduled := clock.remaining()
 			state.configMutation.Unlock()
@@ -155,7 +155,7 @@ func spawn(state *RuntimeState, cancellation context.Context) *core.JoinHandle[s
 				<-changed
 			}
 			if cancellation.Err() != nil {
-				return sessionruntime.Result[struct{}]{}
+				return async.Result[struct{}]{}
 			}
 			if expired {
 				// Cancellation while waiting for the owner must not delay handoff.

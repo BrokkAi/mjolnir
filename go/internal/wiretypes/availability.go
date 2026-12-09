@@ -3,7 +3,7 @@
 // Daemon-computed environment readiness; profile environments retain sources
 // only.
 
-package client
+package wiretypes
 
 import (
 	"fmt"
@@ -21,12 +21,12 @@ type MachineRuntimeProbe struct {
 
 func (v MachineRuntimeProbe) MarshalJSON() ([]byte, error) {
 	type plain MachineRuntimeProbe
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *MachineRuntimeProbe) UnmarshalJSON(data []byte) error {
 	type plain MachineRuntimeProbe
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // MachineFinding is what a machine probe found. Externally tagged with the
@@ -60,27 +60,27 @@ func (MachineFindingUnreachable) isMachineFinding() {}
 
 func (v MachineFindingAnswered) MarshalJSON() ([]byte, error) {
 	type plain MachineFindingAnswered
-	return sessionExternalStruct("Answered", plain(v))
+	return SessionExternalStruct("Answered", plain(v))
 }
 
 func (v MachineFindingUnreachable) MarshalJSON() ([]byte, error) {
 	type plain MachineFindingUnreachable
-	return sessionExternalStruct("Unreachable", plain(v))
+	return SessionExternalStruct("Unreachable", plain(v))
 }
 
 // UnmarshalMachineFindingJSON decodes serde's externally tagged form.
 func UnmarshalMachineFindingJSON(data []byte) (MachineFinding, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "Answered":
-		return sessionExternalVariant[MachineFindingAnswered, MachineFinding](body)
+		return SessionExternalVariant[MachineFindingAnswered, MachineFinding](body)
 	case "Unreachable":
-		return sessionExternalVariant[MachineFindingUnreachable, MachineFinding](body)
+		return SessionExternalVariant[MachineFindingUnreachable, MachineFinding](body)
 	}
-	return nil, daemonUnknownVariant(name, []string{"Answered", "Unreachable"})
+	return nil, DaemonUnknownVariant(name, []string{"Answered", "Unreachable"})
 }
 
 // AvailabilityVerdictKind is AvailabilityVerdict's variant. The zero value
@@ -114,19 +114,19 @@ func (v AvailabilityVerdict) MissingReason() (string, bool) {
 func (v AvailabilityVerdict) MarshalJSON() ([]byte, error) {
 	switch v.Kind {
 	case AvailabilityVerdictAvailable:
-		return daemonInternalJSON("status", "available", nil)
+		return DaemonInternalJSON("status", "available", nil)
 	case AvailabilityVerdictMissing:
-		return daemonInternalJSON("status", "missing", struct {
+		return DaemonInternalJSON("status", "missing", struct {
 			Reason string `json:"reason"`
 		}{v.Reason})
 	case AvailabilityVerdictUnknown:
-		return daemonInternalJSON("status", "unknown", nil)
+		return DaemonInternalJSON("status", "unknown", nil)
 	}
 	panic(fmt.Sprintf("unclassified AvailabilityVerdictKind %d", int(v.Kind)))
 }
 
 func (v *AvailabilityVerdict) UnmarshalJSON(data []byte) error {
-	name, err := daemonSplitInternal(data, "status")
+	name, err := DaemonSplitInternal(data, "status")
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (v *AvailabilityVerdict) UnmarshalJSON(data []byte) error {
 		var fields struct {
 			Reason string `json:"reason"`
 		}
-		if err := daemonDecodeStruct(data, &fields, false); err != nil {
+		if err := DaemonDecodeStruct(data, &fields, false); err != nil {
 			return err
 		}
 		*v = AvailabilityVerdict{Kind: AvailabilityVerdictMissing, Reason: fields.Reason}
@@ -147,7 +147,7 @@ func (v *AvailabilityVerdict) UnmarshalJSON(data []byte) error {
 		*v = AvailabilityVerdict{Kind: AvailabilityVerdictUnknown}
 		return nil
 	}
-	return daemonUnknownVariant(name, []string{"available", "missing", "unknown"})
+	return DaemonUnknownVariant(name, []string{"available", "missing", "unknown"})
 }
 
 // AvailabilityNote is one line under a target picker. A machine that did not
@@ -160,7 +160,7 @@ type AvailabilityNote struct {
 
 func (v *AvailabilityNote) UnmarshalJSON(data []byte) error {
 	type plain AvailabilityNote
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RuntimeAvailability struct {
@@ -173,21 +173,21 @@ type RuntimeAvailability struct {
 	Browser BrowserAvailabilityReasons `json:"-"`
 	// UninstalledEngines is the local engines whose command is absent
 	// regardless of the last probe.
-	UninstalledEngines sortedStringSet `json:"uninstalled_engines"`
+	UninstalledEngines SortedStringSet `json:"uninstalled_engines"`
 }
 
 func (v RuntimeAvailability) MarshalJSON() ([]byte, error) {
 	type plain RuntimeAvailability
 	value := plain(v)
 	if value.UninstalledEngines == nil {
-		value.UninstalledEngines = sortedStringSet{}
+		value.UninstalledEngines = SortedStringSet{}
 	}
-	return daemonMarshalStruct(value)
+	return DaemonMarshalStruct(value)
 }
 
 func (v *RuntimeAvailability) UnmarshalJSON(data []byte) error {
 	type plain RuntimeAvailability
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // BrowserAvailabilityReasons is the public wording for the same missing

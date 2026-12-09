@@ -1,4 +1,5 @@
 """Real dialog submissions: verify both domain effects and modal dismissal."""
+import json
 import re
 import time
 import tomllib
@@ -10,6 +11,63 @@ from reliability_lab import TIMEOUT_SCALE, ScenarioFailure
 def record(tmux, evidence, label, inputs, expected):
     screen = tmux.capture()
     evidence.event(label, inputs, expected, expected, evidence.capture(label, screen))
+
+
+def _locate_session_row(screen: str, title: str) -> tuple[int, int] | None:
+    if not title:
+        return None
+    lines = screen.splitlines()
+    top = None
+    left = -1
+    for row, line in enumerate(lines):
+        for marker in ("╭ Sessions", "╭ S · "):
+            col = line.find(marker)
+            if col >= 0:
+                top = row
+                left = col
+                break
+        if top is not None:
+            break
+    if top is None:
+        return None
+    right = lines[top].find("╮", left)
+    if right <= left + 1:
+        return None
+    bottom = next(
+        (
+            row
+            for row in range(top + 1, len(lines))
+            if len(lines[row]) > left and lines[row][left] == "╰"
+        ),
+        None,
+    )
+    if bottom is None:
+        return None
+    for row in range(top + 1, bottom):
+        segment = lines[row][left + 1 : right]
+        col = segment.find(title)
+        if col >= 0:
+            return min(left + 1 + col + 2, right - 1), row
+    min_prefix = min(len(title), 4)
+    for row in range(top + 1, bottom):
+        segment = lines[row][left + 1 : right]
+        for end in range(len(title) - 1, min_prefix - 1, -1):
+            col = segment.find(title[:end] + "…")
+            if col >= 0:
+                return min(left + 1 + col + 2, right - 1), row
+    return None
+
+
+def _wait_session_row(tmux, title: str) -> tuple[int, int]:
+    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    last_screen = ""
+    while time.monotonic() < deadline:
+        last_screen = tmux.capture()
+        pos = _locate_session_row(last_screen, title)
+        if pos is not None:
+            return pos
+        time.sleep(0.1)
+    raise ScenarioFailure(f"could not locate session row {title!r} in Sessions pane:\n{last_screen}")
 
 
 def click(tmux, label):
@@ -151,24 +209,69 @@ def save_target_id(lab, tmux, evidence):
 
 
 def save_container_settings(lab, tmux, evidence):
+    # Read the daemon's own host capacity limits for this session's target
+    # rather than probing OS APIs separately in Python.
+    def target_limits(snapshot):
+        sessions = snapshot.get("sessions") or []
+        if not sessions:
+            return None
+        target_id = sessions[0].get("target_id")
+        for target in snapshot.get("targets") or []:
+            if target.get("id") == target_id:
+                limits = target.get("container_host_limits")
+                if isinstance(limits, dict):
+                    return target_id, limits
+        return None
+
+    snapshot = lab.wait_snapshot(
+        lambda value: target_limits(value) is not None,
+        "daemon reported container host limits for target",
+    )
+    target_id, limits = target_limits(snapshot)
+    limit_cpus = int(limits.get("cpus") or 0)
+    limit_mem = int(limits.get("memory_bytes") or 0)
+    if limit_cpus < 2 or limit_mem < 4 * 1024**3:
+        raise ScenarioFailure(
+            f"container settings probe requires target capacity >= 2 CPUs and 4 GiB RAM "
+            f"(daemon reported {limit_cpus} CPUs, {limit_mem / 1024**3:.2f} GiB for {target_id!r})"
+        )
+    cpus = min(4, limit_cpus)
+    memory_gib = 4
+
+    def editor_shows() -> bool:
+        screen = tmux.capture()
+        return (
+            re.search(rf"│CPUs: {cpus}\s+│", screen) is not None
+            and re.search(rf"│Memory \(GiB\): {memory_gib}\s+│", screen) is not None
+        )
+
     command(tmux, "container settings", "Edit container")
-    tmux.send_text("4")
+    tmux.send_text(str(cpus))
     tmux.send_key("Tab")
-    tmux.send_text("2g")
-    tmux.wait_for("2g")
+    tmux.send_text(str(memory_gib))
+    tmux.wait_until(editor_shows, f"container editor shows {cpus} CPUs and {memory_gib} GiB")
     click(tmux, "  Save  ")
     absent(tmux, "Edit container")
     # Notices can be replaced by attach progress. Check the durable write
     # itself before reopening, rather than depending on a transient notice.
     def persisted():
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            return db.execute(
-                "SELECT container_cpus, container_memory FROM sessions"
-            ).fetchall() == [("4", "2g")]
+        with sqlite3.connect(f"{(lab.data / 'mj.sqlite3').as_uri()}?mode=ro", uri=True) as db:
+            rows = db.execute("SELECT resource_allocation FROM sessions").fetchall()
+        def allocation(value):
+            if isinstance(value, dict):
+                if value.get("cpus") == cpus and value.get("memory_bytes") == memory_gib * 1024**3:
+                    return True
+                return any(allocation(item) for item in value.values())
+            if isinstance(value, list):
+                return any(allocation(item) for item in value)
+            return False
+        return len(rows) == 1 and any(
+            allocation(json.loads(row[0])) for row in rows if row[0]
+        )
     tmux.wait_until(persisted, "container settings persisted")
     command(tmux, "container settings", "Edit container")
-    tmux.wait_for("2g")
-    record(tmux, evidence, "container-save-reopen", "Save 4 CPUs / 2g; reopen settings", "Save closes the editor and reopening loads the stored settings")
+    tmux.wait_until(editor_shows, f"reopened container editor shows {cpus} CPUs and {memory_gib} GiB")
+    record(tmux, evidence, "container-save-reopen", f"Save {cpus} CPUs / {memory_gib} GiB; reopen settings", "Save closes the editor and reopening loads the stored settings")
     click(tmux, "  Cancel  ")
     absent(tmux, "Edit container")
 
@@ -186,11 +289,50 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     tmux.wait_for("Commands")
     tmux.send_text("suspend session")
     tmux.wait_for("Suspend session")
-    # Enter runs the entry; a clone whose publication is unknown asks first.
+    # Enter runs the entry. An idle session takes the plain confirmation;
+    # a still-busy one takes the interrupt confirmation — and submitting
+    # the plain one can still transition into the interrupt dialog if the
+    # session is busy when the request lands (the plain dialog dismisses
+    # on refusal before the interrupt one draws). Loop on the drawn
+    # buttons until the session actually suspends instead of choosing
+    # only once.
     tmux.send_key("Enter")
-    tmux.wait_for("Suspend session?")
-    click(tmux, "  Suspend session  ")
-    absent(tmux, "Suspend session?")
+    from tui_components_tmux import locate_text
+
+    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    confirm_labels = ("Interrupt & suspend", "Continue anyway", "  Suspend  ")
+    confirmed = False
+    while time.monotonic() < deadline:
+        if any(
+            row["id"] == session_id and row["state"] == "suspended"
+            for row in lab.snapshot()["sessions"]
+        ):
+            if not confirmed:
+                raise ScenarioFailure("session suspended before any confirmation button was clicked")
+            break
+        screen = tmux.capture()
+        # The dialog can show plain Suspend, Continue anyway (preflight warning
+        # on an active turn), or Interrupt & suspend, and can dismiss or
+        # transition between this capture and the click landing; press from a
+        # fresh capture each time and treat a vanished button as "re-check".
+        try:
+            label = next((candidate for candidate in confirm_labels if candidate in screen), None)
+            if label is not None:
+                time.sleep(0.3 * TIMEOUT_SCALE)
+                x, y = locate_text(tmux.capture(), label, last=True)
+                tmux.mouse_click(x + 2, y)
+                confirmed = True
+            else:
+                time.sleep(0.1)
+        except ScenarioFailure:
+            continue
+    else:
+        raise ScenarioFailure("session did not suspend after confirmations")
+    def suspend_dismissed() -> bool:
+        screen = tmux.capture()
+        return all(marker not in screen for marker in (*confirm_labels, "Suspend session?"))
+
+    tmux.wait_until(suspend_dismissed, "suspend confirmation dismissed")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "suspended" for row in value["sessions"]), "session suspended with recovery copy")
     record(tmux, evidence, "stop-command-dismissed", "Close palette; reopen, Enter on Suspend session, confirm", "Closing the palette retains the session; running the command and confirming suspends it")
     from tui_review_discovery import exercise_offline_cancel
@@ -198,11 +340,11 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
         exercise_offline_cancel(lab, tmux, evidence)
     tmux.send_prefix("g")
     # A suspended session is on the Mjolnir tab, the second of the picker.
-    tmux.wait_for("Running sessions")
+    tmux.wait_for("Live sessions")
     tmux.send_key("Right")
-    # "No stopped Mjolnir sessions" shows while the list loads; the title with
+    # "No suspended sessions" shows while the list loads; the title with
     # the sort order replaces it once the rows are there.
-    tmux.wait_for("Mjolnir sessions · newest first")
+    tmux.wait_for("Suspended sessions · newest first")
     # The arrow left the focus on the tab strip, so use the button.
     click(tmux, "  Resume  ")
     tmux.wait_for("Resume · 1/3 profile")
@@ -217,6 +359,10 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
     click(tmux, "  Next  ")
     tmux.wait_for("Resume · 3/3 review")
+    # Next and Resume share the same button origin; dashboard_input suppresses a
+    # second click at the same cell within DOUBLE_CLICK_INTERVAL (500 ms) of a
+    # modal layer transition so a double-click on Next cannot accidentally submit.
+    time.sleep(0.55)
     click(tmux, "  Resume  ")
     absent(tmux, "Resume · 3/3 review")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "running" for row in value["sessions"]), "same session resumed")
@@ -279,13 +425,14 @@ def create_through_dialog(lab, tmux, evidence):
     tmux.wait_for(str(lab.project))
     click(tmux, "  Next  ")
     tmux.wait_for("New session · 4/4 review")
-    tmux.wait_for("Delegation")
+    tmux.wait_for("Sub-agents")
     tmux.wait_for("Set up Mjolnir sub-agents")
     click(tmux, "Native")
     tmux.wait_for(" Values ")
     tmux.wait_for("Mjolnir")
-    record(tmux, evidence, "create-delegation-disabled", "open Delegation", "Native and unavailable Mjolnir are shown with setup guidance")
+    record(tmux, evidence, "create-delegation-disabled", "open Sub-agents", "Native and unavailable Mjolnir are shown with setup guidance")
     tmux.send_key("Escape")
+    absent(tmux, " Values ")
     click(tmux, "  Create  ")
     lab.wait_snapshot(lambda value: any(row["id"] not in before for row in value.get("sessions", [])), "Create creates a durable session")
     record(tmux, evidence, "new-create-effect", "click Create on final review", "a new durable session exists")
@@ -298,9 +445,12 @@ def create_through_dialog(lab, tmux, evidence):
     if not before:
         tmux.wait_for("Select a session to open its conversation.")
         record(tmux, evidence, "new-create-keeps-selection", "wait for background creation", "Create leaves the conversation empty until explicitly selected")
-        from tui_components_tmux import locate_text
         title = added[0]["title"]
-        x, y = locate_text(tmux.wait_for(title), title)
-        tmux.mouse_click(x + 2, y)
+        # Match inside the Sessions pane (supporting truncated titles while
+        # Starting) so the footer launch notice cannot hijack the click (#1897).
+        _wait_session_row(tmux, title)
+        time.sleep(0.3 * TIMEOUT_SCALE)
+        x, y = _wait_session_row(tmux, title)
+        tmux.mouse_click(x, y)
         tmux.send_key("Enter")
     return added[0]["id"]

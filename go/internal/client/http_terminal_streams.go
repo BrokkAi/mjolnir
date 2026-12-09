@@ -13,13 +13,14 @@ import (
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const LoginTerminalIDHeader = "x-mjolnir-terminal-id"
 
 type RuntimeChangesRequest struct {
-	Cursor *RuntimeCursor `json:"cursor"`
-	Wait   bool           `json:"wait"`
+	Cursor *wiretypes.RuntimeCursor `json:"cursor"`
+	Wait   bool                     `json:"wait"`
 	// SubagentParents is a set: sorted and without repeats, as Rust's BTreeSet
 	// serializes.
 	SubagentParents []string `json:"subagent_parents"`
@@ -27,12 +28,12 @@ type RuntimeChangesRequest struct {
 
 func (v RuntimeChangesRequest) MarshalJSON() ([]byte, error) {
 	type plain RuntimeChangesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RuntimeChangesRequest) UnmarshalJSON(data []byte) error {
 	type plain RuntimeChangesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type LoginTerminalRequest struct {
@@ -43,12 +44,12 @@ type LoginTerminalRequest struct {
 
 func (v LoginTerminalRequest) MarshalJSON() ([]byte, error) {
 	type plain LoginTerminalRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *LoginTerminalRequest) UnmarshalJSON(data []byte) error {
 	type plain LoginTerminalRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // AdoptionEvent is one line of a recovery adoption's NDJSON stream.
@@ -83,39 +84,39 @@ func (AdoptionEventFailed) isAdoptionEvent()    {}
 
 func (v AdoptionEventWaiting) MarshalJSON() ([]byte, error) {
 	type plain AdoptionEventWaiting
-	return daemonInternalJSON("event", "waiting", plain(v))
+	return wiretypes.DaemonInternalJSON("event", "waiting", plain(v))
 }
 
 func (v AdoptionEventInstalled) MarshalJSON() ([]byte, error) {
 	type plain AdoptionEventInstalled
-	return daemonInternalJSON("event", "installed", plain(v))
+	return wiretypes.DaemonInternalJSON("event", "installed", plain(v))
 }
 
 func (AdoptionEventDone) MarshalJSON() ([]byte, error) {
-	return daemonInternalJSON("event", "done", nil)
+	return wiretypes.DaemonInternalJSON("event", "done", nil)
 }
 
 func (v AdoptionEventFailed) MarshalJSON() ([]byte, error) {
 	type plain AdoptionEventFailed
-	return daemonInternalJSON("event", "failed", plain(v))
+	return wiretypes.DaemonInternalJSON("event", "failed", plain(v))
 }
 
 // UnmarshalAdoptionEventJSON decodes an AdoptionEvent by its "event" tag.
 func UnmarshalAdoptionEventJSON(data []byte) (AdoptionEvent, error) {
-	name, err := daemonSplitInternal(data, "event")
+	name, err := wiretypes.DaemonSplitInternal(data, "event")
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "waiting":
 		var v AdoptionEventWaiting
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "installed":
 		var v AdoptionEventInstalled
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -123,12 +124,12 @@ func UnmarshalAdoptionEventJSON(data []byte) (AdoptionEvent, error) {
 		return AdoptionEventDone{}, nil
 	case "failed":
 		var v AdoptionEventFailed
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"waiting", "installed", "done", "failed"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"waiting", "installed", "done", "failed"})
 }
 
 // ndjson reads one JSON value per line of a streamed response body.
@@ -206,7 +207,7 @@ func (i HttpLoginTerminalInput) SendInput(ctx context.Context, input TerminalInp
 	return response.Body.Close()
 }
 
-func (c *HttpDaemonClient) RuntimeChanges(ctx context.Context, cursor *RuntimeCursor, wait bool) (RuntimeFrame, error) {
+func (c *HttpDaemonClient) RuntimeChanges(ctx context.Context, cursor *wiretypes.RuntimeCursor, wait bool) (wiretypes.RuntimeFrame, error) {
 	return c.RuntimeChangesForSubagentParents(ctx, cursor, wait, []string{})
 }
 
@@ -215,10 +216,10 @@ func (c *HttpDaemonClient) RuntimeChanges(ctx context.Context, cursor *RuntimeCu
 // handoff refusal or a failed exchange is a lost transport, never replayed.
 func (c *HttpDaemonClient) RuntimeChangesForSubagentParents(
 	ctx context.Context,
-	cursor *RuntimeCursor,
+	cursor *wiretypes.RuntimeCursor,
 	wait bool,
 	subagentParents []string,
-) (RuntimeFrame, error) {
+) (wiretypes.RuntimeFrame, error) {
 	if subagentParents == nil {
 		subagentParents = []string{}
 	}
@@ -228,7 +229,7 @@ func (c *HttpDaemonClient) RuntimeChangesForSubagentParents(
 		SubagentParents: subagentParents,
 	})
 	if err != nil {
-		return RuntimeFrame{}, err
+		return wiretypes.RuntimeFrame{}, err
 	}
 	response, lease, err := c.send(ctx, spec, false)
 	if err != nil {
@@ -238,9 +239,9 @@ func (c *HttpDaemonClient) RuntimeChangesForSubagentParents(
 		var failure *HttpApiError
 		var sent *url.Error
 		if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable || errors.As(err, &sent) {
-			return RuntimeFrame{}, fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
+			return wiretypes.RuntimeFrame{}, fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
 		}
-		return RuntimeFrame{}, err
+		return wiretypes.RuntimeFrame{}, err
 	}
 	defer runtime.KeepAlive(lease)
 	defer response.Body.Close()
@@ -248,11 +249,11 @@ func (c *HttpDaemonClient) RuntimeChangesForSubagentParents(
 	// connection from an undecodable answer.
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return RuntimeFrame{}, fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
+		return wiretypes.RuntimeFrame{}, fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
 	}
-	var frame RuntimeFrame
+	var frame wiretypes.RuntimeFrame
 	if err := frame.UnmarshalJSON(body); err != nil {
-		return RuntimeFrame{}, err
+		return wiretypes.RuntimeFrame{}, err
 	}
 	return frame, nil
 }

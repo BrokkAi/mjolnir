@@ -83,7 +83,8 @@ func TestQuiescenceRejectsConnectionControlsBeforeDispatch(t *testing.T) {
 		t.Fatalf("a background task stop in a quiescing relay: %#v", response.Body)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a refused control reached the ACP runtime: %#v", command)
 	default:
 	}

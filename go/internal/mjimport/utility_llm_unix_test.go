@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #1487: utility discovery could start a second provider quota checker on a cache miss.
@@ -62,10 +62,10 @@ func TestUtilityQuotaUsesOnlyFreshStoredReports(t *testing.T) {
 	}
 
 	resets := int64(1_900_000_000)
-	stale := client.ProfileQuota{
+	stale := wiretypes.ProfileQuota{
 		ProfileID: "grok",
 		Harness:   core.HarnessKindGrok,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "Week",
 			RemainingPercent:     percent(50),
 			ResetsAtEpochSeconds: &resets,

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func healthDiagnostic(message string, code *string, httpStatus *uint16) core.TurnDiagnostic {
@@ -18,8 +18,8 @@ func healthDiagnostic(message string, code *string, httpStatus *uint16) core.Tur
 
 func healthStatus(status uint16) *uint16 { return &status }
 
-func healthQuotaWindow(label string, remaining uint8, reset *int64) client.QuotaWindow {
-	return client.QuotaWindow{Label: label, RemainingPercent: schedulerU8(remaining), ResetsAtEpochSeconds: reset}
+func healthQuotaWindow(label string, remaining uint8, reset *int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{Label: label, RemainingPercent: schedulerU8(remaining), ResetsAtEpochSeconds: reset}
 }
 
 func healthEpoch(seconds int64) time.Time { return time.Unix(seconds, 0) }
@@ -259,7 +259,7 @@ func TestExhaustedQuotaUsesReportedResetWithoutTheBackoffCap(t *testing.T) {
 	now := healthEpoch(1_000_000)
 	reset := int64(1_002_000)
 	health := &ProfileHealth{}
-	health.ObserveQuota("codex2", []client.QuotaWindow{healthQuotaWindow("Week", 0, &reset)}, now)
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("Week", 0, &reset)}, now)
 	failure := healthDiagnostic("quota exhausted", schedulerText("usageLimitExceeded"), nil)
 	health.Record("codex2", "sol", ProfileFaultQuotaExhausted, &failure, now)
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(healthEpoch(reset)) {
@@ -273,7 +273,7 @@ func TestScopedExhaustionHoldsOnlyTheMatchingModelMark(t *testing.T) {
 	fableWindow := healthQuotaWindow("Week (Fable)", 0, &reset)
 	fableWindow.ModelScope = schedulerText("fable")
 	health := &ProfileHealth{}
-	health.ObserveQuota("claude", []client.QuotaWindow{fableWindow}, now)
+	health.ObserveQuota("claude", []wiretypes.QuotaWindow{fableWindow}, now)
 	failure := healthDiagnostic("quota exhausted", schedulerText("usageLimitExceeded"), nil)
 	health.Record("claude", "claude-fable-5-1", ProfileFaultQuotaExhausted, &failure, now)
 	health.Record("claude", "claude-opus-5", ProfileFaultQuotaExhausted, &failure, now)
@@ -321,12 +321,12 @@ func TestQuotaReportsOnlyLengthenActiveQuotaMarks(t *testing.T) {
 	health.Record("codex2", "rate", ProfileFaultRateLimited, &failure, now)
 	health.Record("codex2", "provider", ProfileFaultProviderError, &failure, now)
 	longReset := int64(1_002_000)
-	health.ObserveQuota("codex2", []client.QuotaWindow{healthQuotaWindow("Week", 0, &longReset)}, now)
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("Week", 0, &longReset)}, now)
 	if until := healthUntil(t, health, "codex2", "quota", now); !until.Equal(healthEpoch(longReset)) {
 		t.Fatalf("quota until %v", until)
 	}
 	shorterReset := int64(1_001_000)
-	health.ObserveQuota("codex2", []client.QuotaWindow{healthQuotaWindow("Week", 0, &shorterReset)}, now)
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("Week", 0, &shorterReset)}, now)
 	if until := healthUntil(t, health, "codex2", "quota", now); !until.Equal(healthEpoch(longReset)) {
 		t.Fatalf("quota until after a shorter reset %v", until)
 	}
@@ -343,12 +343,12 @@ func TestWindowsWithQuotaLeftDoNotHoldAQuotaMark(t *testing.T) {
 	failure := healthDiagnostic("quota exhausted", schedulerText("usageLimitExceeded"), nil)
 	health := &ProfileHealth{}
 	reset := int64(1_014_400)
-	health.ObserveQuota("codex2", []client.QuotaWindow{healthQuotaWindow("5h", 30, &reset)}, now)
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("5h", 30, &reset)}, now)
 	health.Record("codex2", "sol", ProfileFaultQuotaExhausted, &failure, now)
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {
 		t.Fatalf("until %v", until)
 	}
-	health.ObserveQuota("codex2", []client.QuotaWindow{healthQuotaWindow("5h", 30, &reset)}, now)
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("5h", 30, &reset)}, now)
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {
 		t.Fatalf("until after the report %v", until)
 	}
@@ -358,7 +358,7 @@ func TestRateLimitIgnoresStoredQuotaWindows(t *testing.T) {
 	now := healthEpoch(1_000_000)
 	health := &ProfileHealth{}
 	reset := int64(2_000_000)
-	health.ObserveQuota("codex2", []client.QuotaWindow{healthQuotaWindow("Week", 0, &reset)}, now)
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("Week", 0, &reset)}, now)
 	failure := healthDiagnostic("429", nil, healthStatus(429))
 	health.Record("codex2", "sol", ProfileFaultRateLimited, &failure, now)
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {

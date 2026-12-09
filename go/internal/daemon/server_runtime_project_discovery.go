@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 )
@@ -22,7 +22,7 @@ func (d discoveryFailure) Error() string { return string(d) }
 // Rust's `discover` is an `async fn`, so a call whose future is dropped before
 // it is first polled does nothing and releases `slot`. ctx stands for that
 // future: a call under a context that has already ended does the same here.
-func discover(ctx context.Context, slot *controller.SemaphorePermit, request core.ProjectDiscoveryRequest) (core.ProjectDiscovery, error) {
+func discover(ctx context.Context, slot *async.SemaphorePermit, request core.ProjectDiscoveryRequest) (core.ProjectDiscovery, error) {
 	return discoverWith(ctx, slot, request, core.UpgradeGate(), func(request core.ProjectDiscoveryRequest, cancelled *atomic.Bool) (core.ProjectDiscovery, error) {
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(15 * time.Second)
 		discovery, err := mjimport.Discover(request, executor)
@@ -33,7 +33,7 @@ func discover(ctx context.Context, slot *controller.SemaphorePermit, request cor
 	})
 }
 
-func discoverWith(ctx context.Context, slot *controller.SemaphorePermit, request core.ProjectDiscoveryRequest, gate *core.Gate, discover func(core.ProjectDiscoveryRequest, *atomic.Bool) (core.ProjectDiscovery, error)) (core.ProjectDiscovery, error) {
+func discoverWith(ctx context.Context, slot *async.SemaphorePermit, request core.ProjectDiscoveryRequest, gate *core.Gate, discover func(core.ProjectDiscoveryRequest, *atomic.Bool) (core.ProjectDiscovery, error)) (core.ProjectDiscovery, error) {
 	if ctx.Err() != nil {
 		slot.Release()
 		return core.ProjectDiscovery{}, ctx.Err()

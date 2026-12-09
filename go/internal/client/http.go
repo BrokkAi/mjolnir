@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // maxProofResponseBytes bounds the answer to an identity proof request.
@@ -607,12 +608,12 @@ func (*httpUnit) UnmarshalJSON(data []byte) error {
 }
 
 // daemonBody decodes a reply as the daemon's TCP replies were decoded
-// (daemonDecodeValue), which fills sealed interfaces and collections of
+// (wiretypes.DaemonDecodeValue), which fills sealed interfaces and collections of
 // them.
 type daemonBody[T any] struct{ value T }
 
 func (v *daemonBody[T]) UnmarshalJSON(data []byte) error {
-	return daemonDecodeValue(data, &v.value)
+	return wiretypes.DaemonDecodeValue(data, &v.value)
 }
 
 func HttpGetJSON[T any](ctx context.Context, c *HttpDaemonClient, path string) (T, error) {

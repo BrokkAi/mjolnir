@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -31,8 +32,8 @@ import (
 // actor, the way a parent's `send_message` can race a park.
 type racingStop struct {
 	core.CommandExecutorDefaults
-	purposes Mutex[[]string]
-	racer    Mutex[*sessionruntime.ManagedSessionHandle]
+	purposes async.Mutex[[]string]
+	racer    async.Mutex[*sessionruntime.ManagedSessionHandle]
 	// The outcome of the racing prompt, delivered once.
 	raced chan error
 }

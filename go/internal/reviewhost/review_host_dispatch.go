@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 )
@@ -55,13 +56,13 @@ func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 		slog.Warn("dropping review check-in after startup failure", "session_id", event.SessionID, "reason", reason)
 		return false
 	case HostEventStartPush:
-		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
 		return false
 	case HostEventOverridePush:
-		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
 		return false
 	case HostEventSetPushBase:
-		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
 		return false
 	case HostEventReviewerFinished:
 		event.Reply.Send(errors.New(reason))
@@ -76,7 +77,7 @@ func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 	// review" cannot be answered truthfully. (Restored ones were answered
 	// above as active owners.)
 	case HostEventHasOpenReview:
-		event.Reply.Send(Result[bool]{Err: OpenReviewUnknownRecoveryFailed(reason)})
+		event.Reply.Send(async.Result[bool]{Err: OpenReviewUnknownRecoveryFailed(reason)})
 		return false
 	default:
 	}
@@ -183,9 +184,9 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	case HostEventHasOpenReview:
 		open := s.HasOpenWork(event.SessionID)
 		if open || s.StartupReady {
-			event.Reply.Send(Result[bool]{Value: open})
+			event.Reply.Send(async.Result[bool]{Value: open})
 		} else {
-			event.Reply.Send(Result[bool]{Err: OpenReviewUnknown{Kind: OpenReviewUnknownKindNotReady}})
+			event.Reply.Send(async.Result[bool]{Err: OpenReviewUnknown{Kind: OpenReviewUnknownKindNotReady}})
 		}
 	case HostEventCloseChild:
 		s.CloseChild(event.ChildSessionID)
@@ -353,19 +354,19 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 		case HostEventRecordSupervisorCheckin:
 			slog.Warn("dropping review check-in after startup failure", "session_id", event.SessionID, "error", reason)
 		case HostEventStartPush:
-			event.Reply.Send(Result[any]{Err: StartRefusal(failure)})
+			event.Reply.Send(async.Result[any]{Err: StartRefusal(failure)})
 		case HostEventOverridePush:
-			event.Reply.Send(Result[any]{Err: StartRefusal(failure)})
+			event.Reply.Send(async.Result[any]{Err: StartRefusal(failure)})
 		case HostEventSetPushBase:
-			event.Reply.Send(Result[any]{Err: StartRefusal(failure)})
+			event.Reply.Send(async.Result[any]{Err: StartRefusal(failure)})
 		case HostEventResolve:
 			event.Reply.Send(errors.New(failure))
 		// A group restored before the failure still runs.
 		case HostEventHasOpenReview:
 			if s.HasSlot(event.SessionID) {
-				event.Reply.Send(Result[bool]{Value: true})
+				event.Reply.Send(async.Result[bool]{Value: true})
 			} else {
-				event.Reply.Send(Result[bool]{Err: OpenReviewUnknownRecoveryFailed(failure)})
+				event.Reply.Send(async.Result[bool]{Err: OpenReviewUnknownRecoveryFailed(failure)})
 			}
 		case HostEventQuestionTarget:
 			event.Reply.Send(nil)

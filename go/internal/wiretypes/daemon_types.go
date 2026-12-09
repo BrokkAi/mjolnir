@@ -1,0 +1,230 @@
+// Port of the runtime-feed wire types in mj-client/src/daemon.rs.
+
+package wiretypes
+
+import (
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// StartupPromptOutcome is the durable terminal result for a caller-owned
+// startup prompt identity. Internally tagged by "state" in snake_case.
+//
+//sumtype:decl
+type StartupPromptOutcome interface {
+	isStartupPromptOutcome()
+}
+
+type StartupPromptOutcomeAccepted struct{}
+
+type StartupPromptOutcomeWithdrawn struct{}
+
+type StartupPromptOutcomeRefused struct {
+	EncodedDraft string `json:"encoded_draft"`
+	Reason       string `json:"reason"`
+}
+
+func (StartupPromptOutcomeAccepted) isStartupPromptOutcome()  {}
+func (StartupPromptOutcomeWithdrawn) isStartupPromptOutcome() {}
+func (StartupPromptOutcomeRefused) isStartupPromptOutcome()   {}
+
+func (StartupPromptOutcomeAccepted) MarshalJSON() ([]byte, error) {
+	return DaemonInternalJSON("state", "accepted", nil)
+}
+
+func (StartupPromptOutcomeWithdrawn) MarshalJSON() ([]byte, error) {
+	return DaemonInternalJSON("state", "withdrawn", nil)
+}
+
+func (v StartupPromptOutcomeRefused) MarshalJSON() ([]byte, error) {
+	type plain StartupPromptOutcomeRefused
+	return DaemonInternalJSON("state", "refused", plain(v))
+}
+
+// UnmarshalStartupPromptOutcomeJSON decodes a StartupPromptOutcome by its
+// "state" tag.
+func UnmarshalStartupPromptOutcomeJSON(data []byte) (StartupPromptOutcome, error) {
+	name, err := DaemonSplitInternal(data, "state")
+	if err != nil {
+		return nil, err
+	}
+	switch name {
+	case "accepted":
+		return StartupPromptOutcomeAccepted{}, nil
+	case "withdrawn":
+		return StartupPromptOutcomeWithdrawn{}, nil
+	case "refused":
+		var v StartupPromptOutcomeRefused
+		if err := DaemonDecodeStruct(data, &v, false); err != nil {
+			return nil, err
+		}
+		return v, nil
+	}
+	return nil, DaemonUnknownVariant(name, []string{"accepted", "withdrawn", "refused"})
+}
+
+type RuntimeSessionView struct {
+	// Materialized is the full queue and form bodies, for in-process
+	// viewers. Terminal clients receive them through their transcript tails;
+	// never serialized.
+	Materialized *core.SharedSnapshot[RuntimeMaterializedSession] `json:"-"`
+	// MaterializedOnly marks a retained projection for a session with no
+	// relay view. Never serialized.
+	MaterializedOnly bool                  `json:"-"`
+	Attention        core.SessionAttention `json:"attention"`
+	// PolicyConfigKeys are config selectors owned by the target permission
+	// policy.
+	PolicyConfigKeys           []string                                         `json:"policy_config_keys" serde:"default"`
+	SessionID                  string                                           `json:"session_id"`
+	ProjectionOrdinal          uint64                                           `json:"projection_ordinal"`
+	ProjectionDigest           string                                           `json:"projection_digest"`
+	Operational                *core.SharedSnapshot[core.RelayOperationalState] `json:"operational"`
+	LatestCredentialSyncSignal *core.CredentialSyncSignal                       `json:"latest_credential_sync_signal"`
+	Connected                  bool                                             `json:"connected"`
+	Error                      *ViewError                                       `json:"error"`
+}
+
+func (v RuntimeSessionView) MarshalJSON() ([]byte, error) {
+	type plain RuntimeSessionView
+	return DaemonMarshalStruct(plain(v))
+}
+
+func (v *RuntimeSessionView) UnmarshalJSON(data []byte) error {
+	type plain RuntimeSessionView
+	return DaemonDecodeStruct(data, (*plain)(v), true)
+}
+
+// RuntimeMaterializedSession is the part of a session's projection an
+// in-process viewer reads from the runtime feed.
+type RuntimeMaterializedSession struct {
+	Execution           core.MaterializedExecutionState
+	LastActivityAtMs    *int64
+	QueuedPrompts       []core.QueuedPrompt
+	PendingElicitations []core.ElicitationRequest
+}
+
+// RuntimeNotice is something the daemon did on its own that a surface should
+// report once.
+//
+// Background work has no lifecycle entry to hang a message on, so notices
+// travel with the snapshot and carry an id: a surface reports the ones newer
+// than the last it saw and nothing else, however often it polls.
+type RuntimeNotice struct {
+	ID        uint64 `json:"id"`
+	SessionID string `json:"session_id"`
+	Text      string `json:"text"`
+}
+
+func (v RuntimeNotice) MarshalJSON() ([]byte, error) {
+	type plain RuntimeNotice
+	return DaemonMarshalStruct(plain(v))
+}
+
+func (v *RuntimeNotice) UnmarshalJSON(data []byte) error {
+	type plain RuntimeNotice
+	return DaemonDecodeStruct(data, (*plain)(v), true)
+}
+
+type RuntimeLifecycleKind string
+
+const (
+	RuntimeLifecycleKindCreate         RuntimeLifecycleKind = "create"
+	RuntimeLifecycleKindSuspend        RuntimeLifecycleKind = "suspend"
+	RuntimeLifecycleKindResume         RuntimeLifecycleKind = "resume"
+	RuntimeLifecycleKindMove           RuntimeLifecycleKind = "move"
+	RuntimeLifecycleKindDestroyStopped RuntimeLifecycleKind = "destroy_stopped"
+	RuntimeLifecycleKindForceDestroy   RuntimeLifecycleKind = "force_destroy"
+	// RuntimeLifecycleKindStopSubagent is a sub-agent stopped and removed
+	// because its parent is being suspended. The same teardown as
+	// ForceDestroy, which surfaces call a stop, as the suspend does.
+	RuntimeLifecycleKindStopSubagent RuntimeLifecycleKind = "stop_subagent"
+	RuntimeLifecycleKindCleanup      RuntimeLifecycleKind = "cleanup"
+)
+
+func (k *RuntimeLifecycleKind) UnmarshalText(text []byte) error {
+	switch value := RuntimeLifecycleKind(text); value {
+	case RuntimeLifecycleKindCreate, RuntimeLifecycleKindSuspend, RuntimeLifecycleKindResume,
+		RuntimeLifecycleKindMove, RuntimeLifecycleKindDestroyStopped,
+		RuntimeLifecycleKindForceDestroy, RuntimeLifecycleKindStopSubagent, RuntimeLifecycleKindCleanup:
+		*k = value
+		return nil
+	}
+	return DaemonUnknownVariant(string(text), []string{"create", "suspend", "resume", "move",
+		"destroy_stopped", "force_destroy", "stop_subagent", "cleanup"})
+}
+
+type RuntimeLifecycleView struct {
+	OperationID           string                                    `json:"operation_id"`
+	MoveOperationID       *string                                   `json:"move_operation_id" serde:"default"`
+	Cancellable           bool                                      `json:"cancellable"`
+	SessionID             string                                    `json:"session_id"`
+	Kind                  RuntimeLifecycleKind                      `json:"kind"`
+	StartedAtEpochSeconds uint64                                    `json:"started_at_epoch_seconds"`
+	ActiveStages          []DaemonPair[core.ProvisionStage, uint64] `json:"active_stages"`
+	ResumeDestination     *[2]string                                `json:"resume_destination"`
+	Notice                *string                                   `json:"notice"`
+}
+
+func (v RuntimeLifecycleView) MarshalJSON() ([]byte, error) {
+	type plain RuntimeLifecycleView
+	return DaemonMarshalStruct(plain(v))
+}
+
+func (v *RuntimeLifecycleView) UnmarshalJSON(data []byte) error {
+	type plain RuntimeLifecycleView
+	return DaemonDecodeStruct(data, (*plain)(v), true)
+}
+
+// StartupPromptIdentityConflict: an existing startup ID belongs to another
+// immutable request. Its original work may already be accepted, so this never
+// proves that work was refused.
+type StartupPromptIdentityConflict struct{}
+
+func (StartupPromptIdentityConflict) Error() string {
+	return "startup command ID was reused with a different payload"
+}
+
+// ViewErrorKind is the kind of a ViewError.
+type ViewErrorKind string
+
+const (
+	ViewErrorKindUnreachable         ViewErrorKind = "unreachable"
+	ViewErrorKindTargetMissing       ViewErrorKind = "target_missing"
+	ViewErrorKindProjectionIntegrity ViewErrorKind = "projection_integrity"
+)
+
+// ViewError is why a session view is not live. Rust's enum (Unreachable,
+// TargetMissing, ProjectionIntegrity, each carrying a detail string) is a
+// single struct here, adjacently tagged by "kind" with the detail under
+// "detail", in snake_case.
+type ViewError struct {
+	Kind    ViewErrorKind
+	Message string
+}
+
+// Detail is the error's detail text.
+func (e ViewError) Detail() string { return e.Message }
+
+func (e ViewError) MarshalJSON() ([]byte, error) {
+	body, err := DaemonMarshalJSON(e.Message)
+	if err != nil {
+		return nil, err
+	}
+	return DaemonAdjacentJSON("kind", "detail", string(e.Kind), body)
+}
+
+func (e *ViewError) UnmarshalJSON(data []byte) error {
+	name, body, err := DaemonSplitAdjacent(data, "kind", "detail")
+	if err != nil {
+		return err
+	}
+	switch kind := ViewErrorKind(name); kind {
+	case ViewErrorKindUnreachable, ViewErrorKindTargetMissing, ViewErrorKindProjectionIntegrity:
+		var message string
+		if err := DaemonDecodeRequired(body, "detail", &message); err != nil {
+			return err
+		}
+		*e = ViewError{Kind: kind, Message: message}
+		return nil
+	}
+	return DaemonUnknownVariant(name, []string{"unreachable", "target_missing", "projection_integrity"})
+}

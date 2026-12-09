@@ -17,6 +17,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -99,7 +100,7 @@ func (c *ChatState) SetPromptHistoryProject(bundleID *string) {
 // persistence is the daemon channel, nil when the editor cannot reach it.
 func (c *ChatState) DispatchComposerRequests(
 	session func(ctx context.Context) (client.SessionHandle, error),
-	persistence *core.Unbounded[ChatDaemonRequest],
+	persistence *async.Unbounded[ChatDaemonRequest],
 ) {
 	if c.historySearch == nil {
 		c.composerRuntime.historyTask.drop()

@@ -20,26 +20,27 @@ import (
 	"time"
 	"weak"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // feedTestModule is `module_path!()` of the Rust test module.
 const feedTestModule = "mj_daemon::daemon::feed::tests"
 
 // feedPublish is `RuntimeHistory::publish`.
-func feedPublish(history *runtimeHistory, next client.RuntimeProjection) error {
+func feedPublish(history *runtimeHistory, next wiretypes.RuntimeProjection) error {
 	return history.retain(next, browserInputs{})
 }
 
 // feedMustPublish is `history.publish(next).unwrap()`.
-func feedMustPublish(t *testing.T, history *runtimeHistory, next client.RuntimeProjection) {
+func feedMustPublish(t *testing.T, history *runtimeHistory, next wiretypes.RuntimeProjection) {
 	t.Helper()
 	if err := feedPublish(history, next); err != nil {
 		t.Fatalf("publish: %v", err)
@@ -47,17 +48,17 @@ func feedMustPublish(t *testing.T, history *runtimeHistory, next client.RuntimeP
 }
 
 // feedFrame is `RuntimeHistory::frame`.
-func feedFrame(history *runtimeHistory, requested *client.RuntimeCursor) client.RuntimeFrame {
+func feedFrame(history *runtimeHistory, requested *wiretypes.RuntimeCursor) wiretypes.RuntimeFrame {
 	return history.frameForSubagentParents(requested, map[string]struct{}{})
 }
 
 // feedRuntimeChanges is `RuntimeState::runtime_changes`.
-func feedRuntimeChanges(ctx context.Context, state *RuntimeState, cursor *client.RuntimeCursor, wait bool) (client.RuntimeFrame, error) {
+func feedRuntimeChanges(ctx context.Context, state *RuntimeState, cursor *wiretypes.RuntimeCursor, wait bool) (wiretypes.RuntimeFrame, error) {
 	return state.runtimeChangesForSubagentParents(ctx, cursor, wait, map[string]struct{}{})
 }
 
 // feedMustChanges is `state.runtime_changes(cursor, wait).await.unwrap()`.
-func feedMustChanges(t *testing.T, state *RuntimeState, cursor *client.RuntimeCursor, wait bool) client.RuntimeFrame {
+func feedMustChanges(t *testing.T, state *RuntimeState, cursor *wiretypes.RuntimeCursor, wait bool) wiretypes.RuntimeFrame {
 	t.Helper()
 	frame, err := feedRuntimeChanges(t.Context(), state, cursor, wait)
 	if err != nil {
@@ -67,7 +68,7 @@ func feedMustChanges(t *testing.T, state *RuntimeState, cursor *client.RuntimeCu
 }
 
 // feedApply is `replica.apply(frame).unwrap()`.
-func feedApply(t *testing.T, replica *client.RuntimeReplica, frame client.RuntimeFrame) {
+func feedApply(t *testing.T, replica *wiretypes.RuntimeReplica, frame wiretypes.RuntimeFrame) {
 	t.Helper()
 	if _, err := replica.Apply(frame); err != nil {
 		t.Fatalf("apply: %v", err)
@@ -75,7 +76,7 @@ func feedApply(t *testing.T, replica *client.RuntimeReplica, frame client.Runtim
 }
 
 // feedCursor is `replica.cursor.clone()`.
-func feedCursor(replica *client.RuntimeReplica) *client.RuntimeCursor {
+func feedCursor(replica *wiretypes.RuntimeReplica) *wiretypes.RuntimeCursor {
 	if replica.Cursor == nil {
 		return nil
 	}
@@ -86,7 +87,7 @@ func feedCursor(replica *client.RuntimeReplica) *client.RuntimeCursor {
 
 // feedCloneFrame is `frame.clone()`: a snapshot's projection and its alert
 // list are copied, because applying a frame filters the list in place.
-func feedCloneFrame(frame client.RuntimeFrame) client.RuntimeFrame {
+func feedCloneFrame(frame wiretypes.RuntimeFrame) wiretypes.RuntimeFrame {
 	if frame.Projection != nil {
 		projection := *frame.Projection
 		projection.Metadata.AlertEvents = slices.Clone(projection.Metadata.AlertEvents)
@@ -101,7 +102,7 @@ func feedRecord(id string, state core.SessionState) core.SessionRecord {
 
 // feedCapture is `capture`: one capture as `capture_runtime` makes it,
 // followed by the default view.
-func feedCapture(t *testing.T, history *runtimeHistory, full client.RuntimeProjection, native nativeOwners, operations []string) []string {
+func feedCapture(t *testing.T, history *runtimeHistory, full wiretypes.RuntimeProjection, native nativeOwners, operations []string) []string {
 	t.Helper()
 	full.Metadata.Lifecycles = nil
 	for _, id := range operations {
@@ -111,20 +112,20 @@ func feedCapture(t *testing.T, history *runtimeHistory, full client.RuntimeProje
 	history.full = full
 	history.nativeOwners = native
 	frame := feedFrame(history, nil)
-	if frame.Kind != client.RuntimeFrameSnapshot {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot {
 		t.Fatalf("expected a snapshot, got frame kind %d", frame.Kind)
 	}
 	return slices.Collect(frame.Projection.Records.Keys())
 }
 
-func feedResumeLifecycle(id string) client.RuntimeLifecycleView {
-	return client.RuntimeLifecycleView{
+func feedResumeLifecycle(id string) wiretypes.RuntimeLifecycleView {
+	return wiretypes.RuntimeLifecycleView{
 		OperationID:           "resume-" + id,
 		Cancellable:           true,
 		SessionID:             id,
-		Kind:                  client.RuntimeLifecycleKindResume,
+		Kind:                  wiretypes.RuntimeLifecycleKindResume,
 		StartedAtEpochSeconds: 0,
-		ActiveStages:          []client.DaemonPair[core.ProvisionStage, uint64]{},
+		ActiveStages:          []wiretypes.DaemonPair[core.ProvisionStage, uint64]{},
 	}
 }
 
@@ -164,11 +165,11 @@ func feedBlocking[T any](t *testing.T, work func() (T, error)) T {
 }
 
 // feedAlertEventsSince is `alert_events_since(after)` on a blocking task.
-func feedAlertEventsSince(t *testing.T, after *uint64) (uint64, []client.AlertEvent) {
+func feedAlertEventsSince(t *testing.T, after *uint64) (uint64, []wiretypes.AlertEvent) {
 	t.Helper()
 	type read struct {
 		high   uint64
-		events []client.AlertEvent
+		events []wiretypes.AlertEvent
 	}
 	result := feedBlocking(t, func() (read, error) {
 		high, events, err := store.AlertEventsSince(after)
@@ -219,7 +220,7 @@ func (o *feedObserver) result() (error, error) {
 
 // feedAwaitRevision is `revisions.changed().await.unwrap()` racing the
 // observer, which must not stop: `stopped` is the panic text when it does.
-func feedAwaitRevision(t *testing.T, revisions *sessionruntime.WatchReceiver[uint64], observer *feedObserver, stopped string) {
+func feedAwaitRevision(t *testing.T, revisions *async.WatchReceiver[uint64], observer *feedObserver, stopped string) {
 	t.Helper()
 	select {
 	case <-revisions.ChangedReady():
@@ -237,7 +238,7 @@ func feedAwaitRevision(t *testing.T, revisions *sessionruntime.WatchReceiver[uin
 // feedBumpFirstEntry is `cards.get_mut(id).entries[0].completed_ordinal += by`
 // on a projection the test holds: the card map, the card and its entries are
 // copied, so the retained publication it came from keeps its own.
-func feedBumpFirstEntry(runtime *client.RuntimeProjection, id string, by uint64) {
+func feedBumpFirstEntry(runtime *wiretypes.RuntimeProjection, id string, by uint64) {
 	cards := *runtime.Metadata.NotificationCards
 	card := cards.GetMut(id)
 	entries := slices.Clone(card.Entries)
@@ -287,27 +288,27 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		if published.Metadata.Config.Get().Phone.Enabled {
 			t.Fatal("the installed configuration did not reach the publication")
 		}
-		reconcile := func(publication client.RuntimeProjection) *store.NotificationReconcile {
+		reconcile := func(publication wiretypes.RuntimeProjection) *store.NotificationReconcile {
 			t.Helper()
 			return feedBlocking(t, func() (*store.NotificationReconcile, error) {
 				return store.ReconcileNotifications(&publication)
 			})
 		}
-		publication := client.RuntimeProjection{}
-		publication.Metadata.NotificationCards = &core.SnapshotMap[string, client.NotificationCard]{}
+		publication := wiretypes.RuntimeProjection{}
+		publication.Metadata.NotificationCards = &core.SnapshotMap[string, wiretypes.NotificationCard]{}
 		reconcile(publication)
-		var replica client.RuntimeReplica
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 		attached := feedCursor(&replica)
-		publication = client.RuntimeProjection{}
-		cards := core.SnapshotMap[string, client.NotificationCard]{}
-		cards.Insert("parent", client.NotificationCard{
+		publication = wiretypes.RuntimeProjection{}
+		cards := core.SnapshotMap[string, wiretypes.NotificationCard]{}
+		cards.Insert("parent", wiretypes.NotificationCard{
 			SinceMs: 1,
 			Badge:   core.NotificationKindNeedsInput,
 			Entries: []core.NotificationStackEntry{},
 			Holder:  feedPtr("child"),
-			Form: &client.CardForm{
-				Source:     client.CardFormSourceElicitation,
+			Form: &wiretypes.CardForm{
+				Source:     wiretypes.CardFormSourceElicitation,
 				RaisedAtMs: 1,
 				RequestID:  "elicitation-1",
 				Message:    "Choose a branch",
@@ -329,7 +330,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var decoded client.RuntimeFrame
+		var decoded wiretypes.RuntimeFrame
 		if err := json.Unmarshal(wire, &decoded); err != nil {
 			t.Fatal(err)
 		}
@@ -343,7 +344,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		}
 		high := replica.Projection.Metadata.AlertHighSequence
 		// Publication excludes muted cards. An unmuted managed child can publish.
-		hidden := client.RuntimeProjection{}
+		hidden := wiretypes.RuntimeProjection{}
 		hidden.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
 		record := runtimeTestSession("hidden", "workspace", core.SessionStateRunning)
 		record.NotificationsIgnored = true
@@ -364,11 +365,11 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		hidden.Sessions.Insert("hidden", view)
 		hiddenRelation := runtimeTestSubagent("hidden", "parent")
 		hidden.Subagents.Insert("hidden", core.SubagentMetadataFrom(&hiddenRelation))
-		update(&client.RuntimeProjection{}, &hidden, nil)
+		update(&wiretypes.RuntimeProjection{}, &hidden, nil)
 		if hidden.Metadata.NotificationCards == nil || !hidden.Metadata.NotificationCards.IsEmpty() {
 			t.Fatal("a muted card was published")
 		}
-		pushReconcile := func(runtime client.RuntimeProjection) {
+		pushReconcile := func(runtime wiretypes.RuntimeProjection) {
 			t.Helper()
 			feedBlocking(t, func() (struct{}, error) {
 				_, _, _, err := store.PushReconcile(&runtime)
@@ -410,7 +411,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		}
 		// A client disconnected before the event catches up through a snapshot.
 		resumed = feedMustChanges(t, replacement, attached, false)
-		var disconnected client.RuntimeReplica
+		var disconnected wiretypes.RuntimeReplica
 		feedApply(t, &disconnected, feedCloneFrame(resumed))
 		if len(disconnected.Projection.Metadata.AlertEvents) != 1 {
 			t.Fatalf("disconnected alert events = %v, want one", disconnected.Projection.Metadata.AlertEvents)
@@ -419,7 +420,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		if len(replica.Projection.Metadata.AlertEvents) != 0 {
 			t.Fatal("an acknowledged batch must not replay on replacement snapshots")
 		}
-		var fresh client.RuntimeReplica
+		var fresh wiretypes.RuntimeReplica
 		feedApply(t, &fresh, feedMustChanges(t, replacement, nil, false))
 		if fresh.Projection.Metadata.AlertHighSequence != high {
 			t.Fatalf("fresh alert high sequence = %d, want %d", fresh.Projection.Metadata.AlertHighSequence, high)
@@ -539,7 +540,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		highBeforeFailure, _ := feedAlertEventsSince(t, nil)
 		feedExec(t, "CREATE TRIGGER fail_retry_write BEFORE INSERT ON alert_events "+
 			"BEGIN SELECT RAISE(ABORT, 'retry write failure'); END;")
-		var retriedView client.RuntimeSessionView
+		var retriedView wiretypes.RuntimeSessionView
 		feedWithOwner(state, func(owner *runtimeStateOwner) { retriedView = *owner.sessions.GetShared("hidden") })
 		retriedWorker := *retriedView.Operational.Get()
 		retriedStack := retriedWorker.NotificationStack
@@ -563,7 +564,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		})
 		feedExec(t, "DROP TRIGGER fail_retry_write;")
 		// No further revision: only the backoff can commit the alert.
-		var committed []client.AlertEvent
+		var committed []wiretypes.AlertEvent
 		feedEventually(t, 10*time.Second, 50*time.Millisecond, "the backoff retry commits without a new revision", func() bool {
 			_, committed = feedAlertEventsSince(t, &highBeforeFailure)
 			return len(committed) != 0
@@ -650,7 +651,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		streaming.Revision++
 		transcript := core.MaterializedSessionEmpty("hidden")
 		transcript.AppliedEventOrdinal = 50
-		streaming.Transcripts.Insert("hidden", client.SessionTailOf(&transcript, &core.ProjectionWindow{}, 1024))
+		streaming.Transcripts.Insert("hidden", wiretypes.SessionTailOf(&transcript, &core.ProjectionWindow{}, 1024))
 		observation, err = observerInputs.reconcile(t.Context(), streaming)
 		if err != nil || !feedObservationIs[notificationObservationUnchanged](observation) {
 			t.Fatalf("streaming-only revisions must not submit work to the stopped writer: %#v, %v", observation, err)
@@ -696,8 +697,8 @@ func feedEventually(t *testing.T, timeout time.Duration, interval time.Duration,
 func TestRetainedCursorsReplayAndSlowOrReplacedClientsReset(t *testing.T) {
 	skipWhenUnported(t, func() {
 		var history runtimeHistory
-		feedMustPublish(t, &history, client.RuntimeProjection{})
-		var replica client.RuntimeReplica
+		feedMustPublish(t, &history, wiretypes.RuntimeProjection{})
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, feedFrame(&history, nil))
 		original := *replica.Cursor
 		next := replica.Projection
@@ -712,12 +713,12 @@ func TestRetainedCursorsReplayAndSlowOrReplacedClientsReset(t *testing.T) {
 		if !replica.Projection.Equal(&next) {
 			t.Fatal("the replica did not follow the retained cursor to the published projection")
 		}
-		wrong := client.RuntimeCursor{
+		wrong := wiretypes.RuntimeCursor{
 			AlertSequence: 0,
 			Incarnation:   "previous-daemon",
 			Sequence:      1,
 		}
-		if frame := feedFrame(&history, &wrong); frame.Kind != client.RuntimeFrameResetRequired {
+		if frame := feedFrame(&history, &wrong); frame.Kind != wiretypes.RuntimeFrameResetRequired {
 			t.Fatalf("a replaced daemon's cursor got frame kind %d, want ResetRequired", frame.Kind)
 		}
 		for revision := uint64(1); revision <= 4096; revision++ {
@@ -727,10 +728,10 @@ func TestRetainedCursorsReplayAndSlowOrReplacedClientsReset(t *testing.T) {
 		if len(history.snapshots) != 4096 {
 			t.Fatalf("retained %d publications, want 4096", len(history.snapshots))
 		}
-		if frame := feedFrame(&history, &original); frame.Kind != client.RuntimeFrameResetRequired {
+		if frame := feedFrame(&history, &original); frame.Kind != wiretypes.RuntimeFrameResetRequired {
 			t.Fatalf("a slow client's cursor got frame kind %d, want ResetRequired", frame.Kind)
 		}
-		if frame := feedFrame(&history, nil); frame.Kind != client.RuntimeFrameSnapshot {
+		if frame := feedFrame(&history, nil); frame.Kind != wiretypes.RuntimeFrameSnapshot {
 			t.Fatalf("a new client got frame kind %d, want Snapshot", frame.Kind)
 		}
 	})
@@ -739,7 +740,7 @@ func TestRetainedCursorsReplayAndSlowOrReplacedClientsReset(t *testing.T) {
 func TestBrowserCursorResumesFromRetainedRuntimeCaptureUntilEvictionOrReplacement(t *testing.T) {
 	skipWhenUnported(t, func() {
 		var history runtimeHistory
-		live := client.RuntimeProjection{}
+		live := wiretypes.RuntimeProjection{}
 		live.Records.Insert("session", feedRecord("session", core.SessionStateRunning))
 		live.EnvironmentOwners.Insert("session", "session")
 		feedMustPublish(t, &history, live)
@@ -792,7 +793,7 @@ func TestBrowserCursorResumesFromRetainedRuntimeCaptureUntilEvictionOrReplacemen
 func TestBrowserReconnectRebuildsTheExactRowsPreviouslyServed(t *testing.T) {
 	skipWhenUnported(t, func() {
 		var history runtimeHistory
-		runtime := client.RuntimeProjection{}
+		runtime := wiretypes.RuntimeProjection{}
 		for _, id := range []string{"active", "unchanged"} {
 			runtime.EnvironmentOwners.Insert(id, id)
 			runtime.Records.Insert(id, feedRecord(id, core.SessionStateRunning))
@@ -866,7 +867,7 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		tail.AppliedEventOrdinal = 2
 		tail.AppliedEventDigest = "newer"
 		feedWithOwner(state, func(owner *runtimeStateOwner) {
-			owner.transcripts.Insert(id, client.SessionTailOf(&tail, &core.ProjectionWindow{}, 20))
+			owner.transcripts.Insert(id, wiretypes.SessionTailOf(&tail, &core.ProjectionWindow{}, 20))
 		})
 
 		initial, err := state.browserViews(nil)
@@ -970,13 +971,13 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		}
 		history = state.feed.Lock()
 		defer state.feed.Unlock()
-		if terminalInitial.Kind != client.RuntimeFrameSnapshot {
+		if terminalInitial.Kind != wiretypes.RuntimeFrameSnapshot {
 			t.Fatalf("the initial terminal frame kind = %d, want Snapshot", terminalInitial.Kind)
 		}
 		base := terminalInitial.Cursor
 		delta := feedFrame(history, &base)
 		fresh := feedFrame(history, nil)
-		for _, frame := range []client.RuntimeFrame{delta, fresh} {
+		for _, frame := range []wiretypes.RuntimeFrame{delta, fresh} {
 			wire, err := json.Marshal(frame)
 			if err != nil {
 				t.Fatal(err)
@@ -1065,39 +1066,39 @@ func TestATailIsServedAtTheRequestedCursor(t *testing.T) {
 				Body:                      core.TranscriptBodyAgent{Chunks: []json.RawMessage{chunk}, Streaming: true},
 			}
 		}
-		tailOf := func(items []*core.TranscriptItem) client.SessionTail {
+		tailOf := func(items []*core.TranscriptItem) wiretypes.SessionTail {
 			materialized := core.MaterializedSessionEmpty("s")
 			materialized.AppliedEventOrdinal = uint64(len(items))
 			materialized.Transcript = items
-			return client.SessionTailOf(&materialized, &core.ProjectionWindow{}, 1_024)
+			return wiretypes.SessionTailOf(&materialized, &core.ProjectionWindow{}, 1_024)
 		}
 		var history runtimeHistory
 		first := tailOf([]*core.TranscriptItem{item(1, "one")})
-		projection := client.RuntimeProjection{}
+		projection := wiretypes.RuntimeProjection{}
 		projection.Transcripts.Insert("s", first)
 		feedMustPublish(t, &history, projection)
 		held := history.cursor()
 		projection.Transcripts.Insert("s", tailOf([]*core.TranscriptItem{item(1, "one, then more")}))
 		feedMustPublish(t, &history, projection)
 
-		if got, want := history.sessionTail(&held, "s"), client.SessionTailReplyOf(&first); !reflect.DeepEqual(got, want) {
+		if got, want := history.sessionTail(&held, "s"), wiretypes.SessionTailReplyOf(&first); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the tail at the held cursor, not the newer one: got %+v, want %+v", got, want)
 		}
-		if got := history.sessionTail(&held, "other"); got.Kind != client.SessionTailReplyNoTail {
+		if got := history.sessionTail(&held, "other"); got.Kind != wiretypes.SessionTailReplyNoTail {
 			t.Fatalf("a session without a tail got kind %d, want NoTail", got.Kind)
 		}
-		replaced := client.RuntimeCursor{
+		replaced := wiretypes.RuntimeCursor{
 			AlertSequence: 0,
 			Incarnation:   "previous-daemon",
 			Sequence:      held.Sequence,
 		}
-		if got := history.sessionTail(&replaced, "s"); got.Kind != client.SessionTailReplyResetRequired {
+		if got := history.sessionTail(&replaced, "s"); got.Kind != wiretypes.SessionTailReplyResetRequired {
 			t.Fatalf("a replaced daemon's cursor got kind %d, want ResetRequired", got.Kind)
 		}
 		pruned := held
 		pruned.AlertSequence = 0
 		pruned.Sequence = 0
-		if got := history.sessionTail(&pruned, "s"); got.Kind != client.SessionTailReplyResetRequired {
+		if got := history.sessionTail(&pruned, "s"); got.Kind != wiretypes.SessionTailReplyResetRequired {
 			t.Fatalf("a pruned cursor got kind %d, want ResetRequired", got.Kind)
 		}
 	})
@@ -1106,10 +1107,10 @@ func TestATailIsServedAtTheRequestedCursor(t *testing.T) {
 func TestAnOversizedBatchDropsHistoryButPreservesTheCurrentSnapshot(t *testing.T) {
 	skipWhenUnported(t, func() {
 		var history runtimeHistory
-		feedMustPublish(t, &history, client.RuntimeProjection{})
+		feedMustPublish(t, &history, wiretypes.RuntimeProjection{})
 		original := history.cursor()
-		next := client.RuntimeProjection{}
-		next.Metadata.Notices = append(next.Metadata.Notices, client.RuntimeNotice{
+		next := wiretypes.RuntimeProjection{}
+		next.Metadata.Notices = append(next.Metadata.Notices, wiretypes.RuntimeNotice{
 			ID:        1,
 			SessionID: "",
 			Text:      strings.Repeat("x", 16*1024*1024),
@@ -1121,7 +1122,7 @@ func TestAnOversizedBatchDropsHistoryButPreservesTheCurrentSnapshot(t *testing.T
 		if history.bytes != 0 {
 			t.Fatalf("history bytes = %d, want 0", history.bytes)
 		}
-		if frame := feedFrame(&history, &original); frame.Kind != client.RuntimeFrameResetRequired {
+		if frame := feedFrame(&history, &original); frame.Kind != wiretypes.RuntimeFrameResetRequired {
 			t.Fatalf("a cursor before the oversized batch got frame kind %d, want ResetRequired", frame.Kind)
 		}
 	})
@@ -1148,7 +1149,7 @@ func TestDraftHydrationPublishesSharedCapabilitiesWithoutAdoptingTheDraft(t *tes
 		}
 		config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "draft", Kind: core.HarnessKindCodex}})
 		key := config.Profiles["draft"].CapabilitiesKey("draft")
-		var replica client.RuntimeReplica
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 		cursor := feedCursor(&replica)
 		for range 2 {
@@ -1183,7 +1184,7 @@ func TestAttachingAndThenChangingOwnerStateYieldsAnIncrementalFrame(t *testing.T
 	skipWhenUnported(t, func() {
 		state := testRuntimeStateWith(t, controller.Controller{Config: runtimeTestConfig(), State: core.NewStateState()})
 		initial := feedMustChanges(t, state, nil, false)
-		var replica client.RuntimeReplica
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, initial)
 		cursor := feedCursor(&replica)
 		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
@@ -1194,7 +1195,7 @@ func TestAttachingAndThenChangingOwnerStateYieldsAnIncrementalFrame(t *testing.T
 		})
 		state.publishRevision()
 		frame := feedMustChanges(t, state, cursor, true)
-		if frame.Kind != client.RuntimeFrameDelta {
+		if frame.Kind != wiretypes.RuntimeFrameDelta {
 			t.Fatalf("expected delta, got frame kind %d", frame.Kind)
 		}
 		if len(frame.Changes.Records) != 1 {
@@ -1210,7 +1211,7 @@ func TestAttachingAndThenChangingOwnerStateYieldsAnIncrementalFrame(t *testing.T
 		streamed := core.MaterializedSessionEmpty("new")
 		streamed.AppliedEventOrdinal = 1
 		feedWithOwner(state, func(owner *runtimeStateOwner) {
-			owner.transcripts.Insert("new", client.SessionTailOf(&streamed, &core.ProjectionWindow{}, 1024))
+			owner.transcripts.Insert("new", wiretypes.SessionTailOf(&streamed, &core.ProjectionWindow{}, 1024))
 		})
 		state.publishRevision()
 		feedApply(t, &replica, feedMustChanges(t, state, feedCursor(&replica), false))
@@ -1226,11 +1227,11 @@ func TestAttachingAndThenChangingOwnerStateYieldsAnIncrementalFrame(t *testing.T
 			Body:                      core.TranscriptBodyAgent{Chunks: []json.RawMessage{chunk}, Streaming: true},
 		})
 		feedWithOwner(state, func(owner *runtimeStateOwner) {
-			owner.transcripts.Insert("new", client.SessionTailOf(&streamed, &core.ProjectionWindow{}, 1024))
+			owner.transcripts.Insert("new", wiretypes.SessionTailOf(&streamed, &core.ProjectionWindow{}, 1024))
 		})
 		state.publishRevision()
 		frame = feedMustChanges(t, state, feedCursor(&replica), false)
-		if frame.Kind != client.RuntimeFrameDelta {
+		if frame.Kind != wiretypes.RuntimeFrameDelta {
 			t.Fatalf("expected streaming delta, got frame kind %d", frame.Kind)
 		}
 		if len(frame.Changes.Transcripts) == 0 {
@@ -1310,7 +1311,7 @@ func TestUnrelatedCapturesShareMetadataAndReplacementsPreserveHeldSnapshots(t *t
 		config := before.Metadata.Config.IntoInner()
 		config.Advanced.AutoAfkMinutes++
 		feedInstallConfig(state, config)
-		state.publishQuotasWithStamps(client.QuotaSnapshot{Cycles: 1}, nil)
+		state.publishQuotasWithStamps(wiretypes.QuotaSnapshot{Cycles: 1}, nil)
 		after, err := state.runtimePublication()
 		if err != nil {
 			t.Fatal(err)
@@ -1355,7 +1356,7 @@ func TestUnrelatedCapturesShareMetadataAndReplacementsPreserveHeldSnapshots(t *t
 		if _, isArray := wire["storage"].([]any); !isArray {
 			t.Fatalf("storage on the wire = %T, want an array", wire["storage"])
 		}
-		var received client.RuntimeMetadata
+		var received wiretypes.RuntimeMetadata
 		if err := json.Unmarshal(encoded, &received); err != nil {
 			t.Fatal(err)
 		}
@@ -1367,10 +1368,10 @@ func TestUnrelatedCapturesShareMetadataAndReplacementsPreserveHeldSnapshots(t *t
 
 func TestCpuMeasurementsFollowLiveMembershipAndReplayByKey(t *testing.T) {
 	skipWhenUnported(t, func() {
-		full := client.RuntimeProjection{}
+		full := wiretypes.RuntimeProjection{}
 		var history runtimeHistory
-		value := client.SessionCpuView{
-			State: client.SessionCpuViewMeasured,
+		value := wiretypes.SessionCpuView{
+			State: wiretypes.SessionCpuViewMeasured,
 			Usage: core.SessionCpuUsage{
 				Scope:             core.CpuSampleScopeProcessTree,
 				RecentPermille:    230,
@@ -1387,7 +1388,7 @@ func TestCpuMeasurementsFollowLiveMembershipAndReplayByKey(t *testing.T) {
 			full.SessionCPU.Insert(entry.id, value)
 		}
 		feedCapture(t, &history, full, nativeOwners{}, nil)
-		var replica client.RuntimeReplica
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, feedFrame(&history, nil))
 		if replica.Projection.SessionCPU.Len() != 1 {
 			t.Fatalf("CPU rows = %d, want 1", replica.Projection.SessionCPU.Len())
@@ -1414,24 +1415,24 @@ func TestCpuMeasurementsFollowLiveMembershipAndReplayByKey(t *testing.T) {
 // Hard-won: archived reviewers lost their parent link while suspend retained their rows.
 func TestArchivedReviewerKeepsItsParentDuringSuspend(t *testing.T) {
 	skipWhenUnported(t, func() {
-		full := client.RuntimeProjection{}
+		full := wiretypes.RuntimeProjection{}
 		child := feedRecord("review", core.SessionStateClosing)
 		child.Archived = true
 		full.Records.Insert("review", child)
 		relation := runtimeTestSubagent("review", "parent")
 		relation.Kind = core.SubagentKindReviewer
 		full.Subagents.Insert("review", core.SubagentMetadataFrom(&relation))
-		full.Metadata.Lifecycles = append(full.Metadata.Lifecycles, client.RuntimeLifecycleView{
+		full.Metadata.Lifecycles = append(full.Metadata.Lifecycles, wiretypes.RuntimeLifecycleView{
 			OperationID:           "suspend-review",
 			Cancellable:           false,
 			SessionID:             "review",
-			Kind:                  client.RuntimeLifecycleKindSuspend,
+			Kind:                  wiretypes.RuntimeLifecycleKindSuspend,
 			StartedAtEpochSeconds: 0,
-			ActiveStages:          []client.DaemonPair[core.ProvisionStage, uint64]{},
+			ActiveStages:          []wiretypes.DaemonPair[core.ProvisionStage, uint64]{},
 		})
 		var history runtimeHistory
 		feedMustPublish(t, &history, full)
-		var replica client.RuntimeReplica
+		var replica wiretypes.RuntimeReplica
 		feedApply(t, &replica, feedFrame(&history, nil))
 		if !replica.Projection.Records.ContainsKey("review") {
 			t.Fatal("the suspending reviewer's record is not in the replica")
@@ -1453,7 +1454,7 @@ func TestArchivedReviewerKeepsItsParentDuringSuspend(t *testing.T) {
 
 func TestHistoricalFamilyScopeBoundsBootstrapAndReplaysFromTheSameSnapshot(t *testing.T) {
 	skipWhenUnported(t, func() {
-		full := client.RuntimeProjection{}
+		full := wiretypes.RuntimeProjection{}
 		full.Records.Insert("parent", feedRecord("parent", core.SessionStateRunning))
 		full.Records.Insert("other", feedRecord("other", core.SessionStateRunning))
 		durableLaunchBytes := 0
@@ -1483,10 +1484,10 @@ func TestHistoricalFamilyScopeBoundsBootstrapAndReplaysFromTheSameSnapshot(t *te
 		var history runtimeHistory
 		feedMustPublish(t, &history, full)
 		snapshot := feedFrame(&history, nil)
-		if snapshot.Kind != client.RuntimeFrameSnapshot {
+		if snapshot.Kind != wiretypes.RuntimeFrameSnapshot {
 			t.Fatalf("expected a snapshot, got frame kind %d", snapshot.Kind)
 		}
-		bootstrap := client.RuntimeBootstrap{Cursor: snapshot.Cursor, Projection: *snapshot.Projection}
+		bootstrap := wiretypes.RuntimeBootstrap{Cursor: snapshot.Cursor, Projection: *snapshot.Projection}
 		encoded, err := core.SerdeJSON(bootstrap)
 		if err != nil {
 			t.Fatal(err)
@@ -1511,13 +1512,13 @@ func TestHistoricalFamilyScopeBoundsBootstrapAndReplaysFromTheSameSnapshot(t *te
 			t.Fatal("the bootstrap carries a launch prompt")
 		}
 		replica := bootstrap.IntoReplica()
-		if frame := feedFrame(&history, replica.Cursor); frame.Kind != client.RuntimeFrameDelta || !frame.Changes.IsEmpty() {
+		if frame := feedFrame(&history, replica.Cursor); frame.Kind != wiretypes.RuntimeFrameDelta || !frame.Changes.IsEmpty() {
 			t.Fatalf("bootstrap continues with a delta, not another snapshot: kind %d", frame.Kind)
 		}
 
 		parents := map[string]struct{}{"parent": {}}
 		frame := history.frameForSubagentParents(replica.Cursor, parents)
-		if frame.Kind != client.RuntimeFrameSnapshot {
+		if frame.Kind != wiretypes.RuntimeFrameSnapshot {
 			t.Fatalf("a scope change must replace the base: frame kind %d", frame.Kind)
 		}
 		feedApply(t, &replica, frame)
@@ -1535,7 +1536,7 @@ func TestHistoricalFamilyScopeBoundsBootstrapAndReplaysFromTheSameSnapshot(t *te
 		full.Records.GetMut("parent").State = core.SessionStateStopped
 		feedMustPublish(t, &history, full)
 		frame = history.frameForSubagentParents(replica.Cursor, parents)
-		if frame.Kind != client.RuntimeFrameDelta {
+		if frame.Kind != wiretypes.RuntimeFrameDelta {
 			t.Fatalf("expected a delta, got frame kind %d", frame.Kind)
 		}
 		feedApply(t, &replica, frame)
@@ -1560,13 +1561,13 @@ func TestHistoricalFamilyScopeBoundsBootstrapAndReplaysFromTheSameSnapshot(t *te
 func TestEvictedPublicationsTakeTheirScopedViewsWithThem(t *testing.T) {
 	skipWhenUnported(t, func() {
 		var history runtimeHistory
-		next := client.RuntimeProjection{}
+		next := wiretypes.RuntimeProjection{}
 		feedMustPublish(t, &history, next)
 		served := history.cursor()
 		feedFrame(&history, nil)
 		if !slices.ContainsFunc(history.scopedField, func(held struct {
 			V0 uint64
-			V1 *client.ScopedProjection
+			V1 *wiretypes.ScopedProjection
 		}) bool {
 			return held.V0 == served.Sequence
 		}) {
@@ -1600,11 +1601,11 @@ func TestAdvancingAScopedViewMatchesScopingFromScratch(t *testing.T) {
 			}
 			return agent.ViewID(), core.NativeAgentSummary{GenerationOrdinal: 1, Agent: agent}
 		}
-		cpu := func(reason string) client.SessionCpuView {
-			return client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: reason}
+		cpu := func(reason string) wiretypes.SessionCpuView {
+			return wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewUnavailable, Reason: reason}
 		}
-		lifecycle := func(id string) client.RuntimeLifecycleView { return feedResumeLifecycle(id) }
-		full := client.RuntimeProjection{}
+		lifecycle := func(id string) wiretypes.RuntimeLifecycleView { return feedResumeLifecycle(id) }
+		full := wiretypes.RuntimeProjection{}
 		for _, entry := range []struct {
 			id    string
 			state core.SessionState
@@ -1629,32 +1630,32 @@ func TestAdvancingAScopedViewMatchesScopingFromScratch(t *testing.T) {
 		}
 		steps := []struct {
 			label string
-			apply func(full *client.RuntimeProjection)
+			apply func(full *wiretypes.RuntimeProjection)
 		}{
-			{"unrelated revision", func(full *client.RuntimeProjection) { full.Revision++ }},
-			{"an out-of-scope row changes", func(full *client.RuntimeProjection) {
+			{"unrelated revision", func(full *wiretypes.RuntimeProjection) { full.Revision++ }},
+			{"an out-of-scope row changes", func(full *wiretypes.RuntimeProjection) {
 				full.SessionCPU.Insert("stopped", cpu("still stopped"))
 			}},
-			{"a stopped session resumes", func(full *client.RuntimeProjection) {
+			{"a stopped session resumes", func(full *wiretypes.RuntimeProjection) {
 				full.Records.GetMut("stopped").State = core.SessionStateRunning
 			}},
-			{"a lifecycle holds a stopped session in view", func(full *client.RuntimeProjection) {
+			{"a lifecycle holds a stopped session in view", func(full *wiretypes.RuntimeProjection) {
 				full.Records.GetMut("stopped").State = core.SessionStateStopped
-				full.Metadata.Lifecycles = []client.RuntimeLifecycleView{lifecycle("stopped")}
+				full.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{lifecycle("stopped")}
 			}},
-			{"the lifecycle ends", func(full *client.RuntimeProjection) { full.Metadata.Lifecycles = nil }},
-			{"the opened parent gains a parent", func(full *client.RuntimeProjection) {
+			{"the lifecycle ends", func(full *wiretypes.RuntimeProjection) { full.Metadata.Lifecycles = nil }},
+			{"the opened parent gains a parent", func(full *wiretypes.RuntimeProjection) {
 				full.Subagents.Insert("parent", relation("parent", "grandparent"))
 			}},
-			{"a child joins the opened family", func(full *client.RuntimeProjection) {
+			{"a child joins the opened family", func(full *wiretypes.RuntimeProjection) {
 				full.Subagents.Insert("stopped", relation("stopped", "parent"))
 			}},
-			{"a child is archived", func(full *client.RuntimeProjection) { full.Records.GetMut("child").Archived = true }},
-			{"a session is deleted", func(full *client.RuntimeProjection) {
+			{"a child is archived", func(full *wiretypes.RuntimeProjection) { full.Records.GetMut("child").Archived = true }},
+			{"a session is deleted", func(full *wiretypes.RuntimeProjection) {
 				full.Records.Remove("other")
 				full.SessionCPU.Remove("other")
 			}},
-			{"a live session's row changes", func(full *client.RuntimeProjection) {
+			{"a live session's row changes", func(full *wiretypes.RuntimeProjection) {
 				full.SessionCPU.Insert("parent", cpu("busy"))
 			}},
 		}
@@ -1662,10 +1663,10 @@ func TestAdvancingAScopedViewMatchesScopingFromScratch(t *testing.T) {
 		scopes := []map[string]struct{}{{}, {"parent": {}}}
 		var history runtimeHistory
 		feedMustPublish(t, &history, full)
-		replicas := make([]client.RuntimeReplica, len(scopes))
-		views := make([]client.ScopedProjection, len(scopes))
+		replicas := make([]wiretypes.RuntimeReplica, len(scopes))
+		views := make([]wiretypes.ScopedProjection, len(scopes))
 		for i, parents := range scopes {
-			views[i] = client.NewScopedProjection(&full, maps.Clone(parents))
+			views[i] = wiretypes.NewScopedProjection(&full, maps.Clone(parents))
 		}
 		for _, step := range steps {
 			before := full
@@ -1710,7 +1711,7 @@ func TestAdvancingAScopedViewMatchesScopingFromScratch(t *testing.T) {
 // native agent membership still reach clients together.
 func TestTheTerminalFeedFollowsLiveSessionsAndDropsStoppedOnes(t *testing.T) {
 	skipWhenUnported(t, func() {
-		full := client.RuntimeProjection{}
+		full := wiretypes.RuntimeProjection{}
 		for _, entry := range []struct {
 			id    string
 			state core.SessionState
@@ -1740,7 +1741,7 @@ func TestTheTerminalFeedFollowsLiveSessionsAndDropsStoppedOnes(t *testing.T) {
 		native.Insert("stopped", owned)
 		var history runtimeHistory
 		noScope := map[string]struct{}{}
-		current := func() client.RuntimeProjection {
+		current := func() wiretypes.RuntimeProjection {
 			return history.snapshots[len(history.snapshots)-1].runtime.ForSubagentParents(noScope)
 		}
 
@@ -1781,7 +1782,7 @@ func TestTheTerminalFeedFollowsLiveSessionsAndDropsStoppedOnes(t *testing.T) {
 		}
 
 		frame := feedFrame(&history, &first)
-		if frame.Kind != client.RuntimeFrameDelta {
+		if frame.Kind != wiretypes.RuntimeFrameDelta {
 			t.Fatalf("expected a delta from the first capture, got frame kind %d", frame.Kind)
 		}
 		removed := map[string]struct{}{}
@@ -1800,7 +1801,7 @@ func TestTheTerminalFeedFollowsLiveSessionsAndDropsStoppedOnes(t *testing.T) {
 		// A stopped failure enters through attention alone and leaves after
 		// dismissal, even when the record itself never changes.
 		before := full
-		scopedView := client.NewScopedProjection(&before, map[string]struct{}{})
+		scopedView := wiretypes.NewScopedProjection(&before, map[string]struct{}{})
 		full.Metadata.SessionAttention.Insert("stopped", core.SessionAttentionFailed)
 		alerted := scopedView.Advance(&before, &full)
 		if !alerted.Projection.Records.ContainsKey("stopped") {

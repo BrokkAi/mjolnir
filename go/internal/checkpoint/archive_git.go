@@ -29,6 +29,7 @@ import (
 	"lukechampine.com/blake3"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // GitCommandRunner is a command boundary that lets Git collection and
@@ -4015,23 +4016,8 @@ func (d *SessionDiff) UnmarshalJSON(data []byte) error {
 // a default, none of them an Option, are names: on a null where the struct
 // belongs, and on such a field that is absent or null.
 func gitRequireJSONFields(data []byte, names ...string) error {
-	if string(bytes.TrimSpace(data)) == "null" {
-		return errors.New("invalid type: null, expected a struct")
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	for _, name := range names {
-		value, ok := fields[name]
-		if !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-		if string(bytes.TrimSpace(value)) == "null" {
-			return fmt.Errorf("invalid type: null for field `%s`", name)
-		}
-	}
-	return nil
+	_, err := serdejson.Check(data, nil, serdejson.Options{Required: names, RejectNull: true, Noun: "struct"})
+	return err
 }
 
 // SessionDiffText is Rust's `session_diff`, renamed because Go cannot name

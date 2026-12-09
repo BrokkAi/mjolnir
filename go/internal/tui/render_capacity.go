@@ -12,8 +12,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // CapacityTableRow is one host or fleet in the Targets table.
@@ -84,9 +84,9 @@ func capacityTableRows(dashboard *DashboardState, nowEpochSeconds uint64) []Capa
 // capacityDetailsInKeyOrder is the dashboard's capacity details in key
 // order, the order Rust's BTreeMap values() yields and capacityIndex counts
 // in.
-func capacityDetailsInKeyOrder(dashboard *DashboardState) []*client.RuntimeHostCapacity {
+func capacityDetailsInKeyOrder(dashboard *DashboardState) []*wiretypes.RuntimeHostCapacity {
 	keys := slices.Sorted(maps.Keys(dashboard.capacityDetails))
-	details := make([]*client.RuntimeHostCapacity, len(keys))
+	details := make([]*wiretypes.RuntimeHostCapacity, len(keys))
 	for i, key := range keys {
 		detail := dashboard.capacityDetails[key]
 		details[i] = &detail
@@ -112,7 +112,7 @@ func allListedTargetsUnavailable(targetIDs []string, dashboard *DashboardState) 
 // capacityCPUAndMemory is the CPU and RAM cells of one row. A host reports
 // how much of each is in use; a fleet has no percentage of its own and
 // reports what it is running.
-func capacityCPUAndMemory(detail *client.RuntimeHostCapacity, stale bool) (chat.Line, chat.Line) {
+func capacityCPUAndMemory(detail *wiretypes.RuntimeHostCapacity, stale bool) (chat.Line, chat.Line) {
 	if detail.Refreshing {
 		return chat.StyledLine("refreshing"+chat.ThemeGlyphs().Ellipsis, chat.Muted()), chat.Line{}
 	}
@@ -152,7 +152,7 @@ func capacityCPUAndMemory(detail *client.RuntimeHostCapacity, stale bool) (chat.
 // The cell is one line: `Disks ▾` while every filesystem is fine, or the
 // filesystem in the worst condition, as `/srv low ▾`. Details are in the
 // anchored dropdown.
-func capacityDisksCell(dashboard *DashboardState, detail *client.RuntimeHostCapacity) chat.Line {
+func capacityDisksCell(dashboard *DashboardState, detail *wiretypes.RuntimeHostCapacity) chat.Line {
 	reading := &detail.Reading
 	if len(reading.Filesystems) == 0 && reading.StorageWarning == nil {
 		return chat.Line{}
@@ -206,7 +206,7 @@ func storageConditionStyle(condition core.StorageCondition) chat.Style {
 
 // capacityDisksMenuLines is the filesystem details for the dropdown, styled
 // like the former expanded rows.
-func capacityDisksMenuLines(detail *client.RuntimeHostCapacity) []chat.Line {
+func capacityDisksMenuLines(detail *wiretypes.RuntimeHostCapacity) []chat.Line {
 	reading := &detail.Reading
 	lines := make([]chat.Line, len(reading.Filesystems))
 	for i := range reading.Filesystems {

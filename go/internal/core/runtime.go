@@ -11,8 +11,8 @@
 //
 // The tokio task helpers become goroutine helpers: Spawn and SpawnBlocking
 // start a goroutine and return a JoinHandle that reports a panic as an error
-// instead of dropping it. Watch and Unbounded stand in for tokio's watch and
-// unbounded mpsc channels.
+// instead of dropping it. The channels (async.WatchCell, async.Unbounded) live
+// in package async.
 
 package core
 
@@ -66,17 +66,14 @@ type ShutdownState struct {
 	notifyOnce sync.Once
 	// notify is closed when shutdown is signalled.
 	notify chan struct{}
-	mu     sync.Mutex
-	// inFlight counts guarded BlockOn calls; drained is closed and replaced
-	// whenever it returns to zero.
-	inFlight int
-	drained  chan struct{}
+	// inFlight counts guarded BlockOn calls.
+	inFlight workCount
 }
 
 // NewShutdownState is a state with no shutdown signalled and nothing in
 // flight.
 func NewShutdownState() *ShutdownState {
-	return &ShutdownState{notify: make(chan struct{}), drained: make(chan struct{})}
+	return &ShutdownState{notify: make(chan struct{})}
 }
 
 // runtimeShutdown is the process's one shutdown state (Rust's SHUTDOWN).
@@ -105,8 +102,9 @@ func (s *ShutdownState) signalledChan() <-chan struct{} { return s.notify }
 // or refused.
 var errRuntimeShuttingDown = errors.New("runtime is shutting down")
 
-// IsRuntimeShuttingDown reports whether err is the error of a BlockOn or a
-// spawned off-worker task that shutdown cancelled or refused.
+// IsRuntimeShuttingDown reports whether err is the error of a BlockOn, a
+// spawned off-worker task or blocking work that shutdown cancelled or
+// refused.
 func IsRuntimeShuttingDown(err error) bool {
 	return errors.Is(err, errRuntimeShuttingDown)
 }
@@ -188,39 +186,28 @@ func (s *ShutdownState) ShutdownWith(runtime *Runtime, work BlockingWork, grace 
 	var report ShutdownReport
 	s.signalled.Store(true)
 	s.notifyOnce.Do(func() { close(s.notify) })
-	deadline := time.Now().Add(grace)
-	for {
-		s.mu.Lock()
-		inFlight, drained := s.inFlight, s.drained
-		s.mu.Unlock()
-		if inFlight == 0 {
-			break
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			slog.Warn("shutting the runtime down with blocking awaits still running", "in_flight", inFlight)
-			break
-		}
-		timer := time.NewTimer(remaining)
-		select {
-		case <-drained:
-			timer.Stop()
-		case <-timer.C:
-		}
+	drained, stopDrainWait := s.inFlight.whenIdle()
+	timer := time.NewTimer(grace)
+	select {
+	case <-drained:
+	case <-timer.C:
 	}
-	s.mu.Lock()
-	report.AwaitsLeft = s.inFlight
-	s.mu.Unlock()
+	timer.Stop()
+	stopDrainWait()
+	report.AwaitsLeft = s.inFlight.running()
+	if report.AwaitsLeft > 0 {
+		slog.Warn("shutting the runtime down with blocking awaits still running", "in_flight", report.AwaitsLeft)
+	}
+	// The runtime shuts down here, as Rust's runtime drop does: from now on
+	// no blocking work starts, so the count waited on below can only fall.
+	runtime.blocking.closeAdmission()
 	switch work := work.(type) {
 	case BlockingWorkAwait:
-		runtime.blocking.Wait()
+		finished, _ := runtime.blocking.whenIdle()
+		<-finished
 	case BlockingWorkAbandon:
 	case BlockingWorkAwaitFor:
-		finished := make(chan struct{})
-		go func() {
-			runtime.blocking.Wait()
-			close(finished)
-		}()
+		finished, stop := runtime.blocking.whenIdle()
 		timer := time.NewTimer(work.Limit)
 		select {
 		case <-finished:
@@ -229,6 +216,7 @@ func (s *ShutdownState) ShutdownWith(runtime *Runtime, work BlockingWork, grace 
 			// A wait that used the whole limit left work running.
 			report.BlockingLeft = true
 		}
+		stop()
 	}
 	return report
 }
@@ -239,20 +227,101 @@ type inFlightGuard struct {
 }
 
 func registerInFlight(state *ShutdownState) inFlightGuard {
-	state.mu.Lock()
-	state.inFlight++
-	state.mu.Unlock()
+	state.inFlight.add()
 	return inFlightGuard{state: state}
 }
 
 // release is the guard's Drop.
-func (g inFlightGuard) release() {
-	g.state.mu.Lock()
-	defer g.state.mu.Unlock()
-	g.state.inFlight--
-	if g.state.inFlight == 0 {
-		close(g.state.drained)
-		g.state.drained = make(chan struct{})
+func (g inFlightGuard) release() { g.state.inFlight.done() }
+
+// workCount counts running work and tells waiters when none is left.
+//
+// It replaces sync.WaitGroup and a shared "drained" channel, because the
+// counts it backs are process-wide and are touched from inside and outside
+// testing/synctest bubbles in one test binary. A WaitGroup whose Add first ran
+// in a bubble stays tied to that bubble, so the next Add from anywhere else is
+// a fatal error; a channel made in a bubble cannot be closed or received from
+// outside it. A mutex has no bubble, and each waiter makes the channel it
+// waits on, so a wait inside a bubble is durably blocked on a channel of its
+// own bubble (the rule async.WatchCell follows). A waiter is woken by
+// whichever goroutine finishes the last piece of work, so a wait inside a
+// bubble must only cover work started in that same bubble.
+type workCount struct {
+	mu    sync.Mutex
+	count int
+	// closed refuses tryAdd from closeAdmission on, so the count can only
+	// fall.
+	closed bool
+	// idle holds the channels of waiters, each made by its waiter and closed
+	// when the count next returns to zero.
+	idle map[chan struct{}]struct{}
+}
+
+func (c *workCount) add() {
+	c.mu.Lock()
+	c.count++
+	c.mu.Unlock()
+}
+
+// tryAdd counts one more piece of work, or refuses it once closeAdmission
+// has run.
+func (c *workCount) tryAdd() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.count++
+	return true
+}
+
+// closeAdmission makes every later tryAdd refuse.
+func (c *workCount) closeAdmission() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+}
+
+func (c *workCount) done() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.count--
+	if c.count < 0 {
+		panic("core: workCount went below zero")
+	}
+	if c.count > 0 {
+		return
+	}
+	for waiter := range c.idle {
+		close(waiter)
+	}
+	c.idle = nil
+}
+
+func (c *workCount) running() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count
+}
+
+// whenIdle is a channel, made by the caller, closed once nothing is running
+// (at once if nothing is now); stop withdraws it from a wait that gives up.
+func (c *workCount) whenIdle() (idle <-chan struct{}, stop func()) {
+	waiter := make(chan struct{})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.count == 0 {
+		close(waiter)
+		return waiter, func() {}
+	}
+	if c.idle == nil {
+		c.idle = map[chan struct{}]struct{}{}
+	}
+	c.idle[waiter] = struct{}{}
+	return waiter, func() {
+		c.mu.Lock()
+		delete(c.idle, waiter)
+		c.mu.Unlock()
 	}
 }
 
@@ -266,8 +335,19 @@ func BlockOn[T any](future func(ctx context.Context) T) (T, error) {
 // Runtime stands in for the tokio runtime Rust shuts down: it owns the
 // blocking work started through SpawnBlocking, so shutdown can wait for it,
 // leave it, or wait a bounded time.
+//
+// The runtime alone decides whether blocking work may start, under the lock
+// that counts it, as tokio's blocking pool does under its lock: once
+// shutdown has closed admission, new work is refused, as tokio cancels a
+// spawn_blocking task scheduled after its shutdown began. Unlike a tokio
+// task, a goroutine is not cancelled when the runtime shuts down, so one that
+// outlived its owner can hand over blocking work at any moment. Admitted,
+// that work would start while the process exits and could keep the count
+// shutdown waits on from falling. A daemon capacity probe handed work over
+// this way on exit and, while the count was a sync.WaitGroup, panicked the
+// daemon (#1902).
 type Runtime struct {
-	blocking sync.WaitGroup
+	blocking workCount
 }
 
 func NewRuntime() *Runtime { return &Runtime{} }
@@ -317,7 +397,7 @@ func Spawn[T any](future func() T) *JoinHandle[T] {
 }
 
 // SpawnBlocking runs blocking work on the current runtime, as
-// `tokio::task::spawn_blocking` does.
+// `tokio::task::spawn_blocking` does, refusing it as SpawnBlockingOn does.
 func SpawnBlocking[T any](work func() T) *JoinHandle[T] {
 	return SpawnBlockingOn(currentRuntime, work)
 }
@@ -351,23 +431,36 @@ func TrackBlockingWork[T any](ctx context.Context, tracker BlockingWorkTracker, 
 // TrackBlockingWork the work is counted by that tracker until it returns.
 func SpawnBlockingIn[T any](ctx context.Context, work func() T) *JoinHandle[T] {
 	owner, _ := ctx.Value(blockingOwnerKey{}).(BlockingWorkTracker)
-	if owner == nil {
-		return SpawnBlocking(work)
-	}
-	owner.Add(1)
-	return SpawnBlocking(func() T {
-		defer owner.Done()
-		return work()
-	})
+	return spawnBlockingOn(currentRuntime, owner, work)
 }
 
 // SpawnBlockingOn runs blocking work owned by runtime (Rust's
-// `runtime.spawn_blocking`).
+// `runtime.spawn_blocking`). Once runtime has begun shutting down the work
+// does not start, and the handle reports "runtime is shutting down".
 func SpawnBlockingOn[T any](runtime *Runtime, work func() T) *JoinHandle[T] {
+	return spawnBlockingOn(runtime, nil, work)
+}
+
+// spawnBlockingOn is SpawnBlockingOn with the work also counted by owner,
+// when there is one, from before it starts until it returns. Work the
+// runtime refuses never runs, so owner never counts it.
+func spawnBlockingOn[T any](runtime *Runtime, owner BlockingWorkTracker, work func() T) *JoinHandle[T] {
 	handle := newJoinHandle[T]()
-	runtime.blocking.Add(1)
+	if !runtime.blocking.tryAdd() {
+		handle.err = errRuntimeShuttingDown
+		close(handle.done)
+		return handle
+	}
+	if owner != nil {
+		owner.Add(1)
+		counted := work
+		work = func() T {
+			defer owner.Done()
+			return counted()
+		}
+	}
 	go func() {
-		defer runtime.blocking.Done()
+		defer runtime.blocking.done()
 		handle.run(work)
 	}()
 	return handle
@@ -421,277 +514,5 @@ func (h *JoinHandle[T]) Join(ctx context.Context) (T, error) {
 	case <-ctx.Done():
 		var zero T
 		return zero, ctx.Err()
-	}
-}
-
-// Watch is tokio's watch channel: one current value whose readers are told
-// when it changes.
-//
-// Wake-up channels are made by the readers that wait on them, never by
-// SendReplace: a process-wide watch is shared by goroutines inside and
-// outside synctest bubbles, and a goroutine waits durably in a bubble only on
-// channels made inside it.
-type Watch[T any] struct {
-	mu    sync.Mutex
-	value T
-	// version counts the values sent, so a receiver that keeps the version
-	// it last read knows whether it has seen the current value
-	// (watch::Receiver::has_changed).
-	version uint64
-	// closed is set by Close: the sending side is gone.
-	closed bool
-	// changed is the channel Changed hands out until the next SendReplace;
-	// nil until a reader asks for it.
-	changed chan struct{}
-	// subscribers are the reader-owned channels handed out by Subscribe.
-	subscribers map[chan struct{}]struct{}
-}
-
-func NewWatch[T any](initial T) *Watch[T] {
-	return &Watch[T]{value: initial}
-}
-
-// Borrow is the current value.
-func (w *Watch[T]) Borrow() T {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.value
-}
-
-// SendReplace stores value, wakes every waiter, and returns the old value.
-func (w *Watch[T]) SendReplace(value T) T {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	old := w.value
-	w.value = value
-	w.version++
-	if w.changed != nil {
-		close(w.changed)
-		w.changed = nil
-	}
-	for subscriber := range w.subscribers {
-		close(subscriber)
-	}
-	w.subscribers = nil
-	return old
-}
-
-// SendModify changes the value in place and wakes every waiter, whether or
-// not modify changed anything (tokio's send_modify).
-func (w *Watch[T]) SendModify(modify func(*T)) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	modify(&w.value)
-	w.version++
-	if w.changed != nil {
-		close(w.changed)
-		w.changed = nil
-	}
-	for subscriber := range w.subscribers {
-		close(subscriber)
-	}
-	w.subscribers = nil
-}
-
-// SendIfModified changes the value in place and wakes every waiter only when
-// modify reports true (tokio's send_if_modified); it returns that report.
-func (w *Watch[T]) SendIfModified(modify func(*T) bool) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !modify(&w.value) {
-		return false
-	}
-	w.version++
-	if w.changed != nil {
-		close(w.changed)
-		w.changed = nil
-	}
-	for subscriber := range w.subscribers {
-		close(subscriber)
-	}
-	w.subscribers = nil
-	return true
-}
-
-// Changed is closed at the next SendReplace after this call. Readers share
-// it until then.
-func (w *Watch[T]) Changed() <-chan struct{} {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		gone := make(chan struct{})
-		close(gone)
-		return gone
-	}
-	if w.changed == nil {
-		w.changed = make(chan struct{})
-	}
-	return w.changed
-}
-
-// Subscribe is Changed with a channel of the caller's own, closed at the next
-// SendReplace after this call; stop withdraws it. A reader of a process-wide
-// watch subscribes, so the channel it waits on was made by its own goroutine
-// and not by whichever goroutine asked first.
-func (w *Watch[T]) Subscribe() (changed <-chan struct{}, stop func()) {
-	subscriber := make(chan struct{})
-	w.mu.Lock()
-	if w.closed {
-		// Nothing is ever sent again: the wait ends at once.
-		close(subscriber)
-	} else {
-		if w.subscribers == nil {
-			w.subscribers = map[chan struct{}]struct{}{}
-		}
-		w.subscribers[subscriber] = struct{}{}
-	}
-	w.mu.Unlock()
-	return subscriber, func() {
-		w.mu.Lock()
-		delete(w.subscribers, subscriber)
-		w.mu.Unlock()
-	}
-}
-
-// Read is the current value with its version: the number of values sent so
-// far, which a receiver compares with the one it last read to know whether
-// the value is new to it, and whether the sending side is gone (Close).
-func (w *Watch[T]) Read() (value T, version uint64, closed bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.value, w.version, w.closed
-}
-
-// Close is the sending side going away (tokio: dropping the watch::Sender):
-// the value stays readable, every waiter wakes, and no value is sent again.
-func (w *Watch[T]) Close() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return
-	}
-	w.closed = true
-	if w.changed != nil {
-		close(w.changed)
-		w.changed = nil
-	}
-	for subscriber := range w.subscribers {
-		close(subscriber)
-	}
-	w.subscribers = nil
-}
-
-// Unbounded is tokio's unbounded mpsc channel: Send never blocks, and fails
-// only once the receiver has closed it.
-type Unbounded[T any] struct {
-	mu     sync.Mutex
-	queue  []T
-	closed bool
-	// ready is closed and replaced whenever a value arrives or the channel
-	// closes.
-	ready chan struct{}
-}
-
-func NewUnbounded[T any]() *Unbounded[T] {
-	return &Unbounded[T]{ready: make(chan struct{})}
-}
-
-// errUnboundedClosed is the error of a Send after the receiver closed.
-var errUnboundedClosed = errors.New("channel closed")
-
-// Send queues value, or fails when the receiver has closed the channel.
-func (u *Unbounded[T]) Send(value T) error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return errUnboundedClosed
-	}
-	u.queue = append(u.queue, value)
-	close(u.ready)
-	u.ready = make(chan struct{})
-	return nil
-}
-
-// IsEmpty is the receiver's is_empty: whether no value is queued.
-func (u *Unbounded[T]) IsEmpty() bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return len(u.queue) == 0
-}
-
-// closedUnboundedReady is the Ready channel of an Unbounded that already has
-// something to receive.
-var closedUnboundedReady = func() chan struct{} {
-	ready := make(chan struct{})
-	close(ready)
-	return ready
-}()
-
-// Ready is a channel that is closed once Recv would return at once: a value
-// is queued, or the channel is closed. A reader that selects over several
-// sources waits on it, then takes the value with TryRecv, which keeps the
-// choice cancel-safe (Go has no select over Recv).
-func (u *Unbounded[T]) Ready() <-chan struct{} {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if len(u.queue) > 0 || u.closed {
-		return closedUnboundedReady
-	}
-	return u.ready
-}
-
-// Recv waits for the next value; false when the channel is closed and empty,
-// or ctx ended.
-func (u *Unbounded[T]) Recv(ctx context.Context) (T, bool) {
-	for {
-		u.mu.Lock()
-		if len(u.queue) > 0 {
-			value := u.queue[0]
-			var zero T
-			u.queue[0] = zero
-			u.queue = u.queue[1:]
-			u.mu.Unlock()
-			return value, true
-		}
-		if u.closed {
-			u.mu.Unlock()
-			var zero T
-			return zero, false
-		}
-		ready := u.ready
-		u.mu.Unlock()
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			var zero T
-			return zero, false
-		}
-	}
-}
-
-// TryRecv is try_recv: the next queued value without waiting. ok is false
-// when nothing is queued; closed then tells a channel that is closed and
-// drained (Disconnected) from one that is merely empty.
-func (u *Unbounded[T]) TryRecv() (value T, ok bool, closed bool) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if len(u.queue) > 0 {
-		value = u.queue[0]
-		var zero T
-		u.queue[0] = zero
-		u.queue = u.queue[1:]
-		return value, true, false
-	}
-	return value, false, u.closed
-}
-
-// Close stops further sends, as dropping the receiver does.
-func (u *Unbounded[T]) Close() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if !u.closed {
-		u.closed = true
-		close(u.ready)
-		u.ready = make(chan struct{})
 	}
 }

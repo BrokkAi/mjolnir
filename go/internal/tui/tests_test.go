@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // reflectSnapshot renders v, following pointers and unexported fields, so a
@@ -342,7 +343,7 @@ func TestCtrlCIsInertOnAnEmptyDashboardAndEveryPane(t *testing.T) {
 		FocusNotifications,
 		FocusWorkspaces,
 	} {
-		dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+		dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 		dashboard.focus = focus
 
 		for range 2 {
@@ -473,7 +474,7 @@ func dashboardWithLiveSessions(count, perProject int) *DashboardState {
 		session.ProjectDirectory = &directory
 		state.Sessions.Insert(session.ID, session)
 	}
-	dashboard := NewDashboardState(config(), state, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), state, map[string]wiretypes.ProfileQuota{})
 	publishFixtureVerdicts(dashboard)
 	dashboard.SelectActiveSession("session-0")
 	return dashboard
@@ -943,7 +944,7 @@ func TestAFreshNoticeSurvivesAKeyPressAndClearsOnceItHasBeenReadable(t *testing.
 }
 
 func TestTheDetachChordQuitsWithoutMutatingAnyDashboardModal(t *testing.T) {
-	newSession := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	newSession := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	requireDashboardAction(t, openNewSessionWizard(newSession), DashboardActionNone{})
 
 	resume := dashboardWithSession(stoppedSession())
@@ -1090,7 +1091,7 @@ func TestAStoppedSubagentOpensAsItsStoredReadOnlyTranscript(t *testing.T) {
 	dashboard := NewDashboardState(
 		config(),
 		stateWith([]core.SessionRecord{parent, child}, []core.SubagentMetadata{relation}),
-		map[string]client.ProfileQuota{},
+		map[string]wiretypes.ProfileQuota{},
 	)
 	// Opening a compact relationship assigns the conversation before row
 	// detail arrives. An intermediate refresh must retain that user choice.
@@ -1194,7 +1195,7 @@ func TestASecondSetStateWithANewRelationHidesTheNewChildToo(t *testing.T) {
 	dashboard := NewDashboardState(
 		config(),
 		stateWith([]core.SessionRecord{parent, firstChild}, []core.SubagentMetadata{firstRelation}),
-		map[string]client.ProfileQuota{},
+		map[string]wiretypes.ProfileQuota{},
 	)
 
 	publishFixtureVerdicts(dashboard)
@@ -1202,7 +1203,7 @@ func TestASecondSetStateWithANewRelationHidesTheNewChildToo(t *testing.T) {
 	secondChild.ID = "second-child"
 	secondChild.State = core.SessionStateRunning
 	secondRelation := workerRelation(&secondChild, &parent, "Second task", "request-2", false)
-	dashboard.setSessionVerdict(secondChild.ID, client.SessionVerdict{LiveDashboard: true})
+	dashboard.setSessionVerdict(secondChild.ID, wiretypes.SessionVerdict{LiveDashboard: true})
 	dashboard.SetState(stateWith(
 		[]core.SessionRecord{parent, firstChild, secondChild},
 		[]core.SubagentMetadata{firstRelation, secondRelation},
@@ -1494,7 +1495,7 @@ func TestWorkspaceSwitchRestoresSelectionAndPaneLayoutWithoutLosingLocalEdits(t 
 	requirePaneSize(t, dashboard, SupportPaneSessions, core.PaneSizeMaximized)
 }
 
-func frontiers(pairs ...client.DaemonPair[string, uint64]) core.SnapshotMap[string, uint64] {
+func frontiers(pairs ...wiretypes.DaemonPair[string, uint64]) core.SnapshotMap[string, uint64] {
 	frontiers := core.NewSnapshotMap[string, uint64]()
 	for _, pair := range pairs {
 		frontiers.Insert(pair.First, pair.Second)
@@ -1502,8 +1503,8 @@ func frontiers(pairs ...client.DaemonPair[string, uint64]) core.SnapshotMap[stri
 	return frontiers
 }
 
-func receipt(sessionID string, ordinal uint64) client.DaemonPair[string, uint64] {
-	return client.DaemonPair[string, uint64]{First: sessionID, Second: ordinal}
+func receipt(sessionID string, ordinal uint64) wiretypes.DaemonPair[string, uint64] {
+	return wiretypes.DaemonPair[string, uint64]{First: sessionID, Second: ordinal}
 }
 
 func dismissals(sessionID string, target core.NotificationDismissal) core.SnapshotMap[string, core.NotificationDismissal] {
@@ -1543,7 +1544,7 @@ func TestMarkAllReadLeavesAnotherWorkspacesSessionUnread(t *testing.T) {
 	dashboard.SetUnreadFrontiers(frontiers(receipt("done", 4), receipt("remote", 4)))
 
 	requireDashboardAction(t, chord(dashboard, CommandIdMarkAllRead), DashboardActionMarkAllRead{
-		Receipts: []client.DaemonPair[string, uint64]{receipt("done", 4)},
+		Receipts: []wiretypes.DaemonPair[string, uint64]{receipt("done", 4)},
 	})
 	if dashboard.AttentionLevel("remote") != AttentionLevelUnread {
 		t.Fatal("a session in another workspace keeps its unread marker")
@@ -1560,7 +1561,7 @@ func TestMarkAllReadLeavesAnotherWorkspacesSessionUnread(t *testing.T) {
 	dashboard.SetSessionAttentionFor("done", core.SessionAttentionImportant)
 	dashboard.SetNotificationDismissals(dismissals("done", core.NotificationDismissalReadThrough{Value: 5}))
 	requireDashboardAction(t, chord(dashboard, CommandIdMarkAllRead), DashboardActionMarkAllRead{
-		Receipts: []client.DaemonPair[string, uint64]{receipt("done", 5)},
+		Receipts: []wiretypes.DaemonPair[string, uint64]{receipt("done", 5)},
 	})
 }
 
@@ -1590,7 +1591,7 @@ var (
 
 // Hard-won: 233796e: wheel input scrolled the focused pane instead of the hovered pane.
 func TestMouseWheelScrollsTheHoveredPaneWithoutChangingFocus(t *testing.T) {
-	dashboard := NewDashboardState(config(), liveSessionsState(5), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), liveSessionsState(5), map[string]wiretypes.ProfileQuota{})
 	dashboard.SelectActiveSession("session-0")
 	terminal := newRatatuiTestTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
@@ -1756,7 +1757,7 @@ func TestRowMenuOpensServedHolderWithoutChildDetailsAndRechecksOnActivation(t *t
 // dashboardWithConversations is a dashboard with count running sessions,
 // each carrying a numbered conversation long enough to scroll.
 func dashboardWithConversations(count int) *DashboardState {
-	dashboard := NewDashboardState(config(), liveSessionsState(count), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), liveSessionsState(count), map[string]wiretypes.ProfileQuota{})
 	publishFixtureVerdicts(dashboard)
 	transcript := numberedConversation(14)
 	for index := range count {
@@ -1772,7 +1773,7 @@ func TestNewlyReadySessionCanBeSelectedAfterStateRefresh(t *testing.T) {
 	other := stoppedSession()
 	other.ID = "other"
 	other.State = core.SessionStateRunning
-	dashboard := NewDashboardState(config(), stateWith([]core.SessionRecord{other}, nil), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), stateWith([]core.SessionRecord{other}, nil), map[string]wiretypes.ProfileQuota{})
 	dashboard.focus = FocusQuota
 
 	refreshed := *dashboard.state.Get()
@@ -1879,7 +1880,7 @@ func TestRetryLaunchFromTheFailedSessionDialogUsesTheSavedDestination(t *testing
 	id := session.ID
 	dashboard := dashboardWithSession(session)
 	verdict := dashboard.verdict(id)
-	verdict.Resume = client.SessionOfferReady
+	verdict.Resume = wiretypes.SessionOfferReady
 	dashboard.setSessionVerdict(id, verdict)
 	dashboard.SetFailedLaunchRetries(map[string]struct{}{id: {}})
 
@@ -1905,7 +1906,7 @@ func TestAFailedSessionWithARetainedTargetOffersResumeWithoutAnArchive(t *testin
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/retained/session-1"}
 	dashboard := dashboardWithSession(session)
 	verdict := dashboard.verdict("session-1")
-	verdict.Resume = client.SessionOfferReady
+	verdict.Resume = wiretypes.SessionOfferReady
 	dashboard.setSessionVerdict("session-1", verdict)
 	dashboard.HandleKey(key(tea.KeyEnter))
 	dialog, ok := dashboard.mode.(ModeConfirm)
@@ -2222,7 +2223,7 @@ func dashboardWithAttentionMix() *DashboardState {
 		session.ProjectDirectory = optionalText("/projects/" + fixture.id)
 		state.Sessions.Insert(session.ID, session)
 	}
-	dashboard := NewDashboardState(config(), state, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), state, map[string]wiretypes.ProfileQuota{})
 	attention := core.NewSnapshotMap[string, core.SessionAttention]()
 	attention.Insert("asks", core.SessionAttentionNeedsInput)
 	attention.Insert("remote", core.SessionAttentionNeedsInput)
@@ -2557,9 +2558,9 @@ func TestAStoppedNotificationIsARowAndAttentionAdvances(t *testing.T) {
 		}
 		verdict := dashboard.verdict("quiet")
 		verdict.LiveDashboard = false
-		verdict.Resume = client.SessionOfferNoRecoveryCopy
+		verdict.Resume = wiretypes.SessionOfferNoRecoveryCopy
 		if state == core.SessionStateStopped {
-			verdict.Resume = client.SessionOfferReady
+			verdict.Resume = wiretypes.SessionOfferReady
 		}
 		dashboard.setSessionVerdict("quiet", verdict)
 		serveAttention(dashboard, []string{"quiet"}, core.SessionAttentionFailed)
@@ -2672,8 +2673,8 @@ func TestMarkingAllReadClearsTheUnreadBadgeButLeavesAQuestionFlagged(t *testing.
 			Message:          core.EntryMessageNone{},
 		})
 	}
-	cards := core.NewSnapshotMap[string, client.NotificationCard]()
-	cards.Insert("asks", client.NotificationCard{
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("asks", wiretypes.NotificationCard{
 		Badge:     core.NotificationKindNeedsInput,
 		Entries:   entries,
 		Dismissal: core.NotificationDismissalStack{Revision: 10},
@@ -2742,7 +2743,7 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 
 	urgent := dashboardWithAttentionMix()
 	urgent.SetActiveWorkspace(workspaceID("default"))
-	urgent.SetSessionReviews([]client.RuntimeReviewView{{
+	urgent.SetSessionReviews([]wiretypes.RuntimeReviewView{{
 		SessionID: "asks",
 		Phase: core.TurnReviewPhaseVerdict{
 			Verdict: core.ReviewVerdictFailed{Reason: "the reviewer never answered"},
@@ -3017,8 +3018,8 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 	serveAttention(important, []string{"done"}, core.SessionAttentionImportant)
 	mutableSessionDetail(important, "done").lastAgentMessage = optionalText("Review the deployment result")
 	important.config.Mut().Notify.DelaySeconds = 0
-	importantCards := core.NewSnapshotMap[string, client.NotificationCard]()
-	importantCards.Insert("done", client.NotificationCard{
+	importantCards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	importantCards.Insert("done", wiretypes.NotificationCard{
 		Badge: core.NotificationKindImportant,
 		Entries: []core.NotificationStackEntry{{
 			Kind:             core.NotificationKindImportant,
@@ -3028,7 +3029,7 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 	})
 	important.notificationCards = &importantCards
 	important.SetAlertEvents(0, nil)
-	important.SetAlertEvents(1, []client.AlertEvent{{
+	important.SetAlertEvents(1, []wiretypes.AlertEvent{{
 		Sequence:     1,
 		Identity:     `["completion","done",1]`,
 		Destination:  "done",

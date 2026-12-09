@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -26,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `run_in_isolated_child`. MJ_DATA_DIR is process-global, so every test
@@ -279,8 +281,8 @@ func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.
 	// Hard-won: 193e758af: error republication replaced raw catalogue options.
 	disconnected := handle.CurrentView()
 	disconnected.Connected = false
-	disconnected.Error = &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "test disconnect"}
-	watch, _ := sessionruntime.NewWatch(handle.CurrentView())
+	disconnected.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "test disconnect"}
+	watch, _ := async.NewWatch(handle.CurrentView())
 	sender, receiver := sessionruntime.CoalescedUpdateChannel()
 	sessionruntime.PublishView(core.LeasedRelaySession, disconnected, watch, sender)
 	republished, ok := receiver.TryRecv()
@@ -433,10 +435,10 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 			0o666,
 		))
 	}
-	commands, commandsRx := sessionruntime.NewMpsc[sessionruntime.ActorCommand](4)
-	releases := core.NewUnbounded[sessionruntime.ReturnedConnection]()
-	retirement, retirementRx := sessionruntime.NewWatch(false)
-	viewTx, views := sessionruntime.NewWatch(client.ManagedSessionView{})
+	commands, commandsRx := async.NewMpsc[sessionruntime.ActorCommand](4)
+	releases := async.NewUnbounded[sessionruntime.ReturnedConnection]()
+	retirement, retirementRx := async.NewWatch(false)
+	viewTx, views := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := sessionruntime.CoalescedUpdateChannel()
 	type attemptRecord struct{ attempt, syncs int }
 	attempts := make(chan attemptRecord, 16)
@@ -485,7 +487,7 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 		t.Fatal("the harness failure handler was already set")
 	}
 	actorTarget := sessionruntime.LeasedRelayTarget(relayRoot)
-	_, recoveryRx := sessionruntime.NewWatch(actorTarget.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(actorTarget.WorkerRecovery)
 	actorContext, stop := context.WithCancel(ctx)
 	defer stop()
 	actorDone := make(chan struct{})
@@ -513,7 +515,7 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 	}
 	// The third handler is waiting just before its store write. A new view
 	// cannot be observed or overtake that decision inside the actor loop.
-	reply, response := sessionruntime.NewOneshot[error]()
+	reply, response := async.NewOneshot[error]()
 	requireNoError(t, commands.Send(ctx, sessionruntime.ActorCommandSync{Reply: reply}))
 	runtime.Gosched()
 	if _, pending, _ := response.TryRecv(); !pending {

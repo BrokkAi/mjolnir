@@ -24,10 +24,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // lifecycleRegistryTestTimeout bounds every wait of these tests, so a
@@ -504,15 +505,15 @@ func TestCompletedStopStaysVisibleUntilCleanupTakesOwnership(t *testing.T) {
 	state := testRuntimeState(t)
 	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
 	defer cancel()
-	complete, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	complete, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.lifecycle["cleanup-gap"] = &activeLifecycle{
 			origin:                core.LifecycleOriginPerson,
 			acceptance:            acceptance,
 			moveOperationID:       nil,
 			restartIntent:         nil,
-			upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+			upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 			phase:                 lifecyclePhaseExecuting{},
 			operationID:           "closing-operation",
 			control:               NewLifecycleControl(),
@@ -558,7 +559,7 @@ func TestCompletedStopStaysVisibleUntilCleanupTakesOwnership(t *testing.T) {
 	if len(view) != 1 {
 		t.Fatalf("active lifecycles = %+v, want the cleanup", view)
 	}
-	if view[0].Kind != client.RuntimeLifecycleKindCleanup {
+	if view[0].Kind != wiretypes.RuntimeLifecycleKindCleanup {
 		t.Fatalf("kind = %v, want Cleanup", view[0].Kind)
 	}
 	if view[0].OperationID == "closing-operation" {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -88,21 +89,21 @@ func applyWorkerActivity(
 
 // lifecycleKind maps a daemon lifecycle to the operation kind rendered by a
 // surface.
-func lifecycleKind(kind client.RuntimeLifecycleKind) tui.SessionOperationKind {
+func lifecycleKind(kind wiretypes.RuntimeLifecycleKind) tui.SessionOperationKind {
 	switch kind {
-	case client.RuntimeLifecycleKindCreate:
+	case wiretypes.RuntimeLifecycleKindCreate:
 		return tui.SessionOperationKindLaunching
-	case client.RuntimeLifecycleKindSuspend:
+	case wiretypes.RuntimeLifecycleKindSuspend:
 		return tui.SessionOperationKindSuspending
-	case client.RuntimeLifecycleKindResume:
+	case wiretypes.RuntimeLifecycleKindResume:
 		return tui.SessionOperationKindResuming
-	case client.RuntimeLifecycleKindMove:
+	case wiretypes.RuntimeLifecycleKindMove:
 		return tui.SessionOperationKindMoving
-	case client.RuntimeLifecycleKindDestroyStopped,
-		client.RuntimeLifecycleKindForceDestroy,
-		client.RuntimeLifecycleKindCleanup:
+	case wiretypes.RuntimeLifecycleKindDestroyStopped,
+		wiretypes.RuntimeLifecycleKindForceDestroy,
+		wiretypes.RuntimeLifecycleKindCleanup:
 		return tui.SessionOperationKindDestroying
-	case client.RuntimeLifecycleKindStopSubagent:
+	case wiretypes.RuntimeLifecycleKindStopSubagent:
 		return tui.SessionOperationKindStopping
 	}
 	// RuntimeLifecycleKind's decoder admits only the kinds above.
@@ -115,7 +116,7 @@ func lifecycleKind(kind client.RuntimeLifecycleKind) tui.SessionOperationKind {
 // This helper intentionally has no notice, persistence, or chat behavior.
 // The caller owns those surface-specific concerns and may skip this helper
 // when a local lifecycle operation takes precedence over the daemon view.
-func applyLifecycleDisplay(dashboard *tui.DashboardState, lifecycle *client.RuntimeLifecycleView) {
+func applyLifecycleDisplay(dashboard *tui.DashboardState, lifecycle *wiretypes.RuntimeLifecycleView) {
 	kind := lifecycleKind(lifecycle.Kind)
 	operationID := lifecycle.OperationID
 	if current, ok := dashboard.SessionOperationKind(lifecycle.SessionID); !ok || current != kind {

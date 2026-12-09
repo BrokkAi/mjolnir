@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -42,8 +43,13 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // Reserve the host resources a resume would create before its potentially
 // long preflight begins. The lease lives until the daemon has published
 // the resumed session as `Provisioning` or the lifecycle ends.
+//
+// A session with no size of its own, such as an imported one, is reserved the
+// size a Move would give it, the size the controller's resume then provisions
+// with.
 func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, error) {
 	sessionID := request.SessionID
+	targetTemplateID := request.TargetTemplateID
 	requestedAllocation := request.ResourceAllocation
 	allocation, err := blocking(ctx, func() (core.SessionResourceAllocation, error) {
 		loaded, err := controller.ControllerLoad()
@@ -57,7 +63,13 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		if requestedAllocation != nil {
 			return requestedAllocation, nil
 		}
-		return session.ResourceAllocation, nil
+		if session.ResourceAllocation != nil {
+			return session.ResourceAllocation, nil
+		}
+		if target, found := loaded.Config.Targets[targetTemplateID]; found {
+			return controller.DefaultContainerAllocation(&loaded.State, target), nil
+		}
+		return nil, nil
 	})
 	if err != nil {
 		return containerCapacityLease{}, false, err
@@ -193,7 +205,7 @@ func endWithLifecycle(what string, sessionID string, result lifecycleWatch, end 
 // gate, or gives up when the resume is cancelled first (tokio's biased
 // `select!` between `wait_until_cancelled` and `read_owned`). A read lock
 // that arrives after the resume gave up is released at once.
-func acquireWorkspaceResumeGate(ctx context.Context, gate *controller.RwLock[struct{}], control *LifecycleControl) error {
+func acquireWorkspaceResumeGate(ctx context.Context, gate *async.RwLock[struct{}], control *LifecycleControl) error {
 	if control.Cancelled.Load() {
 		return errors.New("Resume cancelled before workspace admission")
 	}
@@ -331,7 +343,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		return startedLifecycle{}, err
 	}
 	key := string(encodedKey)
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindResume,
 		lifecycleStartRequest(key, &workspaceID, &control),
 		acceptance,
@@ -356,7 +368,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 				if !scheduled || session == nil || session.State != core.SessionStateStopped {
-					accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+					accepted.SendReplace(&async.Result[struct{}]{})
 					return daemonLifecycleResultDone{}, nil
 				}
 			}
@@ -408,7 +420,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			if session != nil && session.State == core.SessionStateRunning &&
 				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
-				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				accepted.SendReplace(&async.Result[struct{}]{})
 				if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
 					return nil, err
 				}
@@ -480,7 +492,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				request.RepositoryPreflight,
 				loss,
 				&executor,
-				func() { accepted.SendReplace(&sessionruntime.Result[struct{}]{}) },
+				func() { accepted.SendReplace(&async.Result[struct{}]{}) },
 			); err != nil {
 				return nil, err
 			}
@@ -1183,7 +1195,7 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 		}
 		acceptedWork = work
 	}
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	started, err := r.admitPreparedLifecycle(ctx, sessionID, kind, request.lifecycleStart(key), acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The acceptance sender and the accepted-work hold end with the
@@ -1229,11 +1241,11 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			if retired && request == destroyRequestRecovery {
-				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				accepted.SendReplace(&async.Result[struct{}]{})
 				return daemonLifecycleResultDone{}, nil
 			}
 			if retired && kind != lifecycleKindStopSubagent {
-				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				accepted.SendReplace(&async.Result[struct{}]{})
 			} else {
 				children, err := blocking(ctx, func() ([]string, error) {
 					if retired {
@@ -1267,7 +1279,7 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				if err != nil {
 					return nil, err
 				}
-				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				accepted.SendReplace(&async.Result[struct{}]{})
 				if index && !retired {
 					state.indexBeforeDestroy(ctx, sessionID)
 				}
@@ -1463,7 +1475,7 @@ func waitForLifecycleResult(ctx context.Context, result lifecycleWatch) (lifecyc
 		return lifecycleResultWaitPublished, nil
 	case ctx.Err() != nil:
 		return 0, ctx.Err()
-	case errors.Is(err, sessionruntime.ErrChannelClosed):
+	case errors.Is(err, async.ErrChannelClosed):
 		return lifecycleResultWaitEnded, nil
 	default:
 		return lifecycleResultWaitTimedOut, nil

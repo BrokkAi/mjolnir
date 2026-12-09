@@ -8,10 +8,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // parkingTestExports is the stateful ParkingExports fixture shared by the
@@ -104,8 +106,8 @@ func (e *parkingTestExports) ChildReview(context.Context, string) childReview {
 	}
 	return childReviewClosed
 }
-func (e *parkingTestExports) RuntimeProjection() (client.RuntimeProjection, bool, error) {
-	return client.RuntimeProjection{}, false, nil
+func (e *parkingTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	return wiretypes.RuntimeProjection{}, false, nil
 }
 
 type parkingViewSession struct {
@@ -151,7 +153,7 @@ type parkingScript struct {
 	onFailure      func()
 	reservedSyncs  atomic.Int64
 	connectedAfter time.Time
-	submitted      *core.Unbounded[parkingSubmission]
+	submitted      *async.Unbounded[parkingSubmission]
 }
 type parkingScriptedSession struct {
 	parkingViewSession

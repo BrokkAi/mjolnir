@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -33,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dashboardIoUpdate is everything the dashboard learns from a background
@@ -246,7 +248,7 @@ type dashboardIoUpdateGoSelectionSaved struct{ err error }
 // String>` as tui.DashboardState.SetGoContext takes it.
 type dashboardIoUpdateGoContext struct {
 	sessionID string
-	result    client.DaemonResult[client.DaemonPair[string, string]]
+	result    client.DaemonResult[wiretypes.DaemonPair[string, string]]
 }
 
 type dashboardIoUpdateGitStatus struct {
@@ -294,7 +296,7 @@ type dashboardIoUpdateMoveOriginPrepared struct {
 
 type dashboardIoUpdateStartupPromptOutcomes struct {
 	sessionID string
-	outcomes  map[string]client.StartupPromptOutcome
+	outcomes  map[string]wiretypes.StartupPromptOutcome
 	err       error
 }
 
@@ -660,7 +662,7 @@ type dashboardIoUpdateMountValidation struct {
 type dashboardIoUpdateSessionMountValidation struct {
 	generation uint64
 	launch     tui.DashboardAction
-	failure    *client.DaemonPair[string, string]
+	failure    *wiretypes.DaemonPair[string, string]
 	err        error
 }
 
@@ -856,7 +858,7 @@ type recoveredWorkspaceDraft struct {
 type registeredDashboardSession struct {
 	retryLaunch             tui.DashboardAction
 	session                 core.SessionRecord
-	rememberedContainerSize *client.DaemonPair[string, core.HostContainerSize]
+	rememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize]
 	cancelled               *atomic.Bool
 }
 
@@ -899,7 +901,7 @@ func (remotePreflightOutcomeReady) isRemotePreflightOutcome()  {}
 func (remotePreflightOutcomeRepair) isRemotePreflightOutcome() {}
 
 type importedDashboardSessionApply struct {
-	verdict         client.SessionVerdict
+	verdict         wiretypes.SessionVerdict
 	harness         string
 	nativeSessionID string
 	session         core.SessionRecord
@@ -2273,7 +2275,7 @@ func spawnWorkerDiagnosis(
 	ctrl *controller.Controller,
 	sessionID string,
 	episodeID uint64,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)

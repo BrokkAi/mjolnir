@@ -16,10 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -436,12 +435,12 @@ func TestACancelledWorkspaceCloseLetsCommittedStopsFinishAndReportsTheCancel(t *
 	// Each stop stands in for a close the workspace close joins: one already
 	// committed and still removing its target, one still checkpointing.
 	committed := NewLifecycleControl()
-	finishTeardown := controller.NewNotify()
+	finishTeardown := async.NewNotify()
 	key, err := core.SerdeJSON(core.SuspendConsent{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	committedAcceptance, committedWatch := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	committedAcceptance, committedWatch := async.NewWatch(&async.Result[struct{}]{})
 	started, err := state.admitPreparedLifecycle(ctx, "past-commit", lifecycleKindSuspend,
 		lifecycleStartRequest(string(key), nil, &committed), committedWatch,
 		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -458,7 +457,7 @@ func TestACancelledWorkspaceCloseLetsCommittedStopsFinishAndReportsTheCancel(t *
 	if !committed.GrantCommit() {
 		t.Fatal("the stop before the cancel was not granted its commit")
 	}
-	cancellableAcceptance, cancellableWatch := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	cancellableAcceptance, cancellableWatch := async.NewWatch(&async.Result[struct{}]{})
 	started, err = state.admitPreparedLifecycle(ctx, "before-commit", lifecycleKindSuspend,
 		lifecycleStartRequest(string(key), nil, nil), cancellableWatch,
 		func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {

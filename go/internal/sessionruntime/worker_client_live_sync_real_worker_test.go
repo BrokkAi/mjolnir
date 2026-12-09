@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -76,10 +77,10 @@ func liveSyncRealWorkerGitFree(manifest checkpoint.Manifest) bool {
 
 // liveSyncRealWorkerActor is one session actor of the test.
 type liveSyncRealWorkerActor struct {
-	commands   MpscSender[ActorCommand]
-	returns    *core.Unbounded[ReturnedConnection]
-	retirement *WatchSender[bool]
-	views      *WatchReceiver[client.ManagedSessionView]
+	commands   async.MpscSender[ActorCommand]
+	returns    *async.Unbounded[ReturnedConnection]
+	retirement *async.WatchSender[bool]
+	views      *async.WatchReceiver[client.ManagedSessionView]
 	slot       *core.ProjectMemorySyncSlot
 	done       chan struct{}
 }
@@ -93,17 +94,17 @@ func liveSyncRealWorkerStartActor(t *testing.T, target sessiontypes.RelaySession
 		t.Fatal("the repository provider was already installed")
 	}
 	actor := &liveSyncRealWorkerActor{
-		returns: core.NewUnbounded[ReturnedConnection](),
+		returns: async.NewUnbounded[ReturnedConnection](),
 		slot:    updates.SessionGate.ProjectMemorySyncSlot(SessionID),
 		done:    make(chan struct{}),
 	}
-	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	actor.commands = commandsTx
-	retirementTx, retirementRx := NewWatch(false)
+	retirementTx, retirementRx := async.NewWatch(false)
 	actor.retirement = retirementTx
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	actor.views = viewRx
-	_, recovery := NewWatch[*sessiontypes.WorkerRecoveryPlan](nil)
+	_, recovery := async.NewWatch[*sessiontypes.WorkerRecoveryPlan](nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() {
@@ -123,9 +124,9 @@ func (a *liveSyncRealWorkerActor) retire(t *testing.T) {
 }
 
 // finalLiveSync queues a final live sync on the actor.
-func (a *liveSyncRealWorkerActor) finalLiveSync(t *testing.T, trigger string, historyOnly bool, repositories *[]core.SyncRepository) *OneshotReceiver[Result[FinalSyncReceipt]] {
+func (a *liveSyncRealWorkerActor) finalLiveSync(t *testing.T, trigger string, historyOnly bool, repositories *[]core.SyncRepository) *async.OneshotReceiver[async.Result[FinalSyncReceipt]] {
 	t.Helper()
-	reply, response := NewOneshot[Result[FinalSyncReceipt]]()
+	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
 	err := a.commands.Send(context.Background(), ActorCommandFinalLiveSync{
 		Trigger: trigger, HistoryOnly: historyOnly, Repositories: repositories, Reply: reply,
 	})
@@ -138,7 +139,7 @@ func (a *liveSyncRealWorkerActor) finalLiveSync(t *testing.T, trigger string, hi
 // sync asks the actor to sync and returns its answer.
 func (a *liveSyncRealWorkerActor) sync(t *testing.T) error {
 	t.Helper()
-	reply, response := NewOneshot[error]()
+	reply, response := async.NewOneshot[error]()
 	if err := a.commands.Send(context.Background(), ActorCommandSync{Reply: reply}); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func (a *liveSyncRealWorkerActor) sync(t *testing.T) error {
 // lease takes a normal lease on the actor's connection.
 func (a *liveSyncRealWorkerActor) lease(t *testing.T) *ManagedSessionLease {
 	t.Helper()
-	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	err := a.commands.Send(context.Background(), ActorCommandLease{
 		Admission: store.RelayAdmission(SessionID),
 		Returns:   a.returns,
@@ -170,7 +171,7 @@ func (a *liveSyncRealWorkerActor) lease(t *testing.T) *ManagedSessionLease {
 }
 
 // receipt waits up to ten seconds for a final sync's receipt.
-func liveSyncRealWorkerReceipt(t *testing.T, response *OneshotReceiver[Result[FinalSyncReceipt]]) FinalSyncReceipt {
+func liveSyncRealWorkerReceipt(t *testing.T, response *async.OneshotReceiver[async.Result[FinalSyncReceipt]]) FinalSyncReceipt {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -588,7 +589,7 @@ while True:
 		// A failed projection rendezvous must leave the published generation alone.
 		beforeRecord, _ := liveSyncRealWorkerPublished(t)
 		before := beforeRecord.Generation
-		projection := core.NewUnbounded[ProjectionRequest]()
+		projection := async.NewUnbounded[ProjectionRequest]()
 		type ended struct {
 			publication SyncPublication
 			err         error

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -103,10 +103,10 @@ func loopbackServerArgs(bind netip.AddrPort, fallbackReason *string) resolvedSer
 func runTailscaleBlocking[T any](ctx context.Context, termination context.Context, operation func(*core.CancellableProcessExecutor) (T, error)) (T, error) {
 	var zero T
 	cancelled := new(atomic.Bool)
-	task := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[T] {
+	task := core.SpawnBlockingIn(ctx, func() async.Result[T] {
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(tailscaleCommandTimeout)
 		value, err := operation(&executor)
-		return sessionruntime.Result[T]{Value: value, Err: err}
+		return async.Result[T]{Value: value, Err: err}
 	})
 	select {
 	case <-task.Done():

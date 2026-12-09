@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -139,15 +140,15 @@ func TestStoppedActorIsReplacedWithoutLateCompletionRemovingReplacement(t *testi
 	desired := reconcileTestTarget("sh")
 	desiredTargets := TargetMap([]sessiontypes.RelaySessionTarget{desired})
 	actors := map[string]ActorRegistration{}
-	tasks := NewJoinSet[string]()
-	commands, commandsRx := NewMpsc[ActorCommand](1)
+	tasks := async.NewJoinSet[string]()
+	commands, commandsRx := async.NewMpsc[ActorCommand](1)
 	commandsRx.Close()
-	releases := core.NewUnbounded[ReturnedConnection]()
-	retirement, _ := NewWatch(false)
-	_, view := NewWatch(client.ManagedSessionView{})
+	releases := async.NewUnbounded[ReturnedConnection]()
+	retirement, _ := async.NewWatch(false)
+	_, view := async.NewWatch(client.ManagedSessionView{})
 	oldAbort := tasks.Spawn(ctx, func(context.Context) string { return "session-1" })
 	oldTaskID := oldAbort.ID()
-	workerRecovery, _ := NewWatch(desired.WorkerRecovery)
+	workerRecovery, _ := async.NewWatch(desired.WorkerRecovery)
 	registered := desired
 	actors["session-1"] = ActorRegistration{
 		Target:         &registered,
@@ -180,7 +181,7 @@ func TestStoppedActorIsReplacedWithoutLateCompletionRemovingReplacement(t *testi
 
 // relayJobProbe is a RelayConnectionJob that reports how it ended.
 type relayJobProbe struct {
-	reply *OneshotSender[error]
+	reply *async.OneshotSender[error]
 	wake  bool
 }
 
@@ -190,8 +191,8 @@ func (j *relayJobProbe) Run(context.Context, *RelayClient) { j.reply.Send(nil) }
 
 func (j *relayJobProbe) Refuse(err error) { j.reply.Send(err) }
 
-func newRelayJobProbe(wake bool) (RelayConnectionJob, *OneshotReceiver[error]) {
-	reply, response := NewOneshot[error]()
+func newRelayJobProbe(wake bool) (RelayConnectionJob, *async.OneshotReceiver[error]) {
+	reply, response := async.NewOneshot[error]()
 	return &relayJobProbe{reply: reply, wake: wake}, response
 }
 
@@ -199,7 +200,7 @@ func newRelayJobProbe(wake bool) (RelayConnectionJob, *OneshotReceiver[error]) {
 func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	wantDeferred := func(response *OneshotReceiver[error], which string) {
+	wantDeferred := func(response *async.OneshotReceiver[error], which string) {
 		t.Helper()
 		err, recvErr := response.Recv(context.Background())
 		if recvErr != nil {
@@ -217,27 +218,27 @@ func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
 	}
 
 	t.Run("local", func(t *testing.T) {
-		commands, receiver := NewMpsc[ActorCommand](1)
+		commands, receiver := async.NewMpsc[ActorCommand](1)
 		job, result := newRelayJobProbe(true)
 		if err := commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
 			t.Fatal(err)
 		}
 		target := reconcileTestTarget("sh")
-		_, recovery := NewWatch(target.WorkerRecovery)
-		_, retirement := NewWatch(false)
-		viewTx, _ := NewWatch(client.ManagedSessionView{})
+		_, recovery := async.NewWatch(target.WorkerRecovery)
+		_, retirement := async.NewWatch(false)
+		viewTx, _ := async.NewWatch(client.ManagedSessionView{})
 		updates, _ := CoalescedUpdateChannel()
-		RunSessionActor(cancelled, target, receiver, core.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
+		RunSessionActor(cancelled, target, receiver, async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
 		wantDeferred(result, "local")
 	})
 
 	t.Run("remote", func(t *testing.T) {
-		commands, receiver := NewMpsc[ActorCommand](1)
+		commands, receiver := async.NewMpsc[ActorCommand](1)
 		job, result := newRelayJobProbe(true)
 		if err := commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
 			t.Fatal(err)
 		}
-		requests, _ := NewMpsc[RemoteSessionRequest](1)
+		requests, _ := async.NewMpsc[RemoteSessionRequest](1)
 		RunRemoteSessionActor(cancelled, "session-1", receiver, requests)
 		wantDeferred(result, "remote")
 	})

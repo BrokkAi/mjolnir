@@ -19,11 +19,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // smRunInIsolatedChild runs the test alone, in a child of this binary with
@@ -56,10 +58,10 @@ func smFailIfTheActorStalls(t *testing.T, reason string) {
 
 // smActorChannels are the ends a test holds on a running session actor.
 type smActorChannels struct {
-	commands   MpscSender[ActorCommand]
-	releases   *core.Unbounded[ReturnedConnection]
-	retirement *WatchSender[bool]
-	view       *WatchReceiver[client.ManagedSessionView]
+	commands   async.MpscSender[ActorCommand]
+	releases   *async.Unbounded[ReturnedConnection]
+	retirement *async.WatchSender[bool]
+	view       *async.WatchReceiver[client.ManagedSessionView]
 	updates    *SessionManagerUpdates
 	sender     CoalescedUpdateSender
 	// done is closed when the actor has returned.
@@ -70,12 +72,12 @@ type smActorChannels struct {
 // target on fresh channels, with a recovery watch holding the target's plan.
 func smStartActor(t *testing.T, target sessiontypes.RelaySessionTarget) *smActorChannels {
 	t.Helper()
-	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	retirementTx, retirementRx := NewWatch(false)
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	retirementTx, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updatesTx, updatesRx := CoalescedUpdateChannel()
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan struct{})
@@ -110,9 +112,9 @@ func smNewCommandID(t *testing.T, prefix string) string {
 }
 
 // smSubmit queues a submission on the actor and returns its reply.
-func smSubmit(t *testing.T, commands MpscSender[ActorCommand], command core.RelayCommand) *OneshotReceiver[SubmitReply] {
+func smSubmit(t *testing.T, commands async.MpscSender[ActorCommand], command core.RelayCommand) *async.OneshotReceiver[SubmitReply] {
 	t.Helper()
-	reply, response := NewOneshot[SubmitReply]()
+	reply, response := async.NewOneshot[SubmitReply]()
 	err := commands.Send(context.Background(), ActorCommandSubmit{
 		QueuedAt:  time.Now(),
 		CommandID: smNewCommandID(t, "prompt"),
@@ -312,7 +314,7 @@ func smLeaseALiveActor(t *testing.T) (*smLeasedActor, uint64, *StandaloneSession
 	RegisterLeasedRelaySession()
 	relayRoot := t.TempDir()
 	actor := smStartActor(t, LeasedRelayTarget(relayRoot))
-	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	err := actor.commands.Send(context.Background(), ActorCommandLease{
 		Returns:   actor.releases,
 		Admission: store.RelayAdmission(core.LeasedRelaySession),
@@ -342,9 +344,9 @@ func smReturn(t *testing.T, actor *smLeasedActor, leaseID uint64, connection *St
 }
 
 // smLease asks the actor for a normal lease on the test's own return channel.
-func smLease(t *testing.T, actor *smLeasedActor) *OneshotReceiver[Result[*ManagedSessionLease]] {
+func smLease(t *testing.T, actor *smLeasedActor) *async.OneshotReceiver[async.Result[*ManagedSessionLease]] {
 	t.Helper()
-	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	err := actor.commands.TrySend(ActorCommandLease{
 		Returns:   actor.releases,
 		Admission: store.RelayAdmission(core.LeasedRelaySession),
@@ -460,7 +462,7 @@ func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
 	smReturn(t, actor, leaseID, connection)
 	abandoned := smLease(t, actor)
 	abandoned.Drop()
-	syncReply, syncResponse := NewOneshot[error]()
+	syncReply, syncResponse := async.NewOneshot[error]()
 	if err := actor.commands.TrySend(ActorCommandSync{Reply: syncReply}); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +475,7 @@ func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
 	// Also cancel after the actor has sent a successful grant but before the
 	// receiver consumes it. A lease that nobody takes returns itself.
 	granted := smLease(t, actor)
-	syncReply, synced := NewOneshot[error]()
+	syncReply, synced := async.NewOneshot[error]()
 	if err := actor.commands.Send(context.Background(), ActorCommandSync{Reply: syncReply}); err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +484,7 @@ func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
 	}
 	lease := smMustRecv(t, granted, time.Second, "the grant").Value
 	lease.Close()
-	syncReply, synced = NewOneshot[error]()
+	syncReply, synced = async.NewOneshot[error]()
 	if err := actor.commands.Send(context.Background(), ActorCommandSync{Reply: syncReply}); err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +503,7 @@ func TestFullLeasedQueueRefusesExcessAndStillProcessesRelease(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	actor, leaseID, connection := smLeaseALiveActor(t)
-	var pending []*OneshotReceiver[SubmitReply]
+	var pending []*async.OneshotReceiver[SubmitReply]
 	for range 33 {
 		pending = append(pending, smSubmit(t, actor.commands, core.RelayCommandCancel{}))
 	}
@@ -533,7 +535,7 @@ func TestFullLeasedQueueRefusesExcessAndStillProcessesRelease(t *testing.T) {
 
 // smSubmitADeferredPrompt submits a prompt to a leased actor, which must hold
 // it rather than answer.
-func smSubmitADeferredPrompt(t *testing.T, actor *smLeasedActor) *OneshotReceiver[SubmitReply] {
+func smSubmitADeferredPrompt(t *testing.T, actor *smLeasedActor) *async.OneshotReceiver[SubmitReply] {
 	t.Helper()
 	response := smSubmit(t, actor.commands, smPrompt("hello"))
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -728,7 +730,7 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	})
 	table := manager.SessionCPU.Borrow()
 	got, _ := table.Get(core.LeasedRelaySession)
-	if want := (client.SessionCpuView{State: client.SessionCpuViewMeasured, Usage: usage}); got != want {
+	if want := (wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: usage}); got != want {
 		t.Fatalf("cpu = %+v, want %+v", got, want)
 	}
 	manager.Targets.SendReplace(nil)

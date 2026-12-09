@@ -22,9 +22,9 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // A cold Codex app-server start can be slow on busy machines. The client is
@@ -59,7 +59,7 @@ func (CodexUsageStatusUnavailable) isCodexUsageStatus() {}
 
 type CodexUsageReport struct {
 	MonthlyPriceUsd *uint32
-	PaidCredits     *client.PaidCredits
+	PaidCredits     *wiretypes.PaidCredits
 	BankedResets    *uint64
 	Primary         *CodexUsageWindow
 	Secondary       *CodexUsageWindow
@@ -754,7 +754,7 @@ func accountIdentityHashAt(value any, harness core.HarnessKind, paths ...string)
 		if strings.TrimSpace(id) == "" {
 			return nil
 		}
-		hash := client.HashAccountIdentity(harness, id)
+		hash := wiretypes.HashAccountIdentity(harness, id)
 		return &hash
 	}
 	return nil
@@ -843,20 +843,20 @@ func planMonthlyPrice(plan string) (uint32, bool) {
 	return 0, false
 }
 
-func parseCodexPaidCredits(value any) *client.PaidCredits {
+func parseCodexPaidCredits(value any) *wiretypes.PaidCredits {
 	if unlimited, ok := jvBool(jvGet(value, "unlimited")); ok && unlimited {
-		return &client.PaidCredits{Kind: client.PaidCreditsUnlimited}
+		return &wiretypes.PaidCredits{Kind: wiretypes.PaidCreditsUnlimited}
 	}
 	hasCredits, ok := jvBool(jvGet(value, "hasCredits"))
 	if !ok {
 		return nil
 	}
 	if !hasCredits {
-		return client.NewPaidCreditsLimited(0.0)
+		return wiretypes.NewPaidCreditsLimited(0.0)
 	}
 	balance, ok := jvGet(value, "balance")
 	if !ok || balance == nil {
-		return &client.PaidCredits{Kind: client.PaidCreditsAvailable}
+		return &wiretypes.PaidCredits{Kind: wiretypes.PaidCreditsAvailable}
 	}
 	text, ok := balance.(string)
 	if !ok {
@@ -866,7 +866,7 @@ func parseCodexPaidCredits(value any) *client.PaidCredits {
 	if !ok {
 		return nil
 	}
-	return client.NewPaidCreditsLimited(amount)
+	return wiretypes.NewPaidCreditsLimited(amount)
 }
 
 // codexParseF64 is Rust's `str::parse::<f64>`: decimal digits with an

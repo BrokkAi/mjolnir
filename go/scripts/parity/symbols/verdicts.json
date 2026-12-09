@@ -4362,12 +4362,12 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/client/runtime_feed.go:1153 LaunchRecencyOf",
+      "go_location": "go/internal/wiretypes/runtime_feed.go:1153 LaunchRecencyOf",
       "evidence": {
         "rust_hash": "e24254d91122d037142884c5d02d80a7084ee3bafe36816d824b8e022d91d32b",
         "rust_count": 1,
         "go": {
-          "file": "go/internal/client/runtime_feed.go",
+          "file": "go/internal/wiretypes/runtime_feed.go",
           "name": "LaunchRecencyOf",
           "owner": "",
           "hash": "f6c3a58936c74f6d589eb6934df7c4d45a7c1f7cebd4202ac987f4d2cd8d2de9",
@@ -5231,7 +5231,7 @@
           "file": "go/internal/accounts/codex_usage.go",
           "name": "parseCodexPaidCredits",
           "owner": "",
-          "hash": "0fe6058935c5016781b88e07ac4f3ae0a309da1e1c8fa3caa31aa53b027bd222",
+          "hash": "c7713c34efe072790b8c6016aaad4edc11d285cfb5625bd0ff5c10e390f92d47",
           "lines": 25
         }
       }
@@ -5389,7 +5389,7 @@
           "file": "go/internal/accounts/minimax_usage.go",
           "name": "parseMinimaxWindows",
           "owner": "",
-          "hash": "c687fa6b58f3e11bd2d9a8f6f9bf1d1f5809fafae3eb401c738fcb6ec4f7e4dc",
+          "hash": "690e7289e960b7fe0d1df924c7bf9bdedfc5cddea4edab1c7fa614dd688643a4",
           "lines": 72
         }
       }
@@ -5571,7 +5571,7 @@
           "file": "go/internal/accounts/quota_telemetry.go",
           "name": "QuotaUsageProfileFor",
           "owner": "",
-          "hash": "9e8ad9e8462ff706e671285a3bd87f9c79ddcb01dc4057fee9cc488ff14cfff3",
+          "hash": "31b359a20e5b57934b34ffbaaeae4534d3a57696f708567d473223dd38477313",
           "lines": 22
         }
       }
@@ -5641,7 +5641,7 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/mjimport/claude_compaction.go:554 ResolveClaudePrintCompactionBackend",
+      "go_location": "go/internal/mjimport/claude_compaction.go:555 ResolveClaudePrintCompactionBackend",
       "evidence": {
         "rust_hash": "97452490461bfdf5962b8315a38b0999a158bce8461e8e49c07d4e7a2ae7203e",
         "rust_count": 1,
@@ -5649,7 +5649,7 @@
           "file": "go/internal/mjimport/claude_compaction.go",
           "name": "ResolveClaudePrintCompactionBackend",
           "owner": "",
-          "hash": "230987f382d10c53d141d17cc94245b73a96e0c3a392217520640eab5f612ee5",
+          "hash": "b638053231723dc5074ae3e4fd8206a55d2efdf2b88b29f3843a50a047692a77",
           "lines": 78
         }
       }
@@ -7976,7 +7976,7 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/tui/session_view.go:211 deriveCpuRollups",
+      "go_location": "go/internal/tui/session_view.go:212 deriveCpuRollups",
       "evidence": {
         "rust_hash": "fdef8330c4dd185db3e11847eb84812ad0c700bf7bd5594e588ccf52eebbb821",
         "rust_count": 1,
@@ -7984,7 +7984,7 @@
           "file": "go/internal/tui/session_view.go",
           "name": "deriveCpuRollups",
           "owner": "",
-          "hash": "7da6506a963caeb2ccc4bde1e439d923b53c48cec34c1cdb9177b4f8bdbf4435",
+          "hash": "edf37f8fc30f947e9c45b155737c4b31104f893065001fb339705a0aa6a75790",
           "lines": 99
         }
       }
@@ -8818,7 +8818,7 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/cli/main.go:2753 runDaemonCommand",
+      "go_location": "go/internal/cli/main.go:2755 runDaemonCommand",
       "evidence": {
         "rust_hash": "15e6286931172b486a04c5c475901259a14e8a49b6ea14ddba0711c2c94dbfdc",
         "rust_count": 1,
@@ -8826,7 +8826,7 @@
           "file": "go/internal/cli/main.go",
           "name": "runDaemonCommand",
           "owner": "",
-          "hash": "5728d6f18899e822fb2e02c1d01c6f7cb97ef417b1114e8d5cff6f0f689e36b9",
+          "hash": "7b6a85ce9205207dddfaf4f8a3a5ee01230c03aa72b9a136ff68cb93d1269727",
           "lines": 204
         }
       }

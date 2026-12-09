@@ -23,8 +23,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // claudeCLIUsage is captured verbatim from
@@ -487,9 +487,9 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if report.FiveHour.RemainingPercent != 0 {
 			t.Fatalf("five hour = %#v", report.FiveHour)
 		}
-		var expected *client.PaidCredits
+		var expected *wiretypes.PaidCredits
 		if paid.expected != nil {
-			expected = client.NewPaidCreditsLimited(*paid.expected)
+			expected = wiretypes.NewPaidCreditsLimited(*paid.expected)
 		}
 		if !reflect.DeepEqual(report.PaidCredits, expected) {
 			t.Fatalf("%+v: paid credits = %#v", paid, report.PaidCredits)
@@ -498,7 +498,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		// is present exactly when the wallet read happened.
 		var expectedHash *string
 		if paid.enabled {
-			hash := client.HashAccountIdentity(core.HarnessKindClaude, "test-org")
+			hash := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "test-org")
 			expectedHash = &hash
 		}
 		if !reflect.DeepEqual(report.AccountIdentityHash, expectedHash) {
@@ -544,7 +544,7 @@ func TestAccountIdentityPrefersTheAccountUUIDAndNeverStoresItRaw(t *testing.T) {
 		t.Fatal("the profile answer identifies the account")
 	}
 	hash := *report.AccountIdentityHash
-	if want := client.HashAccountIdentity(core.HarnessKindClaude, "acct-uuid-1"); hash != want {
+	if want := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "acct-uuid-1"); hash != want {
 		t.Fatalf("hash = %s, want %s", hash, want)
 	}
 	if strings.Contains(hash, "acct-uuid-1") || strings.Contains(hash, "owner@example.com") {

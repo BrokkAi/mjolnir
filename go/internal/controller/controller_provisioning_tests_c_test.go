@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -277,7 +278,7 @@ func (r *startSlotRecorder) recorded() []stageEvent {
 // that finds a free slot reports nothing.
 func TestWaitingForAContainerStartSlotIsItsOwnStageUntilAdmission(t *testing.T) {
 	ctx := t.Context()
-	gate := NewSemaphore(1)
+	gate := async.NewSemaphore(1)
 	free := newStartSlotRecorder()
 	permit, err := admitContainerStart(ctx, gate, free)
 	if err != nil {

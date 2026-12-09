@@ -16,8 +16,8 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/spf13/cobra"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // uiArgs are the arguments of `mj ui`.
@@ -138,30 +138,30 @@ const (
 // ui sends the request to every attached dashboard and says how many took
 // it.
 func ui(ctx context.Context, args uiArgs) error {
-	var action client.UiAction
+	var action wiretypes.UiAction
 	switch command := args.command.(type) {
 	case uiCommandPane:
-		pane := map[paneArg]client.UiPane{
-			paneArgSessions: client.UiPaneSessions,
-			paneArgTargets:  client.UiPaneTargets,
-			paneArgProfiles: client.UiPaneProfiles,
+		pane := map[paneArg]wiretypes.UiPane{
+			paneArgSessions: wiretypes.UiPaneSessions,
+			paneArgTargets:  wiretypes.UiPaneTargets,
+			paneArgProfiles: wiretypes.UiPaneProfiles,
 		}[command.pane]
 		size := map[sizeArg]core.PaneSize{
 			sizeArgMinimized: core.PaneSizeMinimized,
 			sizeArgStandard:  core.PaneSizeStandard,
 			sizeArgMaximized: core.PaneSizeMaximized,
 		}[command.size]
-		action = client.UiActionPaneSize{Pane: pane, Size: size}
+		action = wiretypes.UiActionPaneSize{Pane: pane, Size: size}
 	case uiCommandShow:
-		placement := client.SessionPlacementMain
+		placement := wiretypes.SessionPlacementMain
 		if command.right {
-			placement = client.SessionPlacementRight
+			placement = wiretypes.SessionPlacementRight
 		} else if command.below {
-			placement = client.SessionPlacementBelow
+			placement = wiretypes.SessionPlacementBelow
 		}
-		action = client.UiActionShowSession{SessionID: command.session, Placement: placement}
+		action = wiretypes.UiActionShowSession{SessionID: command.session, Placement: placement}
 	case uiCommandSettings:
-		edits := make([]client.SettingEdit, 0, len(command.edits))
+		edits := make([]wiretypes.SettingEdit, 0, len(command.edits))
 		for _, text := range command.edits {
 			edit, err := settingEdit(text)
 			if err != nil {
@@ -169,10 +169,10 @@ func ui(ctx context.Context, args uiArgs) error {
 			}
 			edits = append(edits, edit)
 		}
-		action = client.UiActionStageSettings{Edits: edits}
+		action = wiretypes.UiActionStageSettings{Edits: edits}
 	}
 	staged := -1
-	if stage, ok := action.(client.UiActionStageSettings); ok {
+	if stage, ok := action.(wiretypes.UiActionStageSettings); ok {
 		staged = len(stage.Edits)
 	}
 	from, err := callingSession()
@@ -183,7 +183,7 @@ func ui(ctx context.Context, args uiArgs) error {
 	if err != nil {
 		return err
 	}
-	receipt, err := api.requestUI(ctx, &client.UiRequestBody{FromSessionID: from, Action: action})
+	receipt, err := api.requestUI(ctx, &wiretypes.UiRequestBody{FromSessionID: from, Action: action})
 	if err != nil {
 		return err
 	}
@@ -212,15 +212,15 @@ func ui(ctx context.Context, args uiArgs) error {
 }
 
 // settingEdit is `notify.bell=false` as a staged edit.
-func settingEdit(text string) (client.SettingEdit, error) {
+func settingEdit(text string) (wiretypes.SettingEdit, error) {
 	path, value, ok := strings.Cut(text, "=")
 	if !ok {
-		return client.SettingEdit{}, fmt.Errorf("%s is not PATH=VALUE, for example notify.bell=false", core.RustDebugString(text))
+		return wiretypes.SettingEdit{}, fmt.Errorf("%s is not PATH=VALUE, for example notify.bell=false", core.RustDebugString(text))
 	}
 	segments := strings.Split(strings.TrimSpace(path), ".")
 	for _, segment := range segments {
 		if segment == "" {
-			return client.SettingEdit{}, fmt.Errorf("%s names an empty setting path", core.RustDebugString(text))
+			return wiretypes.SettingEdit{}, fmt.Errorf("%s names an empty setting path", core.RustDebugString(text))
 		}
 	}
 	// A value that reads as JSON is that value, as serde_json reads and
@@ -231,7 +231,7 @@ func settingEdit(text string) (client.SettingEdit, error) {
 	}
 	encoded, err := jsonvalue.Marshal(parsed)
 	if err != nil {
-		return client.SettingEdit{}, err
+		return wiretypes.SettingEdit{}, err
 	}
-	return client.SettingEdit{Path: segments, Value: encoded}, nil
+	return wiretypes.SettingEdit{Path: segments, Value: encoded}, nil
 }

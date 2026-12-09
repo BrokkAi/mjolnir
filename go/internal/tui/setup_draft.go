@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func incompleteSubagentNotice(task string, index int) string {
@@ -482,7 +483,7 @@ func (d *SetupDialog) acceptsStagedEdits() bool {
 // stageEdits stages edits made on the person's behalf (`mj ui settings`)
 // through the shared settings model, all or none, and returns their page
 // paths.
-func (d *SetupDialog) stageEdits(edits []client.SettingEdit) ([][]string, error) {
+func (d *SetupDialog) stageEdits(edits []wiretypes.SettingEdit) ([][]string, error) {
 	paths, err := client.StageAll(&d.draft, edits)
 	if err != nil {
 		return nil, err

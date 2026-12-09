@@ -25,8 +25,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -1249,7 +1249,7 @@ func awaitSessionRecord(ctx context.Context, state *serverState, sessionID strin
 		select {
 		case <-snapshotRx.ChangedReady():
 			if err := snapshotRx.Changed(ctx); err != nil {
-				if errors.Is(err, sessionruntime.ErrChannelClosed) {
+				if errors.Is(err, async.ErrChannelClosed) {
 					// The publisher is gone: nothing more will arrive.
 					return ApiSession{}, apiFailureShutdown(state)
 				}

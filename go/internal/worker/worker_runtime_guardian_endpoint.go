@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -47,14 +48,14 @@ type GuardianEndpoint struct {
 	permits int
 	// changes counts the queue's changes (Rust a watch of u64). Created on
 	// first use under mu.
-	changes *core.Watch[uint64]
+	changes *async.WatchCell[uint64]
 }
 
 // changesWatch is the change counter, created on first use. The caller
 // holds e.mu.
-func (e *GuardianEndpoint) changesWatch() *core.Watch[uint64] {
+func (e *GuardianEndpoint) changesWatch() *async.WatchCell[uint64] {
 	if e.changes == nil {
-		e.changes = core.NewWatch[uint64](0)
+		e.changes = async.NewWatchCell[uint64](0)
 	}
 	return e.changes
 }
@@ -67,7 +68,7 @@ func (e *GuardianEndpoint) pendingCount() int {
 }
 
 // Changes is the queue's change counter.
-func (e *GuardianEndpoint) Changes() *core.Watch[uint64] {
+func (e *GuardianEndpoint) Changes() *async.WatchCell[uint64] {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.changesWatch()

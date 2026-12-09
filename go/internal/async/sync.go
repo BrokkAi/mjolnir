@@ -1,16 +1,4 @@
-// Go support for the Rust lock and notification idioms mj-controller uses
-// (std and tokio `Mutex`/`RwLock` that own their data, tokio `Notify` and
-// `Semaphore`). It has no Rust counterpart: the declared files use these types
-// where the Rust source names the std or tokio ones, so every body agent reads
-// the same semantics. Channels, one-shots, watches, join sets and join
-// handles come from `sessionruntime` and `core` (see its runtime_support.go).
-//
-// Ownership rules the bodies follow (AGENTS.md "Concurrency"): one goroutine
-// owns each piece of state and everything else asks it; no state is shared
-// through locks except the explicit `Arc<Mutex<..>>` fields of the Rust source,
-// which become a Mutex[T] holding the data they guard.
-
-package controller
+package async
 
 import (
 	"context"

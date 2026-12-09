@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -70,7 +71,7 @@ func reconcileProfile(ctx context.Context, syncTargets []core.CredentialSyncTarg
 	var login []core.CredentialSyncOutcome
 	type cycle struct {
 		sessionID string
-		result    Result[*SessionSync]
+		result    async.Result[*SessionSync]
 	}
 	var cycles []cycle
 	var panicked any
@@ -3141,7 +3142,7 @@ func (s *SessionSteps) tracked() int {
 
 // renewalTasksWithTask is a RenewalTasks holding a task standing in for the
 // session's renewal, as one that had been started for target.
-func renewalTasksWithTask(target *core.CredentialSyncTarget, handle *core.JoinHandle[struct{}], cancel context.CancelFunc, wakes *core.Unbounded[RenewalWake]) *RenewalTasks {
+func renewalTasksWithTask(target *core.CredentialSyncTarget, handle *core.JoinHandle[struct{}], cancel context.CancelFunc, wakes *async.Unbounded[RenewalWake]) *RenewalTasks {
 	return &RenewalTasks{tasks: map[string]*renewalTask{
 		target.SessionID: {target: *target, handle: handle, cancel: cancel, wakes: wakes},
 	}}
@@ -3343,7 +3344,7 @@ func TestAStoppedRenewalsJobIsDroppedIfQueuedAndFinishesIfRunning(t *testing.T) 
 	// The job, if it ran, would withdraw these.
 	mustWrite(t, filepath.Join(root, "aws"), "host credentials")
 	var steps SessionSteps
-	queue := func() (*CredentialSyncJob, *OneshotReceiver[Result[SessionSync]], *QueuedJob) {
+	queue := func() (*CredentialSyncJob, *async.OneshotReceiver[async.Result[SessionSync]], *QueuedJob) {
 		t.Helper()
 		work := SyncWorkAws{Aws: AwsSyncUnavailable{Error: "no credentials", ScopedRequired: true}}
 		turn, err := steps.Enter(ctx, session)
@@ -3479,14 +3480,14 @@ func TestObsoleteCredentialsAreWithdrawnBeforeAStuckMintAndTheStepSaysSo(t *test
 	// role was configured.
 	mustWrite(t, filepath.Join(root, "aws"), `{"Version":1,"AccessKeyId":"AKIA"}`)
 	target := AwsSyncSessionNamed(home, root, token, cli, "obsolete", nil)
-	results := core.NewUnbounded[core.CredentialSyncResult]()
+	results := async.NewUnbounded[core.CredentialSyncResult]()
 	env := RenewalEnv{
 		Relays:   SessionRelaysDirect{},
 		Installs: &SessionSteps{},
 		Results:  results,
 		Retry:    100 * time.Millisecond,
 	}
-	wakes := core.NewUnbounded[RenewalWake]()
+	wakes := async.NewUnbounded[RenewalWake]()
 	renewalCtx, stopRenewal := context.WithCancel(context.Background())
 	renewalDone := make(chan struct{})
 	go func() {
@@ -3827,7 +3828,7 @@ func TestARenewalTaskThatPanicsIsReportedAndReplacedAtTheNextSync(t *testing.T) 
 		t.Fatal(err)
 	}
 	target := AwsSyncSessionNamed(home, root, token, cli, "panicking", nil)
-	results := core.NewUnbounded[core.CredentialSyncResult]()
+	results := async.NewUnbounded[core.CredentialSyncResult]()
 	env := RenewalEnv{
 		Relays:   SessionRelaysDirect{},
 		Installs: &SessionSteps{},
@@ -3836,7 +3837,7 @@ func TestARenewalTaskThatPanicsIsReportedAndReplacedAtTheNextSync(t *testing.T) 
 	}
 	// The session's task, which dies as soon as it runs and drops what it
 	// listened on.
-	wakes := core.NewUnbounded[RenewalWake]()
+	wakes := async.NewUnbounded[RenewalWake]()
 	dying := core.Spawn(func() struct{} {
 		defer wakes.Close()
 		panic("renewal task panicked on purpose")
@@ -5983,7 +5984,7 @@ func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.
 			client := duplexRelayClient(controller, SessionID)
 			cancelled, cancelWork := context.WithCancel(context.Background())
 			defer cancelWork()
-			progress, messages := NewWatch[*[]string](nil)
+			progress, messages := async.NewWatch[*[]string](nil)
 			client.SetAdoptionWaitProgress(progress)
 			release := make(chan struct{})
 			peer := make(chan error, 1)
@@ -7017,7 +7018,7 @@ for line in sys.stdin:
 	if err := client.CacheAttachments(ctx, []core.AttachmentRef{recoveredImage}, []core.FileAttachmentRef{recoveredFile}); err != nil {
 		t.Fatal(err)
 	}
-	progress, observed := NewWatch[*[]string](nil)
+	progress, observed := async.NewWatch[*[]string](nil)
 	client.SetAdoptionWaitProgress(progress)
 	_, err = client.LiveSessionBaseline(ctx)
 	if err == nil {
@@ -7373,7 +7374,7 @@ func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"primary", "broken"} {
 		repositories = append(repositories, core.SyncRepository{ID: id, Checkout: id, Primary: id == "primary"})
 	}
-	projection := core.NewUnbounded[ProjectionRequest]()
+	projection := async.NewUnbounded[ProjectionRequest]()
 	responder := make(chan struct{})
 	go func() {
 		defer close(responder)

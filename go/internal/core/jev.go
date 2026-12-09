@@ -27,6 +27,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // RequestBody is the body of a Jev classification request: the one place
@@ -125,12 +127,12 @@ type RateLimit struct {
 // succeeds. jevRateLimitDecision serializes ObserveResponse, its only writer,
 // so each observation reads and replaces the value in one decision.
 var (
-	jevRateLimit         = NewWatch[*RateLimit](nil)
+	jevRateLimit         = async.NewWatchCell[*RateLimit](nil)
 	jevRateLimitDecision sync.Mutex
 )
 
 // RateLimitChanges is the current rate limit and its changes.
-func RateLimitChanges() *Watch[*RateLimit] { return jevRateLimit }
+func RateLimitChanges() *async.WatchCell[*RateLimit] { return jevRateLimit }
 
 // CurrentRateLimit is the rate limit still in force, if any.
 func CurrentRateLimit() (RateLimitKind, bool) {

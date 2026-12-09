@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -25,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // delegationTestsModule is `module_path!()` of the tests below.
@@ -235,8 +237,8 @@ func (delegationTestExports) DismissStartupStatus(context.Context, string, *stri
 	return nil
 }
 func (delegationTestExports) CancelStartup(context.Context, string) error { return nil }
-func (delegationTestExports) RuntimeProjection() (client.RuntimeProjection, bool, error) {
-	return client.RuntimeProjection{}, false, nil
+func (delegationTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	return wiretypes.RuntimeProjection{}, false, nil
 }
 func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
 
@@ -1524,7 +1526,7 @@ func (m *testRemoteManager) nextSubmit() pendingSubmission {
 type pendingSubmission struct {
 	sessionID string
 	commandID string
-	reply     *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply]
+	reply     *async.OneshotSender[sessionruntime.ClientSubmitReply]
 }
 
 // Control: nothing alive, nothing to wait for; and a parent that is no

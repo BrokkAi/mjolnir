@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -23,7 +24,7 @@ import (
 // Every publication goes through this host, so this is where an in-flight
 // close is ordered before the new open: the caller waits for the close to
 // finish and for `SetReviewOpen { open: true }` to commit.
-func (s *HostState) ConfirmReviewOpen(sessionID string, reply *sessionruntime.OneshotSender[struct{}]) {
+func (s *HostState) ConfirmReviewOpen(sessionID string, reply *async.OneshotSender[struct{}]) {
 	desired := s.DesiredReviewOpen(sessionID)
 	sync, held := s.ReviewOpen[sessionID]
 	if !held {
@@ -144,9 +145,9 @@ func (s *HostState) Observe(sessionID string, snapshot *core.MaterializedSession
 	}
 }
 
-func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase bool, reply PushReply) {
+func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase bool, reply *async.OneshotSender[async.Result[any]]) {
 	if sessionruntime.MoveOwnsSession(sessionID) {
-		reply.Send(Result[any]{Err: StartRefusal("session is moving")})
+		reply.Send(async.Result[any]{Err: StartRefusal("session is moving")})
 		return
 	}
 	config := s.Config(sessionID)
@@ -166,7 +167,7 @@ func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase b
 		s.NextEpoch++
 	}
 	request := s.NextEpoch
-	cancel := NewCancellationToken()
+	cancel := async.NewCancellationToken()
 	s.Preparations[request] = &Preparation{
 		SessionID:      sessionID,
 		Scope:          scope,
@@ -182,7 +183,7 @@ func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase b
 // SpawnPreparation prepares the review that request asked for: captures its
 // change and chooses its reviewers, then tells the host, which decides whether
 // it may open.
-func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope ReviewScope, defaultBase bool, cancel *CancellationToken, config core.ReviewConfig) {
+func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope ReviewScope, defaultBase bool, cancel *async.CancellationToken, config core.ReviewConfig) {
 	control := s.Control
 	environment := s.Environment
 	events := s.Events
@@ -199,9 +200,9 @@ func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope Rev
 		stopOnHostEnd := context.AfterFunc(hostCtx, stop)
 		defer stopOnHostEnd()
 		prepared, err := Prepare(ctx, control, environment, sessionID, config, stages, scope, defaultBase)
-		result := Result[Prepared]{Value: prepared, Err: err}
+		result := async.Result[Prepared]{Value: prepared, Err: err}
 		if err != nil && cancel.IsCancelled() {
-			result = Result[Prepared]{Err: StartRefusal(stages.Cancelled())}
+			result = async.Result[Prepared]{Err: StartRefusal(stages.Cancelled())}
 		}
 		outcome := "prepared"
 		if result.Err != nil {

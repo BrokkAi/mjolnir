@@ -18,8 +18,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -96,22 +96,22 @@ type capacityProbeResult struct {
 
 type pendingCapacityProbe struct {
 	target core.DeploymentCapacityTarget
-	finish *sessionruntime.OneshotSender[capacityProbeResult]
+	finish *async.OneshotSender[capacityProbeResult]
 }
 
 type capacityPollerFixture struct {
 	t        *testing.T
-	targets  *sessionruntime.WatchSender[capacityProbeSet]
-	triggers sessionruntime.MpscSender[struct{}]
-	updates  *sessionruntime.MpscReceiver[capacityPollUpdate]
-	started  *core.Unbounded[pendingCapacityProbe]
+	targets  *async.WatchSender[capacityProbeSet]
+	triggers async.MpscSender[struct{}]
+	updates  *async.MpscReceiver[capacityPollUpdate]
+	started  *async.Unbounded[pendingCapacityProbe]
 }
 
 func newCapacityPollerFixture(t *testing.T) *capacityPollerFixture {
 	t.Helper()
-	started := core.NewUnbounded[pendingCapacityProbe]()
+	started := async.NewUnbounded[pendingCapacityProbe]()
 	targets, triggers, updates := spawnCapacityPollerWith(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
-		finish, result := sessionruntime.NewOneshot[capacityProbeResult]()
+		finish, result := async.NewOneshot[capacityProbeResult]()
 		// A probe the poller drops (aborts) drops its receiver.
 		defer result.Drop()
 		if err := started.Send(pendingCapacityProbe{target: target, finish: finish}); err != nil {
@@ -505,7 +505,7 @@ func TestCapacityTimeoutRetainsBlockingSampleUntilItExits(t *testing.T) {
 		started := make(chan struct{})
 		finish := make(chan struct{})
 		defer close(finish)
-		sample := core.Spawn(func() sessionruntime.Result[core.DeploymentCapacityUsage] {
+		sample := core.Spawn(func() async.Result[core.DeploymentCapacityUsage] {
 			usage, err := collectLocalCapacityWith(context.Background(), func() (core.DeploymentCapacityUsage, error) {
 				close(started)
 				// Closing finish on a test failure also releases this goroutine.
@@ -521,7 +521,7 @@ func TestCapacityTimeoutRetainsBlockingSampleUntilItExits(t *testing.T) {
 					Storage:          []core.HostStorageSample{},
 				}, nil
 			})
-			return sessionruntime.Result[core.DeploymentCapacityUsage]{Value: usage, Err: err}
+			return async.Result[core.DeploymentCapacityUsage]{Value: usage, Err: err}
 		})
 		<-started
 		time.Sleep(resourcePollTimeout + time.Second)

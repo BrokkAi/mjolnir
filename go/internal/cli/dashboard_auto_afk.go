@@ -13,9 +13,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 const (
@@ -71,7 +71,7 @@ func (t *daemonActivityTransport) report(ctx context.Context, generation uint64)
 // produces one trailing report rather than a queue of per-event tasks.
 type autoAfkReporter struct {
 	// signal is the watch sender; nil once shutdown dropped it.
-	signal *sessionruntime.WatchSender[activitySignal]
+	signal *async.WatchSender[activitySignal]
 	// errors is the receiving end of Rust's mpsc::channel(1).
 	errors chan string
 	task   *core.JoinHandle[struct{}]
@@ -82,7 +82,7 @@ type autoAfkReporter struct {
 
 func newAutoAfkReporter(enabled bool, away bool) *autoAfkReporter {
 	state := activitySignal{enabled: enabled, away: away}
-	signal, receiver := sessionruntime.NewWatch(state)
+	signal, receiver := async.NewWatch(state)
 	errs := make(chan string, 1)
 	ctx, abort := context.WithCancel(context.Background())
 	task := core.Spawn(func() struct{} {
@@ -175,7 +175,7 @@ func isOperatorInput(event tea.Msg) bool {
 // sender is dropped with nothing unseen, or when ctx ends (abort). Reports
 // that fail send one message per distinct error to failures, without
 // waiting for room (Rust's try_send on a channel of one).
-func runReporter(ctx context.Context, signal *sessionruntime.WatchReceiver[activitySignal], failures chan<- string, transport activityTransport, interval time.Duration, timeout time.Duration) {
+func runReporter(ctx context.Context, signal *async.WatchReceiver[activitySignal], failures chan<- string, transport activityTransport, interval time.Duration, timeout time.Duration) {
 	var reportedGeneration uint64
 	var lastReport *time.Time
 	var lastError *string

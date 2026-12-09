@@ -45,6 +45,9 @@ def go_pkgs_for_crate(crate):
         return ["voice-worker"]
     if crate == "mj-import":
         return ["internal/mjimport"]
+    if crate == "mj-client":
+        # internal/wiretypes holds the wire types the store shares with the client.
+        return ["internal/client", "internal/wiretypes"]
     return ["internal/" + crate[3:].replace("-", "")]
 
 

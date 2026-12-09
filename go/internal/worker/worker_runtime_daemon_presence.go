@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -168,7 +169,7 @@ type DaemonPresence struct {
 	inner presenceInner
 	// changed is bumped on every state change so a waiter recomputes its
 	// deadline.
-	changed *core.Watch[uint64]
+	changed *async.WatchCell[uint64]
 }
 
 // ConnectionPresence is an open relay connection's registration in the
@@ -231,7 +232,7 @@ func openDaemonPresenceOn(root string, grace time.Duration, clock coordinatorClo
 			armedNotice:      armedNotice,
 			nextConnectionID: 1,
 		},
-		changed: core.NewWatch[uint64](0),
+		changed: async.NewWatchCell[uint64](0),
 	}
 }
 

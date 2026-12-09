@@ -20,6 +20,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -28,7 +29,7 @@ import (
 // OperationLink is how an operation's task reaches the host.
 type OperationLink struct {
 	ID     uint64
-	Events *core.Unbounded[HostEvent]
+	Events *async.Unbounded[HostEvent]
 }
 
 func hostStopped() StartRefusal {
@@ -38,7 +39,7 @@ func hostStopped() StartRefusal {
 // Ask sends the host a request and waits for its answer. The error is a
 // StartRefusal.
 func (l OperationLink) Ask(ctx context.Context, request OperationRequest) (OperationAnswer, error) {
-	reply, answer := sessionruntime.NewOneshot[Result[OperationAnswer]]()
+	reply, answer := async.NewOneshot[async.Result[OperationAnswer]]()
 	if err := sendHostEvent(l.Events, HostEventOperationRequest{Operation: l.ID, Request: request, Reply: reply}); err != nil {
 		return nil, hostStopped()
 	}
@@ -129,7 +130,7 @@ func (s *HostState) PushOperationRefusal(sessionID string) *string {
 // session's background work off its worker until it ends. run is Rust's
 // closure that builds the operation's future; it runs inside the task, under
 // the context the operation's abort cancels. Its error is a StartRefusal.
-func (s *HostState) SpawnOperation(sessionID string, reply PushReply, name string, run func(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, owner string) (any, error)) {
+func (s *HostState) SpawnOperation(sessionID string, reply *async.OneshotSender[async.Result[any]], name string, run func(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, owner string) (any, error)) {
 	if s.NextEpoch < math.MaxUint64 {
 		s.NextEpoch++
 	}
@@ -139,7 +140,7 @@ func (s *HostState) SpawnOperation(sessionID string, reply PushReply, name strin
 	owner := sessionID
 	control := s.Control
 	environment := s.Environment
-	completed, result := sessionruntime.NewOneshot[Result[any]]()
+	completed, result := async.NewOneshot[async.Result[any]]()
 	ctx, abort := context.WithCancel(s.taskContext())
 	task := core.Spawn(func() struct{} {
 		held := func() (value any, err error) {
@@ -167,7 +168,7 @@ func (s *HostState) SpawnOperation(sessionID string, reply PushReply, name strin
 			// An aborted task sends nothing, as an aborted Rust future does.
 			return struct{}{}
 		}
-		completed.Send(Result[any]{Value: value, Err: err})
+		completed.Send(async.Result[any]{Value: value, Err: err})
 		_ = events.Send(HostEventOperationFinished{Operation: id})
 		return struct{}{}
 	})
@@ -183,14 +184,14 @@ func (s *HostState) SpawnOperation(sessionID string, reply PushReply, name strin
 }
 
 // OperationRequest decides what an operation's task asked for.
-func (s *HostState) OperationRequest(operation uint64, request OperationRequest, reply *sessionruntime.OneshotSender[Result[OperationAnswer]]) {
+func (s *HostState) OperationRequest(operation uint64, request OperationRequest, reply *async.OneshotSender[async.Result[OperationAnswer]]) {
 	held, found := s.Operations[operation]
 	if !found {
-		reply.Send(Result[OperationAnswer]{Err: StartRefusal("the operation already ended")})
+		reply.Send(async.Result[OperationAnswer]{Err: StartRefusal("the operation already ended")})
 		return
 	}
 	answer, err := s.decide(operation, held.SessionID, held.Name, request)
-	reply.Send(Result[OperationAnswer]{Value: answer, Err: err})
+	reply.Send(async.Result[OperationAnswer]{Value: answer, Err: err})
 }
 
 func (s *HostState) decide(operation uint64, sessionID string, name string, request OperationRequest) (OperationAnswer, error) {
@@ -304,7 +305,7 @@ func (s *HostState) OperationFinished(operation uint64) {
 	finished.Abort()
 	response, pending, err := finished.Result.TryRecv()
 	if pending || err != nil {
-		response = Result[any]{Err: StartRefusal("push review operation task stopped")}
+		response = async.Result[any]{Err: StartRefusal("push review operation task stopped")}
 	}
 	if held := s.Release(operation, finished.SessionID); held != nil {
 		if owner, loaded := s.ReviewState[finished.SessionID]; loaded && response.Err != nil && held.Retired != nil {

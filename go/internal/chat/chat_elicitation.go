@@ -23,6 +23,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // maximumOffscreenRows is how many wrapped rows of one logical line the
@@ -397,7 +398,7 @@ func (d ElicitationDraft) MarshalJSON() ([]byte, error) {
 }
 
 func (d *ElicitationDraft) UnmarshalJSON(data []byte) error {
-	if err := requireDraftFields(data, "request", "values", "option_cursors", "active_custom_fields",
+	if err := serdejson.RequireFields(data, "request", "values", "option_cursors", "active_custom_fields",
 		"focus", "message_scroll", "message_anchor_width", "focus_scroll"); err != nil {
 		return err
 	}
@@ -440,20 +441,6 @@ func (d *ElicitationDraft) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// requireDraftFields fails as serde does when a required field is missing.
-func requireDraftFields(data []byte, names ...string) error {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return err
-	}
-	for _, name := range names {
-		if _, ok := members[name]; !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	return nil
-}
-
 func anchorToWire(pair *[2]int) *[2]uint {
 	if pair == nil {
 		return nil
@@ -492,7 +479,7 @@ func (v elicitationViewport) MarshalJSON() ([]byte, error) {
 }
 
 func (v *elicitationViewport) UnmarshalJSON(data []byte) error {
-	if err := requireDraftFields(data, "message_scroll", "message_anchor_width", "focus_scroll"); err != nil {
+	if err := serdejson.RequireFields(data, "message_scroll", "message_anchor_width", "focus_scroll"); err != nil {
 		return err
 	}
 	var wire elicitationViewportWire
@@ -523,7 +510,7 @@ func (v elicitationViewports) MarshalJSON() ([]byte, error) {
 }
 
 func (v *elicitationViewports) UnmarshalJSON(data []byte) error {
-	if err := requireDraftFields(data, "conversation", "notification"); err != nil {
+	if err := serdejson.RequireFields(data, "conversation", "notification"); err != nil {
 		return err
 	}
 	var wire elicitationViewportsWire

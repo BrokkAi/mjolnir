@@ -16,12 +16,12 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // remoteLifecycleObservation: operation identity and the notice already
@@ -37,7 +37,7 @@ type remoteLifecycleObservation struct {
 func observeRemoteLifecycle(
 	operations map[string]remoteLifecycleObservation,
 	dashboard *tui.DashboardState,
-	lifecycle *client.RuntimeLifecycleView,
+	lifecycle *wiretypes.RuntimeLifecycleView,
 ) bool {
 	previous, hadPrevious := operations[lifecycle.SessionID]
 	var notice *string
@@ -308,7 +308,7 @@ func (c *dashboardContext) clockTickRedraws() bool {
 // The chat draws the pane and sends the resolutions; it hosts nothing. A
 // session with no review gets none, which closes the pane.
 func (c *dashboardContext) drainRuntimeReviews() {
-	var latest []client.RuntimeReviewView
+	var latest []wiretypes.RuntimeReviewView
 	arrived := false
 	for {
 		reviews, ok := c.runtimeReviews.NextReady()
@@ -320,11 +320,11 @@ func (c *dashboardContext) drainRuntimeReviews() {
 	if !arrived {
 		return
 	}
-	c.runtimeReviewViews = map[string][]client.RuntimeReviewView{}
+	c.runtimeReviewViews = map[string][]wiretypes.RuntimeReviewView{}
 	for _, review := range latest {
 		c.runtimeReviewViews[review.SessionID] = append(c.runtimeReviewViews[review.SessionID], review)
 	}
-	var all []client.RuntimeReviewView
+	var all []wiretypes.RuntimeReviewView
 	for _, sessionID := range slices.Sorted(maps.Keys(c.runtimeReviewViews)) {
 		all = append(all, c.runtimeReviewViews[sessionID]...)
 	}
@@ -335,7 +335,7 @@ func (c *dashboardContext) drainRuntimeReviews() {
 // drainRuntimeNotices reports each background notice the daemon published
 // since the last one this surface showed.
 func (c *dashboardContext) drainRuntimeNotices() {
-	var latest []client.RuntimeNotice
+	var latest []wiretypes.RuntimeNotice
 	arrived := false
 	for {
 		notices, ok := c.runtimeNotices.NextReady()
@@ -361,7 +361,7 @@ func (c *dashboardContext) drainRuntimeNotices() {
 // drainUIRequests applies each dashboard request published since the last
 // one applied.
 func (c *dashboardContext) drainUIRequests() {
-	var latest []client.UiRequest
+	var latest []wiretypes.UiRequest
 	arrived := false
 	for {
 		requests, ok := c.runtimeUIRequests.NextReady()
@@ -403,7 +403,7 @@ func (c *dashboardContext) applyRuntimeReviewToChat(sessionID string) {
 }
 
 func (c *dashboardContext) drainQuotaUpdates() {
-	var latest client.QuotaSnapshot
+	var latest wiretypes.QuotaSnapshot
 	arrived := false
 	for {
 		snapshot, ok := c.quota.NextReady()
@@ -438,7 +438,7 @@ func (c *dashboardContext) drainWorkerUpdates() {
 		applyWorkerActivity(c.dashboard, c.chats, sessionID, &update.View)
 		// Only unreachable relays drive the worker diagnostics flow.
 		var connectionError *string
-		if failure := update.View.Error; failure != nil && failure.Kind == client.ViewErrorKindUnreachable {
+		if failure := update.View.Error; failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable {
 			detail := failure.Message
 			connectionError = &detail
 		}
@@ -542,7 +542,7 @@ func (c *dashboardContext) drainRuntimeState() {
 	refreshSubagentCounts(c.chats, c.dashboard)
 }
 
-func (c *dashboardContext) applyRuntimeLifecycles(lifecycles []client.RuntimeLifecycleView) {
+func (c *dashboardContext) applyRuntimeLifecycles(lifecycles []wiretypes.RuntimeLifecycleView) {
 	active := map[string]struct{}{}
 	for _, lifecycle := range lifecycles {
 		active[lifecycle.SessionID] = struct{}{}
@@ -640,7 +640,7 @@ func (c *dashboardContext) drainRuntimeConfig() {
 
 func (c *dashboardContext) applyRuntimeRecords(
 	records core.SnapshotMap[string, core.SessionRecord],
-	runtimeSessions core.SnapshotMap[string, client.RuntimeSessionView],
+	runtimeSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView],
 	subagents core.SnapshotMap[string, core.SubagentMetadata],
 	environmentOwners core.SnapshotMap[string, string],
 	launchPreferences core.LaunchPreferences,
@@ -876,7 +876,7 @@ func refreshOpenChats(
 	chats map[string]*chat.ActiveChat,
 	ctrl *controller.Controller,
 	dashboard *tui.DashboardState,
-	runtimeSessions core.SnapshotMap[string, client.RuntimeSessionView],
+	runtimeSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView],
 ) {
 	for _, sessionID := range slices.Sorted(maps.Keys(chats)) {
 		conversation := chats[sessionID]
@@ -896,7 +896,7 @@ func refreshOpenChats(
 
 func applyPolicyConfigKey(
 	conversation *chat.ActiveChat,
-	sessions core.SnapshotMap[string, client.RuntimeSessionView],
+	sessions core.SnapshotMap[string, wiretypes.RuntimeSessionView],
 ) {
 	var keys []string
 	if view := sessions.GetShared(conversation.SessionID()); view != nil {

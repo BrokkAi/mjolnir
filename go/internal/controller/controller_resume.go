@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -996,7 +996,7 @@ type restoreIntoTarget struct {
 	// The compacted handoff a cross-harness restore installs as its first
 	// prompt context. Required whenever `native_continuity` is false.
 	UtilityHandoff  *string
-	ProjectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+	ProjectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
 	// The mirror mailbox the restored projection commits with.
 	MirrorMailbox *struct {
 		V0 core.CanonicalMailbox
@@ -1055,7 +1055,7 @@ func deferredMailCommandsFromMailbox(mailbox *core.CanonicalMailbox) []struct {
 	return deferredMailCommandsFromMailboxBody(mailbox)
 }
 
-func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
 }) error {

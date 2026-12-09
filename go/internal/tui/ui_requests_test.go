@@ -7,19 +7,19 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func uiRequestsBellOff(id uint64) client.UiRequest {
+func uiRequestsBellOff(id uint64) wiretypes.UiRequest {
 	value, err := json.Marshal(!config().Notify.Bell)
 	if err != nil {
 		panic(err)
 	}
-	return client.UiRequest{
+	return wiretypes.UiRequest{
 		Incarnation: "daemon",
 		ID:          id,
-		Action: client.UiActionStageSettings{
-			Edits: []client.SettingEdit{{Path: []string{"notify", "bell"}, Value: value}},
+		Action: wiretypes.UiActionStageSettings{
+			Edits: []wiretypes.SettingEdit{{Path: []string{"notify", "bell"}, Value: value}},
 		},
 	}
 }

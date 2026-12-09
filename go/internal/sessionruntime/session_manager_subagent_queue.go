@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
@@ -38,23 +39,23 @@ type ObservationSnapshot struct {
 // changes on a connection of its own. The actor owns it; its task owns the
 // connection.
 type SubagentQueueObserver struct {
-	view *WatchReceiver[subagentQueueObservation]
+	view *async.WatchReceiver[subagentQueueObservation]
 	task *core.JoinHandle[struct{}]
 	// cancel stops the task.
 	cancel context.CancelFunc
-	active *WatchSender[bool]
+	active *async.WatchSender[bool]
 	// relayChanges counts relay and delegation updates, with a separate
 	// counter for guardian requests that should interrupt even the busy sync
 	// cadence: (relay, guardian, refs).
-	relayChanges *WatchReceiver[[3]uint64]
+	relayChanges *async.WatchReceiver[[3]uint64]
 	guardianSeen uint64
 	refsSeen     uint64
 	// waiting is whether this connection is waiting for changes on a worker
 	// that supports it, so the actor need not poll.
-	waiting *WatchReceiver[bool]
+	waiting *async.WatchReceiver[bool]
 	// synced is the worker ordinal and state digest the actor last synced,
 	// where a new connection's first wait starts.
-	synced *WatchSender[*syncedPosition]
+	synced *async.WatchSender[*syncedPosition]
 }
 
 // syncedPosition is a worker ordinal and its state digest.
@@ -81,11 +82,11 @@ func (o *SubagentQueueObserver) Stop(ctx context.Context) {
 // Stop ends it.
 func SpawnSubagentQueueObserver(ctx context.Context, target *sessiontypes.RelaySessionTarget) *SubagentQueueObserver {
 	connecting := core.DelegationQueueConnecting
-	tx, view := NewWatch(subagentQueueObservation{Error: &connecting})
-	active, activity := NewWatch(true)
-	relayChanged, relayChanges := NewWatch([3]uint64{})
-	waitingTx, waiting := NewWatch(false)
-	synced, syncedRx := NewWatch[*syncedPosition](nil)
+	tx, view := async.NewWatch(subagentQueueObservation{Error: &connecting})
+	active, activity := async.NewWatch(true)
+	relayChanged, relayChanges := async.NewWatch([3]uint64{})
+	waitingTx, waiting := async.NewWatch(false)
+	synced, syncedRx := async.NewWatch[*syncedPosition](nil)
 	target = cloneRelaySessionTarget(target)
 	ctx, cancel := context.WithCancel(ctx)
 	task := core.Spawn(func() struct{} {
@@ -120,11 +121,11 @@ func cloneRelaySessionTarget(target *sessiontypes.RelaySessionTarget) *sessionty
 func runSubagentQueueObserver(
 	ctx context.Context,
 	target *sessiontypes.RelaySessionTarget,
-	tx *WatchSender[subagentQueueObservation],
-	activity *WatchReceiver[bool],
-	relayChanged *WatchSender[[3]uint64],
-	waitingTx *WatchSender[bool],
-	synced *WatchReceiver[*syncedPosition],
+	tx *async.WatchSender[subagentQueueObservation],
+	activity *async.WatchReceiver[bool],
+	relayChanged *async.WatchSender[[3]uint64],
+	waitingTx *async.WatchSender[bool],
+	synced *async.WatchReceiver[*syncedPosition],
 ) {
 	var relay *RelayClient
 	defer func() {

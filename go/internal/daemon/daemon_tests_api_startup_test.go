@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -817,4 +818,186 @@ func TestStartupRetryKeepsEarlierUncertainInputAheadOfNewInput(t *testing.T) {
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Hard-won: #1895: a lost acknowledgement on a required startup setting failed its whole startup group.
+func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const command = "api-test-model"
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "")
+	var option acpschema.SessionConfigOption
+	if err := json.Unmarshal([]byte(`{"id":"model","name":"Model","category":"model","type":"select","currentValue":"model-a","options":[{"value":"model-a","name":"model-a"}]}`), &option); err != nil {
+		t.Fatal(err)
+	}
+	ready := readyStartupView()
+	ready.Snapshot.Operational.Mut().ConfigOptions = []acpschema.SessionConfigOption{option}
+	startupTestPublish(t, manager, "session-1", ready)
+	model := "model-a"
+	if err := state.queueAPIFollowup(t.Context(), "session-1", "api-test", store.StartFollowup{Model: &model}); err != nil {
+		t.Fatal(err)
+	}
+	want := core.RelayCommand(core.RelayCommandSetConfig{Key: "model", Value: "model-a"})
+	// The first round's setting is accepted and then the connection drops
+	// before its result arrives; every later acknowledgement is lost, past the
+	// retry budget. Each round resubmits the step's own command id, and the
+	// group stays undecided.
+	for attempt := uint32(0); attempt <= startupStepAttempts; attempt++ {
+		for answered := false; !answered; {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			request, ok := manager.requests.Recv(ctx)
+			cancel()
+			if !ok {
+				t.Fatalf("attempt %d: the startup setting was not retried", attempt)
+			}
+			switch typed := request.(type) {
+			case sessionruntime.RemoteSessionRequestSync:
+				typed.Reply.Send(nil)
+			case sessionruntime.RemoteSessionRequestSubmit:
+				if typed.CommandID != command || !reflect.DeepEqual(typed.Command, want) {
+					t.Fatalf("attempt %d submitted %q %#v, want %q %#v", attempt, typed.CommandID, typed.Command, command, want)
+				}
+				if attempt == 0 {
+					dropped := readyStartupView()
+					dropped.Snapshot.Operational.Mut().ConfigOptions = []acpschema.SessionConfigOption{option}
+					dropped.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "relay proxy disconnected"}
+					startupTestPublish(t, manager, "session-1", dropped)
+					startupTestAccept(typed.Reply, 41)
+					waitForStartupPause(t, state)
+					startupTestPublish(t, manager, "session-1", ready)
+				} else {
+					failure := unconfirmed("the acknowledgement was lost")
+					typed.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &failure})
+				}
+				answered = true
+			default:
+				t.Fatalf("unexpected worker request %T", request)
+			}
+		}
+		rows, err := store.LoadLatestStartupGroup("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || (rows[0].Phase != "pending" && rows[0].Phase != "delivering") {
+			t.Fatalf("an unknown outcome failed the group: %#v", rows)
+		}
+	}
+	// The worker had applied the setting; its receipt reaches the store only
+	// now, through the same projection a live sync uses.
+	relay, err := worker.DurableRelayOpen(t.TempDir(), "session-1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Shutdown)
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "configure",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestSubmit{CommandID: command, Command: want},
+	})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("the worker refused the setting: %#v", response)
+	}
+	if _, err := relay.ClaimPendingCommands(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.RecordCommandCompleted(command, core.RelayCommandOutcomeConfigured{}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.ReadProjectionGeneration("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProjectionPage("session-1", generation, func(page *store.ProjectionPage) (struct{}, error) {
+		current := core.MaterializedSessionEmpty("session-1")
+		for index := range events {
+			event := &events[index]
+			projected, err := transcript.ProjectRelayEvent(&current, event)
+			if err != nil {
+				return struct{}{}, err
+			}
+			mutation := projected.Mutation
+			if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation); err != nil {
+				return struct{}{}, err
+			}
+			if err := transcript.ApplyCommittedProjectionEvent(&current, event, mutation); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The next round settles from that result without submitting again.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		rows, err := store.LoadLatestStartupGroup("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 1 && rows[0].Phase == "done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the worker's result did not settle the startup setting: %#v", rows)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		request, ok := manager.requests.Recv(ctx)
+		cancel()
+		if !ok {
+			continue
+		}
+		switch typed := request.(type) {
+		case sessionruntime.RemoteSessionRequestSync:
+			typed.Reply.Send(nil)
+		case sessionruntime.RemoteSessionRequestSubmit:
+			t.Fatalf("%s was resubmitted after the worker applied it", typed.CommandID)
+		default:
+			t.Fatalf("unexpected worker request %T", request)
+		}
+	}
+	// A refusal is the worker's own answer, so it still fails the group.
+	if err := state.queueAPIFollowup(t.Context(), "session-1", "api-refused", store.StartFollowup{Model: &model}); err != nil {
+		t.Fatal(err)
+	}
+	for answered := false; !answered; {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		request, ok := manager.requests.Recv(ctx)
+		cancel()
+		if !ok {
+			t.Fatal("the refused follow-up was not submitted")
+		}
+		switch typed := request.(type) {
+		case sessionruntime.RemoteSessionRequestSync:
+			typed.Reply.Send(nil)
+		case sessionruntime.RemoteSessionRequestSubmit:
+			if typed.CommandID != "api-refused-model" {
+				t.Fatalf("submitted %q, want api-refused-model", typed.CommandID)
+			}
+			failure := refused("model-a is not available")
+			typed.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &failure})
+			answered = true
+		default:
+			t.Fatalf("unexpected worker request %T", request)
+		}
+	}
+	startupTestWaitUntil(t, 20*time.Second, "a refused startup setting to fail its group", func() bool {
+		rows, err := store.LoadLatestStartupGroup("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Phase != "failed" {
+				return false
+			}
+		}
+		return len(rows) > 0
+	})
+	startupTestCancelAndJoin(t, state)
 }

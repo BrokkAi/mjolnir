@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/cli/browser"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -439,7 +440,7 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 				c.SetNotice(notice)
 			}
 		} else if c.voiceAvailable {
-			cancel := core.NewUnbounded[VoiceCommand]()
+			cancel := async.NewUnbounded[VoiceCommand]()
 			c.voiceCancel = cancel
 			c.voiceFinishing = false
 			c.voiceActive = true

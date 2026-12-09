@@ -16,6 +16,7 @@ import (
 	"time"
 
 	schema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -94,7 +95,7 @@ func replyFailed(failure client.SubmitFailure) sessionruntime.ClientSubmitReply 
 
 // answerStartupSubmit is `reply.send(answer).expect("the drain awaits the
 // submit reply")`.
-func answerStartupSubmit(t *testing.T, reply *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply], answer sessionruntime.ClientSubmitReply) {
+func answerStartupSubmit(t *testing.T, reply *async.OneshotSender[sessionruntime.ClientSubmitReply], answer sessionruntime.ClientSubmitReply) {
 	t.Helper()
 	if !reply.Send(answer) {
 		t.Fatal("the drain no longer awaits the submit reply")

@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type NewSessionRemoteRepairsRequest struct {
@@ -15,12 +16,12 @@ type NewSessionRemoteRepairsRequest struct {
 
 func (v NewSessionRemoteRepairsRequest) MarshalJSON() ([]byte, error) {
 	type plain NewSessionRemoteRepairsRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *NewSessionRemoteRepairsRequest) UnmarshalJSON(data []byte) error {
 	type plain NewSessionRemoteRepairsRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RepairRepositoryRemotesRequest struct {
@@ -30,12 +31,12 @@ type RepairRepositoryRemotesRequest struct {
 
 func (v RepairRepositoryRemotesRequest) MarshalJSON() ([]byte, error) {
 	type plain RepairRepositoryRemotesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RepairRepositoryRemotesRequest) UnmarshalJSON(data []byte) error {
 	type plain RepairRepositoryRemotesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SessionProjectSourceRequest struct {
@@ -44,12 +45,12 @@ type SessionProjectSourceRequest struct {
 
 func (v SessionProjectSourceRequest) MarshalJSON() ([]byte, error) {
 	type plain SessionProjectSourceRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SessionProjectSourceRequest) UnmarshalJSON(data []byte) error {
 	type plain SessionProjectSourceRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ScanRecoveryRequest struct {
@@ -58,12 +59,12 @@ type ScanRecoveryRequest struct {
 
 func (v ScanRecoveryRequest) MarshalJSON() ([]byte, error) {
 	type plain ScanRecoveryRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ScanRecoveryRequest) UnmarshalJSON(data []byte) error {
 	type plain ScanRecoveryRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type DestroyRecoveryRequest struct {
@@ -75,12 +76,12 @@ type DestroyRecoveryRequest struct {
 
 func (v DestroyRecoveryRequest) MarshalJSON() ([]byte, error) {
 	type plain DestroyRecoveryRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DestroyRecoveryRequest) UnmarshalJSON(data []byte) error {
 	type plain DestroyRecoveryRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ResumeRepositoryPreflightRequest struct {
@@ -90,12 +91,12 @@ type ResumeRepositoryPreflightRequest struct {
 
 func (v ResumeRepositoryPreflightRequest) MarshalJSON() ([]byte, error) {
 	type plain ResumeRepositoryPreflightRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResumeRepositoryPreflightRequest) UnmarshalJSON(data []byte) error {
 	type plain ResumeRepositoryPreflightRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ReplaceResumeRepositoryOriginRequest struct {
@@ -106,12 +107,12 @@ type ReplaceResumeRepositoryOriginRequest struct {
 
 func (v ReplaceResumeRepositoryOriginRequest) MarshalJSON() ([]byte, error) {
 	type plain ReplaceResumeRepositoryOriginRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ReplaceResumeRepositoryOriginRequest) UnmarshalJSON(data []byte) error {
 	type plain ReplaceResumeRepositoryOriginRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ArchiveSpacePreviewRequest struct {
@@ -120,12 +121,12 @@ type ArchiveSpacePreviewRequest struct {
 
 func (v ArchiveSpacePreviewRequest) MarshalJSON() ([]byte, error) {
 	type plain ArchiveSpacePreviewRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ArchiveSpacePreviewRequest) UnmarshalJSON(data []byte) error {
 	type plain ArchiveSpacePreviewRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func (c *HttpDaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string) ([]core.LocalRemoteRepair, error) {

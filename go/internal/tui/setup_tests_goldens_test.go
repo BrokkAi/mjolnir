@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // setupGoldenDirectory holds tests/golden, copied from mj-tui.
@@ -73,7 +74,15 @@ func TestGoldenSettingsRoot(t *testing.T) {
 
 	// The same modal body is used by the root, nested pages, popups, editors,
 	// and the Code Review child.
-	sizeJourney := setupAt(t)
+	//
+	// A stored build preference shows on every platform, so it can be cleared
+	// where only one build is published; unset, Advanced offers it only where
+	// both are. Store one so this journey renders alike on Linux, macOS and
+	// Windows.
+	sizeJourney := dashboardWithSession(stoppedSession())
+	rust := core.ImplementationRust
+	sizeJourney.config.Mut().Advanced.Implementation = &rust
+	sizeJourney.BeginSetup()
 	appendSetupState(&output, "compact root body", sizeJourney, 100, 30)
 	appendSetupBodySize(t, &output, sizeJourney)
 	setupChooseByKeyboard(t, sizeJourney, "interface")
@@ -401,7 +410,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 	configuration.Machines = maps.Clone(configuration.Machines)
 	configuration.Machines["nas"] = machine("nas.example.test")
 	dashboard.SetConfig(configuration)
-	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+	answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
 		return availabilityAnswer(dashboard, nil, []string{"nas"})
 	})
 	dashboard.BeginSetup()
@@ -441,12 +450,12 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 		ProfileReadiness: map[string]*string{},
 		Scope:            DetectScopeRuntimes,
 		Config:           core.DefaultConfig(),
-		Machines: []client.MachineRuntimeProbe{
+		Machines: []wiretypes.MachineRuntimeProbe{
 			{
 				MachineID: "builder",
 				Machine:   discover.Machines[0].Second,
-				Finding: client.MachineFindingAnswered{
-					Runtimes: []client.DaemonPair[string, core.TargetTemplate]{
+				Finding: wiretypes.MachineFindingAnswered{
+					Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
 						{First: "builder", Second: core.TargetTemplateSshBare{
 							SSH:             builder.SSH,
 							Permissions:     core.PermissionModeGuardian,
@@ -461,7 +470,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 							},
 						}},
 					},
-					Rejected: []RejectedRuntime{{
+					Rejected: []wiretypes.RejectedRuntime{{
 						Kind:   "podman",
 						Label:  "Podman",
 						Detail: "Podman is not installed.",
@@ -471,7 +480,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 			{
 				MachineID: "nas",
 				Machine:   discover.Machines[1].Second,
-				Finding: client.MachineFindingUnreachable{
+				Finding: wiretypes.MachineFindingUnreachable{
 					AnsweredNothing: answeredNothing,
 					Detail:          "`ssh dev@nas.example.test true` failed: Connection timed out",
 					Remediation:     "Check that nas.example.test is up.",

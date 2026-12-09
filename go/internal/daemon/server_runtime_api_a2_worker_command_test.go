@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -166,8 +166,8 @@ func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
 
 	// A transport failure on a remote target is not proof that its `hel` is
 	// missing: only a local failed lookup stages.
-	missing := func() sessionruntime.Result[core.CommandOutput] {
-		return sessionruntime.Result[core.CommandOutput]{Err: fmt.Errorf("no such file: %w", fs.ErrNotExist)}
+	missing := func() async.Result[core.CommandOutput] {
+		return async.Result[core.CommandOutput]{Err: fmt.Errorf("no such file: %w", fs.ErrNotExist)}
 	}
 	remote := core.TargetsTargetLocator{
 		Kind:      core.TargetsTargetLocatorSshBare,

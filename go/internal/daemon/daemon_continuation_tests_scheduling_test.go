@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -82,7 +82,7 @@ func continuationEnvironment(remote *sessionruntime.RemoteSessionManagerChannels
 		log:         nil,
 		control:     remote.Control,
 		sessionGate: core.NewRecoveryGate(),
-		schedules:   controller.NewMutex(map[string]schedule{}),
+		schedules:   async.NewMutex(map[string]schedule{}),
 		claim:       func(string) claim { return claimAllowed },
 		live:        func() liveSessions { return continuationLiveSessions("one") },
 		review:      func(string, *client.ManagedSessionView) {},
@@ -120,7 +120,7 @@ func continuationSubmit(t *testing.T, request sessionruntime.RemoteSessionReques
 
 // continuationFinish is the end of each of these tests: cancel the service,
 // join it, and shut the session manager down.
-func continuationFinish(t *testing.T, remote *sessionruntime.RemoteSessionManagerChannels, cancel context.CancelFunc, task *core.JoinHandle[sessionruntime.Result[feedEnd]]) {
+func continuationFinish(t *testing.T, remote *sessionruntime.RemoteSessionManagerChannels, cancel context.CancelFunc, task *core.JoinHandle[async.Result[feedEnd]]) {
 	t.Helper()
 	cancel()
 	result, err := task.Join(t.Context())
@@ -580,7 +580,7 @@ func continuationIdleFeed(control sessionruntime.SessionManagerControl, input se
 		log:         nil,
 		control:     control,
 		sessionGate: core.NewRecoveryGate(),
-		schedules:   controller.NewMutex(map[string]schedule{}),
+		schedules:   async.NewMutex(map[string]schedule{}),
 		claim:       func(string) claim { return claimBlocked },
 		live:        func() liveSessions { return core.NewSnapshotMap[string, core.SessionRecord]() },
 		review:      func(string, *client.ManagedSessionView) {},

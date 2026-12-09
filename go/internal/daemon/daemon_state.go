@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -28,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Consecutive failed delivery rounds before a startup step is given up.
@@ -119,22 +121,22 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		initialRevision = uint64(micros)
 	}
 	revisions := newRuntimeRevisions(initialRevision)
-	workspacesTx, workspacesReceiver := sessionruntime.NewWatch(workspaces)
+	workspacesTx, workspacesReceiver := async.NewWatch(workspaces)
 	workspacesReceiver.Close()
 	// The host reads `[review]` at each trigger decision. The target
 	// refresher already reloads config.toml every 500 ms and installs the
 	// result here, so arming needs no reload machinery of its own.
-	reviewConfig := controller.NewMutex(controllerArg.Config.Review)
+	reviewConfig := async.NewMutex(controllerArg.Config.Review)
 	// A session's own review choice is read from the latest committed
 	// records, which the writer publishes without the owner's lock.
-	var committedSessions *core.Watch[store.CommittedPublication]
+	var committedSessions *async.WatchCell[store.CommittedPublication]
 	if store.DatabaseWriterInstalled() {
 		if subscribed, err := store.SubscribeCommittedState(); err == nil {
 			committedSessions = subscribed
 		}
 	}
-	profileCatalog := new(sessionruntime.OnceLock[*profilecatalog.ProfileCatalog])
-	reviewerRuntime := new(sessionruntime.OnceLock[*RuntimeState])
+	profileCatalog := new(async.OnceLock[*profilecatalog.ProfileCatalog])
+	reviewerRuntime := new(async.OnceLock[*RuntimeState])
 	reviewHost := spawnNotifying(
 		sessionManager,
 		func(sessionID string) core.ReviewConfig {
@@ -160,10 +162,10 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		reviewHost.ChildEnded(child, reason)
 	})
 	runtimeOwner.sessionGate = sessionGate
-	owner := controller.NewMutex(runtimeOwner)
-	var quotaReserveRefresh *controller.Notify
+	owner := async.NewMutex(runtimeOwner)
+	var quotaReserveRefresh *async.Notify
 	owner.With(func(held *runtimeStateOwner) { quotaReserveRefresh = held.quotaReserveRefresh })
-	recentLaunch, recentLaunchReceiver := sessionruntime.NewWatch[*core.RecentLaunch](nil)
+	recentLaunch, recentLaunchReceiver := async.NewWatch[*core.RecentLaunch](nil)
 	recentLaunchReceiver.Close()
 	state := &RuntimeState{
 		launchID:              nil,
@@ -173,11 +175,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		sessionManager:        sessionManager,
 		ownerField:            owner,
 		rejectedLogins:        &sessionruntime.DeliveryRegistry{},
-		credentialTargets:     core.NewWatch([]core.CredentialSyncTarget{}),
-		availabilityRequested: controller.NewNotify(),
+		credentialTargets:     async.NewWatchCell([]core.CredentialSyncTarget{}),
+		availabilityRequested: async.NewNotify(),
 		recentLaunch:          recentLaunch,
 		controllerLoader:      controllerLoader,
-		inactivityChanged:     controller.NewNotify(),
+		inactivityChanged:     async.NewNotify(),
 		projectsField:         new(mjimport.Catalog),
 		profileCatalog:        profileCatalog,
 		sessionGateField:      sessionGate,
@@ -201,11 +203,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	initLocked(&state.sourceStopRecovery, map[string]sourceStopRecoveryState{})
 	initLocked(&state.workspaceCloses, map[string]*atomic.Bool{})
 	initLocked(&state.loginTerminals, map[string]loginInput{})
-	initLocked(&state.workspaceResumeAdmission, map[string]*controller.RwLock[struct{}]{})
+	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})
 	initLocked(&state.startupPrompts, map[string]startupQueue{})
-	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[controller.Mutex[struct{}]]{})
+	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[async.Mutex[struct{}]]{})
 	initLocked(&state.interruptAdmissions, map[string][]interruptAdmissionEntry{})
-	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[controller.RwLock[struct{}]]{})
+	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[async.RwLock[struct{}]]{})
 	initLocked(&state.containerReservations, map[string]containerCapacityReservation{})
 	initLocked(&state.browser, defaultBrowserState())
 	return state
@@ -293,7 +295,7 @@ func (r *RuntimeState) projects() *mjimport.Catalog {
 	return r.projectsField
 }
 
-func (r *RuntimeState) borrowerRegistrationGate(sessionID string) *controller.RwLock[struct{}] {
+func (r *RuntimeState) borrowerRegistrationGate(sessionID string) *async.RwLock[struct{}] {
 	type workspaceOwnerID struct {
 		id string
 		ok bool
@@ -310,11 +312,11 @@ func (r *RuntimeState) borrowerRegistrationGate(sessionID string) *controller.Rw
 	}
 	gates := r.borrowerRegistrationGates.Lock()
 	defer r.borrowerRegistrationGates.Unlock()
-	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[controller.RwLock[struct{}]]) bool { return gate.Value() == nil })
+	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[async.RwLock[struct{}]]) bool { return gate.Value() == nil })
 	if existing := (*gates)[owned.id].Value(); existing != nil {
 		return existing
 	}
-	gate := controller.NewRwLock(struct{}{})
+	gate := async.NewRwLock(struct{}{})
 	(*gates)[owned.id] = weak.Make(gate)
 	return gate
 }
@@ -585,14 +587,14 @@ func (r *RuntimeState) prepareArchiveHandoff(ctx context.Context, sessionID stri
 	return fmt.Sprintf("%s %s", mjimport.ArchiveHandoffPreamble, handoff), nil
 }
 
-func (r *RuntimeState) startupDeliveryGate(sessionID string) *controller.Mutex[struct{}] {
+func (r *RuntimeState) startupDeliveryGate(sessionID string) *async.Mutex[struct{}] {
 	gates := r.startupDeliveryGates.Lock()
 	defer r.startupDeliveryGates.Unlock()
-	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[controller.Mutex[struct{}]]) bool { return gate.Value() == nil })
+	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[async.Mutex[struct{}]]) bool { return gate.Value() == nil })
 	if existing := (*gates)[sessionID].Value(); existing != nil {
 		return existing
 	}
-	gate := controller.NewMutex(struct{}{})
+	gate := async.NewMutex(struct{}{})
 	(*gates)[sessionID] = weak.Make(gate)
 	return gate
 }
@@ -676,13 +678,13 @@ func (r *RuntimeState) startupCanSubmit(sessionID string, moveOrigin *string, op
 
 // Hold the delivery reservation until worker acceptance, never across the
 // wait for a destination to appear. Each attempt uses the current actor.
-func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (sessionruntime.ManagedSessionHandle, *controller.Mutex[struct{}], error) {
+func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (sessionruntime.ManagedSessionHandle, *async.Mutex[struct{}], error) {
 	deadline := time.Now().Add(30 * time.Minute)
 	// One attempt: the delivery gate is held for it, and handed to the caller
 	// only with a ready session.
 	type attempt struct {
 		handle sessionruntime.ManagedSessionHandle
-		gate   *controller.Mutex[struct{}]
+		gate   *async.Mutex[struct{}]
 		ready  bool
 		// checkDeadline: the attempt found the session not ready yet, so the
 		// wait is bounded; a Move still owning the source only waits.
@@ -727,7 +729,7 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			}
 			if handle, err := r.sessionManager.Session(ctx, sessionID); err == nil {
 				view := handle.View.Borrow()
-				if view.Error != nil && view.Error.Kind == client.ViewErrorKindTargetMissing {
+				if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 					return attempt{}, fmt.Errorf("session %s lost its target: %s", sessionID, view.Error.Detail())
 				}
 				if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
@@ -923,11 +925,11 @@ func (r *RuntimeState) phoneStatus() client.WebViewerStatus {
 	return *status
 }
 
-func (r *RuntimeState) workspaces() *sessionruntime.WatchReceiver[[]core.WorkspaceRecord] {
+func (r *RuntimeState) workspaces() *async.WatchReceiver[[]core.WorkspaceRecord] {
 	return r.workspacesTx.Subscribe()
 }
 
-func (r *RuntimeState) Revisions() *sessionruntime.WatchReceiver[uint64] {
+func (r *RuntimeState) Revisions() *async.WatchReceiver[uint64] {
 	return r.revisions.subscribe()
 }
 
@@ -1202,12 +1204,8 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 				return 0, false, err
 			}
 			if result.done {
-				if result.rejection != nil {
-					if !optional {
-						return 0, false, failure(*result.rejection)
-					}
-					slog.Warn("optional initial worker configuration was rejected",
-						"session_id", sessionID, "key", key, "value", value, "error", *result.rejection)
+				if reason, rejected := settleConfigurationResult(sessionID, result.rejection, optional, key, value); rejected {
+					return 0, false, failure(reason)
 				}
 				return 0, false, nil
 			}
@@ -1290,7 +1288,7 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 	return fmt.Sprintf("startup configuration %s=%s for session %s (%s) failed", key, value, sessionID, described)
 }
 
-func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string) (uint64, bool, error) {
+func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string, delivering bool) (uint64, bool, error) {
 	switch typed := step.(type) {
 	case store.StartupStepInstallHandoff:
 		return 0, false, errors.New("archive startup step was not prepared")
@@ -1312,7 +1310,7 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		return ordinal, true, nil
 	case store.StartupStepConfigure:
 		sessionClient := handle.Client()
-		ordinal, accepted, err := configureStartup(ctx, &sessionClient, commandID, typed.Key, typed.Value, typed.Optional)
+		ordinal, accepted, err := configureStartup(ctx, &sessionClient, commandID, typed.Key, typed.Value, typed.Optional, delivering)
 		if err != nil {
 			return 0, false, fmt.Errorf("%s: %w", r.startupConfigurationContext(sessionID, typed.Key, typed.Value), err)
 		}
@@ -1524,7 +1522,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 		},
 	}
 	view := handle.View.Borrow()
-	if protocol := store.PublishedWorkerRelayProtocol(&view); protocol != nil && *protocol >= core.RelaySessionMessageProtocol {
+	if protocol := store.PublishedWorkerRelayProtocol(view.Snapshot); protocol != nil && *protocol >= core.RelaySessionMessageProtocol {
 		eventJSON, err := core.SerdeJSON(event)
 		if err != nil {
 			return 0, false, err
@@ -1641,20 +1639,38 @@ func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string)
 	}
 	r.startupPrompts.Unlock()
 	reason := fmt.Sprintf("startup delivery gave up after %d attempts: %s", startupStepAttempts, lastError)
-	if step.GroupID != nil {
-		if _, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason); err != nil {
-			slog.Error("could not fail an abandoned startup group", "session_id", sessionID, "error", err)
-		}
-		return
-	}
 	decoded, decodeErr := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if decodeErr != nil {
 		decoded = nil
 	}
-	if _, isPrompt := decoded.(store.StartupStepPrompt); isPrompt && step.Phase == "delivering" {
-		// A lost acknowledgement may hide an accepted prompt. Keep its
-		// identity and reconcile forever; a retry budget proves no refusal.
-		r.failStartupQueue(ctx, sessionID, "worker acceptance is still unknown; saved prompt will keep reconciling with its original command ID")
+	if step.Phase == "delivering" {
+		// A lost acknowledgement may hide an accepted prompt or an applied
+		// required setting. Keep its identity and reconcile until the
+		// worker's receipt decides; a retry budget proves no refusal.
+		// An optional setting never waits on that: a lost acknowledgement
+		// settles it at once.
+		unsettled := ""
+		switch typed := decoded.(type) {
+		case store.StartupStepPrompt:
+			if step.GroupID == nil {
+				unsettled = "saved prompt"
+			}
+		case store.StartupStepConfigure:
+			if !typed.Optional {
+				unsettled = "startup configuration"
+			}
+		default:
+			// Rust's `_ => None`: no other step waits on a lost acknowledgement.
+		}
+		if unsettled != "" {
+			r.failStartupQueue(ctx, sessionID, fmt.Sprintf("worker acceptance is still unknown; %s will keep reconciling with its original command ID", unsettled))
+			return
+		}
+	}
+	if step.GroupID != nil {
+		if _, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason); err != nil {
+			slog.Error("could not fail an abandoned startup group", "session_id", sessionID, "error", err)
+		}
 		return
 	}
 	if prompt, isPrompt := decoded.(store.StartupStepPrompt); isPrompt {
@@ -1834,8 +1850,8 @@ func (c childReview) holds() bool {
 	return c != childReviewClosed
 }
 
-func spawnRoleSync(path string, owner *controller.Mutex[runtimeStateOwner]) (*core.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
-	requests := core.NewUnbounded[roleSyncRequest]()
+func spawnRoleSync(path string, owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
+	requests := async.NewUnbounded[roleSyncRequest]()
 	task := core.Spawn(func() struct{} {
 		for {
 			request, ok := requests.Recv(context.Background())
@@ -2015,7 +2031,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		case unsupportedImage:
 			outcomeErr = &errorContext{message: "the destination harness does not support image prompts", cause: client.Refused{}}
 		default:
-			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID)
+			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, step.Phase == "delivering")
 			if outcomeErr != nil && cancel.Err() != nil {
 				outcomeErr = errors.New("the daemon stopped before startup delivery settled")
 			}
@@ -2132,7 +2148,7 @@ func errorChainText(err error) string {
 }
 
 // initLocked sets what a lock guards before the lock is shared.
-func initLocked[T any](m *controller.Mutex[T], value T) {
+func initLocked[T any](m *async.Mutex[T], value T) {
 	slot := m.Lock()
 	*slot = value
 	m.Unlock()
@@ -2141,7 +2157,7 @@ func initLocked[T any](m *controller.Mutex[T], value T) {
 // lockUnlessDone takes the lock and returns the value it guards, or gives up
 // as soon as ctx ends (tokio's biased `select!` between `cancelled()` and
 // `lock()`). A lock acquired after the caller gave up is released at once.
-func lockUnlessDone[T any](ctx context.Context, m *controller.Mutex[T]) (*T, bool) {
+func lockUnlessDone[T any](ctx context.Context, m *async.Mutex[T]) (*T, bool) {
 	if ctx.Err() != nil {
 		return nil, false
 	}
@@ -2209,7 +2225,7 @@ func WithControllerOf[T any](r *RuntimeState, read func(*controller.Controller) 
 // answers its acknowledgement; the admission it holds ends after SQLite
 // answered. A panic ends the request like a dropped one: no acknowledgement,
 // no admission held.
-func runRoleSyncRequest(path string, owner *controller.Mutex[runtimeStateOwner], request roleSyncRequest) {
+func runRoleSyncRequest(path string, owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Warn("role assignment sync task failed", "panic", recovered, "stack", string(debug.Stack()))
@@ -2233,7 +2249,7 @@ func runRoleSyncRequest(path string, owner *controller.Mutex[runtimeStateOwner],
 		owner.Unlock()
 	}
 	if request.ack != nil {
-		var outcome sessionruntime.Result[struct{}]
+		var outcome async.Result[struct{}]
 		if writeErr != nil {
 			outcome.Err = errors.New(writeErr.Error())
 		}

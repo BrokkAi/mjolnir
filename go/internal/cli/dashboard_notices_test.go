@@ -17,12 +17,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // emptyDashboard is `DashboardState::new(Default::default(),
 // State::default(), Default::default())`.
 func emptyDashboard() *tui.DashboardState {
-	return tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]client.ProfileQuota{})
+	return tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 }
 
 // Hard-won: #1444: the terminal overwrote the daemon's missing-target notice while duplicating its persistence write.
@@ -34,8 +35,8 @@ func TestMissingTargetPollPreservesTheDaemonNotice(t *testing.T) {
 		Snapshot:             nil,
 		Connected:            false,
 		ConnectionGeneration: 0,
-		Error: &client.ViewError{
-			Kind:    client.ViewErrorKindTargetMissing,
+		Error: &wiretypes.ViewError{
+			Kind:    wiretypes.ViewErrorKindTargetMissing,
 			Message: "working directory is missing",
 		},
 	})

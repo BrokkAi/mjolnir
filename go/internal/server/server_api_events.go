@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -94,7 +94,7 @@ func streamEvents(
 	ctx context.Context,
 	state *serverState,
 	backend SubagentBackend,
-	snapshots *sessionruntime.WatchReceiver[ViewerSnapshot],
+	snapshots *async.WatchReceiver[ViewerSnapshot],
 	filter core.ApiEventFilter,
 	afterSeq *uint64,
 	first core.ApiEventPage,
@@ -162,7 +162,7 @@ func sendStreamEvent(ctx, shutdown context.Context, tx chan<- SSEEvent, event SS
 func runEventStream(
 	ctx, shutdown context.Context,
 	backend SubagentBackend,
-	snapshots *sessionruntime.WatchReceiver[ViewerSnapshot],
+	snapshots *async.WatchReceiver[ViewerSnapshot],
 	filter core.ApiEventFilter,
 	page core.ApiEventPage,
 	delivered *uint64,

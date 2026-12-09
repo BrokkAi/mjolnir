@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -280,7 +280,7 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	requireNoError(t, applyNewSessionProvisioningResult(
 		&controller.State,
 		sessionID,
-		sessionruntime.Result[core.TargetLocator]{
+		async.Result[core.TargetLocator]{
 			Value: core.TargetLocatorSshBare{
 				Host:      "builder",
 				Workspace: ".local/share/hel/workspaces/" + sessionID,

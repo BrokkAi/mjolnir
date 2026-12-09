@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -97,7 +98,7 @@ func TestCancellingAQueryDuringDebounceStopsItsBackgroundTask(t *testing.T) {
 		return
 	}
 	synctest.Test(t, func(t *testing.T) {
-		updates := core.NewUnbounded[dashboardIoUpdate]()
+		updates := async.NewUnbounded[dashboardIoUpdate]()
 		query := spawnWikiSearch(17, "quokka", 60*time.Second, updates)
 		synctest.Wait()
 		query()
@@ -108,7 +109,7 @@ func TestCancellingAQueryDuringDebounceStopsItsBackgroundTask(t *testing.T) {
 		if update, ok, _ := updates.TryRecv(); ok {
 			t.Fatalf("a cancelled search answered: %#v", update)
 		}
-		updates = core.NewUnbounded[dashboardIoUpdate]()
+		updates = async.NewUnbounded[dashboardIoUpdate]()
 		query = spawnSessionsTextSearch(18, "quokka", updates)
 		synctest.Wait()
 		query()

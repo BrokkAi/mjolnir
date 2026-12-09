@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -83,11 +84,11 @@ func installWorkspaceDraft(cache *composerDraftCache, dashboard *tui.DashboardSt
 // chatDaemonRequests keeps ordering within a session while independent
 // sessions dispatch concurrently. Attached and detached producers use this
 // same bridge owner.
-func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID string, updates *core.Unbounded[dashboardIoUpdate], notices chat.Notices) chat.ChatDaemonSender {
+func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID string, updates *async.Unbounded[dashboardIoUpdate], notices chat.Notices) chat.ChatDaemonSender {
 	if sender, ok := bridges[sessionID]; ok {
 		return sender
 	}
-	persistence := core.NewUnbounded[chat.ChatDaemonRequest]()
+	persistence := async.NewUnbounded[chat.ChatDaemonRequest]()
 	refusals := updates
 	core.Spawn(func() struct{} {
 		for {

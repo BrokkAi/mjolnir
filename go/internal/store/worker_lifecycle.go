@@ -18,7 +18,6 @@ import (
 	"reflect"
 	"sync/atomic"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -265,7 +264,7 @@ func WorkerPermitAcquire(ctx context.Context, sessionID string, holder core.Hold
 		admission.Release()
 		return owner.Clone(), nil
 	}
-	operationID, err := client.NewCommandID("worker-owner")
+	operationID, err := core.NewCommandID("worker-owner")
 	if err != nil {
 		admission.Release()
 		return nil, err

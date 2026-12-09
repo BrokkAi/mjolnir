@@ -19,6 +19,14 @@
 #   MJ_GO_OPTIMIZE        set to 1 for an optimized build with full DWARF,
 #                         even when MJ_BUILD_CHANNEL is not "release"
 #   MJ_DAEMON_IMAGE       the daemon image the build names, overriding the channel
+#   MJ_GO_PACKAGES        the commands to build, space-separated (default
+#                         ./cmd/...); GOOS and GOARCH select the platform as
+#                         for any go build, so a release cross-compiles a
+#                         session worker with MJ_GO_PACKAGES=./cmd/mj-worker
+#   MJ_GO_OUTPUT          the directory the executables go to (default go/bin).
+#                         A development build marks it as development like
+#                         go/bin; a release build written elsewhere is what
+#                         gets packaged, so it is not marked
 #
 # Test-harness aid, with no Rust counterpart:
 #   MJ_BUILD_EXECUTABLE_TIME_FROM  a file whose modification time the built
@@ -36,8 +44,16 @@ if [[ -n "${MJ_BUILD_EXECUTABLE_TIME_FROM+set}" ]]; then
 	}
 	executable_time_from="$(realpath "$MJ_BUILD_EXECUTABLE_TIME_FROM")"
 fi
+if [[ -n "${MJ_GO_OUTPUT-}" ]]; then
+	mkdir -p "$MJ_GO_OUTPUT"
+	output="$(cd "$MJ_GO_OUTPUT" && pwd)"
+fi
 cd "$(dirname "$0")/.."
 mkdir -p bin/.mj-development-build
+output="${output:-$PWD/bin}"
+if [[ "${MJ_BUILD_CHANNEL-}" != release ]]; then
+	mkdir -p "$output/.mj-development-build"
+fi
 
 buildid=github.com/BrokkAi/mjolnir/go/internal/buildid
 core=github.com/BrokkAi/mjolnir/go/internal/core
@@ -152,7 +168,8 @@ if ! $optimize; then
 	build_flags+=(-gcflags="all=-N -l -dwarf=false")
 	ldflags+=(-w)
 fi
-build_flags+=(-ldflags "${ldflags[*]}" -o bin/ ./cmd/...)
+read -r -a packages <<<"${MJ_GO_PACKAGES:-./cmd/...}"
+build_flags+=(-ldflags "${ldflags[*]}" -o "$output/" "${packages[@]}")
 if $optimize; then
 	CGO_ENABLED=0 go build "${build_flags[@]}"
 else
@@ -161,6 +178,8 @@ fi
 
 if [[ -n "${executable_time_from-}" ]]; then
 	for command in cmd/*/; do
-		touch -r "$executable_time_from" "bin/$(basename "$command")"
+		if [[ -f "$output/$(basename "$command")" ]]; then
+			touch -r "$executable_time_from" "$output/$(basename "$command")"
+		fi
 	done
 fi

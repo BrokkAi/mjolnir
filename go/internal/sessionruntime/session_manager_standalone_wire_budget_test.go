@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -58,8 +59,8 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	}
 	updates, _ := CoalescedUpdateChannel()
 	updates.SessionGate = gate
-	viewTx, _ := NewWatch(client.ManagedSessionView{})
-	reply, answered := NewOneshot[SubmitReply]()
+	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
+	reply, answered := async.NewOneshot[SubmitReply]()
 	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
 		QueuedAt:  time.Now(),
 		CommandID: "fenced-delivery",

@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -93,7 +94,7 @@ var lifecycleDEmptyOutput = func() core.CommandOutput {
 // lifecycleDWireFiles is the target's wire directory: Rust's
 // `Arc<Mutex<HashMap<String, Vec<u8>>>>`.
 type lifecycleDWireFiles struct {
-	files Mutex[map[string][]byte]
+	files async.Mutex[map[string][]byte]
 }
 
 func newLifecycleDWireFiles(initial map[string][]byte) *lifecycleDWireFiles {
@@ -288,7 +289,7 @@ func TestLegacyClosingAndDestroyingSubagentRoutesThroughArchiveFreeCompletion(t 
 type sshBareTargetWireFake struct {
 	core.CommandExecutorDefaults
 	files       *lifecycleDWireFiles
-	commands    Mutex[[]lifecycleDWireCommand]
+	commands    async.Mutex[[]lifecycleDWireCommand]
 	workerAlive atomic.Bool
 	// What the stop's records read as once the worker has accepted it.
 	loseStopReply         bool

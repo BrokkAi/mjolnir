@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -66,7 +67,7 @@ func TestReadReceiptOnlyPersistsAndRefreshesWhenTheCursorAdvances(t *testing.T) 
 
 func TestANewActionAnswersOnceItsProvisionalSessionIsPublished(t *testing.T) {
 	var replies pendingActionReplies
-	reply, answer := sessionruntime.NewOneshot[server.ActionOutcome]()
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
 
 	replies.accept(7, newAction(), reply)
 	if _, pending, err := answer.TryRecv(); !pending || err != nil {
@@ -87,7 +88,7 @@ func TestANewActionAnswersOnceItsProvisionalSessionIsPublished(t *testing.T) {
 
 func TestANewActionThatNeverPublishesStillAnswersItsPhone(t *testing.T) {
 	var replies pendingActionReplies
-	reply, answer := sessionruntime.NewOneshot[server.ActionOutcome]()
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
 	replies.accept(7, newAction(), reply)
 
 	// Registration failed before the session reached the loop, which is
@@ -288,7 +289,7 @@ func TestCorrelatedPromptReplyWaitsForRelaySubmissionWithoutDelayingLegacyAdmiss
 	action := promptAction()
 	commandID := "web-prompt-example"
 	action.CommandID = &commandID
-	tx, rx := sessionruntime.NewOneshot[server.ActionOutcome]()
+	tx, rx := async.NewOneshot[server.ActionOutcome]()
 	replies.accept(7, action, tx)
 	if _, pending, err := rx.TryRecv(); !pending || err != nil {
 		t.Fatalf("a correlated prompt answered at admission: pending = %v, err = %v", pending, err)
@@ -311,7 +312,7 @@ func TestCorrelatedPromptReplyWaitsForRelaySubmissionWithoutDelayingLegacyAdmiss
 		t.Fatalf("reply = %#v, want %#v", got, want)
 	}
 
-	tx, rx = sessionruntime.NewOneshot[server.ActionOutcome]()
+	tx, rx = async.NewOneshot[server.ActionOutcome]()
 	replies.accept(8, promptAction(), tx)
 	got, pending, err = rx.TryRecv()
 	if pending || err != nil {

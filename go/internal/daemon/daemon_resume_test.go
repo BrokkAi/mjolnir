@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -34,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // preemptActiveLifecycle is `RuntimeState::preempt_active_lifecycle`, a
@@ -783,8 +785,8 @@ func resumeNoticeTexts(state *RuntimeState) []string {
 // resumePublicNotices is `RuntimeState::public_notices` (a `cfg(all(test,
 // unix))` item of views.rs): the notices that carry public text, with that
 // text.
-func resumePublicNotices(state *RuntimeState) []client.RuntimeNotice {
-	var public []client.RuntimeNotice
+func resumePublicNotices(state *RuntimeState) []wiretypes.RuntimeNotice {
+	var public []wiretypes.RuntimeNotice
 	state.notices.With(func(notices *[]surfaceNotice) {
 		for _, entry := range *notices {
 			if entry.publicText == nil {
@@ -1147,13 +1149,15 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workerRoot, "keep")); err != nil {
 		t.Fatalf("parent cleanup cannot remove resources still used by its child: %v", err)
 	}
-	var rootNotices []client.RuntimeNotice
+	var rootNotices []wiretypes.RuntimeNotice
 	for _, notice := range resumePublicNotices(state) {
 		if notice.SessionID == parentID {
 			rootNotices = append(rootNotices, notice)
 		}
 	}
-	if !slices.ContainsFunc(rootNotices, func(notice client.RuntimeNotice) bool { return strings.Contains(notice.Text, "Resources may remain") }) {
+	if !slices.ContainsFunc(rootNotices, func(notice wiretypes.RuntimeNotice) bool {
+		return strings.Contains(notice.Text, "Resources may remain")
+	}) {
 		t.Fatalf("the advertised parent notice path reports retained physical resources: %v", rootNotices)
 	}
 	// Hard-won: 770a4e74c: descendant warnings were invisible under the requested parent ID.
@@ -1166,7 +1170,7 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 	relation = runtimeTestSubagent(descendant, requested)
 	resumeMust(t, store.SaveSubagentSession(&session, &relation))
 	resumeMust(t, state.ForceDestroySession(ctx, requested, controller.BranchDispositionKeep))
-	if !slices.ContainsFunc(resumePublicNotices(state), func(notice client.RuntimeNotice) bool {
+	if !slices.ContainsFunc(resumePublicNotices(state), func(notice wiretypes.RuntimeNotice) bool {
 		return notice.SessionID == requested && strings.Contains(notice.Text, descendant)
 	}) {
 		t.Fatalf("the advertised root notice query must include descendant cleanup failures: %v", resumePublicNotices(state))
@@ -1252,7 +1256,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 
 	// The browser projection reaches `installCapturedRecords` (server_runtime
 	// run.rs), a stub until its unit lands.
-	var snapshots *sessionruntime.WatchReceiver[server.ViewerSnapshot]
+	var snapshots *async.WatchReceiver[server.ViewerSnapshot]
 	skipWhenUnported(t, func() {
 		subscribed, err := state.subscribeBrowserViews()
 		resumeMust(t, err)
@@ -1574,7 +1578,7 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 	state, _ := resumeStoreRuntimeWithManager(t, session.ID)
 	// `enqueue_removed_hosts` (process.rs) is a stub until its unit lands.
 	skipWhenUnported(t, func() {
-		tasks := sessionruntime.NewJoinSet[string]()
+		tasks := async.NewJoinSet[string]()
 		inflight := map[string]struct{}{}
 		configPath := core.ConfigPath()
 		resumeMust(t, os.MkdirAll(filepath.Dir(configPath), 0o777))

@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TerminalDraftRequest is the body of `PUT /sessions/{id}/terminal-draft`.
@@ -19,7 +20,7 @@ type TerminalDraftRequest struct {
 
 func (v *TerminalDraftRequest) UnmarshalJSON(data []byte) error {
 	type plain TerminalDraftRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // ReadReceiptRequest is the body of `POST /sessions/{id}/read-receipt`.
@@ -32,7 +33,7 @@ type ReadReceiptRequest struct {
 
 func (v *ReadReceiptRequest) UnmarshalJSON(data []byte) error {
 	type plain ReadReceiptRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // DiscardDraftsRequest is the body of
@@ -43,7 +44,7 @@ type DiscardDraftsRequest struct {
 
 func (v *DiscardDraftsRequest) UnmarshalJSON(data []byte) error {
 	type plain DiscardDraftsRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // RecoveredDraft is a detached draft's session, text and revision.
@@ -55,7 +56,7 @@ type RecoveredDraft struct {
 
 func (v *RecoveredDraft) UnmarshalJSON(data []byte) error {
 	type plain RecoveredDraft
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // workspaceListing, createdWorkspace, discardedDrafts and readReceipt are
@@ -66,7 +67,7 @@ type workspaceListing struct {
 
 func (v *workspaceListing) UnmarshalJSON(data []byte) error {
 	type plain workspaceListing
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type createdWorkspace struct {
@@ -75,7 +76,7 @@ type createdWorkspace struct {
 
 func (v *createdWorkspace) UnmarshalJSON(data []byte) error {
 	type plain createdWorkspace
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type discardedDrafts struct {
@@ -84,7 +85,7 @@ type discardedDrafts struct {
 
 func (v *discardedDrafts) UnmarshalJSON(data []byte) error {
 	type plain discardedDrafts
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type readReceipt struct {
@@ -93,7 +94,7 @@ type readReceipt struct {
 
 func (v *readReceipt) UnmarshalJSON(data []byte) error {
 	type plain readReceipt
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func workspacePath(id, suffix string) (string, error) {

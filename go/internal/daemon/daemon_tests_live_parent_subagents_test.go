@@ -19,6 +19,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -27,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // liveStoredState is `load_state().unwrap()`.
@@ -462,7 +464,7 @@ func TestDiscardingChangesSinceACheckpointStopsTheSubAgents(t *testing.T) {
 	}
 	liveMust(t, os.WriteFile(checkpoint.ArchivePath, bytes, 0o666))
 
-	release := controller.NewNotify()
+	release := async.NewNotify()
 	child, err := parent.state.startOrJoinLifecycle(t.Context(), workingChild, lifecycleKindStopSubagent,
 		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			if err := release.Notified(ctx); err != nil {
@@ -551,8 +553,8 @@ func TestAcceptedSuspendFailureIsPublishedWithoutAnObserver(t *testing.T) {
 	parent := liveParentWithAWorkingSubAgent(t, parentRecoveryInstalled)
 	before := liveStoredState(t)
 	checkpoint := *liveSession(t, &before, core.LatchRelaySession).Checkpoint
-	release := controller.NewNotify()
-	acceptance, watch := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	release := async.NewNotify()
+	acceptance, watch := async.NewWatch(&async.Result[struct{}]{})
 	child, err := parent.state.admitPreparedLifecycle(t.Context(), workingChild, lifecycleKindStopSubagent,
 		lifecycleStartRequest(liveStoppedKey(t), nil, nil), watch,
 		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -831,7 +833,7 @@ func TestASubAgentItsParentsSuspendStopsIsShownStoppingNotDestroying(t *testing.
 	suspended := make(chan error, 1)
 	suspendContext := liveTimeout(t, 60*time.Second)
 	go func() { suspended <- state.SuspendSession(suspendContext, parentID) }()
-	var stopping client.RuntimeLifecycleView
+	var stopping wiretypes.RuntimeLifecycleView
 	liveWait(t, 30*time.Second, 10*time.Millisecond, "the child's stop never became visible", func() bool {
 		for _, view := range state.ActiveLifecycles() {
 			if view.SessionID == workingChild {

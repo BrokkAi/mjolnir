@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -53,7 +54,7 @@ func validatedOverrides(overrides []core.ReviewOverride) ([]core.ReviewOverride,
 	return validated, nil
 }
 
-func (s *HostState) OverridePush(sessionID string, path *string, overrides []core.ReviewOverride, reply PushReply) {
+func (s *HostState) OverridePush(sessionID string, path *string, overrides []core.ReviewOverride, reply *async.OneshotSender[async.Result[any]]) {
 	validated, invalid := validatedOverrides(overrides)
 	refusal := s.PushOperationRefusal(sessionID)
 	if refusal == nil && invalid != nil {
@@ -61,7 +62,7 @@ func (s *HostState) OverridePush(sessionID string, path *string, overrides []cor
 		refusal = &message
 	}
 	if refusal != nil {
-		reply.Send(Result[any]{Err: StartRefusal(*refusal)})
+		reply.Send(async.Result[any]{Err: StartRefusal(*refusal)})
 		return
 	}
 	s.SpawnOperation(sessionID, reply, "override",

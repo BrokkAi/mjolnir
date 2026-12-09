@@ -33,9 +33,9 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 	observed := make(chan string, 256)
 	go silentAfterPromptBridge(t, bridgeStream, observed, true)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := silentBridgeSpec(core.StallPolicy{
 		Silence:  acpTestsDuration(200 * time.Millisecond),
 		ToolCall: acpTestsDuration(3_600 * time.Second),
@@ -45,7 +45,7 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 	tools := spec.ToolsInFlight
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
-	requests <- acpTestsPromptRequest("prompt-1", "build it")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "build it"))
 	var methods []string
 	waitForBridgePrompt(t, observed, &methods)
 	// Record the tool call the bridge announced, exactly as the worker runtime
@@ -75,7 +75,7 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 		}
 	}
 
-	close(requests)
+	requests.rx.Close()
 	driver.waitBriefly(5 * time.Second)
 }
 
@@ -89,9 +89,9 @@ func TestAToolCallThatOutlivesItsBoundEndsTheTurn(t *testing.T) {
 	observed := make(chan string, 256)
 	go silentAfterPromptBridge(t, bridgeStream, observed, true)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := silentBridgeSpec(core.StallPolicy{
 		Silence:  acpTestsDuration(3_600 * time.Second),
 		ToolCall: acpTestsDuration(400 * time.Millisecond),
@@ -99,7 +99,7 @@ func TestAToolCallThatOutlivesItsBoundEndsTheTurn(t *testing.T) {
 	tools := spec.ToolsInFlight
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
-	requests <- acpTestsPromptRequest("prompt-1", "build it")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "build it"))
 	var methods []string
 	waitForBridgePrompt(t, observed, &methods)
 	inProgress := acpschema.ToolCallStatusInProgress
@@ -131,7 +131,7 @@ func TestAToolCallThatOutlivesItsBoundEndsTheTurn(t *testing.T) {
 		t.Fatalf("stop reason %q", finished.StopReason)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	driver.waitBriefly(5 * time.Second)
 }
 
@@ -143,16 +143,16 @@ func TestASilentHarnessFailsTheTurnWithAReason(t *testing.T) {
 	observed := make(chan string, 256)
 	go silentAfterPromptBridge(t, bridgeStream, observed, false)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := silentBridgeSpec(core.StallPolicy{
 		Silence:  acpTestsDuration(200 * time.Millisecond),
 		ToolCall: acpTestsDuration(3_600 * time.Second),
 	})
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
-	requests <- acpTestsPromptRequest("prompt-1", "say something")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "say something"))
 	var methods []string
 	waitForBridgePrompt(t, observed, &methods)
 
@@ -181,7 +181,7 @@ func TestASilentHarnessFailsTheTurnWithAReason(t *testing.T) {
 		t.Fatalf("diagnostic %#v", finished.Diagnostic)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	driver.waitBriefly(5 * time.Second)
 }
 
@@ -215,10 +215,10 @@ func TestTheFirstPromptOfAnOlderOpencodeWaitsForTheToolRegistryAnd226DoesNot(t *
 		go promptEchoingBridgeReporting(t, bridgeStream, observed, scenario.version)
 		spec := reloadFallbackSpec(core.HarnessKindOpenCode)
 		spec.ResumeSession = nil
-		requests := make(chan CommandRequest, 4)
+		requests := newCommandChannel(4)
 		eventsQueue := newRuntimeEventQueue(64)
-		events := eventsQueue.receiver()
-		requests <- acpTestsPromptRequest("first", "first")
+		events := eventsQueue.rx
+		sendTestCommand(requests, acpTestsPromptRequest("first", "first"))
 		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 		observe := func(expected string) time.Time {
 			t.Helper()
@@ -240,11 +240,11 @@ func TestTheFirstPromptOfAnOlderOpencodeWaitsForTheToolRegistryAnd226DoesNot(t *
 			return ok && finished.RequestID == "first"
 		})
 		sent := time.Now()
-		requests <- acpTestsPromptRequest("second", "second")
+		sendTestCommand(requests, acpTestsPromptRequest("second", "second"))
 		if waited := observe("session/prompt:second").Sub(sent); waited >= hold {
 			t.Fatalf("a later prompt must not be delayed: it waited %v", waited)
 		}
-		close(requests)
+		requests.rx.Close()
 		if _, err := driver.wait(t, 5*time.Second, "the runtime ends with its requests"); err != nil {
 			t.Fatal(err)
 		}
@@ -289,16 +289,16 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 	complete := make(chan struct{}, 1)
 	go stalledPromptBridge(t, bridgeStream, observed, complete)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	var methods []string
-	requests <- acpTestsPromptRequest("prompt-1", "go")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
 	waitForBridgePrompt(t, observed, &methods)
-	requests <- CommandRequestCancel{RequestID: "cancel-1"}
+	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		applied, ok := event.(core.RuntimeEventCancelApplied)
 		return ok && applied.RequestID == "cancel-1"
@@ -315,14 +315,14 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 
 	// The acknowledged cancel leaves the bridge in place, so the next prompt
 	// runs on the same connection and the same native session.
-	requests <- acpTestsPromptRequest("prompt-2", "carry on")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-2", "carry on"))
 	waitForBridgePrompt(t, observed, &methods)
 	complete <- struct{}{}
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		finished, ok := event.(core.RuntimeEventPromptFinished)
 		return ok && finished.RequestID == "prompt-2"
 	})
-	close(requests)
+	requests.rx.Close()
 	restart, err := driver.wait(t, 5*time.Second, "runtime exits")
 	if err != nil {
 		t.Fatalf("a cancelled prompt must not fail the runtime: %v", err)
@@ -333,7 +333,7 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 		t.Fatalf("an acknowledged cancel must not restart the bridge: %#v", restart)
 	}
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -360,12 +360,12 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 
 func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
 	queue := newRuntimeEventQueue(2)
-	received := queue.receiver()
+	received := queue.rx
 	sendError, err := reportCancel(context.Background(), RuntimeEventSenderFrom(queue), "sent", nil)
 	if err != nil || sendError != nil {
 		t.Fatalf("%v %v", sendError, err)
 	}
-	if applied, ok := (<-received).(core.RuntimeEventCancelApplied); !ok || applied.RequestID != "sent" {
+	if applied, ok := (recvTest(received)).(core.RuntimeEventCancelApplied); !ok || applied.RequestID != "sent" {
 		t.Fatalf("applied %#v", applied)
 	}
 
@@ -375,7 +375,7 @@ func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
 	if err != nil || sendError == nil || *sendError != expected {
 		t.Fatalf("%v %v", sendError, err)
 	}
-	rejected, ok := (<-received).(core.RuntimeEventCommandRejected)
+	rejected, ok := (recvTest(received)).(core.RuntimeEventCommandRejected)
 	if !ok || rejected.RequestID != "failed" || rejected.Message != "cancel ACP prompt: "+expected {
 		t.Fatalf("rejected %#v", rejected)
 	}
@@ -389,16 +389,16 @@ func TestUnackedCancelRestartsTheHarnessAfterSixtySeconds(t *testing.T) {
 	complete := make(chan struct{}, 1)
 	go stalledPromptBridge(t, bridgeStream, observed, complete)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
-	requests <- acpTestsPromptRequest("prompt-1", "go")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
 	for acpTestsReceive(t, observed, 5*time.Second, "the prompt must reach the bridge") != "session/prompt" {
 	}
-	requests <- CommandRequestCancel{RequestID: "cancel-1"}
+	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		applied, ok := event.(core.RuntimeEventCancelApplied)
 		return ok && applied.RequestID == "cancel-1"
@@ -410,7 +410,7 @@ func TestUnackedCancelRestartsTheHarnessAfterSixtySeconds(t *testing.T) {
 	if !strings.Contains(interrupted.Message, "60s") {
 		t.Fatal(interrupted.Message)
 	}
-	close(requests)
+	requests.rx.Close()
 	restart, err := driver.wait(t, 5*time.Second, "runtime exits after an unacked cancel")
 	if err != nil {
 		t.Fatalf("an unacked cancel restarts instead of failing the runtime: %v", err)
@@ -435,15 +435,15 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	firstObserved := make(chan string, 256)
 	complete := make(chan struct{}, 1)
 	go stalledPromptBridge(t, firstBridge, firstObserved, complete)
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	firstDriver := acpTestsStartDrive(acpTestsTransport(firstClient), scriptedSpec(nil), requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer firstDriver.abort()
-	requests <- acpTestsPromptRequest("prompt-1", "go")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
 	var firstMethods []string
 	waitForBridgePrompt(t, firstObserved, &firstMethods)
-	requests <- CommandRequestCancel{RequestID: "cancel-1"}
+	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		applied, ok := event.(core.RuntimeEventCancelApplied)
 		return ok && applied.RequestID == "cancel-1"
@@ -464,7 +464,7 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	// The worker queued this before it saw `HarnessRestarting`, so it is
 	// already in the set the worker interrupted. The fresh bridge must drop it
 	// instead of running it untracked on the reloaded session.
-	requests <- acpTestsPromptRequest("late-prompt", "stale")
+	sendTestCommand(requests, acpTestsPromptRequest("late-prompt", "stale"))
 
 	secondClient, secondBridge := acpTestsDuplex(64 * 1024)
 	secondObserved := make(chan string, 256)
@@ -478,12 +478,12 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	})
 
 	// A command dispatched after the worker sees the fresh session does run.
-	requests <- acpTestsPromptRequest("after-restart", "fresh")
+	sendTestCommand(requests, acpTestsPromptRequest("after-restart", "fresh"))
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		finished, ok := event.(core.RuntimeEventPromptFinished)
 		return ok && finished.RequestID == "after-restart"
 	})
-	close(requests)
+	requests.rx.Close()
 	restart, err = secondDriver.wait(t, 5*time.Second, "the second bridge exits when its requests end")
 	if err != nil {
 		t.Fatalf("the second bridge must not fail the runtime: %v", err)
@@ -551,9 +551,9 @@ func TestKimiFakeAcpPreservesTurnBoundariesAroundAnEmptyMailboxWake(t *testing.T
 		}
 	}()
 	transport := acpTestsTransport(client)
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := reloadFallbackSpec(core.HarnessKindKimi)
 	spec.ResumeSession = nil
 	driver := make(chan error, 1)
@@ -566,15 +566,16 @@ func TestKimiFakeAcpPreservesTurnBoundariesAroundAnEmptyMailboxWake(t *testing.T
 		{"mailbox-wake-12345678", core.PromptUnansweredStopReason},
 		{"subagent-input-next", "EndTurn"},
 	} {
-		requests <- CommandRequestPrompt{
+		sendTestCommand(requests, CommandRequestPrompt{
 			RequestID: step.id,
 			Prompt:    []acpschema.ContentBlock{acpFeaturesText("continue")},
-		}
+		})
 	prompt:
 		for {
 			var event core.RuntimeEvent
 			select {
-			case received, open := <-events:
+			case <-events.Ready():
+				received, open, _ := events.TryRecv()
 				if !open {
 					t.Fatalf("the event queue closed before %s finished", step.id)
 				}
@@ -590,7 +591,7 @@ func TestKimiFakeAcpPreservesTurnBoundariesAroundAnEmptyMailboxWake(t *testing.T
 			}
 		}
 	}
-	close(requests)
+	requests.rx.Close()
 	select {
 	case err := <-driver:
 		if err != nil {
@@ -745,9 +746,9 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		defer server.Close()
 		antigravityPromptSteeringBridge(t, server, scenario, finish, handoff, original)
 	}()
-	requests := make(chan CommandRequest, 8)
+	requests := newCommandChannel(8)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := reloadFallbackSpec(core.HarnessKindAntigravity)
 	spec.ResumeSession = nil
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
@@ -756,7 +757,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		connected, ok := event.(core.RuntimeEventConnected)
 		return ok && connected.SteeringSupported != nil && *connected.SteeringSupported
 	})
-	requests <- CommandRequestPrompt{RequestID: "first", Prompt: []acpschema.ContentBlock{acpTestsText("one")}}
+	sendTestCommand(requests, CommandRequestPrompt{RequestID: "first", Prompt: []acpschema.ContentBlock{acpTestsText("one")}})
 	acpTestsReceive(t, original, ioTimeout, "the original prompt reaches the bridge")
 	temp := t.TempDir()
 	var checkpointRelay *DurableRelay
@@ -815,7 +816,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		if attachments {
 			root = &temp
 		}
-		requests <- CommandRequestSteer{
+		sendTestCommand(requests, CommandRequestSteer{
 			RequestID:      id,
 			ActivePromptID: "first",
 			SteeringPrompt: core.ClaimedSteeringPrompt{
@@ -823,7 +824,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				AttachmentRoot:  root,
 				Prompt:          []acpschema.ContentBlock{acpTestsText(text)},
 			},
-		}
+		})
 	}
 	if scenario == 0 {
 		steer("refused", "refused", false)
@@ -847,12 +848,12 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 			})
 			acpTestsReceive(t, entered, ioTimeout, "the steer's attachments are being prepared")
 			if scenario == 7 {
-				requests <- CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"}
+				sendTestCommand(requests, CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"})
 			} else {
 				finish <- struct{}{}
 			}
 			for {
-				event := acpTestsReceive(t, events, ioTimeout, "the steer is returned")
+				event := acpTestsReceiveEvent(t, events, ioTimeout, "the steer is returned")
 				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
 					t.Fatal("a steer in preparation was applied")
 				}
@@ -863,7 +864,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 			releaseOnce.Do(func() { close(release) })
 		case scenario == 6:
 			for {
-				event := acpTestsReceive(t, events, ioTimeout, "the cancelled steer is returned")
+				event := acpTestsReceiveEvent(t, events, ioTimeout, "the cancelled steer is returned")
 				switch event.(type) {
 				case core.RuntimeEventSteerApplied, core.RuntimeEventPromptFinished:
 					t.Fatalf("unexpected %#v", event)
@@ -877,7 +878,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		case scenario >= 3:
 			acpTestsReceive(t, handoff, ioTimeout, "the bridge fails the original")
 			for {
-				event := acpTestsReceive(t, events, ioTimeout, "the failed original is reported")
+				event := acpTestsReceiveEvent(t, events, ioTimeout, "the failed original is reported")
 				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
 					t.Fatal("a steer was applied before its prompt finished")
 				}
@@ -887,7 +888,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 			}
 			finish <- struct{}{}
 			for {
-				event := acpTestsReceive(t, events, ioTimeout, "the steer is settled")
+				event := acpTestsReceiveEvent(t, events, ioTimeout, "the steer is settled")
 				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
 					t.Fatalf("premature application: %#v", event)
 				}
@@ -914,7 +915,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		if scenario == 2 || scenario == 6 {
 			steer("blocked", "blocked", false)
 			for {
-				event := acpTestsReceive(t, events, ioTimeout, "the second steer is refused")
+				event := acpTestsReceiveEvent(t, events, ioTimeout, "the second steer is refused")
 				if _, ok := event.(core.RuntimeEventPromptFinished); ok {
 					t.Fatal("original prompt finished before release")
 				}
@@ -926,14 +927,14 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		finish <- struct{}{}
 	}
 	if scenario == 1 {
-		requests <- CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"}
+		sendTestCommand(requests, CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"})
 	}
 	result := waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventPromptFinished)
 		return ok
 	}).(core.RuntimeEventPromptFinished)
 	if scenario >= 3 {
-		close(requests)
+		requests.rx.Close()
 		if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
 			t.Fatalf("steering does not fail the runtime: %v", err)
 		}
@@ -969,7 +970,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	if result.Usage.Scope != core.UsageScopeTurn {
 		t.Fatalf("scope %q", result.Usage.Scope)
 	}
-	close(requests)
+	requests.rx.Close()
 	if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
 		t.Fatalf("steering does not fail the runtime: %v", err)
 	}

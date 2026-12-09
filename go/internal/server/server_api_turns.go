@@ -15,10 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // nativeHistoryQuery is the query of the stored-history route.
@@ -382,7 +384,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 		select {
 		case <-snapshotRx.ChangedReady():
 			if err := snapshotRx.Changed(ctx); err != nil {
-				if errors.Is(err, sessionruntime.ErrChannelClosed) {
+				if errors.Is(err, async.ErrChannelClosed) {
 					return 0, ApiFailureUnavailable("the daemon is shutting down")
 				}
 				return 0, err
@@ -449,24 +451,24 @@ type HeldPrompts struct {
 	// mu guards held: for each session id, the withdrawal signal of each held
 	// prompt by hold id.
 	mu   sync.Mutex
-	held map[string]map[uint64]*sessionruntime.OneshotSender[struct{}]
+	held map[string]map[uint64]*async.OneshotSender[struct{}]
 }
 
 // NewHeldPrompts is `HeldPrompts::default()`.
 func NewHeldPrompts() *HeldPrompts {
-	return &HeldPrompts{held: map[string]map[uint64]*sessionruntime.OneshotSender[struct{}]{}}
+	return &HeldPrompts{held: map[string]map[uint64]*async.OneshotSender[struct{}]{}}
 }
 
 func (h *HeldPrompts) hold(sessionID string) *heldPrompt {
 	id := h.nextID.Add(1) - 1
-	withdraw, withdrawn := sessionruntime.NewOneshot[struct{}]()
+	withdraw, withdrawn := async.NewOneshot[struct{}]()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.held == nil {
-		h.held = map[string]map[uint64]*sessionruntime.OneshotSender[struct{}]{}
+		h.held = map[string]map[uint64]*async.OneshotSender[struct{}]{}
 	}
 	if h.held[sessionID] == nil {
-		h.held[sessionID] = map[uint64]*sessionruntime.OneshotSender[struct{}]{}
+		h.held[sessionID] = map[uint64]*async.OneshotSender[struct{}]{}
 	}
 	h.held[sessionID][id] = withdraw
 	return &heldPrompt{
@@ -520,7 +522,7 @@ type heldPrompt struct {
 	prompts   *HeldPrompts
 	sessionID string
 	id        uint64
-	withdrawn *sessionruntime.OneshotReceiver[struct{}]
+	withdrawn *async.OneshotReceiver[struct{}]
 	released  bool
 }
 
@@ -932,7 +934,7 @@ type destroyRequest struct{}
 func sessionNotices(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	snapshot := state.snapshotRx.Borrow()
-	notices := []client.RuntimeNotice{}
+	notices := []wiretypes.RuntimeNotice{}
 	for _, notice := range snapshot.Notices {
 		if notice.SessionID == sessionID {
 			notices = append(notices, notice)
@@ -1045,7 +1047,7 @@ func sendAction(ctx context.Context, state *serverState, action ControllerAction
 	if err := validateActionLive(ctx, state, action); err != nil {
 		return nil, err
 	}
-	reply, outcomeRx := sessionruntime.NewOneshot[ActionOutcome]()
+	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
 		return nil, ApiFailureUnavailable("the controller is not accepting actions")
 	}

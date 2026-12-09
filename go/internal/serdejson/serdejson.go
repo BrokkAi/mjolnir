@@ -100,6 +100,7 @@ type Options struct {
 	Extra            []string // tag members of an enum, also allowed under Deny
 	RejectNull       bool     // null for a non-null field (and for each of Required): "invalid type: null for field `x`"
 	Required         []string // members that must be present, instead of the struct's own (required when t is nil)
+	NonNull          []string // further members that refuse null under RejectNull (all of t's non-null fields when t is nil)
 	StringLists      []string // members that are Vec<String>: a null element is refused
 	LenientNonObject bool     // data that is not an object passes Check, left to the decode that follows
 	Noun             string   // what a non-object fails to be in "expected a ...", default "map"
@@ -115,44 +116,156 @@ func Decode(data []byte, v any, o Options) error {
 }
 
 // ReadObject reads data once, in input order, and returns the members of the
-// JSON object it holds; a member repeated in data keeps its last value.
-// onMember, if not nil, sees each member's name before its value is read, and
-// stops the read with its error. A value that is not an object is isObject
-// false with no error: the caller words it.
+// JSON object it holds; a member repeated in data keeps its last value. The
+// members are subslices of data, never copies. onMember, if not nil, sees
+// each member's name before its value is read, and stops the read with its
+// error. A value that is not an object is isObject false with no error: the
+// caller words it.
 func ReadObject(data []byte, onMember func(name string) error) (members map[string]json.RawMessage, isObject bool, err error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	open, err := decoder.Token()
-	if err != nil {
-		return nil, false, err
+	pos := skipSpace(data, 0)
+	if pos == len(data) {
+		return nil, false, io.EOF
 	}
-	if open != json.Delim('{') {
+	if data[pos] != '{' {
 		return nil, false, nil
 	}
 	members = map[string]json.RawMessage{}
-	for decoder.More() {
-		key, err := decoder.Token()
+	pos = skipSpace(data, pos+1)
+	for first := true; ; first = false {
+		if pos < len(data) && data[pos] == '}' && first {
+			pos++
+			break
+		}
+		keyEnd, err := scanString(data, pos)
 		if err != nil {
+			return nil, true, syntaxError(data, err)
+		}
+		var name string
+		if err := json.Unmarshal(data[pos:keyEnd], &name); err != nil {
 			return nil, true, err
 		}
-		name, _ := key.(string)
 		if onMember != nil {
 			if err := onMember(name); err != nil {
 				return nil, true, err
 			}
 		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, true, err
+		pos = skipSpace(data, keyEnd)
+		if pos == len(data) || data[pos] != ':' {
+			return nil, true, syntaxError(data, errAt(pos, len(data)))
 		}
-		members[name] = value
+		start := skipSpace(data, pos+1)
+		end, err := scanValue(data, start)
+		if err != nil {
+			return nil, true, syntaxError(data, err)
+		}
+		if !json.Valid(data[start:end]) {
+			return nil, true, syntaxError(data, errSyntax)
+		}
+		members[name] = json.RawMessage(data[start:end:end])
+		pos = skipSpace(data, end)
+		if pos < len(data) && data[pos] == ',' {
+			pos = skipSpace(data, pos+1)
+			continue
+		}
+		if pos < len(data) && data[pos] == '}' {
+			pos++
+			break
+		}
+		return nil, true, syntaxError(data, errAt(pos, len(data)))
 	}
-	if _, err := decoder.Token(); err != nil { // the closing brace
-		return nil, true, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
+	if skipSpace(data, pos) != len(data) {
 		return nil, true, errors.New("trailing characters")
 	}
 	return members, true, nil
+}
+
+var errSyntax = errors.New("syntax error")
+
+// errAt is io.ErrUnexpectedEOF at the end of data, else a syntax error.
+func errAt(pos, length int) error {
+	if pos >= length {
+		return io.ErrUnexpectedEOF
+	}
+	return errSyntax
+}
+
+// syntaxError is the error for data that ReadObject's scanner refused:
+// encoding/json's own syntax error takes precedence even if the scanner also
+// ran out of input, while pure truncation stays unexpected EOF.
+func syntaxError(data []byte, scan error) error {
+	var ignored any
+	if err := json.Unmarshal(data, &ignored); err != nil {
+		if scan == io.ErrUnexpectedEOF && err.Error() == "unexpected end of JSON input" {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	if scan == io.ErrUnexpectedEOF {
+		return scan
+	}
+	return errors.New("invalid JSON")
+}
+
+func skipSpace(data []byte, pos int) int {
+	for pos < len(data) && (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\r' || data[pos] == '\n') {
+		pos++
+	}
+	return pos
+}
+
+// scanString returns the end of the string literal that starts at pos.
+func scanString(data []byte, pos int) (int, error) {
+	if pos >= len(data) || data[pos] != '"' {
+		return 0, errAt(pos, len(data))
+	}
+	for i := pos + 1; i < len(data); i++ {
+		switch data[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1, nil
+		}
+	}
+	return 0, io.ErrUnexpectedEOF
+}
+
+// scanValue returns the end of the JSON value that starts at pos, finding
+// only where it stops; json.Valid checks its syntax.
+func scanValue(data []byte, pos int) (int, error) {
+	if pos >= len(data) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	switch data[pos] {
+	case '"':
+		return scanString(data, pos)
+	case '{', '[':
+		depth := 0
+		for i := pos; i < len(data); i++ {
+			switch data[i] {
+			case '"':
+				end, err := scanString(data, i)
+				if err != nil {
+					return 0, err
+				}
+				i = end - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				if depth--; depth == 0 {
+					return i + 1, nil
+				}
+			}
+		}
+		return 0, io.ErrUnexpectedEOF
+	}
+	end := pos
+	for end < len(data) && !strings.ContainsRune(",}] \t\r\n", rune(data[end])) {
+		end++
+	}
+	if end == pos {
+		return 0, errSyntax
+	}
+	return end, nil
 }
 
 // Check reports the first thing serde's derived Deserialize would refuse
@@ -203,13 +316,14 @@ func CheckMembers(members map[string]json.RawMessage, t reflect.Type, o Options)
 		required = o.Required
 		order = slices.Concat(o.Required, s.Known)
 	}
+	order = slices.Concat(order, o.NonNull)
 	for _, name := range order {
 		value, present := members[name]
 		switch {
 		case !present && slices.Contains(required, name):
 			return MissingField(name)
 		case present && o.RejectNull && isNull(value) &&
-			(slices.Contains(s.NonNull, name) || slices.Contains(o.Required, name)):
+			(slices.Contains(s.NonNull, name) || slices.Contains(o.Required, name) || slices.Contains(o.NonNull, name)):
 			return fmt.Errorf("invalid type: null for field `%s`", name)
 		}
 	}

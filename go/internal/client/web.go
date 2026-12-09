@@ -6,6 +6,7 @@ package client
 
 import (
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"net/netip"
 )
 
@@ -34,7 +35,7 @@ type WebBrowserTranscript struct {
 
 func (v WebBrowserTranscript) MarshalJSON() ([]byte, error) {
 	type plain WebBrowserTranscript
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 type BrowserTranscriptEntry struct {
@@ -82,7 +83,7 @@ type BrowserTranscriptEntry struct {
 
 func (v BrowserTranscriptEntry) MarshalJSON() ([]byte, error) {
 	type plain BrowserTranscriptEntry
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 // Identity is the entry's stable id, or its ordinal when it has none.
@@ -145,30 +146,30 @@ func (WebViewerAccessFailed) isWebViewerAccess()      {}
 func (WebViewerAccessUnavailable) isWebViewerAccess() {}
 
 func (WebViewerAccessStarting) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("Starting", nil)
+	return wiretypes.DaemonExternalJSON("Starting", nil)
 }
 
 func (v WebViewerAccessReady) MarshalJSON() ([]byte, error) {
 	type plain WebViewerAccessReady
-	return sessionExternalStruct("Ready", plain(v))
+	return wiretypes.SessionExternalStruct("Ready", plain(v))
 }
 
 func (v WebViewerAccessFailed) MarshalJSON() ([]byte, error) {
 	type plain WebViewerAccessFailed
-	return sessionExternalStruct("Failed", plain(v))
+	return wiretypes.SessionExternalStruct("Failed", plain(v))
 }
 
 func (v WebViewerAccessUnavailable) MarshalJSON() ([]byte, error) {
-	body, err := daemonMarshalJSON(v.Message)
+	body, err := wiretypes.DaemonMarshalJSON(v.Message)
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("Unavailable", body)
+	return wiretypes.DaemonExternalJSON("Unavailable", body)
 }
 
 // UnmarshalWebViewerAccessJSON decodes serde's externally tagged form.
 func UnmarshalWebViewerAccessJSON(data []byte) (WebViewerAccess, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
@@ -176,17 +177,17 @@ func UnmarshalWebViewerAccessJSON(data []byte) (WebViewerAccess, error) {
 	case "Starting":
 		return WebViewerAccessStarting{}, nil
 	case "Ready":
-		return sessionExternalVariant[WebViewerAccessReady, WebViewerAccess](body)
+		return wiretypes.SessionExternalVariant[WebViewerAccessReady, WebViewerAccess](body)
 	case "Failed":
-		return sessionExternalVariant[WebViewerAccessFailed, WebViewerAccess](body)
+		return wiretypes.SessionExternalVariant[WebViewerAccessFailed, WebViewerAccess](body)
 	case "Unavailable":
 		var v WebViewerAccessUnavailable
-		if err := daemonDecodeValue(body, &v.Message); err != nil {
+		if err := wiretypes.DaemonDecodeValue(body, &v.Message); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"Starting", "Ready", "Failed", "Unavailable"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"Starting", "Ready", "Failed", "Unavailable"})
 }
 
 func (WebViewerAccessStarting) String() string { return "Starting" }
@@ -219,12 +220,12 @@ type WebListenerProcess struct {
 
 func (v WebListenerProcess) MarshalJSON() ([]byte, error) {
 	type plain WebListenerProcess
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WebListenerProcess) UnmarshalJSON(data []byte) error {
 	type plain WebListenerProcess
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // WebViewerRecovery is how the person asked to recover the web viewer.
@@ -248,24 +249,24 @@ func (WebViewerRecoveryAnotherPort) isWebViewerRecovery()  {}
 func (WebViewerRecoveryStopAndRetry) isWebViewerRecovery() {}
 
 func (WebViewerRecoveryRetry) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("Retry", nil)
+	return wiretypes.DaemonExternalJSON("Retry", nil)
 }
 
 func (WebViewerRecoveryAnotherPort) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("AnotherPort", nil)
+	return wiretypes.DaemonExternalJSON("AnotherPort", nil)
 }
 
 func (v WebViewerRecoveryStopAndRetry) MarshalJSON() ([]byte, error) {
-	body, err := daemonMarshalJSON(v.Process)
+	body, err := wiretypes.DaemonMarshalJSON(v.Process)
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("StopAndRetry", body)
+	return wiretypes.DaemonExternalJSON("StopAndRetry", body)
 }
 
 // UnmarshalWebViewerRecoveryJSON decodes serde's externally tagged form.
 func UnmarshalWebViewerRecoveryJSON(data []byte) (WebViewerRecovery, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
@@ -276,10 +277,10 @@ func UnmarshalWebViewerRecoveryJSON(data []byte) (WebViewerRecovery, error) {
 		return WebViewerRecoveryAnotherPort{}, nil
 	case "StopAndRetry":
 		var v WebViewerRecoveryStopAndRetry
-		if err := daemonDecodeRequired(body, "StopAndRetry", &v.Process); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "StopAndRetry", &v.Process); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"Retry", "AnotherPort", "StopAndRetry"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"Retry", "AnotherPort", "StopAndRetry"})
 }

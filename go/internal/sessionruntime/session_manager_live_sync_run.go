@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -106,10 +107,10 @@ func RunLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, g
 // Reply carries the result.
 type ProjectionRequest struct {
 	Ordinal uint64
-	Reply   *OneshotSender[error]
+	Reply   *async.OneshotSender[error]
 }
 
-func runFinalLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *core.Unbounded[ProjectionRequest]) (SyncPublication, error) {
+func runFinalLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest]) (SyncPublication, error) {
 	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, projection, nil)
 	if err != nil {
 		return SyncPublication{}, err
@@ -133,7 +134,7 @@ func (e *liveSyncContextError) Unwrap() error { return e.cause }
 
 // runLiveSyncInner is the shared body of the live and final syncs. A nil
 // projection is a plain sync; measurement is the test-only counter.
-func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *core.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement) (*SyncPublication, error) {
+func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement) (*SyncPublication, error) {
 	sessionID := target.SessionID
 	isFinal := projection != nil
 	record, err := store.LoadPublishedGeneration(sessionID)
@@ -365,18 +366,18 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	}
 }
 
-func awaitProjectionRendezvous(ctx context.Context, projection *core.Unbounded[ProjectionRequest], ordinal uint64) error {
-	reply, applied := NewOneshot[error]()
+func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64) error {
+	reply, applied := async.NewOneshot[error]()
 	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Reply: reply}); err != nil {
 		return errors.New("session actor stopped before projection rendezvous")
 	}
 	return recvProjectionRendezvous(ctx, applied)
 }
 
-func recvProjectionRendezvous(ctx context.Context, applied *OneshotReceiver[error]) error {
+func recvProjectionRendezvous(ctx context.Context, applied *async.OneshotReceiver[error]) error {
 	result, err := applied.Recv(ctx)
 	if err != nil {
-		if errors.Is(err, ErrChannelClosed) {
+		if errors.Is(err, async.ErrChannelClosed) {
 			return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
 		}
 		// Cancellation ended the wait; if the actor already delivered a failure

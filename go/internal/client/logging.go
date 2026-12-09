@@ -27,6 +27,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
 )
@@ -105,7 +106,7 @@ func (l *ControllerLog) Close() {
 // call site free of filesystem I/O while retaining every record until the
 // worker writes it or the process exits.
 type reliableWriter struct {
-	sender *core.Unbounded[logMessage]
+	sender *async.Unbounded[logMessage]
 }
 
 // logMessage is a line to write, or a flush (flushed set) whose result the
@@ -117,7 +118,7 @@ type logMessage struct {
 
 // reliableWorkerGuard drains the writer when it is closed.
 type reliableWorkerGuard struct {
-	sender *core.Unbounded[logMessage]
+	sender *async.Unbounded[logMessage]
 }
 
 // Write queues bytes. A stopped worker is reported on stderr; the write
@@ -170,7 +171,7 @@ func (g *reliableWorkerGuard) Close() {
 }
 
 func reliableNonBlocking(file core.ResilientWriter) (reliableWriter, *reliableWorkerGuard, error) {
-	sender := core.NewUnbounded[logMessage]()
+	sender := async.NewUnbounded[logMessage]()
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -182,7 +183,7 @@ func reliableNonBlocking(file core.ResilientWriter) (reliableWriter, *reliableWo
 	return reliableWriter{sender: sender}, &reliableWorkerGuard{sender: sender}, nil
 }
 
-func writeLogMessages(file core.ResilientWriter, receiver *core.Unbounded[logMessage]) {
+func writeLogMessages(file core.ResilientWriter, receiver *async.Unbounded[logMessage]) {
 	for {
 		message, ok := receiver.Recv(context.Background())
 		if !ok {

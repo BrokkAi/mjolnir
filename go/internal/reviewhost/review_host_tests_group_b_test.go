@@ -18,11 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ---- accessors of the fake environment these tests set ------------------
@@ -89,7 +90,7 @@ func groupBShutdown(t *testing.T, host TurnReviewHost) {
 
 // groupBSend is `reply.send(result).unwrap()`: the request still waits for its
 // answer.
-func groupBSend(t *testing.T, reply reviewerReply, result sessionruntime.Result[client.ReviewerOutcome]) {
+func groupBSend(t *testing.T, reply reviewerReply, result async.Result[client.ReviewerOutcome]) {
 	t.Helper()
 	if !reply.Send(result) {
 		t.Fatal("the reviewer request still waits for its reply")
@@ -186,7 +187,7 @@ func TestReviewerQuestionsRouteThroughBothRegisteredChildren(t *testing.T) {
 	if target, found := host.QuestionTarget(testContext(t), session, "review.unregistered.question-1"); found {
 		t.Fatalf("an unregistered child's question routes to %+v", target)
 	}
-	var shown client.RuntimeReviewView
+	var shown wiretypes.RuntimeReviewView
 	waitUntil(t, "both questions are published with the review", func() bool {
 		current, ok := host.View(session)
 		if !ok {
@@ -223,7 +224,7 @@ func TestAReviewersQuestionIsPublishedWithItsReview(t *testing.T) {
 	child := openAReviewToItsFirstPoll(t, manager, host, environment)
 	message := "claude-fable-5-1 declined this request (cyber). Retry with claude-opus-4-8?"
 	observeQuestion(t, host, child, message)
-	var shown client.RuntimeReviewView
+	var shown wiretypes.RuntimeReviewView
 	waitUntil(t, "the reviewer's form is published with the review", func() bool {
 		current, ok := host.View(session)
 		if ok && len(current.Questions) > 0 {

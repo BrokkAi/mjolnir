@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const (
@@ -149,14 +150,14 @@ func documentationDashboard() *DashboardState {
 
 	refreshed := docsScreenshotsNowEpochSeconds()
 	api := "API"
-	quotas := map[string]client.ProfileQuota{
+	quotas := map[string]wiretypes.ProfileQuota{
 		"claude-1": profileQuota("claude-1", core.HarnessKindClaude, 73, 84, refreshed),
 		"codex-1":  profileQuota("codex-1", core.HarnessKindCodex, 61, 92, refreshed),
 		"codex-2":  profileQuota("codex-2", core.HarnessKindCodex, 38, 77, refreshed),
 		"kimi-1": {
 			ProfileID:               "kimi-1",
 			Harness:                 core.HarnessKindKimi,
-			Windows:                 []client.QuotaWindow{},
+			Windows:                 []wiretypes.QuotaWindow{},
 			Extra:                   &api,
 			RefreshedAtEpochSeconds: refreshed,
 		},
@@ -272,12 +273,12 @@ func applyDocumentationTranscript(dashboard *DashboardState, sessionID string, t
 	dashboard.ApplyMaterializedSession(&materialized)
 }
 
-func profileQuota(profileID string, harness core.HarnessKind, weeklyRemaining, fiveHourRemaining uint8, refreshed uint64) client.ProfileQuota {
+func profileQuota(profileID string, harness core.HarnessKind, weeklyRemaining, fiveHourRemaining uint8, refreshed uint64) wiretypes.ProfileQuota {
 	weeklyReset, fiveHourReset := "4d", "2h 14m"
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		ProfileID: profileID,
 		Harness:   harness,
-		Windows: []client.QuotaWindow{
+		Windows: []wiretypes.QuotaWindow{
 			{Label: "Weekly", RemainingPercent: &weeklyRemaining, Resets: &weeklyReset},
 			{Label: "5h", RemainingPercent: &fiveHourRemaining, Resets: &fiveHourReset},
 		},

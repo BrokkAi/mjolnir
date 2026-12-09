@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -33,7 +34,7 @@ import (
 
 // groupCMustSend is Rust's `reply.send(value).unwrap()`: the receiver must
 // still be waiting.
-func groupCMustSend[T any](t *testing.T, sender *sessionruntime.OneshotSender[T], value T) {
+func groupCMustSend[T any](t *testing.T, sender *async.OneshotSender[T], value T) {
 	t.Helper()
 	if !sender.Send(value) {
 		t.Fatal("the reply is delivered: its receiver is gone")
@@ -1666,7 +1667,7 @@ func TestDefaultBaseIsOnlySentToWorkersThatUnderstandIt(t *testing.T) {
 		if capture.DefaultBase != tc.expected {
 			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
 		}
-		groupCMustSend(t, reply, sessionruntime.Result[client.ReviewerOutcome]{Err: errors.New("test capture stopped")})
+		groupCMustSend(t, reply, async.Result[client.ReviewerOutcome]{Err: errors.New("test capture stopped")})
 		if result := awaitPush(t, done); result.err == nil {
 			t.Fatal("the stopped capture refuses the review")
 		}
@@ -1689,7 +1690,7 @@ func TestHumanStartUsesDefaultBaseWhenWorkerSupportsIt(t *testing.T) {
 		if capture.DefaultBase != tc.expected {
 			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
 		}
-		groupCMustSend(t, reply, sessionruntime.Result[client.ReviewerOutcome]{Err: errors.New("test capture stopped")})
+		groupCMustSend(t, reply, async.Result[client.ReviewerOutcome]{Err: errors.New("test capture stopped")})
 		select {
 		case err := <-done:
 			if err == nil {

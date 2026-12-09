@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // clonedPointer is `Option<T>::clone` for an optional value held by pointer.
@@ -116,7 +116,7 @@ func controllerActionSessionID(action server.ControllerAction) (string, bool) {
 //
 // The outer error is the task dying (a join error); the inner one is the
 // task's own failure, shown as `{:#}`.
-func flattenStored[T any](joined sessionruntime.Result[sessionruntime.Result[T]]) (T, error) {
+func flattenStored[T any](joined async.Result[async.Result[T]]) (T, error) {
 	var zero T
 	if joined.Err != nil {
 		return zero, fmt.Errorf("viewer state task failed: %w", joined.Err)

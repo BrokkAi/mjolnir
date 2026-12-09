@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -143,10 +144,10 @@ func startupReady(events *runtimeEventQueue) {
 
 // startupConsumed waits until the coordinator has taken every queued event
 // or stopped.
-func startupConsumed(t *testing.T, events <-chan core.RuntimeEvent, coordinator *core.JoinHandle[error]) {
+func startupConsumed(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], coordinator *core.JoinHandle[error]) {
 	t.Helper()
 	limit := time.Now().Add(ioTimeout)
-	for len(events) > 0 {
+	for events.Len() > 0 {
 		select {
 		case <-coordinator.Done():
 			return
@@ -277,7 +278,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			clock := newManualCoordinatorClock()
 			startup := newHarnessStartupOn(clock)
 			eventsQueue := newRuntimeEventQueue(16)
-			events := eventsQueue.receiver()
+			events := eventsQueue.rx
 			wakes := newDispatchWakeChannel()
 			commands := newCommandChannel(1)
 			shellEventsQueue := newRuntimeEventQueue(1)
@@ -412,7 +413,8 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				}
 				if arrival == readyQueuedAtExpiry {
 					select {
-					case command := <-commands.receiver():
+					case <-commands.rx.Ready():
+						command, _, _ := commands.rx.TryRecv()
 						prompt, ok := command.(CommandRequestPrompt)
 						if !ok || prompt.RequestID != "initial-prompt" {
 							t.Fatalf("dispatched %#v", command)
@@ -444,7 +446,8 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 						t.Fatal(err)
 					}
 					select {
-					case command := <-commands.receiver():
+					case <-commands.rx.Ready():
+						command, _, _ := commands.rx.TryRecv()
 						clear, ok := command.(CommandRequestClearContext)
 						if !ok || clear.RequestID != "clear-startup" {
 							t.Fatalf("dispatched %#v", command)
@@ -770,7 +773,8 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 	}
 	sendTestEvent(eventsQueue, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		if _, ok := command.(CommandRequestPrompt); !ok {
 			t.Fatalf("dispatched %#v", command)
 		}
@@ -1212,7 +1216,8 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 	if failed == nil {
 		sendTestEvent(eventsQueue, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 		select {
-		case command := <-commands.receiver():
+		case <-commands.rx.Ready():
+			command, _, _ := commands.rx.TryRecv()
 			if _, ok := command.(CommandRequestPrompt); !ok {
 				t.Fatalf("dispatched %#v", command)
 			}
