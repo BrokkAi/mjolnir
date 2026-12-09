@@ -352,13 +352,13 @@ func untoldFailedDeliveriesWith(connection Queryer, parent string, notices []Fai
 		listing, ok := listedByChild[child]
 		if !ok {
 			var err error
-			listing, err = loadFailedDeliveryListing(connection, parent, child)
+			listing, err = loadFailedDeliveryListing(connection, parent, child, false)
 			if err != nil {
 				return nil, err
 			}
 			listedByChild[child] = listing
 		}
-		told, err := failedDeliveryTold(connection, parent, child, notice.RequestID, listing)
+		told, err := failedDeliveryTold(connection, parent, child, notice.RequestID, listing, false)
 		if err != nil {
 			return nil, err
 		}
@@ -377,8 +377,8 @@ type failedDeliveryListing struct {
 	requests map[string]struct{}
 }
 
-func loadFailedDeliveryListing(connection Queryer, parent, child string) (failedDeliveryListing, error) {
-	requests, applies, err := failuresListedInReports(connection, parent, child)
+func loadFailedDeliveryListing(connection Queryer, parent, child string, readableOnly bool) (failedDeliveryListing, error) {
+	requests, applies, err := failuresListedInReports(connection, parent, child, readableOnly)
 	if err != nil {
 		return failedDeliveryListing{}, err
 	}
@@ -386,16 +386,35 @@ func loadFailedDeliveryListing(connection Queryer, parent, child string) (failed
 }
 
 // failedDeliveryTold reports whether the parent has already been told of
-// child's failed requestID: its notice row exists, the listing does not
+// child's failed requestID: its notice row tells it, the listing does not
 // apply, or a report listed the request as failed. This is the one owner
 // of that rule, for failed-delivery notices and for finish reports alike.
-func failedDeliveryTold(connection Queryer, parent, child, requestID string, listing failedDeliveryListing) (bool, error) {
+//
+// readableOnly splits the two callers. False is the notice path: a row in
+// any state counts, because EnqueueMailboxEventWith under the same key is
+// a no-op on a failed or discarded row (and refuses a rebuilt body that
+// differs), so a failed or discarded notice is never resent that way.
+// True is the finish-report filter: only a row the parent could have read
+// counts — eligible the same way unansweredKeysListedInReports decides
+// (failure IS NULL and not discarded) — for both the notice row and the
+// listing, so a report never strips a failure the parent never saw.
+func failedDeliveryTold(connection Queryer, parent, child, requestID string, listing failedDeliveryListing, readableOnly bool) (bool, error) {
 	key, err := failedDeliveryKey(parent, child, requestID)
 	if err != nil {
 		return false, err
 	}
+	query := "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)"
+	if readableOnly {
+		query = `SELECT EXISTS(SELECT 1 FROM mailbox_outbox AS existing
+         LEFT JOIN mailbox_delivery_state AS state
+           ON state.session_id = existing.target_session_id
+          AND state.event_key = existing.event_key
+         WHERE existing.event_key=?1
+           AND existing.failure IS NULL
+           AND state.discarded_reason IS NULL)`
+	}
 	var exists bool
-	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
+	if err := connection.QueryRow(query, key).Scan(&exists); err != nil {
 		return false, err
 	}
 	if exists || listing.told {
@@ -407,8 +426,9 @@ func failedDeliveryTold(connection Queryer, parent, child, requestID string, lis
 
 // failuresListedInReports is the failed requests that child's reports to
 // parent listed as failed; false when the parent has nothing to be told of
-// its messages to child.
-func failuresListedInReports(connection Queryer, parent, child string) (map[string]struct{}, bool, error) {
+// its messages to child. readableOnly counts only reports the parent could
+// have read (see failedDeliveryTold).
+func failuresListedInReports(connection Queryer, parent, child string, readableOnly bool) (map[string]struct{}, bool, error) {
 	stored, err := environmentOptionalString(connection,
 		"SELECT record_json FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2", child, parent)
 	if err != nil {
@@ -424,13 +444,25 @@ func failuresListedInReports(connection Queryer, parent, child string) (map[stri
 	if relation.Kind == core.SubagentKindReviewer {
 		return nil, false, nil
 	}
+	from := `mailbox_outbox AS report,
+              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery`
+	eligible := ""
+	if readableOnly {
+		from = `mailbox_outbox AS report
+         LEFT JOIN mailbox_delivery_state AS state
+           ON state.session_id = report.target_session_id
+          AND state.event_key = report.event_key,
+              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery`
+		eligible = `
+           AND report.failure IS NULL
+           AND state.discarded_reason IS NULL`
+	}
 	rows, err := connection.Query(`SELECT DISTINCT json_extract(delivery.value, '$.request_id')
-         FROM mailbox_outbox AS report,
-              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
+         FROM `+from+`
          WHERE report.target_session_id = ?1
            AND report.event_key LIKE 'subagent-finished-%'
            AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
-           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
+           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0`+eligible+`
            AND json_extract(delivery.value, '$.status') = 'failed'`, parent, child)
 	if err != nil {
 		return nil, false, err
@@ -700,12 +732,15 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			report.MessageDeliveries = nil
 			// Drop failures the parent was already told of, so a child's
 			// cumulative delivery list cannot replay an old failure in
-			// every later finish. The listing is loaded lazily, once per
-			// report, so a failure an earlier report in this transaction
-			// listed is told here too, as is one whose notice row the
-			// notices above enqueued in this transaction: that notice
-			// event still reaches the parent, so listing the failure in
-			// this report as well would only repeat it.
+			// every later finish. Only a row the parent could have read
+			// counts (readableOnly, as for unanswered keys above): a
+			// failed or discarded telling row leaves the failure listed
+			// here. The listing is loaded lazily, once per report, so a
+			// failure an earlier report in this transaction listed is
+			// told here too, as is one whose notice row the notices
+			// above enqueued in this transaction: that notice event
+			// still reaches the parent, so listing the failure in this
+			// report as well would only repeat it.
 			var listing failedDeliveryListing
 			listingLoaded := false
 			for _, delivery := range finished.Report.MessageDeliveries {
@@ -718,13 +753,13 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 					if requestID, isRequest := object["request_id"].(string); isRequest {
 						if !listingLoaded {
 							var err error
-							listing, err = loadFailedDeliveryListing(transaction, parent, childID)
+							listing, err = loadFailedDeliveryListing(transaction, parent, childID, true)
 							if err != nil {
 								return false, err
 							}
 							listingLoaded = true
 						}
-						told, err := failedDeliveryTold(transaction, parent, childID, requestID, listing)
+						told, err := failedDeliveryTold(transaction, parent, childID, requestID, listing, true)
 						if err != nil {
 							return false, err
 						}
