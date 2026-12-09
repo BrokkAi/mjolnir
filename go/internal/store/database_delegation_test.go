@@ -249,6 +249,76 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	}
 }
 
+func TestFinishReportDropsAlreadyToldFailedDeliveries(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_TOLD_FAILED_DELIVERIES", "told-failed-deliveries",
+		"TestFinishReportDropsAlreadyToldFailedDeliveries") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { delegationMust(t, writer.Shutdown()) }()
+	parent := CheckpointTestSession("parent")
+	delegationMust(t, SaveSession(&parent))
+	child := CheckpointTestSession("child")
+	relation := delegationDecode[core.SubagentRecord](t, `{
+            "child_session_id":"child", "parent_session_id":"parent", "task_name":"audit", "profile_id":"profile",
+            "working_directory":"", "initial_prompt":"audit", "request_key":"task", "created_at":"now"
+        }`)
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	identity := func(ordinal int, detail string) core.SubagentFinishIdentity {
+		return delegationDecode[core.SubagentFinishIdentity](t, fmt.Sprintf(
+			`{"kind":"terminal", "state":"completed", "detail":%q, "last_completed_ordinal":%d}`, detail, ordinal))
+	}
+	report := func(output string, deliveries ...string) core.SubagentFinishedReport {
+		value := delegationDecode[core.SubagentFinishedReport](t, fmt.Sprintf(
+			`{"child_session_id":"child", "task_name":"audit", "state":"completed", "finished":true, "output":%q, "report_dir":"/reports/child"}`, output))
+		for _, delivery := range deliveries {
+			value.MessageDeliveries = append(value.MessageDeliveries, json.RawMessage(delivery))
+		}
+		return value
+	}
+	failedA := `{"request_id":"req-a","status":"failed","error":"You've hit your weekly limit"}`
+	failedB := `{"request_id":"req-b","status":"failed","error":"worker unavailable"}`
+	acked1 := `{"request_id":"req-ok-1","status":"acknowledged"}`
+	acked2 := `{"request_id":"req-ok-2","status":"acknowledged"}`
+	first := identity(9, "first report")
+	delegationMust(t, EnqueueSubagentReports("parent",
+		[]SubagentFinishReport{{Identity: first, Report: report("first report", failedA, acked1)}}, nil))
+	second := identity(10, "second report")
+	delegationMust(t, EnqueueSubagentReports("parent",
+		[]SubagentFinishReport{{Identity: second, Report: report("second report", failedA, failedB, acked1, acked2)}}, nil))
+	deliveriesOf := func(finish core.SubagentFinishIdentity) [][2]string {
+		t.Helper()
+		key := SubagentReportKey("parent", "child", &finish)
+		stored, err := submitDatabaseWrite("read finish report", func(connection *Connection) (string, error) {
+			var storedText string
+			err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key).Scan(&storedText)
+			return storedText, err
+		})
+		delegationMust(t, err)
+		event := delegationDecode[core.MailboxEvent](t, stored)
+		finished, ok := event.Body.(core.MailboxEventBodySubagentFinished)
+		if !ok || finished.Report == nil {
+			t.Fatalf("wrong report %#v", event.Body)
+		}
+		var deliveries [][2]string
+		for _, delivery := range finished.Report.MessageDeliveries {
+			var fields struct {
+				RequestID string `json:"request_id"`
+				Status    string `json:"status"`
+			}
+			delegationMust(t, json.Unmarshal(delivery, &fields))
+			deliveries = append(deliveries, [2]string{fields.RequestID, fields.Status})
+		}
+		return deliveries
+	}
+	if got := deliveriesOf(first); !slices.Equal(got, [][2]string{{"req-a", "failed"}, {"req-ok-1", "acknowledged"}}) {
+		t.Fatalf("first report deliveries = %v", got)
+	}
+	if got := deliveriesOf(second); !slices.Equal(got, [][2]string{{"req-b", "failed"}, {"req-ok-1", "acknowledged"}, {"req-ok-2", "acknowledged"}}) {
+		t.Fatalf("second report deliveries = %v, want told failure req-a dropped and new failure and acknowledged kept", got)
+	}
+}
+
 // Hard-won: #1725: a failed or /clear-discarded finish report never
 // reached the parent, so it must not suppress resend advice on a later
 // finish.
