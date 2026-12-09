@@ -211,7 +211,20 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
             tmux.wait_for("Terminal too small", f"dashboard width guard at {width} columns")
             record(f"minimum-{width}x{height}", "resize below 60 columns", "the explicit terminal-width guard is rendered")
             continue
-        tmux.wait_for("Sessions", f"dashboard at {width}x{height}")
+        def layout_matches() -> bool:
+            screen = tmux.capture()
+            if "╭ Sessions" not in screen or "╭ Browse | Conversation" not in screen:
+                return False
+            sx, sy = locate_text(screen, "╭ Sessions")
+            cx, cy = locate_text(screen, "╭ Browse | Conversation")
+            if width < 80:
+                return sy < cy and cx == sx
+            return cx > sx and cy < sy
+
+        tmux.wait_until(
+            layout_matches,
+            f"dashboard layout ({'stacked' if width < 80 else 'side-by-side'}) at {width}x{height}",
+        )
         if width < 80:
             record(f"stacked-{width}x{height}", "resize between 60 and 79 columns", "the Sessions list stacks above the conversation")
         tmux.send_prefix(":")
@@ -301,12 +314,19 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
                 f"session after workspace delete: context={context!r} state={state!r}"
             )
         time.sleep(0.1)
-    tmux.wait_for("Mouse renamed")
     tmux.wait_until(
         lambda: "Working:" not in tmux.capture(),
         "workspace delete completes in manager",
     )
+    # Confirm in the open manager that the deleted workspace is gone and the
+    # surviving workspace became the active (Current) tab before closing.
+    tmux.wait_until(
+        lambda: "Mouse renamed  Current" in (s := tmux.capture())
+        and "Mouse secondary" not in s,
+        "surviving workspace became current after delete",
+    )
     close_workspace_manager()
+    tmux.wait_for("Mouse renamed")
     record("workspace-delete", "≡; Delete; confirm suspension; ×", "the workspace is removed, its session is stopped, and the remaining tab stays open")
 
 
