@@ -1162,6 +1162,28 @@ func (d *elicitationDialog) wasRenderedIn(surface ElicitationSurface) bool {
 		view.messageArea != nil && view.messageArea.Dx() > 0 && view.messageArea.Dy() > 0
 }
 
+// handlesWheelIn is whether a wheel notch over the dialog as drawn on surface
+// would scroll anything in it: the form's own controls, or the message when it
+// overflows in that direction. A dialog that cannot scroll that way lets the
+// notch through to whatever is behind it.
+func (d *elicitationDialog) handlesWheelIn(surface ElicitationSurface, wheel tea.MouseWheelMsg) bool {
+	view := d.viewFor(surface)
+	if view.form.WheelScrolls(wheel.Button, wheel.X, wheel.Y) {
+		return true
+	}
+	if view.form.CapturesPointer() || view.messageArea == nil || !uv.Pos(wheel.X, wheel.Y).In(*view.messageArea) {
+		return false
+	}
+	switch wheel.Button {
+	case tea.MouseWheelUp:
+		return view.messageScroll > 0
+	case tea.MouseWheelDown:
+		return view.messageScroll < view.messageMaxScroll
+	default:
+		return false
+	}
+}
+
 func (d *elicitationDialog) componentHandlesMouseIn(surface ElicitationSurface, column, row int) bool {
 	form := d.viewFor(surface).form
 	return form.CapturesPointer() || form.Contains(column, row)

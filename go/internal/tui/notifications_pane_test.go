@@ -219,6 +219,21 @@ func (t *ratatuiTestTerminal) drawCombined(dashboard *DashboardState, chats map[
 	return bufferLines(t.buffer)
 }
 
+// drawPriority draws only the Priority viewport, filling the whole terminal,
+// so a test can give the deck exactly the rows it wants.
+func (t *ratatuiTestTerminal) drawPriority(dashboard *DashboardState, chats map[string]*chat.ActiveChat) []string {
+	t.draw(func(frame *chat.Frame) {
+		for _, active := range chats {
+			active.ResetComponentGeometry()
+		}
+		dashboard.beginSurfaceFrame()
+		dashboard.frameSurfaces.Clear()
+		renderPriority(frame, frame.Area(), dashboard, chats)
+		dashboard.endSurfaceFrame()
+	})
+	return bufferLines(t.buffer)
+}
+
 // renderDashboardForTest is Rust's #[cfg(test)] render::render: the
 // combined surface with no conversation on it.
 func renderDashboardForTest(frame *chat.Frame, dashboard *DashboardState) {
@@ -335,8 +350,8 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		} else {
 			dashboard.SetCurrentSession(nil)
 		}
+		dashboard.ShowPriority()
 		dashboard.focus = FocusNotifications
-		dashboard.notifications.size = core.PaneSizeMaximized
 		active, answers := formChat("session-1", request)
 		chats := map[string]*chat.ActiveChat{"session-1": active}
 		terminal := newRatatuiTestTerminal(120, 44)
@@ -377,11 +392,10 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		}
 		dashboard.FinishSessionOperation("session-1")
 		// Hard-won: 9739e9996: border-only forms claimed Esc while rejecting it themselves.
-		dashboard.notifications.size = core.PaneSizeStandard
-		borderOnly := newRatatuiTestTerminal(120, 19)
-		borderOnly.drawCombined(dashboard, chats)
+		borderOnly := newRatatuiTestTerminal(120, 6)
+		borderOnly.drawPriority(dashboard, chats)
 		if dashboard.notificationsArea == nil {
-			t.Fatal("the notifications pane is drawn")
+			t.Fatal("the Priority view is drawn")
 		}
 		if dashboard.NotificationFormOwnsKeyboard() {
 			t.Fatal("a border-only form does not own the keyboard")
@@ -389,9 +403,8 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		if chats["session-1"].ElicitationInputAvailableIn(chat.ElicitationSurfaceNotification) {
 			t.Fatal("a border-only form takes no input")
 		}
-		dashboard.notifications.size = core.PaneSizeMaximized
-		tiny := newRatatuiTestTerminal(120, 5)
-		tiny.drawCombined(dashboard, chats)
+		tiny := newRatatuiTestTerminal(120, 3)
+		tiny.drawPriority(dashboard, chats)
 		if dashboard.NotificationFormOwnsKeyboard() {
 			t.Fatal("a hidden form does not own the keyboard")
 		}
@@ -410,7 +423,7 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		at := point(lines[card.Min.Y:card.Max.Y], "Answer & Next")
 		press := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
 		requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
-		tiny.drawCombined(dashboard, chats)
+		tiny.drawPriority(dashboard, chats)
 		if _, captured := chats["session-1"].ElicitationPointerSurface(); captured {
 			t.Fatal("a hidden presentation releases its press")
 		}
@@ -442,15 +455,14 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		// Hard-won: 45223194f: a visible one-row answer control rejected every event without a message row.
 		active, compactAnswers := formChat("session-1", question("session-1"))
 		chats["session-1"] = active
-		dashboard.notifications.size = core.PaneSizeStandard
-		compact := newRatatuiTestTerminal(120, 20)
-		compact.drawCombined(dashboard, chats)
+		compact := newRatatuiTestTerminal(120, 7)
+		compact.drawPriority(dashboard, chats)
 		area := *dashboard.notifications.formArea
 		if area.Dy() != 3 {
 			t.Fatalf("one row inside the form border: %v", area)
 		}
 		// Hard-won: 5dc2084: compact controls accepted answers while the request had no visible row.
-		message := dashboard.frameSurfaces.Surface(chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration))
+		message := dashboard.frameSurfaces.Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration))
 		if message == nil || message.Rect.Dx() <= 0 || message.Rect.Dy() <= 0 {
 			t.Fatalf("the question has a visible row: %#v", message)
 		}
@@ -463,7 +475,6 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		if !dashboard.PrefixPending() {
 			t.Fatal("the prefix is armed")
 		}
-		dashboard.resizeMode = true
 		for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 			mouse := mouseAtCell(kind, area.Min.X+area.Dx()/2+4, area.Min.Y+1)
 			if !requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouse)).Consumed {
@@ -472,9 +483,6 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		}
 		if dashboard.PrefixPending() {
 			t.Fatal("a press in the form disarms the prefix")
-		}
-		if dashboard.resizeMode {
-			t.Fatal("a press in the form leaves resize mode")
 		}
 		if route := dashboard.RouteBoundKey(key('q')); !reflect.DeepEqual(route, KeyRouteForward{}) {
 			t.Fatalf("q is forwarded: %#v", route)
@@ -488,176 +496,6 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		if !answer.response.Equal(acceptResponse("path", core.ElicitationValueString("qcompact"))) {
 			t.Fatalf("response %#v", answer.response)
 		}
-	}
-
-	// Hard-won: 45223194f: release over another session's notification bypassed the conversation's capture.
-	dashboard := dashboardWithSession(runningSession())
-	second := runningSession()
-	second.ID = "session-2"
-	dashboard.durableRecords.Insert(second.ID, second)
-	dashboard.state.Mut().Sessions.Insert(second.ID, second)
-	serveAttention(dashboard, []string{"session-1"}, core.SessionAttentionNeedsInput)
-	request := booleanQuestion("session-1", false)
-	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
-	serveFormCard(dashboard, "session-1", nil, &request)
-	current := "session-2"
-	dashboard.SetCurrentSession(&current)
-	dashboard.notifications.size = core.PaneSizeMaximized
-	first, _ := formChat("session-1", request)
-	secondChat, _ := formChat("session-2", request)
-	chats := map[string]*chat.ActiveChat{"session-1": first, "session-2": secondChat}
-	terminal := newRatatuiTestTerminal(120, 44)
-	lines := terminal.drawCombined(dashboard, chats)
-	conversation := *dashboard.conversationAreaField
-	at := point(lines[conversation.Min.Y:conversation.Max.Y], chat.CheckboxMarker(false))
-	conversationCheckbox := uv.Pos(at.X, conversation.Min.Y+at.Y)
-	chats["session-2"].HandleEventResult(mouseAtCell(leftButtonDown, conversationCheckbox.X, conversationCheckbox.Y))
-	if owner, ok := dashboard.ConversationPointerSession(chats); !ok || owner != "session-2" {
-		t.Fatalf("conversation capture: %q %v", owner, ok)
-	}
-	area := *dashboard.notifications.formArea
-	release := mouseAtCell(leftButtonUp, area.Min.X+2, area.Min.Y+1)
-	if _, ok := dashboard.NotificationFormMouseOwnership(chats, release); ok {
-		t.Fatal("the conversation's capture decides the release")
-	}
-	if _, ok := dashboard.HandleNotificationFormEvent(chats, release); ok {
-		t.Fatal("the form does not take the conversation's release")
-	}
-	owner, _ := dashboard.ConversationPointerSession(chats)
-	chats[owner].HandleEventResult(release)
-	if _, ok := dashboard.ConversationPointerSession(chats); ok {
-		t.Fatal("the release ended the capture")
-	}
-	// Hard-won: 9739e9996: global commands left a different session's notification button armed.
-	card := *dashboard.notificationsArea
-	at = point(lines[card.Min.Y:card.Max.Y], "Answer & Next")
-	press := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
-	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
-	if surface, ok := chats["session-1"].ElicitationPointerSurface(); !ok || surface != chat.ElicitationSurfaceNotification {
-		t.Fatal("the notification presentation holds the press")
-	}
-	dashboard.CancelAllComponentPointers(chats)
-	dashboard.focus = FocusSessions
-	if _, ok := chats["session-1"].ElicitationPointerSurface(); ok {
-		t.Fatal("cancelling disarms the notification button")
-	}
-	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseLike(leftButtonUp, press.Mouse())))
-	if !chats["session-1"].HasElicitation() {
-		t.Fatal("a cancelled press does not answer")
-	}
-	// Hard-won: dc29e81c6: terminal focus loss left a notification-only button armed.
-	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press))
-	dashboard.PrepareComponentEvent(tea.BlurMsg{}, chats)
-	if _, ok := chats["session-1"].ElicitationPointerSurface(); ok {
-		t.Fatal("focus loss disarms the notification button")
-	}
-	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseLike(leftButtonUp, press.Mouse())))
-	if !chats["session-1"].HasElicitation() {
-		t.Fatal("a disarmed press does not answer")
-	}
-	// Hard-won: c9867384e: a dashboard button's release was stolen by the inline form.
-	at = point(lines[card.Min.Y:card.Max.Y], "Go to Session")
-	dashboardPress := mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
-	dashboard.HandleMouse(dashboardPress)
-	if !dashboard.ComponentPointerCaptured() {
-		t.Fatal("the dashboard button holds the press")
-	}
-	releaseInForm := mouseAtCell(leftButtonUp, area.Min.X+3, area.Min.Y+1)
-	if _, ok := dashboard.HandleNotificationFormEvent(chats, releaseInForm); ok {
-		t.Fatal("the form does not steal the dashboard button's release")
-	}
-	dashboard.HandleMouse(releaseInForm)
-	if dashboard.ComponentPointerCaptured() {
-		t.Fatal("the release ends the dashboard capture")
-	}
-	dashboard.HandleMouse(dashboardPress)
-	requireDashboardAction(t, dashboard.HandleMouse(mouseLike(leftButtonUp, dashboardPress.Mouse())), DashboardActionOpen{SessionID: "session-1"})
-	// Go to Session above moved Browse to the notification's session.
-	// Put the competing conversation back before exercising its capture.
-	dashboard.SetCurrentSession(&current)
-	// Hard-won: e1b4abc81: lifecycle-owned conversation capture blocked an unrelated notification form.
-	chats["session-2"].HandleEventResult(mouseAtCell(leftButtonDown, conversationCheckbox.X, conversationCheckbox.Y))
-	if surface, ok := chats["session-2"].ElicitationPointerSurface(); !ok || surface != chat.ElicitationSurfaceConversation {
-		t.Fatal("the conversation holds its press")
-	}
-	dashboard.BeginSessionOperation("session-2", SessionOperationKindMoving, nil)
-	if _, ok := dashboard.ConversationPointerSession(chats); ok {
-		t.Fatal("a lifecycle-owned conversation holds no capture")
-	}
-	lines = terminal.drawCombined(dashboard, chats)
-	if _, ok := chats["session-2"].ElicitationPointerSurface(); ok {
-		t.Fatal("the redraw released the lifecycle-owned capture")
-	}
-	card = *dashboard.notificationsArea
-	at = point(lines[card.Min.Y:card.Max.Y], chat.CheckboxMarker(false))
-	press = mouseAtCell(leftButtonDown, at.X, card.Min.Y+at.Y)
-	if owned, ok := dashboard.NotificationFormMouseOwnership(chats, press); !ok || !owned {
-		t.Fatal("the notification form owns its checkbox")
-	}
-	if !requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, press)).Consumed {
-		t.Fatal("the form consumed the press")
-	}
-	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, mouseLike(leftButtonUp, press.Mouse())))
-	// Hard-won: dc29e81c6: a transcript thumb released over another session's form kept dragging.
-	dashboard.FinishSessionOperation("session-2")
-	if session, ok := dashboard.CurrentSessionID(); !ok || session != "session-2" {
-		t.Fatalf("current session %q", session)
-	}
-	projection := core.MaterializedSessionEmpty("session-2")
-	projection.AppliedEventOrdinal = 40
-	for index := range uint64(40) {
-		latest := index + 1
-		chunk := json.RawMessage(fmt.Sprintf(`{"content":{"type":"text","text":"Transcript row %d"}}`, index))
-		projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
-			StableID:                  fmt.Sprintf("scrollbar-history-%d", index),
-			Position:                  index,
-			LatestContentEventOrdinal: &latest,
-			Body:                      core.TranscriptBodyAgent{Chunks: []json.RawMessage{chunk}},
-		})
-	}
-	chats["session-2"].ApplyMaterialized(&projection, nil, nil)
-	terminal.drawCombined(dashboard, chats)
-	transcript := chats["session-2"].FrameSurfaces().Surface(chat.SurfaceIdTranscript{}).Rect
-	scrollbarPress := mouseAtCell(leftButtonDown, transcript.Max.X, transcript.Min.Y+transcript.Dy()/2)
-	chats["session-2"].HandleEventResult(scrollbarPress)
-	if !chats["session-2"].TranscriptScrollbarDragging() {
-		t.Fatal("the press grabbed the transcript thumb")
-	}
-	if owner, ok := dashboard.ConversationPointerSession(chats); !ok || owner != "session-2" {
-		t.Fatal("the thumb captures the pointer for its conversation")
-	}
-	form := *dashboard.notifications.formArea
-	release = mouseAtCell(leftButtonUp, form.Min.X+3, form.Min.Y+1)
-	if _, ok := dashboard.HandleNotificationFormEvent(chats, release); ok {
-		t.Fatal("the form does not take the thumb's release")
-	}
-	owner, _ = dashboard.ConversationPointerSession(chats)
-	chats[owner].HandleEventResult(release)
-	if chats["session-2"].TranscriptScrollbarDragging() {
-		t.Fatal("the release ended the drag")
-	}
-	chats["session-2"].HandleEventResult(scrollbarPress)
-	if !chats["session-2"].TranscriptScrollbarDragging() {
-		t.Fatal("the thumb is grabbed again")
-	}
-	dashboard.PrepareComponentEvent(tea.BlurMsg{}, chats)
-	if chats["session-2"].TranscriptScrollbarDragging() {
-		t.Fatal("focus loss ends the drag")
-	}
-	chats["session-2"].HandleEventResult(scrollbarPress)
-	if !chats["session-2"].TranscriptScrollbarDragging() {
-		t.Fatal("focus loss disarms capture without deleting the displayed hitbox")
-	}
-	// Hard-won: 56747ef: the earlier-message reader left a hidden transcript thumb captured.
-	chats["session-2"].HandleEventResult(tea.KeyPressMsg{Code: tea.KeyPgUp, Mod: tea.ModCtrl})
-	if chats["session-2"].TranscriptScrollbarDragging() {
-		t.Fatal("the earlier-message reader released the thumb")
-	}
-	if _, ok := dashboard.ConversationPointerSession(chats); ok {
-		t.Fatal("no conversation holds the pointer")
-	}
-	if owned, ok := dashboard.NotificationFormMouseOwnership(chats, release); !ok || !owned {
-		t.Fatal("the form owns its own release again")
 	}
 }
 
@@ -676,7 +514,7 @@ func notificationsPaneDashboard() *DashboardState {
 	}{
 		{"q1", "Newest question", core.SessionAttentionNeedsInput, 30, core.NotificationDismissalQuestion{Value: core.InferredQuestion{TurnID: "turn-1", CompletedOrdinal: 4}}},
 		{"q2", "Older question", core.SessionAttentionNeedsInput, 20, core.NotificationDismissalQuestion{Value: core.InferredQuestion{TurnID: "turn-2", CompletedOrdinal: 3}}},
-		{"i1", "Important update", core.SessionAttentionImportant, 40, core.NotificationDismissalReadThrough{Value: 5}},
+		{"i1", "Important update", core.SessionAttentionImportant, 10, core.NotificationDismissalReadThrough{Value: 5}},
 	} {
 		session := runningSession()
 		session.ID = fixture.id
@@ -701,48 +539,9 @@ func notificationsPaneDashboard() *DashboardState {
 		detail.lastAgentMessage = &message
 		dashboard.notificationDismissals.Mut().Insert(fixture.id, fixture.target)
 	}
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	return dashboard
-}
-
-func TestThePaneIsDrawnHiddenWithoutCardsAndReturnsWithTheNext(t *testing.T) {
-	dashboard := publishedDashboard()
-	cards := *dashboard.notificationCards
-	frame := func(dashboard *DashboardState) {
-		dashboard.syncNotificationVisibility(len(dashboard.notificationEntries()))
-	}
-	assertSize := func(want core.PaneSize) {
-		t.Helper()
-		if got := dashboard.notificationsSize(); got != want {
-			t.Fatalf("notifications size %v, want %v", got, want)
-		}
-	}
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
-	frame(dashboard)
-	assertSize(core.PaneSizeMaximized)
-
-	// No card: drawn minimized, while the user's choice is kept.
-	empty := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	dashboard.SetNotificationCards(&empty)
-	frame(dashboard)
-	assertSize(core.PaneSizeMinimized)
-	published := cards
-	dashboard.SetNotificationCards(&published)
-	frame(dashboard)
-	assertSize(core.PaneSizeMaximized)
-
-	// A pane the user minimized shows the next card once the last one
-	// has been resolved, but not while cards remain.
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMinimized)
-	frame(dashboard)
-	assertSize(core.PaneSizeMinimized)
-	empty = core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	dashboard.SetNotificationCards(&empty)
-	frame(dashboard)
-	published = cards
-	dashboard.SetNotificationCards(&published)
-	frame(dashboard)
-	assertSize(core.PaneSizeStandard)
 }
 
 // publishedDashboard is notificationsPaneDashboard with the daemon's
@@ -838,7 +637,7 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 	}
 	dashboard := notificationsPaneDashboard()
 	dashboard.SetNotificationCards(cards())
-	if got, want := shown(dashboard), []shownCard{{"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+	if got, want := shown(dashboard), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}}; !slices.Equal(got, want) {
 		t.Fatalf("shown %+v, want %+v", got, want)
 	}
 
@@ -872,7 +671,7 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 		t.Fatalf("shown %+v, want %+v", got, expected)
 	}
 	behind.SetConversationsOnScreen(nil)
-	if got, want := shown(behind), []shownCard{{"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+	if got, want := shown(behind), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}}; !slices.Equal(got, want) {
 		t.Fatalf("a conversation that is no longer drawn owes its entries again: %+v", got)
 	}
 }
@@ -900,14 +699,18 @@ func sameReadRequest(a *NotificationReadRequest, b *NotificationReadRequest) boo
 // Hard-won: 1f62bc101: changing card items retained a hidden form's armed click.
 func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	dashboard := publishedDashboard()
+	// Other cards in the stream are read too; these checks are about the
+	// card the keyboard is on.
+	activeRead := func() *NotificationReadRequest {
+		return dashboard.notificationReadRequest(&dashboard.notificationEntries()[0])
+	}
 	entries := dashboard.notificationEntries()
 	if len(entries) != 2 {
 		t.Fatalf("q2 has attention but no published card: %d entries", len(entries))
 	}
-	if entries[0].sessionID != "i1" {
-		t.Fatal("the older important card stays ahead of the newer question")
+	if entries[0].sessionID != "q1" {
+		t.Fatal("the newer question leads the older important card")
 	}
-	dashboard.HandleKey(altKey('s'))
 	if displayed, _ := dashboard.DisplayedNotificationSessionID(); displayed != "q2" {
 		t.Fatalf("displayed %q", displayed)
 	}
@@ -951,7 +754,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		t.Fatalf("newest item: %#v", newest)
 	}
 	dashboard.HandleKey(altKey(tea.KeyPgDown))
-	if dashboard.WantedNotificationMessage() != nil {
+	if activeRead() != nil {
 		t.Fatal("a form needs no message read")
 	}
 
@@ -1034,8 +837,10 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	if !anyLineContains(reading, "1 of 3") || !anyLineContains(reading, "The earlier completed update") {
 		t.Fatalf("reading: %#v", reading)
 	}
-	if !sameReadRequest(dashboard.WantedNotificationMessage(), &item) {
-		t.Fatal("the selected entry keeps its read")
+	// The message was read, and the read is kept by where it came from: the
+	// republished card shows it, and nothing reads it again.
+	if activeRead() != nil {
+		t.Fatal("the selected entry's message is already read")
 	}
 
 	dashboard.HandleKey(altKey(tea.KeyPgDown))
@@ -1045,11 +850,9 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	dashboard.HandleKey(altKey(tea.KeyPgDown))
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
-	returning := requireReadRequest(t, dashboard.WantedNotificationMessage())
-	if returning.Compare(item) == 0 {
-		t.Fatal("returning to an entry is a new read")
+	if activeRead() != nil {
+		t.Fatal("returning to an entry that was read reads nothing again")
 	}
-	dashboard.SyncNotificationMessageRead(&returning, true)
 	if dashboard.NotificationMessageReadFinished(&item, nil) {
 		t.Fatal("the earlier read is stale")
 	}
@@ -1061,7 +864,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	replacement.SinceMs = 25
 	replacement.Form.RequestID = "replacement"
 	dashboard.SetNotificationCards(&cards)
-	if dashboard.NotificationMessageReadFinished(&returning, nil) {
+	if dashboard.NotificationMessageReadFinished(&item, nil) {
 		t.Fatal("a replaced card's read is stale")
 	}
 	if !anyLineContains(drawn(dashboard, 120, 44), "3 of 3") {
@@ -1073,7 +876,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	dashboard.ApplyMaterializedSession(&projection)
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
-	if dashboard.WantedNotificationMessage() != nil {
+	if activeRead() != nil {
 		t.Fatal("loaded text needs no read")
 	}
 	if !anyLineContains(drawn(dashboard, 120, 44), "The earlier completed update") {
@@ -1101,7 +904,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	if !anyLineContains(drawn(dashboard, 120, 44), "1 of 1") {
 		t.Fatal("the form alone remains")
 	}
-	if dashboard.WantedNotificationMessage() != nil {
+	if activeRead() != nil {
 		t.Fatal("a form needs no read")
 	}
 
@@ -1232,8 +1035,8 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 	drawn(dashboard, 140, 50)
 	dashboard.scrollNotification(5)
 	drawn(dashboard, 140, 50)
-	if dashboard.notifications.scroll != 5 {
-		t.Fatalf("scroll %d", dashboard.notifications.scroll)
+	if dashboard.notifications.priority.current().scroll != 5 {
+		t.Fatalf("scroll %d", dashboard.notifications.priority.current().scroll)
 	}
 	// The same session publishes a new question while staying the top card.
 	dashboard.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalQuestion{Value: core.InferredQuestion{
@@ -1244,8 +1047,8 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 	if dashboard.notificationEntries()[0].sessionID != "q1" {
 		t.Fatal("q1 stays the top card")
 	}
-	if dashboard.notifications.scroll != 0 {
-		t.Fatalf("scroll %d", dashboard.notifications.scroll)
+	if dashboard.notifications.priority.current().scroll != 0 {
+		t.Fatalf("scroll %d", dashboard.notifications.priority.current().scroll)
 	}
 }
 
@@ -1254,33 +1057,26 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 // instead of hanging it.
 func notificationsSkipTo(t *testing.T, dashboard *DashboardState, sessionID string) {
 	t.Helper()
-	for range len(dashboard.notificationEntries()) + 1 {
-		if dashboard.notificationEntries()[0].sessionID == sessionID {
+	for _, entry := range dashboard.priorityDeck() {
+		if entry.sessionID == sessionID && entry.decision == nil {
+			dashboard.focusPriorityCard(entry.key())
 			return
 		}
-		dashboard.HandleKey(altKey('s'))
 	}
-	t.Fatalf("%s never reached the front of the notification queue", sessionID)
+	t.Fatalf("%s is not in the stream", sessionID)
 }
 
 func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
 	front := func(dashboard *DashboardState) string { return dashboard.notificationEntries()[0].sessionID }
-	if front(dashboard) != "q1" {
-		t.Fatal("q1 leads")
+	// Newest first, and the keyboard steps down the stream.
+	for _, want := range []string{"q1", "q2", "i1"} {
+		if front(dashboard) != want {
+			t.Fatalf("%s leads, not %s", want, front(dashboard))
+		}
+		dashboard.HandleKey(altKey(']'))
 	}
-	dashboard.HandleKey(altKey('s'))
-	if front(dashboard) != "q2" {
-		t.Fatal("q2 leads")
-	}
-	dashboard.HandleKey(altKey('s'))
-	if front(dashboard) != "i1" {
-		t.Fatal("i1 leads")
-	}
-	dashboard.HandleKey(altKey('s'))
-	if front(dashboard) != "q1" {
-		t.Fatal("q1 leads again")
-	}
+	notificationsSkipTo(t, dashboard, "q1")
 	dismissal, ok := dashboard.HandleKey(altKey('n')).(DashboardActionDismissNotification)
 	if !ok {
 		t.Fatal("dismissal action")
@@ -1340,7 +1136,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 
 	// An update after the press may replace the card or just its target.
 	// Release always carries the pressed identity, never a recomputed top.
-	for _, label := range []string{"Go to Session", "Clear & Next", "Skip", "Send"} {
+	for _, label := range []string{"Go to Session", "Clear & Next", "Send"} {
 		for _, replaceTarget := range []bool{false, true} {
 			race := notificationsPaneDashboard()
 			race.quickReplyMut("q1").editor.SetDraft("pressed reply")
@@ -1356,10 +1152,18 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 				newQuestion := "new-question"
 				race.SetQuestionMessage("q1", &newQuestion, true)
 			} else {
-				identity := race.notificationEntries()[0].identity()
-				race.notifications.skipped = append(race.notifications.skipped, identity.skipIdentity())
+				// A newer card arrives above q1.
+				race.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "q2", 1<<40)})
 			}
 			drawn(race, 140, 50)
+			if !replaceTarget {
+				// A card that a newer one displaces moves down the stream with its
+				// buttons, so the press no longer lies under the pointer: the
+				// click is cancelled, not delivered to the card that moved
+				// into its place.
+				requireDashboardAction(t, race.HandleMouse(mouseAt(leftButtonUp, button)), DashboardActionNone{}, label)
+				continue
+			}
 			switch action := race.HandleMouse(mouseAt(leftButtonUp, button)).(type) {
 			case DashboardActionOpen:
 				if action.SessionID != "q1" {
@@ -1379,23 +1183,6 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 				race.NotificationDismissalFinished(action.SessionID, action.Target, 0, errors.New("notification is no longer current"))
 				if !strings.Contains(race.notifications.errors["q1"], "no longer current") {
 					t.Fatalf("error %q", race.notifications.errors["q1"])
-				}
-			case DashboardActionNotificationSkip:
-				if action.Card.SessionID != "q1" || !reflect.DeepEqual(action.Card.Target, target) {
-					t.Fatalf("%s skipped %#v", label, action)
-				}
-				var last string
-				switch skipped := race.notifications.skipped[len(race.notifications.skipped)-1].(type) {
-				case SkippedCardPublished:
-					last = skipped.Value
-				case SkippedCardLegacy:
-					last = skipped.Value.SessionID
-				}
-				if last != "q1" {
-					t.Fatalf("last skipped %q", last)
-				}
-				if replaceTarget && race.notificationEntries()[0].sessionID != "q1" {
-					t.Fatal("Skip must not defer the replacement question")
 				}
 			default:
 				t.Fatalf("captured %s: %#v", label, action)
@@ -1428,16 +1215,22 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	if text := old.notificationCardText("q1", AttentionLevelWaiting); text != "message not available" {
 		t.Fatalf("card text %q", text)
 	}
+	// A read that found nothing is not repeated for the same selection; a
+	// new selection reads again.
+	if old.WantedNotificationMessage() != nil {
+		t.Fatal("an unavailable message is asked for once per selection")
+	}
+	old.resetNotificationItem()
+	wanted = old.WantedNotificationMessage()
+	request = requireReadRequest(t, wanted)
 	old.SyncNotificationMessageRead(wanted, true)
 	buried := "The buried question"
 	old.NotificationMessageReadFinished(&request, &buried)
 	if text := old.notificationMessage("q1", AttentionLevelWaiting); text != "The buried question" {
 		t.Fatalf("message %q", text)
 	}
-	identity := old.notificationEntries()[0].identity()
-	old.notifications.skipped = append(old.notifications.skipped, identity.skipIdentity())
-	if sameReadRequest(old.WantedNotificationMessage(), wanted) {
-		t.Fatal("a deferred card's read is no longer wanted")
+	if old.WantedNotificationMessage() != nil {
+		t.Fatal("a message that was read is not wanted again")
 	}
 	old.SyncNotificationMessageRead(nil, false)
 	if old.notifications.messageRead != nil {
@@ -1469,7 +1262,7 @@ func TestDraggingAnAnswerRowSelectsItsDrawnTextAndAClickStillAnswers(t *testing.
 	request := booleanQuestion("session-1", false)
 	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
 	serveFormCard(dashboard, "session-1", nil, &request)
-	dashboard.notifications.size = core.PaneSizeMaximized
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	active, _ := formChat("session-1", request)
 	chats := map[string]*chat.ActiveChat{"session-1": active}
@@ -1549,7 +1342,7 @@ func TestDraggingAnAnswerRowSelectsItsDrawnTextAndAClickStillAnswers(t *testing.
 	case hit == nil:
 		t.Fatalf("%#v", lines)
 	default:
-		_, notification := hit.ID.(chat.SurfaceIdNotificationText)
+		_, notification := hit.ID.(chat.SurfaceIdNotificationFormText)
 		_, message := hit.ID.(chat.SurfaceIdElicitationMessage)
 		if !notification && !message {
 			t.Fatalf("%#v", lines)
@@ -1580,7 +1373,6 @@ func TestDraggingAnAnswerRowSelectsItsDrawnTextAndAClickStillAnswers(t *testing.
 
 func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
 	source := strings.Repeat("a word boundary ", 12) + "\nSecond hard line 世界"
 	message := source
 	mutableSessionDetail(dashboard, "q1").lastAgentMessage = &message
@@ -1603,9 +1395,13 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		t.Fatal("the notification body is a selection surface")
 	}
 	selection := chat.NewSelectionState()
-	selection.OnMouseDown(body.Rect.Min.X, body.Rect.Min.Y, surfaces)
-	selection.OnMouseDrag(body.Rect.Max.X+5, body.Rect.Max.Y+2, surfaces)
-	copied, ok := selection.OnMouseUp(body.Rect.Max.X+5, body.Rect.Max.Y+2, surfaces).(chat.SelectionActionCopyRequested)
+	// The surface spans the whole stream; the first row is the card's header,
+	// which is not text, so the drag starts on the message below it.
+	// It ends past the message's last row, which clamps to the end of it.
+	last := body.Rect.Min.Y + len(wrappedRows(source, body.Rect.Dx()))
+	selection.OnMouseDown(body.Rect.Min.X, body.Rect.Min.Y+1, surfaces)
+	selection.OnMouseDrag(body.Rect.Max.X+5, last, surfaces)
+	copied, ok := selection.OnMouseUp(body.Rect.Max.X+5, last, surfaces).(chat.SelectionActionCopyRequested)
 	generation, isText := copied.Surface.(chat.SurfaceIdNotificationText)
 	if !ok || !isText {
 		t.Fatal("drag copies the notification body")
@@ -1621,7 +1417,7 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		renderDashboardForTest(frame, dashboard)
 		chat.Highlight(frame.Buffer(), body, &copied.Range)
 	})
-	if cell := terminal.buffer.CellAt(body.Rect.Min.X, body.Rect.Min.Y); cell == nil || !chat.CellStyle(cell).AddModifier.Contains(chat.ModifierReversed) {
+	if cell := terminal.buffer.CellAt(body.Rect.Min.X, body.Rect.Min.Y+1); cell == nil || !chat.CellStyle(cell).AddModifier.Contains(chat.ModifierReversed) {
 		t.Fatal("the selection is highlighted")
 	}
 	if surface := surfaces.SurfaceAt(body.Rect.Min.X, body.Rect.Max.Y+1); surface != nil {
@@ -1647,18 +1443,40 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 	request.Fields = append(request.Fields, next)
 	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
 	serveFormCard(dashboard, "session-1", nil, &request)
-	dashboard.notifications.size = core.PaneSizeMaximized
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	chats := map[string]*chat.ActiveChat{}
-	var previousGeneration *uint64
-	for stage := range 5 {
-		terminal.drawCombined(dashboard, chats)
-		// Hard-won: 9739e9996: copy after redraw applied a stale range to the new form.
-		if previousGeneration != nil && dashboard.NotificationSelectionIsCurrent(*previousGeneration) {
-			t.Fatalf("stage %d: generation %d is still current", stage, *previousGeneration)
+	// The text is the stream's while the form loads, and the form's own once it
+	// is drawn: each has its own generation, and each is stale once replaced.
+	type seenText struct {
+		generation uint64
+		form       bool
+	}
+	isCurrent := func(seen seenText) bool {
+		if seen.form {
+			return dashboard.NotificationFormSelectionIsCurrent(seen.generation)
 		}
-		generation := dashboard.notifications.textGeneration
-		previousGeneration = &generation
+		return dashboard.NotificationSelectionIsCurrent(seen.generation)
+	}
+	var previous *seenText
+	compact := false
+	for stage := range 5 {
+		if compact {
+			terminal.drawPriority(dashboard, chats)
+		} else {
+			terminal.drawCombined(dashboard, chats)
+		}
+		// Hard-won: 9739e9996: copy after redraw applied a stale range to the new form.
+		if previous != nil && isCurrent(*previous) {
+			t.Fatalf("stage %d: generation %d is still current", stage, previous.generation)
+		}
+		surface := dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationFormText(dashboard.notifications.formTextGeneration))
+		seen := seenText{generation: dashboard.notifications.formTextGeneration, form: true}
+		if surface == nil {
+			surface = dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration))
+			seen = seenText{generation: dashboard.notifications.textGeneration}
+		}
+		previous = &seen
 		selection.ReconcileSurfaces(dashboard.FrameSurfaces())
 		if selection.ActiveSurface() != nil {
 			t.Fatalf("stage %d: new content invalidates the old row space", stage)
@@ -1666,7 +1484,6 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		if stage == 4 {
 			break
 		}
-		surface := dashboard.FrameSurfaces().Surface(chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration))
 		if surface == nil {
 			t.Fatalf("stage %d: the notification text is a surface", stage)
 		}
@@ -1679,14 +1496,14 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 			chats["session-1"] = active
 		case stage >= 2:
 			// Hard-won: 57e492d: height-only compact rewrap kept the old selection generation.
+			// A short viewport rewraps the form compactly; the full one
+			// does not.
+			compact = stage == 2
 			height := 44
-			size := core.PaneSizeMaximized
-			if stage == 2 {
-				height = 20
-				size = core.PaneSizeStandard
+			if compact {
+				height = 8
 			}
 			terminal = newRatatuiTestTerminal(120, height)
-			dashboard.notifications.size = size
 		default:
 			requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, tea.PasteMsg{Content: "first"}))
 			requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)))
@@ -1737,10 +1554,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if got := draft(replies, "q1"); got != "draft /? d" {
 		t.Fatalf("draft %q", got)
 	}
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey(']'))
 	typeText(replies, "other draft")
-	replies.HandleKey(altKey('s'))
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey('['))
 	if replies.notificationEntries()[0].sessionID != "q1" {
 		t.Fatal("q1 leads")
 	}
@@ -1778,10 +1594,12 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	replies.pasteNotificationReply("draft /? d")
 	drawn(replies, 140, 50)
+	// The paste scrolled its Quick reply into view; scroll from the top.
+	replies.scrollNotification(-1000)
 	replies.scrollNotification(5)
 	drawn(replies, 140, 50)
-	if replies.notifications.scroll != 5 {
-		t.Fatalf("scroll %d", replies.notifications.scroll)
+	if replies.notifications.priority.current().scroll != 5 {
+		t.Fatalf("scroll %d", replies.notifications.priority.current().scroll)
 	}
 	if !replies.NotificationReplyUnconfirmed("q1", prompt.CommandID, "lost acknowledgement") {
 		t.Fatal("the pending reply is unconfirmed")
@@ -1796,7 +1614,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if replies.NotificationReplyFinished("q2", prompt.CommandID, nil) {
 		t.Fatal("a receipt belongs to its own session")
 	}
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey(']'))
 	if replies.notificationEntries()[0].sessionID != "q2" {
 		t.Fatal("q2 leads")
 	}
@@ -1815,8 +1633,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("q2 draft %q", got)
 	}
 	// A later successful receipt clears only its original session's line.
-	replies.HandleKey(altKey('s'))
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey('['))
 	retry, ok := replies.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
 	if !ok {
 		t.Fatal("retry sends")
@@ -1951,7 +1768,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	waitFor("q1's composer updates", func() bool { return replies.quickReplyMut("q1").editor.HasComposerUpdates() })
 	replies.quickReplyMut("q2").editor.ClearDraft()
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey(']'))
 	if displayed, _ := replies.DisplayedNotificationSessionID(); displayed != "q2" {
 		t.Fatalf("displayed %q", displayed)
 	}
@@ -2088,31 +1905,18 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatal("opening keeps every card")
 	}
 	dashboard.focus = FocusSessions
-	dashboard.HandleKey(key(tea.KeyTab))
+	dashboard.ShowPriority()
 	dashboard.HandleKey(key(tea.KeyTab))
 	if dashboard.focus != FocusNotifications {
 		t.Fatalf("focus %v", dashboard.focus)
 	}
 	dashboard.SetPaneSize(SupportPaneTargets, core.PaneSizeMaximized)
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
 	if err := dashboard.PaneSizes().Validate(); err != nil {
 		t.Fatal(err)
 	}
+	dashboard.SetPaneSize(SupportPaneQuota, core.PaneSizeMaximized)
 	if size := dashboard.PaneSize(SupportPaneTargets); size != core.PaneSizeStandard {
 		t.Fatalf("targets %v", size)
-	}
-	dashboard.SetPaneSize(SupportPaneQuota, core.PaneSizeMaximized)
-	if size := dashboard.PaneSize(SupportPaneNotifications); size != core.PaneSizeStandard {
-		t.Fatalf("notifications %v", size)
-	}
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
-	restored := core.NewPaneSizes()
-	restored.Targets = core.PaneSizeMaximized
-	if err := dashboard.RestorePaneSizes(restored); err != nil {
-		t.Fatal(err)
-	}
-	if size := dashboard.PaneSize(SupportPaneNotifications); size != core.PaneSizeStandard {
-		t.Fatalf("notifications %v", size)
 	}
 
 	// The visible foreign card participates in the existing summary
@@ -2124,6 +1928,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	delete(*foreign.sessionDetails.Mut(), "q1")
 	delete(*foreign.sessionDetails.Mut(), "q2")
+	// With no loaded details a card is as recent as its session record; q1's
+	// is the newest, so it leads the deck.
+	sessions.GetMut("q1").UpdatedAt = "2099-01-01T00:00:00Z"
 	if _, ok := foreign.WantedSummarySessions()["q1"]; !ok {
 		t.Fatal("the displayed card's session is wanted")
 	}
@@ -2155,17 +1962,19 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if text := foreign.notificationCardText("q1", AttentionLevelWaiting); text != "Question from the other workspace" {
 		t.Fatalf("card text %q", text)
 	}
-	foreign.HandleKey(altKey('s'))
-	if _, ok := foreign.WantedSummarySessions()["q2"]; !ok {
+	foreign.HandleKey(altKey(']'))
+	// Newest first: i1's update is more recent than q2's bare record.
+	if _, ok := foreign.WantedSummarySessions()["i1"]; !ok {
 		t.Fatal("the next card's session is wanted")
 	}
 	if _, ok := foreign.WantedSummarySessions()["q1"]; ok {
-		t.Fatal("the deferred card's session is no longer wanted")
+		t.Fatal("the card that left the display is no longer wanted")
 	}
 
 	// A promoted parent card retains its daemon target but displays and
 	// opens the child's approval through the existing family navigation.
 	family, parent := dashboardWithOneSubagent()
+	family.ShowPriority()
 	serveAttention(family, []string{parent, "child-session"}, core.SessionAttentionNeedsInput)
 	holders := core.NewSnapshotMap[string, string]()
 	holders.Insert(parent, "child-session")
@@ -2233,11 +2042,13 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if target, _ := family.notificationDismissalTarget(parent); !reflect.DeepEqual(entries[0].target, target) {
 		t.Fatalf("target %#v", entries[0].target)
 	}
+	family.ShowPriority()
 	family.focus = FocusNotifications
 	requireDashboardAction(t, family.HandleKey(altKey('g')), DashboardActionOpen{SessionID: "child-session"})
 	if family.focus != FocusPrompt {
 		t.Fatalf("focus %v", family.focus)
 	}
+	family.ShowPriority()
 	family.focus = FocusNotifications
 	active, answers := formChat("child-session", approval)
 	chats := map[string]*chat.ActiveChat{"child-session": active}
@@ -2245,11 +2056,11 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	// input.
 	chats["child-session"].HandleEventResult(tea.KeyPressMsg{Code: tea.KeyPgUp, Mod: tea.ModCtrl})
 	terminal := newRatatuiTestTerminal(120, 50)
-	terminal.drawCombined(family, chats)
+	cardLines := terminal.drawCombined(family, chats)
 	if family.notifications.formArea == nil {
 		t.Fatal("the form is drawn inline")
 	}
-	messageSurface := family.frameSurfaces.Surface(chat.SurfaceIdNotificationText(family.notifications.textGeneration))
+	messageSurface := family.frameSurfaces.Surface(chat.SurfaceIdNotificationFormText(family.notifications.formTextGeneration))
 	if messageSurface == nil {
 		t.Fatal("the form's message is a selection surface")
 	}
@@ -2264,16 +2075,17 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("selection text %q", text)
 	}
 
-	area := *family.notificationsArea
+	goTo := point(cardLines, "Go to Session")
 	var open DashboardAction = DashboardActionNone{}
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-		mouse := mouseAtCell(kind, area.Min.X+2, area.Max.Y-2)
+		mouse := mouseAtCell(kind, goTo.X+2, goTo.Y)
 		if _, ok := family.HandleNotificationFormEvent(chats, mouse); ok {
 			t.Fatal("the card's buttons belong to the dashboard")
 		}
 		open = family.HandleMouse(mouse)
 	}
 	requireDashboardAction(t, open, DashboardActionOpen{SessionID: "child-session"})
+	family.ShowPriority()
 	family.focus = FocusNotifications
 
 	for _, press := range []tea.KeyPressMsg{key(tea.KeyTab), {Code: tea.KeyTab, Mod: tea.ModShift}} {
@@ -2315,9 +2127,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	family.HandleNotificationFormEvent(chats, tea.PasteMsg{Content: "Retry me"})
 	family.HandleNotificationFormEvent(chats, key(tea.KeyEnter))
 	// Hard-won: f69edee: minimizing a notification-only primary answer retired its result owner.
-	family.notifications.size = core.PaneSizeMinimized
+	family.ShowSession()
 	if _, ok := family.NotificationFormSession(); ok {
-		t.Fatal("a minimized pane shows no form")
+		t.Fatal("a conversation on screen shows no form")
 	}
 	if chats["child-session"].HasElicitation() {
 		t.Fatal("the answer is in flight")
@@ -2350,9 +2162,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	restoredChat.RestoreElicitationDrafts(decoded)
 	chats["child-session"] = restoredChat
-	family.notifications.size = core.PaneSizeMaximized
+	family.ShowPriority()
 	lines = terminal.drawCombined(family, chats)
-	area = *family.notificationsArea
+	area := *family.notificationsArea
 	if !anyLineContains(lines[area.Min.Y:area.Max.Y], "Answer was not sent: not permitted") {
 		t.Fatalf("%#v", lines)
 	}

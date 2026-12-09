@@ -87,7 +87,7 @@ user's shell environment.
 Mjolnir can install Muse Code and its ACP adapter on demand. To bake them
 into a custom image, place `muse-acp` on `PATH` and set `MUSE_CLI` to the
 absolute path of the native `muse` executable. The managed installer's
-`mj-harness-install/assets/muse/runtime.json` lists the pinned version of
+`go/internal/harnessinstall/assets/muse/runtime.json` lists the pinned version of
 the native binary and its platform checksums.
 
 ## Project tools

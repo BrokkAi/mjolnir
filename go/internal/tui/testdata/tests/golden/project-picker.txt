@@ -1,13 +1,13 @@
 action: None
 === recent_mount_list_filters_attached_sources_and_scrolls (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                                                                                               ────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│No sessions yet  │ Target: podman (local Podman)                                                    │                 │
-│Create new work  │                                                                                  │                 │
-│                 │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                 │
+│○ Priority       │ Target: podman (local Podman)                                                    │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                 │
 │                 │                                                                                  │                 │
 │                 │ Choose or type a directory on the controller.                                    │                 │
 │                 │                                                                                  │                 │
@@ -61,14 +61,14 @@ action: None
 project request: Github { query: "" }
 action: None
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                                                                                               ────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│                 │                                                                                  │                 │
+│○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
+│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
@@ -92,14 +92,14 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                                                                                               ────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│                 │                                                                                  │                 │
+│○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
+│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
@@ -123,14 +123,14 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                                                                                               ────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│                 │                                                                                  │                 │
+│○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
+│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
@@ -154,14 +154,14 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                                                                                               ────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│No sessions yet  │   ●Recent     GitHub     URL or Path                                             │                 │
-│Create new work  │                                                                                  │                 │
-│                 │ Pick up a recent project, or find another on GitHub or by URL or path.           │                 │
+│○ Priority       │   ●Recent     GitHub     URL or Path                                             │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │ Pick up a recent project, or find another on GitHub or by URL or path.           │                 │
 │                 │                                                                                  │                 │
 │                 │ No recent projects yet. Choose GitHub or URL or path above to get started.       │                 │
 │                 │                                                                                  │                 │
@@ -185,14 +185,14 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                                                                                               ────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│                 │                                                                                  │                 │
+│○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
+│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
@@ -219,12 +219,12 @@ action: None
 action: CreateBundle { sources: ["owner/only"] }
 action: None
 === project_picker_url_enter_creates_one_repository_and_advances_to_review (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │ Profile: claude-1                                                                │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │ Profile: claude-1                                                                │       │
 │No se  │ Project: hel                                                                     │       │
 │Creat  │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: 4 CPU / 8.0G                                                            │       │
@@ -251,12 +251,12 @@ action: None
 Selected project hel.
 action: None
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │   Recent     GitHub     ●URL or Path                                             │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │   Recent     GitHub     ●URL or Path                                             │       │
 │No se  │                                                                                  │       │
 │Creat  │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
 │       │                                                                                  │       │
@@ -282,12 +282,12 @@ action: None
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │   Recent     GitHub     ●URL or Path                                             │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │   Recent     GitHub     ●URL or Path                                             │       │
 │No se  │                                                                                  │       │
 │Creat  │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
 │       │                                                                                  │       │
@@ -347,12 +347,12 @@ action: CreateBundle { sources: ["owner/app"] }
 action: None
 project request: Github { query: "" }
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │   Recent     ●GitHub     URL or Path                                             │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │   Recent     ●GitHub     URL or Path                                             │       │
 │No se  │                                                                                  │       │
 │Creat  │ Your GitHub repositories. Search by name or owner/repository.                    │       │
 │       │                                                                                  │       │
@@ -378,12 +378,12 @@ project request: Github { query: "" }
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │   Recent     ●GitHub     URL or Path                                             │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │   Recent     ●GitHub     URL or Path                                             │       │
 │No se  │                                                                                  │       │
 │Creat  │ Your GitHub repositories. Search by name or owner/repository.                    │       │
 │       │                                                                                  │       │
@@ -1438,12 +1438,12 @@ action: None
 
 action: None
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │ Target: podman (local Podman)                                                    │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │ Target: podman (local Podman)                                                    │       │
 │No se  │                                                                                  │       │
 │Creat  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 │       │                                                                                  │       │
@@ -1469,12 +1469,12 @@ action: None
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Work                                                                                         ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
-╰─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
-╭ Sess  │                                                                                  │       │
-│ Crea  │ Target: podman (local Podman)                                                    │       │
+╰─────                                                                                             │
+╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │ Target: podman (local Podman)                                                    │       │
 │No se  │                                                                                  │       │
 │Creat  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 │       │                                                                                  │       │
@@ -1501,14 +1501,14 @@ action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: None
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
@@ -1542,14 +1542,14 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
@@ -1583,14 +1583,14 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │

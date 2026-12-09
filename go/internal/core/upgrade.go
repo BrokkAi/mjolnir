@@ -694,7 +694,15 @@ func (g *Gate) TryClose() bool {
 	return true
 }
 
-var processGate = sync.OnceValue(NewGate)
+// processGateValue is created when the package loads, not on first use. The
+// gate's channels belong to whatever creates them: under testing/synctest, a
+// gate first used inside a bubble would own channels of that bubble, and the
+// next test to wait on the gate outside it would die with "select on synctest
+// channel from outside bubble". Creating it at load time makes the gate's
+// owner the process, whichever code touches it first.
+var processGateValue = NewGate()
+
+func processGate() *Gate { return processGateValue }
 
 // UpgradeGate is the process's admission gate (Rust's upgrade::gate).
 func UpgradeGate() *Gate { return processGate() }

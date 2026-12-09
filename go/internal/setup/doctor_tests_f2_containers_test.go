@@ -283,6 +283,14 @@ func TestImageChecksAreSkippedWhenTheHostPodmanPreflightFails(t *testing.T) {
 		t.Fatal(checks[0].ID)
 	}
 
+	// The rest needs a local Podman preflight that passes, which a Mac never
+	// has: targets.VerifyLocalPodman refuses there before it runs a command
+	// (PodmanUnsupportedOnMacos), and macOS has no built-in `podman` target.
+	// So the image checks that follow a passing preflight do not exist on
+	// macOS; the refusal above is what a Mac runs.
+	if runtime.GOOS == "darwin" {
+		return
+	}
 	info := rootlessPodmanInfo(t)
 	executor = newFakeExecutor(
 		respond(output("podman version 5.4.2\n")),

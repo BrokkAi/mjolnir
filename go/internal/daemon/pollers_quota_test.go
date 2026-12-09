@@ -6,6 +6,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -840,9 +841,14 @@ func TestARefusedClaudeRenewalIsNotRetriedUntilTheLoginChanges(t *testing.T) {
 }
 
 // A server error is not the provider refusing the token: the renewal task sends
-// it again at every interval (#1832).
+// it again at every interval (#1832), and warns about it once (#1865).
+// Hard-won: #1865: one broken login logged the same warning about 240 times in a day and a half.
 func TestAClaudeRenewalThatHitAServerErrorIsRetried(t *testing.T) {
 	skipUnlessLinuxClaudeFixtures(t)
+	log := core.NewCapturedLog()
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(log))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 	directory := t.TempDir()
 	request, _ := renewableClaudeProfile(t, directory, "claude1", eightHoursMs, oneHourMs)
 	attempts := filepath.Join(directory, "attempts")
@@ -855,12 +861,21 @@ func TestAClaudeRenewalThatHitAServerErrorIsRetried(t *testing.T) {
 	for {
 		text, _ := os.ReadFile(attempts)
 		if len(strings.Fields(string(text))) >= 3 {
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("timed out: a server error is retried")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	var warnings []string
+	for _, text := range log.AtOrAbove(slog.LevelWarn) {
+		if strings.Contains(text, "could not renew the Claude login") {
+			warnings = append(warnings, text)
+		}
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("a failure that keeps its cause is warned about once: %q", warnings)
 	}
 }
 

@@ -4298,7 +4298,9 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 			return err
 		}
 		if len(missing) != 0 {
-			return errors.New("mirror is missing repositories")
+			// Name them: the repository and its capture are what an
+			// operator has to look at (#1873).
+			return fmt.Errorf("mirror is missing repositories: %s", strings.Join(missing, ", "))
 		}
 	}
 	return nil

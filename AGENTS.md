@@ -157,6 +157,8 @@ Stage and commit only the files that you changed. Do not run `git add -A`. Do no
 
 Never bypass push hooks. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
 
+Once compilation and fast focused tests pass, commit and call `request_review` in parallel with running large validation suites (full package tests, full builds, Playwright E2E, etc.) rather than waiting for every slow suite before requesting review. Push only after both the review and the validation suites pass; if either finds a defect, fix it and re-review.
+
 Pushing code does not authorize installing a live build (`scripts/install.sh`). Without an install instruction, stop at the pushed commit; ask only if installation is needed for the requested outcome. Once the user authorizes installation for a line of work, install its pushed follow-ups without asking again, but do not carry that authority to a separate bug and honor any later no-install instruction. Never commit, merge, pull, check out, or edit source files in a clone while `scripts/install.sh` is building; wait for it to exit or use a separate worktree. If an older installed daemon rejects a config key written by a newer build, confirm the key exists upstream and offer an install rather than deleting the user's setting.
 
 ## Engineering Guidance
@@ -462,7 +464,11 @@ the corresponding managed-install assets, under
 
 Write idiomatic Go formatted by gofmt (CI fails on `gofmt -l`). A closed set of
 variants is a sealed interface marked `//sumtype:decl`, and every switch over
-one must be exhaustive (`go/scripts/sumcheck`, run in CI). Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
+one must be exhaustive (`go/scripts/sumcheck`, run in CI). golangci-lint
+(pinned in `mise.toml`, configured in `go/.golangci.yml`) runs its standard
+linters and these checks; CI fails a change on findings in the lines it
+changes, so run `golangci-lint run --new-from-rev=origin/master ./...` from
+`go/` before pushing. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
 ## Testing Guidelines
 

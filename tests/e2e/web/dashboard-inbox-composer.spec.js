@@ -87,7 +87,7 @@ test('inbox sorts newest-first, expands the full message, dismisses and toggles 
   try {
     await signIn(page, server);
     // With attention outstanding, the implicit route lands on the inbox.
-    await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
     await expect(page.getByText('2 awaiting you')).toBeVisible();
 
     // The newer notification appears first.
@@ -120,6 +120,108 @@ test('inbox sorts newest-first, expands the full message, dismisses and toggles 
       postedActions(server).find(body => body.action === 'set-operator-away'),
     ).toEqual({ action: 'set-operator-away', away: true });
     await expect(page.getByText(/Operator away is on/)).toBeVisible();
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
+function decisionCard(id, createdAtMs, overrides = {}) {
+  return {
+    decision_id: id,
+    session_id: 's1',
+    status: 'open',
+    created_at_ms: createdAtMs,
+    updated_at_ms: createdAtMs,
+    headline: `Decide ${id}`,
+    options: [{ id: 'a', label: 'Alpha' }],
+    ...overrides,
+  };
+}
+
+test('Priority interleaves decisions and notifications, groups decisions by session, and marks review check-ins', async ({ browser }) => {
+  server.setSnapshot(
+    snapshot({
+      meta: {
+        decision_cards: [
+          decisionCard('newest', NOW - 10_000, { kind: 'review_checkin', review_round: 2, review_root: '/work/trees/feature-x' }),
+          decisionCard('middle', NOW - 30_000),
+          decisionCard('oldest', NOW - 120_000),
+        ],
+      },
+      sessions: [
+        liveSession('s1', { title: 'Decider' }),
+        attentionSession('n1', 'needs_input', { title: 'Question session' }),
+      ],
+    }),
+  );
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
+
+    // Newest first across both kinds: the check-in, the middle decision, the
+    // notification raised 60 s ago, then the oldest decision.
+    const items = page.locator('main ul[role="list"]').first().locator('> li');
+    await expect(items).toHaveCount(4);
+    const texts = await items.allTextContents();
+    const at = needle => texts.findIndex(text => text.includes(needle));
+    expect([at('Decide newest'), at('Decide middle'), at('Question session'), at('Decide oldest')]).toEqual([0, 1, 2, 3]);
+
+    // A review check-in is badged and cannot be dismissed; other cards can.
+    const checkin = items.nth(0);
+    await expect(checkin).toContainText('Review check-in · Round 2 · feature-x');
+    await expect(checkin.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
+    await expect(items.nth(1).getByRole('button', { name: 'Dismiss' })).toBeVisible();
+
+    // Decisions groups the cards by session and drops the notification;
+    // Previous and Next step through them in order.
+    await page.getByRole('tab', { name: 'Decisions (3)' }).click();
+    await expect(page.locator('article[data-testid^="notification-"]')).toHaveCount(0);
+    await expect(page.locator('[data-decision-session-group]')).toHaveCount(1);
+    await expect(page.locator('[data-decision-session-group="s1"]')).toContainText('3 decisions');
+    await expect(page.locator('[data-decision-id]')).toHaveCount(3);
+    await expect(page.getByText('1 / 3')).toBeVisible();
+    await expect(page.getByRole('button', { name: '‹ Previous' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Next ›' }).click();
+    await expect(page.getByText('2 / 3')).toBeVisible();
+    await expect(page.locator('[data-decision-id="middle"] article')).toBeFocused();
+
+    // Activity brings the notification back.
+    await page.getByRole('tab', { name: 'Activity (4)' }).click();
+    await expect(page.locator('article[data-testid^="notification-"]')).toHaveCount(1);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
+test('Priority keeps its scroll position across Open Session and Back', async ({ browser }) => {
+  const noisy = Array.from({ length: 14 }, (_, i) =>
+    attentionSession(`n${String(i).padStart(2, '0')}`, 'important', { title: `Update ${i}` }),
+  );
+  server.setSnapshot(
+    snapshot({
+      meta: { decision_cards: [decisionCard('old', NOW - 3_600_000)] },
+      sessions: [liveSession('s1', { title: 'Decider' }), ...noisy],
+    }),
+  );
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    await expect(page.getByRole('heading', { name: 'Priority' }).first()).toBeVisible();
+    // The oldest item is last; scroll to it and open its session.
+    const open = page.getByRole('button', { name: 'Open Session ↗' });
+    await open.scrollIntoViewIfNeeded();
+    const main = page.locator('main');
+    const before = await main.evaluate(element => element.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    await open.click();
+    await expect(page.getByTestId('conversation-view')).toBeVisible();
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(page).toHaveURL(/#priority$/);
+    await expect(page.getByRole('button', { name: 'Open Session ↗' })).toBeVisible();
+    await expect.poll(() => main.evaluate(element => element.scrollTop)).toBeGreaterThan(before - 4);
     await guards.assertClean();
   } finally {
     await context.close();

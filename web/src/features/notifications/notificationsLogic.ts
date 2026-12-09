@@ -1,7 +1,8 @@
-// The inbox asks one question: which sessions need this person, in what order?
+// Priority asks one question: which sessions need this person, in what order?
 // The daemon publishes the facts; this module only orders and addresses them.
 
 import type {
+  DecisionCard,
   NotificationDismissal,
   NotificationMessageSelector,
   NotificationStackEntry,
@@ -75,7 +76,7 @@ export function notificationsIgnored(row: SessionRow): boolean {
 }
 
 export function sessionTimestamp(row: SessionRow): number {
-  return row.last_message_at_ms ?? row.last_activity_at_ms ?? Date.parse(row.updated_at) ?? 0;
+  return row.last_activity_at_ms ?? row.last_message_at_ms ?? Date.parse(row.updated_at) ?? 0;
 }
 
 function inboxBadge(row: SessionRow): InboxBadge {
@@ -157,6 +158,101 @@ export function inboxItems(
       String(left.row.title || '').localeCompare(String(right.row.title || '')) ||
       left.row.id.localeCompare(right.row.id),
   );
+}
+
+/** When an ordinary notification was raised; the key Priority orders it by. */
+export function inboxItemTimestamp(item: InboxItem): number {
+  return item.timestamp;
+}
+
+/** Open Decision Cards whose session exists and is not muted; review check-ins ignore muting. */
+export function visibleDecisionCards(
+  cards: readonly DecisionCard[],
+  rowById: ReadonlyMap<string, SessionRow>,
+): DecisionCard[] {
+  return cards.filter(card => {
+    const row = rowById.get(card.session_id);
+    // A check-in gate can only be answered here, so muting never hides it.
+    return card.status === 'open' && row !== undefined && (card.kind === 'review_checkin' || !notificationsIgnored(row));
+  });
+}
+
+export type PriorityEntry =
+  | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
+  | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
+
+/**
+ * The unified Priority feed, newest first. Ties put Decision Cards before
+ * notifications, then order by id, matching the Go TUI.
+ * Nothing is dropped: a session's prose question is not the same question as
+ * its Decision Card, and the Decisions tab is how to focus.
+ * `cards` must already be visible (see `visibleDecisionCards`).
+ */
+export function priorityEntries(
+  items: readonly InboxItem[],
+  cards: readonly DecisionCard[],
+): PriorityEntry[] {
+  const entries: PriorityEntry[] = cards.map(card => ({
+    kind: 'decision',
+    id: card.decision_id,
+    timestampMs: card.created_at_ms,
+    card,
+  }));
+  for (const item of items) {
+    entries.push({ kind: 'notification', id: item.row.id, timestampMs: inboxItemTimestamp(item), item });
+  }
+  return entries.sort(
+    (left, right) =>
+      right.timestampMs - left.timestampMs ||
+      (left.kind === right.kind ? 0 : left.kind === 'decision' ? -1 : 1) ||
+      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+  );
+}
+
+export interface DecisionSessionGroup {
+  sessionId: string;
+  row: SessionRow;
+  /** Newest first. */
+  cards: DecisionCard[];
+  newestTimestampMs: number;
+}
+
+/**
+ * Visible Decision Cards grouped by session: groups newest first (by their
+ * newest card, then session id), cards within a group newest first (then id).
+ * A card whose session has no row is skipped.
+ */
+export function decisionSessionGroups(
+  cards: readonly DecisionCard[],
+  rowById: ReadonlyMap<string, SessionRow>,
+): DecisionSessionGroup[] {
+  const bySession = new Map<string, DecisionSessionGroup>();
+  for (const card of cards) {
+    const row = rowById.get(card.session_id);
+    if (!row) continue;
+    const group = bySession.get(card.session_id);
+    if (group) group.cards.push(card);
+    else bySession.set(card.session_id, { sessionId: card.session_id, row, cards: [card], newestTimestampMs: 0 });
+  }
+  const groups = Array.from(bySession.values());
+  for (const group of groups) {
+    group.cards.sort(
+      (left, right) =>
+        right.created_at_ms - left.created_at_ms ||
+        (left.decision_id < right.decision_id ? -1 : left.decision_id > right.decision_id ? 1 : 0),
+    );
+    group.newestTimestampMs = group.cards[0].created_at_ms;
+  }
+  return groups.sort(
+    (left, right) =>
+      right.newestTimestampMs - left.newestTimestampMs ||
+      (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0),
+  );
+}
+
+/** The cards in the order the Decisions tab shows them, for Previous and Next. */
+export function flattenDecisionGroups(groups: readonly DecisionSessionGroup[]): DecisionCard[] {
+  return groups.flatMap(group => group.cards);
 }
 
 /** The lazy full-message selector for one stack entry. */

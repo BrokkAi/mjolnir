@@ -14,7 +14,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -529,25 +531,26 @@ func TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles(t *te
 	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
 	defer fixture.Drop()
 	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
-	requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "stall-in-place-restart-reply"), []byte("test"), 0o666))
+	stallMarker := filepath.Join(relayRoot, "stall-in-place-restart-reply")
+	requireNoError(t, os.WriteFile(stallMarker, []byte("test"), 0o666))
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	executor := stagedMoveExecutor()
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	requests := filepath.Join(relayRoot, "in-place-move-requests.log")
 	var interruptedAt time.Time
 	interrupt := make(chan struct{})
 	go func() {
 		defer close(interrupt)
-		// The worker has the reload and the reply is stalled.
+		// The worker removes the marker once it has recorded the restart,
+		// just before it stalls the reply. The request log is written when
+		// the request arrives, before the restart is recorded (#1905).
 		for attempt := 0; attempt < 200; attempt++ {
-			if log, err := os.ReadFile(requests); err == nil && strings.Contains(string(log), "restart_harness_in_place") {
+			if _, err := os.Stat(stallMarker); errors.Is(err, fs.ErrNotExist) {
 				break
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(200 * time.Millisecond)
 		executor.Shutdown.Store(true)
 		interruptedAt = time.Now()
 	}()

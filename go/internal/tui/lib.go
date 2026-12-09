@@ -116,8 +116,15 @@ type SessionsRowSession struct {
 	Expanded bool
 }
 
+// SessionsRowPriority is the Priority row pinned above every project and
+// session. It stands for the Priority view, not for a session record: it is
+// always first, whatever the filter, project groups or workspace, and it is
+// drawn outside the scrolling table.
+type SessionsRowPriority struct{}
+
 func (SessionsRowProjectHeading) isSessionsRow() {}
 func (SessionsRowSession) isSessionsRow()        {}
+func (SessionsRowPriority) isSessionsRow()       {}
 
 // SessionsFilter is the Sessions pane's filter: free text and an optional
 // attention state.
@@ -314,48 +321,6 @@ type DashboardActionRespondDecision struct {
 	Kind       core.DecisionResponseKind
 	OptionID   string
 	Note       string
-}
-
-// DashboardActionPinSession opens a session in a new conversation pane beside
-// or under the focused one. Horizontal puts the new pane to the right,
-// Vertical below.
-type DashboardActionPinSession struct {
-	SessionID string
-	Pane      PaneId
-}
-
-type DashboardActionUnpinSession struct {
-	SessionID string
-}
-
-type DashboardActionSplitConversation struct {
-	Pane      PaneId
-	Direction chat.Direction
-}
-
-type DashboardActionOpenSessionInSplit struct {
-	SessionID string
-	Direction chat.Direction
-}
-
-// DashboardActionSplitPane splits the focused conversation pane and leaves
-// the new pane empty. The keyboard split falls back to this when no session
-// is selected.
-type DashboardActionSplitPane struct {
-	Direction chat.Direction
-}
-
-// DashboardActionClosePane removes one conversation pane, saving what it
-// held.
-type DashboardActionClosePane struct {
-	Pane PaneId
-}
-
-// DashboardActionConversationPanesChanged reports that the conversation
-// panes were focused or resized. The controller saves the arrangement, and a
-// focus move also re-reads which conversation the keyboard is now in.
-type DashboardActionConversationPanesChanged struct {
-	FocusMoved bool
 }
 
 type DashboardActionPreviewContainerUpgrade struct {
@@ -964,13 +929,6 @@ func (DashboardActionOpen) isDashboardAction()                           {}
 func (DashboardActionNotificationReply) isDashboardAction()              {}
 func (DashboardActionNotificationSkip) isDashboardAction()               {}
 func (DashboardActionRespondDecision) isDashboardAction()                {}
-func (DashboardActionPinSession) isDashboardAction()                     {}
-func (DashboardActionUnpinSession) isDashboardAction()                   {}
-func (DashboardActionSplitConversation) isDashboardAction()              {}
-func (DashboardActionOpenSessionInSplit) isDashboardAction()             {}
-func (DashboardActionSplitPane) isDashboardAction()                      {}
-func (DashboardActionClosePane) isDashboardAction()                      {}
-func (DashboardActionConversationPanesChanged) isDashboardAction()       {}
 func (DashboardActionPreviewContainerUpgrade) isDashboardAction()        {}
 func (DashboardActionUpgradeContainer) isDashboardAction()               {}
 func (DashboardActionRestartSession) isDashboardAction()                 {}
@@ -1146,9 +1104,10 @@ func (k SessionOperationKind) TransitionKind() *core.SessionTransitionKind {
 
 // Focus is which part of the combined surface owns the keyboard.
 //
-// Workspaces, the four support panes, the transcript, and the composer share
-// a Tab ring. The transcript is a stop so it can be read and scrolled without
-// the pointer, and while it has focus the composer keeps its draft untouched.
+// Workspaces, the support panes, and the main viewport's stops (the Priority
+// deck, or the transcript and composer) share a Tab ring. The transcript is a
+// stop so it can be read and scrolled without the pointer, and while it has
+// focus the composer keeps its draft untouched.
 type Focus uint8
 
 const (
@@ -1168,7 +1127,6 @@ const (
 	SupportPaneSessions SupportPane = iota
 	SupportPaneTargets
 	SupportPaneQuota
-	SupportPaneNotifications
 )
 
 func (p SupportPane) Focus() Focus {
@@ -1177,10 +1135,8 @@ func (p SupportPane) Focus() Focus {
 		return FocusSessions
 	case SupportPaneTargets:
 		return FocusTargets
-	case SupportPaneQuota:
-		return FocusQuota
 	default:
-		return FocusNotifications
+		return FocusQuota
 	}
 }
 
@@ -1194,16 +1150,16 @@ func (f Focus) SupportPane() (pane SupportPane, ok bool) {
 		return SupportPaneTargets, true
 	case FocusQuota:
 		return SupportPaneQuota, true
-	case FocusNotifications:
-		return SupportPaneNotifications, true
 	default:
 		return 0, false
 	}
 }
 
 // focusOrder is the Tab order: Tab visits Workspaces, Sessions, the
-// transcript, Notifications, the composer, Targets and Profiles. Shift-Tab
-// reverses it.
+// transcript, Notifications, the composer, Targets and Profiles; the
+// Notifications stop is the Priority deck and exists only while Priority is
+// the main viewport, as the transcript and composer exist only while a
+// conversation is. Shift-Tab reverses it.
 var focusOrder = [7]Focus{
 	FocusWorkspaces,
 	FocusSessions,
@@ -1449,7 +1405,6 @@ type DashboardState struct {
 	// key completes a chord. Cleared by that key, by Esc, and by any mouse
 	// press.
 	prefixPending   bool
-	resizeMode      bool
 	state           Tracked[core.StateState]
 	quotas          map[string]wiretypes.ProfileQuota
 	quotaRefreshing map[string]struct{}
@@ -1573,19 +1528,15 @@ type DashboardState struct {
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation
-	browsePane        *PaneId
-	pinIDs            map[string]uint32
 	pendingNavigation *PendingNavigation
 	// navigationSubagentParent is set when a workspace switch was requested
 	// for a child: open its parent's Sub-agents view before restoring
 	// pendingNavigation.
 	navigationSubagentParent *string
 	paneMenu                 *PaneMenu
-	// conversationZoomed is whether the focused pane fills the conversation
-	// band on its own. The arrangement underneath is untouched, so unzooming
-	// puts every pane back where it was. It is a view state, not part of the
-	// stored layout: a restart comes back unzoomed.
-	conversationZoomed bool
+	// mainView is what the single main viewport shows: Priority or the
+	// selected session. Nothing else records it.
+	mainView MainView
 	// openingSession is the session an attach is running for, while it is
 	// still in flight. The conversation band draws as empty for as long as
 	// this is set to a session other than the one on screen, so the
@@ -1666,6 +1617,9 @@ type DashboardState struct {
 	// the row selects it.
 	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
 	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
+	// priorityRowArea is the pinned Priority row's hitbox; nil when the
+	// Sessions list is not on screen.
+	priorityRowArea *uv.Rectangle
 	// paneSizeControlAreas are click targets for the visible size controls
 	// in each support-pane title.
 	paneSizeControlAreas []paneSizeControlArea
@@ -1905,7 +1859,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		paneSizes:                  paneSizes,
 		notifications:              newNotificationsPane(),
 		navigation:                 newConversationNavigation(),
-		pinIDs:                     map[string]uint32{},
 		frameSurfaces:              chat.NewFrameSurfaces(),
 		surfaceForm:                chat.NewForm[SurfaceControl](),
 		sessionsFilter:             NewTracked[*SessionsFilter](nil),

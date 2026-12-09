@@ -74,7 +74,7 @@ options and integrated review settings; see [Configuration](/configuration/).
 
 ## Focus and scrolling
 
-`Tab` moves focus through **Workspaces → Sessions → Conversation → Notifications → Prompt → Targets → Profiles**.
+`Tab` moves focus through **Workspaces → Sessions → Conversation → Prompt → Targets → Profiles**.
 `Shift+Tab` moves in reverse. The conversation transcript follows the
 Sessions list, so `Tab` from a selected row moves into its output; it can be
 read and scrolled without the pointer, and the composer keeps its draft while
@@ -211,59 +211,11 @@ Between 60 and 79 columns, such as a phone over SSH, there is no room for a side
 
 `prefix+b` toggles a dashboard preset. When all panes are standard, it minimizes Sessions, Targets, and Profiles. When sizes have been customized, it restores all three to standard. `Tab` changes only focus and never changes a pane's size.
 
-## Conversation panes
+## Priority and the session viewport
 
-The **>** marker in Sessions identifies the active conversation. Clicking a
-conversation or navigating between panes moves the marker to that session.
-Selecting a session in the list activates its existing pinned pane, or opens
-it in the pane labeled **Browse** if it is not pinned. Other pinned
-conversations stay in place.
+**Priority** is pinned at row 0 of Sessions across workspaces, with a live waiting count. Its full-height **Activity** tab is a chronological scrolling stream of fully expanded notifications, questions, failures, and Decision Cards. **Decisions** is a scrolling stream of fully expanded Decision Cards grouped under their session headers. Both show options and inline Quick Reply. Use `Alt+a` to switch tabs and `Alt+[` / `Alt+]` (Previous / Next, `‹` / `›`) to step between decisions. Use `Alt+1`–`Alt+9` to highlight an option and `Alt+q` then `1`–`9` to toggle context Q&A. Send a Quick Reply or choose **Go to Session**, **Dismiss**, or **Skip** where available.
 
-List navigation keeps the keyboard in the list; Enter or double-click enters
-the selected session's composer. An active empty pane has no selected session.
-While a conversation loads, its pane shows its own loading or error state.
-All sessions keep running whether or not a pane shows them.
-
-Filtering Sessions keeps the active session visible with an **Outside filter**
-label when it does not match. Selecting another session removes that exception
-for the previous row. Filtering and background status changes do not switch
-the active conversation.
-
-Click **◇** in a session row or Browse header to pin. Choose **Pin and browse
-right/down** to keep that session in place and create a new Browse beside it,
-or **Pin in empty pane…** to click an existing empty destination (number keys
-also work). An empty pane offers **Pin selected here**. Click **◆** to unpin,
-leaving its rectangle empty so the grid stays intact. ASCII terminals use `+`
-and `*`. Each pin has a matching colored letter badge in its row and pane title;
-badges stay with sessions when panes move and survive restarting.
-
-Splits follow the pane you target. `prefix+v` splits the active conversation
-pane right, and `prefix+-` splits it down. Right-click a pane or click its **⋯**
-header control for the same choices. Only that rectangle is divided, initially
-in half; existing contents stay left/top and the new half becomes Browse. The
-previous Browse becomes pinned if it held a session, otherwise its old slot
-stays empty. Keyboard focus returns to Sessions so you can immediately browse
-into the new pane. A split is refused if either half would be under 40 columns
-or 8 rows, without changing the arrangement.
-
-Use `prefix+h/j/k/l` to focus left/down/up/right and
-`prefix+shift+h/j/k/l` to swap with a neighbor. With the mouse, focus one pane,
-then right-click another and choose **Swap with focused pane**. Swaps carry the
-pin or Browse role with the pane and preserve the grid's geometry. Activating a
-pane selects its session in the list; the Browse location stays unchanged.
-
-`prefix+x` or a pane's **×** closes a pinned or empty view without stopping its
-session. Browse is required and cannot be closed; use swaps to move it.
-`prefix+z` zooms the focused pane, and the header zoom control restores the full
-layout. Browsing a session outside the zoomed pane reveals the full layout.
-`prefix+r` enters resize mode; split borders can also be dragged. The command
-palette offers these operations and individual directional resize commands.
-
-The layout, Browse location, pinned sessions, empty slots, pin badges, and
-active pane are saved per workspace and restored after restart. The Sessions
-marker is restored from that pane's conversation. Keyboard focus indicates
-whether keys navigate the list or edit the composer; pin colors connect pinned
-rows to their panes. Lifecycle status indicators retain their own meanings.
+Select a session to view its conversation in the same main viewport. Its border has a clickable **N waiting** chip; `prefix+shift+p` also returns directly to Priority, preserving selection, scroll, filter, and unsent drafts. Sessions keep working while you decide. See [Priority and Decision Cards](/notifications/).
 
 ## Prefix key
 
@@ -295,20 +247,12 @@ The commands below run from any dashboard pane and from the composer, once the p
 | `prefix+t` | Toggle the transcript between rendered and raw text |
 | `prefix+d` | List the selected session's changed files, branch, and distance from upstream |
 | `prefix+m` | Start or stop dictation when voice input is available |
-| `prefix+v` | Split this pane right and browse in the new half |
-| `prefix+minus` | Split this pane down and browse in the new half |
-| `prefix+x` | Close the conversation pane you are in |
 | `prefix+shift+x` | Confirm suspension of the selected session |
 | `prefix+.` | Open the selected session's actions menu (**Session actions…**); `.` does the same on the Sessions pane |
 | `prefix+shift+a` | Show the selected session's sub-agents |
 | `prefix+i` | Interrupt the selected session's running turn; `Esc` in the composer does the same |
-| `prefix+r` | Enter resize mode: arrow keys or `h`/`j`/`k`/`l` move the pane border, `Esc` leaves |
-| `prefix+shift+h` / `prefix+shift+j` / `prefix+shift+k` / `prefix+shift+l` | Swap the conversation pane you are in with the one left, below, above, or right |
 | `prefix+shift+w` | Rename the current workspace |
 | `prefix+shift+d` | Close the current workspace |
-| `prefix+h` / `prefix+j` / `prefix+k` / `prefix+l` | Move the keyboard to the conversation pane left, below, above, or right |
-| `prefix+;` | Move the keyboard back to the conversation pane it was in before |
-| `prefix+z` | Zoom the conversation pane you are in, or put the others back |
 | `prefix+q` | Detach this terminal while the daemon and sessions continue |
 
 A stopped session whose failure needs you stays in Sessions until you resume it, dismiss the notification, or destroy it. `prefix+o` selects its row. Enter resumes it, and `.` opens its actions, which include **Dismiss notification** and **Destroy session**.
@@ -365,11 +309,11 @@ thing again, the request waits for you, and the AFK screen lists the sessions
 that are waiting. Use the AFK return action to come back. AFK presence is
 stored in the daemon database, so detaching or closing the terminal window
 leaves AFK active until you return from the AFK screen, turn it off in the Web
-Inbox, or run `mj daemon afk off`.
+Priority, or run `mj daemon afk off`.
 
 To go AFK automatically, set **Settings → Advanced → Auto-AFK after
 (minutes)**: Mjolnir enters AFK after that many minutes without reported
-operator input (from the terminal dashboard, or from the Web UI while **Inbox**
+operator input (from the terminal dashboard, or from the Web UI while **Priority**
 is open), and `0` (the default) disables it. The equivalent configuration is
 `[advanced] auto_afk_minutes`. Even with Jev off, the worker still answers the
 first ACP question or permission request of each kind while you are away; Jev
@@ -390,7 +334,7 @@ Click **Commands** or press `prefix+:` to expose both shortcut-backed and palett
 
 Matching is fuzzy: `cre` finds **Create session** and `mvs` finds **Move session**, with a command whose label starts with the query first, then in-order matches on the label, then commands whose description contains the text. With an empty query the last five commands you ran appear under **Recent** before the groups. Create, Sessions, and Workspaces are listed like every other command, so a search finds them even though they also have buttons.
 
-Use `↑` / `↓` or `Ctrl+P` / `Ctrl+N` to select a command, `Enter` to run it, and `Esc` to close the palette. Selected-session actions include Rename session, Container settings for container-backed sessions, Move, Suspend session, Restart, and Destroy session. **Suspend session** saves a recovery copy and releases the environment for later Resume; managed clones ask for confirmation when publication is unverified, and a running turn or a sub-agent still at work also requires confirmation, since suspending stops the session's sub-agents. Its shortcut is `prefix+shift+x`. **Close pane** (`prefix+x`) only dismisses the viewer and leaves the session running.
+Use `↑` / `↓` or `Ctrl+P` / `Ctrl+N` to select a command, `Enter` to run it, and `Esc` to close the palette. Selected-session actions include Rename session, Container settings for container-backed sessions, Move, Suspend session, Restart, and Destroy session. **Suspend session** saves a recovery copy and releases the environment for later Resume; managed clones ask for confirmation when publication is unverified, and a running turn or a sub-agent still at work also requires confirmation, since suspending stops the session's sub-agents. Its shortcut is `prefix+shift+x`.
 
 **Move** opens preparation and confirmation for a compatible profile or target while keeping the logical session. Restart runs at once when idle and asks first mid-turn. **Destroy session** permanently removes the session record, environment, and recovery archive after confirmation, while retaining its indexed conversation in the history index. Restoring that conversation cannot recover deleted workspace files. Older linked-worktree sessions also offer a choice to delete their managed branch. Keeping that branch does not save work held only in the environment. After a failed suspension, **Discard changes since checkpoint…** requires a second confirmation identifying the recovery copy and warning that newer work will be lost. Every confirmation lists a letter for each button, for example `c Cancel · d Destroy session`; `Esc` takes the safe answer.
 

@@ -412,9 +412,6 @@ func TestPreferredBypassesWeeklyPacingAndCrossRoleReserve(t *testing.T) {
 	if tier := score(telemetry).tier; tier != 0 {
 		t.Fatalf("tier %d", tier)
 	}
-	if score(telemetry).crossRoleReserved {
-		t.Fatal("a pin is not cross-role reserved")
-	}
 	// Isolate ordinary weekly runway failure from the cross-role reserve.
 	telemetry.WeeklyReserves = &CrossRoleReservePlan{}
 	telemetry.Windows = map[WindowKey]WindowTelemetry{
@@ -842,7 +839,9 @@ func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *
 	if decision == nil {
 		t.Fatal("no decision")
 	}
-	if candidates[0].ProfileID != "paid" {
+	// The burst leaves the subscription short of 5-hour runway, which still
+	// ranks it before paid use.
+	if candidates[0].ProfileID != "codex" {
 		t.Fatalf("%v", scheduledIDs(candidates))
 	}
 	if decision.BindingWindow == nil || *decision.BindingWindow != WindowKindShort5h {
@@ -880,7 +879,7 @@ func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *
 	}
 }
 
-func TestPaidSpillReportsFailing5hWindowInsteadOfLowerSafeWeeklyWindow(t *testing.T) {
+func TestUnsafeFallbackReportsFailing5hWindowInsteadOfLowerSafeWeeklyWindow(t *testing.T) {
 	now := int64(1_000_000)
 	ranking := PowerRankingSnapshotBaseline()
 	telemetry := QuotaTelemetrySnapshot{
@@ -911,8 +910,8 @@ func TestPaidSpillReportsFailing5hWindowInsteadOfLowerSafeWeeklyWindow(t *testin
 	if decision == nil {
 		t.Fatal("no decision")
 	}
-	if decision.ChosenProfile != "dsf" {
-		t.Fatalf("chosen = %s", decision.ChosenProfile)
+	if decision.ChosenProfile != "sub" || decision.Reason.Kind != PlacementDecisionUnsafeSubscriptionFallback {
+		t.Fatalf("decision = %+v", decision)
 	}
 	if decision.BindingProfile == nil || *decision.BindingProfile != "sub" {
 		t.Fatalf("binding profile = %v", decision.BindingProfile)
@@ -1169,7 +1168,9 @@ func cloneScheduled(candidate *ScheduledCandidate) *ScheduledCandidate {
 	return &cloned
 }
 
-func TestCrossRoleReserveSteersFlexibleSubtleToUnreservedThenPaid(t *testing.T) {
+// Hard-won: #1912: paid API took placements while subscriptions short of
+// runway or held by a reserve still had quota left.
+func TestCrossRoleReserveSteersFlexibleSubtleToUnreservedSubscriptionsBeforePaid(t *testing.T) {
 	now := int64(1_000_000)
 	codexPool := reservePoolID("acct:codex", nil)
 	group := reserveGroupOf(codexPool)
@@ -1193,15 +1194,15 @@ func TestCrossRoleReserveSteersFlexibleSubtleToUnreservedThenPaid(t *testing.T) 
 	dsh := usagePricedCandidate("dsh", core.HarnessKindDsh, "deepseek-flash")
 
 	// OpenAI sits behind the reserve in Tier 4; Moonshot is the unreserved
-	// subscription winner and dsh is the paid fallback.
+	// subscription winner.
 	decision := drawFor(t, telemetry, ranking, "subtle", PlacementChild,
 		[]*ScheduledCandidate{cloneScheduled(codex), cloneScheduled(kimi), cloneScheduled(dsh)}, now)
 	if decision.ChosenProfile != "kimi" || decision.ChosenTier != 0 {
 		t.Fatalf("decision = %+v", decision)
 	}
 
-	// A 5h-unsafe Moonshot drops to Tier 3, so the paid API spills first and
-	// the reserve is reported as the binding reason.
+	// A 5h-unsafe Moonshot drops to Tier 3, still ahead of the reserved
+	// OpenAI pool, and both stay ahead of the paid API.
 	unsafeKimi := cloneScheduled(kimi)
 	unsafeKimi.Quota.Windows = append(unsafeKimi.Quota.Windows, shortWindow(5, now+3600))
 	telemetry.Windows = map[WindowKey]WindowTelemetry{
@@ -1209,20 +1210,30 @@ func TestCrossRoleReserveSteersFlexibleSubtleToUnreservedThenPaid(t *testing.T) 
 	}
 	decision = drawFor(t, telemetry, ranking, "subtle", PlacementChild,
 		[]*ScheduledCandidate{cloneScheduled(codex), unsafeKimi, cloneScheduled(dsh)}, now)
-	if decision.ChosenProfile != "dsh" || decision.ChosenTier != 2 {
+	if decision.ChosenProfile != "kimi" || decision.ChosenTier != 3 || decision.Reason.Kind != PlacementDecisionUnsafeSubscriptionFallback {
 		t.Fatalf("decision = %+v", decision)
 	}
-	if decision.Reason.Kind != PlacementDecisionPaidSpill {
-		t.Fatalf("expected a paid spill, got %s", decision.Reason)
+
+	// Without Moonshot the reserved OpenAI pool still has quota, so it is
+	// drawn before the paid API.
+	decision = drawFor(t, telemetry, ranking, "subtle", PlacementChild,
+		[]*ScheduledCandidate{cloneScheduled(codex), cloneScheduled(dsh)}, now)
+	if decision.ChosenProfile != "codex5" || decision.ChosenTier != 4 {
+		t.Fatalf("decision = %+v", decision)
 	}
-	if decision.Reason.Sub5hUnsafe == 0 {
-		t.Fatal("Moonshot is 5h-unsafe")
+
+	// Only once every subscription is exhausted does the paid API win.
+	exhaustedCodex := cloneScheduled(codex)
+	exhaustedCodex.Quota.Windows = []wiretypes.QuotaWindow{weekWindow(0, now+6*86_400)}
+	exhaustedKimi := cloneScheduled(kimi)
+	exhaustedKimi.Quota.Windows = []wiretypes.QuotaWindow{weekWindow(0, now+3*86_400)}
+	decision = drawFor(t, telemetry, ranking, "subtle", PlacementChild,
+		[]*ScheduledCandidate{exhaustedCodex, exhaustedKimi, cloneScheduled(dsh)}, now)
+	if decision.ChosenProfile != "dsh" || decision.ChosenTier != tierPaid {
+		t.Fatalf("decision = %+v", decision)
 	}
-	if decision.Reason.SubWeeklyUnsafe != 0 {
-		t.Fatal("the reserve is not the pool's own runway")
-	}
-	if decision.Reason.SubCrossRoleReserved == 0 {
-		t.Fatal("OpenAI is reserve-blocked")
+	if decision.Reason != (PlacementDecisionReason{Kind: PlacementDecisionPaidSpill, SubExhaustedOrAbsent: 2}) {
+		t.Fatalf("reason = %s", decision.Reason)
 	}
 
 	// Subscription-only roles may draw against their own reserved share.

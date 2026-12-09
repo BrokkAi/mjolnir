@@ -627,9 +627,15 @@ type ClaudeGrantCheckDeferred struct{}
 // delivery.
 type ClaudeGrantCheckRenewed struct{ DueAtMs *int64 }
 
-// ClaudeGrantCheckFailed: the refresh failed. The error is already logged
-// with its safe category.
-type ClaudeGrantCheckFailed struct{}
+// ClaudeGrantCheckFailed: the refresh failed. The renewal loop reports it
+// once per change of Cause, so a login that keeps failing is not logged on
+// every attempt.
+type ClaudeGrantCheckFailed struct {
+	// Cause is which step failed: "login_source", "refresh" or "refused".
+	Cause string
+	// Detail is the failure as it is logged.
+	Detail string
+}
 
 func (ClaudeGrantCheckNotApplicable) isClaudeGrantCheck() {}
 func (ClaudeGrantCheckWaiting) isClaudeGrantCheck()       {}
@@ -654,11 +660,11 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	// Claude Code fails visibly in RefreshGrantIfDue.
 	source, err := LoginSourceOfProfile(request.SourceHome)
 	if err != nil {
-		slog.Warn("could not find the Claude login",
+		slog.Debug("could not find the Claude login",
 			"profile_id", quotaDisplay(request.ProfileID),
 			"error", quotaDisplay(err.Error()),
 		)
-		return ClaudeGrantCheckFailed{}
+		return ClaudeGrantCheckFailed{Cause: "login_source", Detail: "could not find the Claude login: " + err.Error()}
 	}
 	// No deadline and no cancellation: a started login exchange runs to its
 	// own end (see runClaudeRefresh).
@@ -668,11 +674,11 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 		RejectedLogins: rejectedLogins,
 	})
 	if err != nil {
-		slog.Warn("could not refresh the Claude login",
+		slog.Debug("could not refresh the Claude login",
 			"profile_id", quotaDisplay(request.ProfileID),
 			"error", quotaDisplay(err.Error()),
 		)
-		return ClaudeGrantCheckFailed{}
+		return ClaudeGrantCheckFailed{Cause: "refresh", Detail: "could not refresh the Claude login: " + err.Error()}
 	}
 	switch refresh := refresh.(type) {
 	case GrantRefreshNotRefreshable:
@@ -684,11 +690,11 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 		// The provider refused this login's refresh token: it is not sent
 		// again until the stored login changes. Nothing is published from it;
 		// a session that is refused on the login is told, as it always was.
-		slog.Warn("renewal waits for the Claude login to change",
+		slog.Debug("renewal waits for the Claude login to change",
 			"profile_id", quotaDisplay(request.ProfileID),
 			"refusal", quotaDisplay(refresh.Kind.describe()),
 		)
-		return ClaudeGrantCheckFailed{}
+		return ClaudeGrantCheckFailed{Cause: "refused", Detail: "renewal waits for the Claude login to change: " + refresh.Kind.describe()}
 	case GrantRefreshCurrent:
 		dueAt := refresh.DueAtMs
 		return ClaudeGrantCheckWaiting{DueAtMs: &dueAt}

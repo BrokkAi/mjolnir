@@ -287,8 +287,8 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 					dashboard.SeedStandbyPrompt("session-1", "Keep the real composer")
 				}
 				dashboard.FocusSessions()
-				// Tab visits the transcript between Sessions and Notifications.
-				dashboard.HandleKey(pressKey(tea.KeyTab))
+				// Tab visits the deck after Sessions while Priority is shown.
+				dashboard.ShowPriority()
 				dashboard.HandleKey(pressKey(tea.KeyTab))
 				for _, ch := range "Quick response" {
 					dashboard.HandleKey(tea.KeyPressMsg{Code: ch, Text: string(ch)})

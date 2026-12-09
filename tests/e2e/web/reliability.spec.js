@@ -103,7 +103,7 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await expect(workspaceButtons.first()).toBeVisible();
     const names = await workspaceButtons.allTextContents();
     expect(names.some(name => name.trim() === 'All workspaces')).toBe(true);
-    expect(names.some(name => /notifications/i.test(name))).toBe(false);
+    expect(names.some(name => /notifications|priority/i.test(name))).toBe(false);
     expect(names.length).toBeGreaterThan(1);
     await workspaceButtons.nth(1).click();
     await expect(page).toHaveURL(/#workspace\/.+$/);
@@ -258,12 +258,12 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await expect(page.getByTestId('elicitation-dock')).toBeAttached();
     await expect(page.getByTestId('elicitation-sheet-body')).toBeVisible();
     await page.getByRole('button', { name: 'Peek transcript' }).click();
-    await page.getByRole('button', { name: /^Notifications,/ }).click();
-    await expect(page).toHaveURL(/#notifications$/);
+    await page.getByRole('button', { name: /^Priority,/ }).click();
+    await expect(page).toHaveURL(/#priority$/);
     const notification = page.locator('article[data-testid^="notification-"]').filter({ hasText: title });
     await expect(notification).toContainText(/needs input|question waiting/i);
     await notification.getByRole('button', { name: title }).click();
-    await expect(page).toHaveURL(/#notifications\/[^/]+$/);
+    await expect(page).toHaveURL(/#priority\/[^/]+$/);
     const sheet = page.getByTestId('elicitation-sheet-body');
     await expect(sheet).toBeVisible();
     await sheet.getByRole('textbox').fill('live label');
@@ -315,7 +315,7 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     // A notification-origin conversation returns to the inbox; the Sessions
     // tab then opens the workspace dashboard.
     await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await expect(page).toHaveURL(/#notifications$/);
+    await expect(page).toHaveURL(/#priority$/);
     await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Sessions' }).click();
     await workspaceButtons.nth(1).click();
     await expect(page).toHaveURL(new RegExp(escapeForRegExp(workspaceHash) + '$'));

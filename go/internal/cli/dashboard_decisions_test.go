@@ -43,6 +43,7 @@ func decisionsTestDashboard(t *testing.T) *tui.DashboardState {
 
 func focusNotifications(t *testing.T, dashboard *tui.DashboardState) {
 	t.Helper()
+	dashboard.ShowPriority()
 	for range 10 {
 		if dashboard.Focus() == tui.FocusNotifications {
 			return

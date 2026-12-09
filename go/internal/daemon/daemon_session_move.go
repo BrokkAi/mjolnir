@@ -282,7 +282,10 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		controllerArg := owner.controller()
 		source := controllerArg.State.Sessions.GetShared(selection.SessionID)
 		if source == nil {
-			return sourceFacts{}, errors.New("Move session is missing")
+			// Say the id is unknown, not that a Move is in a bad state; a
+			// prefix is the usual cause (#1899).
+			return sourceFacts{}, core.RefusalUnusable(fmt.Sprintf(
+				"there is no session %s; Move takes a session's full id, which `mj sessions --all` shows", selection.SessionID))
 		}
 		active := source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected
 		return sourceFacts{

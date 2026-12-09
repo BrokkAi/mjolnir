@@ -189,42 +189,51 @@ func combinedActionDebug(action DashboardAction) string {
 }
 
 // Launch finding E-8 (right edge): a conversation title too long for its
-// row stopped at the pane chips with no ellipsis ("End to follo ◇"). The
-// title must end in an ellipsis before the chips.
+// row stopped at the chips with no ellipsis ("End to follo ◇"). The title
+// must end in an ellipsis before the `N waiting` chip, and before the corner
+// when no chip is drawn.
 //
 // Hard-won: 41bf4a6f83: the launch re-verification capture showed long titles overlapping the pin and menu chips.
-func TestALongConversationTitleEndsInAnEllipsisBeforeThePaneChips(t *testing.T) {
+func TestALongConversationTitleEndsInAnEllipsisBeforeTheWaitingChip(t *testing.T) {
 	session := runningSession()
 	sessionID := session.ID
-	for _, width := range []int{140, 100, 80} {
-		dashboard := dashboardWithSession(session)
-		fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
-		active := chat.ActiveChatOpen(
-			fixture.Stopped,
-			"hel",
-			nil,
-			fixture.Control,
-			chat.SessionHeaderIdentity{Title: strings.Repeat("a very long session title ", 8)},
-			"",
-			chat.NewNotices(),
-		)
-		chats := map[string]*chat.ActiveChat{sessionID: active}
-		buffer, _ := combinedDraw(width, 40, func(frame *chat.Frame) {
-			renderCombinedForTest(frame, dashboard, chats, map[PaneId]string{}, false)
-		})
-		lines := bufferLines(buffer)
-		transcript, ok := dashboard.focusedTranscriptArea()
-		if !ok {
-			t.Fatalf("%d: no transcript area", width)
-		}
-		row := lines[transcript.Min.Y]
-		_, title, found := strings.Cut(row, "| Conversation")
-		if !found {
-			t.Fatalf("%d: no pane title in %s", width, row)
-		}
-		beforeChips, _, _ := strings.Cut(title, chat.ThemeGlyphs().Pin)
-		if !strings.HasSuffix(strings.TrimRight(beforeChips, " ─"), "…") {
-			t.Fatalf("%d: %s", width, row)
+	for _, waiting := range []bool{false, true} {
+		for _, width := range []int{140, 100, 80} {
+			dashboard := dashboardWithSession(session)
+			if waiting {
+				serveAttention(dashboard, []string{sessionID}, core.SessionAttentionNeedsInput)
+			}
+			fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
+			active := chat.ActiveChatOpen(
+				fixture.Stopped,
+				"hel",
+				nil,
+				fixture.Control,
+				chat.SessionHeaderIdentity{Title: strings.Repeat("a very long session title ", 8)},
+				"",
+				chat.NewNotices(),
+			)
+			chats := map[string]*chat.ActiveChat{sessionID: active}
+			buffer, _ := combinedDraw(width, 40, func(frame *chat.Frame) {
+				renderCombinedForTest(frame, dashboard, chats, map[PaneId]string{}, false)
+			})
+			lines := bufferLines(buffer)
+			transcript, ok := dashboard.focusedTranscriptArea()
+			if !ok {
+				t.Fatalf("%d: no transcript area", width)
+			}
+			row := lines[transcript.Min.Y]
+			_, title, found := strings.Cut(row, "Conversation")
+			if !found {
+				t.Fatalf("%d: no pane title in %s", width, row)
+			}
+			chip, hasChip := strings.CutSuffix(strings.TrimRight(title, "─╮ "), " 1 waiting")
+			if hasChip != waiting {
+				t.Fatalf("%d: the waiting chip is %v in %s", width, hasChip, row)
+			}
+			if !strings.HasSuffix(strings.TrimRight(chip, " ─╮"), "…") {
+				t.Fatalf("%d: %s", width, row)
+			}
 		}
 	}
 }
@@ -319,7 +328,6 @@ func TestFailedTranscriptSanitizesMultilineErrorCells(t *testing.T) {
 			&failure,
 			0,
 			false,
-			false,
 		)
 	})
 	var text strings.Builder
@@ -336,36 +344,6 @@ func TestFailedTranscriptSanitizesMultilineErrorCells(t *testing.T) {
 	}
 	if strings.IndexFunc(text.String(), unicode.IsControl) >= 0 {
 		t.Fatalf("the failed transcript carries a control character: %q", text.String())
-	}
-}
-
-// Launch campaign finding A-13: in an empty pane the "Pin selected here"
-// hint on the first inside row was drawn over the splash at 79 and 60
-// columns. The splash keeps clear of that row, and is dropped when the pane
-// is too short for both.
-//
-// Hard-won: 0f6de648aa: the pin hint overlaid the empty-pane splash.
-func TestTheSplashKeepsClearOfThePinHintRow(t *testing.T) {
-	for height := 3; height <= 16; height++ {
-		buffer, _ := combinedDraw(34, height, func(frame *chat.Frame) {
-			renderEmptyTranscript(
-				frame,
-				frame.Area(),
-				EmptyConversationNoConversationOpen,
-				core.DefaultSpinnerStyle(),
-				nil,
-				0,
-				false,
-				true,
-			)
-		})
-		lines := bufferLines(buffer)
-		if strings.Contains(lines[1], "M J O") || strings.Contains(lines[1], "Your next") {
-			t.Fatalf("height %d: %#v", height, lines)
-		}
-		if height >= 8 && !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "M J O L N I R") }) {
-			t.Fatalf("height %d: %#v", height, lines)
-		}
 	}
 }
 
@@ -546,81 +524,6 @@ func TestSizedBandsEncodeEachStatesMinimumAndCap(t *testing.T) {
 	}
 }
 
-// The Standard Notifications band is content-independent: no card, a
-// one-line card, a long card and a form card all leave the band, and
-// therefore the transcript and every other band, at the same height.
-func TestStandardNotificationsHeightDoesNotDependOnCards(t *testing.T) {
-	plainChat := func() *chat.ActiveChat {
-		fixture := client.NewReplacementSessionTestFixture("session-1", 1)
-		return chat.ActiveChatOpen(
-			fixture.Stopped,
-			"hel",
-			nil,
-			fixture.Control,
-			chat.SessionHeaderIdentity{},
-			"",
-			chat.NewNotices(),
-		)
-	}
-	type heights struct{ notifications, transcript int }
-	geometry := func(dashboard *DashboardState, active *chat.ActiveChat) heights {
-		t.Helper()
-		chats := map[string]*chat.ActiveChat{"session-1": active}
-		combinedDraw(120, 44, func(frame *chat.Frame) {
-			renderCombinedForTest(frame, dashboard, chats, map[PaneId]string{}, false)
-		})
-		if dashboard.notificationsArea == nil {
-			t.Fatal("rendered notifications pane")
-		}
-		transcript, ok := dashboard.focusedTranscriptArea()
-		if !ok {
-			t.Fatal("rendered transcript")
-		}
-		return heights{dashboard.notificationsArea.Dy(), transcript.Dy()}
-	}
-	message := func(dashboard *DashboardState, text string) {
-		details := dashboard.sessionDetails.Mut()
-		if *details == nil {
-			*details = map[string]*SessionDetail{}
-		}
-		if (*details)["session-1"] == nil {
-			(*details)["session-1"] = &SessionDetail{}
-		}
-		(*details)["session-1"].lastAgentMessage = &text
-	}
-	oneLine := dashboardWithSession(runningSession())
-	serveAttention(oneLine, []string{"session-1"}, core.SessionAttentionNeedsInput)
-	message(oneLine, "Ship it?")
-	// An empty pane is drawn minimized, so the one-line card is the baseline.
-	empty := geometry(oneLine, plainChat())
-
-	long := dashboardWithSession(runningSession())
-	serveAttention(long, []string{"session-1"}, core.SessionAttentionNeedsInput)
-	lines := make([]string, 0, 30)
-	for index := 1; index <= 30; index++ {
-		lines = append(lines, fmt.Sprintf("Question line %d", index))
-	}
-	message(long, strings.Join(lines, "\n"))
-	if got := geometry(long, plainChat()); got != empty {
-		t.Fatalf("long card %+v, no cards %+v", got, empty)
-	}
-
-	form := dashboardWithSession(runningSession())
-	serveAttention(form, []string{"session-1"}, core.SessionAttentionNeedsInput)
-	request := question("session-1")
-	(*form.sessionDetails.Mut())["session-1"].pendingElicitations = []core.ElicitationRequest{request}
-	serveFormCard(form, "session-1", nil, &request)
-	formActive, _ := formChat("session-1", request)
-	if got := geometry(form, formActive); got != empty {
-		t.Fatalf("form card %+v, no cards %+v", got, empty)
-	}
-
-	// The fixed band is the clamped proportional cap.
-	if empty.notifications != 44/4 {
-		t.Fatalf("notifications height %d", empty.notifications)
-	}
-}
-
 func TestAllocationReportsTheDynamicStateMinimum(t *testing.T) {
 	fixed := func(height int) PaneBand {
 		return PaneBand{minimum: height, full: height, cap: height}
@@ -630,16 +533,14 @@ func TestAllocationReportsTheDynamicStateMinimum(t *testing.T) {
 		fixed(4),
 		fixed(1),
 		fixed(1),
-		fixed(1),
 		UpperNeeds{desiredPrompt: 3, sidebarFloor: 0},
-		[4]supportPaneSize{
+		[3]supportPaneSize{
 			{SupportPaneSessions, core.PaneSizeMinimized},
 			{SupportPaneTargets, core.PaneSizeMinimized},
 			{SupportPaneQuota, core.PaneSizeMinimized},
-			{SupportPaneNotifications, core.PaneSizeMinimized},
 		},
 	)
-	if result != CombinedAllocation(CombinedAllocationTooSmall{RequiredFrameHeight: 14}) {
+	if result != CombinedAllocation(CombinedAllocationTooSmall{RequiredFrameHeight: 13}) {
 		t.Fatalf("allocation = %#v", result)
 	}
 }
@@ -705,6 +606,18 @@ func combinedAppendPaneGeometry(t *testing.T, output *strings.Builder, dashboard
 		t.Fatal("rendered support panes")
 	}
 	areas := *dashboard.paneAreas
+	if dashboard.ViewingPriority() {
+		if dashboard.notificationsArea == nil {
+			t.Fatal("rendered Priority view")
+		}
+		fmt.Fprintf(
+			output,
+			"layout: sessions=%s; priority=%s; targets=%s; quota=%s\n",
+			combinedRect(areas[0]), combinedRect(*dashboard.notificationsArea),
+			combinedRect(areas[1]), combinedRect(areas[2]),
+		)
+		return
+	}
 	transcript, ok := dashboard.focusedTranscriptArea()
 	if !ok {
 		t.Fatal("rendered transcript")
@@ -713,14 +626,11 @@ func combinedAppendPaneGeometry(t *testing.T, output *strings.Builder, dashboard
 	if !ok {
 		t.Fatal("rendered prompt")
 	}
-	if dashboard.notificationsArea == nil {
-		t.Fatal("rendered notifications pane")
-	}
 	fmt.Fprintf(
 		output,
-		"layout: sessions=%s; transcript=%s; prompt=%s; targets=%s; quota=%s; notifications=%s\n",
+		"layout: sessions=%s; transcript=%s; prompt=%s; targets=%s; quota=%s\n",
 		combinedRect(areas[0]), combinedRect(transcript), combinedRect(prompt),
-		combinedRect(areas[1]), combinedRect(areas[2]), combinedRect(*dashboard.notificationsArea),
+		combinedRect(areas[1]), combinedRect(areas[2]),
 	)
 }
 
@@ -774,16 +684,21 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		(*details)["session-1"] = &SessionDetail{}
 	}
 	(*details)["session-1"].lastAgentMessage = &questionText
-	for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota, SupportPaneNotifications} {
+	for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota} {
 		midsizeSupport.SetPaneSize(pane, core.PaneSizeStandard)
 	}
 	for _, check := range []struct {
-		label  string
-		height int
+		label    string
+		height   int
+		priority bool
 	}{
-		{"midsize support panes show nine content rows", 100},
-		{"short frame keeps notification text and reply controls", 31},
+		{"midsize support panes show nine content rows", 100, false},
+		{"a conversation carries the waiting chip", 31, false},
+		{"short frame keeps the Priority question and reply controls", 31, true},
 	} {
+		if check.priority {
+			midsizeSupport.ShowPriority()
+		}
 		lines := renderCombinedGolden(midsizeSupport, 160, check.height)
 		appendCombinedGolden(&output, check.label, 160, check.height, lines)
 		combinedAppendPaneGeometry(t, &output, midsizeSupport)
@@ -796,56 +711,6 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	lines := renderCombinedGolden(standby, 100, 40)
 	appendCombinedGolden(&output, "empty standby composer", 100, 40, lines)
 	combinedAppendPaneGeometry(t, &output, standby)
-
-	split := dashboardWithSession(runningSession())
-	second := runningSession()
-	second.ID = "session-2"
-	splitState := *split.state.Get()
-	splitState.Sessions.Insert(second.ID, second)
-	split.SetState(splitState)
-	renderCombinedGolden(split, 160, 55)
-	inactive := split.FocusedPane()
-	secondID := "session-2"
-	focused, ok := split.SplitFocusedPane(chat.DirectionHorizontal, &secondID)
-	if !ok {
-		t.Fatal("split the focused pane")
-	}
-	split.BeginSessionOperation("session-1", SessionOperationKindMoving, nil)
-	split.BeginSessionOperation("session-2", SessionOperationKindResuming, nil)
-	operations := split.sessionOperations.Mut()
-	for _, id := range slices.Collect(operations.Keys()) {
-		operations.GetMut(id).startedAtEpochSeconds = ^uint64(0)
-	}
-	split.SeedStandbyPrompt("session-1", "queued before move")
-	split.standbyPromptMut("session-1").HandleKey(key(tea.KeyEnter))
-	split.SeedStandbyPrompt("session-1", "one\ntwo\nthree\nfour\nfive\nsix\nseven")
-	split.SeedStandbyPrompt("session-2", "focused draft")
-	split.FocusPrompt()
-	buffer, frame := combinedDraw(160, 55, func(frame *chat.Frame) { combinedRender(frame, split) })
-	inactiveTranscript, inactivePrompt, _ := split.paneBands(inactive)
-	_, focusedPrompt, _ := split.paneBands(focused)
-	wanted := split.standbyPromptMut("session-1").DesiredPromptHeight(inactivePrompt.Dx())
-	if inactivePrompt.Dy() != promptTarget(wanted, inactivePrompt.Dy()+inactiveTranscript.Dy()) {
-		t.Fatal("inactive Moving composer must determine the shared band's height")
-	}
-	cursor, _ := frame.CursorPosition()
-	if !cursor.In(focusedPrompt) {
-		t.Fatalf("cursor %v outside the focused prompt %v", cursor, focusedPrompt)
-	}
-	edge := buffer.CellAt(inactivePrompt.Min.X, inactivePrompt.Min.Y+1)
-	if chat.CellStyle(edge).Fg != chat.Border(false).Fg {
-		t.Fatal("inactive composer must not draw a focused border or cursor")
-	}
-	lines = renderCombinedGolden(split, 160, 55)
-	appendCombinedGolden(
-		&output,
-		"split panes retain the inactive Moving draft and only focus the active composer",
-		160,
-		55,
-		lines,
-	)
-	fmt.Fprintf(&output, "inactive prompt height: %d; desired: %d; focused cursor: Position { x: %d, y: %d }\n",
-		inactivePrompt.Dy(), wanted, cursor.X, cursor.Y)
 
 	suspending := dashboardWithSession(runningSession())
 	suspending.BeginSessionOperation("session-1", SessionOperationKindSuspending, nil)
@@ -888,13 +753,12 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	band := func(full, cap int) PaneBand {
 		return PaneBand{minimum: 3, full: full, cap: cap}
 	}
-	sizes := [4]supportPaneSize{
+	sizes := [3]supportPaneSize{
 		{SupportPaneSessions, core.PaneSizeStandard},
 		{SupportPaneTargets, core.PaneSizeMaximized},
 		{SupportPaneQuota, core.PaneSizeStandard},
-		{SupportPaneNotifications, core.PaneSizeStandard},
 	}
-	fits, ok := allocateCombinedHeights(40, band(12, 10), band(15, 15), band(8, 8), band(3, 3), UpperNeeds{desiredPrompt: 6, sidebarFloor: 0}, sizes).(CombinedAllocationFits)
+	fits, ok := allocateCombinedHeights(40, band(12, 10), band(15, 15), band(8, 8), UpperNeeds{desiredPrompt: 6, sidebarFloor: 0}, sizes).(CombinedAllocationFits)
 	if !ok {
 		t.Fatal("40 rows should fit")
 	}
@@ -998,7 +862,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	goDashboard.SetGoContext(sessionID, client.DaemonResult[wiretypes.DaemonPair[string, string]]{
 		Ok: wiretypes.DaemonPair[string, string]{First: "/actual/checkout", Second: "feature-x"},
 	})
-	buffer, _ = combinedDraw(140, 45, func(frame *chat.Frame) { combinedRender(frame, goDashboard) })
+	buffer, _ := combinedDraw(140, 45, func(frame *chat.Frame) { combinedRender(frame, goDashboard) })
 	lines = bufferLines(buffer)
 	appendCombinedGolden(&output, "selected checkout and branch", 140, 45, lines)
 	newRow := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, " New ") })
@@ -1041,7 +905,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	serveFormCard(inline, "session-1", nil, &request)
 	zero := uint64(0)
 	(*inline.sessionDetails.Mut())["session-1"].lastActivityAtMs = &zero
-	inline.notifications.size = core.PaneSizeMaximized
+	inline.ShowPriority()
 	inline.focus = FocusNotifications
 	for _, check := range []struct {
 		label string
@@ -1054,10 +918,8 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		lines := renderCombinedGolden(inline, 120, 44)
 		appendCombinedGolden(&output, check.label, 120, 44, lines)
 		// Hard-won: b817d9202: compact loading/error cards reserved a hidden reply row and lost their status.
-		entries := inline.notificationEntries()
-		text := inline.selectedNotificationText(&entries[0])
 		buffer, _ := combinedDraw(120, 8, func(frame *chat.Frame) {
-			notificationsPaneRender(frame, frame.Area(), inline, entries, text, nil)
+			renderPriority(frame, frame.Area(), inline, map[string]*chat.ActiveChat{})
 		})
 		lines = bufferLines(buffer)
 		want := "Loading form"
@@ -1130,7 +992,6 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	clear(inline.notifications.errors)
 	inline.ClearNotice()
 
-	inline.notifications.size = core.PaneSizeStandard
 	for _, height := range []int{21, 25, 31, 39} {
 		lines := drawInline(height)
 		card := *inline.notificationsArea
@@ -1139,68 +1000,15 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		}) {
 			t.Fatalf("height %d: question missing from the card", height)
 		}
-		// Hard-won: dc29e81c6: maximize controls ignored the live form reservation and offered a size that added no rows.
-		if height == 21 && (inline.paneMaximizeEnabled(SupportPaneQuota) || inline.paneMaximizeEnabled(SupportPaneNotifications)) {
-			t.Fatal("maximize offered a size that adds no rows")
-		}
 		// Hard-won: 4c23909e0: attaching a form replaced an otherwise usable short dashboard with the resize screen.
 		if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "Workspaces") }) {
 			t.Fatalf("height %d: the dashboard was replaced: %#v", height, lines)
 		}
-		label := "short notification form keeps the dashboard usable"
+		label := "short priority form keeps the dashboard usable"
 		if height >= 31 {
-			label = "standard notification form keeps its question readable"
+			label = "standard priority form keeps its question readable"
 		}
 		appendCombinedGolden(&output, label, 120, height, lines)
-	}
-
-	// Hard-won: 1f62bc101: minimized maximize probes measured only the short published message.
-	choice := question("session-1")
-	choice.Fields[0].Title = "Choose a deployment target"
-	options := make([]core.ElicitationOption, 0, 20)
-	for index := range 20 {
-		review := "Review this target before deploying"
-		options = append(options, core.ElicitationOption{
-			Value:       fmt.Sprint(index),
-			Title:       fmt.Sprintf("Deployment target %d", index),
-			Description: &review,
-			Preview:     nil,
-		})
-	}
-	choice.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: options, Default: nil}
-	chats["session-1"] = combinedFormChat("session-1", choice)
-	(*inline.sessionDetails.Mut())["session-1"].pendingElicitations = []core.ElicitationRequest{choice}
-	serveFormCard(inline, "session-1", nil, &choice)
-	inline.notifications.size = core.PaneSizeMinimized
-	buffer, _ = combinedDraw(120, 44, func(frame *chat.Frame) {
-		renderCombinedForTest(frame, inline, chats, map[PaneId]string{}, false)
-	})
-	if inline.notificationsArea.Dy() != 1 {
-		t.Fatalf("minimized notifications height %d", inline.notificationsArea.Dy())
-	}
-	if !inline.paneMaximizeEnabled(SupportPaneNotifications) {
-		t.Fatal("the minimized form can be maximized")
-	}
-	lines = bufferLines(buffer)
-	pinSpinnerGlyphs(lines)
-	appendCombinedGolden(&output, "minimized notification measures its warm expanded form", 120, 44, lines)
-	inline.SetPaneSize(SupportPaneNotifications, core.PaneSizeStandard)
-	if !inline.NotificationInputNeedsFrame() {
-		t.Fatal("a resized form needs a frame")
-	}
-	combinedDraw(120, 44, func(frame *chat.Frame) {
-		renderCombinedForTest(frame, inline, chats, map[PaneId]string{}, false)
-	})
-	if inline.NotificationInputNeedsFrame() {
-		t.Fatal("the frame settled the form's input")
-	}
-	standardHeight := inline.notificationsArea.Dy()
-	inline.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
-	combinedDraw(120, 44, func(frame *chat.Frame) {
-		renderCombinedForTest(frame, inline, chats, map[PaneId]string{}, false)
-	})
-	if inline.notificationsArea.Dy() <= standardHeight {
-		t.Fatalf("maximized %d is not taller than standard %d", inline.notificationsArea.Dy(), standardHeight)
 	}
 
 	core.AssertGolden(t, "testdata", "combined-dashboard-render", output.String())

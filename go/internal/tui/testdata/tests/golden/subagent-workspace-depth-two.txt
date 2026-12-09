@@ -1,12 +1,12 @@
 === Top-level Sessions (108x26) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
-│hel ──────────────────────────────────││            Select a session to open its conversation.            │
-│› · Root                          ◇ ⋯ ││                                                                  │
+│○ Priority                            ││            Select a session to open its conversation.            │
+│hel ──────────────────────────────────││                                                                  │
+│› · Root                            ⋯ ││                                                                  │
 │  Idle  podman  codex-1               ││                                                                  │
 │  │ No messages yet                   ││                                                                  │
 │  │                                   ││                                                                  │
@@ -26,14 +26,14 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
 === Depth-two sub-agents (108x26) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────╮
 │ Root › Orchestrator               [X]││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions · not idle × ──── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
-│hel ──────────────────────────────────││            Select a session to open its conversation.            │
-│› ◐ Worker                        ◇ ⋯ ││                                                                  │
+│○ Priority                            ││            Select a session to open its conversation.            │
+│hel ──────────────────────────────────││                                                                  │
+│› ◐ Worker                          ⋯ ││                                                                  │
 │  Idle  podman  codex-1               ││                                                                  │
 │  │ No messages yet                   ││                                                                  │
 │  │                                   ││                                                                  │
@@ -53,14 +53,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
 === Depth-two reviewers (108x26) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────╮
 │ Root › Reviewers · Orchestrator   [X]││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
-│hel ──────────────────────────────────││            Select a session to open its conversation.            │
-│› ◐ Reviewer                      ◇ ⋯ ││                                                                  │
+│○ Priority                            ││            Select a session to open its conversation.            │
+│hel ──────────────────────────────────││                                                                  │
+│› ◐ Reviewer                        ⋯ ││                                                                  │
 │  Idle  podman  codex-1               ││                                                                  │
 │  │ No messages yet                   ││                                                                  │
 │  │                                   ││                                                                  │

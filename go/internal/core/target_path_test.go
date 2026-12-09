@@ -189,3 +189,42 @@ func TestPathCanonicalWindowsPrefix(t *testing.T) {
 		}
 	}
 }
+
+// Two spellings of one Windows path are one path to every comparison: a UNC
+// root with or without the separator after it, and a prefix in either case
+// or separator.
+func TestWindowsPathSpellingsCompareTheSameEverywhere(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows prefixes exist only on Windows")
+	}
+	for _, pair := range [][2]string{
+		{`\\server\share`, `\\server\share\`},
+		{`//server/share`, `\\server\share\`},
+		{`\\.\COM1`, `\\.\COM1\`},
+		{`c:\repo`, `C:/repo/`},
+	} {
+		if !HostPathEqual(pair[0], pair[1]) {
+			t.Errorf("%q and %q are not equal", pair[0], pair[1])
+		}
+		for _, base := range pair {
+			for _, path := range pair {
+				if !pathStartsWith(path+`\sub`, base) {
+					t.Errorf("%q does not start with %q", path+`\sub`, base)
+				}
+				if rest, ok := pathStripPrefix(path+`\sub`, base); !ok || rest != "sub" {
+					t.Errorf("strip %q from %q = %q, %v", base, path+`\sub`, rest, ok)
+				}
+			}
+		}
+	}
+	// A drive is relative to its current directory, and a verbatim path is
+	// taken as written: neither gains a root.
+	for _, pair := range [][2]string{
+		{`C:`, `C:\`},
+		{`\\?\C:`, `\\?\C:\`},
+	} {
+		if HostPathEqual(pair[0], pair[1]) {
+			t.Errorf("%q and %q are equal", pair[0], pair[1])
+		}
+	}
+}

@@ -6560,7 +6560,8 @@ func promptBlocksOf(image *core.AttachmentRef, file *core.FileAttachmentRef) (ac
 }
 
 func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
-	root := t.TempDir()
+	// Short: the test dials the worker's control socket here by its full path.
+	root := core.ShortTempDir(t)
 	durable, err := worker.DurableRelayOpen(root, SessionID, "test")
 	if err != nil {
 		t.Fatal(err)

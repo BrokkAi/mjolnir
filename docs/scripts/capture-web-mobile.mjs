@@ -175,30 +175,38 @@ const rows = [
 ];
 
 const inboxRows = [
+  rows[1],
   session('demo-session', 'Add request tracing', {
     attention: 'needs_input',
-    notification_card: null,
+    notification_card: { since_ms: fixedNow - 2 * 60_000, badge: 'needs_input', entries: [{ completed_ordinal: 12, completed_at_ms: fixedNow - 2 * 60_000, kind: 'needs_input', message: { found: 'msg-demo-question' } }], dismissal: { question: { turn_id: 'turn-demo', completed_ordinal: 12 } }, holder: null, form: null },
     notification_dismissal: { question: { turn_id: 'turn-demo', completed_ordinal: 12 } },
     question_message: 'Keep the legacy response field this release?',
     activity: 'Waiting for your decision',
     last_message_at_ms: fixedNow - 2 * 60_000,
   }),
-  session('review-session', 'Review ready: billing summary', {
-    attention: 'important',
+  session('review-session', 'Review API migration', {
+    attention: 'idle',
     notification_card: null,
     notification_dismissal: { read_through: 9 },
     activity: 'Review findings are ready.',
     bundle_id: 'billing-web',
     last_message_at_ms: fixedNow - 5 * 60_000,
   }),
-  session('finished-session', 'Turn finished: invoice totals', {
-    attention: 'important',
-    notification_card: null,
-    notification_dismissal: { read_through: 7 },
-    activity: 'Invoice totals and focused tests are done.',
-    bundle_id: 'billing-web',
-    last_message_at_ms: fixedNow - 8 * 60_000,
-  }),
+
+];
+
+const decisionCards = [
+  { decision_id: 'cache', session_id: 'billing-session', status: 'open', created_at_ms: fixedNow - 60000, updated_at_ms: fixedNow - 60000, headline: 'Choose the cache migration strategy', recommendation: '**Recommendation:** migrate incrementally to preserve rollback.', options: [
+    { id: 'dual', label: 'Incremental migration', consequence: 'Safe rollback; one extra release', recommended: true },
+    { id: 'cutover', label: 'Immediate cutover', consequence: 'Faster launch; higher rollback risk' },
+    { id: 'defer', label: 'Defer migration', consequence: 'No churn now; storage costs remain' },
+  ], evidence: [{ type: 'markdown', text: 'The load test favors a staged rollout.' }, { type: 'table', headers: ['Strategy', 'p95 latency', 'Rollback'], rows: [['Incremental', '42 ms', 'Immediate'], ['Cutover', '39 ms', 'Restore backup']] }], context_qa: [
+    { id: 'q1', question: 'Why retain the old cache?', answer: 'It provides a verified rollback path while traffic moves.', citation: 'Load test report · cache-migration.md' },
+    { id: 'q2', question: 'What is the storage cost?', answer: 'Dual storage lasts one release.', citation: 'Capacity plan' },
+  ] },
+  { decision_id: 'review', session_id: 'review-session', status: 'open', kind: 'review_checkin', review_round: 3, review_root: '/work/acme-api', created_at_ms: fixedNow - 300000, updated_at_ms: fixedNow - 300000, headline: 'Three review rounds found recurring API risks', summary: 'The migration needs a simpler ownership boundary.', options: [
+    { id: 'continue', label: 'Continue', consequence: 'Address the remaining findings' }, { id: 'redesign', label: 'Redesign', consequence: 'Simplify the migration boundary' }, { id: 'subset', label: 'Push a clean subset', consequence: 'Ship the independent changes first' },
+  ], evidence: [], context_qa: [] },
 ];
 
 const workspaceList = [
@@ -260,6 +268,7 @@ function snapshot(sessions = rows) {
       refreshing: false, stale: false, has_error: false,
     }],
     sessions,
+    decision_cards: sessions === inboxRows ? [{ ...decisionCards[0], created_at_ms: fixedNow - 180000, evidence: [], context_qa: [], options: decisionCards[0].options.slice(0, 2) }] : [],
     cursor: { incarnation: 'docs-synthetic', sequence: 1 },
     interned: {},
   };
@@ -499,13 +508,14 @@ async function main() {
       // pin the dashboard's workspace to keep this screenshot on Sessions.
       { name: 'web-mobile-sessions.png', route: '#workspace/w1', heading: 'Product engineering' },
       { name: 'web-mobile-conversation.png', route: '#conversation/demo-session', heading: 'Add request tracing' },
-      { name: 'web-mobile-notifications.png', route: '#notifications', heading: 'Notifications' },
+      { name: 'web-mobile-notifications.png', route: '#priority', heading: 'Priority' },
       { name: 'web-mobile-new-session.png', route: '#workspace/w1/new', heading: 'New session' },
     ];
     const stagingDir = path.join(tempDir, 'staged');
     await mkdir(stagingDir, { recursive: true });
     for (const spec of imageSpecs) {
       const page = await context.newPage();
+      if (spec.name === 'web-mobile-notifications.png') await page.setViewportSize({ width: 390, height: 1200 });
       page.on('console', message => {
         if (message.type() === 'error') consoleErrors.push(`${spec.name}: ${message.text()}`);
       });
@@ -571,7 +581,7 @@ async function main() {
         documentWidth: document.documentElement.scrollWidth,
         heading: document.querySelector('main h1, main h2')?.textContent?.trim() ?? '',
       }));
-      if (layout.width !== 390 || layout.height !== 844 || layout.documentWidth > layout.width + 1) {
+      if (layout.width !== 390 || layout.height !== (spec.name === 'web-mobile-notifications.png' ? 1200 : 844) || layout.documentWidth > layout.width + 1) {
         throw new Error(`${spec.name}: unexpected or horizontally overflowing layout ${JSON.stringify(layout)}`);
       }
       await page.screenshot({ path: path.join(stagingDir, spec.name), type: 'png' });

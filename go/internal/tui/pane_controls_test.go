@@ -21,35 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func TestPaneMenuTargetsTheClickedPaneAndSwapsWithoutMovingBrowseRole(t *testing.T) {
-	d := dashboardWithSession(runningSession())
-	area := uv.Rect(0, 0, 120, 40)
-	d.conversationAreaField = &area
-	pin := d.BrowsePane()
-	session := "session-1"
-	d.SetPaneSession(pin, &session)
-	browse, ok := d.SplitFocusedPane(chat.DirectionHorizontal, nil)
-	if !ok {
-		t.Fatal("the pane splits")
-	}
-	d.beginPaneMenu(pin)
-	want := DashboardAction(DashboardActionSplitConversation{Pane: pin, Direction: chat.DirectionHorizontal})
-	if action := d.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, want) {
-		t.Fatalf("action = %#v, want %#v", action, want)
-	}
-	d.beginPaneMenu(pin)
-	d.HandleKey(key('3'))
-	if d.BrowsePane() != browse {
-		t.Fatalf("browse pane = %v, want %v", d.BrowsePane(), browse)
-	}
-	if got, ok := d.PaneSession(pin); !ok || got != "session-1" {
-		t.Fatalf("pinned pane = %q, want session-1", got)
-	}
-	if id, ok := d.PinID("session-1"); !ok || id != 0 {
-		t.Fatalf("pin id = %d, %v, want 0", id, ok)
-	}
-}
-
 // paneControlsMenuLabels is the labels of the open menu's entries.
 func paneControlsMenuLabels(t *testing.T, d *DashboardState) []string {
 	t.Helper()
@@ -200,102 +171,6 @@ func TestQuotaPreferenceMenuExcludesIneligibleProfilesButAlwaysAllowsUnpin(t *te
 		if action := d.handlePaneMenuEvent(key('3')); !reflect.DeepEqual(action, want) {
 			t.Fatalf("%s: action = %#v, want %#v", name, action, want)
 		}
-	}
-}
-
-// Launch campaign finding D-10: the empty-pane chooser opens in the empty
-// pane, under its "[1] Pin here" marker, not at the screen's top-left corner
-// over the Workspaces pane.
-//
-// Hard-won: 541cba84d488: the empty-pane chooser covered Workspaces from the screen origin.
-func TestTheEmptyPaneChooserOpensInsideTheEmptyPane(t *testing.T) {
-	d := dashboardWithSession(runningSession())
-	area := uv.Rect(0, 0, 120, 40)
-	d.conversationAreaField = &area
-	empty := d.BrowsePane()
-	if _, ok := d.SplitFocusedPane(chat.DirectionHorizontal, nil); !ok {
-		t.Fatal("the pane splits")
-	}
-	d.SetPaneSession(empty, nil)
-	d.conversationPaneAreas = []conversationPaneArea{
-		{pane: empty, transcript: uv.Rect(46, 0, 74, 30), prompt: uv.Rect(46, 30, 74, 10)},
-	}
-	d.beginPinMenu("session-1")
-	d.HandleKey(key('3'))
-	buffer, rows := paneControlsRenderMenu(d, 120, 40)
-	marker := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, "[1] Pin here") })
-	if marker < 0 {
-		t.Fatal("marker")
-	}
-	title := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, "Choose empty pane") })
-	if title < 0 {
-		t.Fatal("chooser")
-	}
-	if title <= marker {
-		t.Fatalf("the chooser opens under its marker:\n%s", strings.Join(rows, "\n"))
-	}
-	column := -1
-	for x := range 120 {
-		if buffer.CellAt(x, title).Content != " " {
-			column = x
-			break
-		}
-	}
-	if column < 0 {
-		t.Fatal("chooser border")
-	}
-	if column < 46 {
-		t.Fatalf("the chooser sits in the empty pane:\n%s", strings.Join(rows, "\n"))
-	}
-	// A click on the chooser's own entry picks it through the menu even
-	// though the chooser lies inside the pane.
-	entry := uv.Pos(column+3, title+1)
-	action := d.handlePaneMenuEvent(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, entry))
-	if d.paneMenu != nil && d.paneMenu.pressedDestination != nil {
-		t.Fatalf("a click on the chooser is not a press on its pane: %#v", action)
-	}
-}
-
-func TestPromptCommandsAndListSelectionFollowTheActivePin(t *testing.T) {
-	d := dashboardWithSession(runningSession())
-	pin := d.BrowsePane()
-	if _, ok := d.SplitFocusedPane(chat.DirectionHorizontal, nil); !ok {
-		t.Fatal("the pane splits")
-	}
-	other := runningSession()
-	other.ID = "session-2"
-	d.state.Mut().Sessions.Insert(other.ID, other)
-	d.SetState(*d.state.Get())
-	d.SelectActiveSession("session-2")
-	d.FocusPane(pin)
-	d.FocusPrompt()
-	want := DashboardAction(DashboardActionUnpinSession{SessionID: "session-1"})
-	if action := d.DispatchCommand(CommandIdPinSession); !reflect.DeepEqual(action, want) {
-		t.Fatalf("action = %#v, want %#v", action, want)
-	}
-	if selected, ok := d.SelectedSessionID(); !ok || selected != "session-1" {
-		t.Fatalf("selected = %q, want session-1", selected)
-	}
-}
-
-func TestUnpinGlyphDoesNotSelectTheSessionOrOpenItsComposer(t *testing.T) {
-	d := dashboardWithSession(runningSession())
-	pin := d.BrowsePane()
-	session := "session-1"
-	d.SetPaneSession(pin, &session)
-	if _, ok := d.SplitFocusedPane(chat.DirectionHorizontal, nil); !ok {
-		t.Fatal("the pane splits")
-	}
-	d.SetCurrentSession(nil)
-	want := DashboardAction(DashboardActionUnpinSession{SessionID: "session-1"})
-	if action := d.toggleSessionPin("session-1"); !reflect.DeepEqual(action, want) {
-		t.Fatalf("action = %#v, want %#v", action, want)
-	}
-	if selected, ok := d.SelectedSessionID(); ok {
-		t.Fatalf("selected = %q, want none", selected)
-	}
-	if d.paneMenu != nil {
-		t.Fatal("no menu opens")
 	}
 }
 

@@ -27,7 +27,7 @@ export type ConversationViewProps = {
   sessionId: string;
   subagentParentId?: string;
   childKind?: 'reviewer';
-  from?: 'notifications';
+  from?: 'priority';
 };
 
 type Sheet = 'subagents' | 'diff' | 'info';

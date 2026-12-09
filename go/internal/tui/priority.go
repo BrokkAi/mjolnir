@@ -1,0 +1,442 @@
+// The Priority view: the one place everything that wants a person is
+// listed, as one scrolling stream of fully drawn cards.
+//
+// The right-hand side of the dashboard is one full-height viewport that shows
+// either Priority or the selected session's conversation. [MainView] is the
+// single owner of which; nothing else records it. Priority is reached by its
+// pinned row at the top of Sessions, by the `N waiting` chip drawn over a
+// conversation, or by its command, and it is left by choosing a session.
+//
+// The Activity tab merges Decision Cards and ordinary notification cards by
+// time. A Decision Card does not replace a session's other cards: a prose
+// question about something else, or a form, stays beside it. The Decisions tab
+// lists the Decision Cards alone, a session's together.
+
+package tui
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// MainView is what the dashboard's single main viewport shows.
+type MainView uint8
+
+const (
+	// MainViewSession shows the selected session's conversation and composer.
+	MainViewSession MainView = iota
+	// MainViewPriority shows the Priority deck.
+	MainViewPriority
+)
+
+// PriorityTab is which stream the Priority viewport shows.
+type PriorityTab uint8
+
+const (
+	// PriorityTabActivity lists every waiting card, newest first.
+	PriorityTabActivity PriorityTab = iota
+	// PriorityTabDecisions lists the open Decision Cards, grouped by session.
+	PriorityTabDecisions
+)
+
+func (t PriorityTab) label() string {
+	if t == PriorityTabDecisions {
+		return "Decisions"
+	}
+	return "Activity"
+}
+
+// priorityCardKey names a card by what it is, never by where it sits: the
+// deck changes between frames, and a position would then name another card.
+type priorityCardKey struct {
+	sessionID  string
+	decisionID string
+}
+
+// priorityTabState is one tab's own place in its stream. Each tab keeps it
+// while the other is shown, and while a conversation is.
+type priorityTabState struct {
+	// active is the card the keyboard is on; nil while the stream's head is.
+	active *priorityCardKey
+	// scroll is the first virtual row of the stream the viewport shows.
+	scroll int
+	// reveal asks the next frame to bring the active card into view, once.
+	reveal bool
+	// revealInput asks the same frame to keep the card's Quick Reply row in
+	// view when the card is taller than the viewport.
+	revealInput bool
+	// anchor is the card at the top of the viewport and how far into it the
+	// viewport starts, so that a card above that grows, shrinks or resolves
+	// moves the window with it instead of leaving it over other content. Nil
+	// at the head of a stream nobody has moved in.
+	anchor *priorityScrollAnchor
+	// scrollPending is a scroll that no frame has drawn yet: what the person
+	// saw is not what the keyboard would act on.
+	scrollPending bool
+}
+
+// priorityScrollAnchor is a position in the stream that survives the stream
+// changing height: a card, and a row offset from its first row.
+type priorityScrollAnchor struct {
+	key    priorityCardKey
+	offset int
+}
+
+// priorityState is the Priority view's own state. It survives a trip to a
+// session: leaving Priority changes only [DashboardState.mainView].
+type priorityState struct {
+	tab  PriorityTab
+	tabs [2]priorityTabState
+}
+
+func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
+
+var (
+	// priorityPrefixChord shows Priority after the prefix key, and
+	// priorityDirectChord in `mj simple`. Priority has no `[keys]` action, so
+	// neither can be rebound; a binding on the same key wins over both.
+	priorityPrefixChord = core.NormalizeKeyCombo(core.NewKeyCombo(core.KeyNameChar{Value: 'p'}, core.Modifiers{Shift: true}))
+	priorityDirectChord = core.NormalizeKeyCombo(core.NewKeyCombo(core.KeyNameChar{Value: 'p'}, core.Modifiers{Ctrl: true, Alt: true, Shift: true}))
+)
+
+// priorityShortcutLabel is the key that shows Priority, as it is written.
+// False when the person bound that very key to something else, which wins
+// (see [DashboardState.RouteBoundKey]): advertising it would mislead.
+func (d *DashboardState) priorityShortcutLabel() (string, bool) {
+	if d.simpleMode {
+		if _, taken := d.keybinds.ResolveDirect(priorityDirectChord); taken {
+			return "", false
+		}
+		return core.FormatKeyCombo(priorityDirectChord), true
+	}
+	if _, taken := d.keybinds.ResolvePrefix(priorityPrefixChord); taken {
+		return "", false
+	}
+	return d.keybinds.PrefixLabel() + " " + core.FormatKeyCombo(priorityPrefixChord), true
+}
+
+// SurfaceControlPriority is a click on the Priority deck itself. A card
+// control names its card, not its place in the deck: the deck can change
+// between the press and the release.
+type SurfaceControlPriority struct {
+	Kind priorityControlKind
+	// SessionID and DecisionID name the card for priorityControlCard, whose
+	// Index is priorityCardHeader or priorityCardReply.
+	SessionID  string
+	DecisionID string
+	// Index is the filter for priorityControlFilter.
+	Index int
+}
+
+type priorityControlKind uint8
+
+// The two places on a card that focus it: its header, and its Quick reply.
+const (
+	priorityCardHeader = 0
+	priorityCardReply  = 1
+)
+
+const (
+	// priorityControlCard selects the named card.
+	priorityControlCard priorityControlKind = iota
+	// priorityControlFilter shows the tab PriorityTab(Index).
+	priorityControlFilter
+	// priorityControlStep moves the active card by Index (-1 or 1).
+	priorityControlStep
+	// priorityControlWaiting shows Priority from a conversation.
+	priorityControlWaiting
+)
+
+func (SurfaceControlPriority) isSurfaceControl() {}
+
+// ViewingPriority is whether the main viewport shows Priority.
+func (d *DashboardState) ViewingPriority() bool {
+	return d.mainView == MainViewPriority
+}
+
+// ShowPriority makes Priority the main viewport. The keyboard moves to it
+// from a conversation, which is no longer on screen.
+func (d *DashboardState) ShowPriority() {
+	d.mainView = MainViewPriority
+	d.attentionNavigation = nil
+	d.normalizeFocus()
+}
+
+// ShowSession makes the selected session the main viewport.
+func (d *DashboardState) ShowSession() {
+	// Leaving the stream remembers the active card, even when it is only the
+	// head by default: a newer card must not take its place while the person
+	// is away.
+	if d.mainView == MainViewPriority {
+		if deck := d.priorityDeck(); len(deck) > 0 {
+			state := d.notifications.priority.current()
+			key := deck[d.priorityActiveIndex(deck)].key()
+			state.active = &key
+			// Newer cards that arrive while the person is away must not move
+			// what they come back to.
+			if state.anchor == nil {
+				state.anchor = &priorityScrollAnchor{key: key}
+			}
+		}
+	}
+	d.mainView = MainViewSession
+	d.normalizeFocus()
+}
+
+// normalizeFocus keeps the keyboard on something the main viewport draws:
+// the Priority deck while it is shown, the conversation while it is not.
+func (d *DashboardState) normalizeFocus() {
+	switch d.mainView {
+	case MainViewPriority:
+		if d.focus == FocusPrompt || d.focus == FocusTranscript {
+			d.focus = FocusNotifications
+		}
+	case MainViewSession:
+		if d.focus == FocusNotifications {
+			d.focus = FocusSessions
+		}
+	}
+}
+
+// focusRing is the Tab ring for the main viewport on screen.
+func (d *DashboardState) focusRing() []Focus {
+	ring := make([]Focus, 0, len(focusOrder))
+	for _, focus := range focusOrder {
+		switch {
+		case focus == FocusNotifications && d.mainView != MainViewPriority:
+		case (focus == FocusTranscript || focus == FocusPrompt) && d.mainView == MainViewPriority:
+		default:
+			ring = append(ring, focus)
+		}
+	}
+	return ring
+}
+
+// PriorityTab is the tab the viewport shows.
+func (d *DashboardState) PriorityTab() PriorityTab {
+	return d.notifications.priority.tab
+}
+
+// SetPriorityTab shows a tab. Each tab keeps its own active card and scroll.
+func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
+	d.notifications.priority.tab = tab
+	d.notifications.decisions.qaArmed = false
+}
+
+// PriorityWaiting is how many cards want the person, whatever the tab: the
+// count the Sessions row and the `N waiting` chip show.
+func (d *DashboardState) PriorityWaiting() int {
+	all, _ := d.priorityCounts()
+	return all
+}
+
+// priorityDecisionCount is how many of the waiting cards are Decision Cards.
+func (d *DashboardState) priorityDecisionCount() int {
+	_, decisions := d.priorityCounts()
+	return decisions
+}
+
+// priorityEntries is the stream of tab. Activity lists every waiting card
+// newest first, in the order things happened: a tie goes to the Decision Card,
+// then to the lower id, and a skip does not move a card. Decisions lists the
+// Decision Cards of one session together, the inbox a skip defers within: the
+// sessions with an unskipped card first, by their newest such card, then those
+// whose cards were all skipped.
+func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
+	entries := d.displayableNotificationEntries()
+	if tab == PriorityTabDecisions {
+		entries = slices.DeleteFunc(entries, func(entry NotificationEntry) bool { return entry.decision == nil })
+	}
+	rank := func(entry *NotificationEntry) int {
+		return slices.IndexFunc(d.notifications.skipped, entry.matchesSkip)
+	}
+	byRecency := func(a, b NotificationEntry) int {
+		return cmp.Or(
+			cmp.Compare(b.recency, a.recency),
+			cmp.Compare(combinedFlag(a.decision == nil), combinedFlag(b.decision == nil)),
+			strings.Compare(a.sortID(), b.sortID()),
+		)
+	}
+	if tab != PriorityTabDecisions {
+		slices.SortStableFunc(entries, byRecency)
+		return entries
+	}
+	// Within a group a skipped card follows the unskipped ones.
+	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {
+		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), byRecency(a, b))
+	})
+	// entries are now in the order inside a group. A group is as recent as
+	// its newest unskipped card, or else its newest card.
+	type group struct {
+		sessionID string
+		unskipped bool
+		// skipRank is, for a group with every card skipped, how long ago its
+		// earliest skipped card was deferred: the order of deferral.
+		skipRank int
+		recency  uint64
+		cards    []NotificationEntry
+	}
+	var groups []*group
+	byID := map[string]*group{}
+	for _, entry := range entries {
+		g := byID[entry.sessionID]
+		if g == nil {
+			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry)}
+			byID[entry.sessionID] = g
+			groups = append(groups, g)
+		}
+		g.cards = append(g.cards, entry)
+		if skipped := rank(&entry) >= 0; !skipped && !g.unskipped {
+			g.unskipped, g.recency = true, 0
+		} else if skipped && g.unskipped {
+			continue
+		}
+		g.recency = max(g.recency, entry.recency)
+	}
+	slices.SortStableFunc(groups, func(a, b *group) int {
+		order := cmp.Compare(combinedFlag(!a.unskipped), combinedFlag(!b.unskipped))
+		if order == 0 && !a.unskipped {
+			// Every group was deferred: the one deferred longest ago is next,
+			// so skipping always moves on.
+			order = cmp.Compare(a.skipRank, b.skipRank)
+		}
+		return cmp.Or(order, cmp.Compare(b.recency, a.recency), strings.Compare(a.sessionID, b.sessionID))
+	})
+	ordered := make([]NotificationEntry, 0, len(entries))
+	for _, g := range groups {
+		ordered = append(ordered, g.cards...)
+	}
+	return ordered
+}
+
+// sortID is the id a tie in time is broken by.
+func (e *NotificationEntry) sortID() string {
+	if e.decision != nil {
+		return e.decision.DecisionID
+	}
+	return e.sessionID
+}
+
+func (e *NotificationEntry) key() priorityCardKey {
+	return priorityCardKey{sessionID: e.sessionID, decisionID: e.decisionID()}
+}
+
+// priorityDeck is the stream of the tab on screen.
+func (d *DashboardState) priorityDeck() []NotificationEntry {
+	return d.priorityEntries(d.notifications.priority.tab)
+}
+
+// priorityActiveIndex is the deck position of the active card: the one the
+// tab names, else the head. A card that resolved leaves nothing behind to
+// find, so the head stands in for it.
+func (d *DashboardState) priorityActiveIndex(deck []NotificationEntry) int {
+	active := d.notifications.priority.current().active
+	if active == nil {
+		return 0
+	}
+	if index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.key() == *active }); index >= 0 {
+		return index
+	}
+	return 0
+}
+
+// notificationEntries is the deck with the active card first. Every reader
+// that acts on "the displayed card" reads entries[0], so the selection has
+// one owner.
+func (d *DashboardState) notificationEntries() []NotificationEntry {
+	deck := d.priorityDeck()
+	if active := d.priorityActiveIndex(deck); active > 0 {
+		head := deck[active]
+		copy(deck[1:active+1], deck[:active])
+		deck[0] = head
+	}
+	return deck
+}
+
+// focusPriorityCard makes the card the keyboard's. False when the card is no
+// longer in the deck. It does not scroll: a click lands on what is in view.
+func (d *DashboardState) focusPriorityCard(key priorityCardKey) bool {
+	deck := d.priorityDeck()
+	if !slices.ContainsFunc(deck, func(entry NotificationEntry) bool { return entry.key() == key }) {
+		return false
+	}
+	state := d.notifications.priority.current()
+	if state.active == nil || *state.active != key {
+		d.notifications.decisions.qaArmed = false
+	}
+	state.active = &key
+	return true
+}
+
+// movePriorityCard moves the active card by delta cards, stopping at the
+// ends, and has the next frame scroll it into view.
+func (d *DashboardState) movePriorityCard(delta int) {
+	deck := d.priorityDeck()
+	if len(deck) == 0 {
+		return
+	}
+	target := min(max(d.priorityActiveIndex(deck)+delta, 0), len(deck)-1)
+	if d.focusPriorityCard(deck[target].key()) {
+		d.notifications.priority.current().reveal = true
+	}
+}
+
+// clearPriorityActive returns the active card to the head of the stream, as a
+// Skip does: the card just skipped has moved behind the rest.
+func (d *DashboardState) clearPriorityActive() {
+	state := d.notifications.priority.current()
+	state.active = nil
+	state.reveal = true
+}
+
+func (d *DashboardState) priorityNavigationAvailable(delta int) Availability {
+	deck := d.priorityDeck()
+	index := d.priorityActiveIndex(deck) + delta
+	if len(deck) == 0 || index < 0 || index >= len(deck) {
+		return AvailabilityHidden{}
+	}
+	return AvailabilityReady{}
+}
+
+// togglePriorityTab flips between Activity and Decisions.
+func (d *DashboardState) togglePriorityTab() DashboardAction {
+	if d.notifications.priority.tab == PriorityTabActivity {
+		d.SetPriorityTab(PriorityTabDecisions)
+	} else {
+		d.SetPriorityTab(PriorityTabActivity)
+	}
+	return DashboardActionNone{}
+}
+
+// activatePriorityControl runs a click on the deck's own controls.
+func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
+	switch control.Kind {
+	case priorityControlCard:
+		// A card that resolved before the release is gone, and nothing
+		// takes its place under the pointer.
+		if d.focusPriorityCard(priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}) {
+			state := d.notifications.priority.current()
+			state.reveal = true
+			// A click in the Quick reply is about to type there.
+			state.revealInput = control.Index == priorityCardReply
+			d.focus = FocusNotifications
+		}
+	case priorityControlStep:
+		d.movePriorityCard(control.Index)
+		d.focus = FocusNotifications
+	case priorityControlFilter:
+		d.SetPriorityTab(PriorityTab(control.Index))
+	case priorityControlWaiting:
+		d.ShowPriority()
+	}
+	return DashboardActionNone{}
+}
+
+// wheelPriority is one wheel notch over the Priority viewport: the one stream
+// scrolls, wherever the pointer is.
+func (d *DashboardState) wheelPriority(direction int) {
+	d.scrollNotification(int16(3 * direction))
+}

@@ -288,7 +288,7 @@ func TestGrokModifiedAtUsesBackingFileMetadataWithoutParsingHistoryOrSummary(t *
 }
 
 func TestGrokMissingStoreIsNormalButUnreadableListingIsPartialAndScopeIsPerHome(t *testing.T) {
-	home := t.TempDir()
+	home := onDiskTempDir(t)
 	if GrokBuildInHome(home).Store().HadError {
 		t.Fatal("a missing store is normal")
 	}

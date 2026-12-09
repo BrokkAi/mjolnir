@@ -468,23 +468,17 @@ func TestAContiguousLabelMatchOutranksAScatteredOne(t *testing.T) {
 	}
 }
 
-// The same ranking through the palette, on the two commands that showed the
-// defect.
+// The same ranking through the palette: the literal rendering match leads.
 //
 // Hard-won: fb0622d0f159: searching “rend” ranked Resize above the literal rendering match.
-func TestPaletteRanksToggleRenderingAboveResizePaneDownForRend(t *testing.T) {
+func TestPaletteRanksToggleRenderingFirstForRend(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.FocusSessions()
 	var ranked []CommandId
 	for _, entry := range paletteEntries(dashboard, "rend") {
 		ranked = append(ranked, entry.id)
 	}
-	rendering := slices.Index(ranked, CommandIdToggleTranscriptRendering)
-	resize := slices.Index(ranked, CommandIdResizePaneDown)
-	if rendering < 0 || resize < 0 {
-		t.Fatalf("%v", ranked)
-	}
-	if rendering >= resize {
+	if len(ranked) == 0 || ranked[0] != CommandIdToggleTranscriptRendering {
 		t.Fatalf("%v", ranked)
 	}
 }

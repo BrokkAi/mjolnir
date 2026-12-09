@@ -318,9 +318,6 @@ func (d *DashboardState) CancelPrefix() {
 // how `Ctrl-B` still reaches the composer), `Esc` cancels, a bound key runs
 // its command, and anything else is swallowed with a notice saying so.
 func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
-	if d.ModalOpen() {
-		d.resizeMode = false
-	}
 	press, ok := key.(tea.KeyPressMsg)
 	if !ok {
 		return KeyRouteForward{}
@@ -342,12 +339,11 @@ func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
 		// direct chord, and unbound keys continue into the focused surface
 		// unchanged (including a bare Ctrl+B for tmux).
 		d.prefixPending = false
-		if _, bound := d.keybinds.ResolveDirect(combo); !bound && d.ResizeModeActive() {
-			return d.routeResizeModeKey(press)
-		}
-		d.resizeMode = false
 		if matched, bound := d.keybinds.ResolveDirect(combo); bound {
 			return KeyRouteCommand{ID: commandForAction(matched.Action), Index: matched.Index}
+		}
+		if combo == priorityDirectChord {
+			return KeyRouteCommand{ID: CommandIdShowPriority}
 		}
 		return KeyRouteForward{}
 	}
@@ -356,10 +352,6 @@ func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
 			d.prefixPending = true
 			return KeyRouteConsumed{}
 		}
-		if _, bound := d.keybinds.ResolveDirect(combo); !bound && d.ResizeModeActive() {
-			return d.routeResizeModeKey(press)
-		}
-		d.resizeMode = false
 		if matched, bound := d.keybinds.ResolveDirect(combo); bound {
 			return KeyRouteCommand{ID: commandForAction(matched.Action), Index: matched.Index}
 		}
@@ -367,19 +359,19 @@ func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
 	}
 	d.prefixPending = false
 	if combo == d.keybinds.Prefix {
-		if d.ResizeModeActive() {
-			return KeyRouteConsumed{}
-		}
 		// tmux's rule: the doubled prefix is the literal key.
 		return KeyRouteForward{}
 	}
 	if combo == core.KeyComboPlain(core.KeyNameEsc{}) {
-		d.resizeMode = false
 		return KeyRouteConsumed{}
 	}
 	if matched, bound := d.keybinds.ResolvePrefix(combo); bound {
-		d.resizeMode = false
 		return KeyRouteCommand{ID: commandForAction(matched.Action), Index: matched.Index}
+	}
+	// Priority has no `[keys]` action of its own, so its chord is built in,
+	// and a binding the person wrote on the same key wins.
+	if combo == priorityPrefixChord {
+		return KeyRouteCommand{ID: CommandIdShowPriority}
 	}
 	prefix := d.keybinds.PrefixLabel()
 	pressed := core.FormatKeyCombo(combo)
@@ -394,42 +386,12 @@ func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
 	return KeyRouteConsumed{}
 }
 
-// routeResizeModeKey is what resize mode makes of a key no direct binding
-// claims: h/j/k/l and the arrows resize the focused pane, Esc leaves resize
-// mode, and anything else is swallowed.
-func (d *DashboardState) routeResizeModeKey(press tea.KeyPressMsg) KeyRoute {
-	var id CommandId
-	found := false
-	if press.Mod&^(tea.ModCapsLock|tea.ModNumLock|tea.ModScrollLock) == 0 {
-		switch chat.KeyPressCode(press) {
-		case 'h', tea.KeyLeft:
-			id, found = CommandIdResizePaneLeft, true
-		case 'j', tea.KeyDown:
-			id, found = CommandIdResizePaneDown, true
-		case 'k', tea.KeyUp:
-			id, found = CommandIdResizePaneUp, true
-		case 'l', tea.KeyRight:
-			id, found = CommandIdResizePaneRight, true
-		case tea.KeyEscape:
-			d.resizeMode = false
-		}
-	}
-	if !found {
-		return KeyRouteConsumed{}
-	}
-	return KeyRouteCommand{ID: id}
-}
-
 // RouteBoundKeyEvent is [DashboardState.RouteBoundKey] for a whole terminal
 // event.
 func (d *DashboardState) RouteBoundKeyEvent(event tea.Msg) KeyRoute {
 	switch event := event.(type) {
 	case tea.KeyMsg:
 		return d.RouteBoundKey(event)
-	case tea.PasteMsg:
-		if d.ResizeModeActive() {
-			return KeyRouteConsumed{}
-		}
 	}
 	return KeyRouteForward{}
 }
@@ -439,6 +401,9 @@ func (d *DashboardState) RouteBoundKeyEvent(event tea.Msg) KeyRoute {
 func (d *DashboardState) keyLabels(id CommandId) []string {
 	commandSpec := spec(id)
 	var labels []string
+	if label, ok := d.priorityShortcutLabel(); id == CommandIdShowPriority && ok {
+		labels = append(labels, label)
+	}
 	for _, hint := range commandSpec.paneKeys {
 		if d.focus != FocusNotifications || hint.acceptsFocus(d.focus) {
 			labels = append(labels, hint.label)
@@ -458,6 +423,9 @@ func (d *DashboardState) keyLabels(id CommandId) []string {
 // conversation as often as from a pane, and a bare pane letter is text
 // everywhere else.
 func (d *DashboardState) FirstKeyLabel(id CommandId) (string, bool) {
+	if id == CommandIdShowPriority {
+		return d.priorityShortcutLabel()
+	}
 	commandSpec := spec(id)
 	if commandSpec.action != nil {
 		if labels := commandActionLabels(&d.keybinds, id, *commandSpec.action, false); len(labels) > 0 {

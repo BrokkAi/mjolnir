@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -112,21 +111,8 @@ func (d *DashboardState) runUIRequest(request *wiretypes.UiRequest) DashboardAct
 			return DashboardActionNone{}
 		}
 		workspaceID := session.WorkspaceID
-		var direction chat.Direction
-		split := true
-		switch action.Placement {
-		case wiretypes.SessionPlacementRight:
-			direction = chat.DirectionHorizontal
-		case wiretypes.SessionPlacementBelow:
-			direction = chat.DirectionVertical
-		default:
-			split = false
-		}
-		// Panes belong to a workspace; a session in another one opens
-		// in its own workspace's conversation instead.
-		if active := *d.activeWorkspaceID.Get(); split && active != nil && *active == workspaceID {
-			return DashboardActionOpenSessionInSplit{SessionID: action.SessionID, Direction: direction}
-		}
+		// The main area is one viewport, so a requested placement beside or
+		// below the conversation collapses to showing the session in it.
 		return d.focusSessionAnywhere(workspaceID, action.SessionID)
 	}
 	return DashboardActionNone{}
