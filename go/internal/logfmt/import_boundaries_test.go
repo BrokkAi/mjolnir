@@ -25,6 +25,7 @@ type forbiddenImport struct {
 }
 
 var forbiddenImports = []forbiddenImport{
+	{from: "internal/setup", to: "internal/controller", direct: true, why: "setup uses targets directly and must not depend on controller"},
 	{
 		from: "internal/client", to: "internal/workerbin",
 		why: "mj-client does not depend on mj-worker-bin; share logging through internal/logfmt",

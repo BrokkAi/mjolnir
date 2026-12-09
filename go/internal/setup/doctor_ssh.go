@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -581,7 +581,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	if !ok {
 		return []DoctorCheck{}
 	}
-	ctl := controller.Controller{Config: *loaded, State: core.StateState{}}
+	state := core.StateState{}
 	// measure is one host's check, or false when the host is left to its
 	// access check.
 	measure := func(target core.DeploymentCapacityTarget) (DoctorCheck, bool) {
@@ -658,7 +658,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		}
 	}
 	found := []DoctorCheck{}
-	for _, target := range ctl.DeploymentCapacityTargets() {
+	for _, target := range targets.DeploymentCapacityTargets(loaded, &state, buildcache.LocalStoragePaths) {
 		if target.Kind != core.DeploymentCapacityKindHost {
 			continue
 		}
