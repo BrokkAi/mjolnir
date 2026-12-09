@@ -428,23 +428,14 @@ func validateReviewProfile(sessionID string, session *core.SessionRecord, profil
 	return nil
 }
 
-func (c *ControllerEnvironment) DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, clearedRoots []string) (map[string]core.ReviewChainState, error) {
-	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events, clearedRoots)
+func (c *ControllerEnvironment) DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
+	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events)
 	if err == nil && changed {
 		if r, ok := c.runtimeField.Get(); ok && r != nil {
 			r.publishRevision()
 		}
 	}
 	return chains, err
-}
-func (c *ControllerEnvironment) SaveStateAndWithdraw(sessionID string, state *core.TurnReviewState, roots []string) error {
-	n, err := store.SaveTurnReviewStateAndWithdrawCards(sessionID, state, roots)
-	if err == nil && n > 0 {
-		if r, ok := c.runtimeField.Get(); ok && r != nil {
-			r.publishRevision()
-		}
-	}
-	return err
 }
 func (c *ControllerEnvironment) CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]string, error) {
 	return store.CommitSupervisorCheckin(sessionID, state)

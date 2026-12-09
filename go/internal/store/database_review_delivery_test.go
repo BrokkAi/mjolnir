@@ -55,7 +55,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			target := core.ReviewCheckinTargetUser
 			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
 			event := core.MailboxEvent{Key: "test-verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "three", Repository: "/repo", Verdict: verdict}}
-			result, err := deliverReviewVerdictWith(conn, "lead", "three", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, nil)
+			result, err := deliverReviewVerdictWith(conn, "lead", "three", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event})
 			if tc.fail {
 				if err == nil {
 					t.Fatal("expected delivery failure")
@@ -139,7 +139,10 @@ func TestSupervisorCheckinSkipsOpenCardRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Even if actor metadata is stale, the durable open card owns the gate.
+	// Delivery commits the card and its gate metadata together.
+	chain := state.ReviewChains["/card"]
+	chain.CheckinDecisionID = &card.DecisionID
+	state.ReviewChains["/card"] = chain
 	roots, err := commitSupervisorCheckinWith(conn, "lead", &state)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +160,7 @@ func TestSupervisorCheckinSkipsOpenCardRoots(t *testing.T) {
 	}
 }
 
-func TestSaveTurnReviewStateAndWithdrawAtomic(t *testing.T) {
+func TestSupervisorCheckinIgnoresLeftoverCardFromOlderChain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
 	if err := SaveSessionTo(path, &r); err != nil {
@@ -168,45 +171,25 @@ func TestSaveTurnReviewStateAndWithdrawAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	var state core.TurnReviewState
-	for _, id := range []string{"one", "two", "three"} {
-		state.RecordFindingsRound([]string{"/repo"}, id)
-	}
-	if err := saveTurnReviewStateWith(conn, "lead", &state); err != nil {
-		t.Fatal(err)
-	}
-	card, err := upsertReviewCheckinCardWith(conn, "lead", "three", "/repo", 3, "finding")
+	card, err := upsertReviewCheckinCardWith(conn, "lead", "old", "/repo", 3, "old findings")
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.AdvanceReviewBases([]string{"/repo"})
-	if _, err = conn.Exec(`CREATE TRIGGER fail_card_withdraw BEFORE UPDATE ON decision_cards WHEN NEW.status='withdrawn' BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {
-		t.Fatal(err)
+	var state core.TurnReviewState
+	for _, id := range []string{"new-one", "new-two", "new-three"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
 	}
-	if _, err = saveTurnReviewStateAndWithdrawCardsWith(conn, "lead", &state, []string{"/repo"}); err == nil {
-		t.Fatal("expected rollback")
+	cleared, err := commitSupervisorCheckinWith(conn, "lead", &state)
+	if err != nil || len(cleared) != 1 || cleared[0] != "/repo" {
+		t.Fatalf("cardless gate not cleared: %v %v", cleared, err)
 	}
 	saved, err := turnReviewStateIn(path, "lead")
-	if err != nil || len(saved.ArmedRoots([]string{"/repo"})) != 1 {
-		t.Fatalf("state not rolled back: %#v %v", saved, err)
-	}
-	got, err := readDecision(conn, "lead", card.DecisionID)
-	if err != nil || got.Status != core.DecisionCardStatusOpen {
-		t.Fatalf("card not rolled back: %#v %v", got, err)
-	}
-	if _, err = conn.Exec("DROP TRIGGER fail_card_withdraw"); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := saveTurnReviewStateAndWithdrawCardsWith(conn, "lead", &state, []string{"/repo"}); err != nil || n != 1 {
-		t.Fatalf("commit %d %v", n, err)
-	}
-	saved, err = turnReviewStateIn(path, "lead")
 	if err != nil || len(saved.ArmedRoots([]string{"/repo"})) != 0 {
-		t.Fatalf("state not cleared: %#v %v", saved, err)
+		t.Fatalf("gate still armed: %#v %v", saved, err)
 	}
-	got, err = readDecision(conn, "lead", card.DecisionID)
-	if err != nil || got.Status != core.DecisionCardStatusWithdrawn {
-		t.Fatalf("card not withdrawn: %#v %v", got, err)
+	card, err = readDecision(conn, "lead", card.DecisionID)
+	if err != nil || card.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("leftover card changed: %#v %v", card, err)
 	}
 }
 
@@ -258,7 +241,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, nil); err != nil {
+			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}); err != nil {
 				t.Fatal(err)
 			}
 			var stored string

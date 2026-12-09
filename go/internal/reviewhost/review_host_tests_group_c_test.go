@@ -1411,12 +1411,6 @@ func TestSetReviewBaselineMovesTheBaseAndClearsTheDeclinedList(t *testing.T) {
 	if _, tracked := after.ReviewChains["/workspace/linked"]; tracked {
 		t.Fatal("the chain of /workspace/linked is cleared")
 	}
-	environment.mu.Lock()
-	withdrawn := append([]string(nil), environment.withdrawnRoots...)
-	environment.mu.Unlock()
-	if !slices.Equal(withdrawn, []string{"/workspace/linked"}) {
-		t.Fatalf("withdrawn gate roots: %v", withdrawn)
-	}
 	if len(after.DeclinedFindings) < 2 {
 		t.Fatalf("both declined findings stay, got %+v", after.DeclinedFindings)
 	}

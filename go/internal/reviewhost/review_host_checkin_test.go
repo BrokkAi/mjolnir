@@ -1,7 +1,6 @@
 package reviewhost
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +122,7 @@ func TestRootCheckinShutdownWaitsForDurableSave(t *testing.T) {
 	}
 }
 
-func TestSupervisorCheckinSaveFailureKeepsGateAndCards(t *testing.T) {
+func TestSupervisorCheckinSaveFailureKeepsGate(t *testing.T) {
 	session := testSessionID("supervisor-checkin-save-failure")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
@@ -144,12 +143,6 @@ func TestSupervisorCheckinSaveFailureKeepsGateAndCards(t *testing.T) {
 	saved := environment.storedState()
 	if len(saved.ArmedRoots([]string{"/workspace/app"})) != 1 {
 		t.Fatal("persisted gate was cleared")
-	}
-	environment.mu.Lock()
-	withdrawn := append([]string(nil), environment.withdrawnRoots...)
-	environment.mu.Unlock()
-	if len(withdrawn) != 0 {
-		t.Fatalf("failed save withdrew cards: %v", withdrawn)
 	}
 	gaShutdown(t, host)
 }
@@ -231,8 +224,8 @@ func TestReviewChainDeliveryDefersSupervisorCheckin(t *testing.T) {
 	gaShutdown(t, host)
 }
 
-func TestBaselineSaveFailureKeepsCardGateArmed(t *testing.T) {
-	session := testSessionID("baseline-gate-failure")
+func TestAnswerAfterBaselineClearsGate(t *testing.T) {
+	session := testSessionID("answer-after-baseline")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
@@ -240,10 +233,9 @@ func TestBaselineSaveFailureKeepsCardGateArmed(t *testing.T) {
 	for _, id := range []string{"one", "two", "three"} {
 		state.RecordFindingsRound([]string{"/workspace/app"}, id)
 	}
-	card, target := "dec_review_card", core.ReviewCheckinTargetUser
+	card := core.ReviewCheckinDecisionID("three", "/workspace/app")
 	chain := state.ReviewChains["/workspace/app"]
 	chain.CheckinDecisionID = &card
-	chain.CheckinTarget = &target
 	state.ReviewChains["/workspace/app"] = chain
 	environment.setState(state)
 	host := SpawnIn(manager.control, pushConfig(), environment)
@@ -252,298 +244,46 @@ func TestBaselineSaveFailureKeepsCardGateArmed(t *testing.T) {
 		_, ok := action.(client.ReviewerActionSetReviewBase)
 		return ok
 	})
-	environment.mu.Lock()
-	environment.saveError = strPtr("injected baseline save failure")
-	environment.mu.Unlock()
 	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
-	if outcome := awaitPush(t, request); outcome.err == nil {
-		t.Fatal("baseline save failure was accepted")
-	}
-	if _, err := host.OverridePush(testContext(t), session, nil, oneOverride("no")); err == nil || !strings.Contains(err.Error(), "Review paused") {
-		t.Fatalf("failed save cleared gate: %v", err)
-	}
-	ctx := testContext(t)
-	started := make(chan error, 1)
-	go func() { started <- host.Start(ctx, session) }()
-	answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "new")})
-	if err := <-started; err == nil || !strings.Contains(err.Error(), "Review paused") {
-		t.Fatalf("request_review escaped the gate: %v", err)
-	}
-	saved := environment.storedState()
-	if len(saved.ArmedRoots([]string{"/workspace/app"})) != 1 {
-		t.Fatal("failed save cleared persisted gate")
+	groupCAccepted(t, awaitPush(t, request))
+	if _, exists := environment.storedState().ReviewChains["/workspace/app"]; exists {
+		t.Fatal("baseline did not clear chain")
 	}
 	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: card, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
 		t.Fatal(err)
 	}
-	saved = environment.storedState()
-	if len(saved.ArmedRoots([]string{"/workspace/app"})) != 0 {
-		t.Fatal("card answer did not unlock after failed baseline")
+	if _, exists := environment.storedState().ReviewChains["/workspace/app"]; exists {
+		t.Fatal("answer rearmed chain")
 	}
 	gaShutdown(t, host)
 }
 
-func TestBaselineSaveCompletesBeforeShutdown(t *testing.T) {
-	session := testSessionID("baseline-gate-shutdown")
+func TestOldCardCannotUnlockNewChainSameRound(t *testing.T) {
+	session := testSessionID("old-card-new-chain")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	var state core.TurnReviewState
-	for _, id := range []string{"one", "two", "three"} {
-		state.RecordFindingsRound([]string{"/workspace/app"}, id)
+	for _, id := range []string{"a", "b", "new"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
 	}
-	card, target := "dec_review_card", core.ReviewCheckinTargetUser
-	chain := state.ReviewChains["/workspace/app"]
-	chain.CheckinDecisionID = &card
-	chain.CheckinTarget = &target
-	state.ReviewChains["/workspace/app"] = chain
+	newCard := core.ReviewCheckinDecisionID("new", "/repo")
+	chain := state.ReviewChains["/repo"]
+	chain.CheckinDecisionID = &newCard
+	state.ReviewChains["/repo"] = chain
 	environment.setState(state)
 	host := SpawnIn(manager.control, pushConfig(), environment)
-	request := groupCSetBase(t, host, session, "abc1234", nil)
-	_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
-		_, ok := action.(client.ReviewerActionSetReviewBase)
-		return ok
-	})
-	gate := environment.blockSaves()
-	defer gate.release()
-	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
-	gate.awaitEntered(t)
-	ctx := testContext(t)
-	shutdown := make(chan error, 1)
-	go func() { shutdown <- host.Shutdown(ctx) }()
-	select {
-	case err := <-shutdown:
-		t.Fatalf("shutdown overtook baseline save: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	gate.release()
-	if err := <-shutdown; err != nil {
+	oldCard := core.ReviewCheckinDecisionID("old", "/repo")
+	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: oldCard, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/repo", 3); err != nil {
 		t.Fatal(err)
 	}
-	_ = awaitPush(t, request)
-	saved := environment.storedState()
-	if len(saved.ArmedRoots([]string{"/workspace/app"})) != 0 {
-		t.Fatal("baseline did not clear gate")
+	if got := environment.storedState().ReviewChains["/repo"]; !got.IsArmed() || got.CheckinDecisionID == nil || *got.CheckinDecisionID != newCard {
+		t.Fatalf("old card cleared new gate: %#v", got)
 	}
-	environment.mu.Lock()
-	roots := append([]string(nil), environment.withdrawnRoots...)
-	environment.mu.Unlock()
-	if len(roots) != 1 || roots[0] != "/workspace/app" {
-		t.Fatalf("withdrawals %v", roots)
+	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: newCard, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/repo", 3); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestBaselineDrainAdmission(t *testing.T) {
-	t.Run("drain before ref update", func(t *testing.T) {
-		session := testSessionID("baseline-drain-before")
-		manager := newFakeManager(t, session)
-		environment := newFakeEnvironment()
-		host := SpawnIn(manager.control, pushConfig(), environment)
-		waitUntilPersistenceCatchesUp(t, host, environment)
-		gate := core.UpgradeGate()
-		gate.BeginDraining()
-		defer gate.ExpireDrainForTest()
-		request := groupCSetBase(t, host, session, "abc1234", nil)
-		_, action, reply := manager.nextReviewer(func(_ *string, a client.ReviewerAction) bool {
-			_, ok := a.(client.ReviewerActionResolveRepositories)
-			return ok
-		})
-		groupCMustSend(t, reply, answerFor(action))
-		if outcome := awaitPush(t, request); outcome.err == nil {
-			t.Fatal("baseline admitted during drain")
-		}
-		if extra := manager.tryNext(50 * time.Millisecond); extra != nil {
-			t.Fatalf("worker received ref update during drain: %T", extra)
-		}
-		gate.ExpireDrainForTest()
-		gaShutdown(t, host)
-	})
-	t.Run("drain after admission", func(t *testing.T) {
-		session := testSessionID("baseline-drain-after")
-		manager := newFakeManager(t, session)
-		environment := newFakeEnvironment()
-		var state core.TurnReviewState
-		for _, id := range []string{"one", "two", "three"} {
-			state.RecordFindingsRound([]string{"/workspace/app"}, id)
-		}
-		card, target := "dec_review_card", core.ReviewCheckinTargetUser
-		chain := state.ReviewChains["/workspace/app"]
-		chain.CheckinDecisionID = &card
-		chain.CheckinTarget = &target
-		state.ReviewChains["/workspace/app"] = chain
-		environment.setState(state)
-		host := SpawnIn(manager.control, pushConfig(), environment)
-		waitUntilPersistenceCatchesUp(t, host, environment)
-		request := groupCSetBase(t, host, session, "abc1234", nil)
-		_, _, reply := manager.nextReviewer(func(_ *string, a client.ReviewerAction) bool {
-			_, ok := a.(client.ReviewerActionSetReviewBase)
-			return ok
-		})
-		gate := core.UpgradeGate()
-		hold, err := core.UpgradeActivity("test handoff hold")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer hold.Release()
-		gate.BeginDraining()
-		defer gate.ExpireDrainForTest()
-		if slices.Contains(gate.ActiveLabels(), "push review baseline") {
-			t.Fatalf("worker queue held admission: %v", gate.ActiveLabels())
-		}
-		saveGate := environment.blockSaves()
-		defer saveGate.release()
-		groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
-		saveGate.awaitEntered(t)
-		if !slices.Contains(gate.ActiveLabels(), "push review baseline state") {
-			t.Fatalf("missing local save admission: %v", gate.ActiveLabels())
-		}
-		saveGate.release()
-		if outcome := awaitPush(t, request); outcome.err != nil {
-			t.Fatalf("admitted baseline failed during drain: %v", outcome.err)
-		}
-		saved := environment.storedState()
-		if len(saved.ArmedRoots([]string{"/workspace/app"})) != 0 {
-			t.Fatal("gate remained armed")
-		}
-		environment.mu.Lock()
-		roots := append([]string(nil), environment.withdrawnRoots...)
-		environment.mu.Unlock()
-		if !slices.Equal(roots, []string{"/workspace/app"}) {
-			t.Fatalf("withdrawals %v", roots)
-		}
-		gate.ExpireDrainForTest()
-		gaShutdown(t, host)
-	})
-}
-
-func TestReviewBaseRecoveryBeforeCheckinRefusal(t *testing.T) {
-	for _, scenario := range []string{"recovered", "partial", "save failure"} {
-		t.Run(scenario, func(t *testing.T) {
-			session := testSessionID("base-recovery-" + strings.ReplaceAll(scenario, " ", "-"))
-			manager := newFakeManager(t, session)
-			environment := newFakeEnvironment()
-			var state core.TurnReviewState
-			roots := []string{"/repo-a"}
-			if scenario == "partial" {
-				roots = append(roots, "/repo-b")
-			}
-			old := "none"
-			user := core.ReviewCheckinTargetUser
-			for _, id := range []string{"one", "two", "three"} {
-				state.RecordFindingsRoundWithBases(roots, id, map[string]*string{"/repo-a": &old, "/repo-b": &old})
-			}
-			for _, root := range roots {
-				card := "card-" + root
-				chain := state.ReviewChains[root]
-				chain.CheckinDecisionID = &card
-				chain.CheckinTarget = &user
-				state.ReviewChains[root] = chain
-			}
-			state.DeclineFindings([]core.ReviewOverride{{Finding: "old finding", Reason: "reason"}}, roots)
-			environment.setState(state)
-			host := SpawnIn(manager.control, pushConfig(), environment)
-			if scenario == "recovered" {
-				fresh := "full:new"
-				delta := groupCRepoDelta("/repo-a")
-				delta.ReviewBase = &fresh
-				_ = openCommitReviewWithDelta(t, manager, host, environment, false, &delta)
-			} else {
-				request := groupCBegin(t, host, session, ReviewScopeWorkspace{})
-				_, reply := groupCNextCapture(manager)
-				fresh := "full:new"
-				first := groupCRepoDelta("/repo-a")
-				first.ReviewBase = &fresh
-				deltas := []core.RepoDelta{first}
-				if scenario == "partial" {
-					second := groupCRepoDelta("/repo-b")
-					second.ReviewBase = &old
-					deltas = append(deltas, second)
-				}
-				if scenario == "save failure" {
-					environment.mu.Lock()
-					environment.saveError = strPtr("injected reconciliation failure")
-					environment.mu.Unlock()
-				}
-				groupCMustSend(t, reply, accepted(client.ReviewerOutcomeDelta{Repositories: deltas}))
-				outcome := awaitPush(t, request)
-				if outcome.err == nil {
-					t.Fatal("expected refusal")
-				}
-				if scenario == "partial" && !strings.Contains(outcome.err.Error(), "/repo-b") {
-					t.Fatalf("wrong gate refusal: %v", outcome.err)
-				}
-				if scenario == "save failure" && !strings.Contains(outcome.err.Error(), "injected reconciliation failure") {
-					t.Fatalf("wrong save failure: %v", outcome.err)
-				}
-			}
-			saved := environment.storedState()
-			environment.mu.Lock()
-			withdrawn := append([]string(nil), environment.withdrawnRoots...)
-			environment.mu.Unlock()
-			if scenario == "save failure" {
-				if len(saved.ArmedRoots([]string{"/repo-a"})) != 1 || len(withdrawn) != 0 {
-					t.Fatalf("failure escaped gate: %#v %v", saved, withdrawn)
-				}
-				waitUntil(t, "release background hold", func() bool { return environment.live() == 0 })
-			} else {
-				if _, exists := saved.ReviewChains["/repo-a"]; exists || !slices.Equal(withdrawn, []string{"/repo-a"}) {
-					t.Fatalf("reconciliation: %#v withdrawals %v", saved, withdrawn)
-				}
-				if scenario == "partial" && len(saved.ArmedRoots([]string{"/repo-b"})) != 1 {
-					t.Fatal("other root was cleared")
-				}
-				for _, entry := range saved.DeclinedFindings {
-					if entry.Covers("/repo-a") {
-						t.Fatalf("stale declined finding remains: %#v", entry)
-					}
-				}
-			}
-			gaShutdown(t, host)
-		})
+	if got := environment.storedState().ReviewChains["/repo"]; got.IsArmed() {
+		t.Fatalf("new card did not clear gate: %#v", got)
 	}
-}
-
-func TestBaselineUnchangedReconcilesOnlyMismatchedToken(t *testing.T) {
-	for _, scenario := range []string{"mismatch", "match", "old worker"} {
-		t.Run(scenario, func(t *testing.T) {
-			session := testSessionID("unchanged-base-" + strings.ReplaceAll(scenario, " ", "-"))
-			manager := newFakeManager(t, session)
-			environment := newFakeEnvironment()
-			var state core.TurnReviewState
-			old := "none"
-			state.RecordFindingsRoundWithBases([]string{"/workspace/app"}, "one", map[string]*string{"/workspace/app": &old})
-			environment.setState(state)
-			host := SpawnIn(manager.control, pushConfig(), environment)
-			request := groupCSetBase(t, host, session, "abc1234", nil)
-			_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
-				_, ok := action.(client.ReviewerActionSetReviewBase)
-				return ok
-			})
-			token := "full:new"
-			if scenario == "match" {
-				token = old
-			}
-			var base *string
-			if scenario != "old worker" {
-				base = &token
-			}
-			groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: false, Root: "/workspace/app", Commit: "abc1234", Tree: "tree", ReviewBase: base}))
-			if outcome := awaitPush(t, request); outcome.err != nil {
-				t.Fatal(outcome.err)
-			}
-			saved := environment.storedState()
-			_, exists := saved.ReviewChains["/workspace/app"]
-			environment.mu.Lock()
-			n := len(environment.writes)
-			withdrawn := append([]string(nil), environment.withdrawnRoots...)
-			environment.mu.Unlock()
-			if scenario == "mismatch" {
-				if exists || n != 1 || !slices.Equal(withdrawn, []string{"/workspace/app"}) {
-					t.Fatalf("mismatch: %#v writes=%d roots=%v", saved, n, withdrawn)
-				}
-			} else if !exists || n != 0 || len(withdrawn) != 0 {
-				t.Fatalf("unchanged: %#v writes=%d roots=%v", saved, n, withdrawn)
-			}
-			gaShutdown(t, host)
-		})
-	}
+	gaShutdown(t, host)
 }

@@ -37,7 +37,7 @@ func TestAReviewVerdictForAParkedSubAgentStartsItAndReachesItsRelay(t *testing.T
 	for _, pair := range [][2]string{{"parent-1", "push-review:parent"}, {"child-1", "push-review:child"}, {"child-no-handback", "push-review:no-handback"}} {
 		event := verdict(pair[1])
 		state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/workspace/app": {Round: 3}}}
-		if _, err := environment.DeliverVerdict(pair[0], "review-1", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, nil); err != nil {
+		if _, err := environment.DeliverVerdict(pair[0], "review-1", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}); err != nil {
 			t.Fatal(err)
 		}
 	}

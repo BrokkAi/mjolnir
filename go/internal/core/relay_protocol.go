@@ -911,7 +911,6 @@ const CaptureScopePushableCommits CaptureScope = "pushable_commits"
 // RepoDelta is what one repository contributed to a cumulative review delta.
 // Unknown fields are refused.
 type RepoDelta struct {
-	ReviewBase *string `json:"review_base,omitempty"`
 	// Stacked is the published prerequisite the review base was stacked on.
 	Stacked    *string `json:"stacked,omitempty"`
 	Root       string  `json:"root"`
@@ -4894,10 +4893,9 @@ func (v RelayResponsePayloadReviewBaselineAdvanced) MarshalJSON() ([]byte, error
 
 // The repository, commit and tree SetReviewBase made the review base.
 type RelayResponsePayloadReviewBaseSet struct {
-	ReviewBase *string `json:"review_base,omitempty"`
-	Root       string  `json:"root"`
-	Commit     string  `json:"commit"`
-	Tree       string  `json:"tree"`
+	Root   string `json:"root"`
+	Commit string `json:"commit"`
+	Tree   string `json:"tree"`
 	// Absent on the wire means true (serde default review_base_changed_default).
 	Changed bool `json:"changed"`
 }

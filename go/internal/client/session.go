@@ -163,11 +163,10 @@ type ReviewerOutcomeDelta struct {
 type ReviewerOutcomeBaselineAdvanced struct{}
 
 type ReviewerOutcomeReviewBaseSet struct {
-	ReviewBase *string `json:"review_base,omitempty"`
-	Root       string  `json:"root"`
-	Commit     string  `json:"commit"`
-	Tree       string  `json:"tree"`
-	Changed    bool    `json:"changed"`
+	Root    string `json:"root"`
+	Commit  string `json:"commit"`
+	Tree    string `json:"tree"`
+	Changed bool   `json:"changed"`
 }
 
 type ReviewerOutcomeRepositories struct {

@@ -272,36 +272,14 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		return s.saved("push review override state", sessionID)
 	case OperationRequestFinishBase:
 		if !request.Changed {
-			owner := s.ReviewState[sessionID]
-			if owner == nil || request.ReviewBase == nil {
-				return OperationAnswerDone{}, nil
-			}
-			chain, ok := owner.Part.ReviewChains[request.Root]
-			if !ok || chain.BaseState == nil || *chain.BaseState == *request.ReviewBase {
-				return OperationAnswerDone{}, nil
-			}
+			return OperationAnswerDone{}, nil
 		}
-		// Stage the base move; the actor applies it only after the card and row commit.
-		candidate, err := s.Compose(sessionID)
-		if err != nil {
-			return nil, err
+		// Only this repository starts a new range; other declined ranges
+		// remain.
+		if owner, held := s.ReviewState[sessionID]; held {
+			owner.Part.AdvanceReviewBases([]string{request.Root})
 		}
-		roots := []string{request.Root}
-		candidate.AdvanceReviewBases(roots)
-		reply, saved := async.NewOneshot[error]()
-		if s.Persistence == nil {
-			return nil, errPersistenceStopped
-		}
-		if s.PendingRootCheckins == nil {
-			s.PendingRootCheckins = make(map[string][]HostEvent)
-		}
-		s.PendingRootCheckins[sessionID] = nil
-		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: sessionID, BaselineRoots: roots, State: &candidate, Reply: reply}); err != nil {
-			delete(s.PendingRootCheckins, sessionID)
-			reply.Drop()
-			return nil, errPersistenceStopped
-		}
-		return OperationAnswerSaved{Saved: saved}, nil
+		return s.saved("push review baseline state", sessionID)
 	}
 	panic(fmt.Sprintf("unknown operation request %T", request))
 }

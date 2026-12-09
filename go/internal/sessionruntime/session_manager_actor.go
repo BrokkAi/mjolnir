@@ -2586,7 +2586,7 @@ func DriveReviewer(ctx context.Context, relay *RelayClient, role *string, action
 		if err != nil {
 			return nil, err
 		}
-		return client.ReviewerOutcomeReviewBaseSet{Root: base.Path, Commit: base.Commit, Tree: base.Tree, Changed: base.Changed, ReviewBase: base.ReviewBase}, nil
+		return client.ReviewerOutcomeReviewBaseSet{Root: base.Path, Commit: base.Commit, Tree: base.Tree, Changed: base.Changed}, nil
 	case client.ReviewerActionResolveRepositories:
 		roots, err := relay.ResolveRepositories(ctx, role, action.Paths)
 		if err != nil {

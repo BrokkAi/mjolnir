@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"path/filepath"
 	"reflect"
@@ -1023,6 +1024,45 @@ func TestReviewCheckinCardLifecycle(t *testing.T) {
 	}
 }
 
+func TestReviewCheckinNewChainSupersedesSameRound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	old, err := upsertReviewCheckinCardWith(conn, "lead", "old-review", "/repo", 3, "old synthesis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := upsertReviewCheckinCardWith(conn, "lead", "new-review", "/repo", 3, "new synthesis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.DecisionID == old.DecisionID || fresh.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("fresh card: %#v", fresh)
+	}
+	if len(fresh.Evidence) != 1 || !strings.Contains(fmt.Sprint(fresh.Evidence[0]), "new synthesis") {
+		t.Fatalf("fresh evidence: %#v", fresh.Evidence)
+	}
+	old, err = readDecision(conn, "lead", old.DecisionID)
+	if err != nil || old.Status != core.DecisionCardStatusWithdrawn {
+		t.Fatalf("old card: %#v %v", old, err)
+	}
+	retry, err := upsertReviewCheckinCardWith(conn, "lead", "old-review", "/repo", 3, "old synthesis")
+	if err != nil || retry.Status != core.DecisionCardStatusWithdrawn {
+		t.Fatalf("old retry: %#v %v", retry, err)
+	}
+	fresh, err = readDecision(conn, "lead", fresh.DecisionID)
+	if err != nil || fresh.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("fresh card after retry: %#v %v", fresh, err)
+	}
+}
+
 func TestReviewCheckinExcludedFromAwayNotices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
@@ -1089,5 +1129,40 @@ func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
 	var count int
 	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("mailbox changed despite rollback: %d %v", count, err)
+	}
+}
+
+func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	card, err := upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "finding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := RespondDecisionInput{SessionID: "lead", DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}
+	if _, err = respondReviewCheckinDecisionWith(conn, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	card, err = readDecision(conn, "lead", card.DecisionID)
+	if err != nil || card.Status != core.DecisionCardStatusAnswered {
+		t.Fatalf("answer not recorded: %#v %v", card, err)
+	}
+	var mailbox, reviews int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&mailbox); err != nil || mailbox != 1 {
+		t.Fatalf("mailbox replies: %d %v", mailbox, err)
+	}
+	if err = conn.QueryRow("SELECT count(*) FROM turn_review_state").Scan(&reviews); err != nil || reviews != 0 {
+		t.Fatalf("answer recreated review state: %d %v", reviews, err)
 	}
 }

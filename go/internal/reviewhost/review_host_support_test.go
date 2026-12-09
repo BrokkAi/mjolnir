@@ -462,7 +462,6 @@ type fakeChild struct {
 // are atomics here too. No call holds mu across a gate or another call.
 type fakeEnvironment struct {
 	ReviewEnvironmentDefaults
-	withdrawnRoots             []string
 	mu                         sync.Mutex
 	children                   []fakeChild
 	childRelations             []ReviewerChildRelation
@@ -508,13 +507,6 @@ type fakeEnvironment struct {
 	loadMarkers map[string]chan struct{}
 }
 
-func (e *fakeEnvironment) WithdrawReviewCheckinCards(_ string, roots []string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.withdrawnRoots = append(e.withdrawnRoots, roots...)
-	return nil
-}
-
 func newFakeEnvironment() *fakeEnvironment {
 	return &fakeEnvironment{
 		standings:      map[string]ChildStanding{},
@@ -557,10 +549,6 @@ func cloneTurnReviewState(state core.TurnReviewState) core.TurnReviewState {
 	if state.ReviewChains != nil {
 		cloned.ReviewChains = make(map[string]core.ReviewChainState, len(state.ReviewChains))
 		for root, chain := range state.ReviewChains {
-			if chain.BaseState != nil {
-				base := *chain.BaseState
-				chain.BaseState = &base
-			}
 			cloned.ReviewChains[root] = chain
 		}
 	}
@@ -747,13 +735,7 @@ func (e *fakeEnvironment) CommitSupervisorCheckin(session string, state *core.Tu
 	}
 	return roots, nil
 }
-func (e *fakeEnvironment) SaveStateAndWithdraw(session string, state *core.TurnReviewState, roots []string) error {
-	if err := e.SaveState(session, state); err != nil {
-		return err
-	}
-	return e.WithdrawReviewCheckinCards(session, roots)
-}
-func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, roots []string) (map[string]core.ReviewChainState, error) {
+func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
 	updated := cloneTurnReviewState(*state)
 	chains := make(map[string]core.ReviewChainState)
 	for i, event := range events {
@@ -790,9 +772,6 @@ func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.T
 		if err := e.EnqueueVerdict(session, &event); err != nil {
 			return nil, err
 		}
-	}
-	if err := e.WithdrawReviewCheckinCards(session, roots); err != nil {
-		return nil, err
 	}
 	return chains, nil
 }

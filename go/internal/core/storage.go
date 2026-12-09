@@ -498,7 +498,6 @@ const ReviewCheckinInterval uint32 = 3
 
 // ReviewChainState counts the findings rounds of one repository root.
 type ReviewChainState struct {
-	BaseState           *string              `json:"base_state,omitempty"`
 	CheckinDecisionID   *string              `json:"checkin_decision_id,omitempty"`
 	CheckinTarget       *ReviewCheckinTarget `json:"checkin_target,omitempty"`
 	Round               uint32               `json:"round"`
@@ -649,21 +648,12 @@ const DeclinedFindingsBytes = 24 * 1024
 // RecordFindingsRound counts review reviewID as one findings round of each
 // root, once.
 func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
-	s.RecordFindingsRoundWithBases(roots, reviewID, nil)
-}
-
-func (s *TurnReviewState) RecordFindingsRoundWithBases(roots []string, reviewID string, bases map[string]*string) {
 	for _, root := range roots {
 		if s.ReviewChains == nil {
 			s.ReviewChains = map[string]ReviewChainState{}
 		}
 		chain := s.ReviewChains[root]
 		if chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != reviewID {
-			chain.BaseState = nil
-			if base := bases[root]; base != nil {
-				value := *base
-				chain.BaseState = &value
-			}
 			chain.CheckinDecisionID = nil
 			chain.CheckinTarget = nil
 			chain.Round = saturatingAddUint32(chain.Round, 1)
@@ -698,17 +688,10 @@ func (s *TurnReviewState) RecordSupervisorCheckin() bool {
 	return len(s.RecordSupervisorCheckinRoots()) != 0
 }
 
-// RecordSupervisorCheckinRoots disarms all armed chains and returns their roots.
+// RecordSupervisorCheckinRoots disarms all armed non-card chains and returns their roots.
 func (s *TurnReviewState) RecordSupervisorCheckinRoots() []string {
-	return s.RecordSupervisorCheckinExcept(nil)
-}
-
-func (s *TurnReviewState) RecordSupervisorCheckinExcept(skip map[string]struct{}) []string {
 	var roots []string
 	for root, chain := range s.ReviewChains {
-		if _, excluded := skip[root]; excluded {
-			continue
-		}
 		if chain.IsArmed() && chain.CheckinDecisionID == nil {
 			chain.CheckedInRound = chain.Round
 			chain.CheckinTarget = nil
@@ -736,8 +719,13 @@ func (s *TurnReviewState) ClearSupervisorRoots(roots []string) bool {
 
 // RecordRootCheckin only clears the exact armed round.
 func (s *TurnReviewState) RecordRootCheckin(root string, round uint32) bool {
+	return s.RecordRootCheckinForDecision(root, round, "")
+}
+
+// RecordRootCheckinForDecision also requires the card to match the current gate.
+func (s *TurnReviewState) RecordRootCheckinForDecision(root string, round uint32, decisionID string) bool {
 	chain, ok := s.ReviewChains[root]
-	if !ok || !chain.IsArmed() || chain.Round != round {
+	if !ok || !chain.IsArmed() || chain.Round != round || (decisionID != "" && chain.CheckinDecisionID != nil && *chain.CheckinDecisionID != decisionID) {
 		return false
 	}
 	chain.CheckedInRound = round

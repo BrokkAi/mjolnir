@@ -242,7 +242,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: err})
 			break
 		}
-		changed := candidate.RecordRootCheckin(event.Root, event.Round)
+		changed := candidate.RecordRootCheckinForDecision(event.Root, event.Round, event.In.DecisionID)
 		var state *core.TurnReviewState
 		if changed {
 			state = &candidate
@@ -256,7 +256,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errPersistenceStopped})
 			break
 		}
-		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: event.In.SessionID, Root: event.Root, Round: event.Round, State: state, Changed: changed, ResponseInput: &event.In, Response: event.Reply}); err != nil {
+		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: event.In.SessionID, Root: event.Root, Round: event.Round, DecisionID: event.In.DecisionID, State: state, Changed: changed, ResponseInput: &event.In, Response: event.Reply}); err != nil {
 			delete(s.PendingRootCheckins, event.In.SessionID)
 			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errPersistenceStopped})
 		}
@@ -288,29 +288,14 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		delete(s.PendingRootCheckins, event.SessionID)
 		if event.Err == nil {
 			if owner := s.ReviewState[event.SessionID]; owner != nil {
-				if len(event.BaselineRoots) > 0 {
-					owner.Part.AdvanceReviewBases(event.BaselineRoots)
-				} else if event.Supervisor {
+				if event.Supervisor {
 					owner.Part.ClearSupervisorRoots(event.SupervisorRoots)
 				} else if event.Response == nil || (event.Changed && !event.Outcome.Duplicate) {
-					owner.Part.RecordRootCheckin(event.Root, event.Round)
+					owner.Part.RecordRootCheckinForDecision(event.Root, event.Round, event.DecisionID)
 				}
 			}
 		} else if event.Supervisor {
 			slog.Warn("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
-		}
-		if event.Reconciled != nil {
-			if event.Err == nil {
-				s.prepared(event.ReconcileRequest, async.Result[Prepared]{Value: *event.Reconciled})
-			} else {
-				prep := s.Preparations[event.ReconcileRequest]
-				delete(s.Preparations, event.ReconcileRequest)
-				event.Reconciled.release()
-				s.Publish(event.SessionID)
-				if prep != nil {
-					prep.Reply.Send(async.Result[any]{Err: StartRefusal(fmt.Sprintf("could not reconcile review base: %s", event.Err))})
-				}
-			}
 		}
 		if event.Reply != nil {
 			event.Reply.Send(event.Err)

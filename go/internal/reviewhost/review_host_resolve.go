@@ -211,11 +211,7 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 		state.PushFindings = nil
 	}
 	if findings, isFindings := verdict.(core.ReviewVerdictFindings); isFindings && verdict.IsComplete() {
-		bases := make(map[string]*string, len(deltas))
-		for _, delta := range deltas {
-			bases[delta.Root] = delta.ReviewBase
-		}
-		state.RecordFindingsRoundWithBases(roots, key.ReviewID, bases)
+		state.RecordFindingsRound(roots, key.ReviewID)
 		baseCommits := map[string]string{}
 		for _, delta := range deltas {
 			if delta.BaseCommit != nil {
@@ -258,14 +254,8 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 				State:      state,
 				Verdict:    verdict,
 				Resolution: resolution,
-				ClearedRoots: func() []string {
-					if recorded {
-						return roots
-					}
-					return nil
-				}(),
-				Delivery:  delivery,
-				Admission: admission,
+				Delivery:   delivery,
+				Admission:  admission,
 			}
 			if sendErr := s.Persistence.Send(PersistenceRequestDeliver{Commit: commit}); sendErr != nil {
 				err = errors.New("review persistence stopped")
@@ -448,7 +438,7 @@ func CommitDelivery(ctx context.Context, environment ReviewEnvironment, commit D
 		if commit.Admission != nil {
 			defer commit.Admission.Release()
 		}
-		chains, err := environment.DeliverVerdict(commit.SessionID, commit.ReviewID, &commit.State, commit.Resolution, commit.Events, commit.ClearedRoots)
+		chains, err := environment.DeliverVerdict(commit.SessionID, commit.ReviewID, &commit.State, commit.Resolution, commit.Events)
 		return deliveredReview{verdict: commit.Verdict, chains: chains, state: commit.State}, err
 	})
 	if err != nil {

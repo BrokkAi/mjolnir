@@ -79,9 +79,9 @@ type reviewDeliveryResult struct {
 	chains  map[string]core.ReviewChainState
 }
 
-func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, clearedRoots []string) (bool, map[string]core.ReviewChainState, error) {
+func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (bool, map[string]core.ReviewChainState, error) {
 	result, err := submitDatabaseWrite("deliver review verdict", func(conn *Connection) (reviewDeliveryResult, error) {
-		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events, clearedRoots)
+		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events)
 	})
 	if err == nil {
 		NotifyMailboxOutboxChanged()
@@ -92,7 +92,7 @@ func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewStat
 	return result.changed, result.chains, err
 }
 
-func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, clearedRoots []string) (reviewDeliveryResult, error) {
+func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (reviewDeliveryResult, error) {
 	var result reviewDeliveryResult
 	tx, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -162,13 +162,6 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 	if _, err := closeTurnReviewStateWith(tx, sessionID, reviewID, &updated, resolution); err != nil {
 		return result, err
 	}
-	if len(clearedRoots) > 0 {
-		n, err := withdrawReviewCheckinCardsWith(tx, sessionID, clearedRoots)
-		if err != nil {
-			return result, err
-		}
-		result.changed = result.changed || n > 0
-	}
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}
@@ -191,27 +184,9 @@ func commitSupervisorCheckinWith(conn *Connection, sessionID string, state *core
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query("SELECT DISTINCT review_root FROM decision_cards WHERE session_id=?1 AND kind='review_checkin' AND status='open' AND review_root IS NOT NULL", sessionID)
-	if err != nil {
-		return nil, err
-	}
-	skip := make(map[string]struct{})
-	for rows.Next() {
-		var root string
-		if err = rows.Scan(&root); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		skip[root] = struct{}{}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
 	updated := *state
 	updated.ReviewChains = maps.Clone(state.ReviewChains)
-	cleared := updated.RecordSupervisorCheckinExcept(skip)
+	cleared := updated.RecordSupervisorCheckinRoots()
 	if len(cleared) == 0 {
 		return nil, nil
 	}
@@ -222,36 +197,4 @@ func commitSupervisorCheckinWith(conn *Connection, sessionID string, state *core
 		return nil, err
 	}
 	return cleared, nil
-}
-
-func SaveTurnReviewStateAndWithdrawCards(sessionID string, state *core.TurnReviewState, roots []string) (int, error) {
-	count, err := submitDatabaseWrite("save review state and withdraw cards", func(conn *Connection) (int, error) {
-		return saveTurnReviewStateAndWithdrawCardsWith(conn, sessionID, state, roots)
-	})
-	if err == nil {
-		NotifyMailboxOutboxChanged()
-		if count > 0 {
-			decisionCardsWriteRevision.Add(1)
-		}
-	}
-	return count, err
-}
-
-func saveTurnReviewStateAndWithdrawCardsWith(conn *Connection, sessionID string, state *core.TurnReviewState, roots []string) (int, error) {
-	tx, err := conn.BeginWith(TransactionImmediate)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if _, err := saveTurnReviewStateTransaction(tx, sessionID, state, nil, nil); err != nil {
-		return 0, err
-	}
-	n, err := withdrawReviewCheckinCardsWith(tx, sessionID, roots)
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return n, nil
 }

@@ -27,7 +27,6 @@ import (
 // through SaveState.
 type ReviewEnvironment interface {
 	RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error)
-	SaveStateAndWithdraw(sessionID string, state *core.TurnReviewState, roots []string) error
 	CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]string, error)
 
 	// Check refuses, with a sentence for a person, when this session cannot
@@ -89,7 +88,7 @@ type ReviewEnvironment interface {
 	ActiveGroups() ([]SessionReviewRow, error)
 
 	// DeliverVerdict atomically saves the review state and verdict.
-	DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, clearedRoots []string) (map[string]core.ReviewChainState, error)
+	DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error)
 
 	// ReviewerChildren is the reviewer children the durable sub-agent index
 	// owns. Default: none.
@@ -136,13 +135,10 @@ func (ReviewEnvironmentDefaults) ActiveGroups() ([]SessionReviewRow, error) { re
 func (ReviewEnvironmentDefaults) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
 	return store.RespondDecisionOutcome{}, errors.New("review check-in response unavailable")
 }
-func (ReviewEnvironmentDefaults) SaveStateAndWithdraw(string, *core.TurnReviewState, []string) error {
-	return errors.New("atomic review save unavailable")
-}
 func (ReviewEnvironmentDefaults) CommitSupervisorCheckin(_ string, state *core.TurnReviewState) ([]string, error) {
 	return state.RecordSupervisorCheckinRoots(), nil
 }
-func (ReviewEnvironmentDefaults) DeliverVerdict(string, string, *core.TurnReviewState, core.FinishedReviewResolution, []core.MailboxEvent, []string) (map[string]core.ReviewChainState, error) {
+func (ReviewEnvironmentDefaults) DeliverVerdict(string, string, *core.TurnReviewState, core.FinishedReviewResolution, []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
 	return nil, errors.New("review verdict delivery unavailable")
 }
 

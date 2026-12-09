@@ -664,14 +664,6 @@ func upsertReviewCheckinCardTx(tx *Transaction, sessionID, reviewID, root string
 	if err != sql.ErrNoRows {
 		return c, err
 	}
-	var existing string
-	err = tx.QueryRow("SELECT decision_id FROM decision_cards WHERE session_id=?1 AND review_root=?2 AND review_round=?3 AND kind='review_checkin' AND status='open'", sessionID, root, round).Scan(&existing)
-	if err == nil {
-		return readDecision(tx, sessionID, existing)
-	}
-	if err != sql.ErrNoRows {
-		return core.DecisionCard{}, err
-	}
 	if _, err = withdrawReviewCheckinCardsWith(tx, sessionID, []string{root}); err != nil {
 		return core.DecisionCard{}, err
 	}

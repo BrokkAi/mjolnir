@@ -70,43 +70,6 @@ func (s *HostState) prepared(request uint64, prepared async.Result[Prepared]) {
 	for index, delta := range ready.Captured {
 		roots[index] = delta.Root
 	}
-	var staleRoots []string
-	if owner := s.ReviewState[sessionID]; owner != nil {
-		for _, delta := range ready.Captured {
-			chain, ok := owner.Part.ReviewChains[delta.Root]
-			if ok && chain.BaseState != nil && delta.ReviewBase != nil && *chain.BaseState != *delta.ReviewBase {
-				staleRoots = append(staleRoots, delta.Root)
-			}
-		}
-	}
-	if len(staleRoots) > 0 {
-		candidate, err := s.Compose(sessionID)
-		if err != nil {
-			s.Publish(sessionID)
-			preparation.Reply.Send(async.Result[any]{Err: StartRefusal(fmt.Sprintf("could not reconcile review base: %s", err))})
-			return
-		}
-		candidate.AdvanceReviewBases(staleRoots)
-		if s.Persistence == nil {
-			s.Publish(sessionID)
-			preparation.Reply.Send(async.Result[any]{Err: StartRefusal("could not reconcile review base: persistence stopped")})
-			return
-		}
-		if s.PendingRootCheckins == nil {
-			s.PendingRootCheckins = make(map[string][]HostEvent)
-		}
-		s.PendingRootCheckins[sessionID] = nil
-		s.Preparations[request] = preparation
-		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: sessionID, BaselineRoots: staleRoots, State: &candidate, ReconcileRequest: request, Reconciled: &ready}); err != nil {
-			delete(s.PendingRootCheckins, sessionID)
-			delete(s.Preparations, request)
-			s.Publish(sessionID)
-			preparation.Reply.Send(async.Result[any]{Err: StartRefusal("could not reconcile review base: persistence stopped")})
-			return
-		}
-		handedOn = true
-		return
-	}
 	if refusal := s.CheckinRefusal(sessionID, roots); refusal != nil {
 		s.Publish(sessionID)
 		preparation.Reply.Send(async.Result[any]{Err: refusal})
