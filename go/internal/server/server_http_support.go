@@ -155,6 +155,11 @@ func (r *Response) Send(w http.ResponseWriter) {
 	if status == 0 {
 		status = http.StatusOK
 	}
+	// A body of known size is sent with its length, as hyper sends axum's
+	// `Body::from`; left to itself net/http sends one over 2 KiB chunked.
+	if sized, ok := r.Body.(interface{ Len() int }); ok && header.Get("Content-Length") == "" {
+		header.Set("Content-Length", strconv.Itoa(sized.Len()))
+	}
 	w.WriteHeader(status)
 	flusher, _ := w.(http.Flusher)
 	if r.Stream && flusher != nil {
@@ -1122,6 +1127,10 @@ func (h *routerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return route.handler(request.Context(), h.state, request)
 		})
 		if head && response.Body != nil {
+			// The answer to HEAD keeps the length of the body it leaves out.
+			if sized, ok := response.Body.(interface{ Len() int }); ok && response.Header.Get("Content-Length") == "" {
+				response.Header.Set("Content-Length", strconv.Itoa(sized.Len()))
+			}
 			response.Body.Close()
 			response.Body = nil
 		}
