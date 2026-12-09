@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,5 +296,21 @@ func TestFileInjectionStreamsLargeStdinWhileDrainingWorkerOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(interrupted, "nested", "input.bin")); err == nil {
 		t.Fatal("an interrupted upload must not publish a partial file")
+	}
+}
+
+// The worker's exit joins the blocking work it started before it releases
+// the root lock, so no work of a gone worker overlaps its successor.
+func TestWorkerRuntimeShutdownJoinsBlockingWork(t *testing.T) {
+	defer core.UseShutdownStateForTest(core.NewShutdownState())()
+	var finished atomic.Bool
+	core.SpawnBlocking(func() struct{} {
+		time.Sleep(300 * time.Millisecond)
+		finished.Store(true)
+		return struct{}{}
+	})
+	shutdownWorkerRuntime()
+	if !finished.Load() {
+		t.Fatal("the worker's exit left blocking work running")
 	}
 }

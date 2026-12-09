@@ -26,13 +26,13 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
-	"sort"
 	"strings"
 	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // AdoptionHistoryUnavailableItemID marks that earlier transcript evidence was
@@ -1870,14 +1870,7 @@ func transcriptMarshalMembers(members []transcriptMember) ([]byte, error) {
 
 // transcriptObject splits a JSON object into its members.
 func transcriptObject(data []byte) (map[string]json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, err
-	}
-	if members == nil {
-		return nil, errors.New("invalid type: null, expected a map")
-	}
-	return members, nil
+	return serdejson.Check(data, nil, serdejson.Options{})
 }
 
 // transcriptTag reads the string tag member of an internally or adjacently
@@ -1903,56 +1896,13 @@ func transcriptUnknownVariant(tag string, expected ...string) error {
 }
 
 // transcriptExpected words a list of names as serde's error messages do.
-func transcriptExpected(names []string) string {
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = "`" + name + "`"
-	}
-	switch len(quoted) {
-	case 0:
-		return "there are no fields"
-	case 1:
-		return "expected " + quoted[0]
-	case 2:
-		return "expected " + quoted[0] + " or " + quoted[1]
-	}
-	return "expected one of " + strings.Join(quoted, ", ")
-}
+func transcriptExpected(names []string) string { return serdejson.Expected(names) }
 
 // transcriptFields lists a struct type's JSON member names and the required
-// ones, following the struct-tag rules above.
+// ones, following the struct-tag rules in package serdejson.
 func transcriptFields(t reflect.Type) (known, required []string) {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		tag := field.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		name, options, _ := strings.Cut(tag, ",")
-		if field.Anonymous && name == "" {
-			k, r := transcriptFields(field.Type)
-			known = append(known, k...)
-			required = append(required, r...)
-			continue
-		}
-		if !field.IsExported() {
-			continue
-		}
-		if name == "" {
-			name = field.Name
-		}
-		known = append(known, name)
-		optional := field.Type.Kind() == reflect.Pointer ||
-			strings.Contains(options, "omitempty") ||
-			field.Tag.Get("serde") == "default"
-		if !optional {
-			required = append(required, name)
-		}
-	}
-	return known, required
+	s := serdejson.Of(t)
+	return s.Known, s.Required
 }
 
 // transcriptStrictDecode decodes data into v (a pointer to a struct without
@@ -1960,33 +1910,7 @@ func transcriptFields(t reflect.Type) (known, required []string) {
 // any member that is neither a field of v nor one of extraKnown (the tag
 // members of an enum).
 func transcriptStrictDecode(data []byte, v any, deny bool, extraKnown ...string) error {
-	members, err := transcriptObject(data)
-	if err != nil {
-		return err
-	}
-	known, required := transcriptFields(reflect.TypeOf(v))
-	for _, name := range required {
-		if _, ok := members[name]; !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	if deny {
-		allowed := map[string]bool{}
-		for _, name := range append(known, extraKnown...) {
-			allowed[name] = true
-		}
-		names := make([]string, 0, len(members))
-		for name := range members {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			if !allowed[name] {
-				return fmt.Errorf("unknown field `%s`, %s", name, transcriptExpected(known))
-			}
-		}
-	}
-	return json.Unmarshal(data, v)
+	return serdejson.Decode(data, v, serdejson.Options{Deny: deny, Extra: extraKnown})
 }
 
 // transcriptNormalizeValue parses any JSON value and writes it back as

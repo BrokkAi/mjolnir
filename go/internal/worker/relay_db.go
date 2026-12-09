@@ -36,6 +36,11 @@ type relayDB struct {
 	// #[cfg(test)] field; a Go struct cannot leave a field out of a build, so
 	// only tests set it).
 	fault *relayCommitFault
+	// skipVerify turns off relayDBVerifyCommits for this database. Verifying
+	// reloads and compares the whole snapshot, so a test that grows one row to
+	// megabytes over dozens of commits pays quadratic time for it. Only tests
+	// set it.
+	skipVerify bool
 }
 
 type relayCommitErrorKind int
@@ -205,7 +210,7 @@ func (d *relayDB) commitBatchInner(working *core.RelaySnapshot, events []core.Re
 		return relaySnapshotDiff{}, relayDBCommitError(err)
 	}
 	committedTx = true
-	if relayDBVerifyCommits {
+	if relayDBVerifyCommits && !d.skipVerify {
 		reloaded, err := relayDBLoadSnapshot(d.conn)
 		if err != nil {
 			panic(fmt.Sprintf("reload committed snapshot: %v", err))

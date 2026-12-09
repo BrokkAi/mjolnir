@@ -3039,3 +3039,20 @@ func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
 		t.Fatalf("the relative control.sock was touched: %q, %v", kept, err)
 	}
 }
+
+func TestInitializeLaunchEnvironmentSessionOverridesTarget(t *testing.T) {
+	root := t.TempDir()
+	config := launchConfig(root)
+	config.TargetEnvironment = map[string]string{"PATH": "target"}
+	config.Environment = map[string]string{"PATH": "session"}
+	initializeLaunchEnvironment(&config, root)
+	var paths []string
+	for key, value := range config.Environment {
+		if strings.EqualFold(key, "PATH") {
+			paths = append(paths, value)
+		}
+	}
+	if len(paths) != 1 || paths[0] != "session" {
+		t.Fatalf("PATH entries = %v", paths)
+	}
+}

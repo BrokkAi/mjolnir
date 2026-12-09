@@ -326,10 +326,13 @@ func TestALaggingEntryReprimesOnTheNextPassAfterItsSiblingLaunched(t *testing.T)
 		root := t.TempDir()
 		writeHomeModel(t, root, "solo", "solo-first")
 		calls := newCalls()
+		defaultLaunches := newCalls()
+		modelLaunches := newCalls()
 		config, homes := homesConfig(root, []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
 		release := newGate(true)
 		catalog := build(shutdown,
 			func(profile string) ProbeRun {
+				defaultLaunches.Add(1)
 				return func(ctx context.Context) (core.ProfileConfig, error) {
 					// Count after the read so a test can tell the home was
 					// read before it edits the file.
@@ -345,6 +348,7 @@ func TestALaggingEntryReprimesOnTheNextPassAfterItsSiblingLaunched(t *testing.T)
 				}
 			},
 			func(profile string, model string) ProbeRun {
+				modelLaunches.Add(1)
 				calls.Add(1)
 				return func(context.Context) (core.ProfileConfig, error) {
 					choices, err := readHomeChoices(homes, profile)
@@ -367,6 +371,8 @@ func TestALaggingEntryReprimesOnTheNextPassAfterItsSiblingLaunched(t *testing.T)
 		writeHomeModel(t, root, "solo", "solo-second")
 		catalog.watchHomes()
 		// The pass joins the held probe and launches only the sibling.
+		expectCalls(t, defaultLaunches, 2, "joined held default probe without relaunching")
+		expectCalls(t, modelLaunches, 1, "only the sibling launches")
 		expectCalls(t, calls, 3, "only the sibling launches")
 		// Let the held probe publish the pre-edit answer it already read; the
 		// sibling publishes the edit.
@@ -374,10 +380,13 @@ func TestALaggingEntryReprimesOnTheNextPassAfterItsSiblingLaunched(t *testing.T)
 		waitRefreshed(t, catalog)
 		// The held probe published the pre-edit answer; the sibling
 		// published the edit. Nothing failed, so no window bounds the
-		// lagging entry: the next pass re-probes it. The lagging default
-		// probe counts after it reads, so convergence proves both ran.
+		// lagging entry: the next pass re-probes it. Check the synchronous
+		// launch counters rather than `calls` immediately because the newly
+		// launched default probe runs on another goroutine and can read and
+		// increment `calls` before this line executes.
 		catalog.watchHomes()
-		expectCalls(t, calls, 4, "the next pass launches the lagging entry's re-probe at once")
+		expectCalls(t, defaultLaunches, 3, "the next pass launches the lagging entry's re-probe at once")
+		expectCalls(t, modelLaunches, 2, "the next pass also refreshes the sibling")
 		convergeOn(t, catalog, "solo", "solo-second")
 		expectCalls(t, calls, 5, "the lagging entry re-probed")
 	})

@@ -19,10 +19,13 @@ import (
 // every actor task below it. ctx owns the task's lifetime; Shutdown on the
 // returned channels ends it.
 func SpawnSessionManager(ctx context.Context) (*SessionManagerChannels, error) {
-	return SpawnSessionManagerObserved(ctx, nil)
+	return SpawnSessionManagerObserved(ctx, nil, nil)
 }
 
-func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSender) (*SessionManagerChannels, error) {
+// SpawnSessionManagerObserved is SpawnSessionManager with the delegation
+// feed and the executor that serves the sessions' history requests (nil
+// serves none).
+func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSender, history HistoryExecutor) (*SessionManagerChannels, error) {
 	targets, targetsRx := NewWatch([]sessiontypes.RelaySessionTarget{})
 	commandsTx, commands := NewMpsc[ManagerCommand](32)
 	launches := core.NewUnbounded[StartingEvent]()
@@ -36,6 +39,7 @@ func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSend
 	}
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	updatesTx.Delegation = delegation
+	updatesTx.History = history
 	sessionGate := updatesTx.SessionGate
 	credentialWakes := updatesTx.CredentialWakes
 	sessionCPU := updatesTx.CPU.Subscribe()
@@ -297,6 +301,11 @@ func (m *sessionManager) close() {
 	m.waiters = nil
 	m.shutdown.Drop()
 	m.wake.Close()
+	// The manager owns the delegation sender (Rust moves it in): its end,
+	// with the actors' publishers already gone, closes the feed.
+	if m.updates.Delegation != nil {
+		m.updates.Delegation.Close()
+	}
 }
 
 // dropStartingEvent is Rust dropping a launch message unanswered: its reply

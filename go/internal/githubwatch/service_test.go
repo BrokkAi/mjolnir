@@ -581,13 +581,16 @@ func TestRedirectedFeedPreservesKeyRefusesOtherOriginAndBacksOff(t *testing.T) {
 		retries[key] = failure
 	}
 	expire(retries[key].count)
+	started := time.Now()
 	poll(config)
+	finished := time.Now()
 	assertEqual(t, retries[key].count, 2)
-	assertTrue(t, time.Until(retries[key].deadline) > 119*time.Second)
+	assertTrue(t, !retries[key].deadline.Before(started.Add(120*time.Second)) && !retries[key].deadline.After(finished.Add(120*time.Second)))
 	expire(100)
+	started = time.Now()
 	poll(config)
-	assertTrue(t, time.Until(retries[key].deadline) <= 15*time.Minute)
-	assertTrue(t, time.Until(retries[key].deadline) > 899*time.Second)
+	finished = time.Now()
+	assertTrue(t, !retries[key].deadline.Before(started.Add(15*time.Minute)) && !retries[key].deadline.After(finished.Add(15*time.Minute)))
 	changed := config
 	changed.IntervalSeconds = config.IntervalSeconds + 1
 	poll(changed)

@@ -1121,6 +1121,88 @@ func TestUnsettledFallbackTerminalDefersSpillingSettledTools(t *testing.T) {
 	dtTrue(t, core.TranscriptBodyDetailTrimmed(spilled[0].Body))
 }
 
+func TestSaveMaterializedSessionPreservesSpillAcrossLegacyJSONEscaping(t *testing.T) {
+	path := dtDatabase(t, "mj.sqlite3")
+	setupSpilled := func(sessionID string) (*core.TranscriptItem, []byte, *core.MaterializedSession) {
+		t.Helper()
+		record := session(sessionID, "project-1")
+		dtOK(t, SaveSessionTo(path, &record))
+		projection := core.MaterializedSessionEmpty(sessionID)
+		projection.AppliedEventOrdinal = 10
+		projection.AppliedEventDigest = EventDigest(10)
+		tool := &core.TranscriptItem{
+			StableID:        "tool:escape-1",
+			Position:        2,
+			CreatedAtMs:     1_000,
+			LastChangedAtMs: 1_000,
+			Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(dtValue(t, map[string]any{
+					"toolCallId": "escape-1",
+					"title":      "Check a<b\u2028line",
+					"kind":       "execute",
+					"status":     "completed",
+					"rawInput":   map[string]any{"command": "cargo test", "padding": strings.Repeat("x", 8_000)},
+				})),
+				TerminalOutputs: []core.TerminalOutputRecord{},
+				TerminalRefs:    []string{},
+			},
+		}
+		projection.Transcript = []*core.TranscriptItem{tool}
+		dtOK(t, SaveMaterializedSessionTo(path, &projection))
+		spilled := dtMust(SpillAndTrimSettledToolsThroughFrom(path, sessionID, 10))
+		dtEqual(t, len(spilled), 1)
+		dtTrue(t, core.TranscriptBodyDetailTrimmed(spilled[0].Body))
+		legacyBody, err := legacyDatabaseMarshalJSON(spilled[0].Body)
+		dtOK(t, err)
+		// Baseline SetEscapeHTML(false) kept "<" literal while escaping U+2028.
+		dtTrue(t, strings.Contains(string(legacyBody), "a<b"))
+		dtTrue(t, strings.Contains(string(legacyBody), `\u2028`))
+		reinstalled := dtMust(LoadMaterializedSessionFrom(path, sessionID))
+		return tool, legacyBody, reinstalled
+	}
+
+	connection := dtMust(open(path))
+	defer connection.Close()
+
+	// Exact baseline SetEscapeHTML(false) encoding preserves the spill pointer.
+	sessionID := "session-legacy-spill-escape"
+	tool, legacyBody, reinstalled := setupSpilled(sessionID)
+	dtExec(t, connection,
+		"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
+		sessionID, tool.StableID, string(legacyBody))
+	dtOK(t, SaveMaterializedSessionTo(path, reinstalled))
+	var offset sql.NullInt64
+	dtOK(t, connection.QueryRow(
+		"SELECT detail_offset FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+		sessionID, tool.StableID).Scan(&offset))
+	dtTrue(t, offset.Valid)
+	detail := dtMust(LoadToolCallDetailFrom(path, sessionID, tool.StableID))
+	dtTrue(t, detail != nil)
+
+	// Damaged rows (trailing garbage or duplicate top-level member) must each
+	// be replaced on a fresh spilled row so neither keeps a broken body.
+	for _, tc := range []struct {
+		id     string
+		damage func([]byte) string
+	}{
+		{id: "session-damaged-trailing", damage: func(b []byte) string { return string(b) + " trailing" }},
+		{id: "session-damaged-duplicate", damage: func(b []byte) string { return `{"kind":"tool",` + strings.TrimPrefix(string(b), `{`) }},
+	} {
+		damagedTool, damagedLegacy, damagedReinstall := setupSpilled(tc.id)
+		damaged := tc.damage(damagedLegacy)
+		dtExec(t, connection,
+			"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
+			tc.id, damagedTool.StableID, damaged)
+		dtOK(t, SaveMaterializedSessionTo(path, damagedReinstall))
+		var repairedBody string
+		var repairedOffset sql.NullInt64
+		dtOK(t, connection.QueryRow(
+			"SELECT body_json, detail_offset FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+			tc.id, damagedTool.StableID).Scan(&repairedBody, &repairedOffset))
+		dtTrue(t, repairedBody != damaged && json.Valid([]byte(repairedBody)) && !repairedOffset.Valid)
+	}
+}
+
 func TestLoadToolCallDetailJoinsSpilledReferencedStandaloneTerminal(t *testing.T) {
 	path := dtDatabase(t, "mj.sqlite3")
 	sessionID := "session-referenced-terminal-detail"

@@ -540,6 +540,7 @@ var goPackageCrates = map[string]string{
 	"internal/profilecatalog":   "mj_profile_catalog",
 	"internal/review":           "mj_review",
 	"internal/reviewhost":       "mj_review_host",
+	"internal/serdejson":        "mj_core",
 	"internal/server":           "mj_server",
 	"internal/sessionruntime":   "mj_session_runtime",
 	"internal/sessiontypes":     "mj_session_types",

@@ -92,11 +92,7 @@ func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *t
 
 // Hard-won: 2a577807ef: An auto-upgraded daemon exited on a newer store while the CLI waited on absent metadata and blamed `daemon.json`; this checks the daemon’s actual startup error reaches the client.
 func TestClientReportsTheDaemonStartupFailureInsteadOfAMissingEndpoint(t *testing.T) {
-	root, err := os.MkdirTemp("", "mj-startup-failure-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := newTempRoot(t, "mj-startup-failure-")
 	data := filepath.Join(root, "data")
 	config := filepath.Join(root, "config")
 	for _, directory := range []string{data, config} {

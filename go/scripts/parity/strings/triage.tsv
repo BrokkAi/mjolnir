@@ -1,0 +1,115 @@
+# Verdicts for Rust literals the matcher cannot place.  First matching row wins.
+# Columns: verdict <TAB> crate regex <TAB> ctx regex <TAB> text regex (on the normalised Rust text) <TAB> note
+# verdicts: rust_specific (no Go counterpart is possible), equivalent (Go says the same thing another way; verified by reading),
+#           known_plan (accepted difference in .agents/plans/go-port.md), dead_rust (unreachable or test-only in Rust),
+#           reworded (user-visible text differs), gap (behaviour missing in Go)
+rust_specific	.*	.*	--exact .*--nocapture	Rust libtest stand-in script; Go's twins use -test.run (controller_checkpoint_stand_in.go:92, session_manager_stand_in.go:31)
+rust_specific	mj-daemon	bail!	(is|are) unavailable$	Rust DaemonApi trait default methods; Go interfaces have no defaults (five twins exist in server_api_subagent_backend.go; GitHub Watch says "is disabled in Mjolnir configuration." at githubwatch/service.go:275)
+known_plan	mj-transcript	.*	^(word|concatenation|subshell|command_substitution|process_substitution|expansion|simple_expansion|arithmetic_expansion|pipeline|binary_expression|unary_expression|postfix_expression)$	tree-sitter-bash node kinds; Go uses mvdan.cc/sh (plan Decision Log 2026-12-08)
+equivalent	mj-core	format!	^(Your )?PR \{reference\}	mailbox.go:1031-1050 picks "Your PR"/"PR" into one variable
+equivalent	.*	.*	^\{[^}]*\}(/32|/30|/hel|\.db|\.pb|\.x|\.json|\.mjtd|\^[12]|1-9|/mj|GB)$|^\{\}/(30|hel)$|^\{\}\^1$|^\{state\}\^1$	Path/CIDR/rev token built by concatenation in Go (ec2_create.go:1190 "/32", microvm/net.go "/30", workerlaunch "hel", checkpoint_native_scan.go:952 ".db"/".pb", snapshot.go:1389 "^1", keybinds.go "1-9", config_targets.go:764 "GB")
+equivalent	mj-checkpoint	format!	^\{\} --not \{\}$	snapshot.go:2753 builds the same rev-list stdin
+equivalent	mj-store	.*	^SELECT session_id,command_id,step_json,phase,group_id,accepted_ordinal,error FROM startup_steps	database_startup.go:255,751 carry the same statement with the column list generated
+equivalent	mj-store	concat!	^BEGIN IMMEDIATE;INSERT INTO schema_migrations\(version,applied_at\) VALUES \(127	database_schema.go:3817-3819 same migration text (web_push.sql is byte-identical, see extras.md)
+equivalent	mj-store	format!	mj_changed_record	database_committed.go:55 builds the SELECT around the function name
+equivalent	mj-core	new	^\(\?i\)\^#\(issuecomment-	github_reference.go:90 drops the trailing (?:\b|$) from the regexp and checks the boundary in Go code (RE2's \b is ASCII only)
+equivalent	mj-core	format!	^\{\}, or \{last\}$	config_harness.go:1293 joins ", or "
+equivalent	mj-cli	format!	queued command\{\}	main.go:1931 same sentence with %s for the plural
+equivalent	mj-controller	ensure!	^(same-host archive|same-host framed|direct push|direct pull) (transfer )?failed \(exit	transferScriptFailure builds "%s failed (exit %d): %s" (controller_move_session_transport.go:348)
+equivalent	mj-chat	restore_failed_elicitation	^Answer was not sent: session command queue is full$	chat_remote.go:1266,1287 const queueFull and "Answer was not sent: "+queueFull
+equivalent	mj-worker-launch	format!	staged reviewer configuration	worker_launch.go:1358,1366 wrap workerstaging.EditStagedJSONObject(path, "staged reviewer configuration", ...)
+equivalent	mj-worker	.*	^(also failed to reap killed ACP bridge|could not be waited for|could not reap the guardian reviewer bridge)	worker_runtime_supervisor.go:249 / acp_guardian_reviewer.go:874 report the same failures with other wording
+equivalent	mj-core	write!|write_str	^(SlotsFullRefusal\(\{\} live\)|ReviewReservation|<stream reply observer>|CommandObserver)$	Rust Debug/Display plumbing for non-user-visible types
+equivalent	mj-accounts	format!	^\{hour\}:00\{suffix\}$	quota.go quotaParseClock parses "4am" without rewriting the string
+equivalent	mj-accounts	.*	^%I:%M%P$|^%I%P$|^%b %e %Y$	quota.go NormalizeResetAt parses clocks and month-day by hand (quotaParseClock, quotaParseMonthDay)
+equivalent	mj-client	.*	^%Y%m%dT%H%M%S%\.fZ$|^%Y%m%dT%H%M%SZ$	logging.go parses the daemon log timestamp by hand
+dead_rust	mj-cli	bail!	^launch notice polling stopped unexpectedly$	the polled future is an infinite loop, so the branch cannot run
+rust_specific	mj-targets	error!	^termination wake pipe	Rust wakes its signal thread through a pipe; Go uses os/signal
+rust_specific	mj-cli	warn!	^could not listen for termination signals; only an interrupt is heard$	acp_signal_other.go carries the Go twin
+rust_specific	mj-cli	^$	^narenas:8$	jemalloc configuration for the Rust allocator
+rust_specific	mj-cli	^$	^import persistence requires the Mjolnir async runtime$	Tokio runtime check
+rust_specific	mj-worker	.*	^relay failure report was lost$	Rust mpsc recv() returning None; the Go fatal channel carries the error value (worker_runtime_unix.go:2084,3885)
+rust_specific	mj-checkpoint	bail!	^symlink restore is not supported on this platform$	cfg(not(any(unix, windows))) branch
+rust_specific	mj-core	.*	^(Windows reported no attribute list size)$	Windows API wrapper; Go has its own errors in subprocess_windows.go
+rust_specific	mj-core	.*	MJ-WORKER-BUILD:	build-stamp placeholder; Go builds it as "<>MJ-WORKER-BUILD:<>"+... (worker_build.go:32)
+rust_specific	mj-core|mj-build-id	join	fake-(worker|command)\.sh|script-only-command\.sh	test-hook fixture paths (Go: test_hooks.go:139-166)
+rust_specific	mj-chat	expect_err	^unconfirmed delivery failed$	assertion text inside a Rust test-support call
+rust_specific	mj-.*	.*	panicked|poisoned	mutex poisoning and JoinError have no Go twin
+rust_specific	.*	warn!|error!	^could not (supervise|start (a |the )?(dropped relay proxy reaper|retired|abandoned|Git capture)|start retired|start abandoned)	Rust std::thread/spawn_blocking can fail to start; a Go goroutine cannot (worker_runtime_reload_commit.go:760 logs the cleanup failure itself)
+rust_specific	mj-core	format!	^could not start Git capture:	spawn_blocking start failure
+rust_specific	mj-client	anyhow!|format!	^(allocate .*image|invalid RGBA image dimensions)	fallible allocation in Rust's image crate; Go's image decoder reports dimensions in client/image.go:400
+rust_specific	mj-worker	new	has NUL$	CString conversion
+rust_specific	mj-microvm	bail!|format!|klog	^(crane export has no output pipe|lost dockerd's exit status|waiting for dockerd shutdown|pump-\{name\}|the container command's exit was lost)	std::process pipe/thread handles; Go's os/exec has no absent-pipe state (not individually read)
+rust_specific	mj-microvm	^$	the metadata service answered 404 Not Found	string of an io::Error built from a status line; Go mbx_cache_imds.go has its own wording (not individually read)
+rust_specific	mj-cli	format!|anyhow!	^(read systemd command|wait for systemd command|systemd command)	cli/daemon.go:1832 wraps the same failures as "systemd command"
+rust_specific	mj-.*	debug_assert!|info_span!|debug!	^(quota_probe|proxy_flush|a second quota check|a quota check finished that was never started)$	tracing span names and debug assertions
+rust_specific	mj-targets	ensure!	^cannot verify retained legacy volume ownership$	Go has the check at targets_container_upgrade.go (retained legacy volume); Rust text is the Option::ok_or of a missing value
+rust_specific	mj-github-relevance	anyhow!	Wolf tokenizer truncation	tokenizers crate API; Go tokenizer has no truncation switch
+rust_specific	mj-store	anyhow!	^(HKDF fill|push ECDH public key|push nonce|push encryption)$	context labels of RustCrypto calls; web_push.go:384,431 label the same steps differently
+rust_specific	mj-store	error!	^database writer did not shut down cleanly$	Rust Drop impl; Go stops the writer in an explicit shutdown (daemon_process_run.go:136)
+rust_specific	mj-store	new	^unexpected end of tool details file$	io::Error text for read_exact; Go's io.ErrUnexpectedEOF reads "unexpected EOF"
+rust_specific	mj-import	anyhow!	^cannot make SQLite URI for	rusqlite URI building; Go opens the file by path
+rust_specific	mj-import	pointer	^/payload/(intent_id|refill_blocks)$	serde_json pointer paths; Go decodes typed fields (import_muse.go:433)
+rust_specific	mj-worker	^$|matches!	^(word|concatenation)$	tree-sitter node kinds (see known_plan above)
+rust_specific	mj-worker	anyhow!	^generate (automatic steer id|mailbox wake ID|mailbox hook lease ID): 	getrandom failure; Go's crypto/rand panics instead (relay_commands.go:2083 etc.)
+rust_specific	mj-worker	anyhow!	^invalid database path	Path::to_str failure; Go paths are strings
+rust_specific	mj-worker	format!	^(user shell reader stopped|read ACP supervisor stdin): 	JoinError wrapper
+rust_specific	mj-worker	anyhow!	^the (review capture|repository resolution|review base update) stopped: 	JoinError wrapper (worker_runtime_review_capture.go:60)
+rust_specific	mj-daemon	format!	^transcript projection worker stopped: 	JoinError wrapper (server_runtime_projection.go:217)
+rust_specific	mj-cli	format!	^session projection worker stopped: 	JoinError wrapper
+rust_specific	mj-controller	anyhow!	^ec2 grant transaction caller dropped$	oneshot sender dropped; Go aborts the transaction (controller_move_session_transport_ec2_grant.go:466)
+rust_specific	mj-daemon	warn!	^could not read a daemon exit directory entry$	os.ReadDir returns every entry or an error (daemon_previous_daemon.go:294-306)
+rust_specific	mj-server	error!	^notification message read did not finish$	JoinError log
+rust_specific	mj-server	new|git_identity_failure	^(the server could not (process|check)|save$)	JoinError mapped to HTTP 500; Go has no JoinError (handlers keep the same 500 path where a worker panics)
+reworded	mj-core	debug!	^path completion directory entry could not be read$	Go: "path completion skipped a non-UTF-8 directory entry" (path_completion.go:196); debug log only
+reworded	mj-session-runtime	debug!	^rejecting elicitation response while session is leased$	Go: "rejecting a relay operation while session is leased" (session_manager_actor.go:1786); debug log only
+reworded	mj-worker	debug!	^(could not report a stopped relay coordinator to ACP|plan implementation stopped before the permission response was delivered|terminal exit watcher was closed before publication|user shell output could not reach the relay coordinator|colocated peer connect timed out|could not flush proxy stdout before exit|write ACP supervisor stdout after retirement)$	debug logs; Go words them differently (acp_drive.go:1136, user_shell.go:372, worker_runtime_peer_client.go:245, worker_runtime_unix_supervisor.go:217)
+reworded	mj-worker	warn!|error!	^(could not read a retired project memory seed entry|could not read an abandoned reload candidate entry|profile discovery failed during forced shutdown|monitor unregister failed|worker proxy authentication failed|closed relay authentication failed)$	Go logs the same event with other words (worker_runtime_project_memory.go:489, worker_runtime_reload_commit.go:735, worker_runtime_discovery.go:307, worker_runtime_util_mcp_monitor.go:326, worker_runtime_unix.go:2538)
+reworded	mj-client	debug!	^SSH HTTP (proxy client disconnected|upstream connection closed)$	debug logs; Go daemon_ssh_http_proxy.go:116,147
+reworded	mj-import	warn!	^project discovery cancellation failed$	Go: "project discovery cancelled" (project_catalog.go:169); log only
+reworded	mj-server	error!	^browser publication encoder failed$	Go: "could not encode browser publication" (server_handlers.go:1450); log only
+reworded	mj-harness-install	warn!|warn_leftover_tree	obsolete managed (Node\.js|harness)$	Go formats the kind into "could not inspect obsolete %s" (harness_install.go:2109,2115)
+reworded	mj-harness-install	format!	^scan managed (Node\.js|harness) cache	context wrapper; Go: "scan managed harness staging in %s" / "create managed Node.js cache %s"
+reworded	mj-.*	format!	^read (entry in|entry path in|\{label\}.*|report entry in|keep directory) |^iterate keep directory|^read \{label\}	tar/dir iteration context text; Go wraps the same errors with "read tar entry: %w" (microvm/tarcopy.go:528, checkpoint/move_stream.go:681)
+reworded	mj-core	bail!|format!	^DSH profile patch \{\} is not valid YAML at line	Go prints the line only (config_harness.go:2833); the column and the library's message differ because yaml.v3 replaces yaml_rust2
+gap	mj-daemon	bail!	^delegation observation feed stopped$	Rust ends the delegation loop with an error when every DelegationSender is dropped; the Go DelegationUpdates (session_manager_delegation_select.go) has no sender-drop signal, so the loop never learns the feed ended (low: only at manager teardown)
+equivalent	mj-transcript	format!	^\{shell\} -c$	transcript.go:1365 returns shell + " -c" and the inner summary form at 1363
+equivalent	mj-store	write!	^SlotsFullRefusal	Debug impl of a refusal type; the Display text exists at database_sessions.go:279
+equivalent	mj-worker-mcp	format!	^(bound the \{what\} (reply wait|request write)|flush the \{what\} request)$	context wrappers around socket option/flush errors; workermcp/lib.go:21-45 sets deadlines per operation and mcp_stdio.go:446 wraps flush errors
+equivalent	voice-worker	bail!	^microphone capture stopped unexpectedly$	Go comment at voice-worker/backend.go:470-477: the senders cannot be lost while the loop runs
+equivalent	mj-core	format!	^rewrite Mjolnir config	config.go:2766 warns; the toml encode error is returned by the caller (not individually compared)
+equivalent	mj-worker	anyhow!	^relay released no more changes$	WatchLiveness returns releases.Changed's error (work_facts.go:405)
+rust_specific	mj-worker	bail!	^the reviewer's bridge closed its connection before it opened$	Go opens the reviewer connection synchronously (acp_guardian_reviewer.go), so there is no "closed before opened" state
+rust_specific	mj-worker	Some	^was stopped before its connection opened$	same
+rust_specific	mj-worker	warn!	^read ACP supervisor stdin$	Go: "read proxy stdin: %w" (worker_runtime_unix_supervisor.go:190)
+equivalent	mj-client	format!	^/api/v1/terminal-clients/\{\}/(attach|detach)$	http_terminal.go:204-208 terminalClientPath
+equivalent	mj-cli	format!	^/sessions/\{session_id\}/transcript\?	Go builds the query with net/url (cli api commands)
+equivalent	mj-controller	format!	^set -euo pipefail; mkdir -p -- \{parent\}; tmp=	archiveWriteScript (controller_move_session_transport.go:721) joins the same nine statements
+equivalent	mj-harness-install	format!	^rm -rf '\{bin_dir\}'	session_image.go:94 same script, {bin_dir} substituted with strings.ReplaceAll
+equivalent	mj-worker-staging	format!	^\{\}:\{upload\}/hel$	container:path argument built by concatenation
+dead_rust	mj-sessionwiki	context	^SessionWiki indexer stopped$	the watch sender lives in the same WikiIndexer the caller holds (sessionwiki.rs:1070-1085), so changed() cannot fail while the call runs
+equivalent	mj-store	concat!	^BEGIN IMMEDIATE;INSERT INTO schema_migrations\(version, applied_at\) VALUES \((138|139),	database_schema.go:4072-4086 same statements (include_str! files byte-identical, extras.md)
+equivalent	mj-worker	query_row	^SELECT status, not_fully_idle, killed, step_count, last_modified_time, raw_summary	Go adds unary `+` to three columns on purpose so the SQLite driver does not turn DATE-typed text into time values (acp_antigravity_tasks.go:415-421)
+dead_rust	mj-github-watch	context	^GitHub REST API request failed$	service.rs:1995-2003 already returns GithubHttpStatus for every non-success status, so error_for_status() cannot fail; Go has no such call (githubwatch/service.go:2150)
+reworded	mj-checkpoint	context	^checkpoint Git bundle contains an empty object ID$	Go rejects it in the length/hex check: "checkpoint Git bundle contains an invalid %s object ID" (archive.go:284)
+reworded	mj-checkpoint	context	^read resource tar stream$	Go: "read resource tar entry: %w" for the gzip header error (resources.go:50)
+reworded	mj-controller	context	^worker restart has no durable target$	Go: "worker upgrade has no target" (controller_worker_restart.go:492,740); only reachable on a session without a target
+reworded	mj-controller	context	^relay writer closed during quiesce$|^wait daemon-stream (source|destination)$	Go: "relay writer closed during detached write" (relay_writer.go:339); "wait for captured subprocess: %w" (controller_move_session_transport.go)
+reworded	mj-core	context	^read subprocess stderr$	Go: "forward subprocess stderr: %w" (subprocess.go:760)
+reworded	mj-worker	context	^(missing cgroup hierarchy|relay writer closed during quiesce|write ACP supervisor output)$	Go: "missing cgroup path" (cpu_usage_linux.go:220), "relay writer closed during detached write" (relay_writer.go:339), "forward ACP supervisor output: %w" (worker_runtime_supervisor.go:145)
+reworded	mj-worker-review	context	^locate the hooks directory parent$	Go: "locate the hooks directory" (workerreview/hook.go)
+reworded	mj-controller	context	^(Move final sync requires quiescence|final checkpoint has no quiescence owner)$	Option invariant on the origin-delta attempt; Go raises "final suspend sync requires quiescence" at the one place (controller_lifecycle.go:750)
+equivalent	mj-checkpoint	context	^(read conflicted-file tar path|read empty-tar size probe entry|compress native DSH (header|session events)|missing gitlink header)$	Go's archive/tar and zip readers have no path-decode or size-probe error, Cut/Split cannot fail, and the in-memory zstd encode cannot fail (archive_git_operation.go:753, archive_purge.go:706, checkpoint_submodules.go:490)
+equivalent	mj-cli	context	^flush fetched payload$	Go: "flush fetched payload: %w"
+equivalent	mj-client	context	^read daemon diagnostic log entry$	Go: os.ReadDir error returned (logging.go:419)
+equivalent	mj-controller	context	^remote target locator missing$	Go derives isRemoteTarget from a non-nil Target (controller_lifecycle.go:1309-1329), so the nil case cannot reach BackendLocator
+equivalent	mj-microvm	context	^(list boot assets|list VMs|list volumes|read tar stream)$	Go returns the ReadDir/tar errors (microvm/boot.go:55, state.go:472, tarcopy.go:528)
+equivalent	mj-server	context	^(parse the PEM certificate|viewer (metadata|session) must serialize as an object)$	Go: server_api_token.go:80, server_viewer_wire.go:170
+equivalent	mj-sessionwiki	context	^read a checkpoint directory entry$	Go: os.ReadDir error returned (sessionwiki.go:483)
+equivalent	mj-store	context	^key directory$	Go: "create phone cookie key directory %s: %w" (store/web_push.go)
+equivalent	mj-worker	context	^read journal entry$	Go: relay journal read errors (worker/relay_inspect.go)
+rust_specific	mj-.*	context	^(ACP bridge has no (stdin|stdout)|open ACP supervisor (stdin|stdout) pipe|flush an ACP request|flush command input|flush sub-agent response|create resource stream|client terminal has no usable process ID)$	std::process / tokio pipe handles taken from Option, fd-to-pipe conversion, buffered-writer flush and pid conversion; Go's os/exec pipes and unbuffered os.File writes have no such step
+rust_specific	mj-.*	context	^(select TLS versions for the daemon API|create turn classifier HTTP client|listen for Ctrl-C while moving session|install worker shutdown signal handler|(begin a|end the) synchronized terminal update|system time is outside the supported JWT range|guardian enum is not a string|read web viewer address|prepare web viewer listener|open import upload|HTTP request body cannot be replayed)$	library constructor and conversion errors (rustls, reqwest, tokio signals, crossterm, i64 conversion, serde Value, TcpListener, tempfile); Go's equivalents cannot fail or are reported by the library's own error (reqwest try_clone versus net/http GetBody is the known retry difference in the plan)
+rust_specific	mj-.*	context	^(missing tool detail directory|nested path has no name|baked Node folder|invalid archived attachment digest|journal filename|atomic write parent|shared login parent|login parent|private Git setup name|invalid smoke source path|existing relay database disappeared|adoption install hook failed)$	Option/OsStr/Path::parent plumbing on values Go holds as non-empty strings, and a JoinError of a test hook
+rust_specific	mj-.*	context	^(read the Keychain login|prepare the Claude print-mode sandbox|verify S3 blob|prepare the OpenCode session's logins|serialize Codex mailbox hook identity|GitHub repository source task failed)$	JoinError of a spawn_blocking call (Go runs the call inline and returns its own error)
+rust_specific	mj-.*	context	^(Jev diagnostic reader stopped|dashboard family subscription stopped|profile capability publisher stopped|history service stopped|missing GitHub HTTP status|GitHub paging did not fetch a page)$	channel/semaphore/watch closed (sender-drop) or Option invariant. The Go senders live as long as their readers (jev writers are per-directory and never stop: jev.go:445-458; sessionwiki history uses a semaphore the service owns), except the delegation feed, which is recorded as a gap

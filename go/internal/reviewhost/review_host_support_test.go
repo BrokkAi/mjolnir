@@ -800,6 +800,11 @@ func (e *fakeEnvironment) RegisterChild(session string, reviewer *ReviewerIdenti
 	for _, relation := range e.childRelations {
 		if relation.ParentSessionID == session && relation.RequestKey == canonicalKey {
 			e.mu.Unlock()
+			// As production registration does, a successful register
+			// commits the reviewer's reservation to the child.
+			if reviewer != nil {
+				reviewer.Reservation.Commit(relation.ChildSessionID)
+			}
 			return relation.ChildSessionID, nil
 		}
 	}
@@ -813,6 +818,9 @@ func (e *fakeEnvironment) RegisterChild(session string, reviewer *ReviewerIdenti
 	})
 	registeredGate := e.registeredGate
 	e.mu.Unlock()
+	if reviewer != nil {
+		reviewer.Reservation.Commit(child)
+	}
 	if registeredGate != nil {
 		registeredGate.wait()
 	}
