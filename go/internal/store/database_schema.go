@@ -541,10 +541,17 @@ func openReader(path string) (*reader, error) {
 		}
 		return &reader{Connection: connection}, nil
 	}
-	var (
-		r   *reader
-		err error
-	)
+	if core.TestFixturesEnabled() {
+		if bootstrapped, err := bootstrapTestReaderIfNeeded(path); bootstrapped != nil || err != nil {
+			return bootstrapped, err
+		}
+	}
+	return openReadOnlyReader(path)
+}
+
+// openReadOnlyReader opens a read-only reader on an existing store, pooling
+// everywhere except inside synctest bubbles and Windows test fixtures.
+func openReadOnlyReader(path string) (*reader, error) {
 	if inSynctestBubble() || (runtime.GOOS == "windows" && core.TestFixturesEnabled()) {
 		// Test-only unpooled reads: inside a synctest bubble a pooled
 		// connection's database/sql opener goroutine would be stranded at
@@ -552,35 +559,65 @@ func openReader(path string) (*reader, error) {
 		// t.TempDir() cleanup. Production (fixtures disabled) always
 		// pools, on every OS. Home is nil, so Close closes the connection
 		// instead of parking it in idleReaders.
-		var connection *Connection
-		connection, err = openReadOnlyConnection(path)
-		if err == nil {
-			r = &reader{Connection: connection}
-		}
-	} else {
-		r, err = openReaderStrict(path)
-	}
-	if err != nil && core.TestFixturesEnabled() && shouldBootstrapTestReader(path, err) {
-		// Downstream test fixtures routinely call store readers on a fresh
-		// TempDir before any writer has created or migrated mj.sqlite3
-		// (matching Rust's open_reader when test_fixtures_enabled() is true).
-		// Bootstrap once with openWritable (home is nil so Close closes it
-		// cleanly); every later read on this path sees the initialized store
-		// and uses the read-only path.
-		connection, writeErr := openWritable(path)
-		if writeErr != nil {
-			return nil, writeErr
+		connection, err := openReadOnlyConnection(path)
+		if err != nil {
+			return nil, err
 		}
 		return &reader{Connection: connection}, nil
 	}
-	return r, err
+	return openReaderStrict(path)
+}
+
+// testReaderBootstrap serializes first-read detection and one-time creation of
+// uninitialized downstream test stores so concurrent fixture readers never race
+// read-only opens against another reader's initial WAL conversion or decide on
+// a stale filesystem snapshot.
+var testReaderBootstrap sync.Mutex
+
+func isSchemaVerified(path string) bool {
+	key := schemaCacheKey(path)
+	verifiedSchemas.Lock()
+	_, verified := verifiedSchemas.paths[key]
+	verifiedSchemas.Unlock()
+	return verified
+}
+
+func bootstrapTestReaderIfNeeded(path string) (*reader, error) {
+	if isSchemaVerified(path) {
+		return nil, nil
+	}
+	testReaderBootstrap.Lock()
+	defer testReaderBootstrap.Unlock()
+	if isSchemaVerified(path) {
+		return nil, nil
+	}
+	r, err := openReadOnlyReader(path)
+	if err == nil {
+		return r, nil
+	}
+	if !shouldBootstrapTestReader(err) {
+		return nil, err
+	}
+	// Downstream test fixtures routinely call store readers on a fresh
+	// TempDir before any writer has created or migrated mj.sqlite3 (matching
+	// Rust's open_reader when test_fixtures_enabled() is true). Bootstrap once
+	// with openWritable (which records path in verifiedSchemas, with home nil
+	// so Close closes the writable handle); every later read on this path takes
+	// the verified fast path into the read-only pool.
+	connection, writeErr := openWritable(path)
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	return &reader{Connection: connection}, nil
 }
 
 // shouldBootstrapTestReader reports whether a failed read-only open under
 // test fixtures only lacked an initialized store (missing file or pre-migration
-// schema). Future-incompatible or corrupted stores are never masked.
-func shouldBootstrapTestReader(path string, err error) bool {
-	if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+// schema), decided strictly from the open error itself rather than a separate
+// stat. Future-incompatible or corrupted stores are never masked.
+func shouldBootstrapTestReader(err error) bool {
+	var failure *sqlite.Error
+	if errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_CANTOPEN {
 		return true
 	}
 	var mismatch core.StoreSchemaMismatch

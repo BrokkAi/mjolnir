@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -5164,6 +5165,32 @@ func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T
 		if delta := openedReaders.Load() - before; delta != 1 {
 			t.Fatalf("subsequent openReader calls opened %d connections, want 1 (reused from pool)", delta)
 		}
+	}
+
+	concurrentPath := filepath.Join(t.TempDir(), "concurrent", "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(concurrentPath) })
+	const concurrentReaders = 8
+	start := make(chan struct{})
+	errs := make(chan error, concurrentReaders)
+	var wg sync.WaitGroup
+	for range concurrentReaders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			r, err := openReader(concurrentPath)
+			if err != nil {
+				errs <- err
+				return
+			}
+			r.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent openReader on fresh test store failed: %v", err)
 	}
 
 	unmigratedPath := filepath.Join(t.TempDir(), "unmigrated.sqlite3")
