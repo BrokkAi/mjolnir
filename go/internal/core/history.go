@@ -228,7 +228,7 @@ func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) er
 		return err
 	}
 	if !deny {
-		data, err = serdeExactMembers(data, members, append(known, extraKnown...))
+		data, err = serdeExactMembers(data, members, slices.Concat(known, extraKnown))
 		if err != nil {
 			return err
 		}

@@ -1,8 +1,9 @@
 // Package serdejson decodes JSON the way a serde-derived Rust struct does,
 // on top of encoding/json: a missing required member, a null where a value
-// is required, an unknown member under deny_unknown_fields, a repeated
-// member and a member of the wrong case are all refused, with serde's error
-// wording. It imports nothing outside the standard library.
+// is required, and an unknown member under deny_unknown_fields are refused,
+// with serde's error wording. ReadObject also lets callers inspect members
+// in input order for checks such as duplicate fields. It imports nothing
+// outside the standard library.
 //
 // The struct tag rules are the ones the port already used everywhere:
 //
@@ -48,6 +49,10 @@ func Of(t reflect.Type) *Struct {
 	}
 	s := &Struct{Name: t.Name()}
 	s.collect(t)
+	// Clip cached slices so a caller's append cannot overwrite shared backing arrays.
+	s.Known = slices.Clip(s.Known)
+	s.Required = slices.Clip(s.Required)
+	s.NonNull = slices.Clip(s.NonNull)
 	cached, _ := structs.LoadOrStore(t, s)
 	return cached.(*Struct)
 }
