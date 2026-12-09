@@ -193,6 +193,22 @@ func startupTestFirstOutcome(t *testing.T, sessionID string, commandID string) c
 	return nil
 }
 
+// waitForSessionDraftToMatchStore waits until the daemon's in-memory committed
+// session record reflects the draft already committed to SQLite. Callers that
+// poll startup_steps directly can observe tx.Commit() before the writer thread
+// publishes the matching CommittedState snapshot to RuntimeState.
+func waitForSessionDraftToMatchStore(t *testing.T, state *RuntimeState, sessionID string) {
+	t.Helper()
+	startupTestWaitUntil(t, 10*time.Second, "the daemon's draft to catch up with the committed store", func() bool {
+		durable, err := store.ReadDurableSessionRecord(sessionID)
+		if err != nil || durable == nil {
+			t.Fatalf("read durable session %s: %v", sessionID, err)
+		}
+		record, found := state.SessionRecord(sessionID)
+		return found && durable.DraftInput == record.DraftInput
+	})
+}
+
 // startupTestSaveMove is `save_move_operation(&operation).unwrap()`.
 func startupTestSaveMove(t *testing.T, operation *core.MoveOperation) {
 	t.Helper()
@@ -447,18 +463,12 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	startupTestWaitUntil(t, 10*time.Second, "the refused startup row to settle", func() bool {
 		return len(startupTestDeliveries(t)) == 0
 	})
-	// The store row is gone once the refusal's draft merge commits; the
-	// daemon's own copy of the draft follows when the writer publishes that
-	// commit. Rust's runtime has published it by the time the row reads as
-	// gone; the copy here can lag, and the retry below must be compared with
-	// the settled draft, not with the one before the publication.
-	startupTestWaitUntil(t, 10*time.Second, "the daemon's draft to catch up with the settled refusal", func() bool {
-		durable, err := store.LoadSessionRecord("session-1")
-		if err != nil || durable == nil {
-			t.Fatalf("load the session: %v", err)
-		}
-		return durable.DraftInput == sessionDraftInput(t, state)
-	})
+	// The store row is gone once the refusal's draft merge commits in SQLite;
+	// the daemon's own copy of the draft follows when the writer publishes that
+	// commit. Compare against ReadDurableSessionRecord (SQLite), not
+	// LoadSessionRecord (which reads the same in-memory committed snapshot as
+	// sessionDraftInput).
+	waitForSessionDraftToMatchStore(t, state, "session-1")
 	beforeRetry := sessionDraftInput(t, state)
 	startupTestQueue(t, state, action)
 	if got := sessionDraftInput(t, state); got != beforeRetry {
@@ -733,6 +743,7 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 		_, refused := startupTestFirstOutcome(t, sessionID, "startup-late destination draft").(client.StartupPromptOutcomeRefused)
 		return refused
 	})
+	waitForSessionDraftToMatchStore(t, state, sessionID)
 	if got := sessionDraftInput(t, state); !strings.Contains(got, "late destination draft") {
 		t.Fatalf("draft = %q, want it to hold the late destination draft", got)
 	}

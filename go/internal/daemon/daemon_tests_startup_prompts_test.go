@@ -664,6 +664,7 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 	startupPollUntil(t, 10*time.Second, 10*time.Millisecond, "settled steps outside an API group leave the table", func() bool {
 		return len(loadedStartupDeliveries(t)) == 0
 	})
+	waitForSessionDraftToMatchStore(t, state, "session-1")
 	if draft := sessionDraftInput(t, state); draft != "refused prompt" {
 		t.Fatalf("draft = %q, want %q", draft, "refused prompt")
 	}
