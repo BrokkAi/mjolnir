@@ -14,13 +14,12 @@ import (
 
 const (
 	// receiverSupervisorEnv puts this test binary in supervisor mode: the
-	// receiver script runs it, in place of `mj`, for a receiver a hook pauses.
+	// receiver script runs it in place of `mj` for every destination receiver.
 	receiverSupervisorEnv = "MJ_TEST_RECEIVER_SUPERVISOR"
 	// receiverMJEnv names the `mj` the supervisor runs.
 	receiverMJEnv = "MJ_TEST_RECEIVER_MJ"
-	// receiverControlEnv is the address of the control server the test owns.
-	// Its presence, in the environment sshd gives the receiver script, is what
-	// makes the script run the supervisor.
+	// receiverControlEnv is the address of the control server the test owns,
+	// baked into the receiver script by newWorld.
 	receiverControlEnv = "MJ_TEST_RECEIVER_CONTROL"
 
 	// The control protocol is one byte each way: the test grants the start
@@ -76,6 +75,9 @@ func runReceiverSupervisor() int {
 		var request [1]byte
 		_, _ = conn.Read(request[:])
 		close(killed)
+		// Drain until the test closes its end after reading controlDone, even
+		// when the first read returned controlKill.
+		_, _ = io.Copy(io.Discard, conn)
 	}()
 	// controlDone goes out last and the write side is closed after it, so the
 	// test's own kill, racing a receiver that has just exited, never turns it
