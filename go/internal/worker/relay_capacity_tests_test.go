@@ -281,7 +281,7 @@ func capacityRequireOneRetryNotice(t *testing.T, relay *DurableRelay, beforeMs i
 	ceilSeconds := func(ms int64) int64 { return (max(ms, 0) + 999) / 1000 }
 	for seconds := ceilSeconds(retry.RetryAtMs - notices[0].CreatedAtMs); seconds <= ceilSeconds(retry.RetryAtMs-beforeMs); seconds++ {
 		want := fmt.Sprintf(`The provider is unavailable. Mjolnir will send "Continue" in %dm%02ds at the earliest, `+
-			`once no background work is running (retry %d). A message from you replaces this retry.`, seconds/60, seconds%60, retry.Attempt)
+			`once no needed background work is running (retry %d). A message from you replaces this retry.`, seconds/60, seconds%60, retry.Attempt)
 		if text == want {
 			return
 		}

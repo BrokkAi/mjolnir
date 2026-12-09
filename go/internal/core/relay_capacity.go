@@ -92,7 +92,7 @@ func (r CapacityRetry) Status(nowMs int64) string {
 func (r CapacityRetry) Notice(nowMs int64) string {
 	seconds := r.remainingSeconds(nowMs)
 	return fmt.Sprintf("The provider is unavailable. Mjolnir will send \"Continue\" in %dm%02ds at the earliest, "+
-		"once no background work is running (retry %d). A message from you replaces this retry.",
+		"once no needed background work is running (retry %d). A message from you replaces this retry.",
 		seconds/60, seconds%60, r.Attempt)
 }
 
