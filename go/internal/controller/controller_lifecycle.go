@@ -721,6 +721,28 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 	return errorArg
 }
 
+// finalCheckpointWorkerProtocol is the oldest worker protocol the final
+// checkpoint accepts. Managed linked-worktree capture needs 106. An
+// environment-owning sub-agent needs 113 as well (#1873): a worker kept
+// across a daemon upgrade at 106-112 still answers every repository
+// borrowed from the managed-subagent launch marker, so replacing it
+// here, before the final sync, is what keeps a valid close from rolling
+// back after quiescence. Top-level sessions and borrowing sub-agents
+// keep the older requirement: their pre-113 workers already capture, or
+// borrow, correctly, so they are not sent through an extra restart.
+func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositories *[]core.SyncRepository, historyOnly bool) uint32 {
+	if historyOnly || !c.State.Subagents.ContainsKey(sessionID) {
+		return core.RelayManagedWorktreeSyncProtocol
+	}
+	if owns, known := c.State.OwnsEnvironment(sessionID); !known || !owns {
+		return core.RelayManagedWorktreeSyncProtocol
+	}
+	if repositories != nil && !slices.ContainsFunc(*repositories, func(repository core.SyncRepository) bool { return !repository.Borrowed }) {
+		return core.RelayManagedWorktreeSyncProtocol
+	}
+	return core.RelaySyncRepositoryBorrowedProtocol
+}
+
 func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, exclusivity latchExclusivity, relaySealed *bool) (finalCheckpointOutcome, error) {
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
@@ -771,7 +793,8 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	}
 	// Recovery may reattach an older checkpoint-only worker. Replace it
 	// with the current build before asking the actor for its final sync.
-	if *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
+	requiredProtocol := c.finalCheckpointWorkerProtocol(sessionID, repositories, historyOnly)
+	if *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 		if relay := takeHeldRelay(heldRelay); relay != nil {
 			controllerRelayLeaseRelease(relay)
 		}
@@ -793,7 +816,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 				sessiontypes.LifecycleFailureReasonCheckpoint,
 			)
 		}
-		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
+		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
 			controllerRelayLeaseRelease(relay)
 			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true)
 			return nil, withLifecycleFailureReason(
