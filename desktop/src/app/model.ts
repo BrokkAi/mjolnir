@@ -1,0 +1,119 @@
+// Derived views of the daemon's session rows for the desktop shell. Every
+// fact here comes from a row the daemon computed; nothing is recomputed that
+// the daemon already decided (attention, verdicts, capabilities).
+
+import type { SessionAttention, SessionRow, SnapshotMetadata } from '@/api/types';
+import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
+
+const RANK: Record<SessionAttention, number> = {
+  needs_input: 0,
+  failed: 1,
+  important: 2,
+  unread: 3,
+  working: 4,
+  unreachable: 5,
+  idle: 6,
+  unknown: 6,
+  inactive: 7,
+};
+
+export function rank(attention: SessionAttention): number {
+  return RANK[attention] ?? 6;
+}
+
+export const ATTENTION_LABEL: Record<SessionAttention, string> = {
+  needs_input: 'Needs your answer',
+  failed: 'Failed',
+  important: 'Important',
+  unread: 'Unread',
+  working: 'Working',
+  unreachable: 'Unreachable',
+  idle: 'Idle',
+  unknown: 'Unknown',
+  inactive: 'Inactive',
+};
+
+export interface Tree {
+  roots: SessionRow[];
+  childrenOf: (id: string) => SessionRow[];
+  /** The most urgent attention in a session's tree, so a waiting child lifts its parent. */
+  treeAttention: (row: SessionRow) => SessionAttention;
+}
+
+export function buildTree(rows: Record<string, SessionRow>): Tree {
+  const children = new Map<string, SessionRow[]>();
+  const roots: SessionRow[] = [];
+  for (const row of Object.values(rows)) {
+    const parent = row.subagent_parent_id;
+    if (parent && rows[parent]) {
+      const list = children.get(parent);
+      if (list) list.push(row);
+      else children.set(parent, [row]);
+    } else {
+      roots.push(row);
+    }
+  }
+  const byCreation = (a: SessionRow, b: SessionRow) => a.created_at.localeCompare(b.created_at);
+  for (const list of children.values()) list.sort(byCreation);
+  const childrenOf = (id: string) => children.get(id) ?? [];
+  const treeAttention = (row: SessionRow): SessionAttention => {
+    let best = row.attention;
+    const visit = (id: string) => {
+      for (const child of childrenOf(id)) {
+        if (rank(child.attention) < rank(best)) best = child.attention;
+        visit(child.id);
+      }
+    };
+    visit(row.id);
+    return best;
+  };
+  return { roots, childrenOf, treeAttention };
+}
+
+export function lastActivityMs(row: SessionRow): number {
+  return row.last_activity_at_ms ?? row.last_message_at_ms ?? Date.parse(row.updated_at) ?? 0;
+}
+
+export function relativeAge(ms: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - ms) / 1000));
+  if (seconds < 45) return 'now';
+  if (seconds < 3600) return Math.round(seconds / 60) + 'm';
+  if (seconds < 86400) return Math.round(seconds / 3600) + 'h';
+  return Math.round(seconds / 86400) + 'd';
+}
+
+/**
+ * One line that says what the session is doing or waiting for. A question
+ * comes first; a session doing something shows the same activity label the web
+ * viewer's cards use; a quiet one shows the last line it said.
+ */
+export function snippet(row: SessionRow, now = Date.now()): string {
+  if (row.question_message) return row.question_message;
+  const message = row.notification_card?.entries.at(-1)?.message;
+  if (message && typeof message === 'object') return message.found;
+  const label = sessionActivityLabel(row, now);
+  const quiet = row.lifecycle === 'live' && !row.operation && !row.verdict.transition && !row.verdict.working && row.chat_phase !== 'running';
+  if (quiet && row.detail !== false) {
+    const last = [...(row.preview ?? [])].reverse().find(line => line.trim() && !line.trim().startsWith('```'));
+    if (last) return last.replace(/^Mjolnir: /, '');
+  }
+  if (row.lifecycle === 'suspended' && !row.operation) return 'Suspended';
+  return label === '[idle]' ? 'Idle' : label;
+}
+
+export function projectOf(row: SessionRow): string {
+  return row.project_label || row.display_location || 'No project';
+}
+
+export function targetKind(meta: SnapshotMetadata | null, targetId: string): string {
+  return meta?.targets.find(target => target.id === targetId)?.kind ?? '';
+}
+
+export function profileHarness(meta: SnapshotMetadata | null, profileId: string): string {
+  return meta?.profiles.find(profile => profile.id === profileId)?.harness_kind ?? '';
+}
+
+export function configValue(row: SessionRow, key: string): string | undefined {
+  if (row.detail === false) return undefined;
+  return row.config_options?.find(option => option.key === key)?.current ?? undefined;
+}

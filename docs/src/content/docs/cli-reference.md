@@ -24,6 +24,7 @@ of a coding harness, and is documented in [ACP agent](/acp-agent/).
 | --- | --- |
 | `mj` | Open or attach to the terminal dashboard. |
 | `mj --workspace <name>` | Open a particular workspace. |
+| `mj app` | Open the [desktop app](/desktop/). When it is not installed, download its installer for this release, check it against the release's checksum, and open it. |
 | `mj workspaces` | Open the workspace manager in the dashboard. |
 | `mj workspaces list [--json]` | List workspaces without a terminal. |
 | `mj workspaces create <name> [--json]` | Create a workspace, or select the one that already has the name. |

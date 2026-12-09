@@ -162,6 +162,25 @@ release goes out without the Go archives. Go installs keep their version
 until a release carries the Go build again; fix the cause on master for the
 next release. A backfill never builds the Go archives.
 
+## The desktop app
+
+Every release also builds installers for the desktop client (`desktop/`) and
+attaches them to the GitHub release: a macOS `.dmg` and `.zip` for both
+architectures, a Windows installer, and a Linux AppImage and `.deb`, with the
+`latest*.yml` manifests the installed app reads to update itself.
+
+`release.yml` calls `desktop.yml` after the `release` job has published. No
+job depends on it, so a desktop failure never blocks or unpublishes a release;
+to try again, dispatch `desktop.yml` with the tag. The installer takes its
+version from the tag, so `desktop/package.json` is not edited for a release. A
+backfill or a nightly release does not build installers.
+
+macOS builds are signed and notarized only when the repository has the secrets
+`DESKTOP_MAC_CERTIFICATE`, `DESKTOP_MAC_CERTIFICATE_PASSWORD`,
+`DESKTOP_APPLE_ID`, `DESKTOP_APPLE_APP_PASSWORD` and `DESKTOP_APPLE_TEAM_ID`.
+Without them the macOS build is unsigned: the person has to allow its first
+launch in System Settings, and it does not update itself.
+
 ## Nightly release
 
 The scheduled run of `.github/workflows/nightly.yml` (05:41 UTC) releases

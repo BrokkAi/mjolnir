@@ -1,0 +1,176 @@
+---
+title: Desktop app
+description: A desktop window for Mjolnir with an attention-ordered inbox, side-by-side sessions, and a panel for changes, review and sub-agents.
+---
+
+import { Image } from 'astro:assets';
+import changesShot from '../../assets/screenshots/desktop-changes.png';
+import agentsShot from '../../assets/screenshots/desktop-agents.png';
+import splitShot from '../../assets/screenshots/desktop-split.png';
+
+Mjolnir Desktop is a window onto the same daemon, sessions and conversations as
+the terminal dashboard and the [Web UI](/web-viewer/). It is laid out for a wide
+screen: every session in a sidebar ordered by what needs you, the conversation
+in the middle, and the session's changes, review and sub-agents beside it.
+
+<figure class="shot">
+  <a class="shot__zoom" href={changesShot.src} aria-label="Open the full-size Mjolnir Desktop screenshot">
+    <Image src={changesShot} alt="Mjolnir Desktop with the session inbox on the left, a conversation in the middle, and the session's diff with line numbers on the right" />
+  </a>
+</figure>
+
+The app does not run agents itself. Sessions live in the daemon and its
+workers, so closing the window stops nothing, and the terminal, the Web UI and
+the desktop app can all be open on the same session.
+
+## Install
+
+There are two ways in, and either one gets you both the app and Mjolnir.
+
+**You already have Mjolnir.** Run:
+
+```console
+mj app
+```
+
+It opens the desktop app. The first time, it downloads the installer for your
+`mj` version, checks it against the checksum published with the release, and
+opens it. On Linux that is all; on macOS and Windows, finish the installer and
+run `mj app` again. The app it opens uses the same `mj`, and the same
+`--instance`, that you ran.
+
+**You are starting with the app.** Download an installer below and open it.
+If Mjolnir is not on the computer, the app offers to install it with Mjolnir's
+own [installer](/install/), then connects.
+
+Installers are attached to each [GitHub release](https://github.com/BrokkAi/mjolnir/releases),
+starting with the first release after 3.1.0:
+
+| System | File |
+| --- | --- |
+| macOS | `Mjolnir-Desktop-<version>-mac-arm64.dmg` (Apple silicon) or `-mac-x64.dmg` (Intel) |
+| Windows | `Mjolnir-Desktop-<version>-win-x64.exe` |
+| Linux | `Mjolnir-Desktop-<version>-linux-x86_64.AppImage` or `-linux-amd64.deb` |
+
+On Windows the app installs the [native Windows preview](/install/#native-windows-preview)
+of Mjolnir; you can also connect to a daemon on another machine.
+
+On Windows and with the Linux AppImage, the app downloads new versions in the
+background and installs them when you quit. The `.deb` package and macOS builds
+that are not signed do not update themselves: install the newer file over the
+old one.
+
+## Connect
+
+When it starts, the app looks for the `mj` command on this computer, starts
+the daemon if it is not running, and signs in. There is nothing to configure.
+It works with either implementation of `mj`. If there is no `mj`, it offers to
+install it.
+
+It looks for `mj` on your `PATH` and in the directories the installers use
+(`~/.cargo/bin`, `~/.local/bin`, Homebrew, and
+`%LOCALAPPDATA%\Programs\Mjolnir\bin`). Set `MJ_BIN` to the full path of `mj`
+to use another one; `mj app` sets it for you. Start the app with
+`--instance <name>`, or run `mj --instance <name> app`, to use an isolated
+[instance](/cli-reference/).
+
+If the daemon restarts, for example for an upgrade, the status bar shows
+**reconnecting** and the app finds it again by itself.
+
+### A daemon on another machine
+
+The status bar's connection name opens **Daemon connections**. Add the
+address of another daemon's web viewer, such as its Tailscale address from
+[Daemon over SSH](/daemon-ssh/), and connect. The app then asks for that
+daemon's viewer code, which `mj daemon status` prints on that machine.
+
+A window shows one daemon at a time. One daemon already manages sessions on
+every [target](/targets/) it knows, so local, container, SSH and EC2 sessions
+appear together.
+
+## The window
+
+**Inbox.** The sidebar lists every session, in the order **Needs you**,
+**Unread**, **Working**, **Quiet** and **Suspended**. It can group by project
+or by target instead. Sub-agents and reviewers sit under their parent and stay
+folded away until one of them needs you. The filter box searches titles,
+projects and the latest line.
+
+**Conversation.** The transcript, tool calls, questions and the composer are
+the same as in the Web UI, including attachments, plan mode, model and effort,
+queued prompts and steering. Start a line with `!` to run a shell command in
+the session's workspace.
+
+**Side panel.** Four tabs describe the session you are looking at:
+
+- **Changes**: the working-tree diff, one foldable block per file, with line
+  numbers. It reloads when a turn ends.
+- **Review**: the state and verdict of the session's [code review](/turn-review/),
+  its reviewers, and a button to start one.
+- **Agents**: the parent with its sub-agents and reviewers.
+- **Info**: where the session runs, its branch, base and checkpoint.
+
+<figure class="shot">
+  <a class="shot__zoom" href={agentsShot.src} aria-label="Open the full-size sub-agents screenshot">
+    <Image src={agentsShot} alt="A session whose two sub-agents are nested under it in the sidebar and listed in the Agents tab of the side panel" />
+  </a>
+</figure>
+
+**Split view.** Alt-click a session, or use the split button on its row, to
+open it beside the current one. Both stay live.
+
+<figure class="shot">
+  <a class="shot__zoom" href={splitShot.src} aria-label="Open the full-size split view screenshot">
+    <Image src={splitShot} alt="Two conversations side by side with the changes panel showing the focused session's diff" />
+  </a>
+</figure>
+
+**Session actions.** The **…** menu on a conversation starts a review, pushes
+the session's commits to a branch, moves the session to another target, and
+renames, restarts, suspends or destroys it. Each action appears only when the
+daemon says the session can take it.
+
+**Everything else.** New session, Resume, Notifications, Targets, Quota, Usage
+and Settings are the Web UI's screens, opened from the title bar or the command
+palette.
+
+## Keyboard
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl`/`⌘` `K` | Command palette: jump to a session or run a command |
+| `J` / `K` | Next and previous session in the sidebar |
+| `N` | New session |
+| `Ctrl`/`⌘` `B` | Show or hide the sidebar |
+| `Ctrl`/`⌘` `D` | Show or hide the side panel |
+| `Ctrl`/`⌘` `\` | Split view on or off |
+| `Esc` | Close a screen and return to the conversation |
+
+The single-letter keys apply when the cursor is not in a text field.
+
+## Notifications
+
+When a session starts needing you while the window is in the background, the
+app shows a system notification; clicking it opens that session. On macOS and
+on Linux desktops that support it, the dock badge counts the sessions that need
+you. Sessions set to **Ignore notifications** are left out of both.
+
+## What it does not do yet
+
+- There is no built-in terminal. Use `!command` in the composer, or your own
+  terminal on the target.
+- Commit and pull-request buttons are not built in. Ask the agent, or push a
+  branch from the **…** menu.
+- One daemon per window: sessions from several daemons are not merged into one
+  inbox.
+- macOS builds are not signed by Apple until signing is set up for the
+  project. Until then macOS refuses the first launch; allow it under **System
+  Settings → Privacy & Security → Open Anyway**.
+
+## Privacy and security
+
+The app talks only to the daemon you connect it to, and to GitHub to check for
+its own updates. It holds its viewer session in the app's main process; the
+page that renders the interface never sees a daemon address or credential. A
+remote daemon's session is stored encrypted with the operating system's key
+store. See [security boundaries](/security/) for what a signed-in viewer can do.

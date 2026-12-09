@@ -13,17 +13,37 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 ## Progress
 
 - [x] (2026-12-09) Surveyed T3 Code's architecture, the existing web viewer, the removed `mj app` shell, the daemon HTTP API in both implementations, and recorded the decisions the user made.
-- [ ] Milestone 0: clickable product mock with fixture data; user approves the layout.
-- [ ] Milestone 1: one API contract, generated TypeScript types, contract tests against both daemons.
-- [ ] Milestone 2: shared TypeScript client package used by `web/`; behavior unchanged.
-- [ ] Milestone 3: Electron shell that finds `mj`, connects to the local daemon, and lists sessions.
-- [ ] Milestone 4: core desktop UI (inbox sidebar, conversation, composer, questions).
-- [ ] Milestone 5: diff and review pane, sub-agent tree, split views.
-- [ ] Milestone 6: several daemons in one window.
-- [ ] Milestone 7: terminal and git actions, added to both daemons.
-- [ ] Milestone 8: packaging, signing, auto-update and release.
+- [x] (2026-12-09) Milestone 0: clickable mock on fixture data; the user approved the layout ("this looks good") and asked for the real client on the same branch. The mock was then deleted in favor of the real renderer.
+- [x] (2026-12-09) Renderer: desktop shell in `desktop/src/app/` over the web viewer's stores and feature components, imported from `web/src` (replaces the planned shared package, see the Decision Log).
+- [x] (2026-12-09) Electron shell in `desktop/electron/`: own protocol, forwarder, local daemon discovery and sign-in, connections, menu, notifications, deep links, background updates.
+- [x] (2026-12-09) Core interface on real data: inbox sidebar with sub-agent tree, conversation with composer and questions, split view, side panel (changes with a line-numbered diff, review, agents, info), command palette, status bar, every web viewer screen hosted as a page, push branch.
+- [x] (2026-12-09) Tests: `npm test` (connection handling and diff parsing) and `npm run test:e2e` (the built app against a real `mj`), passing against the Rust and the Go build, and against the packaged Linux build.
+- [x] (2026-12-09) Packaging: electron-builder configuration; Linux AppImage and `.deb` built and run locally. `.github/workflows/desktop.yml` checks pull requests and builds installers for a tag; `release.yml` calls it after publishing.
+- [x] (2026-12-09) Documentation: `docs/src/content/docs/desktop.mdx`, README, the T3 Code comparison, and `RELEASING.md`.
+- [x] (2026-12-09) First run without Mjolnir: the app offers to install it by running the project's own `install.sh` or `install.ps1` (`desktop/electron/installer.ts`). Verified from an empty home directory against the real 3.0.0 release.
+- [x] (2026-12-09) `mj app` in both implementations (`mj-cli/src/app_command.rs`, `go/internal/cli/app_command.go`): opens the installed app with `MJ_BIN` set to itself, or downloads the installer, verifies its SHA-512 against the release's update manifest, and opens it. Verified on Linux for both builds against a local copy of a release.
+- [ ] Not verified here: the macOS and Windows installers (no such machine in this session; the workflow builds them on a release), and Apple signing (needs the secrets named in `RELEASING.md`).
+- [ ] Later: one API contract with generated types (Milestone 1 below), several daemons merged in one inbox, a terminal and commit/pull-request actions that need new routes in both daemons (Milestone 7 below).
 
 ## Surprises & Discoveries
+
+- Observation: The API bearer token is not enough for a viewer. Read receipts, drafts and the settings routes require a signed viewer cookie, and a refused request makes the shared client sign the whole app out. The app therefore signs in as a viewer with the viewer code, and holds no API token.
+  Evidence: `POST /api/v1/conversations/{id}/read` answered `401` with a valid bearer token; `viewer_client_id` in `mj-server/src/server/auth.rs` accepts only the cookie.
+
+- Observation: `mj daemon status` is the only place the local viewer code is printed, as text, in the same form by both implementations ("web viewer <url>; viewer code <code>"). There is no JSON form. `desktop/test/connection.test.ts` pins the line captured from a real build of each.
+  Evidence: `mj daemon status --json` is refused by both builds.
+
+- Observation: A custom Electron protocol registered as standard, secure and streaming carries `fetch`, request bodies and `EventSource` streams unchanged, so the renderer can be same-origin with the forwarded daemon and the web viewer's client code needs no transport abstraction.
+  Evidence: a spike delivered three server-sent events one by one through `protocol.handle` and `net.fetch`.
+
+- Observation: A daemon restart changes both its port and its viewer code, so the app must rediscover and sign in again, and a burst of failing requests must share one attempt. The end-to-end test stops the real daemon under the running app and waits for it to reconnect.
+
+- Observation: An unfiltered `GET /sessions/{id}/diff?json=true` returns the file list and a summary, not the patch; the patch comes only for named paths.
+
+- Observation: npm in this environment refuses dependency install scripts unless `package.json` lists them under `allowScripts`; Electron and esbuild both need theirs.
+
+- Observation: Current Chromium returns a promise from `Element.scrollIntoView()`. A React effect written as an arrow with an expression body therefore returns that promise, and React fails with "destroy is not a function" when the component unmounts. Effects in `desktop/` that scroll use a block body.
+  Evidence: closing the mock's terminal drawer blanked the window until `TerminalDrawer` in `desktop/src/components/Chrome.tsx` was changed.
 
 - Observation: Mjolnir already shipped a native desktop shell and removed it. `mj app` (crate `mj-desktop`) opened the phone-oriented viewer in a system webview using the WRY library. It needed a loopback TLS proxy, a cookie bootstrap through a hidden `mj desktop-bootstrap` command, a WRY patch on macOS (issue #736), and a GTK fix on Linux (commit `8f0469ffd`). It was removed in commit `27f342f46` on 2026-11-12.
   Evidence: `git show 27f342f46 --stat`; `.agents/plans/separate-desktop-executable.md`.
@@ -64,9 +84,41 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
   Rationale: The daemon's content security policy and cookie rules assume a same-origin page. A bundled interface talking to several daemons would otherwise need cross-origin rules added to both daemons. Forwarding in the main process needs no daemon change and keeps tokens out of page scripts.
   Date/Author: 2026-12-09 / Claude.
 
+- Decision: Reuse the web viewer's data layer and feature components by importing them from `web/src` through the `@/` alias, with no move into a shared package and no change to `web/`.
+  Rationale: The viewer's stores and components (about 17,000 lines) already implement the daemon's snapshot, event stream, transcript, composer, questions, lifecycle and settings correctly. Moving them would change the web build output checked into both daemons for no behavior gain. The desktop-specific part is the shell, which is new. The desktop typecheck covers the shared sources, and `desktop.yml` runs on changes under `web/src`.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: The app signs in as a viewer (viewer code, session cookie held in the main process). It does not use the API token. This supersedes "send a request to a named connection" with a bearer token.
+  Rationale: See the first observation above. It also makes a remote daemon need only its address and the six-digit code.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: The main process serves the renderer from `mj://app/` and forwards `/api` and `/auth` on that same origin. This supersedes the `Bridge.request`/`subscribe` interface below.
+  Rationale: Same-origin forwarding lets the shared client run unchanged, and still keeps addresses and cookies out of the renderer.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: One daemon per window in this version; a connections dialog switches between the local daemon and added remote ones. Merging several daemons into one inbox is deferred.
+  Rationale: The viewer's stores are one-daemon singletons, and one daemon already spans every target (local, container, SSH, EC2), which is the common "many hosts" case.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: Ship without a terminal drawer and without commit or pull-request buttons; ship "Push branch" (the existing export route) and `!command` in the composer.
+  Rationale: The mock's terminal and git buttons need routes neither daemon has. Shipping controls that do nothing would be worse than their absence; the documentation lists them as not built yet.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: Installers take their version from the release tag, are built by `desktop.yml` after the release is published, and never block it.
+  Rationale: Follows the Go build's rule that a secondary artifact cannot fail a release, and avoids another per-release version edit.
+  Date/Author: 2026-12-09 / Claude.
+
+- Decision: Two ways in, as the user chose: the app installs Mjolnir when it is missing, and `mj app` fetches and opens the app. The installer is not bundled with `mj` and `mj` is not bundled in the installer.
+  Rationale: Bundling ties the app to one build of one implementation and adds about 100 MB per platform. Each side already has an installer; each now knows how to call the other's.
+  Date/Author: 2026-12-09 / user.
+
+- Decision: The product is named "Mjolnir Desktop".
+  Rationale: A per-user Windows install of "Mjolnir" would use `%LOCALAPPDATA%\Programs\Mjolnir`, the parent of the folder `install.ps1` puts `mj` in, and uninstalling the app would remove `mj`.
+  Date/Author: 2026-12-09 / Claude.
+
 ## Outcomes & Retrospective
 
-Nothing is built yet. This section is filled in at each milestone.
+2026-12-09: A working desktop client exists. A person with `mj` installed opens the app, which starts the daemon, signs in, and shows every session in a desktop layout; they can read and steer sessions, answer questions, start sessions, review diffs and sub-agents, push a branch, and use every screen the web viewer has. It passes its end-to-end test against the Rust and the Go daemon. What the original purpose named and this does not yet do: a terminal, commit and pull-request buttons, and several daemons in one inbox. The largest lesson was that the right amount of new code was the shell only: reusing the viewer's data layer turned weeks of reimplementation into a layout problem, and the daemon's viewer-session rule decided the authentication design.
 
 ## Context and Orientation
 
@@ -79,6 +131,8 @@ The existing web application lives in `web/`. It uses React 19, Vite, Zustand (a
 Session attention is a value the daemon computes for each session: `needs_input`, `important`, `unread`, `failed`, `unreachable`, `working` or `idle` (`SessionAttention` in `web/src/api/types.ts`). The rules behind it are in `.agents/docs/jev.md`. The client must display this value and never recompute it.
 
 ## Plan of Work
+
+The milestones below are the original plan. The Progress and Decision Log sections say which were done as written, which were replaced, and which remain.
 
 ### Milestone 0: product mock
 
@@ -126,16 +180,19 @@ Package with electron-builder for macOS, Windows and Linux, sign and notarize, a
 
 ## Concrete Steps
 
-Milestone 0, from the repository root:
+From the repository root, with Node 24 and a built `mj` (either implementation):
 
-    mkdir desktop && cd desktop
-    npm create vite@latest . -- --template react-ts
-    npm install
-    npm run dev
+    cd desktop
+    npm ci
+    npm run typecheck
+    npm test
+    MJ_BIN=/path/to/mj xvfb-run -a npm run test:e2e     (omit xvfb-run on macOS and Windows)
+    npm start                                           (runs the app against the local daemon)
+    npm run package                                     (installers under desktop/release/)
 
-Open the printed local URL. The mock window appears with the fixture fleet.
+To develop the renderer in a browser: start a daemon, run `MJ_API_URL=http://127.0.0.1:<port> npm run dev` with the address `mj api-info` prints (without `/api/v1`), open the printed URL, and sign in with the viewer code from `mj daemon status`.
 
-Later milestones add their commands here as they are reached.
+Expected: `npm test` reports 9 passing; the end-to-end test prints one passing test, "the app signs in to the local daemon and follows it across a restart".
 
 ## Validation and Acceptance
 

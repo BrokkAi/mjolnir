@@ -97,6 +97,7 @@ export default defineConfig({
           items: [
             { label: 'Terminal surface', slug: 'terminal-surface' },
             { label: 'Web UI', slug: 'web-viewer' },
+            { label: 'Desktop app', slug: 'desktop' },
             { label: 'Notifications', slug: 'notifications' },
             { label: 'Usage and quota', slug: 'usage-and-quota' },
             { label: 'Code review', slug: 'turn-review' },
