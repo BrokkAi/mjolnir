@@ -1160,8 +1160,8 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 		t.Fatalf("reserved percent = %v, want %v", got, math.Round(reservedPct))
 	}
 
-	// A paid draw from the reserve-blocked Codex pool records the new
-	// cross-role spill reason.
+	// The reserve demotes the Codex pool, but it still has quota, so it is
+	// drawn as an unsafe subscription before the paid API.
 	candidates := []*ScheduledCandidate{
 		{
 			ProfileID: "codex",
@@ -1192,11 +1192,14 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 		t.Fatal(err)
 	}
 	if reservation == nil {
-		t.Fatal("a paid fallback is drawable")
+		t.Fatal("a candidate is drawable")
+	}
+	if candidates[0].ProfileID != "codex" {
+		t.Fatalf("the reserved subscription ranks before paid use: %s", candidates[0].ProfileID)
 	}
 	reservation.Commit(nil)
 	counters := telemetryStore.Snapshot().PaidSpillCounters
-	if counters.SubCrossRoleReserved != 1 || counters.PaidSpillWeeklyUnsafe != 0 || counters.PaidSpillExhaustedOrAbsent != 0 {
+	if counters.UnsafeSubFallback != 1 || counters.PaidSpillExhaustedOrAbsent != 0 {
 		t.Fatalf("counters = %+v", counters)
 	}
 
@@ -1692,12 +1695,14 @@ func TestAnInFlightDrawCountsAgainstAPeerProfilesSharedPoolReserve(t *testing.T)
 	if reservation == nil {
 		t.Fatal("a reservable candidate")
 	}
-	if second[0].ProfileID != "opencode" {
-		t.Fatalf("the peer's in-flight draw blocks the reserve: %s", second[0].ProfileID)
+	// The pool still has quota, so it ranks before paid use, but only as
+	// an unsafe subscription.
+	if second[0].ProfileID != "codex-alias" {
+		t.Fatalf("a subscription with quota left ranks before paid use: %s", second[0].ProfileID)
 	}
 	reservation.Commit(nil)
-	if counters := telemetry.Snapshot().PaidSpillCounters; counters.SubCrossRoleReserved != 1 {
-		t.Fatalf("counters = %+v", counters)
+	if counters := telemetry.Snapshot().PaidSpillCounters; counters.UnsafeSubFallback != 1 {
+		t.Fatalf("the peer's in-flight draw blocks the reserve: %+v", counters)
 	}
 }
 
@@ -1730,15 +1735,11 @@ func TestAnUndatedWeeklyWindowStillEnforcesTheReserveAfterPendingBurn(t *testing
 	if reservation == nil {
 		t.Fatal("a reservable candidate")
 	}
-	if candidates[0].ProfileID != "opencode" {
-		t.Fatalf("the incoming burn exceeds the unreserved surplus: %s", candidates[0].ProfileID)
+	if candidates[0].ProfileID != "codex" {
+		t.Fatalf("a subscription with quota left ranks before paid use: %s", candidates[0].ProfileID)
 	}
 	reservation.Commit(nil)
-	counters := telemetry.Snapshot().PaidSpillCounters
-	if counters.SubCrossRoleReserved != 1 {
-		t.Fatalf("counters = %+v", counters)
-	}
-	if counters.PaidSpillWeeklyUnsafe != 0 {
-		t.Fatalf("the reserve, not the pool's own runway, blocks the draw: %+v", counters)
+	if counters := telemetry.Snapshot().PaidSpillCounters; counters.UnsafeSubFallback != 1 {
+		t.Fatalf("the incoming burn exceeds the unreserved surplus: %+v", counters)
 	}
 }
