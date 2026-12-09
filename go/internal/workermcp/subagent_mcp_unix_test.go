@@ -450,7 +450,13 @@ func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.
 			var payload string
 			switch action.ChildSessionID {
 			case "first-recipient":
-				payload = `{"status":"failed","via":"turn","error":"Mjolnir refuses your own session"}`
+				reply := fmt.Sprintf(`{"accepted":false,"result":{"request_id":%q,"completed_at_ms":123,"is_error":true,"message":"Sub-agent request was not accepted: this operation's queue is full; retry later."}}`, item.request.RequestID)
+				if _, err := item.conn.Write([]byte(reply + "\n")); err != nil {
+					served <- err
+					return
+				}
+				_ = item.conn.Close()
+				continue
 			case "second-recipient":
 				payload = fmt.Sprintf(`{"status":"accepted","via":"mailbox","event_key":"subagent-message-%s","child_session_id":"full-second-id","mailbox_delivery":"wake"}`, item.request.RequestID)
 			case "third-recipient":
@@ -505,7 +511,7 @@ func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.
 			t.Fatalf("result %d recipient=%q, want %q", i, got, want)
 		}
 	}
-	if !subagentHas(results[0], "error") || !strings.Contains(subagentText(results[0], "error"), "refuses your own session") {
+	if got := subagentText(results[0], "error"); got != "Sub-agent request was not accepted: this operation's queue is full; retry later." {
 		t.Fatalf("failure result lost its error: %#v", results[0])
 	}
 	if subagentText(results[1], "status") != "accepted" || subagentText(results[1], "via") != "mailbox" ||
@@ -560,6 +566,145 @@ func TestSendMessageAllFailuresAndSingleRecipientShape(t *testing.T) {
 	}
 	if subagentHas(value, "results") || subagentText(value, "status") != "accepted" || subagentText(value, "via") != "turn" || !subagentHas(value, "request_id") {
 		t.Fatalf("single-recipient answer must stay a plain answer object: %#v", value)
+	}
+}
+
+func TestSendMessageToEachRespectsWorkerControlSlots(t *testing.T) {
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket).(*net.UnixListener)
+	type openedRequest struct {
+		conn    net.Conn
+		request core.SubagentToolRequest
+	}
+	served := make(chan error, 1)
+	go func() {
+		opened := make([]openedRequest, 0, core.SubagentControlRequestSlots)
+		for range core.SubagentControlRequestSlots {
+			conn, err := listener.Accept()
+			if err != nil {
+				served <- err
+				return
+			}
+			line, err := bufio.NewReader(conn).ReadBytes('\n')
+			if err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			var request core.SubagentToolRequest
+			if err := json.Unmarshal(line, &request); err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			opened = append(opened, openedRequest{conn, request})
+		}
+
+		// Keep all slots occupied briefly and reject any attempt to open the
+		// extra connection before one of these requests has completed.
+		_ = listener.SetDeadline(time.Now().Add(60 * time.Millisecond))
+		if extra, err := listener.Accept(); err == nil {
+			_ = extra.Close()
+			for _, item := range opened {
+				_ = item.conn.Close()
+			}
+			served <- fmt.Errorf("accepted more than %d requests before replying", core.SubagentControlRequestSlots)
+			return
+		} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+			for _, item := range opened {
+				_ = item.conn.Close()
+			}
+			served <- fmt.Errorf("slot-bound probe failed: %w", err)
+			return
+		}
+		_ = listener.SetDeadline(time.Time{})
+		active := len(opened)
+		if active != core.SubagentControlRequestSlots {
+			served <- fmt.Errorf("active requests=%d, want %d", active, core.SubagentControlRequestSlots)
+			return
+		}
+		for _, item := range opened {
+			action, ok := item.request.Action.(core.SubagentToolActionSendMessage)
+			if !ok || action.Message != "bounded batch" || action.ChildSessionID == "" {
+				served <- fmt.Errorf("unexpected action: %#v", item.request.Action)
+				return
+			}
+			if err := subagentWriteLine(item.conn, map[string]any{
+				"accepted": true,
+				"result":   map[string]any{"is_error": false, "message": `{"status":"accepted"}`},
+			}); err != nil {
+				served <- err
+				return
+			}
+			_ = item.conn.Close()
+			active--
+		}
+		if active != 0 {
+			served <- fmt.Errorf("%d requests remained in flight after replies", active)
+			return
+		}
+
+		// The one request beyond capacity must arrive only after the first
+		// batch has been answered and released its slots.
+		conn, err := listener.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		line, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err != nil {
+			_ = conn.Close()
+			served <- err
+			return
+		}
+		var request core.SubagentToolRequest
+		if err := json.Unmarshal(line, &request); err != nil {
+			_ = conn.Close()
+			served <- err
+			return
+		}
+		if action, ok := request.Action.(core.SubagentToolActionSendMessage); !ok || action.Message != "bounded batch" || action.ChildSessionID == "" {
+			_ = conn.Close()
+			served <- fmt.Errorf("unexpected trailing action: %#v", request.Action)
+			return
+		}
+		if err := subagentWriteLine(conn, map[string]any{
+			"accepted": true,
+			"result":   map[string]any{"is_error": false, "message": `{"status":"accepted"}`},
+		}); err != nil {
+			_ = conn.Close()
+			served <- err
+			return
+		}
+		_ = conn.Close()
+		served <- nil
+	}()
+
+	recipients := make([]string, core.SubagentControlRequestSlots+1)
+	for i := range recipients {
+		recipients[i] = fmt.Sprintf("recipient-%02d", i)
+	}
+	recipientJSON, err := json.Marshal(recipients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := fmt.Sprintf(`{"name":"send_message","arguments":{"session_ids":%s,"message":"bounded batch"}}`, recipientJSON)
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		params, ProgressSilent(20*time.Millisecond), time.Second)
+	if err != nil || isError {
+		t.Fatalf("bounded batch failed: value=%v isError=%t err=%v", value, isError, err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	results, ok := subagentValue(value, "results").([]any)
+	if !ok || len(results) != len(recipients) {
+		t.Fatalf("got %d results, want %d: %#v", len(results), len(recipients), value)
+	}
+	for i, result := range results {
+		if subagentText(result, "recipient") != recipients[i] || subagentText(result, "status") != "accepted" || subagentHas(result, "error") {
+			t.Fatalf("recipient %q did not succeed: %#v", recipients[i], result)
+		}
 	}
 }
 

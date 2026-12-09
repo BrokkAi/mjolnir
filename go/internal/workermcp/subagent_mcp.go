@@ -767,9 +767,15 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	// Progress goes out from this goroutine alone, so the client sees one
 	// rising count for the call rather than one per recipient.
 	quiet := ProgressSilent(progress.Interval())
+	// The worker runs at most SubagentControlRequestSlots control requests
+	// at once and refuses the rest, so a larger batch waits here for its own
+	// earlier sends.
+	slots := make(chan struct{}, core.SubagentControlRequestSlots)
 	var sends sync.WaitGroup
 	for i, recipient := range recipients {
 		sends.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
 			value, isError, err := subagentMCPExecute(socket, action, quiet, budget)
 			outcomes[i] = outcome{value, isError, err}
@@ -802,6 +808,15 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 		} else {
 			entry = append(entry, jsonvalue.Member{Key: "result", Value: outcome.value})
 		}
+		// A refusal in plain text (a full worker queue) carries no `error`
+		// member of its own; every failed entry must have one.
+		if _, has := entry.Get("error"); outcome.isError && !has {
+			text, _ := entry.Get("message")
+			if _, isText := text.(string); !isText {
+				text = "Mjolnir did not take this message."
+			}
+			entry.Set("error", text)
+		}
 		if outcome.err == nil && !outcome.isError {
 			noneTook = false
 		}
@@ -810,11 +825,12 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	return subagentObject("results", results), noneTook, nil
 }
 
-// checkRecipients refuses an empty recipient list and one that names a
-// session twice. Two entries name the same session only when one is a
-// prefix of the other (IDs and prefixes match without regard to case), so
-// the check needs no resolution and refuses nothing that could deliver once
-// to each entry.
+// checkRecipients refuses an empty recipient list and overlapping entries.
+// Two entries can name the same session only when one is a prefix of the
+// other (IDs and prefixes match without regard to case); the daemon orders
+// messages by the target as written, so delivering both could reach one
+// session twice. Refusing overlap needs no resolution, and the only other
+// overlapping case is an ambiguous shorter prefix, which fails anyway.
 func checkRecipients(recipients []string) error {
 	if len(recipients) == 0 {
 		return errors.New("`session_ids` cannot be empty")
@@ -826,7 +842,7 @@ func checkRecipients(recipients []string) error {
 		for _, earlier := range recipients[:i] {
 			a, b := strings.ToLower(earlier), strings.ToLower(recipient)
 			if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
-				return fmt.Errorf("`session_ids` names one session twice: %s and %s", strconv.Quote(earlier), strconv.Quote(recipient))
+				return fmt.Errorf("`session_ids` entries %s and %s overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix", strconv.Quote(earlier), strconv.Quote(recipient))
 			}
 		}
 	}

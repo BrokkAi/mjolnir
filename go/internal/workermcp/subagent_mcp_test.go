@@ -726,8 +726,8 @@ func TestSendMessageRejectsInvalidRecipientSelections(t *testing.T) {
 		{"neither field", `"message":"hello"`, "missing field `session_id` (or `session_ids` for several recipients)"},
 		{"empty list", `"session_ids":[],"message":"hello"`, "`session_ids` cannot be empty"},
 		{"empty entry", `"session_ids":[""],"message":"hello"`, "`session_ids` cannot contain an empty ID"},
-		{"case insensitive prefix duplicate", `"session_ids":["ABCDEF12","abcdef1234"],"message":"hello"`, "`session_ids` names one session twice: \"ABCDEF12\" and \"abcdef1234\""},
-		{"exact duplicate", `"session_ids":["ABCDEF12","ABCDEF12"],"message":"hello"`, "`session_ids` names one session twice: \"ABCDEF12\" and \"ABCDEF12\""},
+		{"case insensitive prefix duplicate", `"session_ids":["ABCDEF12","abcdef1234"],"message":"hello"`, "`session_ids` entries \"ABCDEF12\" and \"abcdef1234\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
+		{"exact duplicate", `"session_ids":["ABCDEF12","ABCDEF12"],"message":"hello"`, "`session_ids` entries \"ABCDEF12\" and \"ABCDEF12\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
