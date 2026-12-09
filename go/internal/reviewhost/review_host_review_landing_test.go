@@ -404,6 +404,7 @@ func TestRestoreReviewStatePreservesConcurrentDisjointRepoChanges(t *testing.T) 
 	onlyA := core.ReviewOverride{Finding: "only-a", Reason: "accepted"}
 	addedB := core.ReviewOverride{Finding: "added-b", Reason: "accepted"}
 	host := &HostState{
+		StartupReady: true,
 		ReviewState: map[string]*SessionReviews{
 			session: {
 				Part: core.TurnReviewState{
@@ -446,5 +447,53 @@ func TestRestoreReviewStatePreservesConcurrentDisjointRepoChanges(t *testing.T) 
 		if want := wantRepos[entry.Finding]; !slices.Equal(entry.Repositories, want) {
 			t.Fatalf("finding %q repos = %v, want %v", entry.Finding, entry.Repositories, want)
 		}
+	}
+}
+
+func TestSupervisorCheckinDuringPendingLandingOpenSurvivesRollback(t *testing.T) {
+	session := testSessionID("pending-checkin")
+	otherSession := testSessionID("other-pending-checkin")
+	headA, headB, headOther := "aaaa111", "bbbb111", "cccc111"
+	host := &HostState{
+		StartupReady: true,
+		ReviewState: map[string]*SessionReviews{
+			session: {
+				Part: core.TurnReviewState{
+					ReviewChains: map[string]core.ReviewChainState{
+						"/workspace/a": {Round: core.ReviewCheckinInterval, LastHeadCommit: &headA},
+						"/workspace/b": {Round: core.ReviewCheckinInterval - 1, LastHeadCommit: &headB},
+					},
+				},
+			},
+			otherSession: {
+				Part: core.TurnReviewState{
+					ReviewChains: map[string]core.ReviewChainState{
+						"/workspace/c": {Round: core.ReviewCheckinInterval, LastHeadCommit: &headOther},
+					},
+				},
+			},
+		},
+		PendingOpen: map[ReviewKey]*PendingOpen{},
+	}
+	undo := host.advanceLandedRoots(session, []string{"/workspace/a", "/workspace/b"})
+	otherUndo := host.advanceLandedRoots(otherSession, []string{"/workspace/c"})
+	host.PendingOpen[ReviewKey{SessionID: session, ReviewID: "r1"}] = &PendingOpen{Undo: undo}
+	host.PendingOpen[ReviewKey{SessionID: otherSession, ReviewID: "r2"}] = &PendingOpen{Undo: otherUndo}
+
+	host.dispatch(t.Context(), HostEventRecordSupervisorCheckin{SessionID: session})
+	host.restoreReviewState(session, undo)
+	host.restoreReviewState(otherSession, otherUndo)
+
+	chainA := host.ReviewState[session].Part.ReviewChains["/workspace/a"]
+	if chainA.IsArmed() || chainA.CheckedInRound != core.ReviewCheckinInterval {
+		t.Fatalf("armed chain lost supervisor check-in across rollback: %+v", chainA)
+	}
+	chainB := host.ReviewState[session].Part.ReviewChains["/workspace/b"]
+	if chainB.CheckedInRound != 0 {
+		t.Fatalf("unarmed chain should keep CheckedInRound 0, got %+v", chainB)
+	}
+	chainOther := host.ReviewState[otherSession].Part.ReviewChains["/workspace/c"]
+	if !chainOther.IsArmed() {
+		t.Fatalf("other session's armed chain should stay armed: %+v", chainOther)
 	}
 }

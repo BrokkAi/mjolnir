@@ -294,6 +294,19 @@ func (s *HostState) landedReviewRoots(sessionID string, ready Prepared) []string
 	return slices.Compact(landed)
 }
 
+// acknowledgePendingUndoCheckins mirrors a supervisor check-in onto review
+// chains provisionally removed for an in-flight open save, so rolling back on
+// save failure preserves the acknowledgement.
+func (s *HostState) acknowledgePendingUndoCheckins(sessionID string) {
+	for key, pending := range s.PendingOpen {
+		if key.SessionID != sessionID || pending.Undo == nil {
+			continue
+		}
+		state := core.TurnReviewState{ReviewChains: pending.Undo.chains}
+		state.RecordSupervisorCheckin()
+	}
+}
+
 // restoreReviewState puts back only the chains and declined-finding coverages
 // removed by advanceLandedRoots, leaving disjoint repositories' concurrent
 // changes intact.
