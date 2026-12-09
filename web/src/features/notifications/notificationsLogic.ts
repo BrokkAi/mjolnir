@@ -76,7 +76,7 @@ export function notificationsIgnored(row: SessionRow): boolean {
 }
 
 export function sessionTimestamp(row: SessionRow): number {
-  return row.last_message_at_ms ?? row.last_activity_at_ms ?? Date.parse(row.updated_at) ?? 0;
+  return row.last_activity_at_ms ?? row.last_message_at_ms ?? Date.parse(row.updated_at) ?? 0;
 }
 
 function inboxBadge(row: SessionRow): InboxBadge {

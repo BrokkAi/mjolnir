@@ -84,6 +84,8 @@ function useOperatorActivity(enabled: boolean): void {
 }
 
 const ENTRY = '[data-priority-entry]';
+/** The least of a restored entry that must stay inside the scrollport. */
+const VISIBLE_SLIVER_PX = 64;
 
 /** Where `entry` sits below the top of `main`'s visible area. */
 function offsetIn(entry: Element, main: Element): number {
@@ -113,7 +115,17 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>): void {
     const entry = target
       ? Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === target.key)
       : undefined;
-    if (target && entry) main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - target.offset);
+    if (target && entry) {
+      // The entry may be shorter than when it was left (a message or Q&A was
+      // expanded), so a saved offset can point past it. Keep a sliver in view,
+      // and when only its tail would show, land on its top instead.
+      const height = entry.getBoundingClientRect().height;
+      const sliver = Math.min(height, VISIBLE_SLIVER_PX);
+      const offset = target.offset < sliver - height
+        ? 0
+        : Math.min(target.offset, main.getBoundingClientRect().height - sliver);
+      main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - offset);
+    }
 
     const onScroll = () => {
       const state = useUiStore.getState();

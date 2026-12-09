@@ -75,6 +75,15 @@ describe('Priority feed', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Priority');
   });
 
+  it('times a fallback notification by last activity, not last message, to match the Go TUI', () => {
+    hydrate(
+      [liveRow('s1', { title: 'Ran tools then failed', attention: 'failed', last_message_at_ms: NOW - 9_000, last_activity_at_ms: NOW - 1_000 }), liveRow('s2', { title: 'Quiet' })],
+      [decision('d1', 's2', NOW - 5_000)],
+    );
+    render(<NotificationsView />);
+    expect(order()).toEqual([expect.stringContaining('Ran tools then failed'), 'Decide d1']);
+  });
+
   it('orders equal-timestamp notifications by id, not by badge, to match the Go TUI', () => {
     const rows = [
       liveRow('b', { title: 'B', attention: 'needs_input', notification_card: notification({ since_ms: NOW }) }),
@@ -257,6 +266,40 @@ describe('Priority navigation', () => {
       await screen.findByRole('group', { name: 'Priority filter' });
       // Raw pixels (150) would leave s1 at 150px; the anchor puts it back at 50px.
       expect(main.scrollTop).toBe(250);
+    } finally {
+      Object.defineProperty(Element.prototype, 'scrollTop', original);
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it('lands on the top of an entry that is shorter than when it was left', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const tops = new WeakMap<Element, number>();
+    Object.defineProperty(Element.prototype, 'scrollTop', {
+      configurable: true,
+      get() { return tops.get(this) ?? 0; },
+      set(value: number) { tops.set(this, value); },
+    });
+    // <main> at 0, 400px tall; entries 120px tall (collapsed), stacked in order.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      if (this.tagName === 'MAIN') return make(0, 400);
+      const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(this);
+      if (index < 0) return make(0, 0);
+      return make(index * 120 - (document.querySelector('main')?.scrollTop ?? 0), 120);
+    };
+    try {
+      const failure = (id: string, age: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: NOW - age });
+      hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
+      mockFetch({});
+      // Left while scrolled 500px into an expanded s1; it is collapsed now.
+      useUiStore.setState({ priorityScrollTop: 900, priorityAnchor: { key: 'notification:s1', offset: -500 } });
+      const { container } = render(<AppShell><RouteOutlet /></AppShell>);
+      await screen.findByRole('group', { name: 'Priority filter' });
+      const main = container.querySelector('main') as HTMLElement;
+      // s1 is the third entry (index 2, 240px down). Its top lands at 0, not 500px past.
+      expect(main.scrollTop).toBe(240);
     } finally {
       Object.defineProperty(Element.prototype, 'scrollTop', original);
       Element.prototype.getBoundingClientRect = originalRect;
