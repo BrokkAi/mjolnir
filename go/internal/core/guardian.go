@@ -2059,7 +2059,7 @@ func guardianVariant(data []byte, variants ...string) (string, error) {
 		return "", err
 	}
 	if !slices.Contains(variants, text) {
-		return "", fmt.Errorf("unknown variant `%s`, expected one of `%s`", text, strings.Join(variants, "`, `"))
+		return "", fmt.Errorf("unknown variant `%s`, %s", text, serdejson.Expected(variants))
 	}
 	return text, nil
 }
