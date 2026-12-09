@@ -319,6 +319,24 @@ impl Implementation {
         }
     }
 
+    /// Whether releases publish this build for a platform, named as Rust's
+    /// `std::env::consts::OS` and `ARCH` name it. The Go build is published
+    /// for Linux on x86_64 and arm64 only; the Rust build everywhere.
+    pub fn published_for(self, os: &str, arch: &str) -> bool {
+        match self {
+            Self::Rust => true,
+            Self::Go => os == "linux" && matches!(arch, "x86_64" | "aarch64"),
+        }
+    }
+
+    /// Whether this computer can run either build: only then is there a
+    /// choice of build for Settings to offer.
+    pub fn choice_available_here() -> bool {
+        [Self::Rust, Self::Go]
+            .into_iter()
+            .all(|build| build.published_for(std::env::consts::OS, std::env::consts::ARCH))
+    }
+
     /// The build the configuration at `path` asks for, read on its own so a
     /// mistake elsewhere in the file cannot stop the startup update check.
     /// A missing file asks for nothing.

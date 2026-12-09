@@ -711,13 +711,15 @@ fn release_archive_name(
             platform_archive_ext(platform)
         )),
         Implementation::Go => {
-            let arch = match platform.arch {
-                "x86_64" => "amd64",
-                "aarch64" => "arm64",
-                _ => return None,
+            if !implementation.published_for(platform.os_family, platform.arch) {
+                return None;
+            }
+            let arch = if platform.arch == "aarch64" {
+                "arm64"
+            } else {
+                "amd64"
             };
-            (platform.os_family == "linux")
-                .then(|| format!("brokk-mjolnir-go-{tag}-linux-{arch}.tar.gz"))
+            Some(format!("brokk-mjolnir-go-{tag}-linux-{arch}.tar.gz"))
         }
     }
 }
