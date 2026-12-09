@@ -1601,4 +1601,22 @@ func TestEndedAdvancesWithActivityWatermarkWhenMessagesCarryNoTimestamp(t *testi
 	if got := parse("indexed_at", indexedAt3); !got.After(indexedAt) {
 		t.Errorf("indexed_at = %v, want after the second write %v", got, indexedAt)
 	}
+
+	// A rename moves the record's UpdatedAt and the change token, so the
+	// sync re-parses, but it is not conversation activity: ended stays at
+	// the newest message.
+	renamed := record
+	renamed.UpdatedAt = "2099-01-01T00:00:00Z"
+	state.Sessions.Insert(sessionID, renamed)
+	adapter.mu.Lock()
+	adapter.sessions.records = state.Sessions
+	adapter.mu.Unlock()
+	adapterTestSync(t, connection, adapter)
+	_, ended, indexedAt4, _ := readRow("sync after a rename")
+	if got := parse("indexed_at", indexedAt4); !got.After(parse("indexed_at", indexedAt3)) {
+		t.Fatalf("indexed_at = %v, want the rename to re-index the row", got)
+	}
+	if got, want := parse("ended", ended).Unix(), stamped/1000; got != want {
+		t.Errorf("ended after a rename = %d, want the newest message %d", got, want)
+	}
 }
