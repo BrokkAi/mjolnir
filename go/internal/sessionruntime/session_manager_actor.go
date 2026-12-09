@@ -1218,7 +1218,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 		tick.err = err
 		return tick
 	}
-	tick.observedAt = time.Now()
+	tick.observedAt = actorNow()
 	if cpuDue {
 		a.nextCPURead = now.Add(10 * time.Second)
 		var result Result[*core.SessionCpuUsage]
