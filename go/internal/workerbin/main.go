@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -629,6 +631,18 @@ func Main() int {
 		}
 		return runWorker(parsed, exitRoot, owner)
 	}()
+	// The exit record is written before the runtime shuts down, and the
+	// runtime's blocking work is joined before the root is released (Rust:
+	// `record_worker_exit`, then `drop(runtime)`, then the owner's drop). A
+	// controller that sees the worker gone reads the record, and a successor
+	// may take the root once the lock is free, so no work of this worker may
+	// still run by then. Errors from the worker run itself are recorded by
+	// RunDaemonOwned before it disconnects its clients; this covers the rest,
+	// serialized through the same exit gate.
+	if owner != nil {
+		recordWorkerExit(owner, err)
+	}
+	shutdownWorkerRuntime()
 	if _, discovery := args.command.(workerCommandDiscoverConfig); discovery && err != nil {
 		// The caller reads stdout for the reason it may show; the log on
 		// stderr stays diagnostics. Discovery leaves with this reason alone,
@@ -650,12 +664,6 @@ func Main() int {
 		core.DiagnosticStderr("%s", refused)
 		return checkpoint.ExportRefusedExitCode
 	}
-	// Errors from the worker run itself are recorded by RunDaemonOwned before
-	// it disconnects its clients; this covers the rest, serialized through
-	// the same exit gate.
-	if owner != nil {
-		recordWorkerExit(owner, err)
-	}
 	// Rust drops the root's ownership as main returns, before it reports.
 	if owner != nil {
 		owner.Release()
@@ -664,6 +672,22 @@ func Main() int {
 		return reportMainError(err)
 	}
 	return 0
+}
+
+// workerAwaitGrace is how long the worker's exit waits for guarded awaits
+// (core.BlockOn calls) to return before the runtime shuts down; it is the
+// grace internal/cli gives every command (runtimeShutdownGrace).
+const workerAwaitGrace = 5 * time.Second
+
+// shutdownWorkerRuntime joins the blocking work this process started through
+// core.SpawnBlocking (Rust: dropping the Tokio runtime, which waits for it
+// without a bound) so none of it runs once the root is released. A write or
+// fsync still running would otherwise race a successor that takes the root.
+func shutdownWorkerRuntime() {
+	report := core.Shutdown(core.CurrentRuntime(), core.BlockingWorkAwait{}, workerAwaitGrace)
+	if report.AwaitsLeft > 0 {
+		slog.Warn("the worker's runtime shut down with blocking awaits still running", "awaits_left", report.AwaitsLeft)
+	}
 }
 
 // recordWorkerExit writes the worker's exit record for result, unless one
