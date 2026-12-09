@@ -802,7 +802,12 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	results := make([]any, 0, len(recipients))
 	for i, outcome := range outcomes {
 		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
-		if outcome.err != nil {
+		var notSent requestNotSentError
+		if errors.As(outcome.err, &notSent) {
+			entry = append(entry,
+				jsonvalue.Member{Key: "accepted", Value: false},
+				jsonvalue.Member{Key: "error", Value: "Mjolnir was not reached, so this message was not sent; it is safe to resend: " + outcome.err.Error()})
+		} else if outcome.err != nil {
 			// The exchange can fail after the worker delivered the message.
 			entry = append(entry, jsonvalue.Member{Key: "error", Value: "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + outcome.err.Error()})
 		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {

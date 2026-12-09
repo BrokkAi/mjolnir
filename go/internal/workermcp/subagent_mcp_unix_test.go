@@ -531,13 +531,11 @@ func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.
 }
 
 func TestSendMessageAllFailedBatchAndSingleRecipientShape(t *testing.T) {
-	// With no listener each independent exchange fails at the socket boundary.
+	// With no listener nothing is written, so every recipient may be resent.
 	socket := filepath.Join(t.TempDir(), "missing.sock")
 	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
 		`{"name":"send_message","arguments":{"session_ids":["one","two"],"message":"hello"}}`,
 		ProgressSilent(20*time.Millisecond), 100*time.Millisecond)
-	// An exchange error can follow a delivery whose reply was lost, so even
-	// an all-failed batch is not a call-level error that invites a retry.
 	if err != nil || isError {
 		t.Fatalf("a batch must not be a tool error: value=%v isError=%t err=%v", value, isError, err)
 	}
@@ -546,8 +544,38 @@ func TestSendMessageAllFailedBatchAndSingleRecipientShape(t *testing.T) {
 		t.Fatalf("unexpected all-failed result: %#v", value)
 	}
 	for _, result := range results {
-		if !strings.HasPrefix(subagentText(result, "error"), "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: ") {
-			t.Fatalf("an exchange failure must say its outcome is unknown: %#v", result)
+		if subagentValue(result, "accepted") != false ||
+			!strings.HasPrefix(subagentText(result, "error"), "Mjolnir was not reached, so this message was not sent; it is safe to resend: connect to the sub-agent socket") {
+			t.Fatalf("a connect failure must say the message was not sent: %#v", result)
+		}
+	}
+
+	// A worker that read the request and closed without a reply may have
+	// delivered it: the outcome is unknown and the batch is still not a
+	// tool error, which would invite a retry that delivers twice.
+	lost := subagentSocket(t)
+	lostListener := subagentListen(t, lost)
+	closeUnanswered := func(net.Conn, *bufio.Reader, []byte) error { return nil }
+	first, second := subagentServeOne(lostListener, closeUnanswered), subagentServeOne(lostListener, closeUnanswered)
+	value, isError, err = subagentCallWithBudget(lost, nil, core.SubagentMcpRoleParent,
+		`{"name":"send_message","arguments":{"session_ids":["one","two"],"message":"hello"}}`,
+		ProgressSilent(20*time.Millisecond), time.Second)
+	if err != nil || isError {
+		t.Fatalf("a batch must not be a tool error: value=%v isError=%t err=%v", value, isError, err)
+	}
+	for _, done := range []<-chan error{first, second} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, ok = subagentValue(value, "results").([]any)
+	if !ok || len(results) != 2 {
+		t.Fatalf("unexpected lost-reply result: %#v", value)
+	}
+	for _, result := range results {
+		if subagentHas(result, "accepted") ||
+			!strings.HasPrefix(subagentText(result, "error"), "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: ") {
+			t.Fatalf("a lost reply must say its outcome is unknown: %#v", result)
 		}
 	}
 
