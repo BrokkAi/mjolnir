@@ -4,8 +4,10 @@ package checkpoint
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -216,4 +218,62 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 	if err := rejectDirtySubmodules(SystemGit{}, project); err != nil {
 		t.Fatalf("an unregistered gitlink never blocks the checkpoint: %v", err)
 	}
+}
+
+func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file is not reported as ENOTDIR on Windows")
+	}
+	inspect := func(t *testing.T, plant func(modules string)) error {
+		t.Helper()
+		admin := t.TempDir()
+		plant(filepath.Join(admin, "modules"))
+		inspection := structuralInspection{}
+		return inspection.admin(admin, false)
+	}
+	t.Run("empty read-only file", func(t *testing.T) {
+		err := inspect(t, func(modules string) {
+			if err := os.WriteFile(modules, nil, 0o444); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err != nil {
+			t.Fatalf("an empty file at modules must be ignored: %v", err)
+		}
+	})
+	t.Run("non-empty file", func(t *testing.T) {
+		err := inspect(t, func(modules string) {
+			if err := os.WriteFile(modules, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "modules") {
+			t.Fatalf("want an error naming modules, got %v", err)
+		}
+	})
+	t.Run("symlink to an empty file", func(t *testing.T) {
+		err := inspect(t, func(modules string) {
+			target := modules + ".target"
+			if err := os.WriteFile(target, nil, 0o444); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, modules); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "modules") {
+			t.Fatalf("want an error naming modules, got %v", err)
+		}
+	})
+	t.Run("empty file at worktrees", func(t *testing.T) {
+		admin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(admin, "worktrees"), nil, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		inspection := structuralInspection{}
+		err := inspection.admin(admin, false)
+		if err == nil || !strings.Contains(err.Error(), "worktrees") {
+			t.Fatalf("want an error naming worktrees, got %v", err)
+		}
+	})
 }

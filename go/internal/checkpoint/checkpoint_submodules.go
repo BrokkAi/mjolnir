@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -757,8 +758,21 @@ func structuralEntries(path string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
+// isEmptyRegularFile is whether path itself, not what a link leads to, is a
+// regular file with no content.
+func isEmptyRegularFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() == 0
+}
+
 func (s *structuralInspection) modules(path string) error {
 	entries, err := structuralEntries(path)
+	if errors.Is(err, syscall.ENOTDIR) && isEmptyRegularFile(path) {
+		// A Linux bubblewrap sandbox materializes a missing read-only path as
+		// an empty file; it holds no submodule admin directory.
+		slog.Warn("ignoring empty regular file at Git modules path", "path", path)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

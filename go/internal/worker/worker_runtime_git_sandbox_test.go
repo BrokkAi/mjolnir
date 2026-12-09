@@ -6,11 +6,14 @@ package worker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -502,7 +505,7 @@ func TestClaudeProtectsPreservedOwnerRootsTheChildDoesNotWorkIn(t *testing.T) {
 
 	filesystem := gitSandboxClaudeSettings(t, home)["sandbox"].(map[string]any)["filesystem"].(map[string]any)
 	deny := gitSandboxClaudeDenials(t, home)
-	for _, name := range []string{"hooks", "config", "config.lock", "config.worktree", "modules"} {
+	for _, name := range []string{"hooks", "config", "config.worktree", "modules"} {
 		if protected := filepath.Join(gitDir, name); !slices.Contains(deny, protected) {
 			t.Fatalf("denyWrite %q lacks %s", deny, protected)
 		}
@@ -922,4 +925,269 @@ func TestClaudeWorktreeGrantsFollowTheWorkspaceAndNeverTouchThePersonsEntries(t 
 	if _, err := os.Stat(filepath.Join(bare, "settings.json")); !os.IsNotExist(err) {
 		t.Fatalf("settings were written for a session without grants: %v", err)
 	}
+}
+
+// gitSandboxStage stages both harnesses for gitRoots and returns Codex's
+// filesystem entries and Claude's denyWrite.
+func gitSandboxStage(t *testing.T, base string, gitRoots []string) (map[string]any, []string) {
+	t.Helper()
+	sandbox := &gitHarnessSandbox{gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
+	config := map[string]any{}
+	if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	codex := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
+	root := filepath.Join(base, "worker")
+	home := gitSandboxClaudeHome(t, root)
+	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	deny := gitSandboxClaudeDenials(t, home)
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	return codex, deny
+}
+
+func TestConfigLockCommondirAndGitdirAreProtectedOnlyWhenPresentInCodexAndClaude(t *testing.T) {
+	repositories, sibling := gitSandboxSiblingFixture(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	siblingDir := filepath.Join(gitDir, "worktrees", filepath.Base(sibling))
+	linkedDir := filepath.Join(gitDir, "worktrees/linked")
+	lock := filepath.Join(gitDir, "config.lock")
+	check := func(roots []string, paths map[string]bool) {
+		t.Helper()
+		codex, deny := gitSandboxStage(t, repositories.base, roots)
+		for path, present := range paths {
+			if got := codex[path] == "read"; got != present {
+				t.Fatalf("Codex read-only %s = %v, want %v", path, got, present)
+			}
+			if got := slices.Contains(deny, path); got != present {
+				t.Fatalf("Claude denyWrite %s = %v, want %v (%q)", path, got, present, deny)
+			}
+		}
+	}
+
+	// A clone's session protects its siblings' backlinks only when they exist.
+	check([]string{repositories.clone}, map[string]bool{
+		lock:                                   false,
+		filepath.Join(siblingDir, "commondir"): true,
+		filepath.Join(siblingDir, "gitdir"):    true,
+		filepath.Join(siblingDir, "config.worktree"): true,
+	})
+	for _, name := range []string{"commondir", "gitdir"} {
+		if err := os.Remove(filepath.Join(siblingDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{repositories.clone}, map[string]bool{
+		lock:                                   true,
+		filepath.Join(siblingDir, "commondir"): false,
+		filepath.Join(siblingDir, "gitdir"):    false,
+		filepath.Join(siblingDir, "config.worktree"): true,
+	})
+
+	// A worktree's own `commondir` is what makes it a worktree, so it is
+	// there; a submodule's Git directory has none and is checked below.
+	check([]string{repositories.worktree}, map[string]bool{filepath.Join(linkedDir, "commondir"): true})
+}
+
+func TestClaudeProtectsConfigLockOfTheDirectoriesLeadingToASubmoduleOnlyWhenPresent(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	for _, name := range []string{"libs/a", "libs/b"} {
+		source := filepath.Join(repositories.base, strings.ReplaceAll(name, "/", "-")+"-source")
+		if err := os.Mkdir(source, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		testSupportGit(source, "init", "-q", "-b", "main")
+		testSupportGit(source, "config", "user.name", "Sandbox Test")
+		testSupportGit(source, "config", "user.email", "sandbox@example.invalid")
+		testSupportGit(source, "commit", "-q", "--allow-empty", "-m", "base")
+		testSupportGit(repositories.clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, name)
+	}
+	libs := filepath.Join(gitDir, "modules/libs")
+	roots := []string{repositories.clone, filepath.Join(repositories.clone, "libs/a")}
+	_, deny := gitSandboxStage(t, repositories.base, roots)
+	if !slices.Contains(deny, filepath.Join(libs, "hooks")) || slices.Contains(deny, filepath.Join(libs, "config.lock")) {
+		t.Fatalf("denyWrite %q", deny)
+	}
+	if err := os.WriteFile(filepath.Join(libs, "config.lock"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, deny = gitSandboxStage(t, repositories.base, roots)
+	if !slices.Contains(deny, filepath.Join(libs, "config.lock")) {
+		t.Fatalf("denyWrite %q lacks the present config.lock", deny)
+	}
+	// The submodule's own Git directory is marked a worktree but has no
+	// `commondir`; nothing for it is listed.
+	if slices.Contains(deny, filepath.Join(gitDir, "modules/libs/a/commondir")) {
+		t.Fatalf("denyWrite %q lists an absent commondir", deny)
+	}
+}
+
+func gitSandboxRemoveAdminDirs(t *testing.T, gitDir string) {
+	t.Helper()
+	for _, name := range []string{"hooks", "modules"} {
+		if err := os.RemoveAll(filepath.Join(gitDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func gitSandboxExpectAdminDirs(t *testing.T, gitDir string, want fs.FileMode) {
+	t.Helper()
+	for _, name := range []string{"hooks", "modules"} {
+		info, err := os.Lstat(filepath.Join(gitDir, name))
+		if err != nil {
+			t.Fatalf("%s was not created: %v", name, err)
+		}
+		if info.Mode() != want {
+			t.Fatalf("%s mode %v, want %v", name, info.Mode(), want)
+		}
+	}
+}
+
+func gitSandboxExpectNoAdminDirs(t *testing.T, gitDir string) {
+	t.Helper()
+	for _, name := range []string{"hooks", "modules"} {
+		if _, err := os.Lstat(filepath.Join(gitDir, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s was created: %v", name, err)
+		}
+	}
+}
+
+func gitSandboxClaudeStage(t *testing.T, base string, policy core.ExecutionPolicy, sandbox *gitHarnessSandbox) error {
+	t.Helper()
+	root := filepath.Join(base, "worker")
+	home := gitSandboxClaudeHome(t, root)
+	defer os.RemoveAll(root)
+	return configureClaudeGitSandbox(root, "session", home, policy, sandbox)
+}
+
+func TestStagingCreatesMissingHooksAndModulesWithTheGitDirectorysModeUnderAUmask(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bubblewrap materializes the missing paths on Linux only")
+	}
+	old := syscall.Umask(0o022)
+	defer syscall.Umask(old)
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	if err := os.Chmod(gitDir, 0o775|fs.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	want := fs.ModeDir | fs.ModeSetgid | 0o775
+	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
+
+	gitSandboxRemoveAdminDirs(t, gitDir)
+	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	gitSandboxExpectAdminDirs(t, gitDir, want)
+
+	gitSandboxRemoveAdminDirs(t, gitDir)
+	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	gitSandboxExpectAdminDirs(t, gitDir, want)
+}
+
+func TestPreparingGitAdminDirsLeavesWhateverIsAlreadyThere(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bubblewrap materializes the missing paths on Linux only")
+	}
+	commonDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(commonDir, "existing"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	for name, link := range map[string]string{"linked": elsewhere, "dangling": filepath.Join(elsewhere, "missing")} {
+		if err := os.Symlink(link, filepath.Join(commonDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(commonDir, "empty"), nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"existing", "linked", "dangling", "empty"}
+	before := map[string]fs.FileInfo{}
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(commonDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = info
+	}
+	ensureGitAdminDirs(commonDir, names...)
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(commonDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(info, before[name]) || info.Mode() != before[name].Mode() {
+			t.Fatalf("%s changed: %v -> %v", name, before[name].Mode(), info.Mode())
+		}
+	}
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+		t.Fatalf("a link was followed: %v %v", entries, err)
+	}
+}
+
+func TestAReadOnlyGitDirectoryDoesNotFailStaging(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
+		t.Skip("needs Linux and a user the mode binds")
+	}
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	gitSandboxRemoveAdminDirs(t, gitDir)
+	if err := os.Chmod(gitDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(gitDir, 0o755)
+	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
+	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	gitSandboxExpectNoAdminDirs(t, gitDir)
+}
+
+func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bubblewrap materializes the missing paths on Linux only")
+	}
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	gitSandboxRemoveAdminDirs(t, gitDir)
+	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
+
+	policy := core.ExecutionPolicyUnconstrained
+	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", policy, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitSandboxClaudeStage(t, repositories.base, policy, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	chosen, err := core.TOMLTableFromStr("default_permissions = \":read-only\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configureCodexPermissions(chosen, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	// A session in a subdirectory of a clone outside the approved roots is
+	// not granted that clone's `.git`.
+	nested := filepath.Join(repositories.clone, "crates/foo")
+	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, &gitHarnessSandbox{
+		gitRoots:      []string{nested},
+		approvedRoots: []string{nested},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gitSandboxExpectNoAdminDirs(t, gitDir)
 }
