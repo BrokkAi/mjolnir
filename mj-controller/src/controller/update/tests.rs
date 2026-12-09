@@ -283,11 +283,18 @@ fn neither_build_selects_the_other_builds_archive() {
 
 #[test]
 fn a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build() {
+    // A Rust install whose Settings ask for Go, and a Go install asking for
+    // Rust: the rules are the same in both directions.
+    for (running, other) in [
+        (Implementation::Rust, Implementation::Go),
+        (Implementation::Go, Implementation::Rust),
+    ] {
+        switch_decisions(running, other);
+    }
+}
+
+fn switch_decisions(running: Implementation, other: Implementation) {
     let current = Version::parse("3.1.0").expect("version");
-    let other = match RUNNING_IMPLEMENTATION {
-        Implementation::Rust => Implementation::Go,
-        Implementation::Go => Implementation::Rust,
-    };
     let both = |tag: &str| {
         release(
             tag,
@@ -298,7 +305,7 @@ fn a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build() {
         )
     };
     let decide = |release: &GitHubRelease, wanted| {
-        update_from_release(release, &current, &linux_x64(), wanted).expect("decision")
+        update_from_release(release, &current, &linux_x64(), running, wanted).expect("decision")
     };
 
     // The release this build already is: switching to the other build of it
@@ -314,7 +321,7 @@ fn a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build() {
         }
         decision => panic!("expected a switch, got {decision:?}"),
     }
-    assert_eq!(decide(&both("v3.1.0"), RUNNING_IMPLEMENTATION), None);
+    assert_eq!(decide(&both("v3.1.0"), running), None);
 
     // An older release is never installed, whichever build it is.
     assert!(matches!(
@@ -322,17 +329,32 @@ fn a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build() {
         Some(AvailableUpdate::SwitchUnavailable(_))
     ));
 
-    // A newer release without the other build upgrades the running one
+    // A newer release without the Go build upgrades the running Rust build
     // meanwhile; once nothing newer is left, the notice explains the wait.
+    // Every release carries the Rust build, so its absence is a broken
+    // release, reported as an error rather than waited for.
+    if other == Implementation::Rust {
+        assert!(
+            update_from_release(
+                &release("v3.2.0", &["brokk-mjolnir-go-v3.2.0-linux-amd64.tar.gz"]),
+                &current,
+                &linux_x64(),
+                running,
+                other,
+            )
+            .is_err()
+        );
+        return;
+    }
     let running_only = |tag: &str| {
         release(
             tag,
-            &[&release_archive_name(RUNNING_IMPLEMENTATION, tag, &linux_x64()).unwrap()],
+            &[&release_archive_name(running, tag, &linux_x64()).unwrap()],
         )
     };
     match decide(&running_only("v3.2.0"), other) {
         Some(AvailableUpdate::Direct(update)) => {
-            assert_eq!(update.implementation, RUNNING_IMPLEMENTATION);
+            assert_eq!(update.implementation, running);
             assert_eq!(update.tag, "v3.2.0");
         }
         decision => panic!("expected an upgrade of the running build, got {decision:?}"),
@@ -356,6 +378,7 @@ fn release_newer_than_current_requires_checksum_asset() {
         &release,
         &Version::parse("2.4.0").expect("version"),
         &linux_x64(),
+        Implementation::Rust,
     )
     .expect_err("missing checksum should fail");
 
@@ -444,15 +467,19 @@ fn golden_mj_update_output() {
             "brokk-mjolnir-go-v2.5.0-linux-amd64.tar.gz",
         ],
     );
-    let Some(AvailableUpdate::Switch(switch)) =
-        update_from_release(&go_release, &current, &linux_x64(), Implementation::Go)
-            .expect("switch decision")
-    else {
+    let Some(AvailableUpdate::Switch(switch)) = update_from_release(
+        &go_release,
+        &current,
+        &linux_x64(),
+        Implementation::Rust,
+        Implementation::Go,
+    )
+    .expect("switch decision") else {
         panic!("expected a switch");
     };
     output.push_str(&format!(
         "=== Switch announcement (stdout) ===\n{}\n\n",
-        switch_announcement(&switch, "2.5.0")
+        switch_announcement(&switch, Implementation::Rust, "2.5.0")
     ));
     let rust_only = release(
         "v2.5.0",
@@ -477,10 +504,14 @@ fn golden_mj_update_output() {
             linux_x64(),
         ),
     ] {
-        let Some(AvailableUpdate::SwitchUnavailable(notice)) =
-            update_from_release(release, &current, &platform, Implementation::Go)
-                .expect("switch decision")
-        else {
+        let Some(AvailableUpdate::SwitchUnavailable(notice)) = update_from_release(
+            release,
+            &current,
+            &platform,
+            Implementation::Rust,
+            Implementation::Go,
+        )
+        .expect("switch decision") else {
             panic!("expected a switch notice for the {label}");
         };
         output.push_str(&format!(
@@ -489,7 +520,11 @@ fn golden_mj_update_output() {
     }
     output.push_str(&format!(
         "=== Switch notice, npm install (dashboard) ===\n{}\n\n",
-        managed_switch_notice(Implementation::Go, &InstallMethod::Npm)
+        managed_switch_notice(
+            Implementation::Rust,
+            Implementation::Go,
+            &InstallMethod::Npm
+        )
     ));
     output.pop();
     mj_core::golden::assert_golden(env!("CARGO_MANIFEST_DIR"), "mj-update-output", &output);
@@ -955,9 +990,14 @@ async fn serve_update_sources(
 async fn npm_registry_update_is_offered_when_newer() {
     let (sources, _) = serve_update_sources(vec![("/npm", r#"{"version":"9.9.9"}"#)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Npm, RUNNING_IMPLEMENTATION)
-        .await
-        .expect("update check");
+    let update = latest_update(
+        &sources,
+        &InstallMethod::Npm,
+        RUNNING_IMPLEMENTATION,
+        RUNNING_IMPLEMENTATION,
+    )
+    .await
+    .expect("update check");
 
     assert_eq!(
         update,
@@ -972,9 +1012,14 @@ async fn npm_registry_update_is_offered_when_newer() {
 async fn up_to_date_channel_offers_nothing() {
     let (sources, _) = serve_update_sources(vec![("/npm", r#"{"version":"0.0.1"}"#)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Npm, RUNNING_IMPLEMENTATION)
-        .await
-        .expect("update check");
+    let update = latest_update(
+        &sources,
+        &InstallMethod::Npm,
+        RUNNING_IMPLEMENTATION,
+        RUNNING_IMPLEMENTATION,
+    )
+    .await
+    .expect("update check");
 
     assert_eq!(update, None);
 }
@@ -984,9 +1029,14 @@ async fn homebrew_formula_update_is_offered_when_newer() {
     let formula = "class Mjolnir < Formula\n  version \"9.9.9\"\nend\n";
     let (sources, _) = serve_update_sources(vec![("/formula", formula)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Homebrew, RUNNING_IMPLEMENTATION)
-        .await
-        .expect("update check");
+    let update = latest_update(
+        &sources,
+        &InstallMethod::Homebrew,
+        RUNNING_IMPLEMENTATION,
+        RUNNING_IMPLEMENTATION,
+    )
+    .await
+    .expect("update check");
 
     assert_eq!(
         update,
@@ -1020,9 +1070,14 @@ async fn failed_channel_fetch_is_reported_as_an_error() {
     // No route matches /npm, so the stub answers 404.
     let (sources, _) = serve_update_sources(vec![("/formula", "unused")]).await;
 
-    let error = latest_update(&sources, &InstallMethod::Npm, RUNNING_IMPLEMENTATION)
-        .await
-        .expect_err("404 should fail the check");
+    let error = latest_update(
+        &sources,
+        &InstallMethod::Npm,
+        RUNNING_IMPLEMENTATION,
+        RUNNING_IMPLEMENTATION,
+    )
+    .await
+    .expect_err("404 should fail the check");
 
     assert!(format!("{error:#}").contains("404"));
 }
@@ -1042,10 +1097,15 @@ async fn direct_installs_read_the_release_endpoint() {
     );
     let (sources, _) = serve_update_sources(vec![("/release", release)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Direct, RUNNING_IMPLEMENTATION)
-        .await
-        .expect("release response")
-        .expect("newer release");
+    let update = latest_update(
+        &sources,
+        &InstallMethod::Direct,
+        Implementation::Rust,
+        Implementation::Rust,
+    )
+    .await
+    .expect("release response")
+    .expect("newer release");
 
     match update {
         AvailableUpdate::Direct(info) => {
