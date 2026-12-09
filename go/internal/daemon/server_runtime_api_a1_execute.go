@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -366,7 +367,20 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 }
 
 // The `ListAgents` arm: each worker the parent started, with its state.
-func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string) (any, error) {
+//
+// By default the listing omits children already stopped and children
+// settled into their park with nothing undelivered to them, counted in
+// the top-level `omitted`, without reading those children's turns: a
+// parent with a long history lists its living children quickly. Target
+// and limit narrow further before any per-child read. An explicit state
+// filter disables the default hiding and filters the computed entries
+// instead; include_parked shows settled parked children. Children
+// actually listed read their turns, handbacks, and mailbox deliveries
+// once, from the one snapshot childSnapshotsWithDeliveries loads.
+func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string, action core.SubagentToolActionListAgents) (any, error) {
+	if err := action.Validate(); err != nil {
+		return nil, err
+	}
 	// This request was read from the parent's queue, so the queue
 	// is known here unless the parent's actor went away since; the
 	// listing then shows the mailbox's part, and decides nothing.
@@ -376,10 +390,17 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	} else if found {
 		snapshot = &queued
 	}
-	inputs, err := a.inputProgressWithMailbox(ctx, parentSessionID, snapshot)
+	projection, hasProjection, err := a.exports.RuntimeProjection()
 	if err != nil {
 		return nil, err
 	}
+	var projectionPtr *wiretypes.RuntimeProjection
+	activeChildren := map[string]int{}
+	if hasProjection {
+		projectionPtr = &projection
+		activeChildren = liveDirectChildren(projectionPtr)
+	}
+	nowMs := uint64(max(core.EpochMillis(), 0))
 	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot)
 	if err != nil {
 		return nil, err
@@ -399,47 +420,107 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	for _, detail := range details {
 		delete(pendingSpawns, detail.Relation.RequestKey)
 	}
-	childIDs := make([]string, 0, len(details))
-	for _, detail := range details {
-		childIDs = append(childIDs, detail.Relation.ChildSessionID)
-	}
-	observed, starts, err := a.childSnapshots(ctx, childIDs)
+	messages, err := apiBlocking(ctx, "read sub-agent mailbox messages", func() ([]store.SubagentMailboxMessage, error) {
+		return store.SubagentMailboxMessages(parentSessionID)
+	})
 	if err != nil {
 		return nil, err
 	}
-	type observedChild struct {
-		summary  *core.MaterializedSessionSummary
-		progress childProgress
+	inputs := inputProgress{}
+	if snapshot != nil {
+		inputs = inputProgressFromSnapshot(snapshot)
 	}
-	summaries := make(map[string]observedChild, len(observed))
-	for _, child := range observed {
-		summaries[child.V0] = observedChild{child.V1, child.V2}
+	undelivered := map[string]bool{}
+	for _, message := range messages {
+		if !message.Accepted && message.Failure == nil {
+			undelivered[message.TargetSessionID] = true
+		}
 	}
-	nowMs := uint64(max(core.EpochMillis(), 0))
-	projection, hasProjection, err := a.exports.RuntimeProjection()
-	if err != nil {
-		return nil, err
+	// Visibility is decided here, from in-memory state alone, before
+	// any per-child store read: the record and park life the daemon
+	// already holds, plus the mailbox and queue facts above. A settled
+	// parked child with an undelivered message or a queued input stays
+	// listed: work is coming to it.
+	stateFilter := len(action.State) > 0
+	var omittedStopped, omittedParked, omittedFiltered, omittedLimit int
+	type listCandidate struct {
+		detail store.SubagentListingDetails
+		record *core.SessionRecord
 	}
-	var projectionPtr *wiretypes.RuntimeProjection
-	activeChildren := map[string]int{}
-	if hasProjection {
-		projectionPtr = &projection
-		activeChildren = liveDirectChildren(projectionPtr)
-	}
-	agents := make([]any, 0, len(details))
-	for _, detail := range details {
-		relation := &detail.Relation
+	candidates := make([]listCandidate, 0, len(details))
+	for index := range details {
+		detail := &details[index]
+		childID := detail.Relation.ChildSessionID
 		var record *core.SessionRecord
 		if hasProjection {
-			if held, found := projection.Records.Get(relation.ChildSessionID); found {
+			if held, found := projection.Records.Get(childID); found {
 				record = &held
 			}
 		}
 		if record == nil {
-			if held, found := a.exports.SessionRecord(relation.ChildSessionID); found {
+			if held, found := a.exports.SessionRecord(childID); found {
 				record = &held
 			}
 		}
+		if action.Target != nil && (record == nil || record.TargetTemplateID != *action.Target) {
+			omittedFiltered++
+			continue
+		}
+		if !stateFilter {
+			if record == nil || record.State == core.SessionStateStopped || record.State == core.SessionStateDestroyedWithDataLoss {
+				omittedStopped++
+				continue
+			}
+			if !action.IncludeParked {
+				_, life, known := a.exports.ChildParkSnapshot(childID)
+				if !known {
+					_, life = childParkView(*record, false, a.exports.CloseIsRequested(childID))
+				}
+				_, queuePending := inputs.pending[childID]
+				if life == core.ChildLifeParked && !undelivered[childID] && !queuePending {
+					omittedParked++
+					continue
+				}
+			}
+		}
+		candidates = append(candidates, listCandidate{detail: *detail, record: record})
+	}
+	if !stateFilter && action.Limit != nil && len(candidates) > *action.Limit {
+		omittedLimit += len(candidates) - *action.Limit
+		candidates = candidates[len(candidates)-*action.Limit:]
+	}
+	childIDs := make([]string, 0, len(candidates))
+	for _, cand := range candidates {
+		childIDs = append(childIDs, cand.detail.Relation.ChildSessionID)
+	}
+	var starts map[string]sessionruntime.StartStatus
+	deliveries := map[string][]store.ProjectedMailboxDelivery{}
+	type observedChild struct {
+		summary  *core.MaterializedSessionSummary
+		progress childProgress
+	}
+	summaries := map[string]observedChild{}
+	if len(candidates) > 0 {
+		observed, observedStarts, observedDeliveries, err := a.childSnapshotsWithDeliveries(ctx, childIDs)
+		if err != nil {
+			return nil, err
+		}
+		starts, deliveries = observedStarts, observedDeliveries
+		for _, child := range observed {
+			summaries[child.V0] = observedChild{child.V1, child.V2}
+		}
+	}
+	inputs.addMailboxMessages(messages, deliveries)
+	type preparedChild struct {
+		detail   store.SubagentListingDetails
+		record   *core.SessionRecord
+		progress childProgress
+		state    string
+		output   *string
+	}
+	prepared := make([]preparedChild, 0, len(candidates))
+	for _, cand := range candidates {
+		childID := cand.detail.Relation.ChildSessionID
 		// This listing reports state; the mailbox carries reports.
 		unknown := childProgress{
 			reportView: childReportSelectionUnloaded{},
@@ -448,15 +529,33 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		var summary *core.MaterializedSessionSummary
 		progress := &unknown
-		if observedChild, found := summaries[relation.ChildSessionID]; found {
+		if observedChild, found := summaries[childID]; found {
 			summary, progress = observedChild.summary, &observedChild.progress
 		}
-		state, output, finished := subagentStatus(record, summary, starts[relation.ChildSessionID], nil, a.exports.CloseIsRequested(relation.ChildSessionID), progress)
-		state, output, _ = inputs.Status(relation.ChildSessionID, record, struct {
+		state, output, finished := subagentStatus(cand.record, summary, starts[childID], nil, a.exports.CloseIsRequested(childID), progress)
+		state, output, _ = inputs.Status(childID, cand.record, struct {
 			V0 string
 			V1 *string
 			V2 bool
 		}{state, output, finished})
+		if stateFilter && !slices.Contains(action.State, state) {
+			omittedFiltered++
+			continue
+		}
+		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.record, progress: *progress, state: state, output: output})
+	}
+	if stateFilter && action.Limit != nil && len(prepared) > *action.Limit {
+		omittedLimit += len(prepared) - *action.Limit
+		prepared = prepared[len(prepared)-*action.Limit:]
+	}
+	agents := make([]any, 0, len(prepared))
+	for index := range prepared {
+		item := &prepared[index]
+		detail := &item.detail
+		relation := &detail.Relation
+		record := item.record
+		progress := &item.progress
+		state, output := item.state, item.output
 		name := liveChildName(record, relation.TaskName)
 		var target any
 		profileID := relation.ProfileID
@@ -476,6 +575,10 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			{Key: "state", Value: state},
 			{Key: "active_children", Value: int64(activeChildren[relation.ChildSessionID])},
 		}
+		if record != nil {
+			entry.Set("title", record.ListedTitle())
+			entry.Set("worktree", listedWorktree(record))
+		}
 		if relation.Orchestrator && hasProjection && progress.ReportDir != nil {
 			if owner, found := projection.EnvironmentOwners.Get(relation.ChildSessionID); found && owner == relation.ChildSessionID {
 				entry.Set("report_dir", *progress.ReportDir)
@@ -485,7 +588,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if record != nil {
 			currentProfile = &record.LastProfile
 		}
-		selection := liveAgentSelection(projectionPtr, &detail, currentProfile)
+		selection := liveAgentSelection(projectionPtr, detail, currentProfile)
 		entry.Set("model", selection.Model)
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
@@ -518,9 +621,52 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if progress.Answer != nil && progress.Answer.WorkFacts != nil {
 			entry.Set("facts", workFactsEntry(progress.Answer.WorkFacts, nowMs))
 		}
+		if head, found := listedHead(progress); found {
+			entry.Set("head", head)
+		}
+		var materialized *wiretypes.RuntimeMaterializedSession
+		if hasProjection {
+			if view := projection.Sessions.GetShared(relation.ChildSessionID); view != nil && view.Materialized != nil {
+				materialized = view.Materialized.Get()
+			}
+		}
+		var lastActivity any
+		if materialized != nil && materialized.LastActivityAtMs != nil {
+			lastActivity = *materialized.LastActivityAtMs
+		} else if progress.Answer != nil && progress.Answer.CompletedAtMs > 0 {
+			lastActivity = progress.Answer.CompletedAtMs
+		}
+		entry.Set("last_activity_at_ms", lastActivity)
+		if materialized != nil {
+			entry.Set("queued_messages", int64(len(materialized.QueuedPrompts)))
+		}
 		agents = append(agents, *entry)
 	}
-	listing := &jsonvalue.Object{{Key: "agents", Value: agents}}
+	listing := &jsonvalue.Object{
+		{Key: "agents", Value: agents},
+		{Key: "as_of_ms", Value: nowMs},
+	}
+	var revision any
+	if hasProjection {
+		revision = projection.Revision
+	}
+	listing.Set("projection_revision", revision)
+	if omittedStopped+omittedParked+omittedFiltered+omittedLimit > 0 {
+		omitted := &jsonvalue.Object{}
+		if omittedStopped > 0 {
+			omitted.Set("stopped", int64(omittedStopped))
+		}
+		if omittedParked > 0 {
+			omitted.Set("parked", int64(omittedParked))
+		}
+		if omittedFiltered > 0 {
+			omitted.Set("filtered", int64(omittedFiltered))
+		}
+		if omittedLimit > 0 {
+			omitted.Set("limit", int64(omittedLimit))
+		}
+		listing.Set("omitted", *omitted)
+	}
 	if !inputs.QueueKnown() {
 		listing.Set("queue_status", "unavailable")
 	}
@@ -533,6 +679,50 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		listing.Set("pending_spawns", values)
 	}
 	return *listing, nil
+}
+
+// The `worktree` object of a list_agents entry: where the child's work
+// lives and, for a managed worktree, the branch it owns. Read from the
+// session record alone, so listing never resolves a layout per child.
+func listedWorktree(record *core.SessionRecord) any {
+	root := ""
+	var branch *string
+	if managed := record.ManagedWorktree; managed != nil {
+		if dir, ok := managed.CheckoutDirectory(); ok {
+			root = dir
+		} else {
+			root = managed.WorktreeRoot
+		}
+		branch = &managed.Branch
+	} else if record.ProjectDirectory != nil {
+		root = *record.ProjectDirectory
+	} else {
+		root = core.ContainerWorkspaceRoot(record.ContainerWorkspace)
+	}
+	return jsonvalue.Object{
+		{Key: "root", Value: root},
+		{Key: "branch", Value: optionalValue(branch)},
+	}
+}
+
+// The `head` object of a list_agents entry: the commit and branch the
+// child's worker observed in the worktree when its last turn ended,
+// structured where `facts` renders the same observation as lines (and
+// only a short sha). Omitted when no observation was recorded.
+func listedHead(progress *childProgress) (any, bool) {
+	if progress.Answer == nil || progress.Answer.WorkFacts == nil {
+		return nil, false
+	}
+	facts := progress.Answer.WorkFacts
+	worktree := facts.Worktree.Known()
+	if worktree == nil || worktree.Head == nil {
+		return nil, false
+	}
+	return jsonvalue.Object{
+		{Key: "sha", Value: worktree.Head.Sha},
+		{Key: "branch", Value: optionalValue(worktree.Branch)},
+		{Key: "observed_at_ms", Value: facts.ObservedAtMs},
+	}, true
 }
 
 // The `Handback` arm: record the report a child hands to its parent.

@@ -34,7 +34,8 @@ func TestAFailedTurnSaysTheChildIsStillUsableButAnErroredChildDoesNot(t *testing
 	backend, exports := activeReportBackend(nil)
 	list := func() map[string]any {
 		t.Helper()
-		answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "observe", Action: core.SubagentToolActionListAgents{}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		// The finished child is settled parked, which the default listing omits.
+		answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "observe", Action: core.SubagentToolActionListAgents{IncludeParked: true}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 		if answer.IsError {
 			t.Fatal(answer.Message)
 		}
@@ -137,7 +138,8 @@ func finishReportFixture(t *testing.T, facts *core.WorkFacts, completed bool) (*
 		}
 		report = body.Report
 	}
-	answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "observe", Action: core.SubagentToolActionListAgents{}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	// The finished child is settled parked, which the default listing omits.
+	answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "observe", Action: core.SubagentToolActionListAgents{IncludeParked: true}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if answer.IsError {
 		t.Fatal(answer.Message)
 	}

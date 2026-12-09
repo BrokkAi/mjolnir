@@ -1392,8 +1392,9 @@ type queueState struct {
 	// fallback race once. Not serialized.
 	liveWaiters map[string]int
 	// claimedRequests are requests the daemon claimed before executing
-	// them. A claimed request is never withdrawn: its outcome may already
-	// have happened.
+	// them. A claimed mutating request is never withdrawn: its outcome may
+	// already have happened. A claimed side-effect-free request is
+	// withdrawn like an unclaimed one (see answerUnavailable).
 	claimedRequests map[string]struct{}
 	// answeredWithoutAck are requests already answered to the MCP caller
 	// without an acknowledgement being required. Completion transfers them
@@ -1499,8 +1500,9 @@ type unavailableReplyPeerAccepted struct{}
 func (unavailableReplyPeerSendInFlight) isUnavailableReply() {}
 func (unavailableReplyPeerAccepted) isUnavailableReply()     {}
 
-// unavailableReplyWithdrawn: no daemon could have executed the request; it
-// was removed from the queue.
+// unavailableReplyWithdrawn: the request was removed from the queue
+// without risking a lost side effect: never claimed, or claimed but
+// side-effect-free.
 type unavailableReplyWithdrawn struct{ seconds uint64 }
 
 // unavailableReplyOutcomeUnknown: the daemon claimed the request before it
@@ -3089,14 +3091,55 @@ func (e *SubagentEndpoint) requestKnown(requestID string) bool {
 	return queued || completed
 }
 
+// subagentActionHasNoSideEffect reports whether executing the action
+// cannot change durable state, so even a claimed request can be withdrawn
+// and retried when the daemon stops collecting. MutatesChildState is not
+// this predicate: decision cards and handback record durable state
+// without mutating a child session. Fetch stores its copy over the same
+// destination, so retrying it only re-reads the source. The remaining
+// safe actions are reads or always-error legacy actions.
+func subagentActionHasNoSideEffect(action core.SubagentToolAction) bool {
+	switch action.(type) {
+	case core.SubagentToolActionFetch,
+		core.SubagentToolActionListProfiles,
+		core.SubagentToolActionListGithubSubscriptions,
+		core.SubagentToolActionListAgents,
+		core.SubagentToolActionListTargets,
+		core.SubagentToolActionLegacyWaitAgents,
+		core.SubagentToolActionLegacyAwaitChildren,
+		core.SubagentToolActionLegacyInterruptAgent:
+		return true
+	case core.SubagentToolActionSubscribeGithub,
+		core.SubagentToolActionUnsubscribeGithub,
+		core.SubagentToolActionRequestReview,
+		core.SubagentToolActionAskOracle,
+		core.SubagentToolActionOverrideReview,
+		core.SubagentToolActionSetReviewBaseline,
+		core.SubagentToolActionSpawn,
+		core.SubagentToolActionSpawnOrchestrator,
+		core.SubagentToolActionSendInput,
+		core.SubagentToolActionSendMessage,
+		core.SubagentToolActionCloseAgent,
+		core.SubagentToolActionHandback,
+		core.SubagentToolActionProposeDecision,
+		core.SubagentToolActionAppendDecisionContext,
+		core.SubagentToolActionWithdrawDecision:
+		return false
+	}
+	panic(fmt.Sprintf("unknown sub-agent tool action %T", action))
+}
+
 // answerUnavailable decides once, under the queue lock, who answers a
 // caller whose daemon stopped collecting requests.
 //
 // A completed request is returned as a normal result. An unclaimed request
 // is withdrawn atomically, because no side effect can have run. A claimed
-// request is answered as outcome-unknown and kept: the daemon may still
-// execute it, so its later completion must be able to retire the caller's
-// receipt without another acknowledgement.
+// mutating request is answered as outcome-unknown and kept: the daemon may
+// still execute it, so its later completion must be able to retire the
+// caller's receipt without another acknowledgement. A claimed
+// side-effect-free request is withdrawn instead: retrying it cannot repeat
+// a side effect, and answeredWithoutAck receipts its late completion if a
+// stopped daemon had collected it.
 func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *DaemonPresence) (unavailableReply, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
@@ -3135,7 +3178,15 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	_, claimed := state.claimedRequests[requestID]
 	_, answered := state.answeredWithoutAck[requestID]
 	_, deliveryUnconfirmed := state.peerDeliveryUnconfirmed[requestID]
-	if claimed || answered || deliveryUnconfirmed {
+	// A claimed side-effect-free request has no outcome to lose: withdraw
+	// it like an unclaimed one instead of answering outcome-unknown. The
+	// tombstone below receipts a late completion from a daemon that
+	// collected it before stopping, so it neither leaks into the
+	// conversation nor holds an admission slot.
+	queuedRequest, queued := state.requests[requestID]
+	claimedSideEffectFree := queued && subagentActionHasNoSideEffect(queuedRequest.Action) &&
+		(claimed || answered || deliveryUnconfirmed)
+	if (claimed || answered || deliveryUnconfirmed) && !claimedSideEffectFree {
 		if !answered {
 			next := state.clone()
 			next.answeredWithoutAck[requestID] = struct{}{}
@@ -3152,6 +3203,10 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	next := state.clone()
 	_, removed := next.requests[requestID]
 	delete(next.requests, requestID)
+	if claimedSideEffectFree {
+		delete(next.claimedRequests, requestID)
+		next.answeredWithoutAck[requestID] = struct{}{}
+	}
 	removeUnconfirmedSend(&next, requestID)
 	_, removedRoute := next.peerMailboxRoutedRequests[requestID]
 	delete(next.peerMailboxRoutedRequests, requestID)
@@ -3160,7 +3215,7 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	delete(next.peerDeliveryUnconfirmed, requestID)
 	_, removedReview := next.pendingLocalReviewRequests[requestID]
 	delete(next.pendingLocalReviewRequests, requestID)
-	if removed || removedRoute || removedUnconfirmed || removedReview ||
+	if removed || claimedSideEffectFree || removedRoute || removedUnconfirmed || removedReview ||
 		!core.ValueEqual(next.unconfirmedSendOrder, state.unconfirmedSendOrder) {
 		if err := e.persist(&next); err != nil {
 			return nil, err
@@ -3168,7 +3223,12 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 		*state = next
 	}
 	e.completed.SendReplace(struct{}{})
-	presence.armBlockedTool(tool, true, false)
+	// A claimed side-effect-free withdrawal arms no return notice: its
+	// caller already holds a retryable answer, and nothing later surfaces
+	// for the request.
+	if !claimedSideEffectFree {
+		presence.armBlockedTool(tool, true, false)
+	}
 	return unavailableReplyWithdrawn{seconds: seconds}, nil
 }
 

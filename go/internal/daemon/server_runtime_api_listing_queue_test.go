@@ -16,12 +16,20 @@ func TestListingCorrelatesSpawnRequestsAndSurvivesAnUnavailableQueue(t *testing.
 	}
 	storeParentAndChild(t, "other-child")
 	spawn := core.SubagentToolRequest{RequestID: "request-new-child", CreatedAtMs: 1, Action: core.SubagentToolActionSpawnOrchestrator{TaskName: "audit deps", Instructions: "work"}}
-	list := core.SubagentToolRequest{RequestID: "fresh-list", CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}}
+	// The fixture children are settled parked, which the default listing omits.
+	list := core.SubagentToolRequest{RequestID: "fresh-list", CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{IncludeParked: true}}
 	backendFor := func(queueError *string) *ApiBackend {
 		view := continuationTestView("parent-1", false)
 		view.Snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{spawn})
 		view.Snapshot.SubagentQueueError = queueError
-		backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: "parent-1", view: view}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateParked, nil, false))
+		exports := newParkingTestExports(core.SessionStateParked, nil, false)
+		// The daemon's records cover every stored child, not only child-1.
+		for _, id := range []string{"other-child", "new-child"} {
+			if record, err := store.ReadDurableSessionRecord(id); err == nil && record != nil {
+				exports.records[id] = *record
+			}
+		}
+		backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: "parent-1", view: view}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
 		return &backend
 	}
 	observe := func(backend *ApiBackend) map[string]any {

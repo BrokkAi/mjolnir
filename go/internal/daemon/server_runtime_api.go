@@ -1451,7 +1451,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		}
 		return listTargets(&projection, parentSessionID, core.EpochSeconds())
 	case core.SubagentToolActionListAgents:
-		return a.executeListAgents(ctx, parentSessionID)
+		return a.executeListAgents(ctx, parentSessionID, action)
 	case core.SubagentToolActionSendInput:
 		if err := a.requireOwnedChild(ctx, parentSessionID, action.ChildSessionID); err != nil {
 			return nil, err
@@ -1616,6 +1616,19 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 	V1 *core.MaterializedSessionSummary
 	V2 childProgress
 }, map[string]sessionruntime.StartStatus, error) {
+	summaries, starts, _, err := a.childSnapshotsWithDeliveries(ctx, ids)
+	return summaries, starts, err
+}
+
+// childSnapshotsWithDeliveries is childSnapshots plus each child's
+// projected mailbox deliveries, from the same store snapshot that
+// supplied the turns and handbacks, so a caller that needs both reads
+// each child's turns at most once.
+func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []string) ([]struct {
+	V0 string
+	V1 *core.MaterializedSessionSummary
+	V2 childProgress
+}, map[string]sessionruntime.StartStatus, map[string][]store.ProjectedMailboxDelivery, error) {
 	// The worker owns whether the processes a finished turn left are still
 	// alive, so each child's liveness is read before its report is judged.
 	observations := make([]childObservation, 0, len(ids))
@@ -1630,7 +1643,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 		if active {
 			handle, found, err := a.sessionHandleOf(ctx, id)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if found {
 				held := handle.View()
@@ -1645,7 +1658,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			operational = &held
 		}
 		if err := syncChildHandbacksFromView(ctx, id, operational); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		observations = append(observations, childObservation{record: record, life: life, active: active, view: view})
 	}
@@ -1663,6 +1676,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 		V1 *core.MaterializedSessionSummary
 		V2 childProgress
 	}
+	deliveries := make(map[string][]store.ProjectedMailboxDelivery, len(ids))
 	summarize := func(snapshots map[string]store.ChildProgressSnapshot) ([]childSummary, error) {
 		summaries := make([]childSummary, 0, len(ids))
 		for _, id := range ids {
@@ -1670,6 +1684,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			if !found {
 				return nil, fmt.Errorf("missing child snapshot for %s", id)
 			}
+			deliveries[id] = snapshot.MailboxDeliveries
 			var summary *core.MaterializedSessionSummary
 			if snapshot.TurnState != nil {
 				synthesized := synthesizedChildSummary(id, snapshot.TurnState.Execution)
@@ -1684,14 +1699,14 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 	}
 	committed, err := store.WriterCommittedState()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if committed != nil {
 		starts := map[string]sessionruntime.StartStatus{}
 		for _, id := range ids {
 			_, status, err := startupContext(committed.StartupGroups.GetShared(id))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if status != nil {
 				starts[id] = status
@@ -1701,16 +1716,16 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			return store.LoadChildProgressSnapshots(ids)
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		summaries, err := summarize(snapshots)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return summaries, starts, nil
+		return summaries, starts, deliveries, nil
 	}
 	// An offline backend has no writer publication to observe; one store
 	// snapshot supplies the turn, report, and delivery facts together.
@@ -1718,26 +1733,26 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 		return store.LoadChildProgressSnapshots(ids)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	summaries, err := summarize(snapshots)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	starts := map[string]sessionruntime.StartStatus{}
 	for _, id := range ids {
 		status, err := a.StartStatus(ctx, id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if status != nil {
 			starts[id] = status
 		}
 	}
 	if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return summaries, starts, nil
+	return summaries, starts, deliveries, nil
 }
 
 // What the child's worker says about the processes its last turn left.

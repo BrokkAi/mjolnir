@@ -483,6 +483,18 @@ func (a *listTargetsArgs) UnmarshalJSON(data []byte) error {
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
+type listAgentsArgs struct {
+	State         []string `json:"state" serde:"default"`
+	Target        *string  `json:"target" serde:"default"`
+	IncludeParked bool     `json:"include_parked" serde:"default"`
+	Limit         *int     `json:"limit" serde:"default"`
+}
+
+func (a *listAgentsArgs) UnmarshalJSON(data []byte) error {
+	type plain listAgentsArgs
+	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
+}
+
 type childArgs struct {
 	ChildSessionID string `json:"child_session_id"`
 }
@@ -648,7 +660,18 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		}
 		action = core.SubagentToolActionAskOracle{Message: args.Message}
 	case "list_agents":
-		action = core.SubagentToolActionListAgents{}
+		var args listAgentsArgs
+		if trimmed := bytes.TrimSpace(arguments); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			if err := json.Unmarshal(arguments, &args); err != nil {
+				return nil, false, err
+			}
+		}
+		action = core.SubagentToolActionListAgents{
+			State:         args.State,
+			Target:        args.Target,
+			IncludeParked: args.IncludeParked,
+			Limit:         args.Limit,
+		}
 	case "list_targets":
 		if !bytes.Equal(bytes.TrimSpace(arguments), []byte("null")) {
 			var args listTargetsArgs
@@ -893,8 +916,17 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_agents":
 			definition = readOnly(tool(
 				"list_agents",
-				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
-				subagentObject("type", "object", "additionalProperties", false),
+				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children and settled parked children with nothing undelivered to them are omitted and counted in `omitted`; pass include_parked true to list parked children, or a `state` filter (for example state [\"stopped\"]) to list closed ones. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
+				subagentObject(
+					"type", "object",
+					"properties", subagentObject(
+						"state", subagentObject("type", "array", "items", subagentObject("type", "string", "enum", stringsAsAny(core.SubagentListAgentStates))),
+						"target", subagentObject("type", "string"),
+						"include_parked", subagentObject("type", "boolean"),
+						"limit", subagentObject("type", "integer", "minimum", 1),
+					),
+					"additionalProperties", false,
+				),
 			))
 		case "list_targets":
 			definition = readOnly(tool(
@@ -1389,4 +1421,13 @@ func subagentPathComponents(path string) []string {
 		components = append(components, part)
 	}
 	return components
+}
+
+// stringsAsAny is values as the []any a JSON schema member holds.
+func stringsAsAny(values []string) []any {
+	held := make([]any, 0, len(values))
+	for _, value := range values {
+		held = append(held, value)
+	}
+	return held
 }

@@ -2453,14 +2453,14 @@ func TestDaemonPresenceKeepsWaitingWhenAPollReconnectsBeforeWithdrawal(t *testin
 	}
 }
 
-// A claimed request survives a worker restart, is never withdrawn, and its
-// outcome-unknown answer transfers the caller receipt so the reply retires
-// once the daemon acknowledges it.
+// A claimed mutating request survives a worker restart, is never
+// withdrawn, and its outcome-unknown answer transfers the caller receipt
+// so the reply retires once the daemon acknowledges it.
 func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *testing.T) {
 	directory := t.TempDir()
 	endpoint, err := SubagentEndpointOpen(directory)
 	subagentsMust(t, err)
-	_, err = endpoint.enqueue(subagentsTestRequest("claimed"))
+	_, err = endpoint.enqueue(subagentsSpawnRequest("claimed"))
 	subagentsMust(t, err)
 	claims, err := endpoint.claimRequests([]string{"claimed"})
 	subagentsMust(t, err)
@@ -2482,7 +2482,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	endpoint.presence = presence
 	clock.advance(45 * time.Second)
 
-	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed"))
+	served, client := subagentsStartCall(t, endpoint, subagentsSpawnRequest("claimed"))
 	reply := subagentsReadReply(t, client, clock)
 	subagentsJoin(t, served)
 	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
@@ -2510,7 +2510,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if len(notice.BlockedTools) != 0 {
 		t.Fatalf("blocked tools = %q", notice.BlockedTools)
 	}
-	if !slices.Equal(notice.UnknownOutcomeTools, []string{"list_agents"}) {
+	if !slices.Equal(notice.UnknownOutcomeTools, []string{"spawn_worker"}) {
 		t.Fatalf("unknown-outcome tools = %q", notice.UnknownOutcomeTools)
 	}
 	if !notice.NeedsSubagentQueue {
@@ -2551,12 +2551,108 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if !ok {
 		t.Fatal("the return wake is plain text")
 	}
-	if !strings.Contains(plain.Text, "list_agents") || !strings.Contains(plain.Text, "outcome is unknown") {
+	if !strings.Contains(plain.Text, "spawn_worker") || !strings.Contains(plain.Text, "outcome is unknown") {
 		t.Fatal(plain.Text)
 	}
 	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
 	if subagentsWoken(wake) {
 		t.Fatal("a second drain pokes nothing")
+	}
+}
+
+// A claimed list_agents call gets the retryable daemon-unavailable answer
+// once the grace expires: withdrawing it cannot lose a side effect. Its
+// late completion receipts and retires without a return notice, and the
+// next call is not blocked.
+func TestDaemonPresenceWithdrawsAClaimedListAgents(t *testing.T) {
+	directory := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	_, err = endpoint.enqueue(subagentsTestRequest("claimed-list"))
+	subagentsMust(t, err)
+	claims, err := endpoint.claimRequests([]string{"claimed-list"})
+	subagentsMust(t, err)
+	if !slices.Equal(claims.claimed, []string{"claimed-list"}) {
+		t.Fatalf("%+v", claims)
+	}
+	endpoint, err = SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	relay := subagentsTestRelay(t, directory)
+	endpoint.relay = relay
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint.presence = presence
+	clock.advance(45 * time.Second)
+
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed-list"))
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" || payload["accepted"] != false ||
+		payload["tool"] != "list_agents" || payload["claimed"] != nil {
+		t.Fatalf("%v", payload)
+	}
+	queued, _ := endpoint.snapshot()
+	if slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "claimed-list" }) {
+		t.Fatal("a claimed list_agents is withdrawn like an unclaimed request")
+	}
+	endpoint.state.mu.Lock()
+	_, claimed := endpoint.state.state.claimedRequests["claimed-list"]
+	_, answered := endpoint.state.state.answeredWithoutAck["claimed-list"]
+	endpoint.state.mu.Unlock()
+	if claimed || !answered {
+		t.Fatalf("claimed %v, answered-tombstone %v", claimed, answered)
+	}
+	if noticeExists(filepath.Join(directory, DaemonReturnNoticeFile)) {
+		t.Fatal("a claimed list_agents withdrawal arms no return notice")
+	}
+
+	// A daemon that collected the request before stopping posts its result
+	// late: no waiter receives it, and its receipt transfers so it retires
+	// on the daemon acknowledgement instead of holding an admission slot.
+	delivered, err := endpoint.Complete(subagentsTestDone("claimed-list"))
+	subagentsMust(t, err)
+	if delivered {
+		t.Fatal("the late result has no waiter to leak into")
+	}
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed-list"}, false))
+	if _, err := os.Stat(endpoint.resultPath("claimed-list")); err == nil {
+		t.Fatal("the late reply retires once both acknowledgements are present")
+	}
+	endpoint.state.mu.Lock()
+	_, acknowledged := endpoint.state.state.callerAcknowledged["claimed-list"]
+	_, stillAnswered := endpoint.state.state.answeredWithoutAck["claimed-list"]
+	_, stillClaimed := endpoint.state.state.claimedRequests["claimed-list"]
+	endpoint.state.mu.Unlock()
+	if !acknowledged || stillAnswered || stillClaimed {
+		t.Fatalf("acknowledged %v, answered %v, claimed %v", acknowledged, stillAnswered, stillClaimed)
+	}
+
+	wake := newDispatchWakeChannel()
+	reconnected := presence.connect()
+	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
+	if subagentsWoken(wake) {
+		t.Fatal("no return wake surfaces for the withdrawn list_agents")
+	}
+	if returned := subagentsReturnedEvents(relay); len(returned) != 0 {
+		t.Fatalf("returned wakes = %d", len(returned))
+	}
+
+	// The next call is admitted and completes normally.
+	served, client = subagentsStartCall(t, endpoint, subagentsTestRequest("next-list"))
+	subagentsWaitQueued(endpoint, "next-list")
+	_, err = endpoint.Complete(subagentsTestDone("next-list"))
+	subagentsMust(t, err)
+	reply = subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if subagentsGet(reply, "result", "request_id") != "next-list" {
+		t.Fatalf("%v", reply)
+	}
+	if returned := subagentsReturnedEvents(relay); len(returned) != 0 {
+		t.Fatalf("returned wakes = %d", len(returned))
 	}
 }
 

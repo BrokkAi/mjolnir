@@ -735,7 +735,18 @@ type SubagentToolActionSpawnOrchestrator struct {
 	NoGithubCredentials bool      `json:"no_github_credentials" serde:"default"`
 }
 
-type SubagentToolActionListAgents struct{}
+// SubagentToolActionListAgents lists a parent's children, optionally
+// filtered. The zero value is the historical unit form: it marshals
+// without a params member, exactly as before these fields existed, so a
+// daemon that takes list_agents as a unit variant still accepts it. The
+// decoder accepts the unit form, an explicit null params, and a params
+// object with any subset of these fields.
+type SubagentToolActionListAgents struct {
+	State         []string `json:"state,omitempty" serde:"default"`
+	Target        *string  `json:"target,omitempty" serde:"default"`
+	IncludeParked bool     `json:"include_parked,omitempty" serde:"default"`
+	Limit         *int     `json:"limit,omitempty" serde:"default"`
+}
 
 type SubagentToolActionListTargets struct{}
 
@@ -968,8 +979,35 @@ func (a SubagentToolActionSpawnOrchestrator) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalAdjacent("action", "spawn_orchestrator", "params", v)
 }
 
-func (SubagentToolActionListAgents) MarshalJSON() ([]byte, error) {
-	return transcriptMarshalAdjacent("action", "list_agents", "params", nil)
+// SubagentListAgentStates are the entry `state` values list_agents
+// emits: SubagentStatusFor's states plus the failure states FailedTurn
+// and the login verdicts produce. A list_agents state filter accepts
+// exactly these names.
+var SubagentListAgentStates = []string{
+	"preparing", "running", "completed", "failed", "interrupted",
+	"error", "lost", "stopping", "stopped",
+}
+
+// Validate checks a list_agents filter's values: every state name must
+// be one list_agents emits, and a limit, when given, at least 1.
+func (a SubagentToolActionListAgents) Validate() error {
+	for _, state := range a.State {
+		if !slices.Contains(SubagentListAgentStates, state) {
+			return fmt.Errorf("unknown list_agents state %q; allowed states are: %s", state, strings.Join(SubagentListAgentStates, ", "))
+		}
+	}
+	if a.Limit != nil && *a.Limit < 1 {
+		return fmt.Errorf("list_agents limit must be at least 1, got %d", *a.Limit)
+	}
+	return nil
+}
+
+func (a SubagentToolActionListAgents) MarshalJSON() ([]byte, error) {
+	if len(a.State) == 0 && a.Target == nil && !a.IncludeParked && a.Limit == nil {
+		return transcriptMarshalAdjacent("action", "list_agents", "params", nil)
+	}
+	type plain SubagentToolActionListAgents
+	return transcriptMarshalAdjacent("action", "list_agents", "params", plain(a))
 }
 
 func (SubagentToolActionListTargets) MarshalJSON() ([]byte, error) {
@@ -1146,7 +1184,13 @@ func DecodeSubagentToolAction(data []byte) (SubagentToolAction, error) {
 		err = transcriptStrictDecode(params, &v, true)
 		return SubagentToolActionSpawnOrchestrator(v), err
 	case "list_agents":
-		return unit(SubagentToolActionListAgents{}, "ListAgents")
+		if string(params) == "null" {
+			return SubagentToolActionListAgents{}, nil
+		}
+		type plain SubagentToolActionListAgents
+		var v plain
+		err = transcriptStrictDecode(params, &v, true)
+		return SubagentToolActionListAgents(v), err
 	case "list_targets":
 		return unit(SubagentToolActionListTargets{}, "ListTargets")
 	case "send_input":
