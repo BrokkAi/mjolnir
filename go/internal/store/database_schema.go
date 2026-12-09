@@ -5642,7 +5642,7 @@ PRAGMA user_version=171;`); err != nil {
 			_, err = tx.Exec(fmt.Sprintf(`
 CREATE TABLE decision_cards (
  decision_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
- status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved_at_ms INTEGER,
+ status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved_at_ms INTEGER, proposed_away_period INTEGER,
  response_kind TEXT NOT NULL DEFAULT '', chosen_option_id TEXT NOT NULL DEFAULT '', response_note TEXT NOT NULL DEFAULT '',
  headline TEXT NOT NULL, recommendation TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
  options_json TEXT NOT NULL, evidence_json TEXT NOT NULL DEFAULT '[]', context_qa_json TEXT NOT NULL DEFAULT '[]');

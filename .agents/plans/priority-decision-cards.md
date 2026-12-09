@@ -35,7 +35,8 @@ To see Slice 1 working end-to-end after implementation, start an isolated Go Mjo
 - [x] (2026-12-08 23:44Z) Milestone 4: Rendered Decision Cards above unchanged notifications in Go TUI `NotificationsPane` (`37/37` `TZ=UTC` goldens incl. new `decision-cards.txt`, full `tui` + `cli` suites) and React Web `NotificationsView` (`258` Vitest tests, `typecheck`, `vite build`, `go/scripts/sync-assets.sh`, `7/7` `tests/e2e/web` unit, `30/30` Playwright deterministic, `fmacheck`, `go-dev vet ./internal/...`, and `./go/scripts/build.sh` passed).
 - [x] (2026-12-09 05:54Z) Isolated real-harness end-to-end verification passed against `./go/bin/mj` + `./go/bin/mj-worker` with Claude Opus 5.5 on both post-idle wake (`#1761`) and mid-turn + `append_decision_context` delivery; isolated instance and `/tmp/mj-decisions-e2e` cleaned up.
 - [x] (2026-12-09 06:08Z) Before-push Review Round 1: overrode two out-of-scope findings (Round-3 reviewhost cards `#1890`; Priority primary view `#1891`) and fixed all four legitimate findings (`Alt+1`–`Alt+9` / `Alt+q 1–9` shortcuts so quick-reply typing never triggers option selection; single durable `AlertEvent` terminal alert path; `append_seq` commit ordering on `decision_card_appends`; unique append-stable Q&A IDs in store + disjoint `id:`/`idx:` client keys).
-- [ ] Complete final asset sync, Playwright/build verification, Round 2 `request_review`, and push to `origin/master`.
+- [x] (2026-12-09 06:26Z) Before-push Review Round 2: fixed both P2 findings (reconcile AFK away/back card notices via `core.ApplyRow` pruning, `proposed_away_period`, and `MailboxEventBodyOperatorBack{OpenCards}`; wrap or stack TUI evidence tables losslessly in narrow terminals).
+- [ ] Pass Round 3 `request_review` and push to `origin/master`.
 
 
 ## Surprises & Discoveries
@@ -294,6 +295,7 @@ SQLite DDL added by breaking migration `189` (`go/internal/store/database_schema
         status TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         resolved_at_ms INTEGER,
+        proposed_away_period INTEGER,
         response_kind TEXT NOT NULL DEFAULT '',
         chosen_option_id TEXT NOT NULL DEFAULT '',
         response_note TEXT NOT NULL DEFAULT '',
@@ -475,3 +477,5 @@ Revision note (2026-12-08, revision 3): Applied MJ Advisor's re-check findings a
 Revision note (2026-12-08, revision 4): Folded in MJ Advisor's final sign-off fixes ("No further round needed"): kept `Request` required (`json:"request"`, no `omitempty`) on `MailboxEventBodyOperatorAway` with two explicit constructors (`NewOperatorAwayForm` and `NewOperatorAwayOpenCards`), explicit `transcriptLine` branching, and documented quiet-transcript skipping at `transcript/projection_observation.go:1240`; replaced `last_append_request_id` on `decision_cards` with a `decision_card_appends(decision_id, request_id)` table (`INSERT ... ON CONFLICT DO NOTHING`) for order-independent append idempotence across parallel crashes, checking the whole materialized card against `core.MaxElicitationBytes`; and updated standing-instruction wording for append vs withdraw-and-repropose.
 
 Revision note (2026-12-09, revision 5): Recorded real-harness Claude Code E2E results and Round 1 before-push review fixes (`append_seq` commit ordering + `UNIQUE(decision_id, append_seq)` on `decision_card_appends`; write-time unique append-stable Q&A IDs via `core.AssignDecisionQAIDs` plus disjoint `id:`/`idx:` keys in TUI and Web; `Alt+1`–`Alt+9` / `Alt+q 1–9` TUI shortcuts keeping Quick Reply literal; and removing duplicate client-side decision alert scheduling so terminal decision alerts flow exclusively through the durable `AlertEvent` stream).
+
+Revision note (2026-12-09, revision 6): Recorded Round 2 before-push review fixes: added `proposed_away_period` on `decision_cards`, extended `MailboxEventBodyOperatorBack` with `OpenCards` (protocol `112`), and reconciled away/back card notices atomically in `setWith` via `core.ApplyRow` pruning (deleting unattempted away notices on operator return, marking in-flight attempts uncertain + sending return notice, and delivering non-waking `operator-back-cards` or combined `operator-back` notices for active open cards); replaced TUI evidence-table cell truncation with multi-line wrapped columns and stacked key-value overflow in narrow terminals.

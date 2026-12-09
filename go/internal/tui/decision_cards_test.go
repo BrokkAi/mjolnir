@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -472,4 +473,86 @@ func TestGoldenDecisionCards(t *testing.T) {
 	dashboard.HandleKey(altKey('s'))
 	renderAppendDashboardGolden(&output, "every card skipped: the notifications follow unchanged", 120, 44, dashboard)
 	core.AssertGolden(t, "testdata", "decision-cards", output.String())
+}
+
+func TestDecisionEvidenceTableResponsive(t *testing.T) {
+	text := func(lines []chat.Line, width int) string {
+		t.Helper()
+		var out strings.Builder
+		for _, line := range lines {
+			if line.Width() > width {
+				t.Errorf("line width %d > %d: %q", line.Width(), width, line.String())
+			}
+			out.WriteString(line.String())
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
+	t.Run("natural", func(t *testing.T) {
+		table := core.DecisionEvidenceTable{Headers: []string{"ID", "Name"}, Rows: [][]string{{"1", "Alpha"}, {"2", "Beta"}}}
+		got := text(decisionTableLines(table, 40), 40)
+		want := "ID  Name\n──  ─────\n1   Alpha\n2   Beta\n"
+		if got != want {
+			t.Fatalf("got %q want %q", got, want)
+		}
+	})
+	t.Run("wrapped columns", func(t *testing.T) {
+		token := "abcdefghijklmnopqrstuvwxyz0123456789"
+		table := core.DecisionEvidenceTable{Headers: []string{"ID", "Description"}, Rows: [][]string{{"7", "beginning " + token + " tailword"}}}
+		lines := decisionTableLines(table, 20)
+		got := text(lines, 20)
+		var column strings.Builder
+		for _, line := range lines[2:] {
+			str := line.String()
+			if len(str) > 4 {
+				column.WriteString(strings.TrimSpace(str[4:]))
+			}
+		}
+		if len(lines) <= 3 || column.String() != "beginning "+token+"tailword" {
+			t.Fatalf("lost wrapped content: %q (%q)", column.String(), got)
+		}
+	})
+	t.Run("stacked", func(t *testing.T) {
+		table := core.DecisionEvidenceTable{Headers: []string{"First", "Second", "Third", "Fourth", "Fifth"}, Rows: [][]string{{"alphavalue", "bravovalue", "charlievalue", "deltavalue", "echovalue"}, {"otherone", "othertwo"}}}
+		for _, width := range []int{36, 20} {
+			got := text(decisionTableLines(table, width), width)
+			for _, word := range []string{"First", "Second", "Third", "Fourth", "Fifth", "alphavalue", "bravovalue", "charlievalue", "deltavalue", "echovalue", "otherone", "othertwo"} {
+				if !strings.Contains(got, word) {
+					t.Errorf("width %d missing %q: %s", width, word, got)
+				}
+			}
+			headers := table
+			headers.Rows = nil
+			got = text(decisionTableLines(headers, width), width)
+			for _, header := range table.Headers {
+				if !strings.Contains(got, header) {
+					t.Errorf("missing header %q: %s", header, got)
+				}
+			}
+		}
+	})
+}
+
+func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceTable{Title: "Wide evidence", Headers: []string{"First", "Second", "Third", "Fourth", "Fifth"}, Rows: [][]string{{"alphaunique", "bravounique", "charlieunique", "deltaunique", "echounique"}}}}
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.focus = FocusNotifications
+	initial := strings.Join(drawn(d, 80, 24), "\n")
+	if strings.Contains(initial, "echounique") {
+		t.Fatal("tail was already visible before scrolling")
+	}
+	var screens strings.Builder
+	for range 80 {
+		screens.WriteString(strings.Join(drawn(d, 80, 24), "\n"))
+		screens.WriteByte('\n')
+		d.scrollNotification(1)
+	}
+	got := screens.String()
+	for _, word := range []string{"alphaunique", "bravounique", "charlieunique", "deltaunique", "echounique"} {
+		if !strings.Contains(got, word) {
+			t.Errorf("scroll never revealed %q", word)
+		}
+	}
 }

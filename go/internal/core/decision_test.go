@@ -91,3 +91,26 @@ func TestDecisionQAIDAssignment(t *testing.T) {
 		t.Fatal("duplicate existing ID accepted")
 	}
 }
+
+func TestOperatorBackDecisionWireAndRender(t *testing.T) {
+	form := MailboxEventBodyOperatorBack{Requests: []string{"form"}}
+	data, err := json.Marshal(form)
+	if err != nil || string(data) != `{"type":"operator_back","requests":["form"]}` || form.MinimumRelayProtocol() != 45 {
+		t.Fatalf("legacy %s %v", data, err)
+	}
+	cards := NewOperatorBackOpenCards([]string{"card"})
+	data, err = json.Marshal(cards)
+	if err != nil || string(data) != `{"type":"operator_back","requests":[],"open_cards":["card"]}` || cards.MinimumRelayProtocol() != 112 {
+		t.Fatalf("cards %s %v", data, err)
+	}
+	combined := MailboxEventBodyOperatorBack{Requests: []string{"form"}, OpenCards: []string{"card"}}
+	event := MailboxEvent{Body: combined}
+	rendered := RenderMailboxEvents([]MailboxEvent{event})
+	if combined.MinimumRelayProtocol() != 112 || !strings.Contains(rendered, "form") || !strings.Contains(rendered, "card") || strings.Contains(rendered, "<untrusted-mailbox-events>") {
+		t.Fatal(rendered)
+	}
+	cardText := RenderMailboxEvents([]MailboxEvent{{Body: cards}})
+	if !strings.Contains(cardText, "The operator is back. These decision cards remain open") {
+		t.Fatal(cardText)
+	}
+}

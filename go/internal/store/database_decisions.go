@@ -119,9 +119,18 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 		if strings.TrimSpace(in.RequestID) == "" {
 			return out, fmt.Errorf("request id required")
 		}
+		var revision int64
+		err := tx.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").Scan(&out.OperatorAway, &revision)
+		if err != nil && err != sql.ErrNoRows {
+			return out, err
+		}
+		var proposedAwayPeriod *int64
+		if out.OperatorAway {
+			proposedAwayPeriod = &revision
+		}
 		id := "dec_" + in.RequestID
 		var owner string
-		err := tx.QueryRow("SELECT session_id FROM decision_cards WHERE decision_id=?1", id).Scan(&owner)
+		err = tx.QueryRow("SELECT session_id FROM decision_cards WHERE decision_id=?1", id).Scan(&owner)
 		if err == nil {
 			if owner != in.SessionID {
 				return out, fmt.Errorf("decision belongs to another session")
@@ -163,18 +172,14 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 			if err = core.ValidateDecisionCardSize(out.Card); err != nil {
 				return out, err
 			}
-			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,headline,recommendation,summary,options_json,evidence_json,context_qa_json) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,?8,?9)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa)
+			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,?8,?9,?10)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod)
 			if err != nil {
 				return out, err
 			}
 		} else {
 			return out, err
 		}
-		err = tx.QueryRow("SELECT away FROM operator_away WHERE singleton=1").Scan(&out.OperatorAway)
-		if err == sql.ErrNoRows {
-			err = nil
-		}
-		return out, err
+		return out, nil
 	})
 }
 func AppendDecisionContext(in AppendDecisionContextInput) (core.DecisionCard, error) {

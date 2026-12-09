@@ -379,12 +379,8 @@ func TestDecisionAwayProposalRace(t *testing.T) {
 	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-away-cards-%'").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	want := 1
-	if !res.out.OperatorAway {
-		want = 2
-	}
-	if n != want {
-		t.Fatalf("notice count %d want %d", n, want)
+	if n != 1 {
+		t.Fatalf("notice count %d want 1 after pruning the earlier period", n)
 	}
 }
 
@@ -583,5 +579,129 @@ func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
 	proposal.Proposal.ContextQA = duplicate.Append.ContextQA
 	if _, err = proposeDecisionWith(conn, proposal); err == nil {
 		t.Fatal("duplicate within proposal accepted")
+	}
+}
+
+func TestOperatorBackDecisionReconciliation(t *testing.T) {
+	for _, scenario := range []string{"unattempted", "accepted", "inflight", "withdrawn", "answered", "proposed-away", "combined", "back-pruned", "old-period"} {
+		t.Run(scenario, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db.sqlite")
+			r := session("lead", "project")
+			if err := SaveSessionTo(path, &r); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err = conn.Exec("UPDATE sessions SET state='disconnected' WHERE session_id='lead'"); err != nil {
+				t.Fatal(err)
+			}
+			proposal := ProposeDecisionInput{SessionID: "lead", RequestID: "r", Proposal: core.DecisionProposalInput{Headline: "decision headline", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+			if scenario != "proposed-away" {
+				if _, err = proposeDecisionWith(conn, proposal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = setWith(conn, true, 0); err != nil {
+				t.Fatal(err)
+			}
+			const awayKey = "operator-away-cards-lead-1"
+			if scenario == "proposed-away" {
+				out, e := proposeDecisionWith(conn, proposal)
+				if e != nil || !out.OperatorAway {
+					t.Fatalf("proposal while away: %#v %v", out, e)
+				}
+			}
+			if scenario == "proposed-away" {
+				var rev int
+				if err = conn.QueryRow("SELECT proposed_away_period FROM decision_cards WHERE decision_id='dec_r'").Scan(&rev); err != nil || rev != 1 {
+					t.Fatalf("proposal period %d: %v", rev, err)
+				}
+			}
+			if scenario == "accepted" || scenario == "withdrawn" || scenario == "answered" || scenario == "combined" || scenario == "back-pruned" || scenario == "old-period" {
+				if _, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='accepted' WHERE event_key=?1", awayKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "inflight" {
+				if _, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES (?1,'attempt','command')", awayKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "withdrawn" {
+				if _, err = withdrawDecisionWith(conn, "lead", "dec_r"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "answered" {
+				_, err = respondDecisionWith(conn, RespondDecisionInput{SessionID: "lead", DecisionID: "dec_r", Kind: core.DecisionResponseKindOption, OptionID: "a"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "combined" {
+				if _, err = conn.Exec(`INSERT INTO operator_away_requests(session_id,requested_seq,elicitation_id,request,period,resolved_seq,action) VALUES ('lead',1,'form','form question',1,2,?1)`, core.OperatorAwayAction); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = setWith(conn, false, 0); err != nil {
+				t.Fatal(err)
+			}
+			var awayExists, awayAccepted bool
+			var reason *string
+			found, err := valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1", awayKey).Scan(&awayAccepted, &reason))
+			if err != nil {
+				t.Fatal(err)
+			}
+			awayExists = found
+			if scenario == "unattempted" && awayExists {
+				t.Fatal("undelivered away notice survived")
+			}
+			if scenario == "inflight" && (!awayExists || !awayAccepted || reason == nil) {
+				t.Fatalf("inflight was not made uncertain: %v %v %v", awayExists, awayAccepted, reason)
+			}
+			var eventJSON string
+			var wake, unpark bool
+			found, err = valuesOptional(conn.QueryRow("SELECT event_json,wake,unpark FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-1'").Scan(&eventJSON, &wake, &unpark))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := scenario == "accepted" || scenario == "inflight" || scenario == "proposed-away" || scenario == "back-pruned" || scenario == "old-period"
+			if found != want {
+				t.Fatalf("return notice found %v, want %v", found, want)
+			}
+			if found && (wake || unpark || !strings.Contains(eventJSON, "decision headline") || !strings.Contains(eventJSON, `"source":"operator_away"`)) {
+				t.Fatalf("return notice %s wake=%v unpark=%v", eventJSON, wake, unpark)
+			}
+			if scenario == "combined" {
+				var data string
+				var n int
+				if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key='operator-back-1-lead'").Scan(&data); err != nil || !strings.Contains(data, "form question") || !strings.Contains(data, "decision headline") {
+					t.Fatalf("combined %s %v", data, err)
+				}
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-back%'").Scan(&n); err != nil || n != 1 {
+					t.Fatalf("return count %d %v", n, err)
+				}
+			}
+			if scenario == "back-pruned" || scenario == "old-period" {
+				if _, err = setWith(conn, true, 0); err != nil {
+					t.Fatal(err)
+				}
+				var n int
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-1'").Scan(&n); err != nil || n != 0 {
+					t.Fatalf("stale back %d %v", n, err)
+				}
+				if scenario == "old-period" {
+					if _, err = setWith(conn, false, 0); err != nil {
+						t.Fatal(err)
+					}
+					if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-3'").Scan(&n); err != nil || n != 0 {
+						t.Fatalf("old period triggered return %d %v", n, err)
+					}
+				}
+			}
+		})
 	}
 }

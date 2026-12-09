@@ -507,19 +507,58 @@ func (r *decisionRows) markdown(text string) {
 	}
 }
 
-// decisionTableLines lays a table out in aligned columns. Columns shrink,
-// widest first, when the table is wider than width.
+// decisionTableLines wraps cells in columns or stacks records when the columns
+// cannot remain readable at the available width.
 func decisionTableLines(table core.DecisionEvidenceTable, width int) []chat.Line {
+	width = max(width, 1)
 	cell := func(text string) string { return strings.Join(strings.Fields(text), " ") }
-	const gap = 2
+	const gap, minReadableCol = 2, 8
 	widths := make([]int, len(table.Headers))
-	for column, header := range table.Headers {
-		widths[column] = cellWidth(cell(header))
+	minimums := make([]int, len(widths))
+	for col, header := range table.Headers {
+		widths[col] = max(1, cellWidth(cell(header)))
 	}
 	for _, row := range table.Rows {
-		for column := range min(len(row), len(widths)) {
-			widths[column] = max(widths[column], cellWidth(cell(row[column])))
+		for col := range min(len(row), len(widths)) {
+			widths[col] = max(widths[col], cellWidth(cell(row[col])))
 		}
+	}
+	minTotal := gap * max(len(widths)-1, 0)
+	for col, w := range widths {
+		minimums[col] = min(w, minReadableCol)
+		minTotal += minimums[col]
+	}
+	bold := chat.Style{}.Add(chat.ModifierBold)
+	if minTotal > width {
+		var lines []chat.Line
+		if len(table.Rows) == 0 {
+			headers := make([]string, len(table.Headers))
+			for i, header := range table.Headers {
+				headers[i] = cell(header)
+			}
+			return chat.WrapStyledLine(chat.LineFrom(chat.StyledSpan(strings.Join(headers, " · "), bold)), width, 0)
+		}
+		for r, row := range table.Rows {
+			if r > 0 {
+				lines = append(lines, chat.Line{})
+			}
+			for col, header := range table.Headers {
+				value := ""
+				if col < len(row) {
+					value = cell(row[col])
+				}
+				prefix := cell(header) + ": "
+				indent := min(2, max(width-1, 0))
+				valueSpan := chat.StyledSpan(value, bold)
+				if col > 0 {
+					prefix = "  " + prefix
+					indent = min(4, max(width-1, 0))
+					valueSpan = chat.RawSpan(value)
+				}
+				lines = append(lines, chat.WrapStyledLine(chat.LineFrom(chat.StyledSpan(prefix, chat.Muted()), valueSpan), width, indent)...)
+			}
+		}
+		return lines
 	}
 	total := func() int {
 		sum := gap * max(len(widths)-1, 0)
@@ -529,41 +568,54 @@ func decisionTableLines(table core.DecisionEvidenceTable, width int) []chat.Line
 		return sum
 	}
 	for total() > width {
-		widest := 0
-		for column, w := range widths {
-			if w > widths[widest] {
-				widest = column
+		widest := -1
+		for col, w := range widths {
+			if w > minimums[col] && (widest < 0 || w > widths[widest]) {
+				widest = col
 			}
 		}
-		if widths[widest] <= 3 {
+		if widest < 0 {
 			break
 		}
 		widths[widest]--
 	}
-	format := func(cells []string, style chat.Style) chat.Line {
-		var text strings.Builder
-		for column, w := range widths {
-			if column > 0 {
-				text.WriteString(strings.Repeat(" ", gap))
-			}
+	format := func(cells []string, style chat.Style) []chat.Line {
+		wrapped := make([][]chat.Line, len(widths))
+		height := 1
+		for col, w := range widths {
 			value := ""
-			if column < len(cells) {
-				value = truncateToCells(cell(cells[column]), w, TruncatePlain)
+			if col < len(cells) {
+				value = cell(cells[col])
 			}
-			text.WriteString(value + strings.Repeat(" ", max(w-cellWidth(value), 0)))
+			wrapped[col] = chat.WrapStyledLine(chat.LineFrom(chat.RawSpan(value)), w, 0)
+			height = max(height, len(wrapped[col]))
 		}
-		return chat.LineFrom(chat.StyledSpan(strings.TrimRight(text.String(), " "), style))
+		lines := make([]chat.Line, 0, height)
+		for i := range height {
+			var text strings.Builder
+			for col, w := range widths {
+				if col > 0 {
+					text.WriteString(strings.Repeat(" ", gap))
+				}
+				part := ""
+				if i < len(wrapped[col]) {
+					part = wrapped[col][i].String()
+				}
+				text.WriteString(part)
+				text.WriteString(strings.Repeat(" ", max(w-cellWidth(part), 0)))
+			}
+			lines = append(lines, chat.LineFrom(chat.StyledSpan(strings.TrimRight(text.String(), " "), style)))
+		}
+		return lines
 	}
 	rule := make([]string, len(widths))
-	for column, w := range widths {
-		rule[column] = strings.Repeat("─", w)
+	for col, w := range widths {
+		rule[col] = strings.Repeat("─", w)
 	}
-	lines := []chat.Line{
-		format(table.Headers, chat.Style{}.Add(chat.ModifierBold)),
-		format(rule, chat.Muted()),
-	}
+	lines := format(table.Headers, bold)
+	lines = append(lines, format(rule, chat.Muted())...)
 	for _, row := range table.Rows {
-		lines = append(lines, format(row, chat.Style{}))
+		lines = append(lines, format(row, chat.Style{})...)
 	}
 	return lines
 }
