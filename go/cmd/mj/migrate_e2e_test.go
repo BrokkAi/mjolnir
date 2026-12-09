@@ -84,6 +84,12 @@ func success(t testing.TB, output core.ProcessOutput) {
 // startSshd starts an unprivileged sshd, or skips the test where Rust
 // returns None (macOS refusing to run it unprivileged) or where the sshd
 // executable is absent.
+//
+// The port is one a listener held and gave up, so another process can take it
+// before sshd binds it. sshd is ready only when its own log says it listens on
+// the port, it is still running, and the port accepts a connection: a connect
+// alone could reach the other process. A bind collision starts again on a new
+// port until the deadline.
 func startSshd(t *testing.T) *sshd {
 	t.Helper()
 	if _, err := os.Stat("/usr/sbin/sshd"); errors.Is(err, os.ErrNotExist) {
@@ -103,52 +109,67 @@ func startSshd(t *testing.T) *sshd {
 	if err := os.WriteFile(authorized, publicKey, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	knownHosts := filepath.Join(directory, "known_hosts")
 	hostKey, err := os.ReadFile(host + ".pub")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, hostKey)), 0o666); err != nil {
-		t.Fatal(err)
-	}
+	knownHosts := filepath.Join(directory, "known_hosts")
 	config := filepath.Join(directory, "sshd_config")
-	body := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAcceptEnv HOME SESSIONWIKI_DATA MJ_DAEMON_OWNER_PID MJ_CHAOS_ISOLATED MJ_TEST_HOOK MJ_TEST_HOOK_DIR\n",
-		port, openSSHQuote(host), openSSHQuote(filepath.Join(directory, "pid")), openSSHQuote(authorized))
-	if err := os.WriteFile(config, []byte(body), 0o666); err != nil {
-		t.Fatal(err)
-	}
 	logPath := filepath.Join(directory, "sshd.log")
-	log, err := os.Create(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = log.Close() })
-	command := newCommand("/usr/sbin/sshd", "-D", "-e", "-f", config)
-	command.Stderr = log
-	server := &sshd{groupChild: startGroup(t, command), directory: directory, key: key, knownHosts: knownHosts, port: port}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if connection, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
-			_ = connection.Close()
-			return server
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if status := server.tryWait(); status != nil {
-			sshdLog, _ := os.ReadFile(logPath)
-			if runtime.GOOS == "darwin" {
-				t.Skipf("unprivileged sshd unavailable: %s: %s", status, sshdLog)
+		port := listener.Addr().(*net.TCPAddr).Port
+		_ = listener.Close()
+		if err := os.WriteFile(knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, hostKey)), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAcceptEnv HOME SESSIONWIKI_DATA MJ_DAEMON_OWNER_PID MJ_CHAOS_ISOLATED MJ_TEST_HOOK MJ_TEST_HOOK_DIR\n",
+			port, openSSHQuote(host), openSSHQuote(filepath.Join(directory, "pid")), openSSHQuote(authorized))
+		if err := os.WriteFile(config, []byte(body), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		log, err := os.Create(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := newCommand("/usr/sbin/sshd", "-D", "-e", "-f", config)
+		command.Stderr = log
+		server := &sshd{groupChild: startGroup(t, command), directory: directory, key: key, knownHosts: knownHosts, port: port}
+		listening := fmt.Sprintf("Server listening on 127.0.0.1 port %d.", port)
+		retry := false
+		for !retry {
+			if status := server.tryWait(); status != nil {
+				sshdLog, _ := os.ReadFile(logPath)
+				collided := strings.Contains(string(sshdLog), "Address already in use") || strings.Contains(string(sshdLog), "Cannot bind any address")
+				switch {
+				case collided && time.Now().Before(deadline):
+					retry = true
+					continue
+				case runtime.GOOS == "darwin":
+					_ = log.Close()
+					t.Skipf("unprivileged sshd unavailable: %s: %s", status, sshdLog)
+				}
+				_ = log.Close()
+				t.Fatalf("sshd exited %s: %s", status, sshdLog)
 			}
-			t.Fatalf("sshd exited %s: %s", status, sshdLog)
+			if sshdLog, _ := os.ReadFile(logPath); strings.Contains(string(sshdLog), listening) {
+				if connection, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+					_ = connection.Close()
+					t.Cleanup(func() { _ = log.Close() })
+					return server
+				}
+			}
+			if !time.Now().Before(deadline) {
+				_ = log.Close()
+				t.Fatal("sshd did not listen")
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-		if !time.Now().Before(deadline) {
-			t.Fatal("sshd did not listen")
-		}
-		time.Sleep(20 * time.Millisecond)
+		_ = log.Close()
 	}
 }
 
