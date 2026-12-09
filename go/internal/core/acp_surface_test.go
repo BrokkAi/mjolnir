@@ -158,3 +158,18 @@ func TestPlanExitSelectsEachHarnessOwnNormalMode(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeMuseForwardsItsPlanSkillWithoutAPlanMode(t *testing.T) {
+	var surface AcpSessionSurface
+	surface.SetHarnessKind(HarnessKindMuseNative)
+	surface.SetAgentCommands([]schema.AvailableCommand{{Name: "plan", Description: "Plan"}})
+	if !surface.ForwardsPlanCommand() {
+		t.Fatal("plan command is not forwarded")
+	}
+	if surface.SupportsPlanMode() {
+		t.Fatal("plan mode is supported")
+	}
+	if _, failure := surface.PlanControl(true); failure == nil || *failure != PlanControlErrorIncompatible {
+		t.Fatalf("plan control failure = %v, want incompatible", failure)
+	}
+}
