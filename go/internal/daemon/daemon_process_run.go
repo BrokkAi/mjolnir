@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
@@ -365,7 +366,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Start the primary manager after store preparation. Bootstrap failures
 	// below have an awaited epilogue just like failures in the serving loop.
 	delegationTx, delegationUpdates := sessionruntime.DelegationChannel()
-	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx)
+	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx, sessionwiki.HistoryExecute)
 	if err != nil {
 		return err
 	}

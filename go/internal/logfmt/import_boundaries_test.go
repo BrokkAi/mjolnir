@@ -39,6 +39,10 @@ var forbiddenImports = []forbiddenImport{
 		why: "mj-setup does not depend on mj-session-runtime; setup has its own Result",
 	},
 	{
+		from: "internal/sessionruntime", to: "internal/sessionwiki",
+		why: "sessionruntime receives history execution from daemon as a sessionruntime.HistoryExecutor, so sessionwiki edits do not rebuild sessionruntime, controller or setup",
+	},
+	{
 		from: "internal/cli", to: "internal/daemon",
 		why: "cli must not import daemon; shared poller types live in internal/daemonfeed and daemon operations go behind cli.DaemonHooks",
 	},

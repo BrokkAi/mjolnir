@@ -1212,6 +1212,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 	if recorder, ok := a.updates.GuardianStats.Get(); ok {
 		reads.Recorder = recorder
 	}
+	reads.History = a.updates.History
 	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &tick.deferredRepair)
 	if err != nil {
 		tick.err = err
@@ -2775,6 +2776,7 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 			}
 		}
 		if actor != nil {
+			fresh.SetHistoryExecutor(actor.History)
 			reads, err := fresh.syncReads(ctx, actor, cpu)
 			if err != nil {
 				return nil, err
@@ -2791,6 +2793,9 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 		return &snapshot, nil
 	}
 	current := *connection
+	if actor != nil {
+		current.SetHistoryExecutor(actor.History)
+	}
 	reads, err := current.syncReads(ctx, actor, cpu)
 	if err != nil {
 		return nil, err
