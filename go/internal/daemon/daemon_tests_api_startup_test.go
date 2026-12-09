@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -840,8 +841,10 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 		t.Fatal(err)
 	}
 	want := core.RelayCommand(core.RelayCommandSetConfig{Key: "model", Value: "model-a"})
-	// Every acknowledgement is lost, past the retry budget. Each round
-	// resubmits the step's own command id, and the group stays undecided.
+	// The first round's setting is accepted and then the connection drops
+	// before its result arrives; every later acknowledgement is lost, past the
+	// retry budget. Each round resubmits the step's own command id, and the
+	// group stays undecided.
 	for attempt := uint32(0); attempt <= startupStepAttempts; attempt++ {
 		for answered := false; !answered; {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -857,8 +860,18 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 				if typed.CommandID != command || !reflect.DeepEqual(typed.Command, want) {
 					t.Fatalf("attempt %d submitted %q %#v, want %q %#v", attempt, typed.CommandID, typed.Command, command, want)
 				}
-				failure := unconfirmed("the acknowledgement was lost")
-				typed.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &failure})
+				if attempt == 0 {
+					dropped := readyStartupView()
+					dropped.Snapshot.Operational.Mut().ConfigOptions = []acpschema.SessionConfigOption{option}
+					dropped.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "relay proxy disconnected"}
+					startupTestPublish(t, manager, "session-1", dropped)
+					startupTestAccept(typed.Reply, 41)
+					waitForStartupPause(t, state)
+					startupTestPublish(t, manager, "session-1", ready)
+				} else {
+					failure := unconfirmed("the acknowledgement was lost")
+					typed.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &failure})
+				}
 				answered = true
 			default:
 				t.Fatalf("unexpected worker request %T", request)
@@ -949,5 +962,42 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 			t.Fatalf("unexpected worker request %T", request)
 		}
 	}
+	// A refusal is the worker's own answer, so it still fails the group.
+	if err := state.queueAPIFollowup(t.Context(), "session-1", "api-refused", store.StartFollowup{Model: &model}); err != nil {
+		t.Fatal(err)
+	}
+	for answered := false; !answered; {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		request, ok := manager.requests.Recv(ctx)
+		cancel()
+		if !ok {
+			t.Fatal("the refused follow-up was not submitted")
+		}
+		switch typed := request.(type) {
+		case sessionruntime.RemoteSessionRequestSync:
+			typed.Reply.Send(nil)
+		case sessionruntime.RemoteSessionRequestSubmit:
+			if typed.CommandID != "api-refused-model" {
+				t.Fatalf("submitted %q, want api-refused-model", typed.CommandID)
+			}
+			failure := refused("model-a is not available")
+			typed.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &failure})
+			answered = true
+		default:
+			t.Fatalf("unexpected worker request %T", request)
+		}
+	}
+	startupTestWaitUntil(t, 20*time.Second, "a refused startup setting to fail its group", func() bool {
+		rows, err := store.LoadLatestStartupGroup("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Phase != "failed" {
+				return false
+			}
+		}
+		return len(rows) > 0
+	})
 	startupTestCancelAndJoin(t, state)
 }
