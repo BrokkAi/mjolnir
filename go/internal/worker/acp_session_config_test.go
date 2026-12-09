@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -58,9 +59,9 @@ func acpFeaturesText(text string) schema.ContentBlock {
 // acpFeaturesRuntime is a running ACP runtime: the command sender, the
 // event receiver, and the runtime's result.
 type acpFeaturesRuntime struct {
-	commands   chan CommandRequest
+	commands   *commandChannel
 	eventQueue *runtimeEventQueue
-	events     <-chan core.RuntimeEvent
+	events     *async.MpscReceiver[core.RuntimeEvent]
 	done       chan error
 }
 
@@ -76,23 +77,23 @@ func acpFeaturesStart(spec LaunchSpec) *acpFeaturesRuntime {
 // runtime not yet started.
 func newACPFeaturesRuntime() *acpFeaturesRuntime {
 	runtime := &acpFeaturesRuntime{
-		commands:   make(chan CommandRequest, 8),
+		commands:   newCommandChannel(8),
 		eventQueue: newRuntimeEventQueue(64),
 		done:       make(chan error, 1),
 	}
-	runtime.events = runtime.eventQueue.receiver()
+	runtime.events = runtime.eventQueue.rx
 	return runtime
 }
 
 func (r *acpFeaturesRuntime) startWith(spec LaunchSpec) {
-	go func() { r.done <- Run(spec, r.commands, RuntimeEventSenderFrom(r.eventQueue)) }()
+	go func() { r.done <- Run(spec, r.commands.rx, RuntimeEventSenderFrom(r.eventQueue)) }()
 }
 
 // stop closes the command channel and waits for the runtime to end
 // cleanly.
 func (r *acpFeaturesRuntime) stop(t *testing.T) {
 	t.Helper()
-	close(r.commands)
+	r.commands.rx.Close()
 	r.await(t)
 }
 
@@ -336,10 +337,11 @@ func TestMuseSessionEnforcementIgnoresALegacyLaunchApprovalMode(t *testing.T) {
 	}
 }
 
-func sessionConfigNext(t *testing.T, events <-chan core.RuntimeEvent) core.RuntimeEvent {
+func sessionConfigNext(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent]) core.RuntimeEvent {
 	t.Helper()
 	select {
-	case event, ok := <-events:
+	case <-events.Ready():
+		event, ok, _ := events.TryRecv()
 		if !ok {
 			t.Fatal("runtime remains alive")
 		}
@@ -350,7 +352,7 @@ func sessionConfigNext(t *testing.T, events <-chan core.RuntimeEvent) core.Runti
 	}
 }
 
-func sessionConfigConfigured(t *testing.T, events <-chan core.RuntimeEvent) {
+func sessionConfigConfigured(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent]) {
 	t.Helper()
 	for {
 		switch sessionConfigNext(t, events).(type) {
@@ -363,8 +365,8 @@ func sessionConfigConfigured(t *testing.T, events <-chan core.RuntimeEvent) {
 	}
 }
 
-func sessionConfigPrompt(commands chan<- CommandRequest, text string) {
-	commands <- CommandRequestPrompt{RequestID: text, Prompt: []schema.ContentBlock{acpFeaturesText(text)}}
+func sessionConfigPrompt(commands *commandChannel, text string) {
+	sendTestCommand(commands, CommandRequestPrompt{RequestID: text, Prompt: []schema.ContentBlock{acpFeaturesText(text)}})
 }
 
 func sessionConfigOpenRelay(t *testing.T, journal string) *DurableRelay {
@@ -575,7 +577,7 @@ configured:
 	}
 	for _, change := range [][2]string{{"reasoning_effort", "medium"}, {"effort", "low"}} {
 		key, wanted := change[0], change[1]
-		runtime.commands <- CommandRequestSetConfig{RequestID: key, Key: key, Value: wanted}
+		sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: key, Key: key, Value: wanted})
 	applied:
 		for {
 			switch event := sessionConfigNext(t, runtime.events).(type) {
@@ -624,7 +626,7 @@ func TestAcceptedSelectorsSurviveBridgeAndWorkerRestartsBeforeTheNextPrompt(t *t
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claimed %v %v", claimed, err)
 		}
-		runtime.commands <- CommandRequestSetConfig{RequestID: requestID, Key: change[0], Value: change[1]}
+		sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: requestID, Key: change[0], Value: change[1]})
 	applied:
 		for {
 			switch event := sessionConfigNext(t, runtime.events).(type) {
@@ -647,7 +649,7 @@ func TestAcceptedSelectorsSurviveBridgeAndWorkerRestartsBeforeTheNextPrompt(t *t
 	if accepted.Model == nil || *accepted.Model != "chosen" {
 		t.Fatalf("accepted %+v", accepted)
 	}
-	runtime.commands <- CommandRequestSetConfig{RequestID: "rejected", Key: "model", Value: "unavailable"}
+	sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: "rejected", Key: "model", Value: "unavailable"})
 	for {
 		if rejected, ok := sessionConfigNext(t, runtime.events).(core.RuntimeEventCommandRejected); ok && rejected.RequestID == "rejected" {
 			break
@@ -734,7 +736,7 @@ startup:
 		}
 	}
 	sessionConfigAnswerRecovery(t, runtime.commands, request.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline})
-	runtime.commands <- CommandRequestSetConfig{RequestID: "refused-live", Key: "model", Value: "broken"}
+	sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: "refused-live", Key: "model", Value: "broken"})
 	for {
 		event := sessionConfigNext(t, runtime.events)
 		if rejected, ok := event.(core.RuntimeEventCommandRejected); ok && rejected.RequestID == "refused-live" {
@@ -773,7 +775,7 @@ startup:
 // sessionConfigRecoveryQuestion drives startup until it raises the recovery
 // question, checking on the way that it warned about the dropped value and
 // reached a configured session.
-func sessionConfigRecoveryQuestion(t *testing.T, events <-chan core.RuntimeEvent) core.ElicitationRequest {
+func sessionConfigRecoveryQuestion(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent]) core.ElicitationRequest {
 	t.Helper()
 	warned, configured := false, false
 	for {
@@ -802,10 +804,10 @@ func sessionConfigRecoveryQuestion(t *testing.T, events <-chan core.RuntimeEvent
 	}
 }
 
-func sessionConfigAnswerRecovery(t *testing.T, commands chan<- CommandRequest, elicitationID string, response core.ElicitationResponse) {
+func sessionConfigAnswerRecovery(t *testing.T, commands *commandChannel, elicitationID string, response core.ElicitationResponse) {
 	t.Helper()
 	resolved := make(chan error, 1)
-	commands <- CommandRequestResolveElicitation{ElicitationID: elicitationID, Response: response, Resolved: resolved}
+	sendTestCommand(commands, CommandRequestResolveElicitation{ElicitationID: elicitationID, Response: response, Resolved: resolved})
 	select {
 	case err := <-resolved:
 		if err != nil {
@@ -958,7 +960,7 @@ declined:
 // the worker reports with the ConfigApplied event that answers it.
 func sessionConfigSet(t *testing.T, runtime *acpFeaturesRuntime, key, value string) []schema.SessionConfigOption {
 	t.Helper()
-	runtime.commands <- CommandRequestSetConfig{RequestID: key + "-" + value, Key: key, Value: value}
+	sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: key + "-" + value, Key: key, Value: value})
 	for {
 		switch event := sessionConfigNext(t, runtime.events).(type) {
 		case core.RuntimeEventConfigApplied:
@@ -1113,12 +1115,12 @@ func TestClaudeStartupErrorsAreNotReportedAsModelReplacement(t *testing.T) {
 		}
 		spec := sessionConfigLaunch(root, script, core.AcceptedSessionConfig{Model: sessionConfigString("opus[1m]")})
 		spec.Harness = core.HarnessKindClaude
-		commands := make(chan CommandRequest, 8)
+		commands := newCommandChannel(8)
 		eventsQueue := newRuntimeEventQueue(64)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		sessionConfigPrompt(commands, "must-not-run")
 		done := make(chan error, 1)
-		go func() { done <- Run(spec, commands, RuntimeEventSenderFrom(eventsQueue)) }()
+		go func() { done <- Run(spec, commands.rx, RuntimeEventSenderFrom(eventsQueue)) }()
 		var runErr error
 		select {
 		case runErr = <-done:
@@ -1128,8 +1130,8 @@ func TestClaudeStartupErrorsAreNotReportedAsModelReplacement(t *testing.T) {
 		if runErr == nil || !strings.Contains(runErr.Error(), cause) {
 			t.Fatalf("error %v", runErr)
 		}
-		for len(events) > 0 {
-			switch event := (<-events).(type) {
+		for events.Len() > 0 {
+			switch event := (recvTest(events)).(type) {
 			case core.RuntimeEventSessionConfigured, core.RuntimeEventElicitationRequested, core.RuntimeEventPromptFinished:
 				t.Fatalf("event %#v", event)
 			default:
@@ -1190,7 +1192,7 @@ for line in sys.stdin:
 // applied with the configuration, or the refusal.
 func sessionConfigSetModelOutcome(t *testing.T, runtime *acpFeaturesRuntime, value string) (string, []schema.SessionConfigOption, *string) {
 	t.Helper()
-	runtime.commands <- CommandRequestSetConfig{RequestID: "model-" + value, Key: "model", Value: value}
+	sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: "model-" + value, Key: "model", Value: value})
 	for {
 		switch event := sessionConfigNext(t, runtime.events).(type) {
 		case core.RuntimeEventConfigApplied:
@@ -1490,7 +1492,7 @@ startup:
 		if resumed.mode == nil || *resumed.mode != want {
 			t.Fatalf("mode %v, want %s", resumed.mode, want)
 		}
-		runtime.commands <- CommandRequestSetConfig{RequestID: "switch-to-sonnet", Key: "model", Value: "sonnet"}
+		sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: "switch-to-sonnet", Key: "model", Value: "sonnet"})
 	switched:
 		for {
 			switch event := sessionConfigNext(t, runtime.events).(type) {

@@ -166,7 +166,7 @@ func TestAGuardianAllowIsRecordedOnlyWhenItsAnswerIsWritten(t *testing.T) {
 				if len(reviews) != 1 {
 					t.Fatalf("recorded %#v", reviews)
 				}
-				if _, ok := (<-events.receiver()).(core.RuntimeEventGuardianReviewed); !ok {
+				if _, ok := recvTest(events.rx).(core.RuntimeEventGuardianReviewed); !ok {
 					t.Fatal("the review's journal entry was not sent")
 				}
 				return
@@ -174,7 +174,7 @@ func TestAGuardianAllowIsRecordedOnlyWhenItsAnswerIsWritten(t *testing.T) {
 			if len(reviews) != 0 {
 				t.Fatalf("a review the peer never received was recorded: %#v", reviews)
 			}
-			if free := events.availableCapacity(); free != 1 {
+			if free := events.AvailableCapacity(); free != 1 {
 				t.Fatalf("the journal slot was not released: %d free", free)
 			}
 		})
@@ -234,7 +234,8 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 			var form core.ElicitationRequest
 			for found := false; !found; {
 				select {
-				case event := <-events.receiver():
+				case <-events.rx.Ready():
+					event, _, _ := events.rx.TryRecv()
 					if requested, ok := event.(core.RuntimeEventElicitationRequested); ok {
 						form, found = requested.Request, true
 					}
@@ -314,7 +315,7 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
 		t.Fatalf("a review the peer never received was recorded: %#v", reviews)
 	}
-	if free := events.availableCapacity(); free != 1 {
+	if free := events.AvailableCapacity(); free != 1 {
 		t.Fatalf("the journal slot was not released: %d free", free)
 	}
 }
@@ -451,7 +452,7 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
 		t.Fatalf("a review the peer never received was recorded: %#v", reviews)
 	}
-	if free := events.availableCapacity(); free != 1 {
+	if free := events.AvailableCapacity(); free != 1 {
 		t.Fatalf("the journal slot was not released: %d free", free)
 	}
 }

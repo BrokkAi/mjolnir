@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -50,7 +51,7 @@ func TestConcurrentFormAnswersReachTheRelayInTheOrderTheyWereRecorded(t *testing
 		}
 		sent := []string{}
 		for range forms {
-			resolved, ok := (<-events.receiver()).(core.RuntimeEventElicitationResolved)
+			resolved, ok := recvTest(events.rx).(core.RuntimeEventElicitationResolved)
 			if !ok {
 				t.Fatalf("round %d: the relay received something other than a resolution", round)
 			}
@@ -69,9 +70,9 @@ func TestAFormAnswerTheRelayCannotTakeIsNotRecorded(t *testing.T) {
 	response := core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: map[string]core.ElicitationValue{}}
 
 	stopped := newRuntimeEventQueue(1)
-	stopped.closeReceiver()
+	stopped.rx.Drop()
 	full := newRuntimeEventQueue(1)
-	if err := full.trySend(core.RuntimeEventNotice{Message: "queued"}); err != nil {
+	if err := full.TrySend(core.RuntimeEventNotice{Message: "queued"}); err != nil {
 		t.Fatal(err)
 	}
 	ended, cancel := context.WithCancel(context.Background())
@@ -93,12 +94,28 @@ func TestAFormAnswerTheRelayCannotTakeIsNotRecorded(t *testing.T) {
 		if inputs := turnContext.TrustedUserInputs(); len(inputs) != 0 {
 			t.Fatalf("%s: recorded %#v", testCase.name, inputs)
 		}
-		if queued := len(testCase.events.receiver()); queued != testCase.queued {
+		if queued := testCase.events.rx.Len(); queued != testCase.queued {
 			t.Fatalf("%s: %d events queued, want %d", testCase.name, queued, testCase.queued)
 		}
 		// No reservation is left behind.
-		if available := testCase.events.availableCapacity(); available != 1-testCase.queued {
+		if available := testCase.events.AvailableCapacity(); available != 1-testCase.queued {
 			t.Fatalf("%s: %d slots free, want %d", testCase.name, available, 1-testCase.queued)
 		}
 	}
+}
+
+// sendTestCommand sends command, waiting for room (Rust:
+// `commands.send(command).await.unwrap()`).
+func sendTestCommand(commands *commandChannel, command CommandRequest) {
+	if err := commands.Send(context.Background(), command); err != nil {
+		panic(err)
+	}
+}
+
+// recvTest is `<-rx` on a queue the test reads from alone: it waits for the
+// next value, and yields the zero value once the queue is closed and drained,
+// as receiving from a closed Go channel did.
+func recvTest[T any](rx *async.MpscReceiver[T]) T {
+	value, _ := rx.Recv(context.Background())
+	return value
 }

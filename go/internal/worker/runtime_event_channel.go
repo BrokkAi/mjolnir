@@ -13,6 +13,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -146,7 +147,7 @@ type runtimeEventReceiver struct {
 // RuntimeEventPermit is one reserved slot of the channel. Exactly one of
 // Send or Release must be called.
 type RuntimeEventPermit struct {
-	permit *boundedPermit[core.RuntimeEvent]
+	permit *async.MpscPermit[core.RuntimeEvent]
 	// gate is the gate that counted this reservation; nil once sent, when
 	// the receiver's applied takes over the count.
 	gate *runtimeEventGate
@@ -170,12 +171,13 @@ func runtimeEventReceiverFrom(queue *runtimeEventQueue) *runtimeEventReceiver {
 	return &runtimeEventReceiver{queue: queue}
 }
 
-// Reserve waits for room and for the gate to admit an event; errChannelClosed
-// once the receiver is gone or the worker quiesced, ctx.Err() once ctx ends.
+// Reserve waits for room and for the gate to admit an event;
+// async.ErrChannelClosed once the receiver is gone or the worker quiesced,
+// ctx.Err() once ctx ends.
 func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, error) {
 	gate := s.gate
 	if gate == nil {
-		permit, err := s.queue.reserve(ctx)
+		permit, err := s.queue.Reserve(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -186,7 +188,7 @@ func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, 
 		gate.mu.Lock()
 		if gate.quiesced {
 			gate.mu.Unlock()
-			return nil, errChannelClosed
+			return nil, async.ErrChannelClosed
 		}
 		paused := gate.draining
 		gate.mu.Unlock()
@@ -194,21 +196,21 @@ func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, 
 			select {
 			case <-changed:
 				continue
-			case <-s.queue.closed:
-				return nil, errChannelClosed
+			case <-s.queue.Closed():
+				return nil, async.ErrChannelClosed
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
-		permit, err := s.queue.reserve(ctx)
+		permit, err := s.queue.Reserve(ctx)
 		if err != nil {
 			return nil, err
 		}
 		gate.mu.Lock()
 		if gate.quiesced {
 			gate.mu.Unlock()
-			permit.release()
-			return nil, errChannelClosed
+			permit.Drop()
+			return nil, async.ErrChannelClosed
 		}
 		paused = gate.draining
 		if !paused {
@@ -216,7 +218,7 @@ func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, 
 		}
 		gate.mu.Unlock()
 		if paused {
-			permit.release()
+			permit.Drop()
 			continue
 		}
 		return &RuntimeEventPermit{permit: permit, gate: gate}, nil
@@ -225,7 +227,7 @@ func (s *RuntimeEventSender) Reserve(ctx context.Context) (*RuntimeEventPermit, 
 
 // closed is Rust's Sender::closed: the channel that is closed once the
 // receiver is gone.
-func (s *RuntimeEventSender) closed() <-chan struct{} { return s.queue.closed }
+func (s *RuntimeEventSender) closed() <-chan struct{} { return s.queue.Closed() }
 
 // Send waits for room and sends event; the error is Reserve's.
 func (s *RuntimeEventSender) Send(ctx context.Context, event core.RuntimeEvent) error {
@@ -237,41 +239,38 @@ func (s *RuntimeEventSender) Send(ctx context.Context, event core.RuntimeEvent) 
 	return nil
 }
 
-// TrySend sends without waiting: errChannelFull or errChannelClosed when it
-// cannot.
+// TrySend sends without waiting: async.ErrChannelFull or
+// async.ErrChannelClosed when it cannot.
 func (s *RuntimeEventSender) TrySend(event core.RuntimeEvent) error {
-	permit, ok := s.queue.tryReserve()
+	permit, ok := s.queue.TryReserve()
 	if !ok {
-		s.queue.mu.Lock()
-		closed := s.queue.isClosedLocked()
-		s.queue.mu.Unlock()
-		if closed {
-			return errChannelClosed
+		if s.queue.IsClosed() {
+			return async.ErrChannelClosed
 		}
-		return errChannelFull
+		return async.ErrChannelFull
 	}
 	if gate := s.gate; gate != nil {
 		gate.mu.Lock()
 		if gate.quiesced {
 			gate.mu.Unlock()
-			permit.release()
-			return errChannelClosed
+			permit.Drop()
+			return async.ErrChannelClosed
 		}
 		if gate.draining {
 			gate.mu.Unlock()
-			permit.release()
-			return errChannelFull
+			permit.Drop()
+			return async.ErrChannelFull
 		}
 		gate.queued++
 		gate.mu.Unlock()
 	}
-	permit.send(event)
+	permit.Send(event)
 	return nil
 }
 
 // Send fills the reserved slot; the receiver's applied ends the gate's count.
 func (p *RuntimeEventPermit) Send(event core.RuntimeEvent) {
-	p.permit.send(event)
+	p.permit.Send(event)
 	p.gate = nil
 }
 
@@ -285,37 +284,29 @@ func (p *RuntimeEventPermit) Release() {
 		gate.notify()
 		p.gate = nil
 	}
-	p.permit.release()
+	p.permit.Drop()
 }
 
-// receiver is the channel the coordinator reads events from.
-func (r *runtimeEventReceiver) receiver() <-chan core.RuntimeEvent { return r.queue.receiver() }
+// receiver is the queue the coordinator reads events from.
+func (r *runtimeEventReceiver) receiver() *async.MpscReceiver[core.RuntimeEvent] { return r.queue.rx }
 
-// recv waits for the next event; false once ctx ends.
+// recv waits for the next event; false once ctx ends or the queue is closed
+// and drained.
 func (r *runtimeEventReceiver) recv(ctx context.Context) (core.RuntimeEvent, bool) {
-	select {
-	case event := <-r.queue.receiver():
-		return event, true
-	case <-ctx.Done():
-		return nil, false
-	}
+	return r.queue.rx.Recv(ctx)
 }
 
 // tryRecv takes an event if one is queued.
 func (r *runtimeEventReceiver) tryRecv() (core.RuntimeEvent, bool) {
-	select {
-	case event := <-r.queue.receiver():
-		return event, true
-	default:
-		return nil, false
-	}
+	event, ok, _ := r.queue.rx.TryRecv()
+	return event, ok
 }
 
 // len is the number of queued events.
-func (r *runtimeEventReceiver) len() int { return len(r.queue.out) }
+func (r *runtimeEventReceiver) len() int { return r.queue.rx.Len() }
 
 // closeReceiver drops the receiver: later sends fail.
-func (r *runtimeEventReceiver) closeReceiver() { r.queue.closeReceiver() }
+func (r *runtimeEventReceiver) closeReceiver() { r.queue.rx.Drop() }
 
 // applied tells the gate one admitted event has been applied.
 func (r *runtimeEventReceiver) applied() {

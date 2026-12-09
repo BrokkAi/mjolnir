@@ -100,9 +100,9 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 				}
 			}
 		}()
-		requests := make(chan CommandRequest, 4)
+		requests := newCommandChannel(4)
 		eventsQueue := newRuntimeEventQueue(32)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
 		observedStepClock := spec.StepClock
 		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
@@ -158,7 +158,7 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 				t.Fatal(err)
 			}
 			resolution := make(chan error, 1)
-			requests <- CommandRequestStopBackgroundTask{Target: target, Resolved: resolution}
+			sendTestCommand(requests, CommandRequestStopBackgroundTask{Target: target, Resolved: resolution})
 			if err := acpTestsReceive(t, resolution, 5*time.Second, "the stop resolves"); err != nil {
 				t.Fatalf("stop %s: %v", command.ID, err)
 			}
@@ -188,7 +188,7 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 		if settled := relay.ActivityFacts().TaskSettledAtMs; settled != nil {
 			t.Fatalf("a stopped task is not a settled task: %d", *settled)
 		}
-		close(requests)
+		requests.rx.Close()
 		if _, err := driver.wait(t, 5*time.Second, "the runtime ends with its requests"); err != nil {
 			t.Fatal(err)
 		}
@@ -198,7 +198,7 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 
 func TestRuntimeEventDeliveryWaitsForBoundedChannelCapacity(t *testing.T) {
 	eventsQueue := newRuntimeEventQueue(1)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	if err := emitRuntimeEvent(context.Background(), RuntimeEventSenderFrom(eventsQueue), core.RuntimeEventWarning{Message: "first"}); err != nil {
 		t.Fatal(err)
 	}
@@ -212,13 +212,13 @@ func TestRuntimeEventDeliveryWaitsForBoundedChannelCapacity(t *testing.T) {
 		t.Fatal("event producer bypassed bounded-channel backpressure")
 	}
 
-	if event := <-events; event != (core.RuntimeEventWarning{Message: "first"}) {
+	if event := recvTest(events); event != (core.RuntimeEventWarning{Message: "first"}) {
 		t.Fatalf("first event %#v", event)
 	}
 	if err := acpTestsReceive(t, blocked, ioTimeout, "the blocked producer delivers"); err != nil {
 		t.Fatal(err)
 	}
-	if event := <-events; event != (core.RuntimeEventWarning{Message: "second"}) {
+	if event := recvTest(events); event != (core.RuntimeEventWarning{Message: "second"}) {
 		t.Fatalf("second event %#v", event)
 	}
 }
@@ -379,9 +379,9 @@ func TestAModeTheHarnessAcknowledgesButDoesNotApplyFailsTheSession(t *testing.T)
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go stubbornModeBridge(t, bridgeStream)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindClaude, "scripted", acpTestsCurrentDir(t))
 	spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
@@ -395,7 +395,7 @@ func TestAModeTheHarnessAcknowledgesButDoesNotApplyFailsTheSession(t *testing.T)
 		t.Fatalf("the failure must name the requested and the reported mode: %s", message)
 	}
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -403,7 +403,7 @@ func TestAModeTheHarnessAcknowledgesButDoesNotApplyFailsTheSession(t *testing.T)
 			t.Fatal("no session may be reported once the mode was refused")
 		}
 	}
-	close(requests)
+	requests.rx.Close()
 }
 
 // R14-1: Codex could not refresh its login, streamed its sentence as agent
@@ -417,9 +417,9 @@ func TestAModeTheHarnessAcknowledgesButDoesNotApplyFailsTheSession(t *testing.T)
 func TestAFailureTheHarnessAlreadyStreamedIsNotRepeatedAsAWarning(t *testing.T) {
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go codexRefreshFailureBridge(t, bridgeStream)
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := reloadFallbackSpec(core.HarnessKindCodex)
 	spec.ResumeSession = nil
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
@@ -430,7 +430,7 @@ func TestAFailureTheHarnessAlreadyStreamedIsNotRepeatedAsAWarning(t *testing.T) 
 
 	turn := func(requestID string) []string {
 		t.Helper()
-		requests <- acpTestsPromptRequest(requestID, "Reply with pong.")
+		sendTestCommand(requests, acpTestsPromptRequest(requestID, "Reply with pong."))
 		warnings := []string{}
 		for {
 			switch event := acpTestsExpectEvent(t, events, driver, 5*time.Second, "the runtime keeps reporting", "the runtime keeps its event channel").(type) {
@@ -495,9 +495,9 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 	prompts := make(chan int, 1)
 	go func() { prompts <- scriptedBridge(t, bridgeStream, loginPath, loginIdentity) }()
 
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindClaude, "scripted", acpTestsCurrentDir(t))
 	spec.LoginIdentity = loginIdentity
 	spec.Environment = map[string]string{"CLAUDE_CONFIG_DIR": home}
@@ -509,7 +509,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 			"the runtime must keep emitting events after a failed prompt", "the runtime must not drop its event channel")
 	}
 
-	requests <- acpTestsPromptRequest("first", "hello")
+	sendTestCommand(requests, acpTestsPromptRequest("first", "hello"))
 	var warning *string
 	var failed core.RuntimeEventPromptFinished
 	for done := false; !done; {
@@ -540,7 +540,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 		t.Fatal(*warning)
 	}
 
-	requests <- acpTestsPromptRequest("second", "still there?")
+	sendTestCommand(requests, acpTestsPromptRequest("second", "still there?"))
 	var emptyWarning *string
 	var completed core.RuntimeEventPromptFinished
 	for done := false; !done; {
@@ -570,7 +570,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 		t.Fatal(*emptyWarning)
 	}
 
-	requests <- acpTestsPromptRequest("third", "answer this")
+	sendTestCommand(requests, acpTestsPromptRequest("third", "answer this"))
 	sawUpdate := false
 	warning = nil
 	for done := false; !done; {
@@ -594,7 +594,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 		t.Fatalf("a response with output must not warn: %s", *warning)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	if _, err := driver.wait(t, 5*time.Second, "closing the command channel must end the runtime"); err != nil {
 		t.Fatalf("a failed prompt must not fail the runtime: %v", err)
 	}
@@ -630,14 +630,14 @@ func TestATypedBridgeFailureFailsTheTurnWithTheProvidersReason(t *testing.T) {
 		client, bridgeStream := acpTestsDuplex(64 * 1024)
 		asked := make(chan bool, 1)
 		go func() { asked <- typedFailureBridge(t, bridgeStream, failure) }()
-		requests := make(chan CommandRequest, 4)
+		requests := newCommandChannel(4)
 		eventsQueue := newRuntimeEventQueue(64)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		spec := reloadFallbackSpec(scenario.harness)
 		spec.ResumeSession = nil
 		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 
-		requests <- acpTestsPromptRequest("task", "Do the task.")
+		sendTestCommand(requests, acpTestsPromptRequest("task", "Do the task."))
 		warnings := []string{}
 		var finished core.RuntimeEventPromptFinished
 		for done := false; !done; {
@@ -686,7 +686,7 @@ func TestATypedBridgeFailureFailsTheTurnWithTheProvidersReason(t *testing.T) {
 			t.Fatalf("warnings %q, want %q", warnings, want)
 		}
 
-		close(requests)
+		requests.rx.Close()
 		driver.waitBriefly(5 * time.Second)
 		driver.abort()
 		client.Close()
@@ -709,9 +709,9 @@ func TestATypedBridgeFailureFailsTheTurnWithTheProvidersReason(t *testing.T) {
 func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 	client, agent := acpTestsDuplex(64 * 1024)
 	defer agent.Close()
-	commands := make(chan CommandRequest, 16)
+	commands := newCommandChannel(16)
 	eventsQueue := newRuntimeEventQueue(256)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "kimi-probe", "/workspace")
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, commands, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
@@ -738,7 +738,7 @@ func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 	}
 
 	// Answer the session setup, whatever it asks for, until the prompt.
-	commands <- acpTestsPromptRequest("review-1", "review the change")
+	sendTestCommand(commands, acpTestsPromptRequest("review-1", "review the change"))
 	for {
 		message := nextMessage()
 		var result any
@@ -871,13 +871,13 @@ func TestAFormTheHarnessWithdrawsStillResolves(t *testing.T) {
 			}
 		}
 	}()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := silentBridgeSpec(core.StallPolicy{})
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
-	requests <- acpTestsPromptRequest("prompt-1", "Ask me which architecture to use")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "Ask me which architecture to use"))
 	deadline := time.Now().Add(5 * time.Second)
 	var requested *string
 	var resolved core.RuntimeEventElicitationResolved
@@ -910,7 +910,7 @@ func TestAFormTheHarnessWithdrawsStillResolves(t *testing.T) {
 	if resolved.ElicitationID != *requested || resolved.Action != "cancel" {
 		t.Fatalf("resolved %#v", resolved)
 	}
-	close(requests)
+	requests.rx.Close()
 	driver.waitBriefly(5 * time.Second)
 }
 
@@ -954,9 +954,9 @@ func TestLauncherLinesBeforeTheFirstFrameDoNotBreakInitialize(t *testing.T) {
 		}
 	}()
 	transport := NewByteStreams(client, skipStdoutPreamble(client))
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	opened := NewShared[*OpenedSession](nil)
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
 	driver := acpTestsStartDrive(transport, spec, requests, eventsQueue, opened, false)
@@ -974,7 +974,7 @@ func TestLauncherLinesBeforeTheFirstFrameDoNotBreakInitialize(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	close(requests)
+	requests.rx.Close()
 	driver.abort()
 	driver.waitBriefly(ioTimeout)
 	bridgeStream.Close()
@@ -1042,16 +1042,16 @@ func TestActiveHarnessTurnIsAuthoritativeEvenAfterProlongedSilence(t *testing.T)
 			}
 		}
 	})
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.Harness = core.HarnessKindClaude
 	spec.Verdict = VerdictSourceHosted{Endpoint: fmt.Sprintf("http://%s/", classifier.Addr())}
 	turnContext := spec.TurnContext
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
-	requests <- acpTestsPromptRequest("prompt-turn-review", "fable, turn review pls")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-turn-review", "fable, turn review pls"))
 	acpTestsReceive(t, started, 10*time.Second, "the prompt reaches the bridge")
 	// Cross both the old 60-second question check and 40-minute finish rule.
 	turnContext.MarkParentActivityAt(time.Now().Add(-41 * time.Minute))
@@ -1060,7 +1060,7 @@ func TestActiveHarnessTurnIsAuthoritativeEvenAfterProlongedSilence(t *testing.T)
 		t.Fatal("an active harness turn must not be submitted for classifier completion")
 	}
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -1086,7 +1086,7 @@ func TestActiveHarnessTurnIsAuthoritativeEvenAfterProlongedSilence(t *testing.T)
 			done = true
 		}
 	}
-	close(requests)
+	requests.rx.Close()
 	if _, err := driver.wait(t, 10*time.Second, "the runtime ends with its requests"); err != nil {
 		t.Fatal(err)
 	}
@@ -1168,9 +1168,9 @@ func TestNativeChildLoadNegotiatesAndRoutesHistoryForClaudeAndCodex(t *testing.T
 				}
 			}
 		}()
-		requests := make(chan CommandRequest, 1)
+		requests := newCommandChannel(1)
 		eventsQueue := newRuntimeEventQueue(32)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
 		spec.ResumeSession = acpTestsStringPointer("root")
 		if missing {
@@ -1241,7 +1241,7 @@ func TestNativeChildLoadNegotiatesAndRoutesHistoryForClaudeAndCodex(t *testing.T
 		if _, ok := children[spawnIndex+2].(core.NativeAgentEventState); !ok {
 			t.Fatalf("event %d is the child's state: %#v", spawnIndex+2, children)
 		}
-		close(requests)
+		requests.rx.Close()
 		if _, err := driver.wait(t, ioTimeout, "the runtime ends with its requests"); err != nil {
 			t.Fatal(err)
 		}
@@ -1280,13 +1280,13 @@ func TestOpencodeReloadsItsSessionForChangedLoginsOnlyBetweenTurns(t *testing.T)
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go heldPromptBridge(t, bridgeStream, observed, release)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(256)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	acpTestsWaitFor(t, observed, "session/new")
-	requests <- acpTestsPromptRequest("turn", "work")
+	sendTestCommand(requests, acpTestsPromptRequest("turn", "work"))
 	acpTestsWaitFor(t, observed, "session/prompt")
 
 	// The logins change while the turn runs; the turn is left alone.
@@ -1308,7 +1308,7 @@ func TestOpencodeReloadsItsSessionForChangedLoginsOnlyBetweenTurns(t *testing.T)
 	}
 	finished := false
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -1326,7 +1326,7 @@ func TestCodexStillFailsWhenTheRecordedSessionCannotBeReloaded(t *testing.T) {
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go sessionReloadRejectingBridge(t, bridgeStream, observed, false)
 	defer bridgeStream.Close()
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(32)
 	driver := acpTestsStartDrive(acpTestsTransport(client), reloadFallbackSpec(core.HarnessKindCodex), requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 

@@ -116,7 +116,7 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	reportsQueue := newRuntimeEventQueue(16)
-	reports := reportsQueue.receiver()
+	reports := reportsQueue.rx
 	for index := range 4 {
 		registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
 	}
@@ -131,7 +131,8 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	var reported []string
 	for {
 		select {
-		case event := <-reports:
+		case <-reports.Ready():
+			event, _, _ := reports.TryRecv()
 			if warning, ok := event.(core.RuntimeEventWarning); ok {
 				reported = append(reported, warning.Message)
 				continue

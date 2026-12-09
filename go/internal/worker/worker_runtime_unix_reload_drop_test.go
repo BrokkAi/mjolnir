@@ -78,7 +78,8 @@ func TestAReloadDroppedAtShutdownAnswersItsRequesterAtOnce(t *testing.T) {
 	responses, _ := reloadDropRequest(t, context.Background(), root, commands)
 	var command CommandRequest
 	select {
-	case command = <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ = commands.rx.TryRecv()
 	case response := <-responses:
 		t.Fatalf("the reload was not sent: %#v", response.Body)
 	}
@@ -107,7 +108,7 @@ func TestAReloadStillQueuedWhenTheRuntimeEndsAnswersItsRequesterAtOnce(t *testin
 	// Wait until the reload is queued, then end the ACP runtime's side
 	// without receiving it.
 	deadline := time.Now().Add(30 * time.Second)
-	for commands.availableCapacity() != 0 {
+	for commands.AvailableCapacity() != 0 {
 		select {
 		case response := <-responses:
 			t.Fatalf("the reload was not sent: %#v", response.Body)
@@ -121,7 +122,7 @@ func TestAReloadStillQueuedWhenTheRuntimeEndsAnswersItsRequesterAtOnce(t *testin
 	if setups := reloadDropGitSetups(t, root); len(setups) != 1 {
 		t.Fatalf("the reload holds no Git setup: %v", setups)
 	}
-	commands.closeReceiver()
+	commands.rx.Drop()
 	reloadDropAwaitRefusal(t, root, responses)
 }
 
@@ -136,7 +137,8 @@ func TestAReloadDroppedAfterItsRequesterGaveUpDiscardsItsGitSetup(t *testing.T) 
 	responses, _ := reloadDropRequest(t, ctx, root, commands)
 	var command CommandRequest
 	select {
-	case command = <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ = commands.rx.TryRecv()
 	case response := <-responses:
 		t.Fatalf("the reload was not sent: %#v", response.Body)
 	}

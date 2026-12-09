@@ -216,7 +216,7 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 	running.Add(2)
 	go func() {
 		defer running.Done()
-		_, _ = drive(ctx, acpTestsTransport(client), spec, commands.receiver(), eventsQueue, NewShared[*OpenedSession](nil), false)
+		_, _ = drive(ctx, acpTestsTransport(client), spec, commands, eventsQueue, NewShared[*OpenedSession](nil), false)
 	}()
 	go func() {
 		defer running.Done()

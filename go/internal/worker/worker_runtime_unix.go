@@ -750,7 +750,7 @@ type acpPreparationSetup struct {
 // preparedAcpSetup is a built ACP setup, ready for its bridge to start.
 type preparedAcpSetup struct {
 	commandsTx          *commandChannel
-	commandsRx          <-chan CommandRequest
+	commandsRx          *async.MpscReceiver[CommandRequest]
 	eventsTx            *RuntimeEventSender
 	eventsRx            *runtimeEventReceiver
 	userShells          *UserShellRegistry
@@ -1015,7 +1015,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	guardHandedOn = true
 	return &preparedAcpSetup{
 		commandsTx:          commands,
-		commandsRx:          commands.receiver(),
+		commandsRx:          commands.rx,
 		eventsTx:            events,
 		eventsRx:            eventsRx,
 		userShells:          userShells,
@@ -1197,7 +1197,7 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	started.acpTask = core.Spawn(func() error {
 		// The runtime owns the receiving side: once it stops, a sender sees
 		// the closed channel, as when Rust drops the receiver.
-		defer commands.closeReceiver()
+		defer commands.rx.Drop()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
 	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture, antigravityRefresh, quiesce, acpExited)
@@ -5453,17 +5453,16 @@ func (w *dispatchWakeChannel) closeReceiver() {
 // this runtime and the ACP runtime receives from receiver(). Dispatch
 // reserves capacity before it claims durable work, so out-of-band senders
 // (compaction, elicitation answers) compete for the same slots instead of
-// stealing one a claim already counted on.
-type commandChannel = boundedChannel[CommandRequest]
+// stealing one a claim already counted on. A command the closed receiver
+// discards is released through releaseCommandRequest.
+type commandChannel = channelPair[CommandRequest]
 
 // commandPermit is one reserved slot of a commandChannel (Rust:
 // mpsc::Permit).
-type commandPermit = *boundedPermit[CommandRequest]
+type commandPermit = *async.MpscPermit[CommandRequest]
 
 func newCommandChannel(capacity int) *commandChannel {
-	channel := newBoundedChannel[CommandRequest](capacity)
-	channel.dropValue = releaseCommandRequest
-	return channel
+	return newChannelPair(capacity, releaseCommandRequest)
 }
 
 // inPlaceHarnessRestartGuard holds the relay's in-place restart reservation
@@ -5872,7 +5871,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		OnRestart:             transition,
 		Resolved:              newReloadAckFor(resolved, action),
 	}
-	if err := commands.send(ctx, reload); err != nil {
+	if err := commands.Send(ctx, reload); err != nil {
 		prepared.Release()
 		action.discard()
 		sweepRetired()

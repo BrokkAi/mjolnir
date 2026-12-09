@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -127,8 +128,8 @@ while True:
 // events, the end of its runtime (abort ends it and returns once it has
 // returned, and ended then carries its result), and its turn context.
 type guardianScriptedSession struct {
-	requests chan CommandRequest
-	events   <-chan core.RuntimeEvent
+	requests *commandChannel
+	events   *async.MpscReceiver[core.RuntimeEvent]
 	abort    func()
 	ended    <-chan error
 	context  *transcript.TurnContext
@@ -188,15 +189,15 @@ func startScriptedHarness(
 	spec.Cwd = root
 	turnContext := spec.TurnContext
 	turnContext.SetAuthorizationContext(guardianPersonWrote(instructions))
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(256)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	ctx, shutdown := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		ended <- runWithGuardian(ctx, spec, requests, RuntimeEventSenderFrom(eventsQueue), endpoint)
+		ended <- runWithGuardian(ctx, spec, requests.rx, RuntimeEventSenderFrom(eventsQueue), endpoint)
 	}()
 	// Rust's abort drops the runtime, and its kill_on_drop bridge with it,
 	// before the harness hears anything more. A Go runtime lets go of its
@@ -214,7 +215,7 @@ func startScriptedHarness(
 		})
 	}
 	t.Cleanup(abort)
-	requests <- CommandRequestPrompt{RequestID: "turn", Prompt: []schema.ContentBlock{acpFeaturesText("tidy up the repository")}}
+	sendTestCommand(requests, CommandRequestPrompt{RequestID: "turn", Prompt: []schema.ContentBlock{acpFeaturesText("tidy up the repository")}})
 	return guardianScriptedSession{requests: requests, events: events, abort: abort, ended: ended, context: turnContext}
 }
 
@@ -257,10 +258,10 @@ func guardianRecorded(t *testing.T, root, name string) []any {
 	return entries
 }
 
-func guardianNextEvent(t *testing.T, events <-chan core.RuntimeEvent) core.RuntimeEvent {
+func guardianNextEvent(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent]) core.RuntimeEvent {
 	t.Helper()
 	return testSupportWaitFor("runtime event", func() core.RuntimeEvent {
-		event, ok := <-events
+		event, ok := events.Recv(context.Background())
 		if !ok {
 			panic("runtime event channel stays open")
 		}
@@ -294,10 +295,10 @@ func guardianFormChoiceIDs(form *core.ElicitationRequest) []string {
 }
 
 // guardianResolveForm answers an open form as the person would.
-func guardianResolveForm(t *testing.T, requests chan<- CommandRequest, elicitationID string, response core.ElicitationResponse) {
+func guardianResolveForm(t *testing.T, requests *commandChannel, elicitationID string, response core.ElicitationResponse) {
 	t.Helper()
 	resolved := make(chan error, 1)
-	requests <- CommandRequestResolveElicitation{ElicitationID: elicitationID, Response: response, Resolved: resolved}
+	sendTestCommand(requests, CommandRequestResolveElicitation{ElicitationID: elicitationID, Response: response, Resolved: resolved})
 	if err := testSupportWaitFor("form resolution", func() error { return <-resolved }); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +313,7 @@ func guardianChoose(option string) core.ElicitationResponse {
 }
 
 // guardianNextForm waits for the next form, collecting notices on the way.
-func guardianNextForm(t *testing.T, events <-chan core.RuntimeEvent, notices *[]string) core.ElicitationRequest {
+func guardianNextForm(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], notices *[]string) core.ElicitationRequest {
 	t.Helper()
 	for {
 		event := guardianNextEvent(t, events)
@@ -493,7 +494,7 @@ func TestCancellingTheTurnWithdrawsAReviewInFlight(t *testing.T) {
 	temp := t.TempDir()
 	session := startScriptedKimi(t, temp, []string{"sleep 600"}, []string{"<hang>"}, nil)
 	guardianAwaitRecorded(t, temp, "reviewer_prompts", 1)
-	session.requests <- CommandRequestCancel{RequestID: "cancel"}
+	sendTestCommand(session.requests, CommandRequestCancel{RequestID: "cancel"})
 	guardianJSONEqual(t, guardianAwaitRecorded(t, temp, "session_outcomes", 1),
 		`[{"command": "sleep 600", "outcome": {"outcome": "cancelled"}}]`)
 	guardianJSONEqual(t, guardianAwaitRecorded(t, temp, "reviewer_cancelled", 1), `["review-0"]`)
@@ -708,7 +709,7 @@ func guardianRechecksAfterDeliveredAuthorization(t *testing.T, parent bool) {
 	if len(fresh.PriorReviews) != 0 {
 		t.Fatalf("prior reviews %+v", fresh.PriorReviews)
 	}
-	session.requests <- CommandRequestCancel{RequestID: "cancel"}
+	sendTestCommand(session.requests, CommandRequestCancel{RequestID: "cancel"})
 	guardianJSONEqual(t, guardianAwaitRecorded(t, temp, "session_outcomes", 1),
 		`[{"command": "make deploy", "outcome": {"outcome": "cancelled"}}]`)
 	if len(endpoint.Requests()) != 0 {
@@ -766,14 +767,14 @@ func guardianAlignmentFormAnswerBeforeEcho(t *testing.T, choice, label string, d
 		t.Fatal(err)
 	}
 	resolved := make(chan error, 1)
-	session.requests <- CommandRequestResolveElicitation{
+	sendTestCommand(session.requests, CommandRequestResolveElicitation{
 		ElicitationID: form.ID,
 		Response: core.ElicitationResponse{
 			Action:  core.ElicitationResponseAccept,
 			Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString(choice)},
 		},
 		Resolved: resolved,
-	}
+	})
 	if err := <-resolved; err != nil {
 		t.Fatal(err)
 	}
@@ -872,7 +873,7 @@ func TestGuardianAlignmentSendsSettledDenialOnTheNextTurn(t *testing.T) {
 	// The coordinator starts the next turn on prompt delivery.
 	next := "turn-2"
 	session.context.Reset(&next, "Keep working")
-	session.requests <- CommandRequestPrompt{RequestID: "turn-2", Prompt: []schema.ContentBlock{acpFeaturesText("Keep working")}}
+	sendTestCommand(session.requests, CommandRequestPrompt{RequestID: "turn-2", Prompt: []schema.ContentBlock{acpFeaturesText("Keep working")}})
 	request := guardianWaitForRequest(t, endpoint)
 	if len(request.PriorReviews) != 1 {
 		t.Fatalf("expected one prior denial: %+v", request.PriorReviews)
@@ -984,14 +985,14 @@ func TestGuardianDaemonFailureKeepsTheCategoryAndRedactsSensitiveDetails(t *test
 			t.Fatal(form.Message)
 		}
 		resolved := make(chan error, 1)
-		session.requests <- CommandRequestResolveElicitation{
+		sendTestCommand(session.requests, CommandRequestResolveElicitation{
 			ElicitationID: form.ID,
 			Response: core.ElicitationResponse{
 				Action:  core.ElicitationResponseAccept,
 				Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("approve")},
 			},
 			Resolved: resolved,
-		}
+		})
 		if err := <-resolved; err != nil {
 			t.Fatal(err)
 		}
@@ -1284,7 +1285,7 @@ func TestGuardianDenyWithdrawalBeforeAndAfterSettle(t *testing.T) {
 		endpoint := &GuardianEndpoint{}
 		session := startScriptedHarness(t, temp, []string{"rm -rf /tmp/never"}, nil, nil, endpoint, configure)
 		review := guardianWaitForRequest(t, endpoint)
-		session.requests <- CommandRequestCancel{RequestID: "cancel-before-settle"}
+		sendTestCommand(session.requests, CommandRequestCancel{RequestID: "cancel-before-settle"})
 		guardianJSONEqual(t, guardianAwaitRecorded(t, temp, "session_outcomes", 1),
 			`[{"command": "rm -rf /tmp/never", "outcome": {"outcome": "cancelled"}}]`)
 		// A late verdict must not produce a review or a form.
@@ -1292,7 +1293,8 @@ func TestGuardianDenyWithdrawalBeforeAndAfterSettle(t *testing.T) {
 	drain:
 		for {
 			select {
-			case event := <-session.events:
+			case <-session.events.Ready():
+				event, _, _ := session.events.TryRecv()
 				switch event.(type) {
 				case core.RuntimeEventGuardianReviewed, core.RuntimeEventElicitationRequested:
 					t.Fatalf("withdrawn review before settle emitted %#v", event)
@@ -1324,7 +1326,7 @@ func TestGuardianDenyWithdrawalBeforeAndAfterSettle(t *testing.T) {
 		if reviews := session.context.PriorGuardianReviews(); len(reviews) != 1 {
 			t.Fatalf("recorded %+v", reviews)
 		}
-		session.requests <- CommandRequestCancel{RequestID: "cancel-after-settle"}
+		sendTestCommand(session.requests, CommandRequestCancel{RequestID: "cancel-after-settle"})
 		guardianJSONEqual(t, guardianAwaitRecorded(t, temp, "session_outcomes", 1),
 			`[{"command": "rm -rf /tmp/after", "outcome": {"outcome": "cancelled"}}]`)
 		session.abort()

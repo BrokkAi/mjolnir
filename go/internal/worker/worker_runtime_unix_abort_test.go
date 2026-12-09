@@ -246,7 +246,7 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 			commands := newCommandChannel(1)
 			if mode == "send" {
 				// A command the runtime has not taken fills the channel.
-				if err := commands.trySend(CommandRequestStopBackgroundTask{Resolved: make(chan error, 1)}); err != nil {
+				if err := commands.TrySend(CommandRequestStopBackgroundTask{Resolved: make(chan error, 1)}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -262,7 +262,7 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 				awaitGoroutineParkedIn(t, "the stop to wait for room in the command channel", "worker.backgroundTaskStopResponse(")
 			} else {
 				command := testSupportWaitFor("the stop to reach the ACP runtime", func() CommandRequest {
-					return <-commands.receiver()
+					return recvTest(commands.rx)
 				})
 				if _, ok := command.(CommandRequestStopBackgroundTask); !ok {
 					t.Fatalf("the runtime received %#v", command)
@@ -420,7 +420,7 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 		OperationID: "move-op", ExpectedStoreID: storeID, LaunchConfig: launch, CandidateID: &candidateID,
 	})
 	command := testSupportWaitFor("the restart to reach the ACP runtime", func() CommandRequest {
-		return <-commands.receiver()
+		return recvTest(commands.rx)
 	})
 	reload, ok := command.(CommandRequestReloadLaunchConfig)
 	if !ok || reload.OnRestart == nil {

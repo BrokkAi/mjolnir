@@ -19,13 +19,14 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // drive runs one bridge's protocol over transport. Tests own their
 // connection registry here; production holds it through process teardown.
-func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
+func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests *commandChannel, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
 	var firstReplacedUnusedNativeSessionID *string
 	var pendingReloadAck *reloadAck
 	mcodeStaleTurnRestarted := false
@@ -38,13 +39,13 @@ func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests
 	})
 }
 
-func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen) (SessionRestart, error) {
+func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests *commandChannel, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen) (SessionRestart, error) {
 	guardian := guardianForLaunch(&spec, nil)
 	terminals, err := NewTerminalRegistry()
 	if err != nil {
 		return nil, err
 	}
-	restart, err := driveWithTerminals(ctx, transport, spec, requests, RuntimeEventSenderFrom(events), opened, sessionOpen,
+	restart, err := driveWithTerminals(ctx, transport, spec, requests.rx, RuntimeEventSenderFrom(events), opened, sessionOpen,
 		BridgeOwned{terminals: terminals, guardian: guardian})
 	if guardian != nil {
 		guardian.shutdown(context.WithoutCancel(ctx))
@@ -222,9 +223,9 @@ type acpProbe struct {
 	inputClosed  chan struct{}
 	output       io.WriteCloser
 	agentStream  *acpDriveStream
-	commands     chan CommandRequest
+	commands     *commandChannel
 	eventQueue   *runtimeEventQueue
-	events       <-chan core.RuntimeEvent
+	events       *async.MpscReceiver[core.RuntimeEvent]
 	driverDone   chan acpProbeOutcome
 	cancel       context.CancelFunc
 }
@@ -247,12 +248,12 @@ func startACPProbe(t *testing.T, spec LaunchSpec, capacity int) *acpProbe {
 		inputClosed:  make(chan struct{}),
 		output:       agent.writeHalf(),
 		agentStream:  agent,
-		commands:     make(chan CommandRequest, 16),
+		commands:     newCommandChannel(16),
 		eventQueue:   newRuntimeEventQueue(128),
 		driverDone:   make(chan acpProbeOutcome, 1),
 		cancel:       cancel,
 	}
-	probe.events = probe.eventQueue.receiver()
+	probe.events = probe.eventQueue.rx
 	go func() {
 		defer close(probe.inputClosed)
 		lines := bufio.NewReaderSize(agent.readHalf(), 64*1024)
@@ -348,7 +349,8 @@ func (p *acpProbe) refuse(request map[string]any) {
 func (p *acpProbe) event() core.RuntimeEvent {
 	p.t.Helper()
 	select {
-	case event := <-p.events:
+	case <-p.events.Ready():
+		event, _, _ := p.events.TryRecv()
 		return event
 	case <-time.After(5 * time.Second):
 		p.t.Fatal("runtime event timed out")
@@ -359,9 +361,9 @@ func (p *acpProbe) event() core.RuntimeEvent {
 // command sends the runtime a command.
 func (p *acpProbe) command(request CommandRequest) {
 	p.t.Helper()
-	select {
-	case p.commands <- request:
-	case <-time.After(5 * time.Second):
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.commands.Send(ctx, request); err != nil {
 		p.t.Fatal("the runtime takes no commands")
 	}
 }
@@ -402,7 +404,8 @@ func (p *acpProbe) noFinish(wait time.Duration) {
 	deadline := time.After(wait)
 	for {
 		select {
-		case event := <-p.events:
+		case <-p.events.Ready():
+			event, _, _ := p.events.TryRecv()
 			if _, finished := event.(core.RuntimeEventPromptFinished); finished {
 				p.t.Fatalf("no prompt may finish yet: %#v", event)
 			}
