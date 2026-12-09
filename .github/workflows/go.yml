@@ -127,6 +127,11 @@ jobs:
         go -C voice-worker vet ./...
         go -C voice-worker test -count=1 ./...
         go -C voice-worker mod tidy -diff
+    # Deny by default (scripts/notices/policy.go): every module linked into
+    # mj, mj-worker or the voice helper on any released platform must be
+    # under a license on the allow list or named in an exception.
+    - name: dependency licenses
+      run: scripts/check-licenses.sh
     # Rust rounds a product before adding to it; Go may fuse the two on arm64
     # and on amd64 at GOAMD64=v3. The checker prints every place that could
     # differ and nothing when there is none (run it with `-fix` to repair).

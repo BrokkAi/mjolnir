@@ -5,18 +5,27 @@
 // It reads each binary's module list from the build information the Go
 // linker records (the list `go version -m` prints), so it names exactly the
 // modules that were linked, and it finds their files in the module cache
-// with `go mod download -json`, which the build has already filled. A module
-// without a license file at its root is an error, so a release never ships
-// one silently.
+// with `go mod download -json`, which the build has already filled.
+//
+// It is also the gate on dependency licenses (policy.go). A module without a
+// license file at its root, or with one the policy does not accept, is an
+// error, so a release never ships one silently. With -check it applies the
+// same policy to the modules named on standard input, one `path@version` a
+// line, and writes no notices: scripts/check-licenses.sh feeds it the modules
+// of every released platform, and CI runs that on every check-in.
 //
 // Usage: go run ./scripts/notices <title> <binary>...
+//
+//	go run ./scripts/notices -check < modules
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,20 +42,38 @@ var licenseFile = regexp.MustCompile(`(?i)^(un)?(licen[cs]e|copying|notice)([._-
 const rule = "================================================================================"
 
 func main() {
-	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: notices <title> <binary>...")
+	args := os.Args[1:]
+	var err error
+	switch {
+	case len(args) == 1 && args[0] == "-check":
+		err = check(os.Stdin, os.Stdout)
+	case len(args) >= 2 && !strings.HasPrefix(args[0], "-"):
+		err = run(args[0], args[1:])
+	default:
+		fmt.Fprintln(os.Stderr, "usage: notices <title> <binary>...\n       notices -check < modules")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1], os.Args[2:]); err != nil {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "notices:", err)
 		os.Exit(1)
 	}
 }
 
+// module is a module path and version; two binaries of different modules (mj
+// and the voice worker) may link two versions of one module.
+type module struct{ path, version string }
+
+func (m module) String() string { return m.path + "@" + m.version }
+
+// moduleFile is one license or notice file of a module.
+type moduleFile struct {
+	name string
+	text []byte
+	// licenses are the licenses found in a file that states one (licenseText).
+	licenses []string
+}
+
 func run(title string, binaries []string) error {
-	// A module path and version; two binaries of different modules (mj and
-	// the voice worker) may link two versions of one module.
-	type module struct{ path, version string }
 	linked := map[module]bool{}
 	toolchain := ""
 	for _, binary := range binaries {
@@ -87,45 +114,109 @@ func run(title string, binaries []string) error {
 	for m := range linked {
 		modules = append(modules, m)
 	}
-	slices.SortFunc(modules, func(a, b module) int {
-		return strings.Compare(a.path+"@"+a.version, b.path+"@"+b.version)
-	})
-	queries := make([]string, len(modules))
-	for i, m := range modules {
-		queries[i] = m.path + "@" + m.version
-	}
-	dirs, err := moduleDirs(queries)
+	files, err := accepted(modules)
 	if err != nil {
 		return err
 	}
-	var unlicensed []string
 	for _, m := range modules {
-		path, version, dir := m.path, m.version, dirs[m.path+"@"+m.version]
+		for _, file := range files[m] {
+			section(&out, m.path+" "+m.version, file.name, file.text)
+		}
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
+// check applies the policy to the modules named in input, one `path@version`
+// a line, and reports the licenses it found in each.
+func check(input io.Reader, report io.Writer) error {
+	seen := map[module]bool{}
+	var modules []module
+	lines := bufio.NewScanner(input)
+	for lines.Scan() {
+		line := strings.TrimSpace(lines.Text())
+		if line == "" {
+			continue
+		}
+		path, version, ok := strings.Cut(line, "@")
+		if !ok || path == "" || version == "" {
+			return fmt.Errorf("%q is not a module as path@version", line)
+		}
+		if m := (module{path, version}); !seen[m] {
+			seen[m] = true
+			modules = append(modules, m)
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("read the module list: %w", err)
+	}
+	if len(modules) == 0 {
+		return fmt.Errorf("the module list is empty")
+	}
+	files, err := accepted(modules)
+	if err != nil {
+		return err
+	}
+	for _, m := range modules {
+		for _, file := range files[m] {
+			if licenseText.MatchString(file.name) {
+				fmt.Fprintf(report, "%s\t%s\t%s\n", m, file.name, orNone(file.licenses))
+			}
+		}
+	}
+	fmt.Fprintf(report, "%d modules: every license file is accepted by the policy\n", len(modules))
+	return nil
+}
+
+// accepted sorts modules and returns each one's license and notice files from
+// the module cache. It fails, naming every finding, when a module has no file
+// that states a license or the policy rejects one that does.
+func accepted(modules []module) (map[module][]moduleFile, error) {
+	slices.SortFunc(modules, func(a, b module) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	queries := make([]string, len(modules))
+	for i, m := range modules {
+		queries[i] = m.String()
+	}
+	dirs, err := moduleDirs(queries)
+	if err != nil {
+		return nil, err
+	}
+	files := map[module][]moduleFile{}
+	var problems []string
+	for _, m := range modules {
+		dir := dirs[m.String()]
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return fmt.Errorf("list %s %s: %w", path, version, err)
+			return nil, fmt.Errorf("list %s %s: %w", m.path, m.version, err)
 		}
-		found := false
+		licensed := false
 		for _, entry := range entries {
 			if entry.IsDir() || !licenseFile.MatchString(entry.Name()) {
 				continue
 			}
 			text, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 			if err != nil {
-				return fmt.Errorf("read %s of %s %s: %w", entry.Name(), path, version, err)
+				return nil, fmt.Errorf("read %s of %s %s: %w", entry.Name(), m.path, m.version, err)
 			}
-			section(&out, path+" "+version, entry.Name(), text)
-			found = true
+			file := moduleFile{name: entry.Name(), text: text}
+			if licenseText.MatchString(entry.Name()) {
+				licensed = true
+				var found []string
+				file.licenses, found = judge(m.String(), entry.Name(), text)
+				problems = append(problems, found...)
+			}
+			files[m] = append(files[m], file)
 		}
-		if !found {
-			unlicensed = append(unlicensed, path+" "+version)
+		if !licensed {
+			problems = append(problems, fmt.Sprintf("%s has no license file at its root", m))
 		}
 	}
-	if len(unlicensed) > 0 {
-		return fmt.Errorf("no license file at the root of %s", strings.Join(unlicensed, ", "))
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("the dependency-license policy rejects:\n  %s", strings.Join(problems, "\n  "))
 	}
-	_, err = os.Stdout.Write(out.Bytes())
-	return err
+	return files, nil
 }
 
 func section(out *bytes.Buffer, heading, file string, text []byte) {
