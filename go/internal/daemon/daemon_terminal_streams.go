@@ -20,10 +20,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `TerminalStreams::terminal_runtime_changes`.
-func (r *RuntimeState) TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (client.RuntimeFrame, error) {
+func (r *RuntimeState) TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (wiretypes.RuntimeFrame, error) {
 	parents := make(map[string]struct{}, len(request.SubagentParents))
 	for _, parent := range request.SubagentParents {
 		parents[parent] = struct{}{}

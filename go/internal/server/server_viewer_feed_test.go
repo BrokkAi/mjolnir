@@ -8,15 +8,15 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type testFeed struct {
 	feed viewerFeed
 }
 
-func (f *testFeed) start(snapshot ViewerSnapshot, _ *client.RuntimeCursor) ([]encodedFrame, error) {
+func (f *testFeed) start(snapshot ViewerSnapshot, _ *wiretypes.RuntimeCursor) ([]encodedFrame, error) {
 	return f.update(snapshot)
 }
 
@@ -28,7 +28,7 @@ func (f *testFeed) updateWithSeqs(snapshot ViewerSnapshot, seqs map[string]conve
 	current := &snapshot
 	return f.feed.encode(
 		BrowserViews{
-			Cursor:  client.RuntimeCursor{Incarnation: "test", Sequence: current.Revision},
+			Cursor:  wiretypes.RuntimeCursor{Incarnation: "test", Sequence: current.Revision},
 			Current: current,
 		},
 		nil,
@@ -110,7 +110,7 @@ func mustEncode(t *testing.T, frames []encodedFrame, err error) []encodedFrame {
 }
 
 func TestReconnectEncodesADeltaOnlyWithARetainedBase(t *testing.T) {
-	from := client.RuntimeCursor{Incarnation: "runtime", Sequence: 7}
+	from := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 7}
 	cursor := from
 	cursor.Sequence = 8
 	previous := feedSnapshot(7, feedRow(t, "a", "live"))
@@ -209,7 +209,7 @@ func TestDeltasOmitUnchangedMetadataAndPublishOnlyNewInternedKeys(t *testing.T) 
 	metadataChange := feedSnapshot(33)
 	metadataChange.OperatorAway = true
 	metadataChange.ReviewConfig.Trigger = "push"
-	metadataChange.Notices = append(metadataChange.Notices, client.RuntimeNotice{
+	metadataChange.Notices = append(metadataChange.Notices, wiretypes.RuntimeNotice{
 		ID:        1,
 		SessionID: "a",
 		Text:      "Cleanup failed; resources may remain.",

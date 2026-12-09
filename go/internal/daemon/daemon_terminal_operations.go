@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `TerminalOperations::terminal_interrupt_all`.
@@ -160,8 +161,8 @@ func (r *RuntimeState) TerminalWithdrawStartupPrompt(ctx context.Context, sessio
 }
 
 // Rust: `TerminalOperations::terminal_startup_prompt_outcomes`.
-func (r *RuntimeState) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]client.StartupPromptOutcome, error) {
-	return blockingTask(ctx, "startup prompt outcomes task panicked", func() (map[string]client.StartupPromptOutcome, error) {
+func (r *RuntimeState) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]wiretypes.StartupPromptOutcome, error) {
+	return blockingTask(ctx, "startup prompt outcomes task panicked", func() (map[string]wiretypes.StartupPromptOutcome, error) {
 		return store.StartupPromptOutcomes(sessionID, request.CommandIDs)
 	})
 }
@@ -179,7 +180,7 @@ func (r *RuntimeState) TerminalSyncSession(ctx context.Context, sessionID string
 func (r *RuntimeState) TerminalRespondElicitation(ctx context.Context, sessionID string, elicitationID string, request core.ElicitationResponse) error {
 	if target, found := r.ReviewHost().QuestionTarget(ctx, sessionID, elicitationID); found {
 		sessionID, elicitationID = target.ChildSessionID, target.QuestionID
-	} else if _, _, reviewer := client.ParseReviewerQuestionID(elicitationID); reviewer {
+	} else if _, _, reviewer := wiretypes.ParseReviewerQuestionID(elicitationID); reviewer {
 		return errors.New("that reviewer question is no longer active")
 	}
 	session, err := r.sessionManager.Session(ctx, sessionID)

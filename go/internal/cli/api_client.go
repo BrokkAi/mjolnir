@@ -40,6 +40,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // requestTimeout is how long an ordinary request may take. Every route but
@@ -610,8 +611,8 @@ func apiPostJSON[T any](ctx context.Context, c *apiClient, path string, body any
 }
 
 // requestUI asks the attached dashboards to change what they show (`mj ui`).
-func (c *apiClient) requestUI(ctx context.Context, body *client.UiRequestBody) (client.UiRequestReceipt, error) {
-	return apiPostJSON[client.UiRequestReceipt](ctx, c, "/ui/requests", body, requestTimeout)
+func (c *apiClient) requestUI(ctx context.Context, body *wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, error) {
+	return apiPostJSON[wiretypes.UiRequestReceipt](ctx, c, "/ui/requests", body, requestTimeout)
 }
 
 func (c *apiClient) workspaces(ctx context.Context) (server.WorkspaceListResponse, error) {
@@ -1093,12 +1094,12 @@ func (c *apiClient) destroy(ctx context.Context, sessionID string) error {
 	return response.Body.Close()
 }
 
-func (c *apiClient) notices(ctx context.Context, sessionID string) ([]client.RuntimeNotice, error) {
+func (c *apiClient) notices(ctx context.Context, sessionID string) ([]wiretypes.RuntimeNotice, error) {
 	response, err := c.send(ctx, newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID+"/notices")).withTimeout(requestTimeout))
 	if err != nil {
 		return nil, err
 	}
-	return apiDecode[[]client.RuntimeNotice](response)
+	return apiDecode[[]wiretypes.RuntimeNotice](response)
 }
 
 // resume asks the daemon to resume a stopped session. It answers as soon as

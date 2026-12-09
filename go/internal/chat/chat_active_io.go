@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ActiveChatPump waits for the next background message, applies it, and
@@ -232,7 +233,7 @@ func (c *ActiveChat) publishConversationNotices() {
 //
 // The terminal projects the daemon's status above the ordinary composer. A
 // review therefore survives this view closing.
-func (c *ActiveChat) ApplyReviewViews(views []client.RuntimeReviewView) {
+func (c *ActiveChat) ApplyReviewViews(views []wiretypes.RuntimeReviewView) {
 	c.setTurnReviews(views)
 	c.surfaceReviewerElicitations()
 }

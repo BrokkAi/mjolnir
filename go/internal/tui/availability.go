@@ -11,14 +11,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Re-exports (pub use) of the daemon's machine runtime probe types.
 type (
-	MachineFinding      = client.MachineFinding
-	MachineRuntimeProbe = client.MachineRuntimeProbe
+	MachineFinding      = wiretypes.MachineFinding
+	MachineRuntimeProbe = wiretypes.MachineRuntimeProbe
 )
 
 // AvailabilityAvailability is availability.rs's Availability (prefixed:
@@ -27,14 +27,14 @@ type (
 type AvailabilityAvailability struct {
 	wanted   bool
 	held     bool
-	snapshot core.SharedSnapshot[client.RuntimeAvailability]
+	snapshot core.SharedSnapshot[wiretypes.RuntimeAvailability]
 }
 
 // newAvailabilityAvailability is Rust's Default: a check is wanted.
 func newAvailabilityAvailability() AvailabilityAvailability {
 	return AvailabilityAvailability{
 		wanted:   true,
-		snapshot: core.NewSharedSnapshot(client.RuntimeAvailability{}),
+		snapshot: core.NewSharedSnapshot(wiretypes.RuntimeAvailability{}),
 	}
 }
 
@@ -64,9 +64,9 @@ func (d *DashboardState) TakeAvailabilityCheck() DashboardAction {
 
 // SetRuntimeConfig installs configuration and its verdicts from the same
 // feed frame.
-func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.SharedSnapshot[client.RuntimeAvailability]) {
+func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.SharedSnapshot[wiretypes.RuntimeAvailability]) {
 	if reflect.DeepEqual(*d.config.Get(), config) &&
-		d.availability.snapshot.Equal(availability, func(a, b *client.RuntimeAvailability) bool {
+		d.availability.snapshot.Equal(availability, func(a, b *wiretypes.RuntimeAvailability) bool {
 			return reflect.DeepEqual(a, b)
 		}) {
 		return
@@ -87,7 +87,7 @@ func (d *DashboardState) profileMissing(id string) (string, bool) {
 	return verdict.MissingReason()
 }
 
-func (d *DashboardState) missingTargetLines() []client.AvailabilityNote {
+func (d *DashboardState) missingTargetLines() []wiretypes.AvailabilityNote {
 	return d.availability.snapshot.Get().TargetNotes
 }
 
@@ -225,14 +225,14 @@ func (d *DashboardState) missingProfileLines() []string {
 // new-session draft keeps its choices by id and reconciles itself; see
 // reconcileNewWizard. Nil when no resume wizard is open; the profile id is
 // nil when the wizard's profile index names no offered profile.
-func (d *DashboardState) resumeWizardSelection() *client.DaemonPair[*string, string] {
+func (d *DashboardState) resumeWizardSelection() *wiretypes.DaemonPair[*string, string] {
 	if mode, ok := d.mode.(ModeResume); ok {
 		var profile *string
 		if profiles := d.resumeWizardProfiles(mode.ResumeWizard); mode.profile >= 0 && mode.profile < len(profiles) {
 			id := profiles[mode.profile].ID
 			profile = &id
 		}
-		return &client.DaemonPair[*string, string]{First: profile, Second: nthKey(d.config.Get().Targets, mode.target)}
+		return &wiretypes.DaemonPair[*string, string]{First: profile, Second: nthKey(d.config.Get().Targets, mode.target)}
 	}
 	return nil
 }
@@ -243,7 +243,7 @@ func (d *DashboardState) resumeWizardSelection() *client.DaemonPair[*string, str
 // seen before anything launches. A launch already submitted keeps its
 // choices and is left to its own preflight. A wizard left with nothing to
 // offer, before it launches, closes with the reason.
-func (d *DashboardState) reselectResumeWizard(selected *client.DaemonPair[*string, string]) {
+func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*string, string]) {
 	if selected == nil {
 		return
 	}

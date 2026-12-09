@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dashboardRecorder answers the dashboard operations with empty answers and
@@ -65,9 +66,9 @@ func (b *dashboardRecorder) StoredSessionSummary(ctx context.Context, sessionID 
 	return nil, nil
 }
 
-func (b *dashboardRecorder) SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error) {
+func (b *dashboardRecorder) SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error) {
 	b.note("session_tail(%s,%s,%d,%d)", sessionID, cursor.Incarnation, cursor.Sequence, cursor.AlertSequence)
-	return client.SessionTailReply{Kind: client.SessionTailReplyNoTail}, nil
+	return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyNoTail}, nil
 }
 
 func (b *dashboardRecorder) ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
@@ -258,7 +259,7 @@ func (b *emptyAnswers) TerminalMoveSources(ctx context.Context, sessionID string
 	return nil, nil
 }
 
-func (b *emptyAnswers) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]client.StartupPromptOutcome, error) {
+func (b *emptyAnswers) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]wiretypes.StartupPromptOutcome, error) {
 	return nil, nil
 }
 
@@ -268,6 +269,6 @@ func (b *emptyAnswers) HostCapacity(ctx context.Context) ([]core.HostCapacityRow
 
 func (b *emptyAnswers) RunDoctor(ctx context.Context) ([]string, error) { return nil, nil }
 
-func (b *emptyAnswers) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]client.DaemonPair[string, bool], error) {
+func (b *emptyAnswers) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]wiretypes.DaemonPair[string, bool], error) {
 	return nil, nil
 }

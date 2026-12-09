@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 89a44ed8c: a failed Move remained visible after turns started outside phone actions.
@@ -450,7 +451,7 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 	missing := client.ManagedSessionView{
 		Connected:            false,
 		ConnectionGeneration: 0,
-		Error:                &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "retained source was renamed"},
+		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "retained source was renamed"},
 	}
 	if _, _, found := state.missingTargetRecord("session-1", &missing); found {
 		t.Fatal("a retained upgrade source was recorded as a missing target")

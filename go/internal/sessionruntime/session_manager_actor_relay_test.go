@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -96,7 +97,7 @@ func TestPendingPlanIsAppliedBeforeCommandRejectsMissingTarget(t *testing.T) {
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
 	viewTx, _ := async.NewWatch(client.ManagedSessionView{
-		Error: &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "old workspace missing"},
+		Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "old workspace missing"},
 	})
 	updates, _ := CoalescedUpdateChannel()
 	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, "session-1"), releases, retirementRx, viewTx, updates, recoveryRx)
@@ -188,7 +189,7 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 			if err := view.Changed(waiting); err != nil {
 				t.Fatalf("missing workspace was not reported: %v", err)
 			}
-			if current := view.BorrowAndUpdate(); current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing {
+			if current := view.BorrowAndUpdate(); current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 				break
 			}
 		}
@@ -258,7 +259,7 @@ func TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges(t *testing.T) {
 	waiting, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if _, err := view.WaitFor(waiting, func(current client.ManagedSessionView) bool {
-		return current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+		return current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 	}); err != nil {
 		t.Fatalf("missing workspace was not reported: %v", err)
 	}
@@ -280,7 +281,7 @@ func TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges(t *testing.T) {
 	}
 	smEventually(t, 15*time.Second, "actor did not retry recovery with the updated workspace", func() bool {
 		current := view.Borrow()
-		missingNow := current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+		missingNow := current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 		_, restartedErr := os.Stat(restarted)
 		return !missingNow && restartedErr == nil
 	})

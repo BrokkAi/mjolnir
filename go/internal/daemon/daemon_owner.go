@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
@@ -67,7 +68,7 @@ func snapshotMapUnchanged[V any](before, after core.SnapshotMap[string, V]) bool
 
 // runtimeMaterializedEqual is Rust's derived equality of the in-process
 // projection. Empty and absent lists are the same list there.
-func runtimeMaterializedEqual(a, b *client.RuntimeMaterializedSession) bool {
+func runtimeMaterializedEqual(a, b *wiretypes.RuntimeMaterializedSession) bool {
 	return reflect.DeepEqual(a.Execution, b.Execution) &&
 		(a.LastActivityAtMs == nil) == (b.LastActivityAtMs == nil) &&
 		(a.LastActivityAtMs == nil || *a.LastActivityAtMs == *b.LastActivityAtMs) &&
@@ -258,11 +259,11 @@ type runtimeStateOwner struct {
 	lifecycleIntents map[string][]*arcIdentity
 	sessionGate      *core.RecoveryGate
 	indexes          recordIndexes
-	sessions         core.SnapshotMap[string, client.RuntimeSessionView]
+	sessions         core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	// The transcript tail of every view in `sessions` that has a projection.
 	// Only [`Self::publish_view`] and the removals beside `sessions` change
 	// it, so the two never disagree about which sessions are published.
-	transcripts core.SnapshotMap[string, client.SessionTail]
+	transcripts core.SnapshotMap[string, wiretypes.SessionTail]
 	// Sessions the session manager is told to run a relay actor for. Only
 	// these hold a live view: a retired actor publishes no final view.
 	relaySessions      map[string]struct{}
@@ -517,7 +518,7 @@ func (r *runtimeStateOwner) runsRelayActor(sessionID string) bool {
 	return runs
 }
 
-func (r *runtimeStateOwner) seedMaterialized(seed map[string]client.RuntimeMaterializedSession) {
+func (r *runtimeStateOwner) seedMaterialized(seed map[string]wiretypes.RuntimeMaterializedSession) {
 	for id, materialized := range seed {
 		if r.controllerField.State.Sessions.ContainsKey(id) {
 			r.sessions.Insert(id, materializedOnly(id, core.NewSharedSnapshot(materialized)))
@@ -532,19 +533,19 @@ func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSes
 		if tail := r.transcripts.GetMut(sessionID); tail != nil {
 			tail.Publish(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems)
 		} else {
-			r.transcripts.Insert(sessionID, client.SessionTailOf(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems))
+			r.transcripts.Insert(sessionID, wiretypes.SessionTailOf(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems))
 		}
 	} else {
 		r.transcripts.Remove(sessionID)
 	}
-	var previous *core.SharedSnapshot[client.RuntimeMaterializedSession]
+	var previous *core.SharedSnapshot[wiretypes.RuntimeMaterializedSession]
 	if existing := r.sessions.GetShared(sessionID); existing != nil {
 		previous = existing.Materialized
 	}
 	materialized := previous
 	if snapshot := view.Snapshot; snapshot != nil {
 		session := &snapshot.Materialized
-		next := client.RuntimeMaterializedSession{
+		next := wiretypes.RuntimeMaterializedSession{
 			Execution:           session.Execution,
 			LastActivityAtMs:    session.LastActivityAtMs,
 			QueuedPrompts:       QueuedPromptProjection(session),
@@ -1029,21 +1030,21 @@ func (r *RuntimeState) CredentialSyncSkips(profileID string, fanout bool, caused
 	return r.credentialSyncSkips(profileID, fanout, causedBy, present)
 }
 
-func materializedOnly(sessionID string, materialized core.SharedSnapshot[client.RuntimeMaterializedSession]) client.RuntimeSessionView {
+func materializedOnly(sessionID string, materialized core.SharedSnapshot[wiretypes.RuntimeMaterializedSession]) wiretypes.RuntimeSessionView {
 	view := client.RuntimeSessionViewFromManaged(sessionID, client.ManagedSessionView{})
 	view.Materialized = &materialized
 	view.MaterializedOnly = true
 	return view
 }
 
-func loadMaterializedSeed() (map[string]client.RuntimeMaterializedSession, error) {
+func loadMaterializedSeed() (map[string]wiretypes.RuntimeMaterializedSession, error) {
 	activity, err := store.LoadMaterializedActivity()
 	if err != nil {
 		return nil, err
 	}
-	seed := make(map[string]client.RuntimeMaterializedSession, len(activity))
+	seed := make(map[string]wiretypes.RuntimeMaterializedSession, len(activity))
 	for id, entry := range activity {
-		seed[id] = client.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, Execution: entry.Execution}
+		seed[id] = wiretypes.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, Execution: entry.Execution}
 	}
 	queues, err := store.LoadMaterializedQueuedPromptsForStartup()
 	if err != nil {
@@ -1052,7 +1053,7 @@ func loadMaterializedSeed() (map[string]client.RuntimeMaterializedSession, error
 	for id, queue := range queues {
 		entry, ok := seed[id]
 		if !ok {
-			entry = client.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}}
+			entry = wiretypes.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}}
 		}
 		entry.QueuedPrompts = queuedPromptEntries(queue)
 		seed[id] = entry

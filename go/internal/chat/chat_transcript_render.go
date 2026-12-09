@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // renderTranscript draws the conversation pane.
@@ -109,7 +110,7 @@ func renderTranscript(frame *Frame, area uv.Rectangle, chat *ChatState, gestureA
 
 func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 	separator := ThemeGlyphs().FooterSeparator
-	reviewActivity, hasReviewActivity := client.CombinedActivityLabel(chat.reviewViews())
+	reviewActivity, hasReviewActivity := wiretypes.CombinedActivityLabel(chat.reviewViews())
 	var summary string
 	switch {
 	case chat.headerTarget == "" || chat.headerProfile == "":

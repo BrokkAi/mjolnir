@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ContainerSettingsRequest is the body of
@@ -24,12 +25,12 @@ type ContainerSettingsRequest struct {
 
 func (v ContainerSettingsRequest) MarshalJSON() ([]byte, error) {
 	type plain ContainerSettingsRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ContainerSettingsRequest) UnmarshalJSON(data []byte) error {
 	type plain ContainerSettingsRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // ContainerSettingsResponse answers a container settings change: the
@@ -40,12 +41,12 @@ type ContainerSettingsResponse struct {
 
 func (v ContainerSettingsResponse) MarshalJSON() ([]byte, error) {
 	type plain ContainerSettingsResponse
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 	type plain ContainerSettingsResponse
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // ProviderProfileSelectionRequest is the body of
@@ -64,7 +65,7 @@ func (v ProviderProfileSelectionRequest) MarshalJSON() ([]byte, error) {
 		return nil, errors.New("a provider profile selection needs a provider")
 	}
 	type plain ProviderProfileSelectionRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 // UnmarshalJSON requires the provider and refuses null for it, as serde
@@ -72,7 +73,7 @@ func (v ProviderProfileSelectionRequest) MarshalJSON() ([]byte, error) {
 func (v *ProviderProfileSelectionRequest) UnmarshalJSON(data []byte) error {
 	type plain ProviderProfileSelectionRequest
 	var decoded plain
-	if err := daemonDecodeStruct(data, &decoded, true); err != nil {
+	if err := wiretypes.DaemonDecodeStruct(data, &decoded, true); err != nil {
 		return err
 	}
 	if decoded.Provider == nil {
@@ -149,12 +150,12 @@ func (c *HttpDaemonClient) StoredSessionSummary(ctx context.Context, sessionID s
 	return HttpGetJSON[*core.MaterializedSessionSummary](ctx, c, path)
 }
 
-func (c *HttpDaemonClient) SessionTail(ctx context.Context, sessionID string, cursor RuntimeCursor) (SessionTailReply, error) {
+func (c *HttpDaemonClient) SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error) {
 	path, err := sessionPath(sessionID, "/tail")
 	if err != nil {
-		return SessionTailReply{}, err
+		return wiretypes.SessionTailReply{}, err
 	}
-	return HttpPostJSON[SessionTailReply](ctx, c, path, map[string]any{"cursor": cursor})
+	return HttpPostJSON[wiretypes.SessionTailReply](ctx, c, path, map[string]any{"cursor": cursor})
 }
 
 func (c *HttpDaemonClient) ResumeCandidates(ctx context.Context) (ResumeCandidates, error) {
@@ -327,7 +328,7 @@ func (c *HttpDaemonClient) SessionRecord(ctx context.Context, sessionID string) 
 func (c *HttpDaemonClient) NativeAgentHistory(
 	ctx context.Context,
 	owner, child string,
-	before *DaemonPair[uint64, string],
+	before *wiretypes.DaemonPair[uint64, string],
 ) (core.NativeAgentHistoryPage, error) {
 	query := [][2]string{{"full", "true"}}
 	if before != nil {

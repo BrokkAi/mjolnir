@@ -10,22 +10,22 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TurnReview is one open review the daemon projected into this conversation.
 type TurnReview struct {
-	view    client.RuntimeReviewView
+	view    wiretypes.RuntimeReviewView
 	failure *string
 }
 
-func newTurnReview(view client.RuntimeReviewView) TurnReview {
+func newTurnReview(view wiretypes.RuntimeReviewView) TurnReview {
 	return TurnReview{view: view}
 }
 
 // update replaces the view and reports whether it changed.
-func (r *TurnReview) update(view client.RuntimeReviewView) bool {
+func (r *TurnReview) update(view wiretypes.RuntimeReviewView) bool {
 	changed := !reflect.DeepEqual(r.view, view)
 	r.view = view
 	return changed
@@ -79,8 +79,8 @@ const (
 
 // reviewViews are the reviews' own views, for the aggregations that read
 // only them.
-func (s *ChatState) reviewViews() iter.Seq[*client.RuntimeReviewView] {
-	return func(yield func(*client.RuntimeReviewView) bool) {
+func (s *ChatState) reviewViews() iter.Seq[*wiretypes.RuntimeReviewView] {
+	return func(yield func(*wiretypes.RuntimeReviewView) bool) {
 		for index := range s.turnReviews {
 			if !yield(&s.turnReviews[index].view) {
 				return
@@ -137,7 +137,7 @@ func (s *ChatState) reportTurnReviewFailure(message string) {
 
 // setTurnReviews replaces the open reviews with the daemon's latest
 // projection. A review that stays open keeps the failure it reported.
-func (s *ChatState) setTurnReviews(views []client.RuntimeReviewView) {
+func (s *ChatState) setTurnReviews(views []wiretypes.RuntimeReviewView) {
 	s.reviewProjectionKnown = true
 	previous := s.turnReviews
 	s.turnReviews = make([]TurnReview, 0, len(views))

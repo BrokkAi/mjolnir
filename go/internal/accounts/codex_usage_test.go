@@ -10,8 +10,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func codexAccountJSON(t *testing.T, text string) any {
@@ -36,7 +36,7 @@ func TestSharedLoginsHashToOneIdentityWithoutStoringTheRawID(t *testing.T) {
 	if hash == nil {
 		t.Fatal("email identifies the account")
 	}
-	if want := client.HashAccountIdentity(core.HarnessKindCodex, "owner@example.com"); *hash != want {
+	if want := wiretypes.HashAccountIdentity(core.HarnessKindCodex, "owner@example.com"); *hash != want {
 		t.Fatalf("hash = %s, want %s", *hash, want)
 	}
 	if strings.Contains(*hash, "owner@example.com") {

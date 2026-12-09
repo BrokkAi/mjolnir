@@ -6,7 +6,6 @@
 package store
 
 import (
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -56,13 +55,13 @@ func (MailboxEventDeliveryDiscarded) isMailboxEventDelivery() {}
 func (MailboxEventDeliveryFailed) isMailboxEventDelivery()    {}
 
 // PublishedWorkerRelayProtocol reads the worker protocol only from the
-// protocol version published in the session manager's current view. Request
-// admission and outbox delivery use this same fact.
-func PublishedWorkerRelayProtocol(view *client.ManagedSessionView) *uint32 {
-	if view.Snapshot == nil {
+// protocol version published in the session manager's current snapshot.
+// Request admission and outbox delivery use this same fact.
+func PublishedWorkerRelayProtocol(snapshot *core.ManagedSessionSnapshot) *uint32 {
+	if snapshot == nil {
 		return nil
 	}
-	return view.Snapshot.Operational.Get().RelayProtocolVersion
+	return snapshot.Operational.Get().RelayProtocolVersion
 }
 
 // TrustedParentMessageProtocolError is the refusal for a structured parent

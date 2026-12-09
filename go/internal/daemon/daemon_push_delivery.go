@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type notificationInputs = *map[string]store.PushEntry
@@ -60,7 +60,7 @@ type notificationReconciler struct {
 	recorded bool
 }
 
-func (n *notificationReconciler) reconcile(ctx context.Context, runtimeArg client.RuntimeProjection) (notificationObservation, error) {
+func (n *notificationReconciler) reconcile(ctx context.Context, runtimeArg wiretypes.RuntimeProjection) (notificationObservation, error) {
 	var inputs notificationInputs
 	if entries, published := store.CardEntries(&runtimeArg); published {
 		inputs = &entries

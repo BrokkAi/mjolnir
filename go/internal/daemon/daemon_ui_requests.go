@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // How many recent requests the feed carries. A dashboard applies only the
@@ -26,26 +27,26 @@ const retainedUIRequests int = 16
 type uiRequestBoard struct {
 	incarnation string
 	nextID      uint64
-	retained    []client.UiRequest
+	retained    []wiretypes.UiRequest
 }
 
-func (u *uiRequestBoard) published() []client.UiRequest {
+func (u *uiRequestBoard) published() []wiretypes.UiRequest {
 	// A present empty list, as the Rust Vec is.
-	return append([]client.UiRequest{}, u.retained...)
+	return append([]wiretypes.UiRequest{}, u.retained...)
 }
 
 // Check a request against the current sessions and configuration, then
 // publish it to every attached dashboard.
-func (r *RuntimeState) requestUI(body client.UiRequestBody) (client.UiRequestReceipt, error) {
+func (r *RuntimeState) requestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, error) {
 	switch action := body.Action.(type) {
-	case client.UiActionPaneSize:
-	case client.UiActionShowSession:
+	case wiretypes.UiActionPaneSize:
+	case wiretypes.UiActionShowSession:
 		if _, known := r.SessionRecord(action.SessionID); !known {
-			return client.UiRequestReceipt{}, client.UiRequestRefusalInvalid{
+			return wiretypes.UiRequestReceipt{}, wiretypes.UiRequestRefusalInvalid{
 				Reason: fmt.Sprintf("there is no session %s; list them with `mj sessions`", action.SessionID),
 			}
 		}
-	case client.UiActionStageSettings:
+	case wiretypes.UiActionStageSettings:
 		// The same staging the dashboard will do, on the configuration
 		// it holds now, so a mistake is reported to the agent here.
 		draft := WithConfigOf(r, func(config *core.Config) any {
@@ -53,7 +54,7 @@ func (r *RuntimeState) requestUI(body client.UiRequestBody) (client.UiRequestRec
 			return draft
 		})
 		if _, err := client.StageAll(&draft, action.Edits); err != nil {
-			return client.UiRequestReceipt{}, client.UiRequestRefusalInvalid{Reason: err.Error()}
+			return wiretypes.UiRequestReceipt{}, wiretypes.UiRequestRefusalInvalid{Reason: err.Error()}
 		}
 	}
 	r.pruneDeadClients()
@@ -63,7 +64,7 @@ func (r *RuntimeState) requestUI(body client.UiRequestBody) (client.UiRequestRec
 		return len(*attached)
 	}()
 	if dashboards == 0 {
-		return client.UiRequestReceipt{}, client.UiRequestRefusalNoDashboard{}
+		return wiretypes.UiRequestReceipt{}, wiretypes.UiRequestRefusalNoDashboard{}
 	}
 	id, err := func() (uint64, error) {
 		board := r.uiRequests.Lock()
@@ -71,12 +72,12 @@ func (r *RuntimeState) requestUI(body client.UiRequestBody) (client.UiRequestRec
 		if board.incarnation == "" {
 			incarnation, err := core.NewCommandID("ui-requests")
 			if err != nil {
-				return 0, client.UiRequestRefusalInvalid{Reason: errorChainText(err)}
+				return 0, wiretypes.UiRequestRefusalInvalid{Reason: errorChainText(err)}
 			}
 			board.incarnation = incarnation
 		}
 		board.nextID++
-		board.retained = append(board.retained, client.UiRequest{
+		board.retained = append(board.retained, wiretypes.UiRequest{
 			Incarnation:   board.incarnation,
 			ID:            board.nextID,
 			FromSessionID: body.FromSessionID,
@@ -88,8 +89,8 @@ func (r *RuntimeState) requestUI(body client.UiRequestBody) (client.UiRequestRec
 		return board.nextID, nil
 	}()
 	if err != nil {
-		return client.UiRequestReceipt{}, err
+		return wiretypes.UiRequestReceipt{}, err
 	}
 	r.publishRevision()
-	return client.UiRequestReceipt{ID: id, Dashboards: dashboards}, nil
+	return wiretypes.UiRequestReceipt{ID: id, Dashboards: dashboards}, nil
 }

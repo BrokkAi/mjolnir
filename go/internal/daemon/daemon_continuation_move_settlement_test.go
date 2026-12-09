@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.T) {
@@ -28,7 +29,7 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 					id := "destination"
 					pct := uint8(3)
 					reset, duration := now+86400, int64(604800)
-					candidates := []*accounts.ScheduledCandidate{{ProfileID: id, Harness: core.HarnessKindCodex, Model: "model", CacheIdentity: &id, Quota: accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, RefreshedAtEpochSeconds: uint64(now), Windows: []client.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}}}}
+					candidates := []*accounts.ScheduledCandidate{{ProfileID: id, Harness: core.HarnessKindCodex, Model: "model", CacheIdentity: &id, Quota: accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, RefreshedAtEpochSeconds: uint64(now), Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}}}}
 					r, err := accounts.DrawAndReserve(telemetry, &candidates, accounts.PlacementTopLevel, &category, nil, accounts.PowerRankingSnapshotBaseline(), now)
 					if err != nil {
 						t.Fatal(err)

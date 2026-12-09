@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 352a87453: a review hold blocked foreground work and daemon handoff.
@@ -141,7 +142,7 @@ func TestChangingASessionsWorkspaceReachesThePublishedProjection(t *testing.T) {
 	if _, found := state.SessionRecord("session-1"); !found {
 		t.Fatal("the daemon does not know the saved session")
 	}
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	workspaceOf := func() string {
 		t.Helper()
@@ -182,7 +183,7 @@ func TestChangingASessionsWorkspaceReachesThePublishedProjection(t *testing.T) {
 		t.Fatalf("the attached dashboard kept the old workspace: %q, want %q", got, destination.ID)
 	}
 	fresh := feedMustChanges(t, state, nil, false)
-	if fresh.Kind != client.RuntimeFrameSnapshot || fresh.Projection == nil {
+	if fresh.Kind != wiretypes.RuntimeFrameSnapshot || fresh.Projection == nil {
 		t.Fatalf("a new dashboard is given a snapshot, got %+v", fresh)
 	}
 	members := func(workspace string) []string {
@@ -226,7 +227,7 @@ func TestIgnoringNotificationsPersistsAndReachesThePublishedProjection(t *testin
 		t.Fatalf("ignore notifications: %v", err)
 	}
 	fresh := feedMustChanges(t, state, nil, false)
-	if fresh.Kind != client.RuntimeFrameSnapshot || fresh.Projection == nil {
+	if fresh.Kind != wiretypes.RuntimeFrameSnapshot || fresh.Projection == nil {
 		t.Fatalf("a new dashboard is given a snapshot, got %+v", fresh)
 	}
 	published := fresh.Projection.Records.GetShared("session-1")

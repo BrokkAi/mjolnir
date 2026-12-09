@@ -8,11 +8,11 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *testing.T) {
@@ -93,7 +93,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	}{{"nearly-empty", 4}} {
 		profile := config.Profiles[spec.id]
 		request := accounts.QuotaRefreshRequestForProfile(spec.id, &profile, cwd)
-		report := client.ProfileQuota{ProfileID: spec.id, Harness: core.HarnessKindClaude, Windows: []client.QuotaWindow{{Label: "weekly", RemainingPercent: &spec.pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
+		report := wiretypes.ProfileQuota{ProfileID: spec.id, Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &spec.pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}}, RefreshedAtEpochSeconds: uint64(now)}
 		reports[spec.id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), Report: &report}
 	}
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})

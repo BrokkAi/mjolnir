@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dashboardTask is a spawned dashboard job, Rust's JoinHandle<()>. Go has no
@@ -894,7 +895,7 @@ func spawnProfileLoginStatuses(generation uint64, updates *async.Unbounded[dashb
 func spawnSetupDiscovery(
 	generation uint64,
 	scope tui.DetectScope,
-	machines []client.DaemonPair[core.MachineID, core.Machine],
+	machines []wiretypes.DaemonPair[core.MachineID, core.Machine],
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {

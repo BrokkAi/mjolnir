@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestDaemonClientEOFDoesNotCancelASubmittedMutation(t *testing.T) {
@@ -125,12 +126,12 @@ func TestDaemonRecordsDefinitiveMissingWorkspacesWithoutAnAttachedSurface(t *tes
 	view := client.ManagedSessionView{
 		Connected:            false,
 		ConnectionGeneration: 0,
-		Error:                &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "relay proxy disconnected during hello"},
+		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "relay proxy disconnected during hello"},
 	}
 	if _, _, found := state.missingTargetRecord(session.ID, &view); found {
 		t.Fatal("an unreachable relay is a transient failure, not a missing target")
 	}
-	view.Error = &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "working directory /missing is gone"}
+	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "working directory /missing is gone"}
 	detail, updatedAt, found := state.missingTargetRecord(session.ID, &view)
 	if !found || detail != "working directory /missing is gone" || updatedAt != session.UpdatedAt {
 		t.Fatalf("missing target record = (%q, %q, %v), want the detail and the session's update time", detail, updatedAt, found)
@@ -873,7 +874,7 @@ func TestRemoveProjectHTTPRemovesMissingDirectoryFromConfigAndRuntimeFeed(t *tes
 	installIsolatedWriter(t)
 
 	state := testRuntimeStateLoadingTheStore(t)
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	if _, listed := replica.Projection.Metadata.Config.Get().Bundles[bundleID]; !listed {
 		t.Fatal("the runtime feed does not list the project")

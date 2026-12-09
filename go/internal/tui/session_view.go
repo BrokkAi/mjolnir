@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // revisionCounter hands out revisions from one counter, so a replaced value
@@ -216,7 +217,7 @@ func deriveCpuRollups(dashboard *DashboardState, inputs [2]uint64) CpuRollups {
 	}
 	samples := map[string]core.SessionCpuUsage{}
 	for id, view := range dashboard.sessionCPU.Get().All() {
-		if view.State == client.SessionCpuViewMeasured {
+		if view.State == wiretypes.SessionCpuViewMeasured {
 			samples[id] = view.Usage
 		}
 	}

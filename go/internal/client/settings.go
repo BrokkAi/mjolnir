@@ -19,6 +19,7 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"strconv"
 	"strings"
 
@@ -109,49 +110,10 @@ func settingsIsObject(value any) bool { _, ok := settingsObject(value); return o
 
 func settingsIsArray(value any) bool { _, ok := settingsArray(value); return ok }
 
-// settingsEqual is serde_json's Value equality: objects compare members
-// whatever their order, numbers by their class and value.
-func settingsEqual(a, b any) bool {
-	switch left := a.(type) {
-	case jsonvalue.Object:
-		right, ok := b.(jsonvalue.Object)
-		if !ok || (left == nil) != (right == nil) {
-			return jsonvalue.Equal(a, b)
-		}
-		leftKeys, rightKeys := left.Keys(), right.Keys()
-		if len(leftKeys) != len(rightKeys) {
-			return false
-		}
-		for _, key := range leftKeys {
-			leftValue, _ := left.Get(key)
-			rightValue, found := right.Get(key)
-			if !found || !settingsEqual(leftValue, rightValue) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		right, ok := b.([]any)
-		if !ok || (left == nil) != (right == nil) {
-			return jsonvalue.Equal(a, b)
-		}
-		if len(left) != len(right) {
-			return false
-		}
-		for i := range left {
-			if !settingsEqual(left[i], right[i]) {
-				return false
-			}
-		}
-		return true
-	}
-	return jsonvalue.Equal(a, b)
-}
-
 // settingsContains is `values.contains(value)`.
 func settingsContains(values []any, value any) bool {
 	for _, candidate := range values {
-		if settingsEqual(candidate, value) {
+		if wiretypes.SettingsEqual(candidate, value) {
 			return true
 		}
 	}
@@ -166,16 +128,6 @@ func settingsDisplay(value any) string {
 		panic(fmt.Sprintf("a settings value serializes: %v", err))
 	}
 	return string(encoded)
-}
-
-// settingsToValue is serde_json::to_value: v as the Value its serialization
-// reads back as.
-func settingsToValue(v any) (any, error) {
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return jsonvalue.Parse(encoded)
 }
 
 // settingsFromValue is serde_json::from_value: value decoded into target.

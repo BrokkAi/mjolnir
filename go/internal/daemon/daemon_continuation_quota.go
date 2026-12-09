@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 //sumtype:decl
@@ -391,7 +392,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	// A task that fails to join ends the preparation; a failed read is only
 	// logged and leaves no cached report.
 	type cacheRead struct {
-		quota *client.ProfileQuota
+		quota *wiretypes.ProfileQuota
 		err   error
 	}
 	cacheLoaded, err := spawnBlockingJoin(ctx, "read cached quota resets", func() (cacheRead, error) {
@@ -401,7 +402,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	if err != nil {
 		return nil, err
 	}
-	var observed *client.ProfileQuota
+	var observed *wiretypes.ProfileQuota
 	var wait *quotaWait
 	if observedErr != nil {
 		slog.Warn("quota report unavailable; consulting last known resets", "session", id, "error", observedErr.Error())
@@ -422,7 +423,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		slog.Warn("quota reset cache unavailable", "session", id, "error", cacheLoaded.err.Error())
 		cached = nil
 	}
-	var windows []client.QuotaWindow
+	var windows []wiretypes.QuotaWindow
 	if observed != nil {
 		windows = slices.Clone(observed.Windows)
 	}
@@ -452,7 +453,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		consumed = &seconds
 	}
 	model := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions).Model
-	windows = slices.DeleteFunc(windows, func(window client.QuotaWindow) bool {
+	windows = slices.DeleteFunc(windows, func(window wiretypes.QuotaWindow) bool {
 		return model != nil && !accounts.WindowApplies(&window, *model)
 	})
 	nowMs := core.EpochMillis()
@@ -462,7 +463,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	}
 	// These are retained poller observations, not a provider query made for
 	// this recovery. Attribute the selected reset after model filtering.
-	usedCache := reset != nil && slices.ContainsFunc(windows, func(window client.QuotaWindow) bool {
+	usedCache := reset != nil && slices.ContainsFunc(windows, func(window wiretypes.QuotaWindow) bool {
 		return window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds == *reset
 	})
 	resetMs, hasResetMs := scaleSeconds(reset)

@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // NotificationsPane is the Notifications support pane's own state. Make one
@@ -188,7 +189,7 @@ func (r NotificationReadRequest) Compare(other NotificationReadRequest) int {
 
 type CardIdentity struct {
 	action    NotificationCard
-	published *client.NotificationCard
+	published *wiretypes.NotificationCard
 }
 
 // equal is CardIdentity's derived PartialEq; the published card compares by
@@ -253,7 +254,7 @@ type NotificationEntry struct {
 	project   string
 	recency   uint64
 	target    core.NotificationDismissal
-	published *client.NotificationCard
+	published *wiretypes.NotificationCard
 }
 
 func (e *NotificationEntry) actionCard() NotificationCard {
@@ -579,7 +580,7 @@ func (d *DashboardState) notificationEntry(
 	id string,
 	level AttentionLevel,
 	target core.NotificationDismissal,
-	published *client.NotificationCard,
+	published *wiretypes.NotificationCard,
 ) *NotificationEntry {
 	session := d.state.Get().Sessions.GetShared(id)
 	if session == nil || session.NotificationsIgnored {
@@ -1090,13 +1091,13 @@ func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) stri
 	return d.notificationItemText(entry.sessionID, entry.published, d.selectedNotificationItem(entry))
 }
 
-func (d *DashboardState) notificationItemText(session string, card *client.NotificationCard, index int) string {
+func (d *DashboardState) notificationItemText(session string, card *wiretypes.NotificationCard, index int) string {
 	destination := card.ItemDestination(session, index)
 	if index >= len(card.Entries) {
 		if card.Form != nil {
 			return card.Form.Message
 		}
-		if label, ok := client.CombinedActivityLabel(sessionsReviewViews(d.sessionReviews(destination))); ok {
+		if label, ok := wiretypes.CombinedActivityLabel(sessionsReviewViews(d.sessionReviews(destination))); ok {
 			return label
 		}
 		return core.NotificationMessagePlaceholder(card.Badge)

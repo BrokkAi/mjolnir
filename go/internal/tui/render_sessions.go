@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SessionRowsRendered is the session-row rendering results that the caller
@@ -25,8 +26,8 @@ import (
 // and `(String, Rect)` (a project key), in the shape DashboardState keeps
 // them.
 type SessionRowsRendered struct {
-	sessionRowAreas     []client.DaemonPair[int, uv.Rectangle]
-	projectHeadingAreas []client.DaemonPair[string, uv.Rectangle]
+	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
+	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 }
 
 // paneSizeControlsWidthWithMaximum is the width of the three size controls.
@@ -517,7 +518,7 @@ func expandedSessionLines(
 	session *core.SessionRecord,
 	displayName string,
 	detail *SessionDetail,
-	reviews []client.RuntimeReviewView,
+	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
 	diskFull bool,
 	attention AttentionLevel,
@@ -634,7 +635,7 @@ func sessionActivityLine(
 	prefix string,
 	session *core.SessionRecord,
 	detail *SessionDetail,
-	reviews []client.RuntimeReviewView,
+	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
 	diskFull bool,
 	attention AttentionLevel,
@@ -825,7 +826,7 @@ func compactSessionLines(
 	session *core.SessionRecord,
 	displayName string,
 	detail *SessionDetail,
-	reviews []client.RuntimeReviewView,
+	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
 	diskFull bool,
 	attention AttentionLevel,
@@ -945,7 +946,7 @@ func sessionDisplayClock(
 	dashboard *DashboardState,
 	session *core.SessionRecord,
 	detail *SessionDetail,
-	reviews []client.RuntimeReviewView,
+	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
@@ -965,7 +966,7 @@ func sessionDisplayClock(
 		return client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt)), true
 	}
 
-	if _, reviewing := client.CombinedActivityLabel(sessionsReviewViews(reviews)); session.LastError != nil ||
+	if _, reviewing := wiretypes.CombinedActivityLabel(sessionsReviewViews(reviews)); session.LastError != nil ||
 		unreachable ||
 		dashboard.AttentionLevel(session.ID).NeedsPerson() ||
 		reviewing ||
@@ -1582,7 +1583,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			break
 		}
 		if row.heading != nil {
-			rendered.projectHeadingAreas = append(rendered.projectHeadingAreas, client.DaemonPair[string, uv.Rectangle]{
+			rendered.projectHeadingAreas = append(rendered.projectHeadingAreas, wiretypes.DaemonPair[string, uv.Rectangle]{
 				First:  *row.heading,
 				Second: uv.Rect(rowsArea.Min.X, rowY, rowsArea.Dx(), 1),
 			})
@@ -1592,7 +1593,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			height := max(row.contentHeight()-headingRows, 0)
 			visibleHeight := min(height, max(rowsArea.Max.Y-sessionY, 0))
 			if sessionY < rowsArea.Max.Y && visibleHeight > 0 {
-				rendered.sessionRowAreas = append(rendered.sessionRowAreas, client.DaemonPair[int, uv.Rectangle]{
+				rendered.sessionRowAreas = append(rendered.sessionRowAreas, wiretypes.DaemonPair[int, uv.Rectangle]{
 					First:  *row.session,
 					Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), visibleHeight),
 				})
@@ -1844,14 +1845,14 @@ func FitSessionName(name string, room int) string {
 // overlay that fits in every session row. The controller owns the detailed
 // wording and verdict; the TUI only compresses that authoritative view for
 // the list.
-func reviewStatusLabel(reviews []client.RuntimeReviewView) (string, bool) {
-	return client.CombinedActivityLabel(sessionsReviewViews(reviews))
+func reviewStatusLabel(reviews []wiretypes.RuntimeReviewView) (string, bool) {
+	return wiretypes.CombinedActivityLabel(sessionsReviewViews(reviews))
 }
 
 // sessionsReviewViews is the reviews as the sequence the client's review
 // helpers read.
-func sessionsReviewViews(reviews []client.RuntimeReviewView) iter.Seq[*client.RuntimeReviewView] {
-	return func(yield func(*client.RuntimeReviewView) bool) {
+func sessionsReviewViews(reviews []wiretypes.RuntimeReviewView) iter.Seq[*wiretypes.RuntimeReviewView] {
+	return func(yield func(*wiretypes.RuntimeReviewView) bool) {
 		for i := range reviews {
 			if !yield(&reviews[i]) {
 				return

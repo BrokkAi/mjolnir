@@ -11,20 +11,20 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // WindowApplies is whether a scoped quota window applies to the selected
 // model.
-func WindowApplies(window *client.QuotaWindow, model string) bool {
+func WindowApplies(window *wiretypes.QuotaWindow, model string) bool {
 	return window.AppliesToModel(model)
 }
 
 // QuotaScore scores quota headroom against its reset deadline. Higher
 // scores mean more sustainable capacity for the requested model. False when
 // no window that applies to the model says how much is left.
-func QuotaScore(windows []client.QuotaWindow, model string, nowSeconds int64) (float64, bool) {
+func QuotaScore(windows []wiretypes.QuotaWindow, model string, nowSeconds int64) (float64, bool) {
 	var lowest float64
 	scored := false
 	for i := range windows {
@@ -74,8 +74,8 @@ const recoveryEpsilon = 2.220446049250313e-16
 
 // MergeResetWindows re-exports client.MergeResetWindows (Rust's
 // `pub use mj_client::quota::merge_reset_windows`).
-func MergeResetWindows(windows *[]client.QuotaWindow, cached []client.QuotaWindow) bool {
-	return client.MergeResetWindows(windows, cached)
+func MergeResetWindows(windows *[]wiretypes.QuotaWindow, cached []wiretypes.QuotaWindow) bool {
+	return wiretypes.MergeResetWindows(windows, cached)
 }
 
 // StatedReset is a reset deadline a provider stated in its own message, and
@@ -190,7 +190,7 @@ func durationSeconds(value string) (int64, bool) {
 
 // Exhausted is whether window shows no quota left and has not reset by
 // nowSeconds.
-func Exhausted(window *client.QuotaWindow, nowSeconds int64) bool {
+func Exhausted(window *wiretypes.QuotaWindow, nowSeconds int64) bool {
 	if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds {
 		return false
 	}
@@ -202,7 +202,7 @@ func Exhausted(window *client.QuotaWindow, nowSeconds int64) bool {
 
 // LongWindowStop: only a long allowance with a distant or unknown
 // continuation time merits a Move.
-func LongWindowStop(windows []client.QuotaWindow, model string, explicit *int64, reset *int64, nowSeconds int64) bool {
+func LongWindowStop(windows []wiretypes.QuotaWindow, model string, explicit *int64, reset *int64, nowSeconds int64) bool {
 	const fiveHours = 5 * 60 * 60
 	anyExhausted, weeklyExhausted := false, false
 	for i := range windows {
@@ -220,7 +220,7 @@ func LongWindowStop(windows []client.QuotaWindow, model string, explicit *int64,
 
 // RecoveryReset: a reset already used for an unsuccessful retry cannot
 // schedule another retry.
-func RecoveryReset(windows []client.QuotaWindow, explicit *int64, nowSeconds int64, consumed *int64) *int64 {
+func RecoveryReset(windows []wiretypes.QuotaWindow, explicit *int64, nowSeconds int64, consumed *int64) *int64 {
 	usable := func(time *int64) bool {
 		return time != nil && *time > nowSeconds && (consumed == nil || *time > *consumed)
 	}
@@ -283,7 +283,7 @@ func RecoveryReset(windows []client.QuotaWindow, explicit *int64, nowSeconds int
 // repeated refusals pace themselves instead of spinning. A deadline already
 // in the past has arrived, so the retry is due now rather than at a reset
 // read earlier.
-func RetryDeadline(windows []client.QuotaWindow, stated *StatedReset, nowSeconds int64, consumed *int64) *int64 {
+func RetryDeadline(windows []wiretypes.QuotaWindow, stated *StatedReset, nowSeconds int64, consumed *int64) *int64 {
 	if stated != nil && (consumed == nil || stated.At > *consumed) {
 		at := max(stated.At, nowSeconds)
 		return &at

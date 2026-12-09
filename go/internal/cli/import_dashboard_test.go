@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestImportLatestOpencodeSessionAcrossHomesUsesSessionTimestamp(t *testing.T) {
@@ -108,7 +109,7 @@ func TestNativeDiscoverySettlesTheDialogWithoutLocalHistory(t *testing.T) {
 		{"bedrock-claude", core.HarnessKindClaude},
 		{"dsh", core.HarnessKindDsh},
 	}
-	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.ShowResumeDialog(1, tui.ResumeProfilePlaceholders(func(yield func(string, core.HarnessKind) bool) {
 		for _, profile := range profiles {
 			if !yield(profile.id, profile.kind) {

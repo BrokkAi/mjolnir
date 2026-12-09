@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TailSeedItems is mj_client::transcript::TAIL_SEED_ITEMS, which Rust
@@ -341,7 +342,7 @@ func TranscriptSnapshotFromMaterializedReusing(session *core.MaterializedSession
 		sameExact := hasExact == hasPreviousExact && slices.Equal(exact, previousExact)
 		if index < len(previous) {
 			entry := previous[index]
-			if (entry.Source.Is(item) || (entry.Source.Item != nil && client.TranscriptItemEqual(entry.Source.Item, item))) && sameExact {
+			if (entry.Source.Is(item) || (entry.Source.Item != nil && wiretypes.TranscriptItemEqual(entry.Source.Item, item))) && sameExact {
 				entry.Seq = client.ItemUpdateOrdinal(item, session.AppliedEventOrdinal)
 				entry.Source = core.TranscriptSource{Item: item}
 				entries = append(entries, entry)

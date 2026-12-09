@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func (c *HttpDaemonClient) PreflightNewSession(ctx context.Context, request *NewSessionPreflightRequest) (PreflightNew, error) {
@@ -49,7 +50,7 @@ type createdProject struct {
 
 func (v *createdProject) UnmarshalJSON(data []byte) error {
 	type plain createdProject
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func (c *HttpDaemonClient) CreateProject(ctx context.Context, sources []string) (core.SavedProject, error) {

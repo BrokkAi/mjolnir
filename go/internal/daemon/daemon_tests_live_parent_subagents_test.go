@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // liveStoredState is `load_state().unwrap()`.
@@ -832,7 +833,7 @@ func TestASubAgentItsParentsSuspendStopsIsShownStoppingNotDestroying(t *testing.
 	suspended := make(chan error, 1)
 	suspendContext := liveTimeout(t, 60*time.Second)
 	go func() { suspended <- state.SuspendSession(suspendContext, parentID) }()
-	var stopping client.RuntimeLifecycleView
+	var stopping wiretypes.RuntimeLifecycleView
 	liveWait(t, 30*time.Second, 10*time.Millisecond, "the child's stop never became visible", func() bool {
 		for _, view := range state.ActiveLifecycles() {
 			if view.SessionID == workingChild {

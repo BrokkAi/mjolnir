@@ -17,10 +17,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // RuntimeLaunchConfigFrom is Rust's `From<&RuntimeMetadata>`.
-func RuntimeLaunchConfigFrom(metadata *client.RuntimeMetadata) daemonfeed.RuntimeLaunchConfig {
+func RuntimeLaunchConfigFrom(metadata *wiretypes.RuntimeMetadata) daemonfeed.RuntimeLaunchConfig {
 	return daemonfeed.RuntimeLaunchConfig{
 		Config:       metadata.InstalledConfig(),
 		Availability: metadata.Availability,
@@ -44,7 +45,7 @@ type publishedView struct {
 }
 
 // Rust: `PublishedView::of`.
-func publishedViewOf(runtimeArg *client.RuntimeSessionView) publishedView {
+func publishedViewOf(runtimeArg *wiretypes.RuntimeSessionView) publishedView {
 	view := publishedView{
 		attention:         runtimeArg.Attention,
 		projectionOrdinal: runtimeArg.ProjectionOrdinal,
@@ -60,14 +61,14 @@ func publishedViewOf(runtimeArg *client.RuntimeSessionView) publishedView {
 }
 
 // viewErrorDebug is Rust's `{:?}` of a ViewError: the variant and its detail.
-func viewErrorDebug(err *client.ViewError) string {
+func viewErrorDebug(err *wiretypes.ViewError) string {
 	var variant string
 	switch err.Kind {
-	case client.ViewErrorKindUnreachable:
+	case wiretypes.ViewErrorKindUnreachable:
 		variant = "Unreachable"
-	case client.ViewErrorKindTargetMissing:
+	case wiretypes.ViewErrorKindTargetMissing:
 		variant = "TargetMissing"
-	case client.ViewErrorKindProjectionIntegrity:
+	case wiretypes.ViewErrorKindProjectionIntegrity:
 		variant = "ProjectionIntegrity"
 	default:
 		panic(fmt.Sprintf("unclassified view error kind %v", err.Kind))
@@ -75,7 +76,7 @@ func viewErrorDebug(err *client.ViewError) string {
 	return fmt.Sprintf("%s(%s)", variant, core.RustDebugString(err.Message))
 }
 
-func (p *publishedView) matches(runtimeArg *client.RuntimeSessionView) bool {
+func (p *publishedView) matches(runtimeArg *wiretypes.RuntimeSessionView) bool {
 	other := publishedViewOf(runtimeArg)
 	if p.attention != other.attention || p.projectionOrdinal != other.projectionOrdinal ||
 		p.projectionDigest != other.projectionDigest || p.connected != other.connected {
@@ -162,7 +163,7 @@ func (p *projectionConvergence) shouldRetry(sessionID string, mismatch projectio
 type RuntimeFeedUpdate interface{ isRuntimeFeedUpdate() }
 
 type RuntimeFeedUpdateSnapshot struct {
-	Value *client.RuntimeProjection
+	Value *wiretypes.RuntimeProjection
 }
 
 type RuntimeFeedUpdateSession struct {
@@ -214,7 +215,7 @@ func (t *tailCursorExpired) Error() string {
 	return "the daemon no longer holds this runtime cursor"
 }
 
-func spawnRuntimeFeedWith(workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error)) RuntimeFeed {
+func spawnRuntimeFeedWith(workspaceID string, poll func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error)) RuntimeFeed {
 	tx, updates := async.NewMpsc[RuntimeFeedUpdate](32)
 	ctx, stop := context.WithCancel(context.Background())
 	task := core.Spawn(func() struct{} {
@@ -242,7 +243,7 @@ func refreshFailureNotice(errorArg error) string {
 // runtimeProjectionRead is what one projection reader reports: the session
 // it read for and what the store held (Rust's `(RuntimeSessionView, Result)`).
 type runtimeProjectionRead struct {
-	runtime client.RuntimeSessionView
+	runtime wiretypes.RuntimeSessionView
 	stored  async.Result[storedProjection]
 }
 
@@ -250,12 +251,12 @@ type runtimeProjectionRead struct {
 // then the views of the sessions whose published state moved, read from the
 // store by a bounded number of readers. It ends quietly when ctx ends or the
 // consumer is gone, and with an error when a reader task fails.
-func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error), tx async.MpscSender[RuntimeFeedUpdate]) error {
+func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error), tx async.MpscSender[RuntimeFeedUpdate]) error {
 	revision := uint64(0)
 	var convergence projectionConvergence
 	published := map[string]publishedView{}
-	var previousSessions core.SnapshotMap[string, client.RuntimeSessionView]
-	var previousTranscripts core.SnapshotMap[string, client.SessionTail]
+	var previousSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	var previousTranscripts core.SnapshotMap[string, wiretypes.SessionTail]
 	pendingIDs := map[string]struct{}{}
 	for {
 		snapshot, err := poll(ctx, workspaceID, revision)
@@ -273,9 +274,9 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 		}
 		snapshotRevision := snapshot.Revision
 		sessions := snapshot.Sessions
-		snapshot.Sessions = core.SnapshotMap[string, client.RuntimeSessionView]{}
+		snapshot.Sessions = core.SnapshotMap[string, wiretypes.RuntimeSessionView]{}
 		var removed []string
-		for id, runtimeArg := range previousSessions.Changes(sessions, client.RuntimeSessionViewEqual) {
+		for id, runtimeArg := range previousSessions.Changes(sessions, wiretypes.RuntimeSessionViewEqual) {
 			if runtimeArg != nil {
 				if last, held := published[id]; !held || !last.matches(runtimeArg) {
 					pendingIDs[id] = struct{}{}
@@ -290,7 +291,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 		previousSessions = sessions
 		// A tail can change without its session's ordinal moving: a relay
 		// actor reloaded from the store reports compacted content this way.
-		for id, tail := range previousTranscripts.Changes(snapshot.Transcripts, client.SessionTailEqual) {
+		for id, tail := range previousTranscripts.Changes(snapshot.Transcripts, wiretypes.SessionTailEqual) {
 			if tail != nil && sessions.ContainsKey(id) {
 				delete(published, id)
 				pendingIDs[id] = struct{}{}
@@ -310,7 +311,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 				return nil
 			}
 		}
-		var pending []client.RuntimeSessionView
+		var pending []wiretypes.RuntimeSessionView
 		for _, id := range slices.Sorted(maps.Keys(pendingIDs)) {
 			if runtimeArg := sessions.GetShared(id); runtimeArg != nil {
 				pending = append(pending, *runtimeArg)
@@ -381,7 +382,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 	}
 }
 
-func runtimeProjectionView(runtimeArg client.RuntimeSessionView, stored async.Result[storedProjection], convergence *projectionConvergence) (client.ManagedSessionView, bool) {
+func runtimeProjectionView(runtimeArg wiretypes.RuntimeSessionView, stored async.Result[storedProjection], convergence *projectionConvergence) (client.ManagedSessionView, bool) {
 	if runtimeArg.Operational == nil {
 		return client.ManagedSessionView{
 			Attention:            runtimeArg.Attention,
@@ -443,6 +444,6 @@ func runtimeProjectionView(runtimeArg client.RuntimeSessionView, stored async.Re
 		Snapshot:             nil,
 		Connected:            false,
 		ConnectionGeneration: 0,
-		Error:                &client.ViewError{Kind: client.ViewErrorKindProjectionIntegrity, Message: detail},
+		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: detail},
 	}, true
 }

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const minimaxURL = "https://www.minimax.io/v1/token_plan/remains"
@@ -63,7 +63,7 @@ func (r *minimaxModelRemain) UnmarshalJSON(data []byte) error {
 
 // MinimaxUsageQuery asks the M Plan usage endpoint for the windows of the
 // profile's MINIMAX_API_KEY.
-func MinimaxUsageQuery(ctx context.Context, environment map[string]string) ([]client.QuotaWindow, error) {
+func MinimaxUsageQuery(ctx context.Context, environment map[string]string) ([]wiretypes.QuotaWindow, error) {
 	key, ok := environment["MINIMAX_API_KEY"]
 	if !ok || strings.TrimSpace(key) == "" {
 		return nil, errors.New("MiniMax M Plan quota needs MINIMAX_API_KEY in the profile environment; configure it from secrets.toml or export it and restart the daemon")
@@ -107,7 +107,7 @@ func MinimaxUsageQuery(ctx context.Context, environment map[string]string) ([]cl
 
 // parseMinimaxWindows reads the response's windows: the weekly one, and the
 // five-hour one scoped to the models that count toward it.
-func parseMinimaxWindows(body []byte) ([]client.QuotaWindow, error) {
+func parseMinimaxWindows(body []byte) ([]wiretypes.QuotaWindow, error) {
 	var response minimaxResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("decode MiniMax quota response: %w", err)
@@ -128,9 +128,9 @@ func parseMinimaxWindows(body []byte) ([]client.QuotaWindow, error) {
 		row = &remains[0]
 	}
 	if row == nil {
-		return []client.QuotaWindow{}, nil
+		return []wiretypes.QuotaWindow{}, nil
 	}
-	windows := []client.QuotaWindow{}
+	windows := []wiretypes.QuotaWindow{}
 	for _, window := range []struct {
 		label   string
 		scope   *string
@@ -168,7 +168,7 @@ func parseMinimaxWindows(body []byte) ([]client.QuotaWindow, error) {
 		}
 		reset := end / 1000
 		durationSeconds := duration / 1000
-		windows = append(windows, client.QuotaWindow{
+		windows = append(windows, wiretypes.QuotaWindow{
 			Label:                window.label,
 			RemainingPercent:     &percent,
 			DurationSeconds:      &durationSeconds,

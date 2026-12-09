@@ -40,6 +40,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ---- helpers of this file -----------------------------------------------
@@ -1068,7 +1069,7 @@ func TestACaptureOlderThanAClosedReviewOfItsRootIsTakenAgain(t *testing.T) {
 	settleReview(t, manager, host, environment, session, child, "No findings.")
 	// Only the stale request's own placeholder is left.
 	waitUntil(t, "the closed review leaves the host", func() bool {
-		return !slices.ContainsFunc(host.ViewsOf(session), func(shown client.RuntimeReviewView) bool {
+		return !slices.ContainsFunc(host.ViewsOf(session), func(shown wiretypes.RuntimeReviewView) bool {
 			return !strings.HasPrefix(shown.Status, "Preparing")
 		})
 	})

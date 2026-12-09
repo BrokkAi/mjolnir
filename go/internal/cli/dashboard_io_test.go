@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #1765: interrupt refusals retain submitted suspend consent.
@@ -274,7 +275,7 @@ func TestSavedBundleWaitsForRuntimeIdentityWithoutInstallingOldConfig(t *testing
 func TestImportedSessionFollowupWaitsForBothRuntimeRecordAndBundle(t *testing.T) {
 	session := lifecycleSession("imported", "workspace", core.SessionStateStopped)
 	completion := dashboardIoUpdateImportedSessionApplied{applied: importedDashboardSessionApply{
-		verdict:         client.SessionVerdict{},
+		verdict:         wiretypes.SessionVerdict{},
 		harness:         "codex",
 		nativeSessionID: "native",
 		session:         session,

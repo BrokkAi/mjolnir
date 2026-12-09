@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // RecordNotice puts one controller-authored line into the session's
@@ -75,7 +76,7 @@ func (s *HostState) SpawnReviewer(sessionID string, role *string, action client.
 // flight. Called after every state change, so a snapshot poll and a phone
 // request see the same reviews.
 func (s *HostState) Publish(sessionID string) {
-	next := map[string]client.RuntimeReviewView{}
+	next := map[string]wiretypes.RuntimeReviewView{}
 	for _, key := range sortedKeys(s.Reviews) {
 		if key.SessionID != sessionID {
 			continue
@@ -94,7 +95,7 @@ func (s *HostState) Publish(sessionID string) {
 				}
 				for _, request := range watch.Materialized.PendingElicitations {
 					if !core.IsPlanReviewID(request.ID) {
-						view.Questions = append(view.Questions, client.ReviewerQuestion{Role: child, Request: request})
+						view.Questions = append(view.Questions, wiretypes.ReviewerQuestion{Role: child, Request: request})
 					}
 				}
 			}
@@ -103,8 +104,8 @@ func (s *HostState) Publish(sessionID string) {
 	}
 	// A placeholder sorts after every review (`~` follows the letters), so
 	// a surface that shows one view per session shows a real review first.
-	placeholder := func(status string) client.RuntimeReviewView {
-		return client.RuntimeReviewView{
+	placeholder := func(status string) wiretypes.RuntimeReviewView {
+		return wiretypes.RuntimeReviewView{
 			SessionID: sessionID,
 			Phase:     core.TurnReviewPhaseLaunchingReviewer{},
 			Status:    status,
@@ -128,7 +129,7 @@ func (s *HostState) Publish(sessionID string) {
 
 // updateViews makes the session's published views exactly next, and reports
 // whether anything changed.
-func (h *HostShared) updateViews(sessionID string, next map[string]client.RuntimeReviewView) bool {
+func (h *HostShared) updateViews(sessionID string, next map[string]wiretypes.RuntimeReviewView) bool {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	changed := false

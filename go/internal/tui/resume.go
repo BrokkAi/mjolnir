@@ -41,6 +41,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // localOrigin is the origin shown for a native session that has never run
@@ -1372,7 +1373,7 @@ type ResumeRowsBuild struct {
 	sizes      core.SharedSnapshot[map[string]*uint64]
 	operations core.SnapshotMap[string, SessionOperationDisplay]
 	moves      core.SnapshotMap[string, core.MoveOperation]
-	verdicts   core.SnapshotMap[string, client.SessionVerdict]
+	verdicts   core.SnapshotMap[string, wiretypes.SessionVerdict]
 	stopped    core.SnapshotMap[string, client.SessionRecordWithVerdict]
 	sources    core.SnapshotMap[string, core.ProjectSourceIdentity]
 	attention  map[string]AttentionLevel
@@ -1392,7 +1393,7 @@ func (b *ResumeRowsBuild) transition(id string) *core.SessionTransitionKind {
 	return sessionTransition(b.verdict(id), b.operations.GetShared(id))
 }
 
-func (b *ResumeRowsBuild) verdict(id string) client.SessionVerdict {
+func (b *ResumeRowsBuild) verdict(id string) wiretypes.SessionVerdict {
 	return sessionVerdict(id, b.verdicts, b.stopped)
 }
 
@@ -1817,7 +1818,7 @@ func (d *DashboardState) SetRecentLaunch(recent *core.RecentLaunch) {
 	d.recentLaunch = recent
 }
 
-func (d *DashboardState) SetLaunchRecency(recency []client.LaunchRecency) {
+func (d *DashboardState) SetLaunchRecency(recency []wiretypes.LaunchRecency) {
 	d.launchRecency = recency
 }
 

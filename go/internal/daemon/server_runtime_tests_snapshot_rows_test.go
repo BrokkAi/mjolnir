@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T) {
@@ -24,7 +25,7 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 		record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/worker", id)}
 		insertSessionFixture(&controllerArg, record, nil)
 	}
-	runtimeArg := client.RuntimeProjection{Records: controllerArg.State.Sessions}
+	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}
 	workspace := func(id string) core.WorkspaceRecord {
 		return core.WorkspaceRecord{ID: id, Name: id, CreatedAt: "now", LastOpenedAt: "now", SessionCount: 0}
 	}
@@ -137,7 +138,7 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	held.Selection.SessionID = "moving"
 	held.Phase = core.MovePhaseFailed
 	held.QueueAdmissionStarted = true
-	runtimeArg := client.RuntimeProjection{Records: controllerArg.State.Sessions}
+	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}
 	runtimeArg.Moves.Insert("moving", held)
 	live := runtimeTestOperational("moving")
 	live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 10}
@@ -188,7 +189,7 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 		t.Fatal("failed: the row is transitioning")
 	}
 	movingRow := row("moving")
-	if movingRow.Verdict.MoveSession != client.SessionOfferMoveQueueHeld {
+	if movingRow.Verdict.MoveSession != wiretypes.SessionOfferMoveQueueHeld {
 		t.Fatalf("moving: move offer = %v, want MoveQueueHeld", movingRow.Verdict.MoveSession)
 	}
 	if !movingRow.Verdict.ActiveWork {
@@ -214,7 +215,7 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	if !checkpointRow.Capabilities.ChangeWorkspace {
 		t.Fatal("checkpoint: change_workspace is not a capability")
 	}
-	if checkpointRow.Verdict.Stop != client.SessionOfferOperationInProgress {
+	if checkpointRow.Verdict.Stop != wiretypes.SessionOfferOperationInProgress {
 		t.Fatalf("checkpoint: stop offer = %v, want OperationInProgress", checkpointRow.Verdict.Stop)
 	}
 	for name, capability := range map[string]bool{

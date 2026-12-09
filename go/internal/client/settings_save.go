@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SaveAt saves the edit from original to updated into the configuration at
@@ -34,7 +35,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 	if err := json.Unmarshal([]byte(original), &originalConfig); err != nil {
 		return core.Config{}, err
 	}
-	originalValue, err := settingsToValue(originalConfig)
+	originalValue, err := wiretypes.SettingsToValue(originalConfig)
 	if err != nil {
 		return core.Config{}, err
 	}
@@ -45,7 +46,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 	if err := updatedConfig.Validate(); err != nil {
 		return core.Config{}, err
 	}
-	updatedValue, err := settingsToValue(updatedConfig)
+	updatedValue, err := wiretypes.SettingsToValue(updatedConfig)
 	if err != nil {
 		return core.Config{}, err
 	}
@@ -53,7 +54,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 	// missing key while it is open. Any other profile's readiness is not this
 	// save's business: refusing over it would block every unrelated setting.
 	for id, profile := range updatedConfig.EnabledProfiles() {
-		if !settingsEqual(settingsPath(originalValue, "profiles", id), settingsPath(updatedValue, "profiles", id)) {
+		if !wiretypes.SettingsEqual(settingsPath(originalValue, "profiles", id), settingsPath(updatedValue, "profiles", id)) {
 			if err := profile.EnsureReady(id); err != nil {
 				return core.Config{}, err
 			}
@@ -66,7 +67,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 		defaults := core.DefaultConfig().WithLocalTargets()
 		// Compare in the stored shape the editor works in, where a runtime
 		// names its machine, rather than in the fused in-memory shape.
-		storedDefaults, err := settingsToValue(defaults)
+		storedDefaults, err := wiretypes.SettingsToValue(defaults)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -80,7 +81,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 			if _, configured := config.Targets[id]; configured {
 				continue
 			}
-			if settingsEqual(settingsPath(originalValue, "targets", id), settingsPath(storedDefaults, "targets", id)) {
+			if wiretypes.SettingsEqual(settingsPath(originalValue, "targets", id), settingsPath(storedDefaults, "targets", id)) {
 				implicit = append(implicit, implicitTarget{id: id, target: target})
 				if config.Targets == nil {
 					config.Targets = map[string]core.TargetTemplate{}
@@ -88,7 +89,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 				config.Targets[id] = target
 			}
 		}
-		current, err := settingsToValue(*config)
+		current, err := wiretypes.SettingsToValue(*config)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -149,9 +150,9 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 // sameTargetTemplate is TargetTemplate's PartialEq, read as the two
 // templates' serialized forms.
 func sameTargetTemplate(a, b core.TargetTemplate) bool {
-	left, leftErr := settingsToValue(a)
-	right, rightErr := settingsToValue(b)
-	return leftErr == nil && rightErr == nil && settingsEqual(left, right)
+	left, leftErr := wiretypes.SettingsToValue(a)
+	right, rightErr := wiretypes.SettingsToValue(b)
+	return leftErr == nil && rightErr == nil && wiretypes.SettingsEqual(left, right)
 }
 
 func sortedMapKeys[V any](values map[string]V) []string {
@@ -207,7 +208,7 @@ func optionalValueEqual(a, b *any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return settingsEqual(*a, *b)
+	return wiretypes.SettingsEqual(*a, *b)
 }
 
 func cloneOptionalValue(value *any) *any {

@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // drainsTestNotice is the dashboard's notice, nil when none (Rust's
@@ -39,16 +39,16 @@ func drainsTestDescribe(value *string) string {
 
 // Hard-won: #1388: unrelated runtime updates repeatedly restored retained lifecycle warnings.
 func TestLifecycleNoticesAreReportedOncePerObservedTransition(t *testing.T) {
-	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	notices := chat.NewNotices()
 	dashboard.ShareNotices(notices)
 	operations := map[string]remoteLifecycleObservation{}
-	lifecycle := client.RuntimeLifecycleView{
+	lifecycle := wiretypes.RuntimeLifecycleView{
 		OperationID:           "first",
 		MoveOperationID:       nil,
 		Cancellable:           true,
 		SessionID:             "session",
-		Kind:                  client.RuntimeLifecycleKindCreate,
+		Kind:                  wiretypes.RuntimeLifecycleKindCreate,
 		StartedAtEpochSeconds: 1,
 		ActiveStages:          nil,
 		ResumeDestination:     nil,

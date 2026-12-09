@@ -1,6 +1,6 @@
 // Port of mj-client/src/settings/runtime.rs.
 
-package client
+package wiretypes
 
 // RejectedRuntime is a container runtime that detection found but cannot
 // use, carrying the reason so the Settings notice can name it.
@@ -15,5 +15,5 @@ type RejectedRuntime struct {
 
 func (r *RejectedRuntime) UnmarshalJSON(data []byte) error {
 	type plain RejectedRuntime
-	return feedDecodeStruct(data, (*plain)(r), false, "kind", "label", "detail")
+	return FeedDecodeStruct(data, (*plain)(r), false, "kind", "label", "detail")
 }

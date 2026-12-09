@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func legacyUpgradeFixture(shutdown context.Context, path string, codexOffline *atomic.Bool) *ProfileCatalog {
@@ -120,9 +120,9 @@ func TestPartialLegacyDiscoveryRetriesBeforePersistingToItsConfigPath(t *testing
 
 // subscriptionReport is the report a refresh produces for a subscription
 // profile.
-func subscriptionReport(profile string, harness core.HarnessKind) client.ProfileQuota {
+func subscriptionReport(profile string, harness core.HarnessKind) wiretypes.ProfileQuota {
 	remaining := uint8(80)
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		AccountIdentityHash: nil,
 
 		PaidCredits:     nil,
@@ -130,7 +130,7 @@ func subscriptionReport(profile string, harness core.HarnessKind) client.Profile
 		BankedResets:    nil,
 		ProfileID:       profile,
 		Harness:         harness,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "Week",
 			RemainingPercent:     &remaining,
 			DurationSeconds:      nil,
@@ -149,10 +149,10 @@ func subscriptionReport(profile string, harness core.HarnessKind) client.Profile
 }
 
 // notReported is the report a refresh produces for an OpenCode profile.
-func notReported(profile string) client.ProfileQuota {
+func notReported(profile string) wiretypes.ProfileQuota {
 	report := subscriptionReport(profile, core.HarnessKindOpenCode)
-	report.Windows = []client.QuotaWindow{}
-	report.Extra = stringPointer(client.NotReportedLabel)
+	report.Windows = []wiretypes.QuotaWindow{}
+	report.Extra = stringPointer(wiretypes.NotReportedLabel)
 	return report
 }
 
@@ -206,7 +206,7 @@ func billingCatalog(t *testing.T, shutdown context.Context, path string, reports
 	return catalog
 }
 
-func publishedReports(reports map[string]client.ProfileQuota) accounts.QuotaReportMap {
+func publishedReports(reports map[string]wiretypes.ProfileQuota) accounts.QuotaReportMap {
 	published := accounts.QuotaReportMap{}
 	for id, report := range reports {
 		published[id] = accounts.QuotaReportPublication{
@@ -232,7 +232,7 @@ func TestLegacyUpgradeSkipsModelsOnlyOpencodeProfilesOffer(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		path := filepath.Join(t.TempDir(), "custom-config.toml")
 		// The OpenCode profile's real report is `n/a`, not an API label.
-		reports := &QuotaReports{Reports: publishedReports(map[string]client.ProfileQuota{
+		reports := &QuotaReports{Reports: publishedReports(map[string]wiretypes.ProfileQuota{
 			"codex":      subscriptionReport("codex", core.HarnessKindCodex),
 			"openrouter": notReported("openrouter"),
 		})}
@@ -256,7 +256,7 @@ func TestLegacyUpgradeSkipsModelsOnlyOpencodeProfilesOffer(t *testing.T) {
 func TestLegacyUpgradeTreatsAnOpencodeProfileWithoutAReportAsUsagePriced(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		path := filepath.Join(t.TempDir(), "custom-config.toml")
-		reports := &QuotaReports{Reports: publishedReports(map[string]client.ProfileQuota{
+		reports := &QuotaReports{Reports: publishedReports(map[string]wiretypes.ProfileQuota{
 			"codex":  subscriptionReport("codex", core.HarnessKindCodex),
 			"sonnet": subscriptionReport("sonnet", core.HarnessKindClaude),
 		})}
@@ -274,7 +274,7 @@ func TestLegacyUpgradeDoesNotPersistWhileADraftedProfileHasNoBilling(t *testing.
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		path := filepath.Join(t.TempDir(), "custom-config.toml")
 		// The selected OpenAI profile's quota probe never reports.
-		reports := &QuotaReports{Reports: publishedReports(map[string]client.ProfileQuota{
+		reports := &QuotaReports{Reports: publishedReports(map[string]wiretypes.ProfileQuota{
 			"sonnet": subscriptionReport("sonnet", core.HarnessKindClaude),
 		})}
 		catalog := billingCatalog(t, shutdown, path, reports)

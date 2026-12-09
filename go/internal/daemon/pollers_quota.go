@@ -16,11 +16,11 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -151,14 +151,14 @@ func ClaudeGrantOnlyRequests(config *core.Config, liveProfileIDs map[string]stru
 
 // Reads a profile's stored report, the rebuildable copy the daemon keeps in
 // the store. Called on a blocking thread.
-type QuotaCacheLoader = func(*accounts.QuotaRefreshRequest) (client.ProfileQuota, bool)
+type QuotaCacheLoader = func(*accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool)
 
 // When a profile is next due for a probe, in epoch seconds: one interval
 // after its last report, or the refused check's own next check
 // (`ProfileQuota::next_check_at`) when that is later. A refused probe keeps
 // the last good reading and its age, so a short hold must not re-probe once
 // the old reading is past its interval. A profile with no report is due at once.
-func nextProbeAt(report *client.ProfileQuota) uint64 {
+func nextProbeAt(report *wiretypes.ProfileQuota) uint64 {
 	if report == nil {
 		return 0
 	}
@@ -170,7 +170,7 @@ func nextProbeAt(report *client.ProfileQuota) uint64 {
 }
 
 // Whether a provider told this profile to wait, and the wait is not over.
-func onHold(report *client.ProfileQuota, now uint64) bool {
+func onHold(report *wiretypes.ProfileQuota, now uint64) bool {
 	return report != nil && report.RateLimitedUntilEpochSeconds != nil && *report.RateLimitedUntilEpochSeconds > now
 }
 
@@ -660,7 +660,7 @@ func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identitie
 		quotas.Forget(ctx, request.ProfileID)
 		forRequest := request
 		type stored struct {
-			report client.ProfileQuota
+			report wiretypes.ProfileQuota
 			found  bool
 		}
 		read, err := core.SpawnBlockingIn(ctx, func() stored {

@@ -12,8 +12,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func workspacesEntry(id, name string) WorkspaceManagementEntry {
@@ -236,7 +236,7 @@ func TestGoldenWorkspaceManagerDrafts(t *testing.T) {
 	}
 	dashboard.SetActiveWorkspace(workspacesStringPtr("workspace-23"))
 	lines = drawn(dashboard, 110, 32)
-	if !slices.ContainsFunc(dashboard.workspaceTabAreas, func(tab client.DaemonPair[string, uv.Rectangle]) bool { return tab.First == "workspace-23" }) {
+	if !slices.ContainsFunc(dashboard.workspaceTabAreas, func(tab wiretypes.DaemonPair[string, uv.Rectangle]) bool { return tab.First == "workspace-23" }) {
 		t.Fatal("the final workspace is revealed")
 	}
 	workspacesAppendState(&output, "selecting the final workspace reveals it", lines)
@@ -417,7 +417,7 @@ func TestTabsScrollToTheSelectedWorkspaceAndMouseHitsUnicodeLabels(t *testing.T)
 	buffer, _ = combinedDraw(24, 5, func(frame *chat.Frame) {
 		renderWorkspaceTabs(frame, uv.Rect(0, 0, 24, 5), dashboard)
 	})
-	if !slices.ContainsFunc(dashboard.workspaceTabAreas, func(tab client.DaemonPair[string, uv.Rectangle]) bool { return tab.First == "c" }) {
+	if !slices.ContainsFunc(dashboard.workspaceTabAreas, func(tab wiretypes.DaemonPair[string, uv.Rectangle]) bool { return tab.First == "c" }) {
 		t.Fatal("the selected workspace is revealed")
 	}
 	var text strings.Builder

@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: b72adcc6f: the viewer must distinguish pending checks from failed assessments on idle sessions.
@@ -180,7 +181,7 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		views := viewerTestViews()
 		views.nativeAgents = nativeAgents
 		views.sessions = fixtureRuntimeSessionsS1(operational, nil)
-		return viewerSnapshot(controllerArg, workspaces, map[string]client.ProfileQuota{}, &views, 1)
+		return viewerSnapshot(controllerArg, workspaces, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
 	eligible := project(&controllerArg, twoWorkspaces, operational, liveNativeAgents)
 	section("live container session with a second workspace", "1 session card", sessionCard(rowOf(eligible, "session-1")))
@@ -262,7 +263,7 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 	projectConversation := func(conversations *core.SnapshotMap[string, conversationPreview]) server.ViewerSnapshot {
 		views := viewerTestViews()
 		views.conversations = conversations
-		return viewerSnapshot(&controllerArg, nil, map[string]client.ProfileQuota{}, &views, 1)
+		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
 	ms := func(value int64) *int64 { return &value }
 	withTopLevel := projectConversation(conversations(
@@ -289,7 +290,7 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 	controllerArg = controllerWithProfiles()
 	insertSessionFixtureS1(&controllerArg, phoneSessionS1(sessionID, 0), nil)
 	startedViews := viewerTestViews()
-	started := viewerSnapshot(&controllerArg, nil, map[string]client.ProfileQuota{}, &startedViews, 1)
+	started := viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &startedViews, 1)
 	var actionSession any
 	if id, found := actionSessions[7]; found {
 		actionSession = id
@@ -313,9 +314,9 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		profile.Kind = kind
 		quotaController.Config.Profiles[id] = profile
 	}
-	quotaWindow := func(label string, remainingPercent *uint8, modelScope *string, durationSeconds int64) client.QuotaWindow {
+	quotaWindow := func(label string, remainingPercent *uint8, modelScope *string, durationSeconds int64) wiretypes.QuotaWindow {
 		resetsAt := int64(2_000_000_000)
-		return client.QuotaWindow{
+		return wiretypes.QuotaWindow{
 			Label:                label,
 			RemainingPercent:     remainingPercent,
 			DurationSeconds:      &durationSeconds,
@@ -331,8 +332,8 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 	const week, fiveHours = 7 * 24 * 60 * 60, 5 * 60 * 60
 	geminiScope := scope(core.AntigravityQuotaPoolGemini.ModelScope())
 	claudeScope := scope(core.AntigravityQuotaPoolClaude.ModelScope())
-	quotaReport := func(profileID string, harness core.HarnessKind, windows []client.QuotaWindow) client.ProfileQuota {
-		return client.ProfileQuota{
+	quotaReport := func(profileID string, harness core.HarnessKind, windows []wiretypes.QuotaWindow) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
 			AccountIdentityHash:          nil,
 			PaidCredits:                  nil,
 			MonthlyPriceUsd:              nil,
@@ -347,24 +348,24 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 			NextCheckAtEpochSeconds:      nil,
 		}
 	}
-	quotaReports := map[string]client.ProfileQuota{
-		"agy": quotaReport("agy", core.HarnessKindAntigravity, []client.QuotaWindow{
+	quotaReports := map[string]wiretypes.ProfileQuota{
+		"agy": quotaReport("agy", core.HarnessKindAntigravity, []wiretypes.QuotaWindow{
 			quotaWindow("Week", percent(73), geminiScope, week),
 			quotaWindow("5H", percent(48), geminiScope, fiveHours),
 			quotaWindow("Week", percent(0), claudeScope, week),
 			quotaWindow("5H", percent(81), claudeScope, fiveHours),
 		}),
-		"claude": quotaReport("claude", core.HarnessKindClaude, []client.QuotaWindow{
+		"claude": quotaReport("claude", core.HarnessKindClaude, []wiretypes.QuotaWindow{
 			quotaWindow("Week", percent(21), nil, week),
 			quotaWindow("Week (Fable)", percent(17), scope("fable"), week),
 			quotaWindow("5H", percent(63), nil, fiveHours),
 		}),
-		"claude-unknown": quotaReport("claude-unknown", core.HarnessKindClaude, []client.QuotaWindow{
+		"claude-unknown": quotaReport("claude-unknown", core.HarnessKindClaude, []wiretypes.QuotaWindow{
 			quotaWindow("Week", nil, nil, week),
 			quotaWindow("Week (Fable)", percent(17), scope("fable"), week),
 			quotaWindow("5H", percent(63), nil, fiveHours),
 		}),
-		"codex": quotaReport("codex", core.HarnessKindCodex, []client.QuotaWindow{
+		"codex": quotaReport("codex", core.HarnessKindCodex, []wiretypes.QuotaWindow{
 			quotaWindow("Week", percent(70), nil, week),
 			quotaWindow("5H", percent(80), nil, fiveHours),
 		}),

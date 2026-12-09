@@ -6,9 +6,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestSshSelectionUsesOnlyTheConnectingTerminalClipboard(t *testing.T) {
@@ -76,7 +76,7 @@ func TestSshTerminalWriteFailureIsReportedWithoutTryingTheRemoteClipboard(t *tes
 func TestCopyingASessionIdNamesItsShortFormOrTheClipboardFailure(t *testing.T) {
 	sessionID := "0123456789abcdef"
 	notice := copiedSessionIDNotice(sessionID)
-	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	var systemText, terminalText *string
 	copyAndReport(
 		dashboard,

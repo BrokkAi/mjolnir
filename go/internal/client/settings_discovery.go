@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // EffortsPending is set on a task's discovered choices while its selected
@@ -102,7 +103,7 @@ func subagentOptionsValue(options *core.SubagentOptions) any {
 	if normalized.Unavailable == nil {
 		normalized.Unavailable = []string{}
 	}
-	value, err := settingsToValue(normalized)
+	value, err := wiretypes.SettingsToValue(normalized)
 	if err != nil {
 		panic(fmt.Sprintf("options serialize: %v", err))
 	}
@@ -172,7 +173,7 @@ func SetGuardianGpus(draft *any, gpus []core.GuardianGpuDevice) {
 	if gpus == nil {
 		gpus = []core.GuardianGpuDevice{}
 	}
-	value, err := settingsToValue(gpus)
+	value, err := wiretypes.SettingsToValue(gpus)
 	if err != nil {
 		panic(fmt.Sprintf("GPUs serialize: %v", err))
 	}

@@ -8,7 +8,7 @@
 // its own keys use, so a request can do only what a keypress could. Settings
 // are staged in an unsaved Settings draft; the person saves them.
 
-package client
+package wiretypes
 
 import (
 	"cmp"
@@ -35,7 +35,7 @@ func (p *UiPane) UnmarshalText(text []byte) error {
 		*p = value
 		return nil
 	}
-	return daemonUnknownVariant(string(text), []string{"sessions", "targets", "profiles"})
+	return DaemonUnknownVariant(string(text), []string{"sessions", "targets", "profiles"})
 }
 
 // SessionPlacement is where a shown session goes: the main conversation, or
@@ -54,7 +54,7 @@ func (p *SessionPlacement) UnmarshalText(text []byte) error {
 		*p = value
 		return nil
 	}
-	return daemonUnknownVariant(string(text), []string{"main", "right", "below"})
+	return DaemonUnknownVariant(string(text), []string{"main", "right", "below"})
 }
 
 // SettingEdit is one setting to stage, by its Settings page path
@@ -66,12 +66,12 @@ type SettingEdit struct {
 
 func (v SettingEdit) MarshalJSON() ([]byte, error) {
 	type plain SettingEdit
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *SettingEdit) UnmarshalJSON(data []byte) error {
 	type plain SettingEdit
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // Dotted is the path as people and the configuration reference write it.
@@ -109,46 +109,46 @@ func (UiActionStageSettings) isUiAction() {}
 
 func (v UiActionPaneSize) MarshalJSON() ([]byte, error) {
 	type plain UiActionPaneSize
-	return daemonInternalJSON("kind", "pane_size", plain(v))
+	return DaemonInternalJSON("kind", "pane_size", plain(v))
 }
 
 func (v UiActionShowSession) MarshalJSON() ([]byte, error) {
 	type plain UiActionShowSession
-	return daemonInternalJSON("kind", "show_session", plain(v))
+	return DaemonInternalJSON("kind", "show_session", plain(v))
 }
 
 func (v UiActionStageSettings) MarshalJSON() ([]byte, error) {
 	type plain UiActionStageSettings
-	return daemonInternalJSON("kind", "stage_settings", plain(v))
+	return DaemonInternalJSON("kind", "stage_settings", plain(v))
 }
 
 // UnmarshalUiActionJSON decodes a UiAction by its "kind" tag.
 func UnmarshalUiActionJSON(data []byte) (UiAction, error) {
-	name, err := daemonSplitInternal(data, "kind")
+	name, err := DaemonSplitInternal(data, "kind")
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "pane_size":
 		var v UiActionPaneSize
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "show_session":
 		var v UiActionShowSession
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "stage_settings":
 		var v UiActionStageSettings
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"pane_size", "show_session", "stage_settings"})
+	return nil, DaemonUnknownVariant(name, []string{"pane_size", "show_session", "stage_settings"})
 }
 
 // UiRequestBody is what a caller sends to `POST /api/v1/ui/requests`.
@@ -161,12 +161,12 @@ type UiRequestBody struct {
 
 func (v UiRequestBody) MarshalJSON() ([]byte, error) {
 	type plain UiRequestBody
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *UiRequestBody) UnmarshalJSON(data []byte) error {
 	type plain UiRequestBody
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // UiRequest is a checked request as the runtime feed publishes it.
@@ -182,12 +182,12 @@ type UiRequest struct {
 
 func (v UiRequest) MarshalJSON() ([]byte, error) {
 	type plain UiRequest
-	return daemonMarshalStruct(plain(v))
+	return DaemonMarshalStruct(plain(v))
 }
 
 func (v *UiRequest) UnmarshalJSON(data []byte) error {
 	type plain UiRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // UiRequestReceipt is the daemon's answer: the request's id and how many
@@ -199,7 +199,7 @@ type UiRequestReceipt struct {
 
 func (v *UiRequestReceipt) UnmarshalJSON(data []byte) error {
 	type plain UiRequestReceipt
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // UiRequestRefusal is why a request was not published. String (and Error)

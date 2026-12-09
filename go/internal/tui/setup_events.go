@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // BeginManagedSetup opens Settings on the guided chooser for a harness
@@ -52,7 +53,7 @@ func (d *DashboardState) beginSettingsSection(section string, entry *string) {
 // every edit staged in the draft, unsaved. An open Settings keeps its other
 // unsaved edits and takes these as well. Nothing changes when any edit does
 // not apply.
-func (d *DashboardState) beginStagedSettings(edits []client.SettingEdit, notice string) error {
+func (d *DashboardState) beginStagedSettings(edits []wiretypes.SettingEdit, notice string) error {
 	var dialog *SetupDialog
 	wasOpen := false
 	if setup, ok := d.mode.(ModeSetup); ok {
@@ -860,13 +861,13 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 		dialog.notice = &notice
 		// A draft that does not parse probes no machine; the result then
 		// asks for the draft to be reviewed.
-		machines := []client.DaemonPair[core.MachineID, core.Machine]{}
+		machines := []wiretypes.DaemonPair[core.MachineID, core.Machine]{}
 		if scope == DetectScopeRuntimes {
 			if draft, err := client.ConfigFromDraft(dialog.draft); err == nil {
 				for _, id := range slices.Sorted(maps.Keys(draft.Machines)) {
 					machine := draft.Machines[id]
 					if _, local := machine.(core.MachineLocal); !local {
-						machines = append(machines, client.DaemonPair[core.MachineID, core.Machine]{First: id, Second: machine})
+						machines = append(machines, wiretypes.DaemonPair[core.MachineID, core.Machine]{First: id, Second: machine})
 					}
 				}
 			}

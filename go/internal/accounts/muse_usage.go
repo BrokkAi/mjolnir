@@ -38,8 +38,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const mintPath = "/muse-code/key"
@@ -789,8 +789,8 @@ func idleHistorySince(now uint64) uint64 {
 //
 // A probe served from the gate during a rate limit observed nothing, and a
 // failed one neither, so neither counts.
-func idleWindows(history []client.ProfileQuota, now uint64) []client.QuotaWindow {
-	var observed *client.ProfileQuota
+func idleWindows(history []wiretypes.ProfileQuota, now uint64) []wiretypes.QuotaWindow {
+	var observed *wiretypes.ProfileQuota
 	for i := range history {
 		report := &history[i]
 		if report.Error == nil && (report.Extra == nil || !strings.HasPrefix(*report.Extra, RateLimitedPrefix)) {
@@ -816,7 +816,7 @@ func idleWindows(history []client.ProfileQuota, now uint64) []client.QuotaWindow
 		week.Resets = nil
 		week.ResetsAtEpochSeconds = nil
 	}
-	return []client.QuotaWindow{week}
+	return []wiretypes.QuotaWindow{week}
 }
 
 // optionalWindow is subsUsage[key] as an object, nil when absent or null.

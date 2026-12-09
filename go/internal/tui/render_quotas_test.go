@@ -16,8 +16,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 8253cfeee: tiny refills took their minimum cells from the
@@ -50,7 +50,7 @@ func quotaFixture(t *testing.T) (*DashboardState, uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var quotas map[string]client.ProfileQuota
+	var quotas map[string]wiretypes.ProfileQuota
 	if err := json.Unmarshal(data, &quotas); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestPreferredProfileIsMarkedInExpandedQuotaRows(t *testing.T) {
 			delete(dashboard.config.Mut().Profiles, id)
 		}
 	}
-	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
 		Reports:           maps.Clone(dashboard.quotas),
 		PreferredProfiles: map[string]struct{}{"claude2": {}},
 	})
@@ -221,7 +221,7 @@ func quotasLinesText(dashboard *DashboardState, width int, now uint64) string {
 
 // quotasEditReport changes the dashboard's report for id in place, as Rust's
 // `dashboard.quotas.get_mut(id).unwrap()` does.
-func quotasEditReport(t *testing.T, dashboard *DashboardState, id string, edit func(quota *client.ProfileQuota)) {
+func quotasEditReport(t *testing.T, dashboard *DashboardState, id string, edit func(quota *wiretypes.ProfileQuota)) {
 	t.Helper()
 	quota, ok := dashboard.quotas[id]
 	if !ok {
@@ -236,17 +236,17 @@ func TestCollapsedQuotaPoolHidesNarrowRefillsBankedProfilesAndNotes(t *testing.T
 	dashboard, now := quotaFixture(t)
 	ids := []string{"claude2", "claude5", "claude6", "claude7", "claude-aws", "claude-login"}
 	quotasRetainProfiles(dashboard, func(id string) bool { return slices.Contains(ids, id) })
-	quotasEditReport(t, dashboard, "claude2", func(quota *client.ProfileQuota) {
+	quotasEditReport(t, dashboard, "claude2", func(quota *wiretypes.ProfileQuota) {
 		reset := int64(now) - 1
 		quota.Windows[0].ResetsAtEpochSeconds = &reset
 	})
-	quotasEditReport(t, dashboard, "claude5", func(banked *client.ProfileQuota) {
+	quotasEditReport(t, dashboard, "claude5", func(banked *wiretypes.ProfileQuota) {
 		remaining := uint8(100)
 		banked.Windows[1].RemainingPercent = &remaining
 		extra := "Booster balance"
 		banked.Extra = &extra
 	})
-	quotasEditReport(t, dashboard, "claude7", func(quota *client.ProfileQuota) {
+	quotasEditReport(t, dashboard, "claude7", func(quota *wiretypes.ProfileQuota) {
 		remaining := uint8(99)
 		quota.Windows[0].RemainingPercent = &remaining
 	})
@@ -322,7 +322,7 @@ func TestProviderTextQuotaHeaderTogglesWithKeyboardAndWrappedMouseHit(t *testing
 		t.Fatalf("header areas %#v", headerAreas)
 	}
 	continuation := headerAreas[1]
-	if !slices.ContainsFunc(dashboard.quotaRowAreas, func(area client.DaemonPair[string, uv.Rectangle]) bool {
+	if !slices.ContainsFunc(dashboard.quotaRowAreas, func(area wiretypes.DaemonPair[string, uv.Rectangle]) bool {
 		return area.First == "claude5" && area.Second == continuation
 	}) {
 		t.Fatalf("row areas %#v", dashboard.quotaRowAreas)
@@ -382,7 +382,7 @@ func TestQuotaLaneSelectionSurvivesRefreshByIdentity(t *testing.T) {
 	resets := int64(now) + 10*86400
 	claude2.Windows[0].ResetsAtEpochSeconds = &resets
 	reports["claude2"] = claude2
-	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{Reports: reports})
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{Reports: reports})
 	if row := dashboard.selectedQuotaRow(); row != selected {
 		t.Fatalf("selected %#v", row)
 	}
@@ -390,7 +390,7 @@ func TestQuotaLaneSelectionSurvivesRefreshByIdentity(t *testing.T) {
 		t.Fatal("the reordered lane moved")
 	}
 	captureQuotas(&ignored, "reordered refresh", dashboard, now, 60, 6)
-	if !slices.ContainsFunc(dashboard.quotaPoolAreas, func(area client.DaemonPair[QuotaRow, uv.Rectangle]) bool {
+	if !slices.ContainsFunc(dashboard.quotaPoolAreas, func(area wiretypes.DaemonPair[QuotaRow, uv.Rectangle]) bool {
 		return dashboard.selectedQuotaRow() == area.First
 	}) {
 		t.Fatal("the selected lane is on screen")
@@ -426,7 +426,7 @@ func TestQuotaClickUsesRenderedIdentityAfterSnapshotChanges(t *testing.T) {
 	dashboard.toggleQuotaPool()
 	var ignored strings.Builder
 	captureQuotas(&ignored, "click", dashboard, now, 132, 40)
-	index := slices.IndexFunc(dashboard.quotaPoolAreas, func(area client.DaemonPair[QuotaRow, uv.Rectangle]) bool {
+	index := slices.IndexFunc(dashboard.quotaPoolAreas, func(area wiretypes.DaemonPair[QuotaRow, uv.Rectangle]) bool {
 		return quotasLaneOf("claude5")(area.First)
 	})
 	if index < 0 {
@@ -477,8 +477,8 @@ func quotasKeyName(code rune) string {
 }
 
 // window is a QuotaWindow with only the fields the goldens set.
-func quotasWindow(label string, remaining *uint8, duration *int64, resetsAt *int64) client.QuotaWindow {
-	return client.QuotaWindow{
+func quotasWindow(label string, remaining *uint8, duration *int64, resetsAt *int64) wiretypes.QuotaWindow {
+	return wiretypes.QuotaWindow{
 		Label:                label,
 		RemainingPercent:     remaining,
 		DurationSeconds:      duration,
@@ -502,7 +502,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 	seconds := func(value int64) *int64 { return &value }
 	text := func(value string) *string { return &value }
 	enter := key(tea.KeyEnter)
-	editQuota := func(dashboard *DashboardState, id string, edit func(quota *client.ProfileQuota)) {
+	editQuota := func(dashboard *DashboardState, id string, edit func(quota *wiretypes.ProfileQuota)) {
 		quota, ok := dashboard.quotas[id]
 		if !ok {
 			t.Fatalf("no report for %s", id)
@@ -523,12 +523,12 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				reports := maps.Clone(dashboard.quotas)
 				refreshing := maps.Clone(reports)
 				delete(refreshing, "claude2")
-				dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
+				dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
 					Reports: refreshing,
 					Probing: map[string]struct{}{"claude2": {}, "claude5": {}, "claude6": {}},
 				})
 				captureQuotas(&output, name+" missing and cached readings while probing", dashboard, now, 132, 24)
-				dashboard.SetQuotaSnapshot(client.QuotaSnapshot{Reports: reports})
+				dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{Reports: reports})
 				// Exercise the actual key dispatch and selection transition.
 				dashboard.handleDashboardKey(enter)
 				if len(dashboard.quotaExpanded) != 1 {
@@ -583,7 +583,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				lastPoolKey, _ := dashboard.selectedQuotaRow().pool()
 				captureQuotas(&output, name+" last pool final lane in short pane", dashboard, now, 132, 5)
 				laneIndex := quotasRowIndex(t, dashboard, quotasLaneOf("muse5"))
-				areaIndex := slices.IndexFunc(dashboard.quotaPoolAreas, func(area client.DaemonPair[QuotaRow, uv.Rectangle]) bool {
+				areaIndex := slices.IndexFunc(dashboard.quotaPoolAreas, func(area wiretypes.DaemonPair[QuotaRow, uv.Rectangle]) bool {
 					return area.First == dashboard.quotaRows()[laneIndex]
 				})
 				if areaIndex < 0 {
@@ -703,8 +703,8 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		moonshot := quotasRowIndex(t, dashboard, quotasLaneOf("kimi"))
 		dashboard.setSelectionFor(FocusQuota, moonshot)
 		captureQuotas(&output, "Month and 5H with booster notice", dashboard, now, 100, 12)
-		editQuota(dashboard, "kimi", func(kimi *client.ProfileQuota) {
-			kimi.Windows = slices.DeleteFunc(kimi.Windows, func(window client.QuotaWindow) bool { return window.Label == "5H" })
+		editQuota(dashboard, "kimi", func(kimi *wiretypes.ProfileQuota) {
+			kimi.Windows = slices.DeleteFunc(kimi.Windows, func(window wiretypes.QuotaWindow) bool { return window.Label == "5H" })
 		})
 		captureQuotas(&output, "Month without 5H shows the booster notice inline", dashboard, now, 94, 12)
 		reports = maps.Clone(dashboard.quotas)
@@ -714,7 +714,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				delete(reports, id)
 			}
 		}
-		dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
+		dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
 			Reports: reports,
 			Probing: map[string]struct{}{"codex-short-spent": {}},
 		})
@@ -724,7 +724,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		// Hard-won: quota review: Kimi's Week balance vanished behind its Month window.
 		dashboard, now = quotaFixture(t)
 		quotasRetainProfiles(dashboard, func(id string) bool { return id == "kimi" || id == "claude2" || id == "grok" })
-		editQuota(dashboard, "kimi", func(kimi *client.ProfileQuota) {
+		editQuota(dashboard, "kimi", func(kimi *wiretypes.ProfileQuota) {
 			week := kimi.Windows[0]
 			week.Label = "Week"
 			week.RemainingPercent = percent(25)
@@ -732,7 +732,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			kimi.Windows = append(kimi.Windows, week)
 		})
 		// The cached reset has passed with no newer reading.
-		editQuota(dashboard, "claude2", func(stale *client.ProfileQuota) {
+		editQuota(dashboard, "claude2", func(stale *wiretypes.ProfileQuota) {
 			stale.Windows[0].RemainingPercent = percent(80)
 			stale.Windows[0].ResetsAtEpochSeconds = seconds(int64(now) - 600)
 			stale.RefreshedAtEpochSeconds = now - 3600
@@ -792,8 +792,8 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		chat.WithSymbols(symbols, func() {
 			dashboard, now := quotaFixture(t)
 			quotasRetainProfiles(dashboard, func(id string) bool { return id == "kimi" || strings.HasPrefix(id, "codex") })
-			var shortFallback client.QuotaWindow
-			editQuota(dashboard, "kimi", func(kimi *client.ProfileQuota) {
+			var shortFallback wiretypes.QuotaWindow
+			editQuota(dashboard, "kimi", func(kimi *wiretypes.ProfileQuota) {
 				unknown := kimi.Windows[0]
 				unknown.Label = "Week"
 				unknown.DurationSeconds = seconds(604800)
@@ -801,7 +801,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				unknown.Used = nil
 				limit := int64(100)
 				unknown.Limit = &limit
-				kimi.Windows = []client.QuotaWindow{
+				kimi.Windows = []wiretypes.QuotaWindow{
 					unknown,
 					quotasWindow("5H", percent(70), seconds(18000), seconds(int64(now)+7200)),
 				}
@@ -812,18 +812,18 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				week, short  uint8
 				resetSeconds int64
 			}{{"codex", 80, 0, 7200}, {"codex2", 0, 0, 21600}, {"codex3", 0, 9, 3600}} {
-				editQuota(dashboard, codex.id, func(report *client.ProfileQuota) {
-					report.Windows = []client.QuotaWindow{
+				editQuota(dashboard, codex.id, func(report *wiretypes.ProfileQuota) {
+					report.Windows = []wiretypes.QuotaWindow{
 						quotasWindow("Week", percent(codex.week), seconds(604800), seconds(int64(now)+10800)),
 						quotasWindow("5H", percent(codex.short), seconds(18000), seconds(int64(now)+codex.resetSeconds)),
 					}
 				})
 			}
-			editQuota(dashboard, "codex4", func(report *client.ProfileQuota) {
+			editQuota(dashboard, "codex4", func(report *wiretypes.ProfileQuota) {
 				unknown := report.Windows[0]
 				unknown.RemainingPercent = nil
 				unknown.Used = nil
-				report.Windows = []client.QuotaWindow{unknown, shortFallback}
+				report.Windows = []wiretypes.QuotaWindow{unknown, shortFallback}
 			})
 			dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 			dashboard.setSelectionFor(FocusQuota, 0)
@@ -872,7 +872,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			chat.WithTheme(core.UiThemeMono, func() {
 				dashboard, now := quotaFixture(t)
 				quotasRetainProfiles(dashboard, func(id string) bool { return strings.HasPrefix(id, "codex-short-") })
-				editQuota(dashboard, "codex-short-spent", func(report *client.ProfileQuota) {
+				editQuota(dashboard, "codex-short-spent", func(report *wiretypes.ProfileQuota) {
 					report.Windows[0].RemainingPercent = percent(30)
 				})
 				dashboard.setSelectionFor(FocusQuota, 0)
@@ -883,14 +883,14 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 	chat.WithSymbols(core.SymbolSetUnicode, func() {
 		chat.WithTheme(core.UiThemeLight, func() {
 			dashboard, now := quotaFixture(t)
-			editQuota(dashboard, "claude5", func(report *client.ProfileQuota) {
+			editQuota(dashboard, "claude5", func(report *wiretypes.ProfileQuota) {
 				reset := report.WeeklyWindow().ResetsAtEpochSeconds
-				index := slices.IndexFunc(report.Windows, func(window client.QuotaWindow) bool { return window.Label == "5H" })
+				index := slices.IndexFunc(report.Windows, func(window wiretypes.QuotaWindow) bool { return window.Label == "5H" })
 				if index < 0 {
 					t.Fatal("claude5's 5H window")
 				}
 				report.Windows[index].ResetsAtEpochSeconds = reset
-				fable := slices.IndexFunc(report.Windows, func(window client.QuotaWindow) bool {
+				fable := slices.IndexFunc(report.Windows, func(window wiretypes.QuotaWindow) bool {
 					return window.ModelScope != nil && *window.ModelScope == "fable"
 				})
 				if fable < 0 {
@@ -898,15 +898,15 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				}
 				report.Windows[fable].ResetsAtEpochSeconds = seconds(int64(now) - 4)
 			})
-			editQuota(dashboard, "claude2", func(overdue *client.ProfileQuota) {
+			editQuota(dashboard, "claude2", func(overdue *wiretypes.ProfileQuota) {
 				overdue.RefreshedAtEpochSeconds = now - 3600
 				overdue.Windows[0].ResetsAtEpochSeconds = seconds(int64(now) - 4)
 			})
-			editQuota(dashboard, "claude7", func(report *client.ProfileQuota) {
+			editQuota(dashboard, "claude7", func(report *wiretypes.ProfileQuota) {
 				report.Windows[1].ResetsAtEpochSeconds = nil
 				report.Windows[1].Resets = text("Nov 24 at 1pm")
 			})
-			editQuota(dashboard, "claude", func(staggered *client.ProfileQuota) {
+			editQuota(dashboard, "claude", func(staggered *wiretypes.ProfileQuota) {
 				staggered.Windows[1].RemainingPercent = percent(0)
 				staggered.Windows[1].ResetsAtEpochSeconds = seconds(int64(now) + 2*86400)
 			})
@@ -940,7 +940,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		chat.WithSymbols(symbols, func() {
 			dashboard, now := quotaFixture(t)
 			quotasRetainProfiles(dashboard, func(id string) bool { return id == "kimi" || id == "claude5" })
-			editQuota(dashboard, "kimi", func(kimi *client.ProfileQuota) {
+			editQuota(dashboard, "kimi", func(kimi *wiretypes.ProfileQuota) {
 				kimi.Windows[0].RemainingPercent = percent(0)
 				kimi.Windows[0].ResetsAtEpochSeconds = seconds(int64(now) + 12*3600)
 				week := kimi.Windows[0]
@@ -949,7 +949,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				week.ResetsAtEpochSeconds = seconds(int64(now) + 2*86400)
 				kimi.Windows = append(kimi.Windows, week)
 			})
-			editQuota(dashboard, "claude5", func(claude *client.ProfileQuota) {
+			editQuota(dashboard, "claude5", func(claude *wiretypes.ProfileQuota) {
 				claude.RefreshedAtEpochSeconds = now - 3600
 				for i := range claude.Windows {
 					claude.Windows[i].ResetsAtEpochSeconds = seconds(int64(now) + 4*3600)
@@ -972,17 +972,17 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			quotasRetainProfiles(dashboard, claudeOnly)
 			claude5 := dashboard.quotas["claude5"]
 			template := *claude5.FiveHourWindow()
-			editQuota(dashboard, "claude2", func(report *client.ProfileQuota) {
+			editQuota(dashboard, "claude2", func(report *wiretypes.ProfileQuota) {
 				report.Windows[0].ResetsAtEpochSeconds = seconds(int64(now) + 4*3600)
 			})
 			for _, shifted := range []struct {
 				id    string
 				hours int64
 			}{{"claude5", 2}, {"claude7", 0}} {
-				editQuota(dashboard, shifted.id, func(report *client.ProfileQuota) {
+				editQuota(dashboard, shifted.id, func(report *wiretypes.ProfileQuota) {
 					five := template
 					five.ResetsAtEpochSeconds = seconds(int64(now) + shifted.hours*3600)
-					report.Windows = slices.DeleteFunc(report.Windows, func(window client.QuotaWindow) bool { return window.Label == "5H" })
+					report.Windows = slices.DeleteFunc(report.Windows, func(window wiretypes.QuotaWindow) bool { return window.Label == "5H" })
 					report.Windows = append(report.Windows, five)
 				})
 			}
@@ -995,8 +995,8 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		chat.WithSymbols(symbols, func() {
 			dashboard, now := quotaFixture(t)
 			quotasRetainProfiles(dashboard, claudeOnly)
-			editQuota(dashboard, "claude5", func(report *client.ProfileQuota) {
-				index := slices.IndexFunc(report.Windows, func(window client.QuotaWindow) bool { return window.Label == "Week" })
+			editQuota(dashboard, "claude5", func(report *wiretypes.ProfileQuota) {
+				index := slices.IndexFunc(report.Windows, func(window wiretypes.QuotaWindow) bool { return window.Label == "Week" })
 				if index < 0 {
 					t.Fatal("claude5's Week window")
 				}
@@ -1016,7 +1016,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		dashboard, now := quotaFixture(t)
 		quotasRetainProfiles(dashboard, func(id string) bool { return strings.HasPrefix(id, "codex") || strings.HasPrefix(id, "gemini") })
 		for _, id := range []string{"codex2", "gemini2"} {
-			editQuota(dashboard, id, func(report *client.ProfileQuota) {
+			editQuota(dashboard, id, func(report *wiretypes.ProfileQuota) {
 				report.Error = text("login refused; sign in again")
 				report.Windows = nil
 			})
@@ -1024,7 +1024,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		dashboard.setSelectionFor(FocusQuota, 0)
 		captureQuotas(&output, "failed probes missing from every eligible period and scope", dashboard, now, 132, 22)
 		for _, id := range []string{"codex2", "gemini2"} {
-			editQuota(dashboard, id, func(report *client.ProfileQuota) { report.Error = nil })
+			editQuota(dashboard, id, func(report *wiretypes.ProfileQuota) { report.Error = nil })
 		}
 		captureQuotas(&output, "empty reports missing from every eligible period and scope", dashboard, now, 132, 22)
 	})
@@ -1034,15 +1034,15 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 	chat.WithSymbols(core.SymbolSetUnicode, func() {
 		dashboard, now := quotaFixture(t)
 		quotasRetainProfiles(dashboard, func(id string) bool { return id == "muse2" || id == "muse3" })
-		editQuota(dashboard, "muse2", func(carried *client.ProfileQuota) {
+		editQuota(dashboard, "muse2", func(carried *wiretypes.ProfileQuota) {
 			carried.Extra = nil
-			carried.Windows = []client.QuotaWindow{
+			carried.Windows = []wiretypes.QuotaWindow{
 				quotasWindow("Week", percent(78), seconds(604800), seconds(int64(now)+3*86400)),
 			}
 		})
-		editQuota(dashboard, "muse3", func(idle *client.ProfileQuota) {
+		editQuota(dashboard, "muse3", func(idle *wiretypes.ProfileQuota) {
 			idle.Windows = nil
-			idle.Extra = text(client.IdleLabel)
+			idle.Extra = text(wiretypes.IdleLabel)
 		})
 		dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 		dashboard.setSelectionFor(FocusQuota, 0)
@@ -1054,9 +1054,9 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 	chat.WithSymbols(core.SymbolSetUnicode, func() {
 		dashboard, now := quotaFixture(t)
 		quotasRetainProfiles(dashboard, func(id string) bool { return strings.HasPrefix(id, "gemini") })
-		editQuota(dashboard, "gemini", func(separate *client.ProfileQuota) {
+		editQuota(dashboard, "gemini", func(separate *wiretypes.ProfileQuota) {
 			for i := range separate.Windows {
-				if pool, ok := client.AntigravityPoolOfWindow(&separate.Windows[i]); ok && pool == core.AntigravityQuotaPoolGemini {
+				if pool, ok := wiretypes.AntigravityPoolOfWindow(&separate.Windows[i]); ok && pool == core.AntigravityQuotaPoolGemini {
 					separate.Windows[i].ModelScope = text(core.AntigravityQuotaPoolGemini.ReportedScope(true))
 				}
 			}

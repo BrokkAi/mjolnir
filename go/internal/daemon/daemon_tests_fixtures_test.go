@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
 	schema "github.com/BrokkAi/acp-go/schema"
 )
@@ -142,7 +143,7 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
 			Revisions: state.revisions.subscribe(),
-			Views: func(cursor *client.RuntimeCursor) (server.BrowserViews, error) {
+			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return state.browserViews(cursor)
 			},
 		},

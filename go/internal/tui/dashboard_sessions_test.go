@@ -5,8 +5,8 @@ package tui
 import (
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: e569a20c5: unread output hid working sessions.
@@ -14,7 +14,7 @@ func TestUnreadNeverMasksServedPersonFacingAttention(t *testing.T) {
 	dashboard := NewDashboardState(
 		core.DefaultConfig(),
 		core.StateState{Version: core.StateVersion},
-		map[string]client.ProfileQuota{},
+		map[string]wiretypes.ProfileQuota{},
 	)
 	*dashboard.sessionDetails.Mut() = map[string]*SessionDetail{
 		"session": {unreadAgentMessages: 1},
@@ -43,14 +43,14 @@ func TestDashboardPredictionRanksUsagePricedAheadOfReserveFloorSubscription(t *t
 	dashboard := NewDashboardState(
 		core.DefaultConfig(),
 		core.StateState{Version: core.StateVersion},
-		map[string]client.ProfileQuota{},
+		map[string]wiretypes.ProfileQuota{},
 	)
-	subReport := func(profileID string, remaining uint8) client.ProfileQuota {
+	subReport := func(profileID string, remaining uint8) wiretypes.ProfileQuota {
 		duration := int64(7 * 86_400)
-		return client.ProfileQuota{
+		return wiretypes.ProfileQuota{
 			ProfileID: profileID,
 			Harness:   core.HarnessKindCodex,
-			Windows: []client.QuotaWindow{{
+			Windows: []wiretypes.QuotaWindow{{
 				Label:            "Week",
 				RemainingPercent: &remaining,
 				DurationSeconds:  &duration,
@@ -58,12 +58,12 @@ func TestDashboardPredictionRanksUsagePricedAheadOfReserveFloorSubscription(t *t
 			RefreshedAtEpochSeconds: 100,
 		}
 	}
-	apiLabel := client.APILabel
+	apiLabel := wiretypes.APILabel
 	dashboard.quotas["sub-floor"] = subReport("sub-floor", 1)
-	dashboard.quotas["dsf"] = client.ProfileQuota{
+	dashboard.quotas["dsf"] = wiretypes.ProfileQuota{
 		ProfileID:               "dsf",
 		Harness:                 core.HarnessKindDsh,
-		Windows:                 []client.QuotaWindow{},
+		Windows:                 []wiretypes.QuotaWindow{},
 		Extra:                   &apiLabel,
 		RefreshedAtEpochSeconds: 100,
 	}

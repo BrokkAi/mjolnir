@@ -13,26 +13,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func claudeTestProfile(root string, id string) core.HarnessProfile {
 	return core.NewHarnessProfile(core.HarnessKindClaude, core.Join(root, id))
 }
 
-func claudeTestQuota(id string, remaining *uint8, failure *string, api bool) client.ProfileQuota {
-	report := client.ProfileQuota{
+func claudeTestQuota(id string, remaining *uint8, failure *string, api bool) wiretypes.ProfileQuota {
+	report := wiretypes.ProfileQuota{
 		ProfileID: id,
 		Harness:   core.HarnessKindClaude,
-		Windows:   []client.QuotaWindow{},
+		Windows:   []wiretypes.QuotaWindow{},
 		Error:     failure,
 	}
 	if remaining != nil {
-		report.Windows = []client.QuotaWindow{{Label: "Week", RemainingPercent: remaining}}
+		report.Windows = []wiretypes.QuotaWindow{{Label: "Week", RemainingPercent: remaining}}
 	}
 	if api {
-		label := client.APILabel
+		label := wiretypes.APILabel
 		report.Extra = &label
 	}
 	return report
@@ -54,7 +54,7 @@ func TestProfilesRankByCachedQuotaAndExhaustedOnesAreDropped(t *testing.T) {
 	add("codex", otherHarness)
 	percent := func(value uint8) *uint8 { return &value }
 	probeFailed := "probe failed"
-	quotas := map[string]client.ProfileQuota{
+	quotas := map[string]wiretypes.ProfileQuota{
 		"api":          claudeTestQuota("api", nil, nil, true),
 		"exhausted":    claudeTestQuota("exhausted", percent(0), nil, false),
 		"healthy-low":  claudeTestQuota("healthy-low", percent(40), nil, false),

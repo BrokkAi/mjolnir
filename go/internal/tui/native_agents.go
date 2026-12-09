@@ -12,8 +12,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // NativeAgentPane is a harness-native sub-agent's read-only conversation.
@@ -269,10 +269,10 @@ func (d *DashboardState) nativeAgentKey(key tea.KeyMsg) DashboardAction {
 		pane.scroll += 20
 		if !pane.loadingHistory && pane.hasMore {
 			pane.loadingHistory = true
-			var before *client.DaemonPair[uint64, string]
+			var before *wiretypes.DaemonPair[uint64, string]
 			if len(pane.projection.Transcript) > 0 {
 				first := pane.projection.Transcript[0]
-				before = &client.DaemonPair[uint64, string]{First: first.Position, Second: first.StableID}
+				before = &wiretypes.DaemonPair[uint64, string]{First: first.Position, Second: first.StableID}
 			}
 			return DashboardActionLoadNativeAgentHistory{
 				Owner:  pane.Agent.OwnerSessionID,

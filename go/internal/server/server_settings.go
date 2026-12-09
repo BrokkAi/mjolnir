@@ -35,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // maxSettingsBodyBytes: a whole draft and its original travel with every
@@ -631,7 +632,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraf
 		usagePriced = accounts.UsagePricedProfiles(&candidates)
 	}
 	for id, profile := range config.EnabledProfiles() {
-		if client.HarnessBilling(profile.Kind) == client.QuotaBillingUsage {
+		if wiretypes.HarnessBilling(profile.Kind) == wiretypes.QuotaBillingUsage {
 			usagePriced[id] = true
 		}
 	}

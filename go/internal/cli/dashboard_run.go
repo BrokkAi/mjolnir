@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // loopArmResult is what one function-shaped wait of the loop produced:
@@ -1075,7 +1076,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	ctrl := loaded.controller
 	bootstrap := loaded.bootstrap
-	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]wiretypes.ProfileQuota{})
 	dashboard.SetWorkspaceNames(workspaceNames)
 	dashboard.SetLaunchRecency(loaded.launchRecency)
 	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
@@ -1113,8 +1114,8 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	dashboard.SetMoveSnapshot(initialState.Moves)
 	dashboard.SetRecentLaunch(initialState.RecentLaunch)
 	dashboard.SetContainerCapacities(initialState.ContainerCapacities)
-	runtimeReviewViews := map[string][]client.RuntimeReviewView{}
-	var reviews []client.RuntimeReviewView
+	runtimeReviewViews := map[string][]wiretypes.RuntimeReviewView{}
+	var reviews []wiretypes.RuntimeReviewView
 	for _, review := range remoteWorker.Reviews.Borrow() {
 		runtimeReviewViews[review.SessionID] = append(runtimeReviewViews[review.SessionID], review)
 	}
@@ -1134,7 +1135,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
-	uiRequestCursor := client.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
+	uiRequestCursor := wiretypes.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
 	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
 	dashboard.SetQuotaSnapshot(remoteWorker.Quotas.Borrow())
 	runtimeLaunch := remoteWorker.Config.Borrow()
@@ -1195,16 +1196,16 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		loopStalls:                      newLoopStallsMeter(),
 		daemonPresence:                  daemonPresence,
 		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
-		quota:                           daemonfeed.NewFeed[client.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
+		quota:                           daemonfeed.NewFeed[wiretypes.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
 		worker:                          daemonfeed.NewFeed[sessionruntime.SessionManagerUpdate](daemonfeed.NewSessionManagerSource(remoteWorker.Updates)),
 		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
 		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),
 		runtimeSubagentParents:          remoteWorker.SubagentParents,
 		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](daemonfeed.NewWatchSource(remoteWorker.Health)),
-		runtimeReviews:                  daemonfeed.NewFeed[[]client.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
-		runtimeNotices:                  daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
+		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
+		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
 		reportedNoticeID:                reportedNoticeID,
-		runtimeUIRequests:               daemonfeed.NewFeed[[]client.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
+		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
 		uiRequestCursor:                 uiRequestCursor,
 		runtimeReviewViews:              runtimeReviewViews,
 		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](daemonfeed.NewWatchSource(remoteWorker.Config)),

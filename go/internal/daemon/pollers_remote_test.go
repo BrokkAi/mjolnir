@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // remoteTestModule is `module_path!()` of the Rust test module.
@@ -124,8 +125,8 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	writeDaemonMetadata(t, metadata)
 	store.InstallIsolatedTestWriter()
 	state := testRuntimeState(t)
-	initial := client.RuntimeProjection{}
-	initial.Metadata.NotificationCards = &core.SnapshotMap[string, client.NotificationCard]{}
+	initial := wiretypes.RuntimeProjection{}
+	initial.Metadata.NotificationCards = &core.SnapshotMap[string, wiretypes.NotificationCard]{}
 	if _, err := store.ReconcileNotifications(&initial); err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +134,11 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bootstrapFrame.Kind != client.RuntimeFrameSnapshot || bootstrapFrame.Projection == nil {
+	if bootstrapFrame.Kind != wiretypes.RuntimeFrameSnapshot || bootstrapFrame.Projection == nil {
 		t.Fatal("expected runtime bootstrap")
 	}
 	identity, shutdown, httpServer := tailAPI(t, metadata, state)
-	replica := async.NewMutex(client.RuntimeBootstrap{
+	replica := async.NewMutex(wiretypes.RuntimeBootstrap{
 		Cursor:     bootstrapFrame.Cursor,
 		Projection: *bootstrapFrame.Projection,
 	}.IntoReplica())
@@ -178,7 +179,7 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	revision := replica.Lock().Projection.Revision
 	replica.Unlock()
 	type polled struct {
-		projection client.RuntimeProjection
+		projection wiretypes.RuntimeProjection
 		err        error
 	}
 	poll := make(chan polled, 1)
@@ -203,15 +204,15 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the changed scope was not requested")
 	}
-	publication := client.RuntimeProjection{}
-	cards := core.SnapshotMap[string, client.NotificationCard]{}
+	publication := wiretypes.RuntimeProjection{}
+	cards := core.SnapshotMap[string, wiretypes.NotificationCard]{}
 	holder := "child"
-	cards.Insert("parent", client.NotificationCard{
+	cards.Insert("parent", wiretypes.NotificationCard{
 		SinceMs: 1,
 		Badge:   core.NotificationKindNeedsInput,
 		Holder:  &holder,
-		Form: &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		Form: &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 1,
 			RequestID:  "test",
 			Message:    "Caught up",
@@ -307,8 +308,8 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 		}
 	}()
 
-	cursor := client.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
-	replica := async.NewMutex(client.RuntimeReplica{Cursor: &cursor})
+	cursor := wiretypes.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
+	replica := async.NewMutex(wiretypes.RuntimeReplica{Cursor: &cursor})
 	_, err = loadSessionTail(t.Context(), replica, "session-7")
 	if err == nil {
 		t.Fatal("an expired cursor requires a fresh runtime snapshot")
@@ -331,16 +332,16 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 	skipWhenUnported(t, func() {
 		stateWatch := async.NewWatchCell(daemonfeed.RuntimeStateUpdate{})
-		noticesWatch := async.NewWatchCell([]client.RuntimeNotice{})
+		noticesWatch := async.NewWatchCell([]wiretypes.RuntimeNotice{})
 		state := daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](daemonfeed.NewWatchSource(stateWatch))
-		notices := daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(noticesWatch))
+		notices := daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(noticesWatch))
 		first := daemonfeed.RuntimeStateUpdate{
 			Revision:       1,
 			WorkspaceNames: map[string]string{"w": "work"},
 		}
-		notice := client.RuntimeNotice{ID: 1, SessionID: "s", Text: "checkpoint saved"}
+		notice := wiretypes.RuntimeNotice{ID: 1, SessionID: "s", Text: "checkpoint saved"}
 		publishRuntimeState(stateWatch, first)
-		sendIfChanged(noticesWatch, []client.RuntimeNotice{notice})
+		sendIfChanged(noticesWatch, []wiretypes.RuntimeNotice{notice})
 		if got, ok := state.NextReady(); !ok || got.Revision != 1 {
 			t.Fatalf("the first snapshot did not wake the surface: %v %v", got.Revision, ok)
 		}
@@ -351,7 +352,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 		equal := first
 		equal.Revision = 2
 		publishRuntimeState(stateWatch, equal)
-		sendIfChanged(noticesWatch, []client.RuntimeNotice{notice})
+		sendIfChanged(noticesWatch, []wiretypes.RuntimeNotice{notice})
 		if _, ok := state.NextReady(); ok {
 			t.Fatal("an equal snapshot woke the surface")
 		}
@@ -364,7 +365,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 
 		alerts := async.NewUnbounded[daemonfeed.AlertBatch]()
 		previous := uint64(7)
-		metadata := client.RuntimeMetadata{AlertHighSequence: 7}
+		metadata := wiretypes.RuntimeMetadata{AlertHighSequence: 7}
 		if err := publishAlerts(alerts, &previous, &metadata); err != nil {
 			t.Fatal(err)
 		}
@@ -372,7 +373,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 			t.Fatal("unchanged empty snapshots must not wake alert rendering")
 		}
 		metadata.AlertHighSequence = 8
-		metadata.AlertEvents = append(metadata.AlertEvents, client.AlertEvent{
+		metadata.AlertEvents = append(metadata.AlertEvents, wiretypes.AlertEvent{
 			Identity:     "test",
 			Sequence:     8,
 			Destination:  "s",

@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // parkingTestExports is the stateful ParkingExports fixture shared by the
@@ -105,8 +106,8 @@ func (e *parkingTestExports) ChildReview(context.Context, string) childReview {
 	}
 	return childReviewClosed
 }
-func (e *parkingTestExports) RuntimeProjection() (client.RuntimeProjection, bool, error) {
-	return client.RuntimeProjection{}, false, nil
+func (e *parkingTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	return wiretypes.RuntimeProjection{}, false, nil
 }
 
 type parkingViewSession struct {

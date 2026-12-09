@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // CandidateQuotaKind is which reading a CandidateQuota holds.
@@ -41,30 +41,30 @@ type CandidateQuota struct {
 	// MonthlyPriceUsd is the monthly list price as a capacity proxy, when
 	// the plan is recognized.
 	MonthlyPriceUsd *uint32
-	Windows         []client.QuotaWindow
-	PaidCredits     *client.PaidCredits
+	Windows         []wiretypes.QuotaWindow
+	PaidCredits     *wiretypes.PaidCredits
 	// RefreshedAtEpochSeconds is when the windows were read, which is when
 	// their usage was measured.
 	RefreshedAtEpochSeconds uint64
 }
 
 // CandidateQuotaFromReport is the candidate quota a report shows.
-func CandidateQuotaFromReport(report *client.ProfileQuota) CandidateQuota {
+func CandidateQuotaFromReport(report *wiretypes.ProfileQuota) CandidateQuota {
 	if report == nil {
 		return CandidateQuota{Kind: CandidateQuotaUnknown}
 	}
 	switch report.BillingClass() {
-	case client.QuotaBillingUsage:
+	case wiretypes.QuotaBillingUsage:
 		return CandidateQuota{Kind: CandidateQuotaUsagePriced}
-	case client.QuotaBillingSubscription:
+	case wiretypes.QuotaBillingSubscription:
 		return CandidateQuota{
 			Kind:                    CandidateQuotaSubscription,
 			MonthlyPriceUsd:         report.MonthlyPriceUsd,
-			Windows:                 append([]client.QuotaWindow(nil), report.Windows...),
+			Windows:                 append([]wiretypes.QuotaWindow(nil), report.Windows...),
 			PaidCredits:             report.PaidCredits,
 			RefreshedAtEpochSeconds: report.RefreshedAtEpochSeconds,
 		}
-	case client.QuotaBillingUnknown:
+	case wiretypes.QuotaBillingUnknown:
 		return CandidateQuota{Kind: CandidateQuotaUnknown}
 	}
 	panic(fmt.Sprintf("unclassified quota billing %d", report.BillingClass()))
@@ -80,12 +80,12 @@ func CandidateQuotaFromReport(report *client.ProfileQuota) CandidateQuota {
 // a harness that is billed per use (`dsh`, API-only OpenCode) is
 // usage-priced rather than unknown.
 func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness core.HarnessKind, nowSeconds int64) CandidateQuota {
-	var report *client.ProfileQuota
+	var report *wiretypes.ProfileQuota
 	if publication != nil {
 		report = SchedulingReport(publication, nowSeconds)
 	}
 	quota := CandidateQuotaFromReport(report)
-	if quota.Kind == CandidateQuotaUnknown && quota.Billing(harness) == client.QuotaBillingUsage {
+	if quota.Kind == CandidateQuotaUnknown && quota.Billing(harness) == wiretypes.QuotaBillingUsage {
 		return CandidateQuota{Kind: CandidateQuotaUsagePriced}
 	}
 	return quota
@@ -94,7 +94,7 @@ func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness 
 // SchedulingReport is the report scheduling trusts for one publication: a
 // clean latest probe, else a schedulable `last_good` during a transient
 // failure.
-func SchedulingReport(publication *QuotaReportPublication, nowSeconds int64) *client.ProfileQuota {
+func SchedulingReport(publication *QuotaReportPublication, nowSeconds int64) *wiretypes.ProfileQuota {
 	if publication.Report != nil && publication.Report.Error == nil {
 		return publication.Report
 	}
@@ -109,8 +109,8 @@ func SchedulingReport(publication *QuotaReportPublication, nowSeconds int64) *cl
 // credits. An expired window is still evidence: scoring treats
 // `resets_at_epoch_seconds <= now_seconds` as a reset. A windowless
 // non-usage reading with no paid credits is not.
-func lastGoodSchedulable(report *client.ProfileQuota, nowSeconds int64) bool {
-	if report.BillingClass() == client.QuotaBillingUsage || report.PaidCredits != nil {
+func lastGoodSchedulable(report *wiretypes.ProfileQuota, nowSeconds int64) bool {
+	if report.BillingClass() == wiretypes.QuotaBillingUsage || report.PaidCredits != nil {
 		return true
 	}
 	refreshedAt := int64(math.MaxInt64)
@@ -145,14 +145,14 @@ func lastGoodSchedulable(report *client.ProfileQuota, nowSeconds int64) bool {
 
 // Billing is the candidate's billing: its report decides, then what the
 // harness implies (see client.HarnessBilling).
-func (q CandidateQuota) Billing(harness core.HarnessKind) client.QuotaBilling {
+func (q CandidateQuota) Billing(harness core.HarnessKind) wiretypes.QuotaBilling {
 	switch q.Kind {
 	case CandidateQuotaUsagePriced:
-		return client.QuotaBillingUsage
+		return wiretypes.QuotaBillingUsage
 	case CandidateQuotaSubscription:
-		return client.QuotaBillingSubscription
+		return wiretypes.QuotaBillingSubscription
 	case CandidateQuotaUnknown:
-		return client.HarnessBilling(harness)
+		return wiretypes.HarnessBilling(harness)
 	}
 	panic(fmt.Sprintf("unclassified candidate quota kind %d", q.Kind))
 }
@@ -236,18 +236,18 @@ func quotaRankOf(candidate *SubagentCandidate, model string, nowSeconds int64) q
 	panic(fmt.Sprintf("unclassified candidate quota kind %d", quota.Kind))
 }
 
-func paidWeight(credits *client.PaidCredits) (float64, bool) {
+func paidWeight(credits *wiretypes.PaidCredits) (float64, bool) {
 	if credits == nil {
 		return 0, false
 	}
 	switch credits.Kind {
-	case client.PaidCreditsLimited:
+	case wiretypes.PaidCreditsLimited:
 		balance, ok := jvF64(credits.Balance, true)
 		if !ok || math.IsNaN(balance) || math.IsInf(balance, 0) || balance <= 0 {
 			return 0, false
 		}
 		return balance, true
-	case client.PaidCreditsUnlimited, client.PaidCreditsAvailable:
+	case wiretypes.PaidCreditsUnlimited, wiretypes.PaidCreditsAvailable:
 		// No finite balance to compare: give known usable accounts equal
 		// weight.
 		return 1.0, true
@@ -307,7 +307,7 @@ type SubagentCandidates struct {
 // ReserveFloorPct is the reserve floor in percentage points: usable
 // remaining fraction `H_w` is `(remaining_pct - RESERVE_FLOOR_PCT).max(0.0)
 // / 100.0`. The client owns it (Rust's `pub use`).
-const ReserveFloorPct = client.ReserveFloorPct
+const ReserveFloorPct = wiretypes.ReserveFloorPct
 
 // PaceExponentAlpha is the pace exponent locked from the 2026-11-21 20-seed
 // offline simulation.
@@ -695,11 +695,11 @@ type windowEval struct {
 	cycleStart   *int64
 }
 
-func windowRemainingPct(window *client.QuotaWindow) (float64, bool) {
+func windowRemainingPct(window *wiretypes.QuotaWindow) (float64, bool) {
 	return window.RemainingPct()
 }
 
-func evaluateApplyingWindows(windows []client.QuotaWindow, model string, nowSeconds int64) []windowEval {
+func evaluateApplyingWindows(windows []wiretypes.QuotaWindow, model string, nowSeconds int64) []windowEval {
 	evals := []windowEval{}
 	for index := range windows {
 		window := &windows[index]
@@ -1288,7 +1288,7 @@ func sortScoredPools[T ScheduledCandidateRef](scored []scoredPool[T]) {
 // PrimaryWeeklyAtFloor is true when the report's primary weekly allowance
 // is at or below ReserveFloorPct with its reset still ahead (or unknown),
 // meaning a load-balancing preference on this profile should expire.
-func PrimaryWeeklyAtFloor(report *client.ProfileQuota, nowSeconds int64) bool {
+func PrimaryWeeklyAtFloor(report *wiretypes.ProfileQuota, nowSeconds int64) bool {
 	return report.PrimaryWeeklyAtFloor(nowSeconds)
 }
 

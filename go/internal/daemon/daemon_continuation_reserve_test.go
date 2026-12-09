@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func continuationReserveCandidates(kind core.HarnessKind, model string, specs map[string]accounts.CandidateQuota) (*core.Config, []accounts.SubagentCandidate) {
@@ -23,7 +23,7 @@ func continuationReserveCandidates(kind core.HarnessKind, model string, specs ma
 func continuationReserveSubscription(now int64, pct uint8, reset int64) accounts.CandidateQuota {
 	price := uint32(200)
 	duration := int64(7 * 86400)
-	return accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, MonthlyPriceUsd: &price, RefreshedAtEpochSeconds: uint64(now), Windows: []client.QuotaWindow{{Label: "Week", RemainingPercent: &pct, DurationSeconds: &duration, ResetsAtEpochSeconds: &reset}}}
+	return accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, MonthlyPriceUsd: &price, RefreshedAtEpochSeconds: uint64(now), Windows: []wiretypes.QuotaWindow{{Label: "Week", RemainingPercent: &pct, DurationSeconds: &duration, ResetsAtEpochSeconds: &reset}}}
 }
 
 func continuationReserveOrder(t *testing.T, config *core.Config, candidates []accounts.SubagentCandidate, kind core.HarnessKind, model string, telemetry *accounts.QuotaTelemetrySnapshot, placement accounts.Placement, category string, session *string) []string {

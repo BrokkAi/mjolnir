@@ -19,10 +19,10 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestKimiUtilityUsesProfileAuthEndpointAndHeadersWithoutARuntime(t *testing.T) {
@@ -150,10 +150,10 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 	config.Profiles["unauthenticated"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, "unauthenticated"))
 
 	resets := int64(nowSeconds()) + 3600
-	report := client.ProfileQuota{
+	report := wiretypes.ProfileQuota{
 		ProfileID: "exhausted",
 		Harness:   core.HarnessKindKimi,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "Week",
 			RemainingPercent:     percent(0),
 			ResetsAtEpochSeconds: &resets,
@@ -482,11 +482,11 @@ func TestDisabledPrimaryDoesNotMaskFallbackContextLengthFailure(t *testing.T) {
 func percent(value uint8) *uint8 { return &value }
 
 func TestZeroQuotaIsExcludedAndAPIRanksLast(t *testing.T) {
-	extra := client.APILabel
-	report := client.ProfileQuota{
+	extra := wiretypes.APILabel
+	report := wiretypes.ProfileQuota{
 		ProfileID: "p",
 		Harness:   core.HarnessKindCodex,
-		Windows:   []client.QuotaWindow{},
+		Windows:   []wiretypes.QuotaWindow{},
 		Extra:     &extra,
 	}
 	expect := func(class UtilityQuotaClass, score uint8, usable bool) {
@@ -498,7 +498,7 @@ func TestZeroQuotaIsExcludedAndAPIRanksLast(t *testing.T) {
 	}
 	expect(UtilityQuotaClassUsagePriced, 100, true)
 	report.Extra = nil
-	report.Windows = append(report.Windows, client.QuotaWindow{Label: "weekly", RemainingPercent: percent(0)})
+	report.Windows = append(report.Windows, wiretypes.QuotaWindow{Label: "weekly", RemainingPercent: percent(0)})
 	expect(0, 0, false)
 	report.Windows[0].RemainingPercent = percent(10)
 	expect(UtilityQuotaClassReserve, 10, true)

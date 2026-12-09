@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
@@ -791,10 +792,10 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			}
 			r.recentLaunchUpdate.Unlock()
 		}
-		var rememberedSize *client.DaemonPair[string, core.HostContainerSize]
+		var rememberedSize *wiretypes.DaemonPair[string, core.HostContainerSize]
 		if host, ok := core.ContainerSizeHost(loaded.Config.Targets[request.TargetTemplateID]); ok {
 			if size, remembered := loaded.State.ContainerSizes.Get(host); remembered {
-				rememberedSize = &client.DaemonPair[string, core.HostContainerSize]{First: host, Second: size}
+				rememberedSize = &wiretypes.DaemonPair[string, core.HostContainerSize]{First: host, Second: size}
 			}
 		}
 		return createRegistration{

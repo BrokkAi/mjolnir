@@ -16,11 +16,11 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type services struct {
@@ -315,14 +315,14 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 	// A surface's Refresh reaches this poller through the daemon.
 	state.attachQuotaRefresh(refresh)
 	// The stored report is a rebuildable cache: a failed read only costs a probe.
-	profilesTx, quotaRx := SpawnQuotaRefresher(func(request *accounts.QuotaRefreshRequest) (client.ProfileQuota, bool) {
+	profilesTx, quotaRx := SpawnQuotaRefresher(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
 		cached, err := store.LoadQuotaCache(request.CacheIdentity())
 		if err != nil {
 			slog.Warn("could not read the stored quota report", "error", err)
-			return client.ProfileQuota{}, false
+			return wiretypes.ProfileQuota{}, false
 		}
 		if cached == nil {
-			return client.ProfileQuota{}, false
+			return wiretypes.ProfileQuota{}, false
 		}
 		return *cached, true
 	})
@@ -605,7 +605,7 @@ func (p *policy) publishQuotas() {
 	})
 	surfaced := surfaceQuotaReports(reports, &config)
 	stamps := activeProjectionStamps(reports, &config)
-	p.state.publishQuotasWithStamps(client.QuotaSnapshot{
+	p.state.publishQuotasWithStamps(wiretypes.QuotaSnapshot{
 		Reports: surfaced,
 		// Filled under `RuntimeState::quota` lock inside `publish_quotas_with_stamps`.
 		QuotaProjections:   nil,
@@ -723,7 +723,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 					checkPreferredExpiry = &id
 				}
 				// A usage-priced profile has no allowance to run out of.
-				windows := []client.QuotaWindow{}
+				windows := []wiretypes.QuotaWindow{}
 				if !outcome.Report.IsUsagePriced() {
 					windows = slices.Clone(outcome.Report.Windows)
 				}
@@ -908,7 +908,7 @@ func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.Quo
 
 // cloneProfileQuota is `ProfileQuota::clone`: the windows are the only part a
 // holder could change in place.
-func cloneProfileQuota(report client.ProfileQuota) client.ProfileQuota {
+func cloneProfileQuota(report wiretypes.ProfileQuota) wiretypes.ProfileQuota {
 	report.Windows = slices.Clone(report.Windows)
 	return report
 }
@@ -948,20 +948,20 @@ func reconcileQuotaPublications(reports *accounts.QuotaReportMap, desired map[st
 // Active surfaced report eligible for burn-rate projection. Shared by
 // telemetry refresh and `Policy::publish_quotas` so forecast stamps and
 // Antigravity pool filters always match the exact reading displayed beside them.
-func activeProjectionReport(id string, publication *accounts.QuotaReportPublication, config *core.Config) (client.ProfileQuota, bool) {
+func activeProjectionReport(id string, publication *accounts.QuotaReportPublication, config *core.Config) (wiretypes.ProfileQuota, bool) {
 	report := publication.EffectiveReport(id)
 	if report == nil {
-		return client.ProfileQuota{}, false
+		return wiretypes.ProfileQuota{}, false
 	}
 	if len(report.Windows) == 0 || (report.Error != nil && report.RateLimitedUntilEpochSeconds == nil) {
-		return client.ProfileQuota{}, false
+		return wiretypes.ProfileQuota{}, false
 	}
 	surfaced := accounts.SurfaceQuotaReport(report)
 	if profile, err := config.NamedProfile(id); err == nil {
 		surfaced.RetainAntigravityPools(profile.AntigravityPools())
 	}
 	if len(surfaced.Windows) == 0 {
-		return client.ProfileQuota{}, false
+		return wiretypes.ProfileQuota{}, false
 	}
 	return surfaced, true
 }
@@ -987,8 +987,8 @@ func activeProjectionStamps(reports accounts.QuotaReportMap, config *core.Config
 	return stamps
 }
 
-func surfaceQuotaReports(reports accounts.QuotaReportMap, config *core.Config) map[string]client.ProfileQuota {
-	surfaced := map[string]client.ProfileQuota{}
+func surfaceQuotaReports(reports accounts.QuotaReportMap, config *core.Config) map[string]wiretypes.ProfileQuota {
+	surfaced := map[string]wiretypes.ProfileQuota{}
 	for id, publication := range reports {
 		report := publication.EffectiveReport(id)
 		if report == nil {

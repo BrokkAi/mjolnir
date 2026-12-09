@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const startDeadline time.Duration = 30 * 60 * time.Second
@@ -419,7 +420,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	var protocol *uint32
 	if handle, err := a.sessions.Session(ctx, targetSessionID); err == nil {
 		view := handle.View()
-		protocol = store.PublishedWorkerRelayProtocol(&view)
+		protocol = store.PublishedWorkerRelayProtocol(view.Snapshot)
 	} else {
 		slog.Debug("target worker protocol is not published; session message will use a turn",
 			"target_session_id", targetSessionID, "error", errorChainText(err))
@@ -610,7 +611,7 @@ func (a *ApiBackend) queueSessionMessageUntilStartup(ctx context.Context, target
 	if err == nil {
 		return queued, true, nil
 	}
-	var conflict client.StartupPromptIdentityConflict
+	var conflict wiretypes.StartupPromptIdentityConflict
 	if errors.As(err, &conflict) {
 		response, found, receiptErr := a.sessionMessageStartupReceipt(ctx, target, commandID, senderID, messageText)
 		if receiptErr != nil {
@@ -882,7 +883,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		}
 		handle := *handlePtr
 		view := handle.View()
-		if view.Error != nil && view.Error.Kind == client.ViewErrorKindTargetMissing {
+		if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 			return nil, fmt.Errorf("child lost its target: %s", view.Error.Message)
 		}
 		if !view.Connected || view.Snapshot == nil || !view.Snapshot.Operational.Get().NativeSessionIsReady() {
@@ -920,7 +921,7 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 	// decide whether this request still needs a relay submission.
 	if err := handle.SyncNow(ctx); err != nil {
 		if failed := handle.View().Error; failed != nil &&
-			(failed.Kind == client.ViewErrorKindProjectionIntegrity || failed.Kind == client.ViewErrorKindTargetMissing) {
+			(failed.Kind == wiretypes.ViewErrorKindProjectionIntegrity || failed.Kind == wiretypes.ViewErrorKindTargetMissing) {
 			return nil, false, err
 		}
 		// Sync has no delivery side effect. A park may reserve the
@@ -1178,7 +1179,7 @@ func queuedSessionMessageResponse(sessionID string) server.SessionMessageRespons
 }
 
 func sessionMessageIdentityConflict() error {
-	return client.StartupPromptIdentityConflict{}
+	return wiretypes.StartupPromptIdentityConflict{}
 }
 
 func sessionMessageIdentity(event *core.MailboxEvent) (string, string, error) {

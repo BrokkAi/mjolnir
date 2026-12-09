@@ -679,7 +679,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		return sweepOf(mailboxDeliveryPending("the session manager does not hold the session")), nil
 	}
 	view := handle.View.Borrow()
-	protocol := store.PublishedWorkerRelayProtocol(&view)
+	protocol := store.PublishedWorkerRelayProtocol(view.Snapshot)
 	var protocolError *string
 	switch event.Body.(type) {
 	case core.MailboxEventBodyParentMessage:

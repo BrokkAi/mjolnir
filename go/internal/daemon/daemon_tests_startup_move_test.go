@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
 	schema "github.com/BrokkAi/acp-go/schema"
 )
@@ -174,7 +175,7 @@ func startupTestDeliveries(t *testing.T) []store.StartupDelivery {
 }
 
 // startupTestOutcomes is `startup_prompt_outcomes(session, ids).unwrap()`.
-func startupTestOutcomes(t *testing.T, sessionID string, commandIDs ...string) map[string]client.StartupPromptOutcome {
+func startupTestOutcomes(t *testing.T, sessionID string, commandIDs ...string) map[string]wiretypes.StartupPromptOutcome {
 	t.Helper()
 	outcomes, err := store.StartupPromptOutcomes(sessionID, commandIDs)
 	if err != nil {
@@ -185,7 +186,7 @@ func startupTestOutcomes(t *testing.T, sessionID string, commandIDs ...string) m
 
 // startupTestFirstOutcome is `outcomes.values().next()` of the outcomes of one
 // command.
-func startupTestFirstOutcome(t *testing.T, sessionID string, commandID string) client.StartupPromptOutcome {
+func startupTestFirstOutcome(t *testing.T, sessionID string, commandID string) wiretypes.StartupPromptOutcome {
 	t.Helper()
 	for _, outcome := range startupTestOutcomes(t, sessionID, commandID) {
 		return outcome
@@ -478,7 +479,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	changed.Text += " changed"
 	api := startTestDashboardHTTPAPI(t, state)
 	err = api.HTTP.QueueStartupPrompt(t.Context(), "session-1", changed)
-	var conflict client.StartupPromptIdentityConflict
+	var conflict wiretypes.StartupPromptIdentityConflict
 	if err == nil || !errors.As(err, &conflict) {
 		t.Fatalf("a changed payload under the same command ID gave %v, want a StartupPromptIdentityConflict", err)
 	}
@@ -491,7 +492,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	if len(outcomes) != 1 {
 		t.Fatalf("outcomes = %v, want only the one for image-startup", outcomes)
 	}
-	refusal, isRefused := outcomes["image-startup"].(client.StartupPromptOutcomeRefused)
+	refusal, isRefused := outcomes["image-startup"].(wiretypes.StartupPromptOutcomeRefused)
 	if !isRefused || refusal.EncodedDraft != recovered || !strings.Contains(refusal.Reason, "does not support image prompts") {
 		t.Fatalf("outcome of image-startup = %#v, want a refusal carrying the recovered draft and the image reason", outcomes["image-startup"])
 	}
@@ -588,10 +589,10 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 		t.Fatal(err)
 	}
 	outcomes = startupTestOutcomes(t, "session-1", "image-keep", "image-recall")
-	if !reflect.DeepEqual(outcomes["image-keep"], client.StartupPromptOutcome(client.StartupPromptOutcomeAccepted{})) {
+	if !reflect.DeepEqual(outcomes["image-keep"], wiretypes.StartupPromptOutcome(wiretypes.StartupPromptOutcomeAccepted{})) {
 		t.Fatalf("outcome of image-keep = %#v, want Accepted", outcomes["image-keep"])
 	}
-	if !reflect.DeepEqual(outcomes["image-recall"], client.StartupPromptOutcome(client.StartupPromptOutcomeWithdrawn{})) {
+	if !reflect.DeepEqual(outcomes["image-recall"], wiretypes.StartupPromptOutcome(wiretypes.StartupPromptOutcomeWithdrawn{})) {
 		t.Fatalf("outcome of image-recall = %#v, want Withdrawn", outcomes["image-recall"])
 	}
 	recoveredBeforeConflict := sessionDraftInput(t, state)
@@ -607,7 +608,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	if err == nil || !errors.As(err, &conflict) {
 		t.Fatalf("a conflicting replay gave %v, want a StartupPromptIdentityConflict", err)
 	}
-	if !reflect.DeepEqual(startupTestOutcomes(t, "session-1", "image-keep")["image-keep"], client.StartupPromptOutcome(client.StartupPromptOutcomeAccepted{})) {
+	if !reflect.DeepEqual(startupTestOutcomes(t, "session-1", "image-keep")["image-keep"], wiretypes.StartupPromptOutcome(wiretypes.StartupPromptOutcomeAccepted{})) {
 		t.Fatal("a conflicting replay must retain the original accepted receipt")
 	}
 	if got := sessionDraftInput(t, state); got != recoveredBeforeConflict {
@@ -723,7 +724,7 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	if got := sessionDraftInput(t, state); got != "cancelled before source" {
 		t.Fatalf("draft = %q, want %q", got, "cancelled before source")
 	}
-	if _, refused := startupTestFirstOutcome(t, sessionID, "startup-cancelled before source").(client.StartupPromptOutcomeRefused); !refused {
+	if _, refused := startupTestFirstOutcome(t, sessionID, "startup-cancelled before source").(wiretypes.StartupPromptOutcomeRefused); !refused {
 		t.Fatal("the cancelled Move's input was not refused")
 	}
 	release()
@@ -740,7 +741,7 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	startupTestPublish(t, manager, sessionID, readyStartupView())
 	startupTestQueue(t, state, queuedMovePromptAction("late destination draft", "pre-reservation-origin"))
 	startupTestWaitUntil(t, 5*time.Second, "the late cancelled-origin prompt to be refused", func() bool {
-		_, refused := startupTestFirstOutcome(t, sessionID, "startup-late destination draft").(client.StartupPromptOutcomeRefused)
+		_, refused := startupTestFirstOutcome(t, sessionID, "startup-late destination draft").(wiretypes.StartupPromptOutcomeRefused)
 		return refused
 	})
 	waitForSessionDraftToMatchStore(t, state, sessionID)
@@ -835,7 +836,7 @@ func TestStartupFailedAndCancelledMovesRestoreImagesInsteadOfUsingRetainedSource
 		if got := sessionDraftInput(t, state); got != draft {
 			t.Fatalf("round %d: draft = %q, want the destination draft %q", index, got, draft)
 		}
-		refusal, isRefused := startupTestFirstOutcome(t, "session-1", commandID).(client.StartupPromptOutcomeRefused)
+		refusal, isRefused := startupTestFirstOutcome(t, "session-1", commandID).(wiretypes.StartupPromptOutcomeRefused)
 		if !isRefused || refusal.EncodedDraft != draft || !strings.Contains(refusal.Reason, "test destination failure") {
 			t.Fatalf("round %d: outcome = %#v, want a refusal carrying the draft and the Move's failure", index, refusal)
 		}
@@ -876,7 +877,7 @@ func TestStartupRetryExhaustionPreservesUncertainCommandIdentity(t *testing.T) {
 	if got := sessionDraftInput(t, state); got != "" {
 		t.Fatalf("draft = %q, want it empty", got)
 	}
-	if outcome := startupTestOutcomes(t, "session-1", "startup-uncertain original")["startup-uncertain original"]; !reflect.DeepEqual(outcome, client.StartupPromptOutcome(client.StartupPromptOutcomeAccepted{})) {
+	if outcome := startupTestOutcomes(t, "session-1", "startup-uncertain original")["startup-uncertain original"]; !reflect.DeepEqual(outcome, wiretypes.StartupPromptOutcome(wiretypes.StartupPromptOutcomeAccepted{})) {
 		t.Fatalf("outcome = %#v, want Accepted", outcome)
 	}
 	startupTestCancelAndJoin(t, state)
@@ -915,7 +916,7 @@ func TestStartupWithoutMoveOriginIgnoresHistoricalFailedMoveAfterResume(t *testi
 	}
 	startupTestAccept(reply, 91)
 	startupTestWaitUntil(t, 5*time.Second, "the resumed startup prompt to be accepted", func() bool {
-		_, accepted := startupTestFirstOutcome(t, "session-1", "startup-ordinary resumed startup").(client.StartupPromptOutcomeAccepted)
+		_, accepted := startupTestFirstOutcome(t, "session-1", "startup-ordinary resumed startup").(wiretypes.StartupPromptOutcomeAccepted)
 		return accepted
 	})
 	if got := sessionDraftInput(t, state); got != "" {

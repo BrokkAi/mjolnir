@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `DashboardBackend::profile_providers`.
@@ -71,7 +72,7 @@ func (r *RuntimeState) DashboardStartup(ctx context.Context, clientID string, wo
 	if err != nil {
 		return client.DashboardStartup{}, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return client.DashboardStartup{}, errors.New("dashboard bootstrap did not produce a runtime snapshot")
 	}
 	cursor, projection := frame.Cursor, *frame.Projection
@@ -90,7 +91,7 @@ func (r *RuntimeState) DashboardStartup(ctx context.Context, clientID string, wo
 		}
 	}
 	return client.DashboardStartup{
-		Runtime:             client.RuntimeBootstrap{Cursor: cursor, Projection: projection},
+		Runtime:             wiretypes.RuntimeBootstrap{Cursor: cursor, Projection: projection},
 		Metadata:            stored.Metadata,
 		PaneSizes:           stored.Layouts.PaneSizes,
 		ConversationLayouts: stored.Layouts.ConversationLayouts,
@@ -138,7 +139,7 @@ func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID strin
 }
 
 // Rust: `DashboardBackend::session_tail`.
-func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error) {
+func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error) {
 	return r.sessionTail(sessionID, &cursor), nil
 }
 

@@ -6,6 +6,7 @@ package client
 
 import (
 	"encoding/json"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TerminalInput is what a client sends a login terminal. Externally tagged
@@ -30,39 +31,39 @@ func (TerminalInputBytes) isTerminalInput()  {}
 func (TerminalInputResize) isTerminalInput() {}
 
 func (v TerminalInputBytes) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("Bytes", daemonByteArrayJSON(v.Bytes))
+	return wiretypes.DaemonExternalJSON("Bytes", wiretypes.DaemonByteArrayJSON(v.Bytes))
 }
 
 func (v TerminalInputResize) MarshalJSON() ([]byte, error) {
 	type plain TerminalInputResize
-	body, err := daemonMarshalStruct(plain(v))
+	body, err := wiretypes.DaemonMarshalStruct(plain(v))
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("Resize", body)
+	return wiretypes.DaemonExternalJSON("Resize", body)
 }
 
 // UnmarshalTerminalInputJSON decodes serde's externally tagged form.
 func UnmarshalTerminalInputJSON(data []byte) (TerminalInput, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "Bytes":
-		bytes, err := daemonDecodeByteArray(body)
+		bytes, err := wiretypes.DaemonDecodeByteArray(body)
 		if err != nil {
 			return nil, err
 		}
 		return TerminalInputBytes{Bytes: bytes}, nil
 	case "Resize":
 		var v TerminalInputResize
-		if err := daemonDecodeStruct(body, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(body, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"Bytes", "Resize"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"Bytes", "Resize"})
 }
 
 // TerminalOutput is what a login terminal sends back. Externally tagged with
@@ -90,42 +91,42 @@ func (TerminalOutputExited) isTerminalOutput() {}
 func (TerminalOutputFailed) isTerminalOutput() {}
 
 func (v TerminalOutputBytes) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("Bytes", daemonByteArrayJSON(v.Bytes))
+	return wiretypes.DaemonExternalJSON("Bytes", wiretypes.DaemonByteArrayJSON(v.Bytes))
 }
 
 func (v TerminalOutputExited) MarshalJSON() ([]byte, error) {
 	type plain TerminalOutputExited
-	body, err := daemonMarshalStruct(plain(v))
+	body, err := wiretypes.DaemonMarshalStruct(plain(v))
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("Exited", body)
+	return wiretypes.DaemonExternalJSON("Exited", body)
 }
 
 func (v TerminalOutputFailed) MarshalJSON() ([]byte, error) {
-	body, err := daemonMarshalJSON(v.Message)
+	body, err := wiretypes.DaemonMarshalJSON(v.Message)
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("Failed", body)
+	return wiretypes.DaemonExternalJSON("Failed", body)
 }
 
 // UnmarshalTerminalOutputJSON decodes serde's externally tagged form.
 func UnmarshalTerminalOutputJSON(data []byte) (TerminalOutput, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "Bytes":
-		bytes, err := daemonDecodeByteArray(body)
+		bytes, err := wiretypes.DaemonDecodeByteArray(body)
 		if err != nil {
 			return nil, err
 		}
 		return TerminalOutputBytes{Bytes: bytes}, nil
 	case "Exited":
 		var v TerminalOutputExited
-		if err := daemonDecodeStruct(body, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(body, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -136,5 +137,5 @@ func UnmarshalTerminalOutputJSON(data []byte) (TerminalOutput, error) {
 		}
 		return TerminalOutputFailed{Message: message}, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"Bytes", "Exited", "Failed"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"Bytes", "Exited", "Failed"})
 }

@@ -21,9 +21,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // PoolIdentity is a unique physical weekly subscription allowance: one real
@@ -369,7 +369,7 @@ type ReserveProfileInput struct {
 	// an empty slice means a completed discovery found none.
 	ModelEfforts map[string][]string
 	// Report is the latest quota report, when the daemon has one.
-	Report *client.ProfileQuota
+	Report *wiretypes.ProfileQuota
 }
 
 // PhysicalPool is one physical subscription account's weekly allowance as
@@ -407,7 +407,7 @@ type PhysicalPoolResolution struct {
 
 // reserveWindowRemainingPct is a window's remaining percentage from either
 // representation the provider reports.
-func reserveWindowRemainingPct(window *client.QuotaWindow) (float64, bool) {
+func reserveWindowRemainingPct(window *wiretypes.QuotaWindow) (float64, bool) {
 	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
 		remaining := core.SaturatingSubInt64(*window.Limit, *window.Used)
 		return schedulerClamp(float64(100.0*float64(remaining))/float64(*window.Limit), 0.0, 100.0), true
@@ -467,7 +467,7 @@ func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) Phys
 	seen := map[ProfilePoolKey]bool{}
 	for _, profile := range profiles {
 		report := profile.Report
-		if report == nil || report.BillingClass() != client.QuotaBillingSubscription {
+		if report == nil || report.BillingClass() != wiretypes.QuotaBillingSubscription {
 			continue
 		}
 		for index := range report.Windows {
@@ -1488,12 +1488,12 @@ func providerNameForHarness(harness core.HarnessKind) (string, bool) {
 // creditsPositive is whether the credits a subscription profile reports are
 // usable paid funds (positive, unlimited, or explicitly confirmed
 // available).
-func creditsPositive(credits *client.PaidCredits) bool {
+func creditsPositive(credits *wiretypes.PaidCredits) bool {
 	switch credits.Kind {
-	case client.PaidCreditsLimited:
+	case wiretypes.PaidCreditsLimited:
 		balance, ok := jvF64(credits.Balance, true)
 		return ok && reserveFinite(balance) && balance > 0.0
-	case client.PaidCreditsUnlimited, client.PaidCreditsAvailable:
+	case wiretypes.PaidCreditsUnlimited, wiretypes.PaidCreditsAvailable:
 		return true
 	}
 	panic(fmt.Sprintf("unclassified paid credits kind %d", credits.Kind))
@@ -1506,17 +1506,17 @@ func creditsPositive(credits *client.PaidCredits) bool {
 // scheduler must drain the included balance before it may divert load onto
 // credits, so a subscription-only role keeps its protection.
 func profileIsPaidFallback(profile *ReserveProfileInput) bool {
-	billing := client.HarnessBilling(profile.Harness)
+	billing := wiretypes.HarnessBilling(profile.Harness)
 	if profile.Report != nil {
 		billing = profile.Report.BillingClass()
 	}
 	switch billing {
-	case client.QuotaBillingUsage:
+	case wiretypes.QuotaBillingUsage:
 		return true
-	case client.QuotaBillingSubscription:
+	case wiretypes.QuotaBillingSubscription:
 		return profile.MayConsumeCredits && profile.Report != nil && len(profile.Report.Windows) == 0 &&
 			profile.Report.PaidCredits != nil && creditsPositive(profile.Report.PaidCredits)
-	case client.QuotaBillingUnknown:
+	case wiretypes.QuotaBillingUnknown:
 		return false
 	}
 	panic(fmt.Sprintf("unclassified quota billing %d", billing))

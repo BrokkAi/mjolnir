@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // DetectScope is Rust's `pub use mj_client::discovery::DetectScope`, which
@@ -38,9 +39,6 @@ const (
 
 // SetupDetection is Rust's `pub use mj_client::discovery::SetupDetection`.
 type SetupDetection = client.SetupDetection
-
-// RejectedRuntime is Rust's `pub use mj_client::settings::RejectedRuntime`.
-type RejectedRuntime = client.RejectedRuntime
 
 // setupControlKind is which SetupControl variant a control is.
 type setupControlKind uint8
@@ -426,7 +424,7 @@ type SetupDialog struct {
 	// detectionRejected are the runtimes the last runtimes detection turned
 	// down. Stays until Settings closes so the Detection results view can be
 	// read again without re-probing every machine.
-	detectionRejected []RejectedRuntime
+	detectionRejected []wiretypes.RejectedRuntime
 	// report is the open Detection results view and its scroll offset.
 	report *ReportState
 	// buildCachePreviews is one owner for each machine's cache resolution,

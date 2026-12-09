@@ -16,8 +16,8 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // heldUIRequests is how many requests may wait behind an open dialog. Older
@@ -27,10 +27,10 @@ const heldUIRequests = 8
 // ApplyUIRequest applies one request now, or holds it behind the open dialog
 // and the requests already waiting, so requests always apply in the order
 // made.
-func (d *DashboardState) ApplyUIRequest(request client.UiRequest) DashboardAction {
+func (d *DashboardState) ApplyUIRequest(request wiretypes.UiRequest) DashboardAction {
 	// A pane size touches nothing the person is working in, so it never
 	// waits.
-	_, paneSize := request.Action.(client.UiActionPaneSize)
+	_, paneSize := request.Action.(wiretypes.UiActionPaneSize)
 	waits := !paneSize && (len(d.heldUIRequests) > 0 || !d.uiRequestReady(request.Action))
 	if !waits {
 		return d.runUIRequest(&request)
@@ -60,11 +60,11 @@ func (d *DashboardState) TakeUIFollowup() DashboardAction {
 // uiRequestReady reports whether action can apply without covering or
 // replacing something the person has open. Staged settings join an open
 // Settings unless the person is typing a value, searching, or saving there.
-func (d *DashboardState) uiRequestReady(action client.UiAction) bool {
+func (d *DashboardState) uiRequestReady(action wiretypes.UiAction) bool {
 	switch action.(type) {
-	case client.UiActionPaneSize:
+	case wiretypes.UiActionPaneSize:
 		return true
-	case client.UiActionStageSettings:
+	case wiretypes.UiActionStageSettings:
 		if setup, ok := d.mode.(ModeSetup); ok {
 			return setup.acceptsStagedEdits() && d.awayDialog() == nil
 		}
@@ -74,15 +74,15 @@ func (d *DashboardState) uiRequestReady(action client.UiAction) bool {
 	}
 }
 
-func (d *DashboardState) runUIRequest(request *client.UiRequest) DashboardAction {
+func (d *DashboardState) runUIRequest(request *wiretypes.UiRequest) DashboardAction {
 	switch action := request.Action.(type) {
-	case client.UiActionPaneSize:
+	case wiretypes.UiActionPaneSize:
 		var pane SupportPane
 		var label string
 		switch action.Pane {
-		case client.UiPaneSessions:
+		case wiretypes.UiPaneSessions:
 			pane, label = SupportPaneSessions, "Sessions"
-		case client.UiPaneTargets:
+		case wiretypes.UiPaneTargets:
 			pane, label = SupportPaneTargets, "Targets"
 		default:
 			pane, label = SupportPaneQuota, "Profiles"
@@ -100,9 +100,9 @@ func (d *DashboardState) runUIRequest(request *client.UiRequest) DashboardAction
 		who := d.uiRequester(request)
 		d.SetNotice(fmt.Sprintf("%s set the %s pane to %s.", who, label, sizeLabel))
 		return DashboardActionNone{}
-	case client.UiActionStageSettings:
+	case wiretypes.UiActionStageSettings:
 		return d.stageRequestedSettings(request)
-	case client.UiActionShowSession:
+	case wiretypes.UiActionShowSession:
 		session := d.state.Get().Sessions.GetShared(action.SessionID)
 		if session == nil {
 			who := d.uiRequester(request)
@@ -115,9 +115,9 @@ func (d *DashboardState) runUIRequest(request *client.UiRequest) DashboardAction
 		var direction chat.Direction
 		split := true
 		switch action.Placement {
-		case client.SessionPlacementRight:
+		case wiretypes.SessionPlacementRight:
 			direction = chat.DirectionHorizontal
-		case client.SessionPlacementBelow:
+		case wiretypes.SessionPlacementBelow:
 			direction = chat.DirectionVertical
 		default:
 			split = false
@@ -133,7 +133,7 @@ func (d *DashboardState) runUIRequest(request *client.UiRequest) DashboardAction
 }
 
 // uiRequester is who asked, as the notice names them.
-func (d *DashboardState) uiRequester(request *client.UiRequest) string {
+func (d *DashboardState) uiRequester(request *wiretypes.UiRequest) string {
 	if request.FromSessionID != nil {
 		if session := d.state.Get().Sessions.GetShared(*request.FromSessionID); session != nil {
 			return "The agent in " + sessionName(session)
@@ -142,8 +142,8 @@ func (d *DashboardState) uiRequester(request *client.UiRequest) string {
 	return "An agent"
 }
 
-func (d *DashboardState) stageRequestedSettings(request *client.UiRequest) DashboardAction {
-	action, ok := request.Action.(client.UiActionStageSettings)
+func (d *DashboardState) stageRequestedSettings(request *wiretypes.UiRequest) DashboardAction {
+	action, ok := request.Action.(wiretypes.UiActionStageSettings)
 	if !ok {
 		return DashboardActionNone{}
 	}

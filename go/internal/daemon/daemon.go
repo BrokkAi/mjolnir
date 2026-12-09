@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // How long the epilogue is given before the process leaves anyway.
@@ -211,7 +212,7 @@ const attachmentLease time.Duration = 15 * time.Second
 
 // Rust derives: Default
 type quotaBoard struct {
-	snapshot core.SharedSnapshot[client.QuotaSnapshot]
+	snapshot core.SharedSnapshot[wiretypes.QuotaSnapshot]
 	// Active `(cache_identity, refreshed_at_epoch_seconds)` per profile for
 	// the published reports so stale or relinked forecasts are never paired
 	// with a different quota reading.
@@ -249,7 +250,7 @@ func (quotaRefreshIntentProbeOnFault) isQuotaRefreshIntent()     {}
 func (quotaRefreshIntentProbeProfiles) isQuotaRefreshIntent()    {}
 
 type surfaceNotice struct {
-	notice     client.RuntimeNotice
+	notice     wiretypes.RuntimeNotice
 	publicText *string
 }
 
@@ -1005,29 +1006,29 @@ func (l *lifecycleFailure) String() string {
 }
 
 // Rust: `From::from` for `RuntimeLifecycleKind`.
-func fromRuntimeLifecycleKindFrom(kind lifecycleKind) client.RuntimeLifecycleKind {
+func fromRuntimeLifecycleKindFrom(kind lifecycleKind) wiretypes.RuntimeLifecycleKind {
 	switch kind {
 	case lifecycleKindCreate:
-		return client.RuntimeLifecycleKindCreate
+		return wiretypes.RuntimeLifecycleKindCreate
 	case lifecycleKindSuspend:
-		return client.RuntimeLifecycleKindSuspend
+		return wiretypes.RuntimeLifecycleKindSuspend
 	case lifecycleKindResume:
-		return client.RuntimeLifecycleKindResume
+		return wiretypes.RuntimeLifecycleKindResume
 	case lifecycleKindRestart, lifecycleKindUpgradeContainer:
-		return client.RuntimeLifecycleKindResume
+		return wiretypes.RuntimeLifecycleKindResume
 	case lifecycleKindMove:
-		return client.RuntimeLifecycleKindMove
+		return wiretypes.RuntimeLifecycleKindMove
 	case lifecycleKindDestroyStopped, lifecycleKindArchiveStopped:
-		return client.RuntimeLifecycleKindDestroyStopped
+		return wiretypes.RuntimeLifecycleKindDestroyStopped
 	case lifecycleKindForceDestroy:
-		return client.RuntimeLifecycleKindForceDestroy
+		return wiretypes.RuntimeLifecycleKindForceDestroy
 	// A park is shown as the sub-agent stop it is, and an unpark as
 	// the resume it is; neither needs a wire kind of its own.
 	case lifecycleKindStopSubagent, lifecycleKindPark:
-		return client.RuntimeLifecycleKindStopSubagent
+		return wiretypes.RuntimeLifecycleKindStopSubagent
 	case lifecycleKindUnpark:
-		return client.RuntimeLifecycleKindResume
+		return wiretypes.RuntimeLifecycleKindResume
 	default:
-		return client.RuntimeLifecycleKindCleanup
+		return wiretypes.RuntimeLifecycleKindCleanup
 	}
 }

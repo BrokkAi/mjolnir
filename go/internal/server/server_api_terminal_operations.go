@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // terminalOperationRoutes is the terminal operation route table: the routes
@@ -115,7 +116,7 @@ type TerminalOperations interface {
 	TerminalSubmitSessionCommand(ctx context.Context, sessionID string, request client.SessionCommandRequest) (uint64, error)
 	TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error
 	TerminalWithdrawStartupPrompt(ctx context.Context, sessionID, commandID string) (bool, error)
-	TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]client.StartupPromptOutcome, error)
+	TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]wiretypes.StartupPromptOutcome, error)
 	TerminalSyncSession(ctx context.Context, sessionID string) error
 	TerminalRespondElicitation(ctx context.Context, sessionID, elicitationID string, request core.ElicitationResponse) error
 	TerminalRecordAbandonedPrompt(ctx context.Context, sessionID string, request client.AbandonedPromptRequest) error
@@ -175,7 +176,7 @@ func queueStartupPrompt(ctx context.Context, state *serverState, r *http.Request
 	cancellation := state.shutdown
 	return dashboardMutation(ctx, state, "startup prompt", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
 		if err := backend.TerminalQueueStartupPrompt(ctx, sessionID, request, cancellation); err != nil {
-			var conflict client.StartupPromptIdentityConflict
+			var conflict wiretypes.StartupPromptIdentityConflict
 			if errors.As(err, &conflict) {
 				code := client.StartupPromptIdentityConflictCode
 				return nil, ApiFailureConflict(err.Error()).WithCode(&code)

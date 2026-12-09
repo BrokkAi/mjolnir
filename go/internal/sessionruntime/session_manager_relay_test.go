@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // smRunInIsolatedChild runs the test alone, in a child of this binary with
@@ -729,7 +730,7 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	})
 	table := manager.SessionCPU.Borrow()
 	got, _ := table.Get(core.LeasedRelaySession)
-	if want := (client.SessionCpuView{State: client.SessionCpuViewMeasured, Usage: usage}); got != want {
+	if want := (wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: usage}); got != want {
 		t.Fatalf("cpu = %+v, want %+v", got, want)
 	}
 	manager.Targets.SendReplace(nil)

@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // requireRouting is `assert_eq!(routing, want)`.
@@ -122,8 +123,8 @@ func TestDraggingOverAFailedSessionCopiesItsError(t *testing.T) {
 		if kind, ok := state.TransitionKind(); ok {
 			transitionFailure = &kind
 		}
-		verdicts := core.NewSnapshotMap[string, client.SessionVerdict]()
-		verdicts.Insert("session-1", client.SessionVerdict{
+		verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
+		verdicts.Insert("session-1", wiretypes.SessionVerdict{
 			LiveDashboard:     state.IsActive(),
 			TransitionFailure: transitionFailure,
 			NeedsPerson:       true,

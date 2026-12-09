@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // httpDrainBound bounds every wait of these tests, so a request that never
@@ -140,7 +141,7 @@ func TestTerminalDashboardRoutesRoundTripAndReadsContinueDuringDrain(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tail.Kind != client.SessionTailReplyNoTail {
+	if tail.Kind != wiretypes.SessionTailReplyNoTail {
 		t.Fatalf("the tail of a missing session = %+v, want no tail", tail)
 	}
 	if err := terminal.RecordOperatorActivity(ctx); err != nil {
@@ -455,7 +456,7 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []client.DaemonPair[string, bool]{{First: paths[0], Second: true}}; !reflect.DeepEqual(checked, want) {
+	if want := []wiretypes.DaemonPair[string, bool]{{First: paths[0], Second: true}}; !reflect.DeepEqual(checked, want) {
 		t.Fatalf("checked directories = %+v, want %+v", checked, want)
 	}
 	if blockers := gate.Blockers(); len(blockers) != 0 {
@@ -588,7 +589,7 @@ func TestHTTPRuntimeChangesServesLargeFramesAndWaitsWithoutUpgradeAdmission(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.Kind != client.RuntimeFrameSnapshot {
+	if snapshot.Kind != wiretypes.RuntimeFrameSnapshot {
 		t.Fatalf("the initial runtime response is frame kind %v, want a snapshot", snapshot.Kind)
 	}
 	installed := snapshot.Projection.Metadata.InstalledConfig()
@@ -600,7 +601,7 @@ func TestHTTPRuntimeChangesServesLargeFramesAndWaitsWithoutUpgradeAdmission(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if delta.Kind != client.RuntimeFrameDelta {
+	if delta.Kind != wiretypes.RuntimeFrameDelta {
 		t.Fatalf("a current cursor got frame kind %v, want a delta", delta.Kind)
 	}
 	if !reflect.DeepEqual(delta.From, delta.Cursor) {
@@ -614,7 +615,7 @@ func TestHTTPRuntimeChangesServesLargeFramesAndWaitsWithoutUpgradeAdmission(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reset.Kind != client.RuntimeFrameSnapshot {
+	if reset.Kind != wiretypes.RuntimeFrameSnapshot {
 		t.Fatalf("an expired cursor got frame kind %v, want a snapshot", reset.Kind)
 	}
 
@@ -623,7 +624,7 @@ func TestHTTPRuntimeChangesServesLargeFramesAndWaitsWithoutUpgradeAdmission(t *t
 	waitCtx, abort := context.WithCancel(ctx)
 	defer abort()
 	type longPoll struct {
-		frame client.RuntimeFrame
+		frame wiretypes.RuntimeFrame
 		err   error
 	}
 	wait := make(chan longPoll, 1)
@@ -718,7 +719,7 @@ func TestPreferredProfileMutationsPersistAndPublishToTheRuntimeFeed(t *testing.T
 	}
 	installIsolatedWriter(t)
 	state := testRuntimeState(t)
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	preferredInFeed := func() []string {
 		return slices.Sorted(maps.Keys(replica.Projection.Metadata.Quotas.Get().PreferredProfiles))

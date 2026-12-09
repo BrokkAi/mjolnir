@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SetupLoginOutcome is how an interactive sign-in ended. A cancel is the
@@ -366,15 +367,15 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		}
 		maps.Copy(current.Targets, localTargets)
 		for _, probe := range detection.Machines {
-			answered, isAnswered := probe.Finding.(client.MachineFindingAnswered)
+			answered, isAnswered := probe.Finding.(wiretypes.MachineFindingAnswered)
 			if !isAnswered {
 				// The machine's own reason and fix stay separate fields
 				// here: `finding_reason` writes a sentence that follows a
 				// machine name and folds the fix back in, and the report
 				// shows each alone.
-				if unreachable, ok := probe.Finding.(client.MachineFindingUnreachable); ok {
+				if unreachable, ok := probe.Finding.(wiretypes.MachineFindingUnreachable); ok {
 					remediation := unreachable.Remediation
-					rejectedRuntimes = append(rejectedRuntimes, client.RejectedRuntime{
+					rejectedRuntimes = append(rejectedRuntimes, wiretypes.RejectedRuntime{
 						Kind:        "",
 						Label:       probe.MachineID.String(),
 						Detail:      unreachable.Detail,
@@ -487,7 +488,7 @@ func setupMachineEqual(a, b core.Machine) bool {
 // pointing at the Detection results view for each reason and fix. When it
 // added nothing, it says whether it found nothing at all or found only what
 // Settings already lists (launch finding R13-4).
-func detectionNotice(scope DetectScope, foundAny bool, added []string, rejected []RejectedRuntime) string {
+func detectionNotice(scope DetectScope, foundAny bool, added []string, rejected []wiretypes.RejectedRuntime) string {
 	var sentences []string
 	if len(added) == 0 {
 		switch {
@@ -537,7 +538,7 @@ func setupDialogMut(mode Mode) *SetupDialog {
 // QueueSetupLogin holds a managed profile's login until the save result and
 // updated configuration have been applied.
 func (d *DashboardState) QueueSetupLogin(generation uint64, profileID string) {
-	d.pendingSetupLogin = &client.DaemonPair[uint64, string]{First: generation, Second: profileID}
+	d.pendingSetupLogin = &wiretypes.DaemonPair[uint64, string]{First: generation, Second: profileID}
 }
 
 // TakeSetupLogin takes the queued managed-profile login.

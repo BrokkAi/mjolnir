@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TurnReviewHost is a handle on the review host. Cheap to copy; every method
@@ -38,7 +39,7 @@ type HostShared struct {
 	Mu sync.Mutex
 	// Views is every open review's view, by session and then review key. Rust
 	// keeps a BTreeMap; readers sort by (SessionID, ReviewKey).
-	Views   map[ViewKey]client.RuntimeReviewView
+	Views   map[ViewKey]wiretypes.RuntimeReviewView
 	Changed func()
 	// Shutdown is the result of the one shutdown (nil is Ok).
 	Shutdown async.OnceCell[error]
@@ -66,7 +67,7 @@ func SpawnInNotifying(control sessionruntime.SessionManagerControl, config Revie
 	events := async.NewUnbounded[HostEvent]()
 	persistence := async.NewUnbounded[PersistenceRequest]()
 	shared := &HostShared{
-		Views:   map[ViewKey]client.RuntimeReviewView{},
+		Views:   map[ViewKey]wiretypes.RuntimeReviewView{},
 		Changed: changed,
 	}
 	host := TurnReviewHost{Events: events, Shared: shared}
@@ -341,7 +342,7 @@ func (h TurnReviewHost) Shutdown(ctx context.Context) error {
 
 // sortedViews is the published views of the sessions that match, in the
 // order Rust's BTreeMap keeps them: by session, then by review key.
-func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []client.RuntimeReviewView {
+func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []wiretypes.RuntimeReviewView {
 	h.Shared.Mu.Lock()
 	defer h.Shared.Mu.Unlock()
 	keys := make([]ViewKey, 0, len(h.Shared.Views))
@@ -353,7 +354,7 @@ func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []clien
 	slices.SortFunc(keys, func(a, b ViewKey) int {
 		return ReviewKey{SessionID: a.SessionID, ReviewID: a.ReviewKey}.Compare(ReviewKey{SessionID: b.SessionID, ReviewID: b.ReviewKey})
 	})
-	views := make([]client.RuntimeReviewView, len(keys))
+	views := make([]wiretypes.RuntimeReviewView, len(keys))
 	for index, key := range keys {
 		views[index] = h.Shared.Views[key]
 	}
@@ -362,29 +363,29 @@ func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []clien
 
 // Views is every open review, for a snapshot a surface renders: a session's
 // reviews together, each with a placeholder for one still being prepared.
-func (h TurnReviewHost) Views() []client.RuntimeReviewView {
+func (h TurnReviewHost) Views() []wiretypes.RuntimeReviewView {
 	return h.sortedViews(func(string) bool { return true })
 }
 
 // View is one session's review, if it has one: its first, or a placeholder
 // when it has only a review in preparation.
-func (h TurnReviewHost) View(sessionID string) (client.RuntimeReviewView, bool) {
+func (h TurnReviewHost) View(sessionID string) (wiretypes.RuntimeReviewView, bool) {
 	views := h.ViewsOf(sessionID)
 	if len(views) == 0 {
-		return client.RuntimeReviewView{}, false
+		return wiretypes.RuntimeReviewView{}, false
 	}
 	return views[0], true
 }
 
 // ViewsOf is every review of one session that a surface shows.
-func (h TurnReviewHost) ViewsOf(sessionID string) []client.RuntimeReviewView {
+func (h TurnReviewHost) ViewsOf(sessionID string) []wiretypes.RuntimeReviewView {
 	return h.sortedViews(func(session string) bool { return session == sessionID })
 }
 
 // QuestionTarget is the reviewer child and question an elicitation id of a
 // reviewer's question names, when the session's open review owns that child.
 func (h TurnReviewHost) QuestionTarget(ctx context.Context, sessionID string, elicitationID string) (QuestionTarget, bool) {
-	child, question, parsed := client.ParseReviewerQuestionID(elicitationID)
+	child, question, parsed := wiretypes.ParseReviewerQuestionID(elicitationID)
 	if !parsed {
 		return QuestionTarget{}, false
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func paletteTypeQuery(dashboard *DashboardState, query string) {
@@ -181,9 +182,9 @@ func TestOpenPaletteEnablesRenameWhenSessionCreationFinishes(t *testing.T) {
 }
 
 // measured is a measured CPU view of recent and hourly permille.
-func paletteMeasuredCPU(recent, hourly uint16) client.SessionCpuView {
-	return client.SessionCpuView{
-		State: client.SessionCpuViewMeasured,
+func paletteMeasuredCPU(recent, hourly uint16) wiretypes.SessionCpuView {
+	return wiretypes.SessionCpuView{
+		State: wiretypes.SessionCpuViewMeasured,
 		Usage: core.SessionCpuUsage{
 			RecentPermille:    recent,
 			HourlyPermille:    hourly,
@@ -562,7 +563,7 @@ func TestGoldenSessionActionMenu(t *testing.T) {
 	paletteGoldenState(&output, "session facts", 120, 40, drawn(dashboard, 120, 40))
 
 	dashboard, parent := dashboardWithOneSubagent()
-	var cpu core.SnapshotMap[string, client.SessionCpuView]
+	var cpu core.SnapshotMap[string, wiretypes.SessionCpuView]
 	cpu.Insert(parent, paletteMeasuredCPU(30, 20))
 	dashboard.SetSessionCPU(cpu)
 	dashboard.FocusSessions()

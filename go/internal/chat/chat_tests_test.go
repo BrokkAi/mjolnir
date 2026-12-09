@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // newTestChat is `ChatState::new(&snapshot(), &[])`.
@@ -170,7 +171,7 @@ func TestIdleBackgroundWorkAndWorkingReviewKeepAnimationIndependent(t *testing.T
 		t.Fatal("a closed chat animates")
 	}
 
-	chat.setTurnReviews([]client.RuntimeReviewView{{
+	chat.setTurnReviews([]wiretypes.RuntimeReviewView{{
 		ReviewID:       "",
 		Roots:          nil,
 		ChildSessionID: nil,

@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func viewerTestOptions(t *testing.T, address netip.AddrPort) server.ServerOptions {
@@ -31,7 +32,7 @@ func viewerTestOptions(t *testing.T, address netip.AddrPort) server.ServerOption
 		server.ServerRequests{ActionTx: actions},
 		server.BrowserSource{
 			Revisions: revisions,
-			Views: func(*client.RuntimeCursor) (server.BrowserViews, error) {
+			Views: func(*wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return server.BrowserViews{}, errors.New("this fixture only exercises listener settings")
 			},
 		})

@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const deferredSubmitCapacity = 32
@@ -306,7 +307,7 @@ func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes
 	hadProbe := !lastRecoveryProbe.IsZero()
 	*lastRecoveryProbe = time.Time{}
 	current := viewTx.Borrow()
-	targetMissing := current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+	targetMissing := current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 	if *storageWait != nil || targetMissing || hadProbe {
 		*storageWait = nil
 		if targetMissing {
@@ -570,18 +571,18 @@ func (a *sessionActor) publishConnected(snapshot core.ManagedSessionSnapshot) {
 
 // publishUnreachable publishes the last snapshot with an error and no
 // connection.
-func (a *sessionActor) publishFailure(err *client.ViewError) {
+func (a *sessionActor) publishFailure(err *wiretypes.ViewError) {
 	snapshot := a.viewTx.Borrow().Snapshot
 	PublishView(a.target.SessionID, client.ManagedSessionView{Snapshot: snapshot, Error: err}, a.viewTx, a.updates)
 }
 
-func viewUnreachable(detail string) *client.ViewError {
-	return &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: detail}
+func viewUnreachable(detail string) *wiretypes.ViewError {
+	return &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: detail}
 }
 
 func (a *sessionActor) targetMissing() bool {
 	current := a.viewTx.Borrow()
-	return current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+	return current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 }
 
 // beginPass is the top of one pass through the loop: it reconciles what the
@@ -1226,15 +1227,15 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 		if cpuReply != nil {
 			result = *cpuReply
 		}
-		var value *client.SessionCpuView
+		var value *wiretypes.SessionCpuView
 		switch {
 		case result.Err == nil && result.Value != nil:
-			value = &client.SessionCpuView{State: client.SessionCpuViewMeasured, Usage: *result.Value}
+			value = &wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: *result.Value}
 		case result.Err == nil:
 		case IsFinalRejection(result.Err):
 			var rejected *RelayRejected
 			errors.As(result.Err, &rejected)
-			value = &client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: rejected.Err.Message}
+			value = &wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewUnavailable, Reason: rejected.Err.Message}
 		default:
 			tick.err = result.Err
 			return tick
@@ -1381,11 +1382,11 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
 		}
-		kind := client.ViewErrorKindUnreachable
+		kind := wiretypes.ViewErrorKindUnreachable
 		if integrity {
-			kind = client.ViewErrorKindProjectionIntegrity
+			kind = wiretypes.ViewErrorKindProjectionIntegrity
 		}
-		a.publishFailure(&client.ViewError{Kind: kind, Message: detail})
+		a.publishFailure(&wiretypes.ViewError{Kind: kind, Message: detail})
 	}
 	// A session whose record has reached a terminal state is never coming
 	// back on this actor. Without this the actor reconnects to a socket that
@@ -1551,7 +1552,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 		}
 		a.finalPending = nil
 		a.livePending = nil
-		a.publishFailure(&client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: detail})
+		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail})
 	}
 }
 
@@ -1597,7 +1598,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 		}
 		return false
 	}
-	if current := a.viewTx.Borrow(); current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing {
+	if current := a.viewTx.Borrow(); current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 		// A lifecycle lease may attach to a worker it explicitly restored;
 		// its returned connection clears this view.
 		allowed := false

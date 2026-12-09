@@ -40,8 +40,8 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ProbeRun is the work a probe hands back, run when the attempt that holds
@@ -632,15 +632,15 @@ func (c *ProfileCatalog) billingAmong(profiles []ProfileCandidate) (priced map[s
 	reports.Lock()
 	defer reports.Unlock()
 	for _, profile := range profiles {
-		var report *client.ProfileQuota
+		var report *wiretypes.ProfileQuota
 		if publication, ok := reports.Reports[profile.ID]; ok {
 			report = publication.Report
 		}
-		switch client.ProfileQuotaBillingFor(profile.Kind, report) {
-		case client.QuotaBillingUsage:
+		switch wiretypes.ProfileQuotaBillingFor(profile.Kind, report) {
+		case wiretypes.QuotaBillingUsage:
 			priced[profile.ID] = true
-		case client.QuotaBillingSubscription:
-		case client.QuotaBillingUnknown:
+		case wiretypes.QuotaBillingSubscription:
+		case wiretypes.QuotaBillingUnknown:
 			unknown[profile.ID] = true
 		}
 	}

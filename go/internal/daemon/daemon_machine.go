@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `MachinesOperations::machine_preview_build_cache`.
@@ -116,8 +117,8 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (client.SetupDetection, error) {
 		config := core.DefaultConfig()
-		rejectedRuntimes := []client.RejectedRuntime{}
-		machineProbes := []client.MachineRuntimeProbe{}
+		rejectedRuntimes := []wiretypes.RejectedRuntime{}
+		machineProbes := []wiretypes.MachineRuntimeProbe{}
 		switch request.Scope {
 		case client.DetectScopeProfiles:
 			config = setup.ProfilesConfig(setup.DiscoverProfiles(executor))
@@ -138,7 +139,7 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 					id, target := setup.LocalRuntimeTarget(runtimeProbe.Kind, client.DefaultImage)
 					config.Targets[id] = target
 				} else {
-					rejectedRuntimes = append(rejectedRuntimes, client.RejectedRuntime{
+					rejectedRuntimes = append(rejectedRuntimes, wiretypes.RejectedRuntime{
 						Kind:        runtimeProbe.Kind.Name(),
 						Label:       runtimeProbe.Kind.Label(),
 						Detail:      runtimeProbe.Detail,
@@ -196,8 +197,8 @@ func discoverRuntimesAndProbeMachines(executor core.CommandExecutor, machines []
 }
 
 // Rust: `MachinesOperations::machine_check_project_directories`.
-func (r *RuntimeState) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]client.DaemonPair[string, bool], error) {
-	type checked = client.DaemonPair[string, bool]
+func (r *RuntimeState) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]wiretypes.DaemonPair[string, bool], error) {
+	type checked = wiretypes.DaemonPair[string, bool]
 	return processProbe(ctx, nil, func(*core.CancellableProcessExecutor) ([]checked, error) {
 		results := make([]checked, 0, len(request.Paths))
 		for _, path := range request.Paths {
@@ -263,33 +264,33 @@ func (r *RuntimeState) MachineValidateSessionMounts(ctx context.Context, request
 		configOnly := controller.ConfigOnlyController(config)
 		for _, mount := range request.Mounts {
 			if _, _, err := configOnly.ValidateMountSource(request.TargetID, mount.Source, executor); err != nil {
-				return &client.DaemonPair[string, string]{First: mount.Source, Second: errorChainText(err)}, nil
+				return &wiretypes.DaemonPair[string, string]{First: mount.Source, Second: errorChainText(err)}, nil
 			}
 		}
 		return nil, nil
 	})
 }
 
-func machineRuntimeProbe(probe setup.MachineProbe) client.MachineRuntimeProbe {
-	var finding client.MachineFinding
+func machineRuntimeProbe(probe setup.MachineProbe) wiretypes.MachineRuntimeProbe {
+	var finding wiretypes.MachineFinding
 	switch outcome := probe.Outcome.(type) {
 	case setup.MachineProbeOutcomeAnswered:
-		runtimes := []client.DaemonPair[string, core.TargetTemplate]{}
+		runtimes := []wiretypes.DaemonPair[string, core.TargetTemplate]{}
 		for _, runtimeEntry := range probe.Runtimes() {
-			runtimes = append(runtimes, client.DaemonPair[string, core.TargetTemplate]{First: runtimeEntry.ID, Second: runtimeEntry.Target})
+			runtimes = append(runtimes, wiretypes.DaemonPair[string, core.TargetTemplate]{First: runtimeEntry.ID, Second: runtimeEntry.Target})
 		}
-		rejected := []client.RejectedRuntime{}
+		rejected := []wiretypes.RejectedRuntime{}
 		for runtimeProbe := range probe.Rejected() {
-			rejected = append(rejected, client.RejectedRuntime{
+			rejected = append(rejected, wiretypes.RejectedRuntime{
 				Kind:        runtimeProbe.Kind.Name(),
 				Label:       runtimeProbe.Kind.Label(),
 				Detail:      runtimeProbe.Detail,
 				Remediation: runtimeProbe.Remediation,
 			})
 		}
-		finding = client.MachineFindingAnswered{Runtimes: runtimes, Rejected: rejected}
+		finding = wiretypes.MachineFindingAnswered{Runtimes: runtimes, Rejected: rejected}
 	case setup.MachineProbeOutcomeUnreachable:
-		finding = client.MachineFindingUnreachable{
+		finding = wiretypes.MachineFindingUnreachable{
 			Detail:          outcome.Detail,
 			Remediation:     outcome.Remediation,
 			AnsweredNothing: outcome.AnsweredNothing,
@@ -297,5 +298,5 @@ func machineRuntimeProbe(probe setup.MachineProbe) client.MachineRuntimeProbe {
 	default:
 		panic(fmt.Sprintf("unknown machine probe outcome %T", outcome))
 	}
-	return client.MachineRuntimeProbe{MachineID: probe.MachineID, Machine: probe.Machine, Finding: finding}
+	return wiretypes.MachineRuntimeProbe{MachineID: probe.MachineID, Machine: probe.Machine, Finding: finding}
 }

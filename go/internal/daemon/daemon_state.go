@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Consecutive failed delivery rounds before a startup step is given up.
@@ -728,7 +729,7 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			}
 			if handle, err := r.sessionManager.Session(ctx, sessionID); err == nil {
 				view := handle.View.Borrow()
-				if view.Error != nil && view.Error.Kind == client.ViewErrorKindTargetMissing {
+				if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 					return attempt{}, fmt.Errorf("session %s lost its target: %s", sessionID, view.Error.Detail())
 				}
 				if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
@@ -1525,7 +1526,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 		},
 	}
 	view := handle.View.Borrow()
-	if protocol := store.PublishedWorkerRelayProtocol(&view); protocol != nil && *protocol >= core.RelaySessionMessageProtocol {
+	if protocol := store.PublishedWorkerRelayProtocol(view.Snapshot); protocol != nil && *protocol >= core.RelaySessionMessageProtocol {
 		eventJSON, err := core.SerdeJSON(event)
 		if err != nil {
 			return 0, false, err

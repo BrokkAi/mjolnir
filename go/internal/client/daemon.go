@@ -21,13 +21,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // StoredTranscriptItem is a single-message read. A sealed interface over
@@ -46,62 +46,6 @@ type StoredTranscriptItemMissing struct{}
 
 func (StoredTranscriptItemFound) isStoredTranscriptItem()   {}
 func (StoredTranscriptItemMissing) isStoredTranscriptItem() {}
-
-// StartupPromptOutcome is the durable terminal result for a caller-owned
-// startup prompt identity. Internally tagged by "state" in snake_case.
-//
-//sumtype:decl
-type StartupPromptOutcome interface {
-	isStartupPromptOutcome()
-}
-
-type StartupPromptOutcomeAccepted struct{}
-
-type StartupPromptOutcomeWithdrawn struct{}
-
-type StartupPromptOutcomeRefused struct {
-	EncodedDraft string `json:"encoded_draft"`
-	Reason       string `json:"reason"`
-}
-
-func (StartupPromptOutcomeAccepted) isStartupPromptOutcome()  {}
-func (StartupPromptOutcomeWithdrawn) isStartupPromptOutcome() {}
-func (StartupPromptOutcomeRefused) isStartupPromptOutcome()   {}
-
-func (StartupPromptOutcomeAccepted) MarshalJSON() ([]byte, error) {
-	return daemonInternalJSON("state", "accepted", nil)
-}
-
-func (StartupPromptOutcomeWithdrawn) MarshalJSON() ([]byte, error) {
-	return daemonInternalJSON("state", "withdrawn", nil)
-}
-
-func (v StartupPromptOutcomeRefused) MarshalJSON() ([]byte, error) {
-	type plain StartupPromptOutcomeRefused
-	return daemonInternalJSON("state", "refused", plain(v))
-}
-
-// UnmarshalStartupPromptOutcomeJSON decodes a StartupPromptOutcome by its
-// "state" tag.
-func UnmarshalStartupPromptOutcomeJSON(data []byte) (StartupPromptOutcome, error) {
-	name, err := daemonSplitInternal(data, "state")
-	if err != nil {
-		return nil, err
-	}
-	switch name {
-	case "accepted":
-		return StartupPromptOutcomeAccepted{}, nil
-	case "withdrawn":
-		return StartupPromptOutcomeWithdrawn{}, nil
-	case "refused":
-		var v StartupPromptOutcomeRefused
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
-			return nil, err
-		}
-		return v, nil
-	}
-	return nil, daemonUnknownVariant(name, []string{"accepted", "withdrawn", "refused"})
-}
 
 // ExitStatusDisplay is Rust's ExitStatus Display on this platform ("exit
 // status: 1", "signal: 9 (SIGKILL)" on Unix; "exit code: 1" on Windows).
@@ -125,12 +69,12 @@ type APIEndpointMetadata struct {
 
 func (v APIEndpointMetadata) MarshalJSON() ([]byte, error) {
 	type plain APIEndpointMetadata
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *APIEndpointMetadata) UnmarshalJSON(data []byte) error {
 	type plain APIEndpointMetadata
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func APIEndpointPath() string {
@@ -249,12 +193,12 @@ type DaemonMetadata struct {
 
 func (v DaemonMetadata) MarshalJSON() ([]byte, error) {
 	type plain DaemonMetadata
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DaemonMetadata) UnmarshalJSON(data []byte) error {
 	type plain DaemonMetadata
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 const ContainerOwnerSchema uint32 = 1
@@ -278,7 +222,7 @@ type ContainerDaemonRecord struct {
 func (v *ContainerDaemonRecord) UnmarshalJSON(data []byte) error {
 	type plain ContainerDaemonRecord
 	decoded := plain{Schema: ContainerOwnerSchema}
-	if err := daemonDecodeStruct(data, &decoded, false); err != nil {
+	if err := wiretypes.DaemonDecodeStruct(data, &decoded, false); err != nil {
 		return err
 	}
 	*v = ContainerDaemonRecord(decoded)
@@ -378,12 +322,12 @@ type DaemonEndpoint struct {
 
 func (v DaemonEndpoint) MarshalJSON() ([]byte, error) {
 	type plain DaemonEndpoint
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DaemonEndpoint) UnmarshalJSON(data []byte) error {
 	type plain DaemonEndpoint
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // DaemonPlacementKind says where a daemon runs. The zero value is the Rust
@@ -418,17 +362,17 @@ func (p DaemonPlacement) Container() (string, bool) {
 
 func (p DaemonPlacement) MarshalJSON() ([]byte, error) {
 	if p.Kind != DaemonPlacementKindContainer {
-		return daemonInternalJSON("placement", "host", nil)
+		return wiretypes.DaemonInternalJSON("placement", "host", nil)
 	}
 	type container struct {
 		Name    string              `json:"name"`
 		Runtime *core.DaemonRuntime `json:"runtime"`
 	}
-	return daemonInternalJSON("placement", "container", container{Name: p.Name, Runtime: p.Runtime})
+	return wiretypes.DaemonInternalJSON("placement", "container", container{Name: p.Name, Runtime: p.Runtime})
 }
 
 func (p *DaemonPlacement) UnmarshalJSON(data []byte) error {
-	name, err := daemonSplitInternal(data, "placement")
+	name, err := wiretypes.DaemonSplitInternal(data, "placement")
 	if err != nil {
 		return err
 	}
@@ -441,13 +385,13 @@ func (p *DaemonPlacement) UnmarshalJSON(data []byte) error {
 			Name    string              `json:"name"`
 			Runtime *core.DaemonRuntime `json:"runtime" serde:"default"`
 		}
-		if err := daemonDecodeStruct(data, &container, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &container, false); err != nil {
 			return err
 		}
 		*p = DaemonPlacement{Kind: DaemonPlacementKindContainer, Name: container.Name, Runtime: container.Runtime}
 		return nil
 	}
-	return daemonUnknownVariant(name, []string{"host", "container"})
+	return wiretypes.DaemonUnknownVariant(name, []string{"host", "container"})
 }
 
 // DaemonIdentity is one daemon start, as the daemon reports it to a client.
@@ -464,12 +408,12 @@ type DaemonIdentity struct {
 
 func (v DaemonIdentity) MarshalJSON() ([]byte, error) {
 	type plain DaemonIdentity
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DaemonIdentity) UnmarshalJSON(data []byte) error {
 	type plain DaemonIdentity
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // FirstRunSetupReport is what automatic first-run setup found and configured.
@@ -480,12 +424,12 @@ type FirstRunSetupReport struct {
 
 func (v FirstRunSetupReport) MarshalJSON() ([]byte, error) {
 	type plain FirstRunSetupReport
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *FirstRunSetupReport) UnmarshalJSON(data []byte) error {
 	type plain FirstRunSetupReport
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 func (r FirstRunSetupReport) Summary() []string {
@@ -513,12 +457,12 @@ type ImportedBundle struct {
 
 func (v ImportedBundle) MarshalJSON() ([]byte, error) {
 	type plain ImportedBundle
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ImportedBundle) UnmarshalJSON(data []byte) error {
 	type plain ImportedBundle
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiRow is one session in the user's history index, as a control
@@ -564,12 +508,12 @@ type WikiRow struct {
 
 func (v WikiRow) MarshalJSON() ([]byte, error) {
 	type plain WikiRow
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiRow) UnmarshalJSON(data []byte) error {
 	type plain WikiRow
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiIndexState is how far along the daemon's history index is when a
@@ -613,7 +557,7 @@ func (s *WikiIndexState) UnmarshalText(text []byte) error {
 	case "version_mismatch":
 		*s = WikiIndexStateVersionMismatch
 	default:
-		return daemonUnknownVariant(string(text), []string{"ready", "indexing", "version_mismatch"})
+		return wiretypes.DaemonUnknownVariant(string(text), []string{"ready", "indexing", "version_mismatch"})
 	}
 	return nil
 }
@@ -625,12 +569,12 @@ type WikiStatus struct {
 
 func (v WikiStatus) MarshalJSON() ([]byte, error) {
 	type plain WikiStatus
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiStatus) UnmarshalJSON(data []byte) error {
 	type plain WikiStatus
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiSyncProgress is progress within one adapter of the current sync phase.
@@ -645,12 +589,12 @@ type WikiSyncProgress struct {
 
 func (v WikiSyncProgress) MarshalJSON() ([]byte, error) {
 	type plain WikiSyncProgress
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiSyncProgress) UnmarshalJSON(data []byte) error {
 	type plain WikiSyncProgress
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiSyncOutcome is how a SessionWiki sync ended. Externally tagged in
@@ -671,20 +615,20 @@ func (WikiSyncOutcomeSucceeded) isWikiSyncOutcome() {}
 func (WikiSyncOutcomeFailed) isWikiSyncOutcome()    {}
 
 func (WikiSyncOutcomeSucceeded) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("succeeded", nil)
+	return wiretypes.DaemonExternalJSON("succeeded", nil)
 }
 
 func (v WikiSyncOutcomeFailed) MarshalJSON() ([]byte, error) {
-	body, err := daemonMarshalJSON(v.Reason)
+	body, err := wiretypes.DaemonMarshalJSON(v.Reason)
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("failed", body)
+	return wiretypes.DaemonExternalJSON("failed", body)
 }
 
 // UnmarshalWikiSyncOutcomeJSON decodes serde's externally tagged form.
 func UnmarshalWikiSyncOutcomeJSON(data []byte) (WikiSyncOutcome, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
@@ -693,12 +637,12 @@ func UnmarshalWikiSyncOutcomeJSON(data []byte) (WikiSyncOutcome, error) {
 		return WikiSyncOutcomeSucceeded{}, nil
 	case "failed":
 		var v WikiSyncOutcomeFailed
-		if err := daemonDecodeValue(body, &v.Reason); err != nil {
+		if err := wiretypes.DaemonDecodeValue(body, &v.Reason); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"succeeded", "failed"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"succeeded", "failed"})
 }
 
 // WikiSyncStatus is one ordered snapshot from the indexer's generation owner.
@@ -717,12 +661,12 @@ type WikiSyncStatus struct {
 
 func (v WikiSyncStatus) MarshalJSON() ([]byte, error) {
 	type plain WikiSyncStatus
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiSyncStatus) UnmarshalJSON(data []byte) error {
 	type plain WikiSyncStatus
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // SessionTextMatchKind is where in a session's conversation a text search
@@ -752,7 +696,7 @@ func (k *SessionTextMatchKind) UnmarshalText(text []byte) error {
 	case "agent":
 		*k = SessionTextMatchKindAgent
 	default:
-		return daemonUnknownVariant(string(text), []string{"user", "agent"})
+		return wiretypes.DaemonUnknownVariant(string(text), []string{"user", "agent"})
 	}
 	return nil
 }
@@ -766,12 +710,12 @@ type SessionTextMatch struct {
 
 func (v SessionTextMatch) MarshalJSON() ([]byte, error) {
 	type plain SessionTextMatch
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SessionTextMatch) UnmarshalJSON(data []byte) error {
 	type plain SessionTextMatch
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 type SessionTextSearchPage struct {
@@ -780,12 +724,12 @@ type SessionTextSearchPage struct {
 
 func (v SessionTextSearchPage) MarshalJSON() ([]byte, error) {
 	type plain SessionTextSearchPage
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SessionTextSearchPage) UnmarshalJSON(data []byte) error {
 	type plain SessionTextSearchPage
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiSearchPage is one page of search results with the state of the index
@@ -797,12 +741,12 @@ type WikiSearchPage struct {
 
 func (v WikiSearchPage) MarshalJSON() ([]byte, error) {
 	type plain WikiSearchPage
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiSearchPage) UnmarshalJSON(data []byte) error {
 	type plain WikiSearchPage
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiHitBlock is one message of an indexed transcript, reduced to what a
@@ -826,12 +770,12 @@ type WikiHitBlock struct {
 
 func (v WikiHitBlock) MarshalJSON() ([]byte, error) {
 	type plain WikiHitBlock
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiHitBlock) UnmarshalJSON(data []byte) error {
 	type plain WikiHitBlock
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiHitTranscript is the matching passages of one indexed transcript.
@@ -844,12 +788,12 @@ type WikiHitTranscript struct {
 
 func (v WikiHitTranscript) MarshalJSON() ([]byte, error) {
 	type plain WikiHitTranscript
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiHitTranscript) UnmarshalJSON(data []byte) error {
 	type plain WikiHitTranscript
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiSessionStatus is what one indexed session is, as far as continuing it
@@ -874,7 +818,7 @@ func (s *WikiSessionStatus) UnmarshalText(text []byte) error {
 		*s = value
 		return nil
 	}
-	return daemonUnknownVariant(string(text), []string{"mine", "archived", "native"})
+	return wiretypes.DaemonUnknownVariant(string(text), []string{"mine", "archived", "native"})
 }
 
 // WikiSessionInfo is one row of the history index, with what Mjolnir
@@ -913,12 +857,12 @@ type WikiSessionInfo struct {
 
 func (v WikiSessionInfo) MarshalJSON() ([]byte, error) {
 	type plain WikiSessionInfo
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiSessionInfo) UnmarshalJSON(data []byte) error {
 	type plain WikiSessionInfo
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiRestoreRequest starts a new session carrying a compacted hand-off from
@@ -939,12 +883,12 @@ type WikiRestoreRequest struct {
 
 func (v WikiRestoreRequest) MarshalJSON() ([]byte, error) {
 	type plain WikiRestoreRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WikiRestoreRequest) UnmarshalJSON(data []byte) error {
 	type plain WikiRestoreRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // DashboardStartup is what the terminal dashboard reads from the store before
@@ -953,7 +897,7 @@ func (v *WikiRestoreRequest) UnmarshalJSON(data []byte) error {
 type DashboardStartup struct {
 	// Runtime is the snapshot and cursor from which the runtime feed
 	// continues.
-	Runtime             RuntimeBootstrap                   `json:"runtime"`
+	Runtime             wiretypes.RuntimeBootstrap         `json:"runtime"`
 	Metadata            StoredSessionMetadata              `json:"metadata"`
 	PaneSizes           map[string]core.PaneSizes          `json:"pane_sizes"`
 	ConversationLayouts map[string]core.ConversationLayout `json:"conversation_layouts"`
@@ -962,12 +906,12 @@ type DashboardStartup struct {
 
 func (v DashboardStartup) MarshalJSON() ([]byte, error) {
 	type plain DashboardStartup
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DashboardStartup) UnmarshalJSON(data []byte) error {
 	type plain DashboardStartup
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WorkspaceLayouts is the stored per-workspace layouts, keyed by workspace id.
@@ -978,12 +922,12 @@ type WorkspaceLayouts struct {
 
 func (v WorkspaceLayouts) MarshalJSON() ([]byte, error) {
 	type plain WorkspaceLayouts
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WorkspaceLayouts) UnmarshalJSON(data []byte) error {
 	type plain WorkspaceLayouts
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // StoredSessionMetadata is the store-wide metadata the dashboard keeps beside
@@ -995,58 +939,18 @@ type StoredSessionMetadata struct {
 
 func (v StoredSessionMetadata) MarshalJSON() ([]byte, error) {
 	type plain StoredSessionMetadata
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *StoredSessionMetadata) UnmarshalJSON(data []byte) error {
 	type plain StoredSessionMetadata
-	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
-type RuntimeSessionView struct {
-	// Materialized is the full queue and form bodies, for in-process
-	// viewers. Terminal clients receive them through their transcript tails;
-	// never serialized.
-	Materialized *core.SharedSnapshot[RuntimeMaterializedSession] `json:"-"`
-	// MaterializedOnly marks a retained projection for a session with no
-	// relay view. Never serialized.
-	MaterializedOnly bool                  `json:"-"`
-	Attention        core.SessionAttention `json:"attention"`
-	// PolicyConfigKeys are config selectors owned by the target permission
-	// policy.
-	PolicyConfigKeys           []string                                         `json:"policy_config_keys" serde:"default"`
-	SessionID                  string                                           `json:"session_id"`
-	ProjectionOrdinal          uint64                                           `json:"projection_ordinal"`
-	ProjectionDigest           string                                           `json:"projection_digest"`
-	Operational                *core.SharedSnapshot[core.RelayOperationalState] `json:"operational"`
-	LatestCredentialSyncSignal *core.CredentialSyncSignal                       `json:"latest_credential_sync_signal"`
-	Connected                  bool                                             `json:"connected"`
-	Error                      *ViewError                                       `json:"error"`
-}
-
-func (v RuntimeSessionView) MarshalJSON() ([]byte, error) {
-	type plain RuntimeSessionView
-	return daemonMarshalStruct(plain(v))
-}
-
-func (v *RuntimeSessionView) UnmarshalJSON(data []byte) error {
-	type plain RuntimeSessionView
-	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
-// RuntimeMaterializedSession is the part of a session's projection an
-// in-process viewer reads from the runtime feed.
-type RuntimeMaterializedSession struct {
-	Execution           core.MaterializedExecutionState
-	LastActivityAtMs    *int64
-	QueuedPrompts       []core.QueuedPrompt
-	PendingElicitations []core.ElicitationRequest
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // RuntimeSessionViewFromManaged is the runtime feed's view of a managed
 // session.
-func RuntimeSessionViewFromManaged(sessionID string, view ManagedSessionView) RuntimeSessionView {
-	result := RuntimeSessionView{
+func RuntimeSessionViewFromManaged(sessionID string, view ManagedSessionView) wiretypes.RuntimeSessionView {
+	result := wiretypes.RuntimeSessionView{
 		SessionID:        sessionID,
 		Attention:        view.Attention,
 		PolicyConfigKeys: []string{},
@@ -1063,78 +967,6 @@ func RuntimeSessionViewFromManaged(sessionID string, view ManagedSessionView) Ru
 	return result
 }
 
-// RuntimeNotice is something the daemon did on its own that a surface should
-// report once.
-//
-// Background work has no lifecycle entry to hang a message on, so notices
-// travel with the snapshot and carry an id: a surface reports the ones newer
-// than the last it saw and nothing else, however often it polls.
-type RuntimeNotice struct {
-	ID        uint64 `json:"id"`
-	SessionID string `json:"session_id"`
-	Text      string `json:"text"`
-}
-
-func (v RuntimeNotice) MarshalJSON() ([]byte, error) {
-	type plain RuntimeNotice
-	return daemonMarshalStruct(plain(v))
-}
-
-func (v *RuntimeNotice) UnmarshalJSON(data []byte) error {
-	type plain RuntimeNotice
-	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
-type RuntimeLifecycleKind string
-
-const (
-	RuntimeLifecycleKindCreate         RuntimeLifecycleKind = "create"
-	RuntimeLifecycleKindSuspend        RuntimeLifecycleKind = "suspend"
-	RuntimeLifecycleKindResume         RuntimeLifecycleKind = "resume"
-	RuntimeLifecycleKindMove           RuntimeLifecycleKind = "move"
-	RuntimeLifecycleKindDestroyStopped RuntimeLifecycleKind = "destroy_stopped"
-	RuntimeLifecycleKindForceDestroy   RuntimeLifecycleKind = "force_destroy"
-	// RuntimeLifecycleKindStopSubagent is a sub-agent stopped and removed
-	// because its parent is being suspended. The same teardown as
-	// ForceDestroy, which surfaces call a stop, as the suspend does.
-	RuntimeLifecycleKindStopSubagent RuntimeLifecycleKind = "stop_subagent"
-	RuntimeLifecycleKindCleanup      RuntimeLifecycleKind = "cleanup"
-)
-
-func (k *RuntimeLifecycleKind) UnmarshalText(text []byte) error {
-	switch value := RuntimeLifecycleKind(text); value {
-	case RuntimeLifecycleKindCreate, RuntimeLifecycleKindSuspend, RuntimeLifecycleKindResume,
-		RuntimeLifecycleKindMove, RuntimeLifecycleKindDestroyStopped,
-		RuntimeLifecycleKindForceDestroy, RuntimeLifecycleKindStopSubagent, RuntimeLifecycleKindCleanup:
-		*k = value
-		return nil
-	}
-	return daemonUnknownVariant(string(text), []string{"create", "suspend", "resume", "move",
-		"destroy_stopped", "force_destroy", "stop_subagent", "cleanup"})
-}
-
-type RuntimeLifecycleView struct {
-	OperationID           string                                    `json:"operation_id"`
-	MoveOperationID       *string                                   `json:"move_operation_id" serde:"default"`
-	Cancellable           bool                                      `json:"cancellable"`
-	SessionID             string                                    `json:"session_id"`
-	Kind                  RuntimeLifecycleKind                      `json:"kind"`
-	StartedAtEpochSeconds uint64                                    `json:"started_at_epoch_seconds"`
-	ActiveStages          []DaemonPair[core.ProvisionStage, uint64] `json:"active_stages"`
-	ResumeDestination     *[2]string                                `json:"resume_destination"`
-	Notice                *string                                   `json:"notice"`
-}
-
-func (v RuntimeLifecycleView) MarshalJSON() ([]byte, error) {
-	type plain RuntimeLifecycleView
-	return daemonMarshalStruct(plain(v))
-}
-
-func (v *RuntimeLifecycleView) UnmarshalJSON(data []byte) error {
-	type plain RuntimeLifecycleView
-	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
 type ResumeSessionRequest struct {
 	SessionID        string                  `json:"session_id"`
 	WorkspaceID      string                  `json:"workspace_id"`
@@ -1149,12 +981,12 @@ type ResumeSessionRequest struct {
 
 func (v ResumeSessionRequest) MarshalJSON() ([]byte, error) {
 	type plain ResumeSessionRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResumeSessionRequest) UnmarshalJSON(data []byte) error {
 	type plain ResumeSessionRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // SessionLifecycleRequest is a lifecycle mutation whose execution belongs to
@@ -1206,62 +1038,62 @@ func (SessionLifecycleRequestForceDestroy) isSessionLifecycleRequest()   {}
 
 func (v SessionLifecycleRequestSuspend) MarshalJSON() ([]byte, error) {
 	type plain SessionLifecycleRequestSuspend
-	return daemonAdjacentStruct("operation", "options", "suspend", plain(v))
+	return wiretypes.DaemonAdjacentStruct("operation", "options", "suspend", plain(v))
 }
 
 func (v SessionLifecycleRequestRestart) MarshalJSON() ([]byte, error) {
 	type plain SessionLifecycleRequestRestart
-	return daemonAdjacentStruct("operation", "options", "restart", plain(v))
+	return wiretypes.DaemonAdjacentStruct("operation", "options", "restart", plain(v))
 }
 
 func (v SessionLifecycleRequestResume) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("operation", "options", "resume", v.Request)
+	return wiretypes.DaemonAdjacentValue("operation", "options", "resume", v.Request)
 }
 
 func (v SessionLifecycleRequestMove) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("operation", "options", "move", v.Request)
+	return wiretypes.DaemonAdjacentValue("operation", "options", "move", v.Request)
 }
 
 func (v SessionLifecycleRequestDestroyStopped) MarshalJSON() ([]byte, error) {
 	type plain SessionLifecycleRequestDestroyStopped
-	return daemonAdjacentStruct("operation", "options", "destroy_stopped", plain(v))
+	return wiretypes.DaemonAdjacentStruct("operation", "options", "destroy_stopped", plain(v))
 }
 
 func (v SessionLifecycleRequestForceDestroy) MarshalJSON() ([]byte, error) {
 	type plain SessionLifecycleRequestForceDestroy
-	return daemonAdjacentStruct("operation", "options", "force_destroy", plain(v))
+	return wiretypes.DaemonAdjacentStruct("operation", "options", "force_destroy", plain(v))
 }
 
 // UnmarshalSessionLifecycleRequestJSON decodes a SessionLifecycleRequest by
 // its "operation" tag.
 func UnmarshalSessionLifecycleRequestJSON(data []byte) (SessionLifecycleRequest, error) {
-	name, body, err := daemonSplitAdjacent(data, "operation", "options")
+	name, body, err := wiretypes.DaemonSplitAdjacent(data, "operation", "options")
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "suspend":
-		return daemonStructVariant[SessionLifecycleRequestSuspend, SessionLifecycleRequest](body, "options")
+		return wiretypes.DaemonStructVariant[SessionLifecycleRequestSuspend, SessionLifecycleRequest](body, "options")
 	case "restart":
-		return daemonStructVariant[SessionLifecycleRequestRestart, SessionLifecycleRequest](body, "options")
+		return wiretypes.DaemonStructVariant[SessionLifecycleRequestRestart, SessionLifecycleRequest](body, "options")
 	case "resume":
 		var v SessionLifecycleRequestResume
-		if err := daemonDecodeRequired(body, "options", &v.Request); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "options", &v.Request); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "move":
 		var v SessionLifecycleRequestMove
-		if err := daemonDecodeRequired(body, "options", &v.Request); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "options", &v.Request); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "destroy_stopped":
-		return daemonStructVariant[SessionLifecycleRequestDestroyStopped, SessionLifecycleRequest](body, "options")
+		return wiretypes.DaemonStructVariant[SessionLifecycleRequestDestroyStopped, SessionLifecycleRequest](body, "options")
 	case "force_destroy":
-		return daemonStructVariant[SessionLifecycleRequestForceDestroy, SessionLifecycleRequest](body, "options")
+		return wiretypes.DaemonStructVariant[SessionLifecycleRequestForceDestroy, SessionLifecycleRequest](body, "options")
 	}
-	return nil, daemonUnknownVariant(name, []string{"suspend", "restart", "resume", "move",
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"suspend", "restart", "resume", "move",
 		"destroy_stopped", "force_destroy"})
 }
 
@@ -1314,12 +1146,12 @@ type LifecycleReceipt struct {
 
 func (v LifecycleReceipt) MarshalJSON() ([]byte, error) {
 	type plain LifecycleReceipt
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *LifecycleReceipt) UnmarshalJSON(data []byte) error {
 	type plain LifecycleReceipt
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type CreateSessionRequest struct {
@@ -1388,14 +1220,14 @@ type CreateSessionRequest struct {
 
 func (v CreateSessionRequest) MarshalJSON() ([]byte, error) {
 	type plain CreateSessionRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 // UnmarshalJSON reads the request as serde does, including the
 // `mjolnir_subagents` alias and core.DeserializeOptionalPolicy for
 // Subagents.
 func (v *CreateSessionRequest) UnmarshalJSON(data []byte) error {
-	members, err := daemonObject(data)
+	members, err := wiretypes.DaemonObject(data)
 	if err != nil {
 		return err
 	}
@@ -1414,7 +1246,7 @@ func (v *CreateSessionRequest) UnmarshalJSON(data []byte) error {
 	}
 	type plain CreateSessionRequest
 	var decoded plain
-	if err := daemonDecodeStruct(rest, &decoded, true); err != nil {
+	if err := wiretypes.DaemonDecodeStruct(rest, &decoded, true); err != nil {
 		return err
 	}
 	if present {
@@ -1427,18 +1259,18 @@ func (v *CreateSessionRequest) UnmarshalJSON(data []byte) error {
 }
 
 type RegisteredSession struct {
-	Session                 core.SessionRecord                          `json:"session"`
-	RememberedContainerSize *DaemonPair[string, core.HostContainerSize] `json:"remembered_container_size"`
+	Session                 core.SessionRecord                                    `json:"session"`
+	RememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize] `json:"remembered_container_size"`
 }
 
 func (v RegisteredSession) MarshalJSON() ([]byte, error) {
 	type plain RegisteredSession
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RegisteredSession) UnmarshalJSON(data []byte) error {
 	type plain RegisteredSession
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // GitIdentity is the commit author in the daemon host's Git configuration.
@@ -1455,12 +1287,12 @@ type GitIdentity struct {
 
 func (v GitIdentity) MarshalJSON() ([]byte, error) {
 	type plain GitIdentity
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *GitIdentity) UnmarshalJSON(data []byte) error {
 	type plain GitIdentity
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func (g GitIdentity) IsComplete() bool {
@@ -1484,12 +1316,12 @@ type DraftPreview struct {
 
 func (v DraftPreview) MarshalJSON() ([]byte, error) {
 	type plain DraftPreview
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DraftPreview) UnmarshalJSON(data []byte) error {
 	type plain DraftPreview
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WorkspaceDrafts is one workspace's detached drafts, with bounded previews.
@@ -1500,12 +1332,12 @@ type WorkspaceDrafts struct {
 
 func (v WorkspaceDrafts) MarshalJSON() ([]byte, error) {
 	type plain WorkspaceDrafts
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *WorkspaceDrafts) UnmarshalJSON(data []byte) error {
 	type plain WorkspaceDrafts
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RecoveryAdoptionRequest struct {
@@ -1518,12 +1350,12 @@ type RecoveryAdoptionRequest struct {
 
 func (v RecoveryAdoptionRequest) MarshalJSON() ([]byte, error) {
 	type plain RecoveryAdoptionRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RecoveryAdoptionRequest) UnmarshalJSON(data []byte) error {
 	type plain RecoveryAdoptionRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // RecoveryAdoptionProgress is what an adoption reports while it runs. A
@@ -1609,35 +1441,35 @@ func (DaemonActionStop) isDaemonAction()            {}
 
 func (v DaemonActionProveIdentity) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionProveIdentity
-	return daemonAdjacentStruct("action", "arguments", "prove_identity", plain(v))
+	return wiretypes.DaemonAdjacentStruct("action", "arguments", "prove_identity", plain(v))
 }
 
 func (DaemonActionPing) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "ping", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "ping", nil)
 }
 
 func (DaemonActionPrepareUpgrade) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "prepare_upgrade", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "prepare_upgrade", nil)
 }
 
 func (DaemonActionUpgradeBlockers) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "upgrade_blockers", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "upgrade_blockers", nil)
 }
 
 func (DaemonActionLaunchIdentity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "launch_identity", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "launch_identity", nil)
 }
 
 func (DaemonActionIdentity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "identity", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "identity", nil)
 }
 
 func (DaemonActionStatus) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "status", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "status", nil)
 }
 
 func (DaemonActionStop) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "stop", nil)
+	return wiretypes.DaemonAdjacentJSON("action", "arguments", "stop", nil)
 }
 
 // daemonactionVariantNames lists the wire names in declaration order, for
@@ -1656,13 +1488,13 @@ var daemonActionVariantNames = []string{
 // UnmarshalDaemonActionJSON decodes a DaemonAction by its "action" tag, with its
 // fields under "arguments".
 func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
-	name, body, err := daemonSplitAdjacent(data, "action", "arguments")
+	name, body, err := wiretypes.DaemonSplitAdjacent(data, "action", "arguments")
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "prove_identity":
-		return daemonStructVariant[DaemonActionProveIdentity, DaemonAction](body, "arguments")
+		return wiretypes.DaemonStructVariant[DaemonActionProveIdentity, DaemonAction](body, "arguments")
 	case "ping":
 		return DaemonActionPing{}, nil
 	case "prepare_upgrade":
@@ -1678,7 +1510,7 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 	case "stop":
 		return DaemonActionStop{}, nil
 	}
-	return nil, daemonUnknownVariant(name, daemonActionVariantNames)
+	return nil, wiretypes.DaemonUnknownVariant(name, daemonActionVariantNames)
 }
 
 type RequestEnvelope struct {
@@ -1690,12 +1522,12 @@ type RequestEnvelope struct {
 
 func (v RequestEnvelope) MarshalJSON() ([]byte, error) {
 	type plain RequestEnvelope
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RequestEnvelope) UnmarshalJSON(data []byte) error {
 	type plain RequestEnvelope
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // DaemonRefusal: the daemon answered a request with an error. Unlike a lost
@@ -1744,15 +1576,6 @@ func daemonIsIOError(err error) bool {
 		errors.As(err, &netError) || errors.As(err, &syscallError) || errors.As(err, &pathError)
 }
 
-// StartupPromptIdentityConflict: an existing startup ID belongs to another
-// immutable request. Its original work may already be accepted, so this never
-// proves that work was refused.
-type StartupPromptIdentityConflict struct{}
-
-func (StartupPromptIdentityConflict) Error() string {
-	return "startup command ID was reused with a different payload"
-}
-
 type ResponseEnvelope struct {
 	ProtocolVersion uint32 `json:"protocol_version"`
 	RequestID       uint64 `json:"request_id"`
@@ -1762,12 +1585,12 @@ type ResponseEnvelope struct {
 
 func (v ResponseEnvelope) MarshalJSON() ([]byte, error) {
 	type plain ResponseEnvelope
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResponseEnvelope) UnmarshalJSON(data []byte) error {
 	type plain ResponseEnvelope
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // DaemonReply is the daemon's answer to one DaemonAction. Adjacently tagged
@@ -1819,31 +1642,31 @@ func (DaemonReplyStatus) isDaemonReply()          {}
 func (DaemonReplyDone) isDaemonReply()            {}
 
 func (DaemonReplyPong) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("reply", "value", "pong", nil)
+	return wiretypes.DaemonAdjacentJSON("reply", "value", "pong", nil)
 }
 
 func (DaemonReplyUpgradePending) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("reply", "value", "upgrade_pending", nil)
+	return wiretypes.DaemonAdjacentJSON("reply", "value", "upgrade_pending", nil)
 }
 
 func (v DaemonReplyUpgradeBlockers) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "upgrade_blockers", v.Blockers)
+	return wiretypes.DaemonAdjacentValue("reply", "value", "upgrade_blockers", v.Blockers)
 }
 
 func (v DaemonReplyLaunchIdentity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "launch_identity", v.ID)
+	return wiretypes.DaemonAdjacentValue("reply", "value", "launch_identity", v.ID)
 }
 
 func (v DaemonReplyIdentity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "identity", v.Identity)
+	return wiretypes.DaemonAdjacentValue("reply", "value", "identity", v.Identity)
 }
 
 func (v DaemonReplyStatus) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "status", v.Status)
+	return wiretypes.DaemonAdjacentValue("reply", "value", "status", v.Status)
 }
 
 func (DaemonReplyDone) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("reply", "value", "done", nil)
+	return wiretypes.DaemonAdjacentJSON("reply", "value", "done", nil)
 }
 
 // daemonreplyVariantNames lists the wire names in declaration order, for
@@ -1862,7 +1685,7 @@ var daemonReplyVariantNames = []string{
 // UnmarshalDaemonReplyJSON decodes a DaemonReply by its "reply" tag, with its
 // fields under "value".
 func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
-	name, body, err := daemonSplitAdjacent(data, "reply", "value")
+	name, body, err := wiretypes.DaemonSplitAdjacent(data, "reply", "value")
 	if err != nil {
 		return nil, err
 	}
@@ -1875,7 +1698,7 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 		return DaemonReplyUpgradePending{}, nil
 	case "upgrade_blockers":
 		var v DaemonReplyUpgradeBlockers
-		if err := daemonDecodeRequired(body, "value", &v.Blockers); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Blockers); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -1884,34 +1707,34 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 		// missing-field rule gives an adjacently tagged newtype variant.
 		var v DaemonReplyLaunchIdentity
 		if body != nil {
-			if err := daemonDecodeValue(body, &v.ID); err != nil {
+			if err := wiretypes.DaemonDecodeValue(body, &v.ID); err != nil {
 				return nil, err
 			}
 		}
 		return v, nil
 	case "identity":
 		var v DaemonReplyIdentity
-		if err := daemonDecodeRequired(body, "value", &v.Identity); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Identity); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "status":
 		var v DaemonReplyStatus
-		if err := daemonDecodeRequired(body, "value", &v.Status); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Status); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "done":
 		return DaemonReplyDone{}, nil
 	}
-	return nil, daemonUnknownVariant(name, daemonReplyVariantNames)
+	return nil, wiretypes.DaemonUnknownVariant(name, daemonReplyVariantNames)
 }
 
 func (v DaemonReplyIdentityProof) MarshalJSON() ([]byte, error) {
 	type wire struct {
 		Mac json.RawMessage `json:"mac"`
 	}
-	return daemonAdjacentStruct("reply", "value", "identity_proof", wire{Mac: daemonByteArrayJSON(v.Mac)})
+	return wiretypes.DaemonAdjacentStruct("reply", "value", "identity_proof", wire{Mac: wiretypes.DaemonByteArrayJSON(v.Mac)})
 }
 
 func decodeDaemonReplyIdentityProof(body json.RawMessage) (DaemonReply, error) {
@@ -1919,12 +1742,12 @@ func decodeDaemonReplyIdentityProof(body json.RawMessage) (DaemonReply, error) {
 		Mac json.RawMessage `json:"mac"`
 	}
 	if body == nil {
-		return nil, daemonMissingField("value")
+		return nil, wiretypes.DaemonMissingField("value")
 	}
-	if err := daemonDecodeStruct(body, &wire, false); err != nil {
+	if err := wiretypes.DaemonDecodeStruct(body, &wire, false); err != nil {
 		return nil, err
 	}
-	mac, err := daemonDecodeByteArray(wire.Mac)
+	mac, err := wiretypes.DaemonDecodeByteArray(wire.Mac)
 	if err != nil {
 		return nil, err
 	}
@@ -1935,29 +1758,29 @@ type InterruptAllResult struct {
 	Requested uint64 `json:"requested"`
 	// Failures are (session id, error) pairs, serialized as two-element
 	// arrays.
-	Failures []DaemonPair[string, string] `json:"failures"`
+	Failures []wiretypes.DaemonPair[string, string] `json:"failures"`
 }
 
 func (v InterruptAllResult) MarshalJSON() ([]byte, error) {
 	type plain InterruptAllResult
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *InterruptAllResult) UnmarshalJSON(data []byte) error {
 	type plain InterruptAllResult
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // SessionRecordWithVerdict is an on-demand record and its verdict from the
 // same capture.
 type SessionRecordWithVerdict struct {
-	Record  core.SessionRecord `json:"record"`
-	Verdict SessionVerdict     `json:"verdict"`
+	Record  core.SessionRecord       `json:"record"`
+	Verdict wiretypes.SessionVerdict `json:"verdict"`
 }
 
 func (v *SessionRecordWithVerdict) UnmarshalJSON(data []byte) error {
 	type plain SessionRecordWithVerdict
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // ResumeCandidates is what the resume dialog lists, read on demand.
@@ -1970,7 +1793,7 @@ type ResumeCandidates struct {
 	Moves []core.MoveOperation `json:"moves"`
 	// AdoptedNativeSessions are native sessions that some record, live or
 	// not, already holds. The import list must not offer them again.
-	AdoptedNativeSessions []DaemonPair[core.HarnessKind, string] `json:"adopted_native_sessions"`
+	AdoptedNativeSessions []wiretypes.DaemonPair[core.HarnessKind, string] `json:"adopted_native_sessions"`
 	// LocalCheckoutRoots are local checkouts that Mjolnir created for its
 	// sessions. Every native thread that ran inside one belongs to that
 	// session.
@@ -1979,12 +1802,12 @@ type ResumeCandidates struct {
 
 func (v ResumeCandidates) MarshalJSON() ([]byte, error) {
 	type plain ResumeCandidates
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResumeCandidates) UnmarshalJSON(data []byte) error {
 	type plain ResumeCandidates
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // ResumeCandidate is one row of the resume dialog's Mjolnir tab: what the row
@@ -2016,12 +1839,12 @@ type ResumeCandidate struct {
 
 func (v ResumeCandidate) MarshalJSON() ([]byte, error) {
 	type plain ResumeCandidate
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResumeCandidate) UnmarshalJSON(data []byte) error {
 	type plain ResumeCandidate
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // ResumeCandidateTitleChars is longer than any row draws a title.
@@ -2086,12 +1909,12 @@ type DaemonStatus struct {
 
 func (v DaemonStatus) MarshalJSON() ([]byte, error) {
 	type plain DaemonStatus
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DaemonStatus) UnmarshalJSON(data []byte) error {
 	type plain DaemonStatus
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WebViewerStatus is the phone viewer's state. Internally tagged by "state"
@@ -2128,30 +1951,30 @@ func (WebViewerStatusStopped) isWebViewerStatus()  {}
 func (WebViewerStatusError) isWebViewerStatus()    {}
 
 func (WebViewerStatusDisabled) MarshalJSON() ([]byte, error) {
-	return daemonInternalJSON("state", "disabled", nil)
+	return wiretypes.DaemonInternalJSON("state", "disabled", nil)
 }
 
 func (WebViewerStatusStarting) MarshalJSON() ([]byte, error) {
-	return daemonInternalJSON("state", "starting", nil)
+	return wiretypes.DaemonInternalJSON("state", "starting", nil)
 }
 
 func (v WebViewerStatusReady) MarshalJSON() ([]byte, error) {
 	type plain WebViewerStatusReady
-	return daemonInternalJSON("state", "ready", plain(v))
+	return wiretypes.DaemonInternalJSON("state", "ready", plain(v))
 }
 
 func (WebViewerStatusStopped) MarshalJSON() ([]byte, error) {
-	return daemonInternalJSON("state", "stopped", nil)
+	return wiretypes.DaemonInternalJSON("state", "stopped", nil)
 }
 
 func (v WebViewerStatusError) MarshalJSON() ([]byte, error) {
 	type plain WebViewerStatusError
-	return daemonInternalJSON("state", "error", plain(v))
+	return wiretypes.DaemonInternalJSON("state", "error", plain(v))
 }
 
 // UnmarshalWebViewerStatusJSON decodes a WebViewerStatus by its "state" tag.
 func UnmarshalWebViewerStatusJSON(data []byte) (WebViewerStatus, error) {
-	name, err := daemonSplitInternal(data, "state")
+	name, err := wiretypes.DaemonSplitInternal(data, "state")
 	if err != nil {
 		return nil, err
 	}
@@ -2162,7 +1985,7 @@ func UnmarshalWebViewerStatusJSON(data []byte) (WebViewerStatus, error) {
 		return WebViewerStatusStarting{}, nil
 	case "ready":
 		var v WebViewerStatusReady
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -2170,12 +1993,12 @@ func UnmarshalWebViewerStatusJSON(data []byte) (WebViewerStatus, error) {
 		return WebViewerStatusStopped{}, nil
 	case "error":
 		var v WebViewerStatusError
-		if err := daemonDecodeStruct(data, &v, false); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"disabled", "starting", "ready", "stopped", "error"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"disabled", "starting", "ready", "stopped", "error"})
 }
 
 func (WebViewerStatusDisabled) String() string { return "disabled" }
@@ -2273,7 +2096,7 @@ func readMetadataAt(path string) (DaemonMetadata, error) {
 
 // WriteFrame writes value as one length-prefixed JSON frame.
 func WriteFrame(w io.Writer, value any) error {
-	body, err := daemonMarshalJSON(value)
+	body, err := wiretypes.DaemonMarshalJSON(value)
 	if err != nil {
 		return err
 	}
@@ -2906,7 +2729,7 @@ func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string) 
 	return api.SaveSetup(ctx, original, updated)
 }
 
-func (c *DaemonClient) RuntimeChanges(ctx context.Context, cursor *RuntimeCursor, wait bool) (RuntimeFrame, error) {
+func (c *DaemonClient) RuntimeChanges(ctx context.Context, cursor *wiretypes.RuntimeCursor, wait bool) (wiretypes.RuntimeFrame, error) {
 	return c.RuntimeChangesForSubagentParents(ctx, cursor, wait, []string{})
 }
 
@@ -2914,13 +2737,13 @@ func (c *DaemonClient) RuntimeChanges(ctx context.Context, cursor *RuntimeCursor
 // cursor, scoped to the sub-agents of subagentParents (a sorted set).
 func (c *DaemonClient) RuntimeChangesForSubagentParents(
 	ctx context.Context,
-	cursor *RuntimeCursor,
+	cursor *wiretypes.RuntimeCursor,
 	wait bool,
 	subagentParents []string,
-) (RuntimeFrame, error) {
+) (wiretypes.RuntimeFrame, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return RuntimeFrame{}, err
+		return wiretypes.RuntimeFrame{}, err
 	}
 	return api.RuntimeChangesForSubagentParents(ctx, cursor, wait, subagentParents)
 }
@@ -2976,7 +2799,7 @@ func (c *DaemonClient) WithdrawStartupPrompt(ctx context.Context, sessionID, com
 
 // StartupPromptOutcomes reads only the requested durable terminal receipts
 // (at most 128 IDs).
-func (c *DaemonClient) StartupPromptOutcomes(ctx context.Context, sessionID string, commandIDs []string) (map[string]StartupPromptOutcome, error) {
+func (c *DaemonClient) StartupPromptOutcomes(ctx context.Context, sessionID string, commandIDs []string) (map[string]wiretypes.StartupPromptOutcome, error) {
 	request := StartupPromptOutcomesRequest{CommandIDs: commandIDs}
 	api, err := c.HTTP(ctx)
 	if err != nil {
@@ -3443,12 +3266,12 @@ type PreflightRepository struct {
 
 func (v PreflightRepository) MarshalJSON() ([]byte, error) {
 	type plain PreflightRepository
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *PreflightRepository) UnmarshalJSON(data []byte) error {
 	type plain PreflightRepository
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // PreflightNew is what a preflight found. Isolated sessions expose their
@@ -3470,12 +3293,12 @@ type PreflightNew struct {
 
 func (v PreflightNew) MarshalJSON() ([]byte, error) {
 	type plain PreflightNew
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *PreflightNew) UnmarshalJSON(data []byte) error {
 	type plain PreflightNew
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 type NewSessionPreflightRequest struct {
@@ -3490,12 +3313,12 @@ type NewSessionPreflightRequest struct {
 
 func (v NewSessionPreflightRequest) MarshalJSON() ([]byte, error) {
 	type plain NewSessionPreflightRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *NewSessionPreflightRequest) UnmarshalJSON(data []byte) error {
 	type plain NewSessionPreflightRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // IdentityProof is the domain-separated proof shared by the daemon and SSH
@@ -3544,29 +3367,6 @@ func daemonExpectDone(reply DaemonReply, err error, unexpected string) error {
 
 // --- serde encoding shared by this package's wire types ---
 
-// DaemonPair is a Rust two-element tuple, which serde writes as a JSON array
-// [First, Second].
-type DaemonPair[A, B any] struct {
-	First  A
-	Second B
-}
-
-func (p DaemonPair[A, B]) MarshalJSON() ([]byte, error) {
-	first, err := daemonMarshalValue(p.First)
-	if err != nil {
-		return nil, err
-	}
-	second, err := daemonMarshalValue(p.Second)
-	if err != nil {
-		return nil, err
-	}
-	return daemonMarshalJSON([]json.RawMessage{first, second})
-}
-
-func (p *DaemonPair[A, B]) UnmarshalJSON(data []byte) error {
-	return daemonDecodeTuple(data, "", &p.First, &p.Second)
-}
-
 // DaemonResult is Rust's Result<T, String> as serde writes it: {"Ok": value}
 // or {"Err": "message"}.
 type DaemonResult[T any] struct {
@@ -3587,538 +3387,49 @@ func DaemonErr[T any](message string) DaemonResult[T] {
 
 func (r DaemonResult[T]) MarshalJSON() ([]byte, error) {
 	if r.Err != nil {
-		body, err := daemonMarshalJSON(*r.Err)
+		body, err := wiretypes.DaemonMarshalJSON(*r.Err)
 		if err != nil {
 			return nil, err
 		}
-		return daemonExternalJSON("Err", body)
+		return wiretypes.DaemonExternalJSON("Err", body)
 	}
-	body, err := daemonMarshalValue(r.Ok)
+	body, err := wiretypes.DaemonMarshalValue(r.Ok)
 	if err != nil {
 		return nil, err
 	}
-	return daemonExternalJSON("Ok", body)
+	return wiretypes.DaemonExternalJSON("Ok", body)
 }
 
 func (r *DaemonResult[T]) UnmarshalJSON(data []byte) error {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return err
 	}
 	switch name {
 	case "Ok":
 		*r = DaemonResult[T]{}
-		return daemonDecodeValue(body, &r.Ok)
+		return wiretypes.DaemonDecodeValue(body, &r.Ok)
 	case "Err":
 		var message string
-		if err := daemonDecodeValue(body, &message); err != nil {
+		if err := wiretypes.DaemonDecodeValue(body, &message); err != nil {
 			return err
 		}
 		*r = DaemonResult[T]{Err: &message}
 		return nil
 	}
-	return daemonUnknownVariant(name, []string{"Ok", "Err"})
-}
-
-// daemonMarshalJSON encodes v as serde_json does: without Go's HTML escaping
-// of <, > and &, and without a trailing newline.
-func daemonMarshalJSON(v any) ([]byte, error) {
-	var buffer strings.Builder
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
-	}
-	return []byte(strings.TrimSuffix(buffer.String(), "\n")), nil
-}
-
-// daemonMarshalValue is daemonMarshalJSON with a nil slice or map written as
-// [] or {}, as serde writes an empty Vec or map.
-func daemonMarshalValue(v any) ([]byte, error) {
-	value := reflect.ValueOf(v)
-	if value.IsValid() && value.Kind() == reflect.Slice && value.IsNil() {
-		return []byte("[]"), nil
-	}
-	if value.IsValid() && value.Kind() == reflect.Map && value.IsNil() {
-		return []byte("{}"), nil
-	}
-	return daemonMarshalJSON(v)
-}
-
-// daemonMarshalStruct encodes a struct value (a method-less copy of the type
-// being encoded) with its nil slice and map fields written as [] and {}, as
-// serde writes an empty Vec or map. Fields tagged omitempty stay omitted.
-func daemonMarshalStruct(v any) ([]byte, error) {
-	value := reflect.ValueOf(v)
-	filled := reflect.New(value.Type()).Elem()
-	filled.Set(value)
-	for i := range filled.NumField() {
-		field := filled.Field(i)
-		if !field.CanSet() {
-			continue
-		}
-		switch {
-		case field.Kind() == reflect.Slice && field.IsNil():
-			field.Set(reflect.MakeSlice(field.Type(), 0, 0))
-		case field.Kind() == reflect.Map && field.IsNil():
-			field.Set(reflect.MakeMap(field.Type()))
-		case field.Kind() == reflect.Pointer && !field.IsNil() && field.Elem().Kind() == reflect.Slice && field.Elem().IsNil():
-			empty := reflect.New(field.Type().Elem())
-			empty.Elem().Set(reflect.MakeSlice(field.Type().Elem(), 0, 0))
-			field.Set(empty)
-		}
-	}
-	return daemonMarshalJSON(filled.Interface())
-}
-
-// daemonAdjacentJSON writes a serde adjacently tagged variant:
-// {"<tag>":"<name>","<content>":<body>}, or {"<tag>":"<name>"} for a unit
-// variant (body nil).
-func daemonAdjacentJSON(tag, content, name string, body []byte) ([]byte, error) {
-	var buffer strings.Builder
-	buffer.WriteByte('{')
-	daemonWriteMember(&buffer, tag, daemonQuote(name))
-	if body != nil {
-		buffer.WriteByte(',')
-		daemonWriteMember(&buffer, content, body)
-	}
-	buffer.WriteByte('}')
-	return []byte(buffer.String()), nil
-}
-
-// daemonAdjacentStruct is daemonAdjacentJSON for a struct variant; fields is
-// a method-less copy of the variant.
-func daemonAdjacentStruct(tag, content, name string, fields any) ([]byte, error) {
-	body, err := daemonMarshalStruct(fields)
-	if err != nil {
-		return nil, err
-	}
-	return daemonAdjacentJSON(tag, content, name, body)
-}
-
-// daemonAdjacentValue is daemonAdjacentJSON for a newtype variant.
-func daemonAdjacentValue(tag, content, name string, value any) ([]byte, error) {
-	body, err := daemonMarshalValue(value)
-	if err != nil {
-		return nil, err
-	}
-	return daemonAdjacentJSON(tag, content, name, body)
-}
-
-// daemonAdjacentTuple is daemonAdjacentJSON for a tuple variant, whose
-// content is an array of its values.
-func daemonAdjacentTuple(tag, content, name string, values ...any) ([]byte, error) {
-	items := make([]json.RawMessage, 0, len(values))
-	for _, value := range values {
-		item, err := daemonMarshalValue(value)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	body, err := daemonMarshalJSON(items)
-	if err != nil {
-		return nil, err
-	}
-	return daemonAdjacentJSON(tag, content, name, body)
-}
-
-// daemonInternalJSON writes a serde internally tagged variant: the tag first,
-// then the members of fields (a method-less struct copy, or nil for a unit
-// variant).
-func daemonInternalJSON(tag, name string, fields any) ([]byte, error) {
-	var buffer strings.Builder
-	buffer.WriteByte('{')
-	daemonWriteMember(&buffer, tag, daemonQuote(name))
-	if fields != nil {
-		body, err := daemonMarshalStruct(fields)
-		if err != nil {
-			return nil, err
-		}
-		inner := strings.TrimSpace(string(body))
-		if len(inner) < 2 || inner[0] != '{' {
-			return nil, fmt.Errorf("internally tagged variant %q is not an object", name)
-		}
-		if members := strings.TrimSpace(inner[1 : len(inner)-1]); members != "" {
-			buffer.WriteByte(',')
-			buffer.WriteString(members)
-		}
-	}
-	buffer.WriteByte('}')
-	return []byte(buffer.String()), nil
-}
-
-// daemonExternalJSON writes a serde externally tagged variant:
-// {"<name>":<body>}, or "<name>" for a unit variant (body nil).
-func daemonExternalJSON(name string, body []byte) ([]byte, error) {
-	if body == nil {
-		return daemonQuote(name), nil
-	}
-	var buffer strings.Builder
-	buffer.WriteByte('{')
-	daemonWriteMember(&buffer, name, body)
-	buffer.WriteByte('}')
-	return []byte(buffer.String()), nil
-}
-
-func daemonQuote(text string) []byte {
-	quoted, _ := daemonMarshalJSON(text)
-	return quoted
-}
-
-func daemonWriteMember(buffer *strings.Builder, key string, value []byte) {
-	buffer.Write(daemonQuote(key))
-	buffer.WriteByte(':')
-	buffer.Write(value)
-}
-
-// daemonObject reads a JSON object's members.
-func daemonObject(data []byte) (map[string]json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, err
-	}
-	if members == nil {
-		return nil, errors.New("invalid type: null, expected a map")
-	}
-	return members, nil
-}
-
-// daemonSplitAdjacent reads the tag and content of a serde adjacently tagged
-// value. The content is nil when absent.
-func daemonSplitAdjacent(data []byte, tag, content string) (string, json.RawMessage, error) {
-	members, err := daemonObject(data)
-	if err != nil {
-		return "", nil, err
-	}
-	raw, ok := members[tag]
-	if !ok {
-		return "", nil, daemonMissingField(tag)
-	}
-	var name string
-	if err := json.Unmarshal(raw, &name); err != nil {
-		return "", nil, fmt.Errorf("field `%s`: %w", tag, err)
-	}
-	return name, members[content], nil
-}
-
-// daemonSplitInternal reads the tag of a serde internally tagged value.
-func daemonSplitInternal(data []byte, tag string) (string, error) {
-	name, _, err := daemonSplitAdjacent(data, tag, "")
-	return name, err
-}
-
-// daemonSplitExternal reads a serde externally tagged value: a bare string
-// for a unit variant (nil content), or an object with one member.
-func daemonSplitExternal(data []byte) (string, json.RawMessage, error) {
-	var name string
-	if err := json.Unmarshal(data, &name); err == nil {
-		return name, nil, nil
-	}
-	members, err := daemonObject(data)
-	if err != nil {
-		return "", nil, err
-	}
-	if len(members) != 1 {
-		return "", nil, errors.New("invalid type: map, expected a map with a single key")
-	}
-	for key, body := range members {
-		return key, body, nil
-	}
-	panic("unreachable")
-}
-
-// daemonDecodeStruct decodes a JSON object into the struct v points to, as
-// serde's derive does: every member through daemonDecodeValue, a missing
-// member refused unless its field is a pointer, omitempty or tagged
-// serde:"default", and with deny any member that is not a field (or one of
-// extra) refused.
-func daemonDecodeStruct(data []byte, v any, deny bool, extra ...string) error {
-	if data == nil {
-		return errors.New("invalid type: unit value, expected a struct")
-	}
-	members, err := daemonObject(data)
-	if err != nil {
-		return err
-	}
-	target := reflect.ValueOf(v).Elem()
-	structType := target.Type()
-	known := make(map[string]bool, structType.NumField()+len(extra))
-	for _, name := range extra {
-		known[name] = true
-	}
-	var names []string
-	for i := range structType.NumField() {
-		field := structType.Field(i)
-		tag := field.Tag.Get("json")
-		if tag == "-" || !field.IsExported() {
-			continue
-		}
-		name, options, _ := strings.Cut(tag, ",")
-		if name == "" {
-			name = field.Name
-		}
-		known[name] = true
-		names = append(names, name)
-		raw, present := members[name]
-		if !present {
-			optional := field.Type.Kind() == reflect.Pointer || strings.Contains(","+options+",", ",omitempty,") ||
-				field.Tag.Get("serde") == "default"
-			if !optional {
-				return daemonMissingField(name)
-			}
-			continue
-		}
-		if err := daemonDecodeValue(raw, target.Field(i).Addr().Interface()); err != nil {
-			return fmt.Errorf("field `%s`: %w", name, err)
-		}
-	}
-	if deny {
-		keys := make([]string, 0, len(members))
-		for key := range members {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if !known[key] {
-				quoted := make([]string, len(names))
-				for i, name := range names {
-					quoted[i] = "`" + name + "`"
-				}
-				return fmt.Errorf("unknown field `%s`, expected one of %s", key, strings.Join(quoted, ", "))
-			}
-		}
-	}
-	return nil
-}
-
-// daemonInterfaceDecoders decodes the sealed interfaces that plain
-// encoding/json cannot fill, keyed by interface type. Filled in init so the
-// decoders, which reach this map, take no part in package initialization
-// order.
-var daemonInterfaceDecoders = map[reflect.Type]func([]byte) (any, error){}
-
-func daemonRegister[I any](decode func([]byte) (I, error)) {
-	daemonInterfaceDecoders[reflect.TypeFor[I]()] = func(data []byte) (any, error) {
-		return decode(data)
-	}
+	return wiretypes.DaemonUnknownVariant(name, []string{"Ok", "Err"})
 }
 
 func init() {
-	daemonRegister(core.UnmarshalMachineJSON)
-	daemonRegister(core.UnmarshalQuotaProviderJSON)
-	daemonRegister(core.UnmarshalTargetTemplateJSON)
-	daemonRegister(core.UnmarshalLoginStatus)
-	daemonRegister(core.UnmarshalNotificationDismissal)
-	daemonRegister(core.UnmarshalCompletionHostJSON)
-	daemonRegister(core.UnmarshalProjectDiscoveryRequestJSON)
-	daemonRegister(core.UnmarshalSessionResourceAllocationJSON)
-	daemonRegister(core.UnmarshalRelayCommandJSON)
-	daemonRegister(core.UnmarshalSessionReviewJSON)
-	daemonRegister(core.UnmarshalTurnReviewPhase)
-	daemonRegister(core.UnmarshalResumeRepositorySourcePreflight)
-	daemonRegister(UnmarshalDaemonActionJSON)
-	daemonRegister(UnmarshalDaemonReplyJSON)
-	daemonRegister(UnmarshalSessionLifecycleRequestJSON)
-	daemonRegister(UnmarshalStartupPromptOutcomeJSON)
-	daemonRegister(UnmarshalWebViewerStatusJSON)
-	daemonRegister(UnmarshalWikiSyncOutcomeJSON)
-	daemonRegister(UnmarshalWebViewerAccessJSON)
-	daemonRegister(UnmarshalWebViewerRecoveryJSON)
-	daemonRegister(UnmarshalMachineFindingJSON)
-	daemonRegister(UnmarshalReviewerActionJSON)
-	daemonRegister(UnmarshalReviewerOutcomeJSON)
-	daemonRegister(UnmarshalUiActionJSON)
-	daemonRegister(UnmarshalTerminalInputJSON)
-	daemonRegister(UnmarshalTerminalOutputJSON)
-}
-
-// daemonDecodeValue decodes one JSON value into target (a pointer), routing
-// the sealed interfaces in daemonInterfaceDecoders, and slices and maps of
-// them, through their owners' decoders. Empty data reads as null.
-func daemonDecodeValue(data []byte, target any) error {
-	if len(data) == 0 {
-		data = []byte("null")
-	}
-	pointer := reflect.ValueOf(target)
-	if !daemonNeedsDecoder(pointer.Type().Elem()) {
-		return json.Unmarshal(data, target)
-	}
-	element := pointer.Elem()
-	elementType := element.Type()
-	null := string(data) == "null"
-	if decode, ok := daemonInterfaceDecoders[elementType]; ok {
-		if null {
-			element.Set(reflect.Zero(elementType))
-			return nil
-		}
-		value, err := decode(data)
-		if err != nil {
-			return err
-		}
-		if value == nil {
-			element.Set(reflect.Zero(elementType))
-		} else {
-			element.Set(reflect.ValueOf(value))
-		}
-		return nil
-	}
-	switch elementType.Kind() {
-	case reflect.Slice:
-		if null {
-			element.Set(reflect.Zero(elementType))
-			return nil
-		}
-		var items []json.RawMessage
-		if err := json.Unmarshal(data, &items); err != nil {
-			return err
-		}
-		decoded := reflect.MakeSlice(elementType, len(items), len(items))
-		for i, item := range items {
-			if err := daemonDecodeValue(item, decoded.Index(i).Addr().Interface()); err != nil {
-				return err
-			}
-		}
-		element.Set(decoded)
-		return nil
-	case reflect.Map:
-		if null {
-			element.Set(reflect.Zero(elementType))
-			return nil
-		}
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(data, &members); err != nil {
-			return err
-		}
-		decoded := reflect.MakeMapWithSize(elementType, len(members))
-		for key, member := range members {
-			item := reflect.New(elementType.Elem())
-			if err := daemonDecodeValue(member, item.Interface()); err != nil {
-				return err
-			}
-			decoded.SetMapIndex(reflect.ValueOf(key).Convert(elementType.Key()), item.Elem())
-		}
-		element.Set(decoded)
-		return nil
-	case reflect.Pointer:
-		if null {
-			element.Set(reflect.Zero(elementType))
-			return nil
-		}
-		item := reflect.New(elementType.Elem())
-		if err := daemonDecodeValue(data, item.Interface()); err != nil {
-			return err
-		}
-		element.Set(item)
-		return nil
-	default:
-		return json.Unmarshal(data, target)
-	}
-}
-
-// daemonNeedsDecoder reports whether values of t hold a registered sealed
-// interface directly, or through slices, maps or pointers.
-func daemonNeedsDecoder(t reflect.Type) bool {
-	for {
-		if _, ok := daemonInterfaceDecoders[t]; ok {
-			return true
-		}
-		switch t.Kind() {
-		case reflect.Slice, reflect.Map, reflect.Pointer:
-			t = t.Elem()
-		default:
-			return false
-		}
-	}
-}
-
-// daemonDecodeRequired decodes a newtype variant's content, which serde
-// requires to be present.
-func daemonDecodeRequired(body json.RawMessage, content string, target any) error {
-	if body == nil {
-		return daemonMissingField(content)
-	}
-	return daemonDecodeValue(body, target)
-}
-
-// daemonDecodeTuple decodes a JSON array with exactly one element per
-// target, as serde reads a tuple. content names the missing member for an
-// absent body; empty means the body is required data.
-func daemonDecodeTuple(body json.RawMessage, content string, targets ...any) error {
-	if body == nil && content != "" {
-		return daemonMissingField(content)
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(body, &items); err != nil {
-		return err
-	}
-	if items == nil || len(items) != len(targets) {
-		return fmt.Errorf("invalid length %d, expected a tuple of size %d", len(items), len(targets))
-	}
-	for i, target := range targets {
-		if err := daemonDecodeValue(items[i], target); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// daemonStructVariant decodes the content of one struct variant of an
-// adjacently tagged enum into T.
-func daemonStructVariant[T any, I any](body json.RawMessage, content string) (I, error) {
-	var value T
-	var zero I
-	if body == nil {
-		return zero, daemonMissingField(content)
-	}
-	if err := daemonDecodeStruct(body, &value, false); err != nil {
-		return zero, err
-	}
-	return any(value).(I), nil
-}
-
-func daemonMissingField(name string) error {
-	return fmt.Errorf("missing field `%s`", name)
-}
-
-// daemonUnknownVariant is serde's error for a tag no variant has.
-func daemonUnknownVariant(name string, expected []string) error {
-	quoted := make([]string, len(expected))
-	for i, variant := range expected {
-		quoted[i] = "`" + variant + "`"
-	}
-	switch len(quoted) {
-	case 1:
-		return fmt.Errorf("unknown variant `%s`, expected %s", name, quoted[0])
-	case 2:
-		return fmt.Errorf("unknown variant `%s`, expected %s or %s", name, quoted[0], quoted[1])
-	}
-	return fmt.Errorf("unknown variant `%s`, expected one of %s", name, strings.Join(quoted, ", "))
-}
-
-// daemonByteArrayJSON writes bytes as serde writes a Vec<u8>: an array of
-// numbers.
-func daemonByteArrayJSON(bytes []byte) json.RawMessage {
-	numbers := make([]uint16, len(bytes))
-	for i, b := range bytes {
-		numbers[i] = uint16(b)
-	}
-	encoded, _ := json.Marshal(numbers)
-	return encoded
-}
-
-// daemonDecodeByteArray reads serde's Vec<u8>: an array of numbers 0-255.
-func daemonDecodeByteArray(data json.RawMessage) ([]byte, error) {
-	var numbers []uint8
-	var raw []json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
-		return nil, fmt.Errorf("invalid type: expected a sequence of bytes")
-	}
-	numbers = make([]uint8, len(raw))
-	for i, item := range raw {
-		if err := json.Unmarshal(item, &numbers[i]); err != nil {
-			return nil, err
-		}
-	}
-	return numbers, nil
+	wiretypes.DaemonRegister(UnmarshalDaemonActionJSON)
+	wiretypes.DaemonRegister(UnmarshalDaemonReplyJSON)
+	wiretypes.DaemonRegister(UnmarshalSessionLifecycleRequestJSON)
+	wiretypes.DaemonRegister(UnmarshalWebViewerStatusJSON)
+	wiretypes.DaemonRegister(UnmarshalWikiSyncOutcomeJSON)
+	wiretypes.DaemonRegister(UnmarshalWebViewerAccessJSON)
+	wiretypes.DaemonRegister(UnmarshalWebViewerRecoveryJSON)
+	wiretypes.DaemonRegister(UnmarshalReviewerActionJSON)
+	wiretypes.DaemonRegister(UnmarshalReviewerOutcomeJSON)
+	wiretypes.DaemonRegister(UnmarshalTerminalInputJSON)
+	wiretypes.DaemonRegister(UnmarshalTerminalOutputJSON)
 }

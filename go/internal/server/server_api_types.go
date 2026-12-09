@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // MailboxEventRequest is an externally produced item waiting in a session's
@@ -396,14 +397,14 @@ const (
 
 // RelayStateOf is the state of a view: a recorded error outranks the
 // connection flag.
-func RelayStateOf(connected bool, viewError *client.ViewError) RelayState {
+func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
 	if viewError != nil {
 		switch viewError.Kind {
-		case client.ViewErrorKindUnreachable:
+		case wiretypes.ViewErrorKindUnreachable:
 			return RelayStateUnreachable
-		case client.ViewErrorKindTargetMissing:
+		case wiretypes.ViewErrorKindTargetMissing:
 			return RelayStateTargetMissing
-		case client.ViewErrorKindProjectionIntegrity:
+		case wiretypes.ViewErrorKindProjectionIntegrity:
 			return RelayStateProjectionIntegrity
 		}
 	}
