@@ -49,13 +49,14 @@ func TestReportReconcileRecoversUnreportedFinishesAndIgnoresParentOptOut(t *test
 	if err != nil || relation == nil || relation.ReportedFinish == nil {
 		t.Fatalf("relation = %#v, %v", relation, err)
 	}
-	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer remote.Shutdown.Close()
-	remote.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{SessionID: "parent-1", Spec: core.NewCommandSpec("true", nil)}})
 	for _, protocol := range []uint32{32, 33, 40, core.RelaySubagentFinishedProtocol, core.RelayFinishFactsProtocol} {
+		remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer remote.Shutdown.Close()
+		remote.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{SessionID: "parent-1", Spec: core.NewCommandSpec("true", nil)}})
+
 		view := continuationTestView("parent-1", false)
 		view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
 		if err := remote.Publisher.Publish(t.Context(), "parent-1", view); err != nil {

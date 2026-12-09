@@ -95,11 +95,20 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 			if err := <-third; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := wait(t.Context(), &env, "one", &blocked, &recovery); err != nil {
-				t.Fatal(err)
+			final := run(blocked, &recovery)
+			select {
+			case err := <-final:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-remote.Requests.Requests.Ready():
+				req, ok, _ := remote.Requests.Requests.TryRecv()
+				t.Fatalf("answered completion resubmitted: %#v (received=%v)", req, ok)
+			case <-time.After(5 * time.Second):
+				t.Fatal("waiting for answered completion timed out")
 			}
-			if _, ok, _ := remote.Requests.Requests.TryRecv(); ok {
-				t.Fatal("answered completion resubmitted")
+			if req, ok, _ := remote.Requests.Requests.TryRecv(); ok {
+				t.Fatalf("answered completion resubmitted: %#v", req)
 			}
 			if err := remote.Shutdown.Shutdown(t.Context()); err != nil {
 				t.Fatal(err)

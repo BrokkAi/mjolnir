@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -42,10 +44,45 @@ func TestSpawnOverAColdCatalogueWaitsForTheBackgroundDiscovery(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	catalog, calls, config, backend := spawnDiscoveryFixture(t)
+	_, calls, config, backend := spawnDiscoveryFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	probe := profilecatalog.CountingProbe(calls)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
+		run := probe(id)
+		return func(ctx context.Context) (core.ProfileConfig, error) {
+			close(entered)
+			select {
+			case <-release:
+				return run(ctx)
+			case <-ctx.Done():
+				return core.ProfileConfig{}, ctx.Err()
+			}
+		}
+	})
+	updated := backend.WithProfileCatalog(catalog)
 	catalog.Sync(&config)
-	result := backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
-	if !strings.Contains(result.Message, "no enabled profile offers") {
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("discovery did not start")
+	}
+	done := make(chan core.SubagentToolResult, 1)
+	go func() {
+		done <- updated.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	}()
+	select {
+	case result := <-done:
+		t.Fatalf("spawn completed before discovery: %#v", result)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	var result core.SubagentToolResult
+	select {
+	case result = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("spawn did not finish")
+	}
+	if !result.IsError || !strings.Contains(result.Message, `no enabled profile offers model "luna"`) || !strings.Contains(result.Message, "parent (parent-model)") {
 		t.Fatalf("result = %#v", result)
 	}
 	if got := calls.Load(); got != 1 {
