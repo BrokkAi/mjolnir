@@ -46,23 +46,6 @@ func movesContains(set map[string]struct{}, id string) bool {
 	return found
 }
 
-// movesRawExec is `rusqlite::Connection::open(database_path())` and one
-// `execute`. The daemon's own writer can be committing a background record
-// (the review host's startup sweep, for example) when the test opens this
-// second connection, so it waits for the write lock like every store
-// connection instead of turning that overlap into SQLITE_BUSY.
-func movesRawExec(t *testing.T, statement string, args ...any) {
-	t.Helper()
-	connection, err := store.OpenConnection(store.DatabasePath())
-	movesMust(t, err)
-	defer connection.Close()
-	if _, err := connection.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
-		movesMust(t, err)
-	}
-	_, err = connection.Exec(statement, args...)
-	movesMust(t, err)
-}
-
 // movesStopped waits at most 30 seconds for work that Rust bounds with
 // `tokio::time::timeout`, and fails the test when the bound passes.
 func movesBounded(t *testing.T, what string, work func(ctx context.Context) error) error {
