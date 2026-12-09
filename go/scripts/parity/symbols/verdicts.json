@@ -3511,7 +3511,7 @@
       ],
       "verdict": "moved",
       "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:168 startRefMonitor",
-      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust dispatch.rs:12-52 and Go probe once, then after each trigger change, and bump the ref-change count when the refs differ or on the first completion seen. Go adds stop/done because it has no drop. A panic inside the probe ends Go's monitor with the monitor warning, where Rust logs the task failure and keeps looping.",
+      "reason": "Re-read on 2026-12-09 at Rust b788a94f9 after the Go body changed again: the probe now runs through probeGitRefs (worker_runtime_unix_dispatch.go:230), which returns a panic as a stopped task, so a panic in the probe logs \"git ref observation task stopped\" and the loop goes on, as Rust's spawn_blocking arm does (dispatch.rs:25,41). The rest is as before: Rust dispatch.rs:12-52 and Go probe once, then after each trigger change, and bump the ref-change count when the refs differ or on the first completion seen. Go adds stop/done because it has no drop.",
       "evidence": {
         "rust_hash": "05132fc97325bfb98fec7db7a4a452348dae4fe3ba2d4f9ae8918f3dbe1b982b",
         "rust_count": 1,
@@ -3519,8 +3519,8 @@
           "file": "go/internal/worker/worker_runtime_unix_dispatch.go",
           "name": "startRefMonitor",
           "owner": "",
-          "hash": "833657c866ccfcf0cdbac434a8644bc21fe4f5e3a7801c6168f8dc261285f2c0",
-          "lines": 55
+          "hash": "aabb73b15a91f907d682130eeab4592ffaf4724c85559c50fc9eeb8f5498f90a",
+          "lines": 59
         }
       }
     },
@@ -6140,8 +6140,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/sessionruntime/session_manager_subagent_queue.go:83 SpawnSubagentQueueObserver and :121 runSubagentQueueObserver",
-      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e); Rust subagent_queue.rs spawn and Go (the task body is runSubagentQueueObserver at :121) connect, read the queue when due, publish on change, wait for a change, and on failure drop the client, clear waiting, bump the ordinary count and back off, with the same warning and debug texts.",
+      "go_location": "go/internal/sessionruntime/session_manager_subagent_queue.go:83 SpawnSubagentQueueObserver and :125 runSubagentQueueObserver",
+      "reason": "Re-read on 2026-12-09 at Rust b788a94f9 after the Go body changed again: the task now counts itself in relayProxyWork (relay_proxy_work.go, Go only) until it ends, which only lets a test wait before removing a worker root and changes nothing the observer does. Rust subagent_queue.rs spawn and Go (the task body is runSubagentQueueObserver at :125) connect, read the queue when due, publish on change, wait for a change, and on failure drop the client, clear waiting, bump the ordinary count and back off, with the same warning and debug texts.",
       "evidence": {
         "rust_hash": "f3632458b4e6e2f434f093bcb91c8f22a1b59f4cc21fa019e5c12ba90ba7f4d2",
         "rust_count": 1,
@@ -6149,8 +6149,8 @@
           "file": "go/internal/sessionruntime/session_manager_subagent_queue.go",
           "name": "SpawnSubagentQueueObserver",
           "owner": "",
-          "hash": "869522220b92363142bb8447253356dc0b25fe8d04822bcd9ad0cab0a509fe79",
-          "lines": 28
+          "hash": "a25bd51e51e232ff52d938332e9e23b9a87b1d79f0b716215346fc2d10a0a6b0",
+          "lines": 32
         }
       }
     },
@@ -6829,7 +6829,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/server/server_api_types.go:982 TranscriptQuery.UnmarshalQuery",
+      "go_location": "go/internal/server/server_api_types.go:988 TranscriptQuery.UnmarshalQuery",
+      "reason": "Re-read on 2026-12-09 at Rust b788a94f9 after ace77e94e changed the Go body (a failed value now names its query member, as axum's rejection does). Rust types.rs:670-709 and Go server_api_types.go:988-1036 both append every `role`, parse each of `finished_only`, `after_seq` and `limit` before refusing a repeat as a duplicate field, ignore any other name, and default `finished_only` to false. Go reads `limit` as a u64 and caps it at the largest int, which is above the transcript ceiling either way.",
       "evidence": {
         "rust_hash": "23d7424fa2d09f65b01513f61bd9b2aa033bb8d16d93cda85759fac12041eb6e",
         "rust_count": 1,
@@ -6837,7 +6838,7 @@
           "file": "go/internal/server/server_api_types.go",
           "name": "UnmarshalQuery",
           "owner": "TranscriptQuery",
-          "hash": "c6aa1ec598e2bac0540d9c1b1fa53a666e9bc9e85ac1357f3127411869cb15c3",
+          "hash": "9bd26eb1328768b11cc5dd181c62f7caf4a05901dbb974d37a1bafce24ef2e0f",
           "lines": 49
         }
       }
@@ -8675,17 +8676,17 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/cli/dashboard_run.go:1072 openDashboardContext",
-      "reason": "Re-read on 2026-12-09 after the Go body changed: the change is the move of the tokio-style primitives to internal/async (deac09a3e) and of the wire types to internal/wiretypes (35f391998); Rust dashboard.rs:1900-2144 and Go seed the dashboard state from the bootstrap in the same order, start the remote worker poller, apply the first runtime state, start after queued notices and UI requests, start the three setting persistences, and build the context with the same feeds.",
+      "go_location": "go/internal/cli/dashboard_run.go:1092 openDashboardContext",
+      "reason": "Re-read on 2026-12-09 at Rust b788a94f9 after 932bd7979 changed the Rust body: open now takes DaemonReports and keeps its two watches as daemon_presence and daemon_build (dashboard.rs:1921-1930, :2101-2102). Go takes the two watches as two arguments (no argument-count lint to satisfy) and stores both (dashboard_run.go, daemonPresence and daemonBuild fields). The rest is unchanged: both seed the dashboard state from the bootstrap in the same order, start the remote worker poller, apply the first runtime state, start after queued notices and UI requests, start the three setting persistences, and build the context with the same feeds.",
       "evidence": {
-        "rust_hash": "e11447b018d505b72b8af192d51a9b4ef2087fa5e4a131084f08ad78efcf867f",
+        "rust_hash": "b9d2f0f419ba703ee9971f96e7856ddadf2fa18f7a129f5f16b29a487237e9b2",
         "rust_count": 1,
         "go": {
           "file": "go/internal/cli/dashboard_run.go",
           "name": "openDashboardContext",
           "owner": "",
-          "hash": "eb305726178fcaffc1e48debd43174d8c54bb7be6d7424f7c08d6c1e2ca56264",
-          "lines": 168
+          "hash": "a1380637b4cfa7362d2e7d3f2e0bad93c78e5defb01a6e10b09ee02d4eceeb08",
+          "lines": 169
         }
       }
     },
