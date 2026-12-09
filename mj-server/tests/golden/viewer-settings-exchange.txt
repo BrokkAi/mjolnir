@@ -166,7 +166,7 @@
                   "advanced"
                 ],
                 "label": "Advanced",
-                "help": "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs.",
+                "help": "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.",
                 "control": "page",
                 "summary": "All off"
               }
@@ -532,7 +532,7 @@
                   "advanced"
                 ],
                 "label": "Advanced",
-                "help": "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs.",
+                "help": "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.",
                 "control": "page",
                 "summary": "All off"
               }
@@ -902,7 +902,7 @@
                   "advanced"
                 ],
                 "label": "Advanced",
-                "help": "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs.",
+                "help": "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.",
                 "control": "page",
                 "summary": "All off"
               }
