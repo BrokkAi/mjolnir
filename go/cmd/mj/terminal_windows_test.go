@@ -66,6 +66,9 @@ func (c *conPtyTerminal) wait(deadline time.Time, expected string, outputEndsFat
 		if done(c.output) {
 			return
 		}
+		if c.chunks == nil && outputEndsFatally {
+			c.t.Fatalf("the console closed before %s; screen:\n%s\noutput: %q", expected, c.output.screen.contents(), c.output.raw)
+		}
 		if !time.Now().Before(deadline) {
 			c.t.Fatalf("mj did not reach %s; screen:\n%s\noutput: %q", expected, c.output.screen.contents(), c.output.raw)
 		}
