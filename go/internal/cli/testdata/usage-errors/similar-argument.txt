@@ -1,0 +1,7 @@
+error: unexpected argument '--jsonx' found
+
+  tip: a similar argument exists: '--json'
+
+Usage: mj sessions --json
+
+For more information, try '--help'.

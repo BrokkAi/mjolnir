@@ -105,7 +105,7 @@ func readKimiManagedProvider(path string) (kimiManagedProviderConfig, error) {
 	}
 	var document map[string]any
 	if _, err := core.DecodeTOML(string(contents), &document); err != nil {
-		return kimiManagedProviderConfig{}, fmt.Errorf("parse Kimi Code configuration %s: %w", path, err)
+		return kimiManagedProviderConfig{}, fmt.Errorf("parse Kimi Code configuration %s: %w", path, core.TOMLDocumentError(string(contents), err))
 	}
 	providers, _ := document["providers"].(map[string]any)
 	provider, ok := providers["managed:kimi-code"].(map[string]any)

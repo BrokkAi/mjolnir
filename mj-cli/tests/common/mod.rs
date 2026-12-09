@@ -37,7 +37,7 @@ pub const DAEMON_OWNER_ENV: &str = "MJ_DAEMON_OWNER_PID";
 #[allow(dead_code)]
 pub struct AgentIsolation {
     pub set: Vec<(&'static str, PathBuf)>,
-    pub remove: [&'static str; 4],
+    pub remove: [&'static str; 9],
 }
 
 #[allow(dead_code)]
@@ -68,7 +68,22 @@ impl AgentIsolation {
                 ("TOKIO_WORKER_THREADS", "2".into()),
                 ("RAYON_NUM_THREADS", "2".into()),
             ],
-            remove: ["MJ_BIFROST_BIN", "KIMI_CODE_HOME", "GROK_HOME", "MUSE_HOME"],
+            // Setup discovers a profile from each harness's home variable
+            // (`HarnessKind::home_env`) and, for a harness with no login of
+            // its own, from its API key (`HarnessKind::api_key_variable`).
+            // The ones not set above are removed, so a host that exports
+            // `DEEPSEEK_API_KEY` does not give every fixture a DSH profile.
+            remove: [
+                "MJ_BIFROST_BIN",
+                "KIMI_CODE_HOME",
+                "GROK_HOME",
+                "MUSE_HOME",
+                "DSH_ACP_DATA_DIR",
+                "MJ_ANTIGRAVITY_HOME",
+                "MINIMAX_DATA_DIR",
+                "DEEPSEEK_API_KEY",
+                "MINIMAX_API_KEY",
+            ],
         }
     }
 

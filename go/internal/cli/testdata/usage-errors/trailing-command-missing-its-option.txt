@@ -1,0 +1,6 @@
+error: the following required arguments were not provided:
+  --exit-dir <EXIT_DIR>
+
+Usage: mj daemon-wait-exit --exit-dir <EXIT_DIR> <COMMAND>...
+
+For more information, try '--help'.
