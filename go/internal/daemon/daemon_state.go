@@ -1290,7 +1290,7 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 	return fmt.Sprintf("startup configuration %s=%s for session %s (%s) failed", key, value, sessionID, described)
 }
 
-func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string, retrying bool) (uint64, bool, error) {
+func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string) (uint64, bool, error) {
 	switch typed := step.(type) {
 	case store.StartupStepInstallHandoff:
 		return 0, false, errors.New("archive startup step was not prepared")
@@ -1312,47 +1312,6 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		return ordinal, true, nil
 	case store.StartupStepConfigure:
 		sessionClient := handle.Client()
-		if retrying {
-			// Reconcile the durable worker result before replaying an uncertain command.
-			type configResult struct {
-				rejection *string
-				done      bool
-			}
-			loadResult := func() (configResult, error) {
-				return blocking(ctx, func() (configResult, error) {
-					rejection, done, err := store.LoadConfigResult(sessionID, commandID)
-					return configResult{rejection: rejection, done: done}, err
-				})
-			}
-			reconcile := func() (configResult, error) {
-				result, err := loadResult()
-				if err != nil || result.done {
-					return result, err
-				}
-				if err := sessionClient.SyncNow(ctx); err != nil {
-					return configResult{}, err
-				}
-				return loadResult()
-			}
-			result, err := reconcile()
-			if err != nil {
-				if typed.Optional && ctx.Err() == nil {
-					slog.Warn("optional startup configuration reconciliation did not settle", "key", typed.Key, "value", typed.Value, "error", err)
-					return 0, false, nil
-				}
-				return 0, false, err
-			}
-			if result.done {
-				if result.rejection == nil {
-					return 0, false, nil
-				}
-				if typed.Optional {
-					slog.Warn("optional startup configuration was rejected", "key", typed.Key, "value", typed.Value, "error", *result.rejection)
-					return 0, false, nil
-				}
-				return 0, false, &startupRejected{Value: fmt.Sprintf("%s: %s", r.startupConfigurationContext(sessionID, typed.Key, typed.Value), *result.rejection)}
-			}
-		}
 		ordinal, accepted, err := configureStartup(ctx, &sessionClient, commandID, typed.Key, typed.Value, typed.Optional)
 		if err != nil {
 			return 0, false, fmt.Errorf("%s: %w", r.startupConfigurationContext(sessionID, typed.Key, typed.Value), err)
@@ -2056,7 +2015,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		case unsupportedImage:
 			outcomeErr = &errorContext{message: "the destination harness does not support image prompts", cause: client.Refused{}}
 		default:
-			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, step.Phase == "delivering")
+			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID)
 			if outcomeErr != nil && cancel.Err() != nil {
 				outcomeErr = errors.New("the daemon stopped before startup delivery settled")
 			}

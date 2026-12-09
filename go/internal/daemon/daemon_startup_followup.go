@@ -181,16 +181,12 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	// The step's stable command id makes a retry after a daemon restart a
 	// duplicate the worker answers with the original acceptance.
 	ordinal, err := handle.SetConfigWithID(ctx, commandID, key, value)
-	var unconfirmed client.DeliveryUnconfirmed
 	switch {
 	case err == nil:
 		return ordinal, true, nil
 	case optional:
-		slog.Warn("optional startup configuration did not settle", "key", key, "value", value, "error", err)
+		slog.Warn("optional startup configuration was rejected", "key", key, "value", value, "error", err)
 		return 0, false, nil
-	case errors.As(err, &unconfirmed):
-		// A lost acknowledgement for a required setting is uncertain; retain the step for retry under its original ID.
-		return 0, false, err
 	default:
 		return 0, false, &startupRejected{Value: errorChainText(err)}
 	}
