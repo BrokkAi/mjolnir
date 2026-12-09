@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -29,20 +31,58 @@ func holdChildStartFixture(t *testing.T) string {
 func sendInputFixture(ctx context.Context, backend *ApiBackend, message string) core.SubagentToolResult {
 	return backend.executeSubagentToolPrepared(ctx, "parent-1", core.SubagentToolRequest{RequestID: "request", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionSendInput{ChildSessionID: "child-1", Message: message}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 }
+
+// Observe a second pending check inside the delivery loop. The first check is
+// before routing; the next two prove the loop has already waited once.
+type observedStartupExports struct {
+	*parkingTestExports
+	calls   atomic.Int32
+	waiting chan struct{}
+	release chan struct{}
+}
+
+func (e *observedStartupExports) StartupStatus(ctx context.Context, id string) (sessionruntime.StartStatus, error) {
+	status, err := e.parkingTestExports.StartupStatus(ctx, id)
+	if err == nil {
+		if _, pending := status.(sessionruntime.StartStatusPending); pending && e.calls.Add(1) == 3 {
+			close(e.waiting)
+			select {
+			case <-e.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return status, err
+}
+func observePendingStartup(t *testing.T, backend *ApiBackend, exports *parkingTestExports) *observedStartupExports {
+	t.Helper()
+	observed := &observedStartupExports{parkingTestExports: exports, waiting: make(chan struct{}), release: make(chan struct{})}
+	backend.exports = observed
+	return observed
+}
+func waitForPendingStartup(t *testing.T, observed *observedStartupExports, done <-chan core.SubagentToolResult) {
+	t.Helper()
+	select {
+	case <-observed.waiting:
+	case answer := <-done:
+		t.Fatalf("input finished before pending startup wait: %#v", answer)
+	case <-time.After(5 * time.Second):
+		t.Fatal("input did not reach pending startup wait")
+	}
+}
 func TestQueuedInputWaitsForInitialPromptWithALegacyWorker(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
 	storeParentAndChild(t, "child-1")
-	backend, delivered := parkedScriptedBackend(newParkingTestExports(core.SessionStateRunning, nil, false), "child-1")
+	exports := newParkingTestExports(core.SessionStateRunning, nil, false)
+	backend, delivered := parkedScriptedBackend(exports, "child-1")
 	startup := holdChildStartFixture(t)
 	done := make(chan core.SubagentToolResult, 1)
+	observed := observePendingStartup(t, backend, exports)
 	go func() { done <- sendInputFixture(t.Context(), backend, "follow-up") }()
-	select {
-	case answer := <-done:
-		t.Fatalf("input finished before startup: %#v", answer)
-	case <-time.After(50 * time.Millisecond):
-	}
+	waitForPendingStartup(t, observed, done)
 	if _, ok, _ := delivered.submitted.TryRecv(); ok {
 		t.Fatal("prompt delivered before startup")
 	}
@@ -51,6 +91,7 @@ func TestQueuedInputWaitsForInitialPromptWithALegacyWorker(t *testing.T) {
 			t.Fatalf("startup wait held admission: %v", label)
 		}
 	}
+	close(observed.release)
 	handle, err := backend.sessions.Session(t.Context(), "child-1")
 	if err != nil {
 		t.Fatal(err)
@@ -114,12 +155,10 @@ func TestQueuedInputReportsStartupFailureAndNeverDeliversAfterClose(t *testing.T
 		backend, delivered := parkedScriptedBackend(exports, "child-1")
 		startup := holdChildStartFixture(t)
 		done := make(chan core.SubagentToolResult, 1)
+		observed := observePendingStartup(t, backend, exports)
 		go func() { done <- sendInputFixture(t.Context(), backend, "must not run") }()
-		select {
-		case answer := <-done:
-			t.Fatalf("input finished before startup: %#v", answer)
-		case <-time.After(25 * time.Millisecond):
-		}
+		waitForPendingStartup(t, observed, done)
+		close(observed.release)
 		if closed {
 			exports.setChildState(core.SessionStateStopped)
 		} else if err := store.FailStartupGroup("child-1", startup, "provider login refused"); err != nil {

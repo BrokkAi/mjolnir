@@ -1,12 +1,25 @@
 package daemon
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// Gate the first candidate while DrawAndReserve holds the telemetry lock.
+type gatedQuotaCandidate struct {
+	candidate        *accounts.ScheduledCandidate
+	once             *sync.Once
+	entered, release chan struct{}
+}
+
+func (c gatedQuotaCandidate) AsScheduledCandidate() *accounts.ScheduledCandidate {
+	c.once.Do(func() { close(c.entered); <-c.release })
+	return c.candidate
+}
 
 func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *testing.T) {
 	store := accounts.NewQuotaTelemetryStore()
@@ -22,22 +35,41 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 		err         error
 	}
 	firstReady := make(chan result, 1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var gate sync.Once
 	go func() {
-		candidates := []*accounts.ScheduledCandidate{candidate("nearly-empty", 3)}
+		candidates := []gatedQuotaCandidate{{candidate: candidate("nearly-empty", 3), once: &gate, entered: entered, release: release}}
 		reservation, err := accounts.DrawAndReserve(store, &candidates, accounts.PlacementTopLevel, &category, nil, accounts.PowerRankingSnapshotBaseline(), now)
 		firstReady <- result{reservation: reservation, err: err}
 	}()
-	first := <-firstReady
-	if first.err != nil || first.reservation == nil {
-		t.Fatalf("first reservation: %v", first.err)
-	}
+	<-entered // The first draw is inside the store's critical section.
 	secondReady := make(chan result, 1)
+	secondStarted := make(chan struct{})
 	go func() {
 		candidates := []*accounts.ScheduledCandidate{candidate("nearly-empty", 3), candidate("peer", 80)}
+		close(secondStarted)
 		reservation, err := accounts.DrawAndReserve(store, &candidates, accounts.PlacementTopLevel, &category, nil, accounts.PowerRankingSnapshotBaseline(), now)
-		secondReady <- result{reservation: reservation, pick: candidates[0].ProfileID, err: err}
+		var pick string
+		if len(candidates) > 0 {
+			pick = candidates[0].ProfileID
+		}
+		secondReady <- result{reservation: reservation, pick: pick, err: err}
 	}()
+	<-secondStarted
+	select {
+	case second := <-secondReady:
+		t.Fatalf("second draw finished while first held the lock: %#v", second)
+	default:
+	}
+	close(release)
+	first := <-firstReady
 	second := <-secondReady
+	if first.err != nil || first.reservation == nil {
+		if second.reservation != nil {
+			second.reservation.Release()
+		}
+		t.Fatalf("first reservation: %v", first.err)
+	}
 	if second.err != nil || second.reservation == nil {
 		first.reservation.Release()
 		t.Fatalf("second reservation: %v", second.err)

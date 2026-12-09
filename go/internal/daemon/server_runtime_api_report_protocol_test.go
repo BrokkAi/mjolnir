@@ -55,7 +55,7 @@ func TestReportReconcileRecoversUnreportedFinishesAndIgnoresParentOptOut(t *test
 	}
 	defer remote.Shutdown.Close()
 	remote.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{SessionID: "parent-1", Spec: core.NewCommandSpec("true", nil)}})
-	for _, protocol := range []uint32{32, 33, 40, core.RelaySubagentFinishedProtocol} {
+	for _, protocol := range []uint32{32, 33, 40, core.RelaySubagentFinishedProtocol, core.RelayFinishFactsProtocol} {
 		view := continuationTestView("parent-1", false)
 		view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
 		if err := remote.Publisher.Publish(t.Context(), "parent-1", view); err != nil {
