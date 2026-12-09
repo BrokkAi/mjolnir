@@ -655,11 +655,47 @@ func parseHookPid(body []byte) (int, bool) {
 	return pid, err == nil && pid > 0
 }
 
-// hookedProcess is the process paused at a test hook: a receiver in its own
-// ssh session, or the migration itself. It is killed when the test ends,
-// before the storage it works in is removed, unless the test killed it.
+// processStart names one run of a process: the time it started, in the
+// kernel's clock ticks on Linux and as `ps` prints it elsewhere. A pid the
+// system hands to a different process later has a different one.
+func processStart(pid int) (string, error) {
+	if runtime.GOOS == "linux" {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			return "", err
+		}
+		// The fields after the parenthesised command name; the start time is
+		// the 22nd field of the line, the 20th after the name.
+		text := string(stat)
+		end := strings.LastIndexByte(text, ')')
+		if end < 0 {
+			return "", fmt.Errorf("unreadable /proc/%d/stat", pid)
+		}
+		fields := strings.Fields(text[end+1:])
+		if len(fields) < 20 {
+			return "", fmt.Errorf("short /proc/%d/stat", pid)
+		}
+		return fields[19], nil
+	}
+	output, err := core.RunWithInput(exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)), nil)
+	if err != nil {
+		return "", err
+	}
+	if !output.Status.Success() || strings.TrimSpace(string(output.Stdout)) == "" {
+		return "", fmt.Errorf("process %d is gone", pid)
+	}
+	return strings.TrimSpace(string(output.Stdout)), nil
+}
+
+// hookedProcess is a process paused at a test hook: a receiver in its own ssh
+// session, which no fixture owns, or the migration itself, which its group
+// does.
 type hookedProcess struct {
-	pid    int
+	pid int
+	// start identifies the process the marker named, so that a cleanup run
+	// after the pid was recycled can never signal another process. Empty for
+	// the migration, whose group owns its cleanup.
+	start  string
 	killed bool
 }
 
@@ -672,10 +708,14 @@ func (h *hookedProcess) kill(t testing.TB) {
 	h.killed = true
 }
 
-// reap is the cleanup of a test that failed with the process still paused: the
-// hook holds it for up to two minutes, in a session no fixture owns.
+// reap is the cleanup of a test that failed with a receiver still paused: the
+// hook holds it for up to two minutes. It signals the process only while it is
+// still the one the hook named.
 func (h *hookedProcess) reap(t testing.TB) {
-	if h.killed || !processExists(uint32(h.pid)) {
+	if h.killed || h.start == "" {
+		return
+	}
+	if start, err := processStart(h.pid); err != nil || start != h.start || !processExists(uint32(h.pid)) {
 		return
 	}
 	if err := syscall.Kill(h.pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -683,7 +723,10 @@ func (h *hookedProcess) reap(t testing.TB) {
 		return
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for processExists(uint32(h.pid)) {
+	for {
+		if start, err := processStart(h.pid); err != nil || start != h.start || !processExists(uint32(h.pid)) {
+			return
+		}
 		if !time.Now().Before(deadline) {
 			t.Errorf("the process paused at a hook (%d) did not exit", h.pid)
 			return
@@ -693,9 +736,10 @@ func (h *hookedProcess) reap(t testing.TB) {
 }
 
 // waitForHook waits until the hook's marker holds its complete record while
-// migration runs, failing with the log of a migration that exits first. The
-// process it names is reaped when the test ends, however it ends; the cleanup
-// runs before those of the fixture storage registered earlier.
+// migration runs, failing with the log of a migration that exits first. A
+// receiver it names is reaped when the test ends, however it ends; the cleanup
+// runs before those of the fixture storage registered earlier. The migration
+// itself is not: its process group is.
 func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeout string) *hookedProcess {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
@@ -703,6 +747,14 @@ func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeo
 		if body, err := os.ReadFile(marker); err == nil {
 			if pid, complete := parseHookPid(body); complete {
 				hooked := &hookedProcess{pid: pid}
+				if pid == int(migration.id()) {
+					return hooked
+				}
+				start, err := processStart(pid)
+				if err != nil {
+					t.Fatalf("identify the process paused at the hook (%d): %v", pid, err)
+				}
+				hooked.start = start
 				t.Cleanup(func() { hooked.reap(t) })
 				return hooked
 			}
