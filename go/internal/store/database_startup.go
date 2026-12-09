@@ -847,8 +847,27 @@ func (v StartupStepPreparedHandoff) MarshalJSON() ([]byte, error) {
 }
 
 func (v StartupStepPrompt) MarshalJSON() ([]byte, error) {
-	type plain StartupStepPrompt
-	return startupStepJSON("Prompt", plain(v))
+	// Prompt is Rust's Option<Vec<ContentBlock>>: nil encodes as null while a
+	// non-nil empty slice encodes as []. core.SerdeJSON turns plain nil slices
+	// into [], so marshal Prompt through a pointer to preserve None vs Some([]).
+	var prompt *[]acpschema.ContentBlock
+	if v.Prompt != nil {
+		blocks := v.Prompt
+		prompt = &blocks
+	}
+	return startupStepJSON("Prompt", struct {
+		Text            string                    `json:"text"`
+		Prompt          *[]acpschema.ContentBlock `json:"prompt"`
+		EncodedDraft    *string                   `json:"encoded_draft"`
+		MoveOperationID *string                   `json:"move_operation_id"`
+		InheritedDraft  *string                   `json:"inherited_draft"`
+	}{
+		Text:            v.Text,
+		Prompt:          prompt,
+		EncodedDraft:    v.EncodedDraft,
+		MoveOperationID: v.MoveOperationID,
+		InheritedDraft:  v.InheritedDraft,
+	})
 }
 
 func (v StartupStepConfigure) MarshalJSON() ([]byte, error) {

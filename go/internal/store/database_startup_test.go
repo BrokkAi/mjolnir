@@ -4,10 +4,14 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -108,5 +112,39 @@ func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
 	}
 	if remaining := startupTestRemaining(t); !slices.Equal(remaining, []string{"startup-legacy-failed", "startup-latest-done"}) {
 		t.Fatalf("a session's latest API group keeps its status until its client dismisses it; older settled groups are never read again: %v", remaining)
+	}
+}
+
+func TestStartupStepPromptPreservesNilPromptAsNull(t *testing.T) {
+	nilPromptJSON, err := json.Marshal(StartupStepPrompt{Text: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(nilPromptJSON), `"prompt":null`) {
+		t.Fatalf("nil StartupStepPrompt.Prompt must encode as null, got %s", nilPromptJSON)
+	}
+	decodedNil, err := UnmarshalStartupStep(nilPromptJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptNil, ok := decodedNil.(StartupStepPrompt)
+	if !ok || promptNil.Text != "first" || promptNil.Prompt != nil {
+		t.Fatalf("round-trip nil Prompt = %#v, want Prompt == nil", decodedNil)
+	}
+
+	emptyPromptJSON, err := json.Marshal(StartupStepPrompt{Text: "second", Prompt: []acpschema.ContentBlock{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(emptyPromptJSON), `"prompt":[]`) {
+		t.Fatalf("non-nil empty StartupStepPrompt.Prompt must encode as [], got %s", emptyPromptJSON)
+	}
+	decodedEmpty, err := UnmarshalStartupStep(emptyPromptJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptEmpty, ok := decodedEmpty.(StartupStepPrompt)
+	if !ok || promptEmpty.Text != "second" || promptEmpty.Prompt == nil || len(promptEmpty.Prompt) != 0 {
+		t.Fatalf("round-trip empty Prompt = %#v, want non-nil empty Prompt", decodedEmpty)
 	}
 }
