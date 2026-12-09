@@ -136,6 +136,17 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     absent("No live sessions")
     record("resume-empty", "click Open; click Cancel", "the empty resume dialog closes cleanly")
 
+    # Wait for local target availability probes (Podman/Docker) to finish
+    # before opening the wizard so it starts on its settled initial step
+    # rather than auto-advancing mid-click.
+    lab.wait_snapshot(
+        lambda value: bool(value.get("targets"))
+        and all(
+            (target.get("availability") or {}).get("status") != "unknown"
+            for target in value.get("targets", [])
+        ),
+        "target availability probed",
+    )
     before = {row["id"] for row in lab.snapshot()["sessions"]}
     # The header button is the first "Create" on screen; later matches are
     # the empty-state and splash texts, which take no click. With a single
@@ -143,23 +154,26 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     # available) or jumps straight to 1/1 local project (single bare target,
     # skipping both target and review).
     click("Create", last=False)
-    tmux.wait_until(
-        lambda: "New session · 1/3 target" in tmux.capture()
-        or "local project" in tmux.capture(),
+    wizard = tmux.wait_for_any(
+        ("New session · 1/3 target", "local project"),
         "new session wizard opened",
     )
     steps: list[str] = []
-    if "New session · 1/3 target" in tmux.capture():
-        steps.append("target")
-        click("  Next  ")
+    if "New session · 1/3 target" in wizard:
+        time.sleep(0.3 * TIMEOUT_SCALE)
+        settled = tmux.capture()
+        if "New session · 1/3 target" in settled:
+            steps.append("target")
+            x, y = locate_text(settled, "  Next  ", last=True)
+            tmux.mouse_click(x + max(1, len("  Next  ") // 2), y)
         tmux.wait_for("local project")
     steps.append("local project")
     name(str(lab.project))
-    tmux.wait_until(
-        lambda: "  Next  " in tmux.capture() or "  Create  " in tmux.capture(),
+    submit_screen = tmux.wait_for_any(
+        ("  Next  ", "  Create  "),
         "local project submit control",
     )
-    if "  Next  " in tmux.capture():
+    if "  Next  " in submit_screen:
         steps.append("review")
         click("  Next  ")
         tmux.wait_for("review")
