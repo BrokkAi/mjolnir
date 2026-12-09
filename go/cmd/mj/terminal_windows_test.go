@@ -9,15 +9,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/xpty"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -153,31 +156,49 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 	t.Cleanup(started.kill)
 
 	// ConPTY reads block, and reach end of file only once the pseudo console
-	// closes, so a goroutine forwards what it reads until then.
+	// closes, so a goroutine forwards what it reads until then. Closing the
+	// console can wait for its output to drain, so teardown first tells the
+	// forwarder to keep reading and discard: it never blocks on a send while
+	// Close runs, and exits when the read fails with a closed pipe.
 	chunks := make(chan []byte)
-	forwarded := make(chan error, 1)
+	draining := make(chan struct{})
+	// forwarded closes when the forwarder exits; forwardErr is then final.
+	forwarded := make(chan struct{})
+	var forwardErr error
 	go func() {
+		defer close(forwarded)
+		defer close(chunks)
 		buffer := make([]byte, 4096)
 		for {
 			n, err := pty.Read(buffer)
 			if n > 0 {
-				chunks <- append([]byte(nil), buffer[:n]...)
+				select {
+				case chunks <- append([]byte(nil), buffer[:n]...):
+				case <-draining:
+				}
 			}
 			if err != nil {
-				close(chunks)
-				if err == io.EOF {
+				if isConsoleClosed(err) {
 					err = nil
 				}
-				forwarded <- err
+				forwardErr = err
 				return
 			}
 		}
 	}()
-	// Drain after the test stops reading, so the forwarder never blocks on a send.
+	var closeOnce sync.Once
+	var closeErr error
+	// closeConsole closes the console once, after the forwarder is told to drain.
+	closeConsole := func() error {
+		closeOnce.Do(func() {
+			close(draining)
+			closeErr = pty.Close()
+		})
+		return closeErr
+	}
 	t.Cleanup(func() {
-		_ = pty.Close()
-		for range chunks {
-		}
+		_ = closeConsole()
+		<-forwarded
 	})
 	terminal := &conPtyTerminal{t: t, output: newPtyOutput(), chunks: chunks, writer: pty}
 
@@ -207,12 +228,19 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 		return shows(output, reattachMessage)
 	})
 	// Close the console so the forwarder sees end of file.
-	if err := pty.Close(); err != nil {
+	if err := closeConsole(); err != nil {
 		t.Fatal(err)
 	}
-	for range chunks {
+	<-forwarded
+	if forwardErr != nil {
+		t.Fatalf("read the console: %v", forwardErr)
 	}
-	if err := <-forwarded; err != nil {
-		t.Fatalf("read the console: %v", err)
-	}
+}
+
+// isConsoleClosed is whether a read failed because the pseudo console closed:
+// ReadFile reports a closed ConPTY pipe as a broken pipe or end of file, and
+// a closed handle as os.ErrClosed, not only io.EOF.
+func isConsoleClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_HANDLE_EOF)
 }

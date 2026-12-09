@@ -52,6 +52,25 @@ func requireIgnoredTests(t *testing.T, reason string) {
 	}
 }
 
+// isolateImportStore points this process, and the `mj import` child that
+// inherits its environment, at configuration and data directories this test
+// owns, so saving the fixture's config and state can never overwrite the
+// host's own. The imported archive lives in the data directory.
+func isolateImportStore(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
+	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+	// The rest of a session's identity would redirect or taint the fixture's
+	// store; t.Setenv restores each when the test ends.
+	for _, name := range []string{"MJ_INSTANCE", "MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_NO_SPLASH"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func requiredPath(t testing.TB, name string) string {
 	t.Helper()
 	value, ok := os.LookupEnv(name)
@@ -166,13 +185,27 @@ func importAndResume(ctx context.Context, t *testing.T, importCommand *exec.Cmd,
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The resumed session holds a worker: an assertion that fails inside the
+	// exercise must not leave it running.
+	suspended := false
+	suspend := func() error {
+		admission, err := sessionAdmission(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		return controllerState.SuspendSession(ctx, admission, sessionID)
+	}
+	t.Cleanup(func() {
+		if !suspended {
+			if err := suspend(); err != nil {
+				t.Errorf("suspend the resumed session after a failure: %v", err)
+			}
+		}
+	})
 	spec := exercise(archive.Manifest.Session.NativeSessionID, canonical.EventFrontier)
 	exerciseResumedSession(ctx, t, &controllerState, sessionID, &materialized, spec)
-	admission, err := sessionAdmission(ctx, sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := controllerState.SuspendSession(ctx, admission, sessionID); err != nil {
+	suspended = true
+	if err := suspend(); err != nil {
 		t.Fatal(err)
 	}
 	finalState, err := store.LoadState()
@@ -210,6 +243,7 @@ func TestImportedClaudeSessionResumesNatively(t *testing.T) {
 	claude.Env = append(os.Environ(), "CLAUDE_CONFIG_DIR="+claudeHome)
 	runChecked(t, claude)
 
+	isolateImportStore(t)
 	config := importE2EConfig(image, "claude-e2e", core.NewHarnessProfile(core.HarnessKindClaude, claudeHome), map[string]core.ProjectBundle{})
 	config.Bundles["scratch"] = githubBundle("scratch", repository)
 	if err := config.Save(); err != nil {
@@ -245,6 +279,7 @@ func importHarness(t *testing.T, kind core.HarnessKind, name, homeEnv, sessionEn
 	image := requiredEnv(t, "MJ_IMPORT_E2E_IMAGE")
 	profileID := name + "-e2e"
 	bundleID := name + "-source"
+	isolateImportStore(t)
 	config := importE2EConfig(image, profileID, core.NewHarnessProfile(kind, home), map[string]core.ProjectBundle{bundleID: githubBundle(bundleID, repository)})
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
@@ -319,6 +354,9 @@ func exerciseResumedSession(ctx context.Context, t *testing.T, c *controller.Con
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rust drops the connection when this function returns, whether it
+	// passed or failed; the resumed session is suspended only after that.
+	defer relay.Close()
 	snapshot, err := relay.Sync(ctx)
 	if err != nil {
 		t.Fatal(err)
