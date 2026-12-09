@@ -80,7 +80,7 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
 }
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {} });
 });
 afterEach(() => {
   cleanup();
@@ -589,6 +589,27 @@ describe('Decisions tab', () => {
       expect(screen.getByRole('button', { name: '‹ Previous' })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
       expect(screen.getByText('4 / 4')).toBeInTheDocument();
+    } finally { restore(); }
+  });
+
+  it('keeps the selected decision active after Open Session and Back', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const first = render(<AppShell><NotificationsView /></AppShell>);
+      // All three cards are in view; select the second by touching it.
+      fireEvent.click(document.querySelector('[data-decision-id="d2"] article')!);
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+
+      first.unmount(); // Open Session replaces the view; Back mounts it again.
+      render(<AppShell><NotificationsView /></AppShell>);
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
     } finally { restore(); }
   });
 });

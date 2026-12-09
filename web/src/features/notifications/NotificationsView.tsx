@@ -170,7 +170,8 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const mounted = useRef(true);
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
-  const [activeDecisionId, setActiveDecisionId] = useState<string | null>(null);
+  const activeDecisionId = useUiStore(state => state.activeDecisionId);
+  const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
   useRememberedScroll(rootRef, tab, navRef);
 
   useEffect(() => {

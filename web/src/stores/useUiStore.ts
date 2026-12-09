@@ -224,6 +224,9 @@ interface UiState {
   /** Priority view state that survives opening a session and coming Back. */
   priorityTab: PriorityTab;
   setPriorityTab: (tab: PriorityTab) => void;
+  /** The decision Previous and Next step from; it survives Open Session and Back. */
+  activeDecisionId: string | null;
+  setActiveDecisionId: (id: string | null) => void;
   /** Decision Card interaction state by decision id; it survives Open Session and Back. */
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
@@ -280,6 +283,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   priorityTab: 'activity',
   setPriorityTab: priorityTab => set({ priorityTab }),
+  activeDecisionId: null,
+  setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
   decisionDrafts: {},
   setDecisionDraft: (decisionId, patch) =>
     set(state => ({

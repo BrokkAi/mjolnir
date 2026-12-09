@@ -812,11 +812,13 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	}
 	// The message shown stays when the same session's card was republished
 	// with it still in the stack; a different card starts afresh.
-	// A new card in the same tab is read from its start; a change of tab
-	// leaves each tab where it was.
+	// A new card in the same tab is read from its start, if the window was
+	// reading the card it replaces; the window never moves for a card the
+	// person is not at. A change of tab leaves each tab where it was.
 	tab := d.notifications.priority.tab
-	if d.notifications.syncedTab == tab {
-		d.notifications.priority.current().reveal = true
+	if anchor := d.notifications.priority.current().anchor; d.notifications.syncedTab == tab &&
+		entry != nil && anchor != nil && anchor.key == entry.key() {
+		anchor.offset = 0
 	}
 	d.notifications.syncedTab = tab
 	kept := false

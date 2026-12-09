@@ -273,15 +273,18 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 	type group struct {
 		sessionID string
 		unskipped bool
-		recency   uint64
-		cards     []NotificationEntry
+		// skipRank is, for a group with every card skipped, how long ago its
+		// earliest skipped card was deferred: the order of deferral.
+		skipRank int
+		recency  uint64
+		cards    []NotificationEntry
 	}
 	var groups []*group
 	byID := map[string]*group{}
 	for _, entry := range entries {
 		g := byID[entry.sessionID]
 		if g == nil {
-			g = &group{sessionID: entry.sessionID}
+			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry)}
 			byID[entry.sessionID] = g
 			groups = append(groups, g)
 		}
@@ -294,11 +297,13 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 		g.recency = max(g.recency, entry.recency)
 	}
 	slices.SortStableFunc(groups, func(a, b *group) int {
-		return cmp.Or(
-			cmp.Compare(combinedFlag(!a.unskipped), combinedFlag(!b.unskipped)),
-			cmp.Compare(b.recency, a.recency),
-			strings.Compare(a.sessionID, b.sessionID),
-		)
+		order := cmp.Compare(combinedFlag(!a.unskipped), combinedFlag(!b.unskipped))
+		if order == 0 && !a.unskipped {
+			// Every group was deferred: the one deferred longest ago is next,
+			// so skipping always moves on.
+			order = cmp.Compare(a.skipRank, b.skipRank)
+		}
+		return cmp.Or(order, cmp.Compare(b.recency, a.recency), strings.Compare(a.sessionID, b.sessionID))
 	})
 	ordered := make([]NotificationEntry, 0, len(entries))
 	for _, g := range groups {

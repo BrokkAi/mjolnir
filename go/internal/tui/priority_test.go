@@ -1534,6 +1534,84 @@ func TestTheWindowHoldsItsCardWhenTheStreamAboveChangesHeight(t *testing.T) {
 	}
 }
 
+// When the decision the keyboard is on resolves while the person is reading
+// further down, the window stays beside where it was and the keyboard takes
+// the card now there; nothing sends it back to the top.
+func TestAResolvedDecisionLeavesTheWindowBesideWhereItSat(t *testing.T) {
+	cards := func(without string) []core.DecisionCard {
+		all := []core.DecisionCard{
+			decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35),
+			decisionAt("dec_3", "q1", 30), decisionAt("dec_4", "q2", 25), decisionAt("dec_5", "i1", 20),
+		}
+		return slices.DeleteFunc(all, func(card core.DecisionCard) bool { return card.DecisionID == without })
+	}
+	for _, check := range []struct {
+		name   string
+		anchor bool
+	}{
+		{"the active card was in view", false},
+		{"the resolved card was the one at the top of the window", true},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			dashboard := priorityDashboard()
+			dashboard.SetDecisionCards(cards(""))
+			dashboard.SetPriorityTab(PriorityTabDecisions)
+			dashboard.ShowPriority()
+			dashboard.focus = FocusNotifications
+			terminal := newRatatuiTestTerminal(100, 40)
+			chats := map[string]*chat.ActiveChat{}
+			state := dashboard.notifications.priority.current()
+			if check.anchor {
+				terminal.drawPriority(dashboard, chats)
+				state.anchor = &priorityScrollAnchor{key: priorityCardKey{sessionID: "q1", decisionID: "dec_3"}}
+			} else {
+				dashboard.focusPriorityCard(priorityCardKey{sessionID: "q1", decisionID: "dec_3"})
+				state.reveal = true
+			}
+			lines := terminal.drawPriority(dashboard, chats)
+			if !anyLineContains(lines, "Newest question") || anyLineContains(lines, "Decider d1 ·") {
+				t.Fatalf("the window is not at the third card:\n%s", strings.Join(lines, "\n"))
+			}
+			if head := entryIDs(dashboard)[0]; head != "dec_3" && check.anchor == false {
+				t.Fatalf("active %q", head)
+			}
+			before := state.scroll
+			if before == 0 {
+				t.Fatal("the window did not leave the head of the stream")
+			}
+
+			dashboard.SetDecisionCards(cards("dec_3"))
+			lines = terminal.drawPriority(dashboard, chats)
+			// The keyboard takes the topmost card in view: the one that took
+			// the place, or, when the window began in the tail of the card
+			// above it, that card.
+			head := entryIDs(dashboard)[0]
+			if head != "dec_4" && (check.anchor || head != "dec_2") {
+				t.Fatalf("the keyboard is on %q, not a card beside where the resolved one sat", head)
+			}
+			if !anyLineContains(lines, "Older question") || anyLineContains(lines, "Decider d1 ·") || state.scroll == 0 {
+				t.Fatalf("the window went back to the top (scroll %d):\n%s", state.scroll, strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+// Skipping always moves on: with every decision deferred, the one deferred
+// longest ago leads, so repeated Skips alternate rather than sticking.
+func TestSkipAlternatesWhenEveryDecisionGroupIsDeferred(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40), decisionAt("dec_b", "d2", 35)})
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	for _, want := range []string{"dec_a", "dec_b", "dec_a", "dec_b"} {
+		if head := entryIDs(dashboard)[0]; head != want {
+			t.Fatalf("head %q, want %q", head, want)
+		}
+		dashboard.HandleKey(altKey('s'))
+	}
+}
+
 // The counts are made from the same candidates as the deck, so they equal its
 // length for every tab across every kind of card and every way one is
 // hidden.
