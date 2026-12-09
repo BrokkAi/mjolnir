@@ -147,15 +147,19 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         or "local project" in tmux.capture(),
         "new session wizard opened",
     )
+    steps: list[str] = []
     if "New session · 1/3 target" in tmux.capture():
+        steps.append("target")
         click("  Next  ")
         tmux.wait_for("local project")
+    steps.append("local project")
     name(str(lab.project))
     tmux.wait_until(
         lambda: "  Next  " in tmux.capture() or "  Create  " in tmux.capture(),
         "local project submit control",
     )
     if "  Next  " in tmux.capture():
+        steps.append("review")
         click("  Next  ")
         tmux.wait_for("review")
     click("  Create  ")
@@ -172,7 +176,11 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         raise ScenarioFailure(f"Create produced {len(added)} sessions")
     if added[0]["workspace_id"] != secondary_id:
         raise ScenarioFailure("tab selection did not scope the new session to Mouse secondary")
-    record("wizard-session", "click Create; complete all four wizard steps", "explicit Create opens and completes the full session wizard")
+    record(
+        "wizard-session",
+        f"click Create; complete {' -> '.join(steps)}",
+        "explicit Create opens and completes the session wizard",
+    )
 
     click(" ⋯ ", last=False)
     tmux.wait_for("Rename…")
@@ -242,10 +250,7 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     # does clicking into the composer prove the mouse click itself
     # transfers focus.
     click("Sessions")
-    tmux.wait_until(
-        lambda: "Enter send" not in tmux.capture(),
-        "focus moved off the composer to Sessions",
-    )
+    tmux.wait_for("Enter open", "focus moved off the composer to Sessions")
     time.sleep(0.3 * TIMEOUT_SCALE)
     x, y = locate_text(tmux.capture(), COMPOSER_BORDER, last=True)
     tmux.mouse_click(x + 2, y + 1)
