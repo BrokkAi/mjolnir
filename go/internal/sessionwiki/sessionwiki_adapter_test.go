@@ -1449,9 +1449,10 @@ func TestAdaptersCoverEverySupportedHarnessAndNoUnsupportedTool(t *testing.T) {
 // ended is the newest message's timestamp. The record's UpdatedAt moves only
 // on lifecycle changes, so taking ended from it froze a running session's
 // header days behind its conversation. Lifecycle changes that re-index the
-// row without a new message (a restart moves the activity watermark, a
-// rename moves UpdatedAt) must not move ended either; UpdatedAt is only the
-// fallback when no message carries a timestamp.
+// row without a new message (a restart adds a timestamped notice and moves
+// the activity watermark, a rename moves UpdatedAt) must not move ended
+// either; UpdatedAt is only the fallback when no message carries a
+// timestamp.
 func TestEndedFollowsTheNewestMessageAndNotLifecycleChanges(t *testing.T) {
 	TagsTestingLock(t)
 	connection := TagsTestingIsolatedIndex(t)
@@ -1567,22 +1568,31 @@ func TestEndedFollowsTheNewestMessageAndNotLifecycleChanges(t *testing.T) {
 
 	sync("first sync", time.UnixMilli(firstMs), 1)
 
-	// A restart moves the activity watermark and adds no message.
-	saveProjection(firstMs+3_600_000, item(1, firstMs, "first prompt"))
-	sync("after a restart", time.UnixMilli(firstMs), 1)
+	// A restart moves the activity watermark and adds a timestamped
+	// notice, as the projector does, but no conversation message.
+	restartMs := firstMs + 3_600_000
+	restart := &core.TranscriptItem{
+		StableID:        core.SessionRestartItemPrefix + "2",
+		Position:        2,
+		CreatedAtMs:     restartMs,
+		LastChangedAtMs: restartMs,
+		Body:            core.TranscriptBodySystem{Text: core.SessionRestartText},
+	}
+	saveProjection(restartMs, item(1, firstMs, "first prompt"), restart)
+	sync("after a restart", time.UnixMilli(firstMs), 2)
 
 	// A new turn moves ended to its message.
-	saveProjection(secondMs, item(1, firstMs, "first prompt"), item(2, secondMs, "second prompt"))
-	sync("after a new turn", time.UnixMilli(secondMs), 2)
+	saveProjection(secondMs, item(1, firstMs, "first prompt"), restart, item(3, secondMs, "second prompt"))
+	sync("after a new turn", time.UnixMilli(secondMs), 3)
 
 	// A rename moves UpdatedAt (and the change token) and adds no message.
 	renamed := record
 	renamed.UpdatedAt = core.FormatChronoRFC3339(time.UnixMilli(secondMs + 3_600_000))
 	state.Sessions.Insert(sessionID, renamed)
-	sync("after a rename", time.UnixMilli(secondMs), 2)
+	sync("after a rename", time.UnixMilli(secondMs), 3)
 
 	// Messages without a timestamp of their own leave only the fallback.
 	// The watermark passes UpdatedAt so the change token moves.
-	saveProjection(secondMs+7_200_000, item(1, 0, "first prompt"), item(2, 0, "second prompt"))
-	sync("without message timestamps", parse("UpdatedAt", renamed.UpdatedAt), 2)
+	saveProjection(secondMs+7_200_000, item(1, 0, "first prompt"), restart, item(3, 0, "second prompt"))
+	sync("without message timestamps", parse("UpdatedAt", renamed.UpdatedAt), 3)
 }

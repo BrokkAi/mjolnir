@@ -346,6 +346,7 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 		index.observeBoundary(item.StableID, item.Position)
 		var role brokksessionwiki.Role
 		var text string
+		var notice bool
 		switch body := item.Body.(type) {
 		case core.CanonicalTranscriptBodyUser:
 			role, text = userMessage(body.Content)
@@ -365,7 +366,7 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 			// events; reuse the flatteners every other surface uses.
 			materialized := transcript.MaterializedTranscriptItemFromCanonical(item)
 			role = brokksessionwiki.RoleAssistant
-			if _, system := item.Body.(core.CanonicalTranscriptBodySystem); system {
+			if _, notice = item.Body.(core.CanonicalTranscriptBodySystem); notice {
 				// Failure and recovery notices are not dialogue.
 				role = brokksessionwiki.RoleTool
 			}
@@ -373,7 +374,7 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 		default:
 			panic(fmt.Sprintf("unknown canonical transcript body %T", item.Body))
 		}
-		index.plain(item.Position, item.CreatedAtMs, role, text)
+		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 	}
 	return index.finish(snapshot.Session.SessionTitle, func(records []core.CanonicalTerminalOutput, call *acp.ToolCall) (string, bool) {
 		terminals := make([]core.TerminalOutputRecord, len(records))
@@ -457,6 +458,9 @@ func (a *MjolnirAdapter) newestArchives() (map[string]archiveFile, bool) {
 type indexedTranscript struct {
 	messages []brokksessionwiki.Message
 	title    *string
+	// lastActivity is the newest timestamp of a message that is not a
+	// notice; nil when none carries one.
+	lastActivity *time.Time
 }
 
 // checkpointArchiveSession is the session a checkpoint file name belongs to,
@@ -535,7 +539,8 @@ func projectedTranscriptOf(projection *core.MaterializedSession) indexedTranscri
 		default:
 			panic(fmt.Sprintf("unknown transcript body %T", item.Body))
 		}
-		index.plain(item.Position, item.CreatedAtMs, role, text)
+		_, notice := item.Body.(core.TranscriptBodySystem)
+		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 	}
 	return index.finish(projection.SessionTitle, func(records []core.TerminalOutputRecord, call *acp.ToolCall) (string, bool) {
 		return fillToolOutput(call, records)
@@ -554,6 +559,9 @@ func agentMessage(chunks []json.RawMessage) (brokksessionwiki.Role, string) {
 type positionedMessage struct {
 	position uint64
 	message  brokksessionwiki.Message
+	// notice marks a failure or recovery notice (a system item such as a
+	// restart), which is indexed but is not conversation activity.
+	notice bool
 }
 
 // legacyTool is a settled tool whose output is resolved after the last item:
@@ -586,9 +594,9 @@ func (x *transcriptIndex[R]) observeBoundary(stableID string, position uint64) {
 	}
 }
 
-func (x *transcriptIndex[R]) plain(position uint64, createdAtMs int64, role brokksessionwiki.Role, text string) {
+func (x *transcriptIndex[R]) plain(position uint64, createdAtMs int64, role brokksessionwiki.Role, text string, notice bool) {
 	if indexed, ok := message(role, text, createdAtMs); ok {
-		x.messages = append(x.messages, positionedMessage{position: position, message: indexed})
+		x.messages = append(x.messages, positionedMessage{position: position, message: indexed, notice: notice})
 	}
 }
 
@@ -693,12 +701,18 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 		}
 	}
 	var messages []brokksessionwiki.Message
+	var lastActivity *time.Time
 	for _, entry := range x.messages {
-		if inContext(entry.position) {
-			messages = append(messages, entry.message)
+		if !inContext(entry.position) {
+			continue
+		}
+		messages = append(messages, entry.message)
+		// A timestamp at the epoch is an item that carried none.
+		if ts := entry.message.Ts; !entry.notice && ts != nil && ts.Unix() > 0 && (lastActivity == nil || ts.After(*lastActivity)) {
+			lastActivity = ts
 		}
 	}
-	return indexedTranscript{messages: messages, title: title}
+	return indexedTranscript{messages: messages, title: title, lastActivity: lastActivity}
 }
 
 func fillToolOutput(call *acp.ToolCall, terminals []core.TerminalOutputRecord) (string, bool) {
@@ -878,30 +892,15 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 			session.Started = &started
 		}
 	}
-	// ended is the newest message's timestamp. The record's UpdatedAt
-	// moves on lifecycle changes such as a rename and not on turns, and the
-	// activity watermark moves on lifecycle events such as a restart, so
-	// neither is conversation activity; UpdatedAt is only the fallback for
-	// a transcript whose messages carry no timestamp. A timestamp at the
-	// epoch is no timestamp.
-	var ended *time.Time
-	consider := func(at time.Time) {
-		if at.Unix() <= 0 {
-			return
-		}
-		if ended == nil || at.After(*ended) {
-			copied := at
-			ended = &copied
-		}
-	}
-	for _, message := range transcribed.messages {
-		if message.Ts != nil {
-			consider(*message.Ts)
-		}
-	}
+	// ended is the newest conversation message's timestamp. The record's
+	// UpdatedAt moves on lifecycle changes such as a rename and not on
+	// turns, and a restart adds only a notice, so neither is conversation
+	// activity; UpdatedAt is only the fallback for a transcript whose
+	// messages carry no timestamp.
+	ended := transcribed.lastActivity
 	if ended == nil && record != nil {
 		if updated, ok := parseTime(record.UpdatedAt); ok {
-			consider(updated)
+			ended = &updated
 		}
 	}
 	session.Ended = ended
