@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -40,7 +41,11 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 	alertSequence := metadata.AlertHighSequence
 	reviews := core.NewWatch(metadata.Reviews)
 	notices := core.NewWatch(metadata.Notices)
-	decisionCards := core.NewWatch(core.SortedDecisionCards(bootstrap.Projection.DecisionCards))
+	// heldDecisionCards is the deck the watch below was last given, kept as a
+	// map so that an update that left the deck alone is told apart from one
+	// that changed it without copying and sorting it.
+	heldDecisionCards := bootstrap.Projection.DecisionCards
+	decisionCards := core.NewWatch(core.SortedDecisionCards(heldDecisionCards))
 	uiRequests := core.NewWatch(metadata.UIRequests)
 	quotas := core.NewWatch(metadata.Quotas.IntoInner())
 	capabilities := core.NewWatch(metadata.ProfileCapabilities.IntoInner())
@@ -212,7 +217,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 					sendIfChanged(reviews, metadata.Reviews)
 					sendIfChanged(capabilities, metadata.ProfileCapabilities.IntoInner())
 					sendIfChanged(notices, metadata.Notices)
-					sendIfChanged(decisionCards, core.SortedDecisionCards(snapshot.DecisionCards))
+					publishDecisionCards(&heldDecisionCards, snapshot.DecisionCards, decisionCards)
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, metadata.Quotas.IntoInner())
 				case RuntimeFeedUpdateSession:
@@ -259,6 +264,20 @@ func publishAlerts(tx *core.Unbounded[daemonfeed.AlertBatch], previous *uint64, 
 // republishes the whole snapshot whenever any session moves. Sending only
 // what changed keeps a streaming session from waking the surface for
 // reviews, notices, or quotas it already has.
+// publishDecisionCards gives target the deck next, in display order, when it
+// differs from the deck held. An unchanged deck is not copied or sorted: one
+// that shares its tree with the held deck is equal at once, and one that does
+// not but holds the same cards is adopted, so the updates after it share its
+// tree.
+func publishDecisionCards(held *core.SnapshotMap[string, core.DecisionCard], next core.SnapshotMap[string, core.DecisionCard], target *core.Watch[[]core.DecisionCard]) bool {
+	changed := !held.Equal(next, server.DecisionCardWireEqual)
+	if changed {
+		sendIfChanged(target, core.SortedDecisionCards(next))
+	}
+	*held = next
+	return changed
+}
+
 func sendIfChanged[T any](tx *core.Watch[T], value T) bool {
 	return tx.SendIfModified(func(current *T) bool {
 		if reflect.DeepEqual(*current, value) {

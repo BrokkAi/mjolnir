@@ -5648,6 +5648,7 @@ CREATE TABLE decision_cards (
  options_json TEXT NOT NULL, evidence_json TEXT NOT NULL DEFAULT '[]', context_qa_json TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX idx_decision_cards_open_session ON decision_cards(session_id, created_at_ms DESC) WHERE status = 'open';
 CREATE INDEX idx_decision_cards_change_seq ON decision_cards(change_seq);
+CREATE INDEX idx_decision_cards_session ON decision_cards(session_id);
 -- One row, only ever raised: a card written takes the next number, so a reader
 -- holding the last one it saw reads exactly the cards written since, and
 -- deleting the newest card cannot make a number come round again.
@@ -5657,6 +5658,7 @@ CREATE TABLE decision_card_appends (
  decision_id TEXT NOT NULL REFERENCES decision_cards(decision_id) ON DELETE CASCADE, request_id TEXT NOT NULL,
  session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE, created_at_ms INTEGER NOT NULL, append_seq INTEGER NOT NULL,
  evidence_json TEXT NOT NULL DEFAULT '[]', context_qa_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(decision_id, request_id), UNIQUE(decision_id, append_seq));
+CREATE INDEX idx_decision_card_appends_session ON decision_card_appends(session_id);
 DROP TRIGGER IF EXISTS session_rows_deleted;
 DROP TRIGGER IF EXISTS session_rows_destroyed;
 CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN %[2]s END;

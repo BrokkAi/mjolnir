@@ -784,6 +784,71 @@ func TestAScopeChangeSnapshotAtANewerCursorReadsOnlyTheChangesSince(t *testing.T
 	}
 }
 
+// The deck the surface shows is copied and sorted only when it changed: an
+// update that shares the held deck, or rebuilds the same one, wakes nothing,
+// and one that changed it publishes once, in display order.
+func TestPublishDecisionCardsWakesTheSurfaceOnlyForADeckThatChanged(t *testing.T) {
+	card := func(id string, createdAtMs int64, headline string) core.DecisionCard {
+		return core.DecisionCard{DecisionID: id, SessionID: "lead", CreatedAtMs: createdAtMs, Headline: headline}
+	}
+	deck := func(cards ...core.DecisionCard) core.SnapshotMap[string, core.DecisionCard] {
+		var m core.SnapshotMap[string, core.DecisionCard]
+		for _, c := range cards {
+			m.Insert(c.DecisionID, c)
+		}
+		return m
+	}
+	original := func() core.SnapshotMap[string, core.DecisionCard] {
+		return deck(card("dec_a", 1, "a"), card("dec_b", 2, "b"))
+	}
+	watched := func(held core.SnapshotMap[string, core.DecisionCard]) (*core.Watch[[]core.DecisionCard], func() bool) {
+		target := core.NewWatch(core.SortedDecisionCards(held))
+		woken, forget := target.Subscribe()
+		t.Cleanup(forget)
+		return target, func() bool {
+			select {
+			case <-woken:
+				return true
+			default:
+				return false
+			}
+		}
+	}
+
+	// The same deck, and an equal one built again, wake nothing; the equal one
+	// is adopted, so the update after it is equal at once.
+	held := original()
+	target, wokenNow := watched(held)
+	if publishDecisionCards(&held, held, target) || wokenNow() {
+		t.Fatal("the same deck woke the surface")
+	}
+	rebuilt := original()
+	if publishDecisionCards(&held, rebuilt, target) || wokenNow() {
+		t.Fatal("an equal deck woke the surface")
+	}
+	if publishDecisionCards(&held, rebuilt, target) || wokenNow() {
+		t.Fatal("the adopted deck woke the surface")
+	}
+
+	for name, next := range map[string]core.SnapshotMap[string, core.DecisionCard]{
+		"added":   deck(card("dec_a", 1, "a"), card("dec_b", 2, "b"), card("dec_c", 3, "c")),
+		"updated": deck(card("dec_a", 1, "edited"), card("dec_b", 2, "b")),
+		"removed": deck(card("dec_b", 2, "b")),
+	} {
+		held := original()
+		target, wokenNow := watched(held)
+		if !publishDecisionCards(&held, next, target) || !wokenNow() {
+			t.Fatalf("%s: a changed deck did not wake the surface", name)
+		}
+		if got, want := target.Borrow(), core.SortedDecisionCards(next); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: published %v, want the sorted deck %v", name, got, want)
+		}
+		if publishDecisionCards(&held, next, target) {
+			t.Fatalf("%s: the adopted deck was published again", name)
+		}
+	}
+}
+
 func containsKey(set map[string]struct{}, key string) bool {
 	_, found := set[key]
 	return found

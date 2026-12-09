@@ -926,3 +926,38 @@ func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
 		t.Fatal("a store older than the reader's sequence was read as a delta")
 	}
 }
+
+// A session going away deletes its cards and their appends by session, and
+// must find them by index however many resolved cards the tables hold.
+func TestDecisionCleanupBySessionUsesAnIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for table, index := range map[string]string{"decision_cards": "idx_decision_cards_session", "decision_card_appends": "idx_decision_card_appends_session"} {
+		rows, err := conn.Query("EXPLAIN QUERY PLAN DELETE FROM "+table+" WHERE session_id=?1", "lead")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		joined := strings.Join(plan, "; ")
+		if strings.Contains(joined, "SCAN") || !strings.Contains(joined, "SEARCH "+table) || !strings.Contains(joined, "INDEX "+index) {
+			t.Fatalf("deleting %s by session plans as %q, want a search using %s", table, joined, index)
+		}
+	}
+}
