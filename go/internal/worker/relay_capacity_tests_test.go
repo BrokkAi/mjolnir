@@ -245,9 +245,16 @@ func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
 		}
 		relay.Shutdown()
 		relay = capacityOpen(t, root)
+		recovered := want
+		if !announced {
+			// Most of the wait passed while the worker was down; the
+			// notice states the time left, not the full backoff.
+			relay.snapshot.CapacityRetry.RetryAtMs = core.EpochMillis() + 10_000
+			recovered = strings.Replace(want, "1m00s", "0m10s", 1)
+		}
 		verdictPrepare(t, relay)
 		verdictPrepare(t, relay)
-		capacityRequireOneRetryNotice(t, relay, want)
+		capacityRequireOneRetryNotice(t, relay, recovered)
 	}
 }
 

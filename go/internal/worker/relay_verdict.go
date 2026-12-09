@@ -475,7 +475,7 @@ func (r *DurableRelay) noticeArmedRetry() error {
 		return nil
 	}
 	commandID := retry.CommandID
-	if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: retry.Notice()}); err != nil {
+	if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: retry.Notice(core.EpochMillis())}); err != nil {
 		return err
 	}
 	r.announcedRetry = commandID
