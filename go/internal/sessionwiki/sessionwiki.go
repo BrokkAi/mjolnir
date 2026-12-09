@@ -61,7 +61,7 @@ const mjolnirTool = "mjolnir"
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
 // stale exactly once.
-const sessionParseFormatVersion int64 = 3
+const sessionParseFormatVersion int64 = 4
 const changeTokenSlotBits uint32 = 10
 
 // sessionChangeToken packs a session's change token with the summary and
@@ -614,7 +614,7 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	}
 	status, hasStatus := member("status").(string)
 	settled := hasStatus && (status == "completed" || status == "failed")
-	// The line count, error flag and first error line a trimmed row keeps.
+	// The line count, error flag and error snippet a trimmed row keeps.
 	compact := presentation != nil && presentation.OutputLineCount != nil && presentation.OutputIsError != nil
 	var call *acp.ToolCall
 	if title == nil || (settled && !compact) {
@@ -647,6 +647,8 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 			if presentation.FirstErrorLine != nil {
 				output := *presentation.FirstErrorLine
 				summary.Output = &output
+				snippet := *presentation.FirstErrorLine
+				summary.ErrorSnippet = &snippet
 			}
 			lines := int(*presentation.OutputLineCount)
 			isError := *presentation.OutputIsError

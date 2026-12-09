@@ -61,9 +61,80 @@ func truncateUTF8(text string, maxBytes int) string {
 	return text[:maxBytes]
 }
 
+// OneLine collapses every whitespace run to one space and caps the
+// result at limit runes, ending with … when cut (the cap includes the
+// ellipsis).
+func OneLine(text string, limit int) string {
+	flat := strings.Join(strings.Fields(text), " ")
+	if utf8.RuneCountInString(flat) <= limit {
+		return flat
+	}
+	keep := max(limit-1, 0)
+	return string([]rune(flat)[:keep]) + "…"
+}
+
+// ToolErrorSnippet caps, measured on 318 failing mcp_mj-* calls in 23
+// Antigravity transcripts: whitespace-collapsed message||error text had
+// p50=160, p90=739, p95=1,069, p99=1,393 (one 21,706-rune outlier), so
+// its cap is p99*1.5 ~= 2,100; a JSON value without a usable
+// message/error had p99=1,544, so its cap is 2,320. Unstructured output
+// keeps the old 120-rune first-line cap so large stderr does not bloat
+// the index.
+const (
+	toolErrorMessageMaxRunes = 2100
+	toolErrorJSONMaxRunes    = 2320
+	toolErrorLineMaxRunes    = 120
+)
+
+// ToolErrorSnippet is the one-line error text a failed tool's output
+// contributes to a compact summary and to a trimmed tool presentation.
+// A JSON envelope (an object with a non-blank string message, else
+// error) unwraps to that string; any other JSON object or array keeps
+// its whole collapsed text; unstructured output keeps its first
+// non-blank line. false when the output has no non-blank text.
+func ToolErrorSnippet(output string) (string, bool) {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return "", false
+	}
+	if value, err := jsonvalue.Parse([]byte(trimmed)); err == nil {
+		switch value.(type) {
+		case jsonvalue.Object:
+			for _, key := range []string{"message", "error"} {
+				if text, ok := transcriptGetString(value, key); ok && strings.TrimSpace(text) != "" {
+					return OneLine(text, toolErrorMessageMaxRunes), true
+				}
+			}
+			return OneLine(trimmed, toolErrorJSONMaxRunes), true
+		case []any:
+			return OneLine(trimmed, toolErrorJSONMaxRunes), true
+		}
+	}
+	for _, line := range rustLines(output) {
+		if strings.TrimSpace(line) != "" {
+			return OneLine(line, toolErrorLineMaxRunes), true
+		}
+	}
+	return "", false
+}
+
+// toolErrorSnippet is ToolErrorSnippet for a settled tool presentation:
+// nil when the tool did not fail or printed nothing.
+func toolErrorSnippet(output string, isError bool) *string {
+	if !isError {
+		return nil
+	}
+	snippet, ok := ToolErrorSnippet(output)
+	if !ok {
+		return nil
+	}
+	return &snippet
+}
+
 // firstErrorLine is the first non-blank line of a failed tool's output,
 // bounded to errorLineBytes; nil when the tool did not fail or printed
-// nothing.
+// nothing. Only a standalone terminal's trimmed row still uses it; a
+// tool presentation holds toolErrorSnippet instead.
 func firstErrorLine(output string, isError bool) *string {
 	if !isError {
 		return nil
@@ -131,7 +202,7 @@ func enrichSettledTool(body *core.TranscriptBody) {
 	lineCount := uint64(len(rustLines(output)))
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
-	presentation.FirstErrorLine = firstErrorLine(output, isError)
+	presentation.FirstErrorLine = toolErrorSnippet(output, isError)
 	presentation.EditSnippets = nil
 	if toolCallStatus(&call) == acp.ToolCallStatusCompleted {
 		for i := range call.Content {
@@ -178,10 +249,12 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 	if tool.Presentation != nil && tool.Presentation.DetailTrimmed {
 		return false
 	}
-	if tool.Presentation == nil || tool.Presentation.OutputLineCount == nil || tool.Presentation.OutputIsError == nil {
-		enrichSettledTool(body)
-		tool = (*body).(core.TranscriptBodyTool)
-	}
+	// Refresh the recorded summary from the full output while it is
+	// still here: a row settled by an older build holds the old first
+	// line (often just "{"), and compaction is the last chance to
+	// unwrap it.
+	enrichSettledTool(body)
+	tool = (*body).(core.TranscriptBodyTool)
 	if tool.Presentation == nil {
 		return false
 	}

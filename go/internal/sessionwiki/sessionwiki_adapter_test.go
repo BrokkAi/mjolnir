@@ -693,6 +693,38 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 	}
 }
 
+func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	call := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
+	item := &core.TranscriptItem{
+		StableID:        "tool:c1",
+		Position:        1,
+		CreatedAtMs:     1000,
+		LastChangedAtMs: 1000,
+		Body:            core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(call)},
+	}
+	if !transcript.CompactToolCallForRetention(&item.Body) {
+		t.Fatal("compaction changed nothing")
+	}
+	trimmed, ok := item.Body.(core.TranscriptBodyTool)
+	if !ok || trimmed.Presentation == nil || !trimmed.Presentation.DetailTrimmed {
+		t.Fatalf("missing trimmed presentation: %T %+v", item.Body, trimmed.Presentation)
+	}
+	if trimmed.Presentation.FirstErrorLine == nil || *trimmed.Presentation.FirstErrorLine != "backend exploded" {
+		t.Fatalf("stored snippet %v, want the unwrapped message", trimmed.Presentation.FirstErrorLine)
+	}
+	projection := core.MaterializedSessionEmpty("trimmed-envelope")
+	projection.Transcript = append(projection.Transcript, item)
+	messages := projectedTranscriptOf(&projection).messages
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(messages))
+	}
+	want := "→ other(Run mcp_mj-agents_fetch) ⇒ error · 4 lines — backend exploded"
+	if messages[0].Text != want {
+		t.Fatalf("got %q, want %q", messages[0].Text, want)
+	}
+}
+
 func TestProjectedTranscriptIndexesPlanThoughtsAndSystemNotices(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	projection := core.MaterializedSessionEmpty("transcript-events")
@@ -1083,7 +1115,7 @@ func TestARowFromThePreviousParseFormatIsReparsedOnce(t *testing.T) {
 	// The token a build with parse format 2 wrote for the same timestamp.
 	// Pinning it here makes a revert of sessionParseFormatVersion stop the
 	// reparse this test expects.
-	const previousParseFormatVersion int64 = 2
+	const previousParseFormatVersion int64 = 3
 	updated, ok := parseTime(record.UpdatedAt)
 	if !ok {
 		t.Fatal("the timestamp does not parse")
