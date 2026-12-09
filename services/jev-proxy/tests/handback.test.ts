@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import proxy from "../src/index.ts";
-import questions from "../../../mj-core/src/activity/handback_questions.json" with { type: "json" };
+import questions from "../src/handback_questions.json" with { type: "json" };
 import state from "./fixtures/handback-worker.json" with { type: "json" };
 
 let allowed = true;

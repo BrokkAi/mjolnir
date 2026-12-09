@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import proxy from "../src/index.ts";
 import { questionLocatorQuestions } from "../src/question-locator.ts";
-import question from "../../../mj-core/src/activity/question_locator.json" with { type: "json" };
+import question from "../../../go/internal/core/data/activity/question_locator.json" with { type: "json" };
 
 const state = { latest_user_message: "Please proceed", replies: [
   { reply: 0, text: "Should I make this change?" }, { reply: 1, text: "Waiting for your answer." },

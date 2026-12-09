@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay the recorded Jev scenarios against the live model and report.
 
-Reads every fixture in `mj-core/tests/jev-scenarios/`, posts its `evidence` with
+Reads every fixture in `tests/jev-scenarios/`, posts its `evidence` with
 the current bundled questions (`services/jev-proxy/src/verdict_questions.json`) to
 TypeSafe directly, three times each, and writes `results.jsonl` plus `report.md`
 under --output. The report compares the model's answers and the resulting
@@ -34,7 +34,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "mj-core/tests/jev-scenarios"
+FIXTURES = ROOT / "tests/jev-scenarios"
 QUESTIONS = ROOT / "services/jev-proxy/src/verdict_questions.json"
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 

@@ -1,4 +1,4 @@
-import question from "../../../mj-core/src/activity/question_locator.json" with { type: "json" };
+import question from "../../../go/internal/core/data/activity/question_locator.json" with { type: "json" };
 
 export interface QuestionLocatorRequest {
   latest_user_message: string;
