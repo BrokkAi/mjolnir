@@ -1261,7 +1261,8 @@ func submitAndFollowMove(
 			timedOut := cancelCtx.Err() != nil
 			cancelDone()
 			if timedOut {
-				return core.MoveOutcome{}, fmt.Errorf("request move cancellation: %w", context.DeadlineExceeded)
+				// Rust's timeout error reads "deadline has elapsed".
+				return core.MoveOutcome{}, fmt.Errorf("request move cancellation: %w", errors.New("deadline has elapsed"))
 			}
 			if err != nil {
 				return core.MoveOutcome{}, err

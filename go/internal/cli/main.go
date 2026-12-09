@@ -2068,9 +2068,11 @@ func promptQueueChoice(ctx context.Context, pending int) (core.ResumeQueueDispos
 		plural = ""
 	}
 	fmt.Fprintf(os.Stderr, "%d queued command%s found. [D]iscard queued work (default) or [S]tart after move? ", pending, plural)
+	// Rust's `.await.context("queue choice prompt task failed")??` names only
+	// a failed task; the read's own error passes through as it is.
 	line, err := readPromptLine(ctx)
 	if err != nil {
-		return "", fmt.Errorf("queue choice prompt task failed: %w", err)
+		return "", err
 	}
 	if strings.EqualFold(strings.TrimSpace(line), "s") {
 		return core.ResumeQueueDispositionStart, nil
@@ -2181,9 +2183,11 @@ func queuedContentText(content []any) string {
 // answer.
 func confirmMovePrompt(ctx context.Context) (bool, error) {
 	fmt.Fprint(os.Stderr, "Continue? [y/N] ")
+	// Rust's "move confirmation prompt task failed" names only a failed
+	// task; the read's own error passes through as it is.
 	line, err := readPromptLine(ctx)
 	if err != nil {
-		return false, fmt.Errorf("move confirmation prompt task failed: %w", err)
+		return false, err
 	}
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }

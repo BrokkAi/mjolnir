@@ -37,8 +37,10 @@ func (h *ClientSessionHandle) ToolCallDetail(ctx context.Context, stableID strin
 	detail, err := relayBlocking(ctx, "tool detail lookup task failed", func() (core.ToolCallDetailResult, error) {
 		return LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
 	})
+	// Rust's `.await.context(..)?` names only a failed task, which
+	// relayBlocking has already done; the lookup's own error passes through.
 	if err != nil {
-		return nil, fmt.Errorf("tool detail lookup task failed: %w", err)
+		return nil, err
 	}
 	return detail, nil
 }
@@ -67,7 +69,7 @@ func (h *ClientSessionHandle) SearchPrompts(ctx context.Context, bundleID string
 		return store.SearchPromptPage(sessionID, bundleID, scope, query, after, limit)
 	})
 	if err != nil {
-		return core.PromptHistoryPage{}, fmt.Errorf("history search task: %w", err)
+		return core.PromptHistoryPage{}, err
 	}
 	return page, nil
 }
@@ -78,7 +80,7 @@ func (h *ClientSessionHandle) SessionPrompts(ctx context.Context) ([]core.Prompt
 		return store.SessionPrompts(sessionID)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("session history task: %w", err)
+		return nil, err
 	}
 	return prompts, nil
 }
@@ -97,7 +99,7 @@ func (h *ClientSessionHandle) ConfigResult(ctx context.Context, commandID string
 		return outcome{rejection, done}, err
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("read configuration completion task: %w", err)
+		return nil, false, err
 	}
 	return result.rejection, result.done, nil
 }
@@ -202,7 +204,7 @@ func (c *ClientSessionControl) Snapshot(ctx context.Context, sessionID string) (
 		return store.LoadMaterializedSession(sessionID)
 	})
 	if err != nil {
-		return core.MaterializedSession{}, fmt.Errorf("load reviewer transcript: %w", err)
+		return core.MaterializedSession{}, err
 	}
 	if loaded == nil {
 		return core.MaterializedSession{}, errors.New("session transcript is unavailable")
