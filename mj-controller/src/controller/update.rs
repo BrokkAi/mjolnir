@@ -333,12 +333,13 @@ struct Platform {
 }
 
 /// Fetches what the running install's channel offers: the newest release of
-/// the `wanted` build when that is not the running one and the channel can
+/// the `wanted` build when that is not the `running` one and the channel can
 /// install it, otherwise an upgrade of the running build, or `None` when the
 /// channel is not ahead of the running version.
 async fn latest_update(
     sources: &UpdateSources,
     method: &InstallMethod,
+    running: Implementation,
     wanted: Implementation,
 ) -> Result<Option<AvailableUpdate>> {
     let current = parse_version(env!("CARGO_PKG_VERSION"))
@@ -347,7 +348,7 @@ async fn latest_update(
         let release = fetch_latest_release(sources)
             .await
             .context("fetch latest mj release")?;
-        return update_from_release(&release, &current, &current_platform()?, wanted);
+        return update_from_release(&release, &current, &current_platform()?, running, wanted);
     }
 
     let latest = fetch_latest_managed_version(sources, method).await?;
@@ -357,30 +358,39 @@ async fn latest_update(
             method: method.clone(),
         }));
     }
-    Ok((wanted != RUNNING_IMPLEMENTATION)
-        .then(|| AvailableUpdate::SwitchUnavailable(managed_switch_notice(wanted, method))))
+    Ok((wanted != running).then(|| {
+        AvailableUpdate::SwitchUnavailable(managed_switch_notice(running, wanted, method))
+    }))
 }
 
 /// Why a package-manager install cannot switch builds, and how to get the
 /// other one. npm and Homebrew own their files, so mj never replaces them.
-fn managed_switch_notice(wanted: Implementation, method: &InstallMethod) -> String {
+fn managed_switch_notice(
+    running: Implementation,
+    wanted: Implementation,
+    method: &InstallMethod,
+) -> String {
     format!(
         "Settings ask for the {} build, but this mj came from {}, which installs only the {} build. \
          Install the {} build with: curl -fsSL {INSTALL_SCRIPT_URL} | MJOLNIR_IMPLEMENTATION={} bash",
         wanted.label(),
         method.channel_name(),
-        RUNNING_IMPLEMENTATION.label(),
+        running.label(),
         wanted.label(),
         implementation_key(wanted),
     )
 }
 
 /// The line printed before a switch downloads anything.
-fn switch_announcement(update: &UpdateInfo, current_version: &str) -> String {
+fn switch_announcement(
+    update: &UpdateInfo,
+    running: Implementation,
+    current_version: &str,
+) -> String {
     format!(
         "mj: Settings ask for the {} build; replacing mj {current_version} ({}) with mj {} ({}).",
         update.implementation.label(),
-        RUNNING_IMPLEMENTATION.label(),
+        running.label(),
         update.version,
         update.implementation.label(),
     )
@@ -394,16 +404,14 @@ fn update_from_release(
     release: &GitHubRelease,
     current: &Version,
     platform: &Platform,
+    running: Implementation,
     wanted: Implementation,
 ) -> Result<Option<AvailableUpdate>> {
     let mut unavailable = None;
-    if wanted != RUNNING_IMPLEMENTATION {
+    if wanted != running {
         let latest = parse_version(&release.tag_name)
             .with_context(|| format!("parse release tag {}", release.tag_name))?;
-        let staying = format!(
-            "mj {current} stays on the {} build",
-            RUNNING_IMPLEMENTATION.label()
-        );
+        let staying = format!("mj {current} stays on the {} build", running.label());
         if release_archive_name(wanted, &release.tag_name, platform).is_none() {
             unavailable = Some(format!(
                 "Settings ask for the {} build, which is not published for {}/{}; {staying}.",
@@ -442,7 +450,7 @@ fn update_from_release(
     }
     // Upgrading the running build meanwhile keeps it current; the restarted
     // build asks again and reports why the switch is still waiting.
-    match update_info_from_release(release, current, platform)? {
+    match update_info_from_release(release, current, platform, running)? {
         Some(update) => Ok(Some(AvailableUpdate::Direct(update))),
         None => Ok(unavailable.map(AvailableUpdate::SwitchUnavailable)),
     }
@@ -611,14 +619,14 @@ fn update_info_from_release(
     release: &GitHubRelease,
     current: &Version,
     platform: &Platform,
+    running: Implementation,
 ) -> Result<Option<UpdateInfo>> {
     let latest = parse_version(&release.tag_name)
         .with_context(|| format!("parse release tag {}", release.tag_name))?;
     if latest <= *current {
         return Ok(None);
     }
-    let Some((asset, checksum_asset)) = release_archive(release, RUNNING_IMPLEMENTATION, platform)?
-    else {
+    let Some((asset, checksum_asset)) = release_archive(release, running, platform)? else {
         // The Go build is published for fewer platforms, and a release can
         // leave it out when it failed its checks. Nothing newer of this
         // build exists, which is not an error.
@@ -627,14 +635,14 @@ fn update_info_from_release(
             os = platform.os_family,
             arch = platform.arch,
             "the newest release has no {} build for this platform",
-            RUNNING_IMPLEMENTATION.label()
+            running.label()
         );
         return Ok(None);
     };
     Ok(Some(UpdateInfo {
         version: latest,
         tag: release.tag_name.clone(),
-        implementation: RUNNING_IMPLEMENTATION,
+        implementation: running,
         asset,
         checksum_asset,
     }))
@@ -829,7 +837,14 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
     let method = InstallMethod::current();
     let wanted = configured_implementation();
 
-    let update = match latest_update(&UpdateSources::default(), &method, wanted).await {
+    let update = match latest_update(
+        &UpdateSources::default(),
+        &method,
+        RUNNING_IMPLEMENTATION,
+        wanted,
+    )
+    .await
+    {
         Ok(Some(update)) => update,
         Ok(None) => return StartupUpdateOutcome::UpToDate,
         // A broken check must never keep someone out of mj.
@@ -867,7 +882,7 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
             }
             println!(
                 "{}",
-                switch_announcement(&update, env!("CARGO_PKG_VERSION"))
+                switch_announcement(&update, RUNNING_IMPLEMENTATION, env!("CARGO_PKG_VERSION"))
             );
             match download_apply_and_restart(&update).await {
                 Ok(()) => StartupUpdateOutcome::Skipped,
