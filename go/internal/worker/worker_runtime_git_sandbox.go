@@ -127,19 +127,27 @@ func (g *gitAccess) commonDirs() []string {
 	return common
 }
 
+// gitSandboxShouldDeny reports whether a Git lock or pointer file (which breaks
+// Git if materialized as a 0-byte placeholder) should be listed as read-only.
+// On Linux bubblewrap mounts /dev/null onto missing deny paths, so these are
+// listed only when already present; off Linux (e.g. macOS Seatbelt) they are
+// denied even when absent.
+func gitSandboxShouldDeny(path string) bool {
+	return !sandboxMaterializesMissingReadOnly || gitSandboxExists(path)
+}
+
 // adminConfigReadOnly is the hooks and configuration of a Git administrative
 // directory. Hooks, configuration and `config.worktree` are listed even when
 // absent, so the sandbox cannot create one that later runs outside it
-// (`core.hooksPath`). `config.lock` is listed only when present: the sandbox
-// materializes a missing read-only path as an empty file for as long as a
-// command runs, and a lingering `config.lock` blocks Git.
+// (`core.hooksPath`). `config.lock` is omitted when absent on Linux because
+// bubblewrap materializes a 0-byte file that blocks `git config`.
 func adminConfigReadOnly(dir string) []string {
 	paths := []string{
 		filepath.Join(dir, "hooks"),
 		filepath.Join(dir, "config"),
 		filepath.Join(dir, "config.worktree"),
 	}
-	if lock := filepath.Join(dir, "config.lock"); gitSandboxExists(lock) {
+	if lock := filepath.Join(dir, "config.lock"); gitSandboxShouldDeny(lock) {
 		paths = append(paths, lock)
 	}
 	return paths
@@ -147,11 +155,11 @@ func adminConfigReadOnly(dir string) []string {
 
 // siblingWorktreeReadOnly is what a session must not rewrite in another
 // linked worktree's administrative directory. `commondir` and `gitdir` are
-// read by Git, so they are listed only when present.
+// read by Git, so they follow gitSandboxShouldDeny.
 func siblingWorktreeReadOnly(other string) []string {
 	paths := []string{filepath.Join(other, "config.worktree")}
 	for _, name := range []string{"commondir", "gitdir"} {
-		if path := filepath.Join(other, name); gitSandboxExists(path) {
+		if path := filepath.Join(other, name); gitSandboxShouldDeny(path) {
 			paths = append(paths, path)
 		}
 	}
@@ -159,12 +167,12 @@ func siblingWorktreeReadOnly(other string) []string {
 }
 
 // ownGitDirReadOnly is what a session must not rewrite in its own Git
-// directory. A worktree's `commondir` is listed only when present; a
+// directory. A worktree's `commondir` follows gitSandboxShouldDeny; a
 // submodule's Git directory is marked as a worktree but has none.
 func ownGitDirReadOnly(target gitSandboxTarget) []string {
 	paths := []string{filepath.Join(target.gitDir, "config.worktree")}
 	if target.isWorktree {
-		if path := filepath.Join(target.gitDir, "commondir"); gitSandboxExists(path) {
+		if path := filepath.Join(target.gitDir, "commondir"); gitSandboxShouldDeny(path) {
 			paths = append(paths, path)
 		}
 	}

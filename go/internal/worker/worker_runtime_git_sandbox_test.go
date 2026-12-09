@@ -139,11 +139,11 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 		expected[writable] = "write"
 	}
 	// A clone and a worktree both have hooks and configuration to protect,
-	// and a worktree its (here absent) `config.worktree`. Other missing
-	// paths (`config.lock`) are not listed: Codex mounts an empty file
-	// there, and an empty `commondir` breaks Git.
+	// and a worktree its (here absent) `config.worktree`. On Linux, missing
+	// lock and pointer files (`config.lock`) are omitted because bubblewrap
+	// mounts an empty file there; off Linux they stay denied when absent.
 	// The worktrees directory is read-only around the session's own.
-	for _, protected := range []string{
+	protected := []string{
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
 		filepath.Join(gitDir, "config.worktree"),
@@ -151,8 +151,12 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
-	} {
-		expected[protected] = "read"
+	}
+	if !sandboxMaterializesMissingReadOnly {
+		protected = append(protected, filepath.Join(gitDir, "config.lock"))
+	}
+	for _, entry := range protected {
+		expected[entry] = "read"
 	}
 	if !maps.Equal(filesystem, expected) {
 		t.Fatalf("filesystem %v, want %v", filesystem, expected)
@@ -193,7 +197,7 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 
 	// Without them the sandbox could create a hook or a worktree config
 	// that Git later runs outside it.
-	if got, want := profile([]string{repositories.worktree}), sorted(
+	wantWorktree := []string{
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
 		filepath.Join(gitDir, "config.worktree"),
@@ -201,12 +205,8 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
-	); !slices.Equal(got, want) {
-		t.Fatalf("%q, want %q", got, want)
 	}
-	// A clone has no `commondir` (an empty one breaks Git) but may name a
-	// `config.worktree` into being; its existing worktree is protected.
-	if got, want := profile([]string{repositories.clone}), sorted(
+	wantClone := []string{
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
 		filepath.Join(gitDir, "config.worktree"),
@@ -214,7 +214,17 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
 		filepath.Join(worktreeDir, "gitdir"),
-	); !slices.Equal(got, want) {
+	}
+	if !sandboxMaterializesMissingReadOnly {
+		wantWorktree = append(wantWorktree, filepath.Join(gitDir, "config.lock"))
+		wantClone = append(wantClone, filepath.Join(gitDir, "config.lock"))
+	}
+	if got, want := profile([]string{repositories.worktree}), sorted(wantWorktree...); !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	// A clone has no `commondir` (an empty one breaks Git on Linux) but may
+	// name a `config.worktree` into being; its existing worktree is protected.
+	if got, want := profile([]string{repositories.clone}), sorted(wantClone...); !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
@@ -968,9 +978,12 @@ func TestConfigLockCommondirAndGitdirAreProtectedOnlyWhenPresentInCodexAndClaude
 		}
 	}
 
-	// A clone's session protects its siblings' backlinks only when they exist.
+	wantAbsent := !sandboxMaterializesMissingReadOnly
+	// On Linux, a clone's session omits missing config.lock and sibling
+	// backlinks so bubblewrap does not materialize empty files; off Linux they
+	// stay denied when absent.
 	check([]string{repositories.clone}, map[string]bool{
-		lock:                                   false,
+		lock:                                   wantAbsent,
 		filepath.Join(siblingDir, "commondir"): true,
 		filepath.Join(siblingDir, "gitdir"):    true,
 		filepath.Join(siblingDir, "config.worktree"): true,
@@ -985,8 +998,8 @@ func TestConfigLockCommondirAndGitdirAreProtectedOnlyWhenPresentInCodexAndClaude
 	}
 	check([]string{repositories.clone}, map[string]bool{
 		lock:                                   true,
-		filepath.Join(siblingDir, "commondir"): false,
-		filepath.Join(siblingDir, "gitdir"):    false,
+		filepath.Join(siblingDir, "commondir"): wantAbsent,
+		filepath.Join(siblingDir, "gitdir"):    wantAbsent,
 		filepath.Join(siblingDir, "config.worktree"): true,
 	})
 
@@ -1009,10 +1022,11 @@ func TestClaudeProtectsConfigLockOfTheDirectoriesLeadingToASubmoduleOnlyWhenPres
 		testSupportGit(source, "commit", "-q", "--allow-empty", "-m", "base")
 		testSupportGit(repositories.clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, name)
 	}
+	wantAbsent := !sandboxMaterializesMissingReadOnly
 	libs := filepath.Join(gitDir, "modules/libs")
 	roots := []string{repositories.clone, filepath.Join(repositories.clone, "libs/a")}
 	_, deny := gitSandboxStage(t, repositories.base, roots)
-	if !slices.Contains(deny, filepath.Join(libs, "hooks")) || slices.Contains(deny, filepath.Join(libs, "config.lock")) {
+	if !slices.Contains(deny, filepath.Join(libs, "hooks")) || slices.Contains(deny, filepath.Join(libs, "config.lock")) != wantAbsent {
 		t.Fatalf("denyWrite %q", deny)
 	}
 	if err := os.WriteFile(filepath.Join(libs, "config.lock"), nil, 0o644); err != nil {
@@ -1023,9 +1037,9 @@ func TestClaudeProtectsConfigLockOfTheDirectoriesLeadingToASubmoduleOnlyWhenPres
 		t.Fatalf("denyWrite %q lacks the present config.lock", deny)
 	}
 	// The submodule's own Git directory is marked a worktree but has no
-	// `commondir`; nothing for it is listed.
-	if slices.Contains(deny, filepath.Join(gitDir, "modules/libs/a/commondir")) {
-		t.Fatalf("denyWrite %q lists an absent commondir", deny)
+	// `commondir`; on Linux it is omitted when absent, and off Linux denied.
+	if slices.Contains(deny, filepath.Join(gitDir, "modules/libs/a/commondir")) != wantAbsent {
+		t.Fatalf("denyWrite %q mismatch for absent commondir (want %v)", deny, wantAbsent)
 	}
 }
 
