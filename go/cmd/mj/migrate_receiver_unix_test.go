@@ -66,15 +66,32 @@ func runReceiverSupervisor() int {
 	}
 	defer func() { _, _ = conn.Write([]byte{controlDone}) }()
 
+	// The child holds the write end of a pipe (fd 3) for as long as it or a
+	// descendant lives. Its end is how the supervisor learns the receiver has
+	// exited without waiting for it, so the child stays an unreaped zombie
+	// until the supervisor decides: its pid, which is its group's id, cannot
+	// be reused, and the group can be signalled without risk. A Wait running
+	// beside the decision would free the pid first.
+	doneR, doneW, err := os.Pipe()
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = doneR.Close() }()
 	command := exec.Command(os.Getenv(receiverMJEnv), os.Args[1:]...)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	command.Env = slicesWithout(os.Environ(), receiverSupervisorEnv, receiverMJEnv, receiverControlEnv)
+	command.ExtraFiles = []*os.File{doneW}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := command.Start(); err != nil {
+	err = command.Start()
+	_ = doneW.Close()
+	if err != nil {
 		return fail(err)
 	}
-	waited := make(chan error, 1)
-	go func() { waited <- command.Wait() }()
+	exited := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, doneR)
+		close(exited)
+	}()
 	// The test sends no more than the kill, so any read result, a byte or the
 	// end of the stream, is the request.
 	killed := make(chan struct{})
@@ -84,13 +101,11 @@ func runReceiverSupervisor() int {
 		close(killed)
 	}()
 	select {
-	case err := <-waited:
-		return exitCode(err)
+	case <-exited:
+		return exitCode(command.Wait())
 	case <-killed:
-		// The child is not yet reaped here (Wait is still running), so its pid,
-		// which is its group's id, cannot have been reused.
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		<-waited
+		_ = command.Wait()
 		return 1
 	}
 }

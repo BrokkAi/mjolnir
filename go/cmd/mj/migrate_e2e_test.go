@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -760,7 +761,9 @@ func (r *hookedReceiver) acceptLoop(t testing.TB) {
 // its receiver gone and reaped.
 func (r *hookedReceiver) stop(supervisors []*supervisorConn) error {
 	var failures []error
-	deadline := time.After(10 * time.Second)
+	// One context for every supervisor: once it expires each wait below sees it.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	for _, supervisor := range supervisors {
 		select {
 		case <-supervisor.done:
@@ -775,7 +778,7 @@ func (r *hookedReceiver) stop(supervisors []*supervisorConn) error {
 			if !supervisor.exited {
 				failures = append(failures, fmt.Errorf("the supervisor for the receiver paused at %s ended without confirming it exited", r.hook))
 			}
-		case <-deadline:
+		case <-ctx.Done():
 			failures = append(failures, fmt.Errorf("the receiver paused at %s did not exit after it was asked to", r.hook))
 		}
 	}
@@ -812,6 +815,32 @@ func (r *hookedReceiver) teardown(t testing.TB, storage *daemonStorage) {
 	if err := r.stop(supervisors); err != nil {
 		t.Errorf("reap the receiver: %v", err)
 		storage.retainRoot("a receiver paused at " + r.hook + " could not be confirmed gone")
+	}
+}
+
+// startLockNotice is what a client prints once it has waited out
+// startNoticeDelay for the daemon startup lock another client holds.
+const startLockNotice = "waiting for another client to finish the daemon handoff"
+
+// waitForStartLockNotice waits until the client says, on its stderr, that it
+// is blocked on the startup lock: the evidence that it reached the lock, which
+// a fixed sleep cannot give. The notice comes after the client's own delay
+// (8 seconds), and a client that exits first fails the test with its output.
+func waitForStartLockNotice(t testing.TB, client *groupChild, log string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		logged, _ := os.ReadFile(log)
+		if strings.Contains(string(logged), startLockNotice) {
+			return
+		}
+		if status := client.tryWait(); status != nil {
+			t.Fatalf("B client must wait for the start lock, but exited %s: %s", status, logged)
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("B client did not report waiting for the start lock: %s", logged)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -1027,11 +1056,15 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			var competing *groupChild
 			if hook == "migrate_before_unfence" {
 				command := w.command(true, "daemon", "endpoint", "--json")
-				competing = startGroup(t, command)
-				time.Sleep(300 * time.Millisecond)
-				if competing.tryWait() != nil {
-					t.Fatal("B client must wait for the start lock")
+				competingLog := filepath.Join(w.a.path(), "competing-test.log")
+				competingStderr, err := os.Create(competingLog)
+				if err != nil {
+					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = competingStderr.Close() })
+				command.Stderr = competingStderr
+				competing = startGroup(t, command)
+				waitForStartLockNotice(t, competing, competingLog)
 				if exists(filepath.Join(w.b.path(), "data/daemon.json")) {
 					t.Fatal("B client published a daemon during the migration")
 				}
