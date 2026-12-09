@@ -234,3 +234,6 @@ func (c parkingScriptedControl) Session(_ context.Context, id string) (client.Se
 	return client.NewSessionHandle(c.session), nil
 }
 func (e *parkingTestExports) DismissStartupStatus(context.Context, string, *string) error { return nil }
+func (s *parkingScriptedSession) ConfigResult(context.Context, string) (*string, bool, error) {
+	return nil, true, nil
+}
