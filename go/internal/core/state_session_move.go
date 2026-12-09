@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // BareTargetFixedResources is the refusal for a resource allocation aimed at
@@ -25,6 +27,28 @@ const (
 	ResumeQueueDispositionStart   ResumeQueueDisposition = "start"
 	ResumeQueueDispositionDiscard ResumeQueueDisposition = "discard"
 )
+
+func (q *ResumeQueueDisposition) UnmarshalText(text []byte) error {
+	switch value := ResumeQueueDisposition(text); value {
+	case ResumeQueueDispositionStart, ResumeQueueDispositionDiscard:
+		*q = value
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "start", "discard")
+}
+
+// UnmarshalJSON rejects null for a required disposition. Pointer fields still
+// accept null as the absence of a disposition, matching Rust's Option.
+func (q *ResumeQueueDisposition) UnmarshalJSON(data []byte) error {
+	var value string
+	if string(data) == "null" {
+		return fmt.Errorf("invalid type: null, expected a queue disposition")
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	return q.UnmarshalText([]byte(value))
+}
 
 // TransferRoute is the route taken to move an archive (and optional
 // `.mj/keep/` stream) between targets.
@@ -560,7 +584,9 @@ type MoveSessionRequest struct {
 
 func (r *MoveSessionRequest) UnmarshalJSON(data []byte) error {
 	type plain MoveSessionRequest
-	return stateDecodeStrict(data, (*plain)(r))
+	// serde requires preparation and acknowledge_interruption and refuses
+	// null for them; only queue is an Option.
+	return serdejson.Decode(data, (*plain)(r), serdejson.Options{Deny: true, RejectNull: true})
 }
 
 type MoveOutcome struct {
