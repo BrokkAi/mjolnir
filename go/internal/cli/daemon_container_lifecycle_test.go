@@ -525,9 +525,12 @@ func TestSilentContainerEndpointRetainsOwnershipAndBlocksRelaunch(t *testing.T) 
 	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	defer startup.release()
+	// The clock is read before the deadline is set, so a wait that lasts
+	// until the deadline always measures at least three seconds. Read after
+	// it, the measurement came out a millisecond short on a loaded runner.
+	started := time.Now()
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	started := time.Now()
 	opened, err := connectOrStartHolding(bounded, startup)
 	if err == nil {
 		opened.Close()
