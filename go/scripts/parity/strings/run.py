@@ -17,7 +17,9 @@ import argparse
 import bisect
 import difflib
 import gzip
+import hashlib
 import io
+import json
 import os
 import pathlib
 import re
@@ -68,13 +70,13 @@ def rust_crates(repo):
     return out
 
 
-def rust_files(repo, crate):
+def rust_files(repo, crate, tracked):
     base = os.path.join(repo, crate)
     res = []
     for root, dirs, files in os.walk(base):
         dirs[:] = sorted(d for d in dirs if d not in ("tests", "benches", "examples", "target", "node_modules"))
         for f in sorted(files):
-            if f.endswith(".rs") and f != "build.rs":
+            if f.endswith(".rs") and f != "build.rs" and os.path.relpath(os.path.join(root, f), repo) in tracked:
                 res.append(os.path.join(root, f))
     return res
 
@@ -96,14 +98,14 @@ def mod_candidates(path, name, path_attr):
 NAME_TESTISH = re.compile(r"(^|_)tests?\.rs$|_tests\.rs$|test_support|test_fixtures|test_log\.rs|test_isolation|(^|_)mocks?(_|\.rs$)")
 
 
-def collect_rust(repo):
+def collect_rust(repo, tracked):
     collect_rust.includes = []
     """Return (literals, excluded_files, name_flagged) honouring cfg(test) mods."""
     per_file = {}
     excluded = set()          # files or dirs excluded because of cfg(test) mod decl
     whole_file_test = set()
     for crate in rust_crates(repo):
-        for p in rust_files(repo, crate):
+        for p in rust_files(repo, crate, tracked):
             with open(p, encoding="utf-8") as fh:
                 src = fh.read()
             lits, mods = rustlex.extract(src)
@@ -507,23 +509,51 @@ def load_triage(path):
                 continue
             f = line.rstrip("\n").split("\t")
             f += [""] * (5 - len(f))
-            rules.append((f[0], re.compile(f[1]), re.compile(f[2]), re.compile(f[3]), f[4]))
+            rowkey = hashlib.sha256("\t".join(f[:4]).encode()).hexdigest()[:16]
+            rules.append((f[0], re.compile(f[1]), re.compile(f[2]), re.compile(f[3]), f[4], rowkey))
     return rules
+
+
+# triage.recorded.tsv binds every triage.tsv row to the literals it was reviewed for:
+#   rowkey <TAB> crate <TAB> file (relative to the Rust root) <TAB> function <TAB> text
+# rowkey hashes the row's verdict, crate, context and text patterns (not its note).
+def literal_key(r):
+    return (r["crate"], r["file"], r["fn"], collapse(r["text"]))
+
+
+def load_recorded(path):
+    recorded = defaultdict(set)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip() and not line.startswith("#"):
+                    rowkey, _, rest = line.rstrip("\n").partition("\t")
+                    recorded[rowkey].add(tuple(json.loads(rest)))
+    return recorded
+
+
+def write_recorded(path, recorded):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# Literals each triage.tsv row was reviewed for; written by `run.py --record`. See README.md.\n")
+        for rowkey in sorted(recorded):
+            for key in sorted(recorded[rowkey]):
+                fh.write(rowkey + "\t" + json.dumps(list(key), ensure_ascii=True) + "\n")
 
 
 def rule_hits(rules):
     return [0] * len(rules)
 
 
-def apply_triage(res, rules, hits):
+def apply_triage(res, rules, hits, matched):
     for r in res:
         if r["cls"] not in ("unmatched", "partial", "strftime", "fragment_elsewhere", "exact_elsewhere"):
             continue
         text = collapse(r["text"])
-        for i, (verdict, crate_re, ctx_re, text_re, note) in enumerate(rules):
+        for i, (verdict, crate_re, ctx_re, text_re, note, rowkey) in enumerate(rules):
             if crate_re.fullmatch(r["crate"]) and ctx_re.search(r["ctx"]) and text_re.search(text):
                 r["cls"], r["note"] = "t_" + verdict, note
                 hits[i] += 1
+                matched[rowkey].add(literal_key(r))
                 break
 
 
@@ -659,26 +689,45 @@ def main():
     ap.add_argument("--check", action="store_true",
                     help="exit 2 when a literal is unmatched without a verdict (or has verdict `unverified`), "
                          "or a triage.tsv row matches no current literal")
+    ap.add_argument("--record", action="append", metavar="ROW",
+                    help="after re-reading the literals a triage.tsv row covers, record them as reviewed: ROW is its "
+                         "1-based number among the non-comment rows, or `all`; repeatable")
+    ap.add_argument("--triage-dir", default=os.path.dirname(os.path.abspath(__file__)),
+                    help="directory holding triage.tsv and triage.recorded.tsv (default: next to run.py)")
     args = ap.parse_args()
     repo = os.path.abspath(args.repo)
     with rust_source(pathlib.Path(repo)) as rust:
-        run(args, repo, str(rust.root), rust.commit)
+        run(args, repo, str(rust.root), rust.commit, rust.tracked)
 
 
-def run(args, repo, rust_root, rust_commit):
+def run(args, repo, rust_root, rust_commit, tracked):
     os.makedirs(args.out, exist_ok=True)
 
-    rust, excl_files, name_flagged = collect_rust(rust_root)
-    extras.run(rust_root, repo, collect_rust.includes, args.out)
+    rust, excl_files, name_flagged = collect_rust(rust_root, tracked)
+    extras.run(rust_root, repo, collect_rust.includes, args.out, tracked)
     go, gofiles = collect_go(repo)
     for r in rust:
         r["_pkgs"] = go_pkgs_for_crate(r["crate"])
     gi = GoIndex(go)
     res = match_all(rust, gi)
-    triage_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "triage.tsv")
+    triage_path = os.path.join(args.triage_dir, "triage.tsv")
+    recorded_path = os.path.join(args.triage_dir, "triage.recorded.tsv")
     rules = load_triage(triage_path)
     hits = rule_hits(rules)
-    apply_triage(res, rules, hits)
+    matched = defaultdict(set)
+    apply_triage(res, rules, hits, matched)
+    recorded = load_recorded(recorded_path)
+    if args.record:
+        rows = list(range(len(rules))) if "all" in args.record else sorted(int(x) - 1 for x in args.record)
+        for i in rows:
+            if not 0 <= i < len(rules):
+                sys.exit(f"--record: no triage.tsv row {i + 1}")
+            recorded[rules[i][5]] = set(matched[rules[i][5]])
+        live = {rule[5] for rule in rules}
+        for rowkey in [k for k in recorded if k not in live]:
+            del recorded[rowkey]
+        write_recorded(recorded_path, recorded)
+        print(f"recorded {len(rows)} triage row(s) in {recorded_path}", file=sys.stderr)
 
     # fuzzy for unmatched / partial
     if not args.no_fuzzy:
@@ -791,15 +840,31 @@ def run(args, repo, rust_root, rust_commit):
     print(open(os.path.join(args.out, "summary.md")).read().split("## Raw class counts")[0])
     if args.check:
         pending = [r for r in res if r["cls"] in ("unmatched", "t_unverified")]
-        stale = [i for i, n in enumerate(hits) if n == 0]
+        raw = [l for l in open(triage_path, encoding="utf-8").read().split("\n") if l.strip() and not l.startswith("#")]
+        problems = len(pending)
         for r in pending:
             print(f"check: no verdict: {r['file']}:{r['line']} [{r['ctx']}] {collapse(r['text'])[:100]!r}", file=sys.stderr)
-        raw = [l for l in open(triage_path, encoding="utf-8").read().split("\n") if l.strip() and not l.startswith("#")]
-        for i in stale:
-            print(f"check: stale triage row (matches no literal, or is shadowed by an earlier row): {raw[i][:140]!r}",
-                  file=sys.stderr)
-        print(f"check: {len(pending)} literals without a verdict, {len(stale)} stale triage rows", file=sys.stderr)
-        if pending or stale:
+        for i, rule in enumerate(rules):
+            rowkey, now, then = rule[5], matched[rule[5]], recorded.get(rule[5], set())
+            label = f"triage row {i + 1} ({raw[i][:60]!r})"
+            if hits[i] == 0:
+                print(f"check: {label} matches no literal (stale, or shadowed by an earlier row)", file=sys.stderr)
+                problems += 1
+            for key in sorted(now - then):
+                print(f"check: {label} matches a literal it was not reviewed for: {key[1]} {key[2]} {key[3][:80]!r}"
+                      f"; re-read it, then `--record {i + 1}`", file=sys.stderr)
+                problems += 1
+            for key in sorted(then - now):
+                print(f"check: {label} no longer matches a recorded literal: {key[1]} {key[2]} {key[3][:80]!r}"
+                      f"; re-read the row, then `--record {i + 1}`", file=sys.stderr)
+                problems += 1
+        live = {rule[5] for rule in rules}
+        for rowkey in sorted(k for k in recorded if k not in live):
+            print(f"check: recorded literals for a triage row that no longer exists or changed (key {rowkey}); "
+                  f"`--record all` after re-reading", file=sys.stderr)
+            problems += 1
+        print(f"check: {problems} problem(s)", file=sys.stderr)
+        if problems:
             sys.exit(2)
 
 

@@ -9,7 +9,9 @@ Rust is read from the tree `go/RUST_TARGET` names, via the shared
 `git archive` export; `MJ_PARITY_EXPORT_RUST=1` forces the export path —
 output is byte-identical either way). The output records it as
 `rust.commit`; Rust paths in output and verdict keys are relative to
-that root.
+that root, and only files in that commit's tree (`rust.tracked`) are
+read. Subtest names come from a Go lexer (comments/strings/runes
+tracked), so a commented-out or in-string `t.Run(...)` never counts.
 
 ## What it proves
 

@@ -428,19 +428,125 @@ def rust_tests_in_file(path, rel):
                 ignore=False, gates=[]))
     return tests
 
-def crate_rust_files(rust_root, crate):
+def crate_rust_files(rust, crate):
+    # Only files in the target commit's tree (rust.tracked), so an
+    # untracked or newer working-tree .rs file is never read.
     out = []
     for sub in ('src', 'tests', 'benches', 'examples'):
-        d = rust_root / crate / sub
+        d = rust.root / crate / sub
         if d.is_dir():
-            out += sorted(d.rglob('*.rs'))
+            for p in sorted(d.rglob('*.rs')):
+                if str(p.relative_to(rust.root)) in rust.tracked:
+                    out.append(p)
     return out
 
 # -------------------------------------------------------------- Go tests
 
 GO_TEST_RE = re.compile(r'(?m)^func\s+(Test\w*)\s*\(')
-RUN_RE = re.compile(r'\bt\.Run\s*\(\s*"((?:\\.|[^"\\])*)"')
 SKIP_RE = re.compile(r'\bt\.(Skipf|SkipNow|Skip)\s*\(([^)]*)\)')
+
+def _go_string_value(text, i):
+    """(value, end) for the Go string literal at text[i] ('"' or '`')."""
+    n = len(text)
+    if text[i] == '`':
+        j = text.find('`', i + 1)
+        return (None, n) if j < 0 else (text[i + 1:j], j + 1)
+    simple = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\', '"': '"',
+              "'": "'", 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v'}
+    out, j = [], i + 1
+    while j < n:
+        c = text[j]
+        if c == '\\':
+            if j + 1 >= n:
+                break
+            e = text[j + 1]
+            if e in simple:
+                out.append(simple[e]); j += 2
+            elif e == 'x':
+                out.append(chr(int(text[j + 2:j + 4], 16))); j += 4
+            elif e == 'u':
+                out.append(chr(int(text[j + 2:j + 6], 16))); j += 6
+            elif e == 'U':
+                out.append(chr(int(text[j + 2:j + 10], 16))); j += 10
+            elif e.isdigit():
+                out.append(chr(int(text[j + 1:j + 4], 8))); j += 4
+            else:
+                out.append(e); j += 2
+        elif c == '"':
+            return ''.join(out), j + 1
+        elif c == '\n':
+            return None, j
+        else:
+            out.append(c); j += 1
+    return None, n
+
+def _go_skip_ws_comments(text, i):
+    n = len(text)
+    while i < n:
+        if text[i] in ' \t\r\n':
+            i += 1
+        elif text[i:i + 2] == '//':
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+        elif text[i:i + 2] == '/*':
+            j = text.find('*/', i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            break
+    return i
+
+def find_subtests(text):
+    """(name, line) for each `.Run("name", ...)` call in Go *code*.
+
+    A lexer, not a regex over raw source: comments, interpreted and
+    raw strings and runes are tracked, so a commented-out or
+    in-string `t.Run(...)` never counts. The name is decoded from
+    the string literal following a code-state `.Run(`.
+    """
+    out, i, n = [], 0, len(text)
+    while i < n:
+        two = text[i:i + 2]
+        if two == '//':
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+            continue
+        if two == '/*':
+            j = text.find('*/', i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        c = text[i]
+        if c in '"`':
+            _, i = _go_string_value(text, i)
+            continue
+        if c == "'":
+            i += 1
+            while i < n:
+                if text[i] == '\\':
+                    i += 2
+                    continue
+                if text[i] == "'":
+                    i += 1
+                    break
+                i += 1
+            continue
+        if text.startswith('.Run', i):
+            j = i + 4
+            if j < n and (text[j].isalnum() or text[j] == '_'):
+                i += 1
+                continue
+            j = _go_skip_ws_comments(text, j)
+            if j < n and text[j] == '(':
+                j = _go_skip_ws_comments(text, j + 1)
+                if j < n and text[j] in '"`':
+                    val, end = _go_string_value(text, j)
+                    if val is not None:
+                        out.append((val, line_of(text, i)))
+                    i = end
+                    continue
+            i += 1
+            continue
+        i += 1
+    return out
 
 LOG_CALL = re.compile(r'(?:t\.Log\w*|log\.\w+|fmt\.Print\w*)\s*\((?:[^()]|\([^()]*\))*\)')
 SKIP_CALL = re.compile(r't\.Skip\w*\s*\((?:[^()]|\([^()]*\))*\)')
@@ -483,9 +589,8 @@ def enumerate_go():
                               dir=str(p.parent.relative_to(ROOT)),
                               file=rel, line=line_of(masked, m.start()),
                               body=kind, body_lines=nlines))
-        for m in RUN_RE.finditer(text):
-            subtests.append(dict(name=m.group(1), file=rel,
-                                 line=line_of(text, m.start()),
+        for sub_name, sub_line in find_subtests(text):
+            subtests.append(dict(name=sub_name, file=rel, line=sub_line,
                                  dir=str(p.parent.relative_to(ROOT))))
         # skips attributed to nearest preceding Test func in same file
         funcs = [(m.start(), m.group(1)) for m in GO_TEST_RE.finditer(masked)]
@@ -646,7 +751,7 @@ def _run(rust, args, verdicts):
     macro_groups = []
     for crate in crates:
         rtests = []
-        for p in crate_rust_files(rust.root, crate):
+        for p in crate_rust_files(rust, crate):
             rel = str(p.relative_to(rust.root))
             rtests += rust_tests_in_file(p, rel)
         for t in rtests:
@@ -696,7 +801,7 @@ def _run(rust, args, verdicts):
     # no Rust test tokens exactly (candidates for Go-only or renames).
     rust_norms = set()
     for crate in crates:
-        for p in crate_rust_files(rust.root, crate):
+        for p in crate_rust_files(rust, crate):
             for t in rust_tests_in_file(p, str(p.relative_to(rust.root))):
                 rust_norms.add(name_norm(t['name']))
     go_only = [g for g in go_tests

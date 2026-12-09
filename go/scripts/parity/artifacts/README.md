@@ -11,7 +11,7 @@ python3 -I go/scripts/parity/artifacts/run.py --check
 
 `verdicts.json` stores the reviewed verdict and evidence for each measured item. A new scan item without a record is reported as `UNVERIFIED`; a recorded item whose measured snapshot or watched evidence has changed is `STALE`. Either makes `--check` exit 2. Removed items with old verdict records are also stale.
 
-To record a new or re-reviewed verdict, add or edit its item in `verdicts.json` with `kind`, `verdict`, `evidence`, and `consequence`. Add `watch` paths for source files that support a manual conclusion; `@rust_sources` and `@go_sources` watch the respective source trees. Then refresh that item's snapshot after checking the evidence:
+To record a new or re-reviewed verdict, add or edit its item in `verdicts.json` with `kind`, `verdict`, `evidence`, and `consequence`. Fixture verdicts use `@fixture_readers:<Rust path>` to snapshot only tracked Rust and Go source files that mention the fixture filename or its full Rust repository-relative directory. Go parity tooling is excluded from that scan. Fixture bytes are already part of the measured snapshot, so unrelated source edits do not stale a fixture verdict. For other manual conclusions, watch the specific supporting source paths. Then refresh that item's snapshot after checking the evidence:
 
 ```sh
 python3 -I go/scripts/parity/artifacts/run.py --record 'fixture:path/from/repo/root'

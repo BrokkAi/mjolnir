@@ -59,21 +59,23 @@ def run_json_lines(command, cwd=None):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
-def rust_files(crate, rust_root):
+def rust_files(crate, rust):
     """Find source files, excluding external test modules and obvious test paths."""
-    source = rust_root / crate / "src"
+    source = pathlib.Path(crate) / "src"
+    paths = [pathlib.Path(p) for p in sorted(rust.tracked)
+             if p.endswith(".rs") and pathlib.Path(p).is_relative_to(source)]
     excluded = set()
-    for parent in source.rglob("*.rs"):
-        text = parent.read_text(errors="replace")
+    for parent in paths:
+        text = (rust.root / parent).read_text(errors="replace")
         for match in TEST_MODULE.finditer(text):
             base = parent.parent if parent.stem in ("lib", "main", "mod") else parent.with_suffix("")
             excluded.add(base / match[1])
             excluded.add((base / match[1]).with_suffix(".rs"))
     return [
-        path.relative_to(rust_root)
-        for path in sorted(source.rglob("*.rs"))
+        path
+        for path in paths
         if not any(path == item or path.is_relative_to(item) for item in excluded)
-        and not any(TEST_PATH.search(part) for part in path.relative_to(rust_root).parts)
+        and not any(TEST_PATH.search(part) for part in path.parts)
     ]
 
 
@@ -97,33 +99,55 @@ def go_files(crate):
     ]
 
 
-def extract_items(crates, rust_root):
+def extract_items(crates, rust, extra_go_location=None):
     """Run the independent parsers and group their records by crate and file."""
     subprocess.run(
         ["cargo", "build", "--locked", "--manifest-path", str(SCRIPT_DIR / "rustitems/Cargo.toml")],
         check=True,
         stdout=sys.stderr,
     )
-    files = {crate: rust_files(crate, rust_root) for crate in crates}
+    files = {crate: rust_files(crate, rust) for crate in crates}
     packages = {crate: go_files(crate) for crate in crates}
-    rust_paths = [str(rust_root / path) for crate in crates for path in files[crate]]
-    rust = run_json_lines([str(SCRIPT_DIR / "rustitems/target/debug/parity-rustitems"), *rust_paths])
+    rust_paths = [str(rust.root / path) for crate in crates for path in files[crate]]
+    rust_items = run_json_lines([str(SCRIPT_DIR / "rustitems/target/debug/parity-rustitems"), *rust_paths])
     go_paths = sorted({str(path) for paths in packages.values() for path in paths})
-    args = [os.path.relpath(ROOT / path, GO_ITEMS) for path in go_paths]
+    verdict_data = json.loads((SCRIPT_DIR / "verdicts.json").read_text())
+    location_paths = {m.group(1) for verdict in verdict_data["verdicts"]
+                      for m in re.finditer(r"(go/[^ :]+\.go):\d+", verdict["go_location"])}
+    if extra_go_location:
+        match = re.fullmatch(r"(go/[^ :]+\.go):\d+", extra_go_location)
+        if not match:
+            raise ValueError("--go-location must be a Go path followed by :line")
+        location_paths.add(match.group(1))
+    all_go_paths = sorted(set(go_paths) | {p for p in location_paths if (ROOT / p).is_file()})
+    args = [os.path.relpath(ROOT / path, GO_ITEMS) for path in all_go_paths]
     go = run_json_lines(["go", "run", ".", "--", *args], cwd=GO_ITEMS)
     by_file = collections.defaultdict(list)
+    go_evidence = {}
     for item in go:
         item["file"] = str((GO_ITEMS / item["file"]).resolve().relative_to(ROOT))
+        body_hash = item.pop("body_hash", None)
+        if body_hash:
+            go_evidence[(item["file"], item["name"], item["owner"])] = {
+                "hash": body_hash, "lines": item["body_lines"], "line": item["line"], "end": item["end"]
+            }
         by_file[item["file"]].append(item)
     by_crate = collections.defaultdict(list)
     tests = collections.defaultdict(list)
-    for item in rust:
-        item["file"] = str(pathlib.Path(item["file"]).relative_to(rust_root))
+    rust_evidence = collections.defaultdict(list)
+    for item in rust_items:
+        item["file"] = str(pathlib.Path(item["file"]).relative_to(rust.root))
+        tokens = item.pop("body_tokens", None)
+        if tokens is not None:
+            identity = json.dumps(rust_item_key(item), separators=(",", ":"))
+            rust_evidence[identity].append(
+                {"line": item["line"], "hash": hashlib.sha256(tokens.encode()).hexdigest()}
+            )
         if item["kind"] == "testblock":
             tests[item["file"]].append((item["line"], item["end"]))
         else:
             by_crate[item["file"].split("/")[0]].append(item)
-    return files, packages, go_paths, by_file, by_crate, tests
+    return files, packages, go_paths, by_file, by_crate, tests, rust_evidence, go_evidence
 
 
 def modules_for(crate, files, go_paths, tests, rust_root):
@@ -308,17 +332,20 @@ def census(go_paths):
     return markers, platform_stubs
 
 
-def inventory(rust):
+def inventory(rust, extra_go_location=None):
     """Build the original JSON document without changing its shape or ordering."""
     crates = tomllib.loads((rust.root / "Cargo.toml").read_text())["workspace"]["members"]
-    files, packages, go_paths, by_file, by_crate, tests = extract_items(crates, rust.root)
+    files, packages, go_paths, by_file, by_crate, tests, rust_evidence, go_evidence = extract_items(
+        crates, rust, extra_go_location
+    )
     output = {}
     for crate in crates:
         output[crate] = inventory_crate(
             crate, files[crate], packages[crate], by_crate[crate], by_file, tests, rust.root
         )
     markers, platform_stubs = census(go_paths)
-    return dict(rust_commit=rust.commit, crates=output, markers=markers, platform_stubs=platform_stubs)
+    result = dict(rust_commit=rust.commit, crates=output, markers=markers, platform_stubs=platform_stubs)
+    return result, rust_evidence, go_evidence
 
 
 def rust_item_key(item):
@@ -376,38 +403,176 @@ def review_leads(result, rust_root):
     return leads
 
 
-def check_verdicts(result, rust_root, output_dir=None):
-    """Report review leads with no corresponding recorded verdict."""
+def key_text(key):
+    """Serialize a review identity consistently."""
+    return json.dumps(key, separators=(",", ":"))
+
+
+def go_reference(item, go_evidence):
+    """Identify the enclosing Go function at a reviewed location."""
+    match = re.search(r"(go/[^ :]+\.go):(\d+)", item["go_location"])
+    if not match:
+        raise ValueError(f"no Go file and line in {item['go_location']!r}")
+    path, line = match.group(1), int(match.group(2))
+    found = [(key, body) for key, body in go_evidence.items()
+             if key[0] == path and body["line"] <= line <= body["end"]]
+    if len(found) != 1:
+        raise ValueError(f"location {path}:{line} has {len(found)} enclosing functions")
+    key, body = found[0]
+    return {"file": key[0], "name": key[1], "owner": key[2],
+            "hash": body["hash"], "lines": body["lines"]}
+
+
+def current_evidence(verdict, lead, rust_evidence, go_evidence):
+    """Capture evidence for a reviewed lead after an explicit human review."""
+    kind = verdict["key"][0]
+    if kind.startswith("module_"):
+        module = lead["module"]
+        return {"rust_lines": module["rust_lines"], "go_lines": module["go_lines"]}
+    rust = lead["rust"]
+    identity = key_text(rust_item_key(rust))
+    bodies = [body["hash"] for body in rust_evidence.get(identity, []) if body["line"] == rust["line"]]
+    if len(bodies) != 1:
+        raise ValueError(f"Rust body is ambiguous or missing: {identity}")
+    if kind == "hollow":
+        go = lead["go"]
+        key = (go["file"], go["name"], go["owner"])
+        body = go_evidence[key]
+        reference = {"file": key[0], "name": key[1], "owner": key[2],
+                     "hash": body["hash"], "lines": body["lines"]}
+    else:
+        reference = go_reference(verdict, go_evidence)
+    return {"rust_hash": bodies[0], "rust_count": sum(body["hash"] == bodies[0]
+                                                       for body in rust_evidence[identity]),
+            "go": reference}
+
+
+def stale_reason(verdict, result, rust_evidence, go_evidence):
+    """Revalidate evidence even when the original lead no longer qualifies."""
+    evidence = verdict.get("evidence")
+    if not evidence:
+        return "evidence missing"
+    key = verdict["key"]
+    if key[0].startswith("module_"):
+        modules = result["crates"].get(key[1], {}).get("modules", [])
+        module = next((m for m in modules if m["file"] == key[2]), None)
+        if not module:
+            return "Rust module missing"
+        if evidence != {"rust_lines": module["rust_lines"], "go_lines": module["go_lines"]}:
+            return "module line counts changed"
+        return None
+    identity = key_text(key[1:7])
+    bodies = rust_evidence.get(identity, [])
+    count = sum(body["hash"] == evidence.get("rust_hash") for body in bodies)
+    if not count or count != evidence.get("rust_count"):
+        return "Rust body changed or disappeared"
+    go = evidence.get("go", {})
+    body = go_evidence.get((go.get("file"), go.get("name"), go.get("owner")))
+    if not body:
+        return "Go function disappeared"
+    if go.get("hash") != body["hash"]:
+        return "Go body changed"
+    if key[0] == "hollow" and go.get("lines") != body["lines"]:
+        return "Go body line count changed"
+    return None
+
+
+def check_verdicts(result, rust_root, rust_evidence, go_evidence, output_dir=None):
+    """Report new leads and previously reviewed evidence that became stale."""
     data = json.loads((SCRIPT_DIR / "verdicts.json").read_text())
     verdicts = {}
     for verdict in data["verdicts"]:
-        key = json.dumps(verdict["key"], separators=(",", ":"))
+        key = key_text(verdict["key"])
         if key in verdicts:
             raise ValueError(f"duplicate verdict key: {key}")
         if not verdict.get("verdict") or not verdict.get("go_location"):
             raise ValueError(f"verdict lacks classification or Go location: {key}")
         verdicts[key] = verdict
     leads = review_leads(result, rust_root)
-    missing = [lead for lead in leads if json.dumps(lead["key"], separators=(",", ":")) not in verdicts]
+    missing = [lead for lead in leads if key_text(lead["key"]) not in verdicts]
+    stale = [{"key": verdict["key"], "reason": reason} for verdict in verdicts.values()
+             if (reason := stale_reason(verdict, result, rust_evidence, go_evidence))]
     if output_dir:
         (output_dir / "unreviewed.json").write_text(json.dumps(missing, indent=2) + "\n")
+        (output_dir / "stale.json").write_text(json.dumps(stale, indent=2) + "\n")
     for lead in missing:
-        print("unreviewed: " + json.dumps(lead["key"], separators=(",", ":")), file=sys.stderr)
-    print(f"checked {len(leads)} leads; {len(missing)} unreviewed", file=sys.stderr)
-    return 2 if missing else 0
+        print("unreviewed: " + key_text(lead["key"]), file=sys.stderr)
+    for item in stale:
+        print("STALE: " + key_text(item["key"]) + ": " + item["reason"], file=sys.stderr)
+    print(f"checked {len(leads)} leads; {len(missing)} unreviewed; {len(stale)} stale", file=sys.stderr)
+    return 2 if missing or stale else 0
+
+
+def record_verdict(key, result, rust_root, rust_evidence, go_evidence, go_location):
+    """Refresh one reviewed lead; never infer a replacement Go location."""
+    path = SCRIPT_DIR / "verdicts.json"
+    data = json.loads(path.read_text())
+    found = [v for v in data["verdicts"] if v["key"] == key]
+    leads = [lead for lead in review_leads(result, rust_root) if lead["key"] == key]
+    if len(found) != 1 or len(leads) > 1:
+        raise ValueError("--record requires exactly one existing verdict and at most one current lead")
+    verdict = found[0]
+    if not leads:
+        leads = [recover_lead(verdict, result, rust_evidence, go_evidence)]
+    if go_location:
+        if key[0] != "unmatched_fn":
+            raise ValueError("--go-location applies only to an unmatched-function verdict")
+        verdict["go_location"] = go_location
+    elif key[0] == "unmatched_fn" and verdict.get("evidence"):
+        old_go = verdict["evidence"]["go"]
+        old_key = (old_go["file"], old_go["name"], old_go["owner"])
+        if old_key not in go_evidence:
+            raise ValueError("old Go function disappeared; review and supply --go-location PATH:LINE")
+        body = go_evidence[old_key]
+        verdict["go_location"] = re.sub(
+            r"go/[^ :]+\.go:\d+", f"{old_go['file']}:{body['line']}", verdict["go_location"], count=1
+        )
+    verdict["evidence"] = current_evidence(verdict, leads[0], rust_evidence, go_evidence)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    print("recorded: " + key_text(key), file=sys.stderr)
+
+
+def recover_lead(verdict, result, rust_evidence, go_evidence):
+    """Locate a reviewed item that no longer meets the lead threshold."""
+    key = verdict["key"]
+    if key[0].startswith("module_"):
+        modules = result["crates"].get(key[1], {}).get("modules", [])
+        module = next((m for m in modules if m["file"] == key[2]), None)
+        if module is None:
+            raise ValueError("reviewed Rust module disappeared")
+        return {"key": key, "module": module}
+    bodies = rust_evidence.get(key_text(key[1:7]), [])
+    if len(bodies) != 1:
+        raise ValueError("reviewed Rust function is missing or ambiguous; review its identity")
+    rust = dict(file=key[2], name=key[3], owner=key[4], trait=key[5], cfg=key[6], line=bodies[0]["line"])
+    lead = {"key": key, "rust": rust}
+    if key[0] == "hollow":
+        go_key = tuple(key[7:10])
+        if go_key not in go_evidence:
+            raise ValueError("reviewed Go function disappeared")
+        lead["go"] = dict(file=go_key[0], name=go_key[1], owner=go_key[2])
+    return lead
 
 
 def main():
     """Emit the inventory and, when requested, check reviewed lead coverage."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=pathlib.Path, help="write symbols.json under this directory")
-    parser.add_argument("--check", action="store_true", help="exit 2 for leads without a verdict")
+    parser.add_argument("--check", action="store_true", help="exit 2 for new or stale leads")
+    parser.add_argument("--record", help="refresh one reviewed verdict, identified by its JSON key")
+    parser.add_argument("--go-location", help="reviewed replacement Go function as PATH:LINE")
     args = parser.parse_args()
     if args.out:
         args.out = args.out.resolve()
     os.chdir(ROOT)
     with rust_source(ROOT) as rust:
-        result = inventory(rust)
+        result, rust_evidence, go_evidence = inventory(rust, args.go_location)
+        if args.go_location and not args.record:
+            parser.error("--go-location requires --record")
+        if args.record:
+            record_verdict(
+                json.loads(args.record), result, rust.root, rust_evidence, go_evidence, args.go_location
+            )
         rendered = json.dumps(result, indent=2) + "\n"
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
@@ -415,7 +580,7 @@ def main():
         else:
             sys.stdout.write(rendered)
         if args.check:
-            return check_verdicts(result, rust.root, args.out)
+            return check_verdicts(result, rust.root, rust_evidence, go_evidence, args.out)
     return 0
 
 

@@ -17,7 +17,7 @@ def sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def run(rust_root, repo, includes, out):
+def run(rust_root, repo, includes, out, tracked):
     lines = ["# Extra cross-checks\n"]
 
     # 1. migration revisions: every `if version < N` in the Rust store has a Go twin.
@@ -46,7 +46,7 @@ def run(rust_root, repo, includes, out):
         if (rel, inc) in seen:
             continue
         seen.add((rel, inc))
-        if not os.path.isfile(inc):
+        if os.path.relpath(inc, rust_root) not in tracked or not os.path.isfile(inc):
             lines.append(f"| {crate} | {rel}:{line} | {os.path.relpath(inc, rust_root)} | NOT A FILE |")
             continue
         h = sha(inc)

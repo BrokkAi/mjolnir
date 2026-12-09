@@ -2,9 +2,12 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"os"
@@ -21,6 +24,7 @@ type Rec struct {
 	BodyLines int    `json:"body_lines"`
 	Delegate  bool   `json:"delegate"`
 	Value     string `json:"value,omitempty"`
+	BodyHash  string `json:"body_hash,omitempty"`
 }
 
 func main() {
@@ -62,8 +66,16 @@ func main() {
 				}
 				start, end := fs.Position(v.Pos()).Line, fs.Position(v.End()).Line
 				bl := 0
+				bodyHash := ""
 				deleg := false
 				if v.Body != nil {
+					var buf bytes.Buffer
+					if err := format.Node(&buf, fs, v.Body); err != nil {
+						fmt.Fprintln(os.Stderr, path, err)
+						failed = true
+						continue
+					}
+					bodyHash = fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))
 					bl = fs.Position(v.Body.Rbrace).Line - fs.Position(v.Body.Lbrace).Line + 1
 					if len(v.Body.List) == 1 {
 						switch x := v.Body.List[0].(type) {
@@ -76,7 +88,7 @@ func main() {
 						}
 					}
 				}
-				emit(Rec{Kind: "fn", Name: v.Name.Name, Owner: owner, Line: start, End: end, BodyLines: bl, Delegate: deleg})
+				emit(Rec{Kind: "fn", Name: v.Name.Name, Owner: owner, Line: start, End: end, BodyLines: bl, Delegate: deleg, BodyHash: bodyHash})
 			case *ast.GenDecl:
 				for _, s := range v.Specs {
 					switch x := s.(type) {

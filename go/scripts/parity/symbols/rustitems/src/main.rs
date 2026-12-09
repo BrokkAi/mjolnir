@@ -58,13 +58,17 @@ impl<'ast> Visit<'ast> for Scan {
             return;
         }
         match n {
-            Item::Fn(x) => self.emit(
-                "fn",
-                &x.sig.ident.to_string(),
-                x.span(),
-                Some(x.block.span()),
-                attrs,
-            ),
+            Item::Fn(x) => {
+                self.emit(
+                    "fn",
+                    &x.sig.ident.to_string(),
+                    x.span(),
+                    Some(x.block.span()),
+                    attrs,
+                );
+                self.records.last_mut().unwrap()["body_tokens"] =
+                    json!(x.block.to_token_stream().to_string());
+            }
             Item::Struct(x) => self.emit("struct", &x.ident.to_string(), x.span(), None, attrs),
             Item::Enum(x) => {
                 self.emit("enum", &x.ident.to_string(), x.span(), None, attrs);
@@ -119,6 +123,8 @@ impl<'ast> Visit<'ast> for Scan {
                 );
                 self.records.last_mut().unwrap()["has_receiver"] =
                     json!(x.sig.receiver().is_some());
+                self.records.last_mut().unwrap()["body_tokens"] =
+                    json!(x.block.to_token_stream().to_string());
                 let owner = std::mem::take(&mut self.owner);
                 let tr = std::mem::take(&mut self.tr);
                 self.visit_block(&x.block);
@@ -145,6 +151,8 @@ impl<'ast> Visit<'ast> for Scan {
                     &x.attrs,
                 );
                 if let Some(block) = &x.default {
+                    self.records.last_mut().unwrap()["body_tokens"] =
+                        json!(block.to_token_stream().to_string());
                     self.visit_block(block);
                 }
             }

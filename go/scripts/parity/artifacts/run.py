@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 import argparse
 import json
-import os
 import re
-import subprocess
 import sys
+from collections import deque
 from collections import defaultdict
 from pathlib import Path
+from pathlib import PurePosixPath
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -23,6 +23,9 @@ RUST_ROOT = ROOT
 RUST_TRACKED_PATHS = set()
 VERDICTS_PATH = SCRIPT_DIR / "verdicts.json"
 _WATCH_CACHE = {}
+_RUST_SOURCE_LINES = None
+_GO_SOURCE_LINES = None
+_FIXTURE_READER_SNAPSHOTS = None
 
 
 def files_under(base: Path):
@@ -48,25 +51,106 @@ def rust_exists(path: Path) -> bool:
     return path.is_file() and rust_tracked(path)
 
 
+def source_lines(language):
+    global _RUST_SOURCE_LINES, _GO_SOURCE_LINES
+    if language == "rust":
+        if _RUST_SOURCE_LINES is None:
+            paths = [RUST_ROOT / name for name in sorted(RUST_TRACKED_PATHS)
+                     if name.endswith(".rs") and not name.startswith(("go/", ".agents/"))]
+            _RUST_SOURCE_LINES = _read_source_lines(paths)
+        return _RUST_SOURCE_LINES
+    if _GO_SOURCE_LINES is None:
+        paths = [path for path in files_under(GO)
+                 if path.suffix == ".go" and not rel(path).startswith("go/scripts/parity/")]
+        _GO_SOURCE_LINES = _read_source_lines(paths)
+    return _GO_SOURCE_LINES
+
+
+def _read_source_lines(paths):
+    result = []
+    for path in sorted(paths, key=rel):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        result.append((rel(path), text))
+    return result
+
+
+def prepare_fixture_reader_snapshots(fixture_paths):
+    """Index source files that mention each fixture name or its directory."""
+    fixtures = sorted(set(fixture_paths))
+    fixtures_by_token = defaultdict(set)
+    for fixture_path in fixtures:
+        fixture = PurePosixPath(fixture_path)
+        parent = fixture.parent.as_posix()
+        tokens = {parent, fixture.name}
+        for token in tokens:
+            if token:
+                fixtures_by_token[token].add(fixture_path)
+
+    # Aho-Corasick finds all fixture names and directory paths in one pass over
+    # each source file, including overlapping path/name matches.
+    transitions, failures, outputs = [{}], [0], [[]]
+    for token in sorted(fixtures_by_token):
+        state = 0
+        for character in token:
+            next_state = transitions[state].get(character)
+            if next_state is None:
+                next_state = len(transitions)
+                transitions[state][character] = next_state
+                transitions.append({})
+                failures.append(0)
+                outputs.append([])
+            state = next_state
+        outputs[state].append(token)
+    queue = deque(transitions[0].values())
+    while queue:
+        state = queue.popleft()
+        for character, next_state in transitions[state].items():
+            queue.append(next_state)
+            fallback = failures[state]
+            while fallback and character not in transitions[fallback]:
+                fallback = failures[fallback]
+            failures[next_state] = transitions[fallback].get(character, 0)
+            outputs[next_state].extend(outputs[failures[next_state]])
+
+    result = {
+        fixture: {"rust": set(), "go": set()}
+        for fixture in fixtures
+    }
+    for language in ("rust", "go"):
+        for path, text in source_lines(language):
+            state = 0
+            found = set()
+            for character in text:
+                while state and character not in transitions[state]:
+                    state = failures[state]
+                state = transitions[state].get(character, 0)
+                for token in outputs[state]:
+                    if token not in found:
+                        found.add(token)
+                        for fixture in fixtures_by_token[token]:
+                            result[fixture][language].add(path)
+    return {
+        fixture: {language: sorted(paths) for language, paths in readers.items()}
+        for fixture, readers in result.items()
+    }
+
+
+def fixture_reader_snapshot(fixture_path):
+    if _FIXTURE_READER_SNAPSHOTS is None:
+        return prepare_fixture_reader_snapshots([fixture_path]).get(
+            fixture_path, {"rust": [], "go": []}
+        )
+    return _FIXTURE_READER_SNAPSHOTS.get(fixture_path, {"rust": [], "go": []})
+
+
 def digest(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
-    return h.hexdigest()
-
-
-def tree_snapshot(paths):
-    return {rel(path): digest(path) for path in sorted(paths)}
-
-
-def tree_digest(paths):
-    h = hashlib.sha256()
-    for path in sorted(paths):
-        h.update(rel(path).encode("utf-8"))
-        h.update(b"\0")
-        h.update(digest(path).encode("ascii"))
-        h.update(b"\n")
     return h.hexdigest()
 
 
@@ -76,12 +160,10 @@ def evidence_snapshot(record):
         if item in _WATCH_CACHE:
             result[item] = _WATCH_CACHE[item]
             continue
-        if item == "@rust_sources":
-            paths = [p for p in files_under(RUST_ROOT) if p.suffix == ".rs" and not rel(p).startswith(".agents/")]
-            value = tree_digest(paths)
-        elif item == "@go_sources":
-            paths = [p for p in files_under(GO) if p.suffix == ".go"]
-            value = tree_digest(paths)
+        if item.startswith("@fixture_readers:"):
+            value = fixture_reader_snapshot(item.removeprefix("@fixture_readers:"))
+        elif item.startswith("@"):
+            raise ValueError(f"unknown evidence watch {item!r}")
         else:
             path = ROOT / item if item.startswith("go/") else RUST_ROOT / item
             value = digest(path) if path.is_file() and (item.startswith("go/") or rust_tracked(path)) else None
@@ -467,8 +549,12 @@ def migration_sql_report():
 
 
 def run_audit(args, rust):
-    global RUST_ROOT
+    global RUST_ROOT, _RUST_SOURCE_LINES, _GO_SOURCE_LINES, _FIXTURE_READER_SNAPSHOTS
     RUST_ROOT = rust.root
+    _WATCH_CACHE.clear()
+    _RUST_SOURCE_LINES = None
+    _GO_SOURCE_LINES = None
+    _FIXTURE_READER_SNAPSHOTS = None
     try:
         verdict_data = json.loads(VERDICTS_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -624,6 +710,9 @@ def run_audit(args, rust):
     for key, record in verdict_data.get("items", {}).items():
         if record.get("kind") == "manual":
             observations[key] = {"kind": "manual", "state": "measured", "snapshot": {}}
+    fixture_paths = [key.removeprefix("fixture:") for key, observation in observations.items()
+                     if observation["kind"] == "artifact"]
+    _FIXTURE_READER_SNAPSHOTS = prepare_fixture_reader_snapshots(fixture_paths)
     if args.observations:
         Path(args.observations).write_text(json_bytes(observations), encoding="utf-8")
 
@@ -756,9 +845,8 @@ def main():
     parser.add_argument("--record", metavar="ITEM", help="refresh one reviewed item's snapshot in verdicts.json")
     args = parser.parse_args()
     global RUST_TRACKED_PATHS
-    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True).stdout
-    RUST_TRACKED_PATHS = {os.fsdecode(path) for path in tracked.split(b"\0") if path}
     with rust_source(ROOT) as rust:
+        RUST_TRACKED_PATHS = rust.tracked
         return run_audit(args, rust)
 
 
