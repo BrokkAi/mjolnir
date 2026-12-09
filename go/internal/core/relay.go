@@ -336,8 +336,9 @@ const (
 	// RelayProjectMemoryDeltaProtocol: 111 syncs project-memory turns by
 	// per-file digest manifests and only the file contents a merge reads,
 	// instead of whole trees.
-	RelayProjectMemoryDeltaProtocol uint32 = 111
-	RelayProtocolVersion            uint32 = RelayProjectMemoryDeltaProtocol
+	RelayProjectMemoryDeltaProtocol    uint32 = 111
+	RelayOperatorAwayOpenCardsProtocol uint32 = 112
+	RelayProtocolVersion               uint32 = RelayOperatorAwayOpenCardsProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

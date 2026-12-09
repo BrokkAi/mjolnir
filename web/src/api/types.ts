@@ -923,8 +923,24 @@ export interface RuntimeCursor {
   subagent_parents?: string[];
 }
 
+export type DecisionCardStatus = 'open' | 'answered' | 'withdrawn';
+export type DecisionResponseKind = 'option' | 'note' | 'dismiss';
+export interface DecisionOption { id: string; label: string; consequence?: string; recommended?: boolean }
+export interface DecisionQA { id: string; question: string; answer: string; citation?: string }
+export interface DecisionEvidenceTable { type: 'table'; title?: string; headers: string[]; rows: string[][]; note?: string }
+export interface DecisionEvidenceMarkdown { type: 'markdown'; title?: string; text: string }
+export type DecisionEvidenceBlock = DecisionEvidenceTable | DecisionEvidenceMarkdown;
+export interface DecisionCard {
+  decision_id: string; session_id: string; status: DecisionCardStatus;
+  created_at_ms: number; updated_at_ms: number; resolved_at_ms?: number;
+  response_kind?: DecisionResponseKind; chosen_option_id?: string; response_note?: string;
+  headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
+  evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[]; suspended?: boolean;
+}
+
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
 export interface SnapshotMetadata {
+  decision_cards?: DecisionCard[];
   operator_away: boolean;
   auto_afk_minutes: number;
   profile_capabilities: ProfileCapabilitiesSnapshot;
@@ -965,6 +981,11 @@ export interface ConversationVersion {
  * is additive: older servers omit it.
  */
 export type ViewerFrame =
+  | { kind: 'decision_cards_reset' }
+  | { kind: 'decision_cards_batch' }
+  | { kind: 'decision_card'; card: DecisionCard }
+  | { kind: 'decision_cards_synced' }
+  | { kind: 'decision_card_removed'; decision_id: string }
   | {
       kind: 'snapshot';
       cursor: RuntimeCursor;
@@ -973,6 +994,7 @@ export type ViewerFrame =
     }
   | {
       kind: 'delta';
+      decision_cards_changed?: boolean;
       from: RuntimeCursor;
       cursor: RuntimeCursor;
       metadata: Partial<SnapshotMetadata> & { revision: number; server_time_ms: number; generated_at: string };
@@ -1898,6 +1920,7 @@ export interface NewSessionAction {
 
 /** `destroy` is deliberately absent: it is `#[serde(skip)]`; use `destroySession`. */
 export type ControllerAction =
+  | { action: 'respond-decision'; session_id: string; decision_id: string; kind: DecisionResponseKind; option_id?: string; note?: string }
   | { action: 'push-subscribe'; subscription: PushSubscriptionJson }
   | { action: 'push-renew'; old_endpoint: string; subscription: PushSubscriptionJson }
   | { action: 'push-unsubscribe'; endpoint: string }

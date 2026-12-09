@@ -540,6 +540,32 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 	arguments := call.arguments()
 	var action core.SubagentToolAction
 	switch call.Name {
+	case "propose_decision":
+		var proposal core.DecisionProposalInput
+		if err := json.Unmarshal(arguments, &proposal); err != nil {
+			return nil, false, err
+		}
+		action = core.SubagentToolActionProposeDecision{Proposal: proposal}
+	case "append_decision_context":
+		var args struct {
+			DecisionID string `json:"decision_id"`
+		}
+		var appendInput core.DecisionAppendInput
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, false, err
+		}
+		if err := json.Unmarshal(arguments, &appendInput); err != nil {
+			return nil, false, err
+		}
+		action = core.SubagentToolActionAppendDecisionContext{DecisionID: args.DecisionID, Append: appendInput}
+	case "withdraw_decision":
+		var args struct {
+			DecisionID string `json:"decision_id"`
+		}
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, false, err
+		}
+		action = core.SubagentToolActionWithdrawDecision{DecisionID: args.DecisionID}
 	case "fetch":
 		var args fetchArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
@@ -839,6 +865,12 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 	for _, name := range names {
 		var definition jsonvalue.Object
 		switch name {
+		case "propose_decision":
+			definition = proposeDecisionTool()
+		case "append_decision_context":
+			definition = appendDecisionContextTool()
+		case "withdraw_decision":
+			definition = withdrawDecisionTool()
 		case "spawn_worker":
 			definition = spawnTool(options.SubtleSubagents)
 		case "spawn_orchestrator":
@@ -1215,6 +1247,31 @@ func fetchTool() jsonvalue.Object {
 			"additionalProperties", false,
 		),
 	))
+}
+
+const decisionToolDescription = "Non-blocking: use only for genuine decisions you will not make yourself, not optional offers with workable defaults. Headline and options are immutable; append_decision_context only appends evidence and Q&A. If the question or options change, withdraw and propose a new card. The user's answer arrives via mailbox, mid-turn on supported mailbox-hook launches and at turn-end otherwise; continue independent work while waiting."
+
+func decisionContextProperties() (jsonvalue.Object, jsonvalue.Object) {
+	str := subagentObject("type", "string")
+	stringsArray := subagentObject("type", "array", "items", str)
+	table := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "table"), "title", str, "headers", stringsArray, "rows", subagentObject("type", "array", "items", stringsArray), "note", str), "required", []any{"type", "headers", "rows"}, "additionalProperties", false)
+	markdown := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "markdown"), "title", str, "text", str), "required", []any{"type", "text"}, "additionalProperties", false)
+	evidence := subagentObject("type", "array", "items", subagentObject("oneOf", []any{table, markdown}))
+	qa := subagentObject("type", "array", "items", subagentObject("type", "object", "properties", subagentObject("id", str, "question", str, "answer", str, "citation", str), "required", []any{"question", "answer"}, "additionalProperties", false))
+	return evidence, qa
+}
+func proposeDecisionTool() jsonvalue.Object {
+	str := subagentObject("type", "string")
+	evidence, qa := decisionContextProperties()
+	options := subagentObject("type", "array", "minItems", 1, "maxItems", 9, "items", subagentObject("type", "object", "properties", subagentObject("id", str, "label", str, "consequence", str, "recommended", subagentObject("type", "boolean")), "required", []any{"id", "label"}, "additionalProperties", false))
+	return readOnly(tool("propose_decision", decisionToolDescription, subagentObject("type", "object", "properties", subagentObject("headline", str, "recommendation", str, "summary", str, "options", options, "evidence", evidence, "context_qa", qa), "required", []any{"headline", "options"}, "additionalProperties", false)))
+}
+func appendDecisionContextTool() jsonvalue.Object {
+	evidence, qa := decisionContextProperties()
+	return readOnly(tool("append_decision_context", decisionToolDescription, subagentObject("type", "object", "properties", subagentObject("decision_id", subagentObject("type", "string"), "evidence", evidence, "context_qa", qa), "required", []any{"decision_id"}, "additionalProperties", false)))
+}
+func withdrawDecisionTool() jsonvalue.Object {
+	return readOnly(tool("withdraw_decision", decisionToolDescription, subagentObject("type", "object", "properties", subagentObject("decision_id", subagentObject("type", "string")), "required", []any{"decision_id"}, "additionalProperties", false)))
 }
 
 func handbackTool() jsonvalue.Object {

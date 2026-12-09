@@ -599,6 +599,9 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if err := validateActionLive(ctx, state, decoded); err != nil {
 		return nil, err
 	}
+	if action, ok := decoded.(ControllerActionRespondDecision); ok {
+		return respondDecisionAction(ctx, state, action)
+	}
 	if settings, ok := decoded.(ControllerActionSetContainerSettings); ok {
 		backend, err := viewerBackend(state)
 		if err != nil {
@@ -1356,6 +1359,9 @@ func promptHistory(ctx context.Context, state *serverState, r *http.Request) (*R
 type handlersEventsQuery struct {
 	Format *string `json:"format"`
 	Since  *string `json:"since"`
+	// CardsSince is the cursor the client has taken every open card through;
+	// when it is the since cursor, the cards are not sent again.
+	CardsSince *string `json:"cards_since"`
 }
 
 // handlersEvents is the viewer's event stream (`GET /api/v1/viewer/events`). Extractors:
@@ -1394,10 +1400,18 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 				requestedCursor = parseCursor(last[0])
 			}
 		}
+		// The cards are not sent again to a client that has them all through
+		// the cursor it resumes at.
+		cardsSynced := false
+		if query.Since != nil && query.CardsSince != nil {
+			cards := parseCursor(*query.CardsSince)
+			cardsSynced = requestedCursor != nil && cards != nil &&
+				requestedCursor.Incarnation == cards.Incarnation && requestedCursor.Sequence == cards.Sequence
+		}
 		source := state.browser
 		go func() {
 			defer finish()
-			publishBrowserChanges(streamCtx, state, source, requestedCursor, send)
+			publishBrowserChanges(streamCtx, state, source, requestedCursor, cardsSynced, send)
 		}()
 		return SSEResponse(streamCtx, events, 15), nil
 	}
@@ -1423,7 +1437,7 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 // publication of the runtime or of a transcript for this one client, and
 // ends when send says the client or the server is gone, or on an encoding
 // failure.
-func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *wiretypes.RuntimeCursor, send func(SSEEvent) bool) {
+func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *wiretypes.RuntimeCursor, reconnectCardsSynced bool, send func(SSEEvent) bool) {
 	revisions := source.Revisions.Clone()
 	defer revisions.Close()
 	// Transcripts publish on their own channel and can advance without a
@@ -1442,21 +1456,22 @@ func publishBrowserChanges(ctx context.Context, state *serverState, source Brows
 			versions[id] = conversationVersion{LatestSeq: transcript.LatestSeq, PresentationKey: transcript.PresentationKey}
 		}
 		views, err := source.Views(reconnect)
-		var frames []encodedFrame
+		sent := true
 		if err == nil {
-			taken := reconnect
-			reconnect = nil
-			frames, err = feed.encode(views, taken, versions)
+			taken, takenCardsSynced := reconnect, reconnectCardsSynced
+			reconnect, reconnectCardsSynced = nil, false
+			err = feed.write(views, taken, takenCardsSynced, versions, func(frame encodedFrame) bool {
+				sent = send(SSEEvent{Event: "runtime", ID: frame.id, Data: frame.data})
+				return sent
+			})
 		}
 		if err != nil {
 			slog.Error("could not encode browser publication", "error", err.Error())
 			return
 		}
 		reconnect = nil
-		for _, frame := range frames {
-			if !send(SSEEvent{Event: "runtime", ID: frame.id, Data: frame.data}) {
-				return
-			}
+		if !sent {
+			return
 		}
 		waitCtx, cancel := context.WithCancel(ctx)
 		revisionChanged := make(chan error, 1)

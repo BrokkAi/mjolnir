@@ -168,9 +168,11 @@ const inputRouting = " Otherwise send_message queues a turn. Before spawning, gi
 
 // serverInstructions: Mjolnir delivers reports through the always-present
 // mailbox.
-const serverInstructions = DelegationRouting + mailboxRouting + inputRouting + " Finished children are parked; send_message resumes one. Close unneeded children after reading errors."
+const decisionInstructions = " Use propose_decision for genuine decisions requiring the user, not optional offers with workable defaults. Use append_decision_context for late evidence or Q&A. If the question or options change, withdraw_decision and propose a fresh card. Avoid repeating the card question as closing prose; continue disjoint work while waiting for the mailbox reply."
 
-const messageOnlyInstructions = "Use send_message to contact another Mjolnir session, including managed children. The recipient sees your full session ID and can reply with send_message."
+const serverInstructions = DelegationRouting + mailboxRouting + inputRouting + " Finished children are parked; send_message resumes one. Close unneeded children after reading errors." + decisionInstructions
+
+const messageOnlyInstructions = "Use send_message to contact another Mjolnir session, including managed children. The recipient sees your full session ID and can reply with send_message." + decisionInstructions
 
 // codexServerInstructions: legacy shared Codex homes still receive this
 // server over ACP, where its tools may be deferred, so Codex keeps a
@@ -210,8 +212,10 @@ func StandingInstructions(role SubagentMcpRole, harness HarnessKind, reviewRole 
 		return serverInstructions
 	case SubagentMcpRoleOrchestrator:
 		return OrchestratorInstructions
-	case SubagentMcpRoleMessageOnly, SubagentMcpRoleFetchOnly:
+	case SubagentMcpRoleMessageOnly:
 		return messageOnlyInstructions
+	case SubagentMcpRoleFetchOnly:
+		return "Use send_message to contact another Mjolnir session, including managed children. The recipient sees your full session ID and can reply with send_message."
 	case SubagentMcpRoleChild:
 		if reviewRole != nil {
 			return ReviewChildOutputContract(*reviewRole)

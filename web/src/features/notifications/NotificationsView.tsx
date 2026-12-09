@@ -7,6 +7,7 @@ import type { SessionRow } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { DecisionCardItem } from './DecisionCardItem';
 import { NotificationItem } from './NotificationItem';
 import {
   dismissalTarget,
@@ -83,6 +84,7 @@ function useOperatorActivity(enabled: boolean): void {
 export default function NotificationsView(_props: NotificationsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const sessionsById = useSessionStore(state => state.sessionsById);
+  const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
 
@@ -114,6 +116,11 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   );
 
   const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
+  const rowMap = new Map(rows.map(row => [row.id, row]));
+  const cards = decisionCards.filter(card => {
+    const row = rowMap.get(card.session_id);
+    return card.status === 'open' && row && !notificationsIgnored(row);
+  });
   const now = meta?.server_time_ms ?? Date.now();
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
@@ -177,9 +184,9 @@ export default function NotificationsView(_props: NotificationsViewProps) {
           <div className="min-w-0">
             <h1 className="text-xl font-semibold text-fg">Notifications</h1>
             <p className="mt-0.5 text-sm text-muted">
-              {items.length === 0
+              {items.length + cards.length === 0
                 ? 'Nothing needs you right now.'
-                : `${items.length} awaiting you`}
+                : `${items.length + cards.length} awaiting you`}
             </p>
           </div>
           <button
@@ -216,7 +223,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
         <PushBanner />
       </header>
 
-      {items.length === 0 ? (
+      {items.length + cards.length === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">All caught up</h2>
@@ -233,6 +240,10 @@ export default function NotificationsView(_props: NotificationsViewProps) {
         </section>
       ) : (
         <ul role="list" className="flex min-w-0 flex-col gap-3">
+          {cards.map(card => {
+            const row = rowMap.get(card.session_id)!;
+            return <li key={card.decision_id} role="listitem"><DecisionCardItem card={card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} /></li>;
+          })}
           {items.map(item => (
             <li key={item.row.id} role="listitem" className="min-w-0">
               <NotificationItem

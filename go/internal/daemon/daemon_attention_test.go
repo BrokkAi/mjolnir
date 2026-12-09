@@ -806,6 +806,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	working := relay.OperationalState()
 	one := int64(1)
 	working.Activity = core.ActivityState{Kind: core.ActivityStateTurn, StartedAtMs: &one}
+	next.DecisionCards.Insert("dec_test", core.DecisionCard{DecisionID: "dec_test", SessionID: "parent", Headline: "Choose"})
 	attnSetOperational(&next, "parent", &working)
 	attnUpdate(&previous, &next)
 	requireAttention(core.SessionAttentionWorking, "while working")
@@ -832,9 +833,10 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	requireAttention(core.SessionAttentionNeedsInput, "with a pending form")
 	requireDismissal(nil, "with a pending form")
 	previous = next
+	next.DecisionCards.Insert("dec_test", core.DecisionCard{DecisionID: "dec_test", SessionID: "parent", Headline: "Choose"})
 	next.Sessions.GetMut("parent").Connected = false
 	attnUpdate(&previous, &next)
-	requireAttention(core.SessionAttentionUnreachable, "when disconnected")
+	requireAttention(core.SessionAttentionUnreachable, "when disconnected with an open decision")
 	requireDismissal(nil, "when disconnected")
 	previous = next
 	next.Records.GetMut("parent").State = core.SessionStateError

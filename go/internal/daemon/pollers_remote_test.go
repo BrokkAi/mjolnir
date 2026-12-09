@@ -8,10 +8,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,10 +143,13 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatal("expected runtime bootstrap")
 	}
 	identity, shutdown, httpServer := tailAPI(t, metadata, state)
-	replica := async.NewMutex(wiretypes.RuntimeBootstrap{
+	held := wiretypes.RuntimeBootstrap{
 		Cursor:     bootstrapFrame.Cursor,
 		Projection: *bootstrapFrame.Projection,
-	}.IntoReplica())
+	}.IntoReplica()
+	// No card is open, so there is nothing to stream before the long poll.
+	held.DecisionCardsSynced = true
+	replica := async.NewMutex(held)
 	scopes := async.NewWatchCell(map[string]struct{}{})
 	accepted := make(chan struct{}, 1)
 	scopeRequested := make(chan struct{}, 1)
@@ -255,6 +263,590 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	shutdown()
 	if err := <-httpServer; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A replica that took a snapshot, or whose cursor the daemon dropped, reads
+// the open Decision Cards at its cursor before the poll publishes anything,
+// so the surface never sees them vanish and return.
+func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *testing.T) {
+	const child = "MJ_TEST_POLL_DECISION_CARDS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "poll-decision-cards").
+			Env("MJ_JEV_DISABLED", "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         netip.MustParseAddrPort(listener.Addr().String()),
+		Token:           "poll-cards",
+		StartedAt:       "2026-12-09T00:00:00Z",
+		BuildVersion:    "test",
+		InstanceID:      "poll-cards",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+	writeDaemonMetadata(t, metadata)
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("poll-cards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("poll-cards", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	for _, id := range []string{"first", "second"} {
+		if _, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: id, Proposal: proposal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity, shutdown, httpServer := tailAPI(t, metadata, state)
+	go func() {
+		for {
+			stream, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if request, err := client.ReadFrame[client.RequestEnvelope](stream); err == nil {
+				_ = client.WriteFrame(stream, answerIdentity(t, identity, request))
+			}
+			stream.Close()
+		}
+	}()
+	defer listener.Close()
+
+	frame, err := state.runtimeChangesForSubagentParents(t.Context(), nil, false, map[string]struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica := async.NewMutex(wiretypes.RuntimeBootstrap{Cursor: frame.Cursor, Projection: *frame.Projection}.IntoReplica())
+	scopes := async.NewWatchCell(map[string]struct{}{})
+	check := func(what string) {
+		t.Helper()
+		published, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if got := published.DecisionCards.Len(); got != 2 {
+			t.Fatalf("%s: published %d open cards, want 2", what, got)
+		}
+		if held := replica.Lock(); !held.DecisionCardsSynced || held.Projection.DecisionCards.Len() != 2 {
+			t.Fatalf("%s: the replica is not synced to its cards", what)
+		}
+		replica.Unlock()
+	}
+	check("bootstrap")
+
+	// The daemon dropped this cursor: the snapshot that replaces it is
+	// followed by its cards before the poll returns.
+	held := replica.Lock()
+	held.Cursor = &wiretypes.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
+	held.DecisionCardsSynced = false
+	held.Projection.DecisionCards = core.SnapshotMap[string, core.DecisionCard]{}
+	replica.Unlock()
+	check("reset")
+
+	shutdown()
+	if err := <-httpServer; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// serveFakeDaemon publishes api as the dashboard HTTP API of the daemon that
+// ConnectExisting finds, answering identity on its protocol endpoint.
+func serveFakeDaemon(t *testing.T, api http.Handler) {
+	t.Helper()
+	httpServer := httptest.NewServer(api)
+	t.Cleanup(httpServer.Close)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         netip.MustParseAddrPort(listener.Addr().String()),
+		Token:           "fake-daemon",
+		StartedAt:       "2026-12-09T00:00:00Z",
+		BuildVersion:    "test",
+		InstanceID:      "fake-daemon",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+	writeDaemonMetadata(t, metadata)
+	if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+		Address:         netip.MustParseAddrPort(httpServer.Listener.Addr().String()),
+		Token:           metadata.Token,
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: metadata.ProtocolVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	identity := client.DaemonIdentity{InstanceID: metadata.InstanceID, BuildVersion: metadata.BuildVersion, Placement: metadata.Placement}
+	go func() {
+		for {
+			stream, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if request, err := client.ReadFrame[client.RequestEnvelope](stream); err == nil {
+				_ = client.WriteFrame(stream, answerIdentity(t, identity, request))
+			}
+			stream.Close()
+		}
+	}()
+}
+
+// Reviewer-found race: a snapshot advanced the alert frontier before its
+// cards were read, and a tail that found its cursor expired then dropped the
+// cursor, so the replacement snapshot was requested from the advanced
+// frontier and the alerts the first one carried were never published.
+func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing.T) {
+	const child = "MJ_TEST_CATCH_UP_KEEPS_ALERTS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "catch-up-keeps-alerts").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	alert := func(sequence uint64) wiretypes.AlertEvent {
+		return wiretypes.AlertEvent{Sequence: sequence, Identity: fmt.Sprintf("alert-%d", sequence), Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput}
+	}
+	snapshotFrame := func(sequence uint64) wiretypes.RuntimeFrame {
+		projection := wiretypes.RuntimeProjection{}
+		projection.Metadata.AlertHighSequence = 10
+		projection.Metadata.AlertEvents = []wiretypes.AlertEvent{alert(9), alert(10)}
+		return wiretypes.RuntimeFrame{
+			Kind:       wiretypes.RuntimeFrameSnapshot,
+			Cursor:     wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: sequence, AlertSequence: 10},
+			Projection: &projection,
+		}
+	}
+	var mu sync.Mutex
+	var requested []uint64
+	streams := 0
+	streaming := make(chan struct{})
+	release := make(chan struct{})
+	api := http.NewServeMux()
+	api.HandleFunc("/api/v1/runtime/changes", func(w http.ResponseWriter, r *http.Request) {
+		var request client.RuntimeChangesRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Cursor == nil {
+			t.Errorf("runtime changes request: %v", err)
+			return
+		}
+		mu.Lock()
+		requested = append(requested, request.Cursor.AlertSequence)
+		sequence := uint64(len(requested))
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(snapshotFrame(sequence))
+	})
+	api.HandleFunc("/api/v1/decision-cards/stream", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		streams++
+		first := streams == 1
+		mu.Unlock()
+		if first {
+			close(streaming)
+			<-release
+		}
+		_, _ = w.Write([]byte(`{"done":true}` + "\n"))
+	})
+	api.HandleFunc("/api/v1/sessions/session/tail", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired})
+	})
+	serveFakeDaemon(t, api)
+
+	// The consumer has been handed alerts through 8 and holds no cursor.
+	held := wiretypes.RuntimeReplica{}
+	held.Projection.Metadata.AlertHighSequence = 8
+	replica := async.NewMutex(held)
+	scopes := async.NewWatchCell(map[string]struct{}{})
+	type polled struct {
+		projection wiretypes.RuntimeProjection
+		err        error
+	}
+	poll := make(chan polled, 1)
+	go func() {
+		projection, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+		poll <- polled{projection, err}
+	}()
+	select {
+	case <-streaming:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first snapshot's cards were never requested")
+	}
+	// While its cards are read, a tail finds the cursor expired.
+	if _, err := loadSessionTail(t.Context(), replica, "session"); err == nil {
+		t.Fatal("an expired cursor must fail the tail")
+	}
+	close(release)
+	var result polled
+	select {
+	case result = <-poll:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the poll did not finish")
+	}
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(requested, []uint64{8, 8}) {
+		t.Fatalf("snapshots were requested from alert frontiers %v, want 8 both times", requested)
+	}
+	var published []uint64
+	for _, event := range result.projection.Metadata.AlertEvents {
+		published = append(published, event.Sequence)
+	}
+	if !reflect.DeepEqual(published, []uint64{9, 10}) {
+		t.Fatalf("published alerts %v, want [9 10]", published)
+	}
+}
+
+// fakeCardDaemon is a daemon whose runtime feed answers with the frames it is
+// given, in order, and whose card stream answers with the bodies it is given,
+// in order, recording what each asked.
+type fakeCardDaemon struct {
+	mu        sync.Mutex
+	frames    []wiretypes.RuntimeFrame
+	streams   []string
+	frameAsk  []client.RuntimeChangesRequest
+	streamAsk []struct {
+		From   *wiretypes.RuntimeCursor `json:"from"`
+		Cursor wiretypes.RuntimeCursor  `json:"cursor"`
+	}
+}
+
+func (d *fakeCardDaemon) serve(t *testing.T) {
+	api := http.NewServeMux()
+	api.HandleFunc("/api/v1/runtime/changes", func(w http.ResponseWriter, r *http.Request) {
+		var request client.RuntimeChangesRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("runtime changes request: %v", err)
+			return
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.frameAsk = append(d.frameAsk, request)
+		if len(d.frames) == 0 {
+			t.Error("an unexpected runtime changes request")
+			return
+		}
+		frame := d.frames[0]
+		d.frames = d.frames[1:]
+		if frame.Kind == wiretypes.RuntimeFrameDelta && request.Cursor != nil {
+			frame.From = *request.Cursor
+		}
+		_ = json.NewEncoder(w).Encode(frame)
+	})
+	api.HandleFunc("/api/v1/decision-cards/stream", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			From   *wiretypes.RuntimeCursor `json:"from"`
+			Cursor wiretypes.RuntimeCursor  `json:"cursor"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("card stream request: %v", err)
+			return
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.streamAsk = append(d.streamAsk, request)
+		if len(d.streams) == 0 {
+			t.Error("an unexpected card stream request")
+			return
+		}
+		body := d.streams[0]
+		d.streams = d.streams[1:]
+		_, _ = w.Write([]byte(body))
+	})
+	serveFakeDaemon(t, api)
+}
+
+func cardLine(t *testing.T, id, headline string) string {
+	t.Helper()
+	card := core.DecisionCard{DecisionID: id, SessionID: "lead", Headline: headline}
+	line, err := core.SerdeJSON(client.DecisionCardStreamEvent{Card: &card})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line) + "\n"
+}
+
+func heldDeck(replica *wiretypes.RuntimeReplica) map[string]string {
+	deck := map[string]string{}
+	for id, card := range replica.Projection.DecisionCards.All() {
+		deck[id] = card.Headline
+	}
+	return deck
+}
+
+// A delta that defers its cards updates the deck the replica holds from the
+// changes between the cursors: no snapshot, and no card that stayed is read
+// again. A stream that breaks is read again from the same cursors.
+func TestADeferredCardBurstUpdatesTheHeldDeckFromTheChangesBetweenTheCursors(t *testing.T) {
+	const child = "MJ_TEST_DEFERRED_CARDS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "deferred-cards").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	next := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 2, AlertSequence: 8}
+	daemon := &fakeCardDaemon{
+		frames: []wiretypes.RuntimeFrame{{Kind: wiretypes.RuntimeFrameDelta, Cursor: next, Changes: &wiretypes.RuntimeDelta{DecisionCardsDeferred: true}}},
+		streams: []string{
+			cardLine(t, "dec_new", "added") + `{"card":`, // the connection breaks inside a line
+			cardLine(t, "dec_new", "added") + cardLine(t, "dec_edit", "edited") + `{"removed":"dec_close"}` + "\n" + `{"done":true}` + "\n",
+		},
+	}
+	daemon.serve(t)
+
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held.Projection.Metadata.AlertHighSequence = 8
+	for id, headline := range map[string]string{"dec_stay": "stays", "dec_edit": "before", "dec_close": "closes"} {
+		held.Projection.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: "lead", Headline: headline})
+	}
+	stayed := held.Projection.DecisionCards.GetShared("dec_stay")
+	replica := async.NewMutex(held)
+	scopes := async.NewWatchCell(map[string]struct{}{})
+
+	if _, err := pollDaemonRuntime(t.Context(), replica, 0, scopes); err == nil {
+		t.Fatal("a stream that broke inside a line published")
+	}
+	if now := replica.Lock(); now.DecisionCardsSynced || now.DecisionCardsDeltaFrom == nil || !now.DecisionCardsDeltaFrom.Equal(base) || len(heldDeck(now)) != 3 || heldDeck(now)["dec_edit"] != "before" {
+		t.Fatalf("a failed stream changed the replica: synced %v, from %v, deck %v", now.DecisionCardsSynced, now.DecisionCardsDeltaFrom, heldDeck(now))
+	}
+	replica.Unlock()
+
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deck := map[string]string{}
+	for id, card := range published.DecisionCards.All() {
+		deck[id] = card.Headline
+	}
+	if want := map[string]string{"dec_stay": "stays", "dec_edit": "edited", "dec_new": "added"}; !reflect.DeepEqual(deck, want) {
+		t.Fatalf("published deck %v, want %v", deck, want)
+	}
+	if published.DecisionCards.GetShared("dec_stay") != stayed {
+		t.Fatal("a card that stayed was replaced")
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	if len(daemon.frameAsk) != 1 {
+		t.Fatalf("the runtime feed was asked %d times; the burst needed no snapshot", len(daemon.frameAsk))
+	}
+	if len(daemon.streamAsk) != 2 {
+		t.Fatalf("the card stream was asked %d times, want the break and its retry", len(daemon.streamAsk))
+	}
+	for i, ask := range daemon.streamAsk {
+		if ask.From == nil || !ask.From.Equal(base) || ask.Cursor.Sequence != 2 {
+			t.Fatalf("stream %d asked from %v to %v, want the same changes both times", i, ask.From, ask.Cursor)
+		}
+	}
+}
+
+// A from cursor the daemon dropped is read as a whole: a snapshot, then every
+// card, and the alerts the replica has not published are still owed.
+func TestADroppedCardBaseFallsBackToASnapshotAndEveryCardKeepingAlerts(t *testing.T) {
+	const child = "MJ_TEST_DROPPED_CARD_BASE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "dropped-card-base").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	snapshot := wiretypes.RuntimeProjection{}
+	snapshot.Metadata.AlertHighSequence = 10
+	snapshot.Metadata.AlertEvents = []wiretypes.AlertEvent{
+		{Sequence: 9, Identity: "alert-9", Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput},
+		{Sequence: 10, Identity: "alert-10", Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput},
+	}
+	daemon := &fakeCardDaemon{
+		frames: []wiretypes.RuntimeFrame{
+			{Kind: wiretypes.RuntimeFrameDelta, Cursor: wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 2, AlertSequence: 8}, Changes: &wiretypes.RuntimeDelta{DecisionCardsDeferred: true}},
+			{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 3, AlertSequence: 10}, Projection: &snapshot},
+		},
+		streams: []string{
+			`{"reset_required":true}` + "\n",
+			cardLine(t, "dec_fresh", "fresh") + `{"done":true}` + "\n",
+		},
+	}
+	daemon.serve(t)
+
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held.Projection.Metadata.AlertHighSequence = 8
+	held.Projection.DecisionCards.Insert("dec_old", core.DecisionCard{DecisionID: "dec_old", SessionID: "lead", Headline: "old"})
+	replica := async.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := published.DecisionCards.Len(); got != 1 || published.DecisionCards.GetShared("dec_fresh") == nil {
+		t.Fatalf("published deck %v, want only the fresh card", core.SortedDecisionCards(published.DecisionCards))
+	}
+	var alerts []uint64
+	for _, event := range published.Metadata.AlertEvents {
+		alerts = append(alerts, event.Sequence)
+	}
+	if !reflect.DeepEqual(alerts, []uint64{9, 10}) {
+		t.Fatalf("published alerts %v, want [9 10]", alerts)
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	if len(daemon.frameAsk) != 2 || daemon.frameAsk[1].Cursor == nil || daemon.frameAsk[1].Cursor.Incarnation != "" || daemon.frameAsk[1].Cursor.AlertSequence != 8 {
+		t.Fatalf("the snapshot was asked as %+v, want a new cursor from alert frontier 8", daemon.frameAsk)
+	}
+	if len(daemon.streamAsk) != 2 || daemon.streamAsk[0].From == nil || daemon.streamAsk[1].From != nil {
+		t.Fatalf("card streams %+v, want one from the base then one of every card", daemon.streamAsk)
+	}
+}
+
+// The open cards are the same in every scope, so a snapshot that changes the
+// scope reads no card the replica already holds.
+func TestAScopeChangeSnapshotAtTheSameCursorReadsNoCards(t *testing.T) {
+	const child = "MJ_TEST_SCOPE_SNAPSHOT_SAME"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "scope-snapshot-same").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	daemon := &fakeCardDaemon{frames: []wiretypes.RuntimeFrame{{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: base, Projection: &wiretypes.RuntimeProjection{}}}}
+	daemon.serve(t)
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held.Projection.Metadata.AlertHighSequence = 8
+	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
+	replica := async.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.DecisionCards.Len() != 1 || published.DecisionCards.GetShared("dec_held") == nil {
+		t.Fatalf("published deck %v", core.SortedDecisionCards(published.DecisionCards))
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	if len(daemon.streamAsk) != 0 {
+		t.Fatalf("the card stream was asked %d times for a scope change", len(daemon.streamAsk))
+	}
+}
+
+func TestAScopeChangeSnapshotAtANewerCursorReadsOnlyTheChangesSince(t *testing.T) {
+	const child = "MJ_TEST_SCOPE_SNAPSHOT_NEWER"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "scope-snapshot-newer").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	newer := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 4, AlertSequence: 8}
+	daemon := &fakeCardDaemon{
+		frames:  []wiretypes.RuntimeFrame{{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: newer, Projection: &wiretypes.RuntimeProjection{}}},
+		streams: []string{cardLine(t, "dec_new", "new") + `{"done":true}` + "\n"},
+	}
+	daemon.serve(t)
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held.Projection.Metadata.AlertHighSequence = 8
+	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
+	replica := async.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.DecisionCards.Len() != 2 || published.DecisionCards.GetShared("dec_held") == nil || published.DecisionCards.GetShared("dec_new") == nil {
+		t.Fatalf("published deck %v", core.SortedDecisionCards(published.DecisionCards))
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	if len(daemon.streamAsk) != 1 || daemon.streamAsk[0].From == nil || daemon.streamAsk[0].From.Sequence != 1 || daemon.streamAsk[0].Cursor.Sequence != 4 {
+		t.Fatalf("card streams %+v, want one from sequence 1 to 4", daemon.streamAsk)
+	}
+}
+
+// The deck the surface shows is copied and sorted only when it changed: an
+// update that shares the held deck, or rebuilds the same one, wakes nothing,
+// and one that changed it publishes once, in display order.
+func TestPublishDecisionCardsWakesTheSurfaceOnlyForADeckThatChanged(t *testing.T) {
+	card := func(id string, createdAtMs int64, headline string) core.DecisionCard {
+		return core.DecisionCard{DecisionID: id, SessionID: "lead", CreatedAtMs: createdAtMs, Headline: headline}
+	}
+	deck := func(cards ...core.DecisionCard) core.SnapshotMap[string, core.DecisionCard] {
+		var m core.SnapshotMap[string, core.DecisionCard]
+		for _, c := range cards {
+			m.Insert(c.DecisionID, c)
+		}
+		return m
+	}
+	original := func() core.SnapshotMap[string, core.DecisionCard] {
+		return deck(card("dec_a", 1, "a"), card("dec_b", 2, "b"))
+	}
+	watched := func(held core.SnapshotMap[string, core.DecisionCard]) (*async.WatchCell[[]core.DecisionCard], func() bool) {
+		target := async.NewWatchCell(core.SortedDecisionCards(held))
+		woken, forget := target.Subscribe()
+		t.Cleanup(forget)
+		return target, func() bool {
+			select {
+			case <-woken:
+				return true
+			default:
+				return false
+			}
+		}
+	}
+
+	// The same deck, and an equal one built again, wake nothing; the equal one
+	// is adopted, so the update after it is equal at once.
+	held := original()
+	target, wokenNow := watched(held)
+	if publishDecisionCards(&held, held, target) || wokenNow() {
+		t.Fatal("the same deck woke the surface")
+	}
+	rebuilt := original()
+	if publishDecisionCards(&held, rebuilt, target) || wokenNow() {
+		t.Fatal("an equal deck woke the surface")
+	}
+	if publishDecisionCards(&held, rebuilt, target) || wokenNow() {
+		t.Fatal("the adopted deck woke the surface")
+	}
+
+	for name, next := range map[string]core.SnapshotMap[string, core.DecisionCard]{
+		"added":   deck(card("dec_a", 1, "a"), card("dec_b", 2, "b"), card("dec_c", 3, "c")),
+		"updated": deck(card("dec_a", 1, "edited"), card("dec_b", 2, "b")),
+		"removed": deck(card("dec_b", 2, "b")),
+	} {
+		held := original()
+		target, wokenNow := watched(held)
+		if !publishDecisionCards(&held, next, target) || !wokenNow() {
+			t.Fatalf("%s: a changed deck did not wake the surface", name)
+		}
+		if got, want := target.Borrow(), core.SortedDecisionCards(next); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: published %v, want the sorted deck %v", name, got, want)
+		}
+		if publishDecisionCards(&held, next, target) {
+			t.Fatalf("%s: the adopted deck was published again", name)
+		}
 	}
 }
 

@@ -726,6 +726,10 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		}
 		if measured {
 			notificationFull = height + 4
+		} else if firstEntry.decision != nil {
+			// Borders, header, status row, quick reply and buttons.
+			rows := len(dashboard.decisionBody(firstEntry.decision, max(notificationWidth-4, 1)))
+			notificationFull = min(rows, math.MaxUint16) + 6
 		} else {
 			lines := chat.NewParagraph(chat.RawText(notificationText)).
 				WithWrap(chat.Wrap{Trim: false}).

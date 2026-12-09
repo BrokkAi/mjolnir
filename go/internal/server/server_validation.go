@@ -797,6 +797,8 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		}
 		_, err := requireSessionRecord(snapshot, typed.SessionID)
 		return err
+	case ControllerActionRespondDecision:
+		return validatePublicID(typed.SessionID)
 	case ControllerActionRespondElicitation:
 		return validateRespondElicitation(typed, snapshot)
 	}
