@@ -9,30 +9,6 @@
    "verdict": "rename"
   },
   {
-   "crate": "mj-cli",
-   "file": "mj-cli/tests/import_e2e.rs",
-   "name": "imported_claude_session_resumes_natively",
-   "verdict": "missing, #1852"
-  },
-  {
-   "crate": "mj-cli",
-   "file": "mj-cli/tests/import_e2e.rs",
-   "name": "imported_codex_session_resumes_natively",
-   "verdict": "missing, #1852"
-  },
-  {
-   "crate": "mj-cli",
-   "file": "mj-cli/tests/import_e2e.rs",
-   "name": "imported_grok_session_resumes_natively",
-   "verdict": "missing, #1852"
-  },
-  {
-   "crate": "mj-cli",
-   "file": "mj-cli/tests/import_e2e.rs",
-   "name": "imported_kimi_session_resumes_natively",
-   "verdict": "missing, #1852"
-  },
-  {
    "crate": "mj-controller",
    "file": "mj-controller/src/migrate/pin.rs",
    "go_name": "TestMigratePinTestRolesChildRoleEntry",
