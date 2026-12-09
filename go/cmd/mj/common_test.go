@@ -159,6 +159,16 @@ type daemonStorage struct {
 	config string
 	data   string
 	closed bool
+	// retain is why root must outlive the daemon's stop: something outside the
+	// storage still uses it.
+	retain string
+}
+
+// retainRoot keeps root, logs and all, when the storage closes: a test whose
+// own cleanup could not remove everything that runs against it (a container
+// that still mounts it) must not have the directory deleted under it.
+func (s *daemonStorage) retainRoot(reason string) {
+	s.retain = reason
 }
 
 // claimedRoots are the roots a daemonStorage owns.
@@ -427,7 +437,10 @@ func (s *daemonStorage) close() {
 			s.t.Logf("fixture log tail: %s", tail)
 		}
 	}
-	if stopped {
+	if stopped && s.retain != "" {
+		s.t.Logf("retained fixture %s: %s", s.root, s.retain)
+	}
+	if stopped && s.retain == "" {
 		_ = os.RemoveAll(s.root)
 	}
 }

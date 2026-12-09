@@ -56,10 +56,18 @@ var (
 	builtErr  error
 )
 
+// receiverSupervisor runs the supervisor role where there is one.
+var receiverSupervisor func() int
+
 // TestMain opts the test process into the shared fixtures
 // (mj_core::enable_test_fixtures_on_startup!) and removes the executable the
 // tests built.
 func TestMain(m *testing.M) {
+	// The receiver supervisor is this binary in another role (see
+	// migrate_receiver_unix_test.go); it runs no test.
+	if os.Getenv("MJ_TEST_RECEIVER_SUPERVISOR") == "1" && receiverSupervisor != nil {
+		os.Exit(receiverSupervisor())
+	}
 	core.EnableTestFixtures()
 	code := m.Run()
 	if builtMJ.directory != "" {

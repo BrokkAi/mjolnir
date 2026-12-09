@@ -194,8 +194,17 @@ func newWorld(t *testing.T) *world {
 	if err := os.Symlink(core.ScriptOnlyFakeDispatcher(), launcher); err != nil {
 		t.Fatal(err)
 	}
+	// A receiver that a hook will pause runs under the supervisor, this test
+	// binary in a mode of its own, which owns the process so the test can
+	// kill it without signalling a pid.
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mj := quote(mjExecutable(t).executable)
 	mustWrite(t, filepath.Join(broot, "receive-mj.script"),
-		[]byte(fmt.Sprintf("export HOME=%s\nexec %s \"$@\"\n", quote(broot), quote(mjExecutable(t).executable))), 0o666)
+		[]byte(fmt.Sprintf("export HOME=%s\nif [ -n \"${MJ_TEST_HOOK:-}\" ] && [ -n \"${MJ_TEST_HOOK_DIR:-}\" ]; then\n  %s=1 %s=%s exec %s \"$@\"\nfi\nexec %s \"$@\"\n",
+			quote(broot), receiverSupervisorEnv, receiverMJEnv, mj, quote(testBinary), mj)), 0o666)
 	a := newDaemonStorage(t, aroot, aconfig, adata)
 	b := newDaemonStorage(t, broot, bconfig, bdata)
 	return &world{t: t, a: a, b: b, sshd: server}
@@ -655,108 +664,15 @@ func parseHookPid(body []byte) (int, bool) {
 	return pid, err == nil && pid > 0
 }
 
-// processStart names one run of a process: the time it started, in the
-// kernel's clock ticks on Linux and as `ps` prints it elsewhere. A pid the
-// system hands to a different process later has a different one.
-func processStart(pid int) (string, error) {
-	if runtime.GOOS == "linux" {
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			return "", err
-		}
-		// The fields after the parenthesised command name; the start time is
-		// the 22nd field of the line, the 20th after the name.
-		text := string(stat)
-		end := strings.LastIndexByte(text, ')')
-		if end < 0 {
-			return "", fmt.Errorf("unreadable /proc/%d/stat", pid)
-		}
-		fields := strings.Fields(text[end+1:])
-		if len(fields) < 20 {
-			return "", fmt.Errorf("short /proc/%d/stat", pid)
-		}
-		return fields[19], nil
-	}
-	output, err := core.RunWithInput(exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)), nil)
-	if err != nil {
-		return "", err
-	}
-	if !output.Status.Success() || strings.TrimSpace(string(output.Stdout)) == "" {
-		return "", fmt.Errorf("process %d is gone", pid)
-	}
-	return strings.TrimSpace(string(output.Stdout)), nil
-}
-
-// hookedProcess is a process paused at a test hook: a receiver in its own ssh
-// session, which no fixture owns, or the migration itself, which its group
-// does.
-type hookedProcess struct {
-	pid int
-	// start identifies the process the marker named, so that a cleanup run
-	// after the pid was recycled can never signal another process. Empty for
-	// the migration, whose group owns its cleanup.
-	start  string
-	killed bool
-}
-
-// kill kills the paused process now, as the test does to crash it.
-func (h *hookedProcess) kill(t testing.TB) {
-	t.Helper()
-	if err := syscall.Kill(h.pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	h.killed = true
-}
-
-// reap is the cleanup of a test that failed with a receiver still paused: the
-// hook holds it for up to two minutes. It signals the process only while it is
-// still the one the hook named.
-func (h *hookedProcess) reap(t testing.TB) {
-	if h.killed || h.start == "" {
-		return
-	}
-	if start, err := processStart(h.pid); err != nil || start != h.start || !processExists(uint32(h.pid)) {
-		return
-	}
-	if err := syscall.Kill(h.pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		t.Errorf("kill the process paused at a hook (%d): %v", h.pid, err)
-		return
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if start, err := processStart(h.pid); err != nil || start != h.start || !processExists(uint32(h.pid)) {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			t.Errorf("the process paused at a hook (%d) did not exit", h.pid)
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // waitForHook waits until the hook's marker holds its complete record while
-// migration runs, failing with the log of a migration that exits first. A
-// receiver it names is reaped when the test ends, however it ends; the cleanup
-// runs before those of the fixture storage registered earlier. The migration
-// itself is not: its process group is.
-func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeout string) *hookedProcess {
+// migration runs, failing with the log of a migration that exits first.
+func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeout string) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		if body, err := os.ReadFile(marker); err == nil {
-			if pid, complete := parseHookPid(body); complete {
-				hooked := &hookedProcess{pid: pid}
-				if pid == int(migration.id()) {
-					return hooked
-				}
-				start, err := processStart(pid)
-				if err != nil {
-					t.Fatalf("identify the process paused at the hook (%d): %v", pid, err)
-				}
-				hooked.start = start
-				t.Cleanup(func() { hooked.reap(t) })
-				return hooked
+			if _, complete := parseHookPid(body); complete {
+				return
 			}
 		}
 		if status := migration.tryWait(); status != nil {
@@ -767,6 +683,64 @@ func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeo
 			t.Fatal(timeout)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// hookedReceiver is a receiver paused at a test hook, in an ssh session no
+// fixture owns. It runs under the receiver supervisor, which owns the process
+// and kills it when asked, so no test signals a pid: the test asks through
+// the hook directory and the supervisor answers when the receiver is gone.
+type hookedReceiver struct {
+	hooks string
+	hook  string
+}
+
+// hookedReceiverAt is the receiver paused at hook, which has reached it. It is
+// killed when the test ends, however it ends, before the storage it works in
+// is removed: the cleanup is registered after the fixture's.
+func hookedReceiverAt(t testing.TB, hooks, hook string) *hookedReceiver {
+	t.Helper()
+	receiver := &hookedReceiver{hooks: hooks, hook: hook}
+	t.Cleanup(func() { receiver.reap(t) })
+	return receiver
+}
+
+func (r *hookedReceiver) exited() bool {
+	return exists(filepath.Join(r.hooks, r.hook+receiverExitedSuffix))
+}
+
+// askToKill has the supervisor kill the receiver and waits until it has.
+func (r *hookedReceiver) askToKill() error {
+	if err := os.WriteFile(filepath.Join(r.hooks, r.hook+receiverKillSuffix), nil, 0o666); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !r.exited() {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("the receiver paused at %s did not exit after it was asked to", r.hook)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
+}
+
+// kill crashes the receiver where it is paused, as the test does to a
+// destination dying mid-migration.
+func (r *hookedReceiver) kill(t testing.TB) {
+	t.Helper()
+	if err := r.askToKill(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reap is the cleanup of a test that failed with the receiver still paused: the
+// hook holds it for up to two minutes.
+func (r *hookedReceiver) reap(t testing.TB) {
+	if r.exited() {
+		return
+	}
+	if err := r.askToKill(); err != nil {
+		t.Errorf("reap the paused receiver: %v", err)
 	}
 }
 
@@ -936,7 +910,8 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
 	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
 	marker := filepath.Join(hooks, "migrate_before_unfence.reached")
-	receiver := waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
+	waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
+	receiver := hookedReceiverAt(t, hooks, "migrate_before_unfence")
 	receiver.kill(t)
 	if waitChild(t, migration).Success() {
 		t.Fatal("the migration succeeded after its receiver was killed")
@@ -985,7 +960,8 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			log := filepath.Join(w.a.path(), "migration-test.log")
 			migration := startMigration(t, w.migrationCommand(nil, hook), log)
 			marker := filepath.Join(hooks, hook+".reached")
-			receiver := waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
+			waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
+			receiver := hookedReceiverAt(t, hooks, hook)
 			var competing *groupChild
 			if hook == "migrate_before_unfence" {
 				command := w.command(true, "daemon", "endpoint", "--json")

@@ -119,7 +119,7 @@ func runCheckoutTest(t *testing.T, root, profile, repository, source, at, base, 
 	// The storage stops the daemon the fixture's `mj` starts, verifies it has
 	// exited, and only then removes root; it keeps root and fails the test when
 	// it cannot. The containers go first, in the test body below.
-	newDaemonStorage(t, root, config, filepath.Join(root, "data"))
+	storage := newDaemonStorage(t, root, config, filepath.Join(root, "data"))
 	quote := func(value string) string {
 		body, err := json.Marshal(value)
 		if err != nil {
@@ -363,6 +363,11 @@ test ! -e .git/objects/info/alternates
 		}
 		return err
 	}()
+	if cleanup != nil {
+		// A container that could not be listed or removed may still mount the
+		// fixture: its directories stay, with their logs.
+		storage.retainRoot(fmt.Sprintf("podman container cleanup failed: %v", cleanup))
+	}
 	for _, failure := range []error{result, stopped, cleanup} {
 		if failure != nil {
 			t.Error(failure)
