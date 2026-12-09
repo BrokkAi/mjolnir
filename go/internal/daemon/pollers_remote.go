@@ -449,6 +449,7 @@ func loadSessionTail(ctx context.Context, replica *controller.Mutex[client.Runti
 	default:
 		if held.Cursor != nil && held.Cursor.Equal(cursor) {
 			held.Cursor = nil
+			held.DecisionCardsDeltaFrom = nil
 		}
 		return nil, &tailCursorExpired{}
 	}
@@ -497,6 +498,7 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 		}
 		revision := held.Projection.Revision
 		cardsSynced := held.DecisionCardsSynced
+		cardsFrom := cloneCursor(held.DecisionCardsDeltaFrom)
 		replica.Unlock()
 		daemon, err := client.ConnectExisting(ctx)
 		if err != nil {
@@ -511,7 +513,7 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 		// The open Decision Cards are not part of a snapshot: they are read
 		// at the cursor the replica holds before its deltas are followed.
 		if heldCursor != nil && !cardsSynced {
-			projection, ready, err := catchUpDecisionCards(ctx, api, replica, cursor)
+			projection, ready, err := catchUpDecisionCards(ctx, api, replica, cardsFrom, cursor)
 			forget()
 			if err != nil {
 				return client.RuntimeProjection{}, err
@@ -566,6 +568,7 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 		// A snapshot can replace an expired base while preserving alerts.
 		if _, err := held.Apply(frame); err != nil {
 			held.Cursor = nil
+			held.DecisionCardsDeltaFrom = nil
 			replica.Unlock()
 			return client.RuntimeProjection{}, err
 		}
@@ -577,8 +580,9 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 		// cursor before publishing, so they never flash empty.
 		if !held.DecisionCardsSynced {
 			snapshotCursor := *held.Cursor
+			snapshotFrom := cloneCursor(held.DecisionCardsDeltaFrom)
 			replica.Unlock()
-			projection, ready, err := catchUpDecisionCards(ctx, api, replica, snapshotCursor)
+			projection, ready, err := catchUpDecisionCards(ctx, api, replica, snapshotFrom, snapshotCursor)
 			if err != nil {
 				return client.RuntimeProjection{}, err
 			}
@@ -593,15 +597,26 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 	}
 }
 
-// catchUpDecisionCards streams the open Decision Cards at cursor into the
-// replica. It publishes the replica's projection when the cards are held at
-// the replica's cursor; false means the cursor moved or the daemon no longer
-// holds it, and the caller starts again. A failed stream leaves the replica
-// unsynced for the next attempt.
-func catchUpDecisionCards(ctx context.Context, api *client.HttpDaemonClient, replica *controller.Mutex[client.RuntimeReplica], cursor client.RuntimeCursor) (client.RuntimeProjection, bool, error) {
-	var caughtUp core.SnapshotMap[string, core.DecisionCard]
-	resetRequired, err := api.StreamDecisionCards(ctx, cursor, func(card core.DecisionCard) error {
-		caughtUp.Insert(card.DecisionID, card)
+func cloneCursor(cursor *client.RuntimeCursor) *client.RuntimeCursor {
+	if cursor == nil {
+		return nil
+	}
+	copied := *cursor
+	copied.SubagentParents = maps.Clone(cursor.SubagentParents)
+	return &copied
+}
+
+// catchUpDecisionCards reads the open Decision Cards at cursor into the
+// replica: the changes since from when the replica holds the cards at from,
+// else every card. It publishes the replica's projection when the cards are
+// held at the replica's cursor; false means the cursor moved or the daemon no
+// longer holds a cursor, and the caller starts again, from a snapshot when
+// the daemon dropped one. A failed stream leaves the replica as it was, to
+// read the same changes again.
+func catchUpDecisionCards(ctx context.Context, api *client.HttpDaemonClient, replica *controller.Mutex[client.RuntimeReplica], from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.RuntimeProjection, bool, error) {
+	var changes client.KeyChanges[core.DecisionCard]
+	resetRequired, err := api.StreamDecisionCards(ctx, from, cursor, func(change client.KeyChange[core.DecisionCard]) error {
+		changes = append(changes, change)
 		return nil
 	})
 	if err != nil {
@@ -617,10 +632,24 @@ func catchUpDecisionCards(ctx context.Context, api *client.HttpDaemonClient, rep
 	}
 	if resetRequired {
 		held.Cursor = nil
+		held.DecisionCardsSynced = false
+		held.DecisionCardsDeltaFrom = nil
 		return client.RuntimeProjection{}, false, nil
 	}
-	held.Projection.DecisionCards = caughtUp
+	cards := held.Projection.DecisionCards
+	if from == nil {
+		cards = core.SnapshotMap[string, core.DecisionCard]{}
+	}
+	for _, change := range changes {
+		if change.Value != nil {
+			cards.Insert(change.ID, *change.Value)
+		} else {
+			cards.Remove(change.ID)
+		}
+	}
+	held.Projection.DecisionCards = cards
 	held.DecisionCardsSynced = true
+	held.DecisionCardsDeltaFrom = nil
 	return held.TakePublication(), true, nil
 }
 

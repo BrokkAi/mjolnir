@@ -79,13 +79,16 @@ func respondDecisionAction(ctx context.Context, state *serverState, action Contr
 
 // decisionCardsStreamRequest is the body of the Decision Card stream.
 type decisionCardsStreamRequest struct {
-	Cursor client.RuntimeCursor `json:"cursor"`
+	// From, when given, asks for the changes since it, not every card.
+	From   *client.RuntimeCursor `json:"from,omitempty"`
+	Cursor client.RuntimeCursor  `json:"cursor"`
 }
 
 // streamDecisionCards answers with the open Decision Cards at a feed cursor,
 // one card per line and then a done line, so only one card at a time has to
-// fit in a frame however many are open. A cursor the daemon no longer holds
-// is answered with a reset_required line.
+// fit in a frame however many are open. With a from cursor it answers with
+// the cards that changed (a card line) or closed (a removed line) since it.
+// A cursor the daemon no longer holds is answered with a reset_required line.
 func streamDecisionCards(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	request, err := ExtractJSON[decisionCardsStreamRequest](r, false)
 	if err != nil {
@@ -98,7 +101,7 @@ func streamDecisionCards(ctx context.Context, state *serverState, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	cards, ok, err := backend.DecisionCardsAt(ctx, request.Cursor)
+	changes, ok, err := backend.DecisionCardsAt(ctx, request.From, request.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +110,7 @@ func streamDecisionCards(ctx context.Context, state *serverState, r *http.Reques
 	response.Header.Set("Content-Type", "application/x-ndjson")
 	response.Header.Set("Content-Encoding", "identity")
 	response.Header.Set("Cache-Control", "no-cache")
-	response.Body = &decisionCardLines{ctx: ctx, cards: cards, reset: !ok}
+	response.Body = &decisionCardLines{ctx: ctx, changes: changes, reset: !ok}
 	response.Stream = true
 	response.AbortOnReadError = true
 	return response, nil
@@ -117,7 +120,7 @@ func streamDecisionCards(ctx context.Context, state *serverState, r *http.Reques
 // marshaled only when the connection can take it.
 type decisionCardLines struct {
 	ctx     context.Context
-	cards   []core.DecisionCard
+	changes client.KeyChanges[core.DecisionCard]
 	reset   bool
 	next    int
 	done    bool
@@ -137,8 +140,12 @@ func (b *decisionCardLines) Read(p []byte) (int, error) {
 		case b.reset:
 			event.ResetRequired = true
 			b.done = true
-		case b.next < len(b.cards):
-			event.Card = &b.cards[b.next]
+		case b.next < len(b.changes):
+			if change := b.changes[b.next]; change.Value != nil {
+				event.Card = change.Value
+			} else {
+				event.Removed = change.ID
+			}
 			b.next++
 		default:
 			event.Done = true

@@ -123,8 +123,10 @@ type DashboardBackend interface {
 	StoredSessionSummary(ctx context.Context, sessionID string) (*core.MaterializedSessionSummary, error)
 	SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error)
 	// DecisionCardsAt is the open Decision Cards at a feed cursor, newest
-	// first; false when the daemon no longer holds the cursor.
-	DecisionCardsAt(ctx context.Context, cursor client.RuntimeCursor) ([]core.DecisionCard, bool, error)
+	// first, or when from is not nil the cards that changed or closed
+	// between from and the cursor; false when the daemon no longer holds
+	// either cursor.
+	DecisionCardsAt(ctx context.Context, from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error)
 	ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error)
 	SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error)
 	GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error)

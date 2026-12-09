@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func streamTestClient(t *testing.T, lines func(w http.ResponseWriter)) *HttpDaemonClient {
+func streamTestClient(t *testing.T, lines func(w http.ResponseWriter, r *http.Request)) *HttpDaemonClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/decision-cards/stream" || r.Method != http.MethodPost {
@@ -20,7 +21,7 @@ func streamTestClient(t *testing.T, lines func(w http.ResponseWriter)) *HttpDaem
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		lines(w)
+		lines(w, r)
 	}))
 	t.Cleanup(server.Close)
 	api, err := NewHttpDaemonClient(server.URL, "token")
@@ -35,7 +36,7 @@ func streamTestClient(t *testing.T, lines func(w http.ResponseWriter)) *HttpDaem
 func TestStreamDecisionCardsDeliversMoreCardsThanOneFrameHolds(t *testing.T) {
 	projection := oversizedDecisionCards(t)
 	cards := core.SortedDecisionCards(projection.DecisionCards)
-	api := streamTestClient(t, func(w http.ResponseWriter) {
+	api := streamTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		for _, card := range cards {
 			line, err := core.SerdeJSON(DecisionCardStreamEvent{Card: &card})
 			if err != nil {
@@ -46,8 +47,8 @@ func TestStreamDecisionCardsDeliversMoreCardsThanOneFrameHolds(t *testing.T) {
 		_, _ = w.Write([]byte(`{"done":true}` + "\n"))
 	})
 	var received []core.DecisionCard
-	reset, err := api.StreamDecisionCards(context.Background(), RuntimeCursor{Incarnation: "runtime", Sequence: 1}, func(card core.DecisionCard) error {
-		received = append(received, card)
+	reset, err := api.StreamDecisionCards(context.Background(), nil, RuntimeCursor{Incarnation: "runtime", Sequence: 1}, func(change KeyChange[core.DecisionCard]) error {
+		received = append(received, *change.Value)
 		return nil
 	})
 	if err != nil || reset || len(received) != len(cards) {
@@ -59,8 +60,8 @@ func TestStreamDecisionCardsDeliversMoreCardsThanOneFrameHolds(t *testing.T) {
 }
 
 func TestStreamDecisionCardsReportsAnEvictedCursorAndALostTransport(t *testing.T) {
-	evicted := streamTestClient(t, func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"reset_required":true}` + "\n")) })
-	reset, err := evicted.StreamDecisionCards(context.Background(), RuntimeCursor{}, func(core.DecisionCard) error { return errors.New("no card expected") })
+	evicted := streamTestClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"reset_required":true}` + "\n")) })
+	reset, err := evicted.StreamDecisionCards(context.Background(), nil, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return errors.New("no card expected") })
 	if err != nil || !reset {
 		t.Fatalf("evicted cursor: reset %v, %v", reset, err)
 	}
@@ -74,10 +75,56 @@ func TestStreamDecisionCardsReportsAnEvictedCursorAndALostTransport(t *testing.T
 		"inside a line":      string(line) + "\n" + strings.Repeat("x", 10),
 		"before any content": "",
 	} {
-		truncated := streamTestClient(t, func(w http.ResponseWriter) { _, _ = fmt.Fprint(w, body) })
-		_, err := truncated.StreamDecisionCards(context.Background(), RuntimeCursor{}, func(core.DecisionCard) error { return nil })
+		truncated := streamTestClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) })
+		_, err := truncated.StreamDecisionCards(context.Background(), nil, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return nil })
 		if !errors.As(err, &DaemonTransportLost{}) {
 			t.Fatalf("%s: %v, want a lost transport", name, err)
+		}
+	}
+}
+
+// With a from cursor the stream is the changes between two cursors: cards
+// that appeared or changed, and cards that closed. Anything else on a line is
+// refused.
+func TestStreamDecisionCardsFromACursorDeliversChangesAndRefusesMalformedLines(t *testing.T) {
+	card := core.DecisionCard{DecisionID: "dec_new", SessionID: "lead", Headline: "Choose"}
+	line, err := core.SerdeJSON(DecisionCardStreamEvent{Card: &card})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := RuntimeCursor{Incarnation: "runtime", Sequence: 1}
+	var requested struct {
+		From   *RuntimeCursor `json:"from"`
+		Cursor RuntimeCursor  `json:"cursor"`
+	}
+	serve := func(body string) *HttpDaemonClient {
+		return streamTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&requested)
+			_, _ = fmt.Fprint(w, body)
+		})
+	}
+	api := serve(string(line) + "\n" + `{"removed":"dec_old"}` + "\n" + `{"done":true}` + "\n")
+	var changes []KeyChange[core.DecisionCard]
+	reset, err := api.StreamDecisionCards(context.Background(), &from, RuntimeCursor{Incarnation: "runtime", Sequence: 4}, func(change KeyChange[core.DecisionCard]) error {
+		changes = append(changes, change)
+		return nil
+	})
+	if err != nil || reset || len(changes) != 2 || changes[0].ID != "dec_new" || changes[0].Value == nil || changes[1].ID != "dec_old" || changes[1].Value != nil {
+		t.Fatalf("changes %#v, reset %v: %v", changes, reset, err)
+	}
+	if requested.From == nil || !requested.From.Equal(from) || requested.Cursor.Sequence != 4 {
+		t.Fatalf("the request named from %v and cursor %v", requested.From, requested.Cursor)
+	}
+
+	reset, err = serve(`{"reset_required":true}`+"\n").StreamDecisionCards(context.Background(), &from, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return nil })
+	if err != nil || !reset {
+		t.Fatalf("an evicted from cursor: reset %v, %v", reset, err)
+	}
+	both := strings.TrimSuffix(string(line), "}") + `,"removed":"dec_new"}`
+	for name, body := range map[string]string{"a card and a removal": both + "\n", "an empty line": "{}\n"} {
+		_, err := serve(body+`{"done":true}`+"\n").StreamDecisionCards(context.Background(), &from, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return nil })
+		if err == nil || errors.As(err, &DaemonTransportLost{}) {
+			t.Fatalf("%s: %v, want a refusal", name, err)
 		}
 	}
 }

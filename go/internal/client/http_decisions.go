@@ -29,10 +29,11 @@ func (c *HttpDaemonClient) RespondDecision(ctx context.Context, sessionID, decis
 	return HttpPostJSON[DecisionResponse](ctx, c, path, map[string]any{"kind": kind, "option_id": optionID, "note": note})
 }
 
-// DecisionCardStreamEvent is one line of the Decision Card stream: a card, or
-// how the stream ended.
+// DecisionCardStreamEvent is one line of the Decision Card stream: a card
+// (new or changed), a card no longer open, or how the stream ended.
 type DecisionCardStreamEvent struct {
 	Card          *core.DecisionCard `json:"card,omitempty"`
+	Removed       string             `json:"removed,omitempty"`
 	Done          bool               `json:"done,omitempty"`
 	ResetRequired bool               `json:"reset_required,omitempty"`
 }
@@ -43,14 +44,17 @@ func decodeDecisionCardStreamEvent(line []byte) (DecisionCardStreamEvent, error)
 	return event, err
 }
 
-// StreamDecisionCards reads the daemon's open Decision Cards as they were at
-// cursor, passing each card to onCard as it arrives. It reports whether the
-// daemon no longer holds the cursor. A stream that ends before its done line
-// is a lost transport, and nothing is replayed: the caller starts again.
-func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, cursor RuntimeCursor, onCard func(core.DecisionCard) error) (bool, error) {
+// StreamDecisionCards reads the daemon's open Decision Cards at cursor,
+// passing each to onChange as it arrives: every card when from is nil, and
+// when from is a cursor the cards that changed or closed between it and
+// cursor. It reports whether the daemon no longer holds a cursor it was
+// asked about. A stream that ends before its done line is a lost transport,
+// and nothing is replayed: the caller starts again.
+func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, from *RuntimeCursor, cursor RuntimeCursor, onChange func(KeyChange[core.DecisionCard]) error) (bool, error) {
 	spec, err := jsonBody(http.MethodPost, "/api/v1/decision-cards/stream", struct {
-		Cursor RuntimeCursor `json:"cursor"`
-	}{cursor})
+		From   *RuntimeCursor `json:"from,omitempty"`
+		Cursor RuntimeCursor  `json:"cursor"`
+	}{from, cursor})
 	if err != nil {
 		return false, err
 	}
@@ -76,10 +80,18 @@ func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, cursor Runti
 			return true, nil
 		case event.Done:
 			return false, nil
+		case event.Card != nil && event.Removed != "":
+			return false, errors.New("a decision card stream line has both a card and a removal")
 		case event.Card != nil:
-			if err := onCard(*event.Card); err != nil {
+			if err := onChange(KeyChange[core.DecisionCard]{ID: event.Card.DecisionID, Value: event.Card}); err != nil {
 				return false, err
 			}
+		case event.Removed != "":
+			if err := onChange(KeyChange[core.DecisionCard]{ID: event.Removed}); err != nil {
+				return false, err
+			}
+		default:
+			return false, errors.New("a decision card stream line is empty")
 		}
 	}
 }

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -290,17 +289,17 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 		propose(fmt.Sprintf("card-%03d", i))
 	}
 
-	// Beyond half a frame of card changes, the delta is not sent.
+	// Beyond half a frame of card changes, the delta defers them.
 	frame, err := terminal.RuntimeChanges(ctx, &empty.Runtime.Cursor, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot {
-		t.Fatalf("a burst of card changes answered frame kind %d, want a snapshot", frame.Kind)
+	if frame.Kind != client.RuntimeFrameDelta || !frame.Changes.DecisionCardsDeferred || len(frame.Changes.DecisionCards) != 0 {
+		t.Fatalf("a burst of card changes answered %+v, want a delta that defers its cards", frame)
 	}
 	encoded, err := json.Marshal(frame)
-	if err != nil || len(encoded) > core.MaxFrameBytes/100 || strings.Contains(string(encoded), "decision_cards") {
-		t.Fatalf("the snapshot is %d bytes: %v", len(encoded), err)
+	if err != nil || len(encoded) > core.MaxFrameBytes/100 || strings.Contains(string(encoded), `"decision_cards":`) {
+		t.Fatalf("the delta is %d bytes: %v", len(encoded), err)
 	}
 	startup, err := terminal.DashboardStartup(ctx, "terminal", workspace.ID)
 	if err != nil {
@@ -310,35 +309,89 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 		t.Fatalf("the bootstrap is %d bytes: %v", len(encoded), err)
 	}
 
-	var streamed []core.DecisionCard
-	total := 0
-	reset, err := terminal.StreamDecisionCards(ctx, frame.Cursor, func(card core.DecisionCard) error {
-		streamed = append(streamed, card)
-		line, err := core.SerdeJSON(card)
-		total += len(line)
-		return err
-	})
-	if err != nil || reset || len(streamed) != open || total <= core.MaxFrameBytes {
-		t.Fatalf("streamed %d of %d cards (%d bytes), reset %v: %v", len(streamed), open, total, reset, err)
+	// The changes between the two cursors, and every card at the second, each
+	// stream as lines of one card and add up to more than a frame.
+	read := func(from *client.RuntimeCursor, cursor client.RuntimeCursor) (changes client.KeyChanges[core.DecisionCard], total int) {
+		t.Helper()
+		reset, err := terminal.StreamDecisionCards(ctx, from, cursor, func(change client.KeyChange[core.DecisionCard]) error {
+			changes = append(changes, change)
+			line, err := core.SerdeJSON(change)
+			total += len(line)
+			return err
+		})
+		if err != nil || reset {
+			t.Fatalf("stream reset %v: %v", reset, err)
+		}
+		return changes, total
 	}
-	if !slices.IsSortedFunc(streamed, func(a, b core.DecisionCard) int {
-		return cmp.Or(cmp.Compare(b.CreatedAtMs, a.CreatedAtMs), strings.Compare(a.DecisionID, b.DecisionID))
+	between, total := read(&empty.Runtime.Cursor, frame.Cursor)
+	if len(between) != open || total <= core.MaxFrameBytes {
+		t.Fatalf("streamed %d of %d changes (%d bytes)", len(between), open, total)
+	}
+	every, total := read(nil, frame.Cursor)
+	if len(every) != open || total <= core.MaxFrameBytes {
+		t.Fatalf("streamed %d of %d cards (%d bytes)", len(every), open, total)
+	}
+	if !slices.IsSortedFunc(every, func(a, b client.KeyChange[core.DecisionCard]) int {
+		return core.CompareDecisionCards(*a.Value, *b.Value)
 	}) {
 		t.Fatal("the cards did not stream in display order")
 	}
 	gone := frame.Cursor
 	gone.Incarnation = "another-daemon"
-	if reset, err := terminal.StreamDecisionCards(ctx, gone, func(core.DecisionCard) error { return nil }); err != nil || !reset {
+	for _, from := range []*client.RuntimeCursor{nil, &gone} {
+		if reset, err := terminal.StreamDecisionCards(ctx, from, frame.Cursor, func(client.KeyChange[core.DecisionCard]) error { return nil }); err != nil || (from != nil && !reset) {
+			t.Fatalf("a from cursor of another incarnation: reset %v, %v", reset, err)
+		}
+	}
+	if reset, err := terminal.StreamDecisionCards(ctx, nil, gone, func(client.KeyChange[core.DecisionCard]) error { return nil }); err != nil || !reset {
 		t.Fatalf("a cursor of another incarnation: reset %v, %v", reset, err)
+	}
+
+	// A burst on top of a deck streams only what changed: new cards, an
+	// edited one and a closed one, and none of the cards that stayed.
+	for i := range 100 {
+		propose(fmt.Sprintf("more-%03d", i))
+	}
+	appendInput := core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Because"}}}
+	if _, err := state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: lead.ID, DecisionID: "dec_card-000", RequestID: "edit", Append: appendInput}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.RespondDecision(ctx, store.RespondDecisionInput{SessionID: lead.ID, DecisionID: "dec_card-001", Kind: core.DecisionResponseKindOption, OptionID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	burst, err := terminal.RuntimeChanges(ctx, &frame.Cursor, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if burst.Kind != client.RuntimeFrameDelta || !burst.Changes.DecisionCardsDeferred {
+		t.Fatalf("a burst on top of a deck answered %+v", burst)
+	}
+	changed, _ := read(&frame.Cursor, burst.Cursor)
+	var added, edited, closed int
+	for _, change := range changed {
+		switch {
+		case change.Value == nil && change.ID == "dec_card-001":
+			closed++
+		case change.Value != nil && change.ID == "dec_card-000":
+			edited++
+		case change.Value != nil && strings.HasPrefix(change.ID, "dec_more-"):
+			added++
+		default:
+			t.Fatalf("an unchanged card streamed: %s", change.ID)
+		}
+	}
+	if added != 100 || edited != 1 || closed != 1 {
+		t.Fatalf("streamed %d added, %d edited, %d closed", added, edited, closed)
 	}
 
 	// One more card is a delta of one card.
 	propose("card-extra")
-	next, err := terminal.RuntimeChanges(ctx, &frame.Cursor, false)
+	next, err := terminal.RuntimeChanges(ctx, &burst.Cursor, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Kind != client.RuntimeFrameDelta || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
+	if next.Kind != client.RuntimeFrameDelta || next.Changes.DecisionCardsDeferred || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
 		t.Fatalf("one new card among %d answered %+v", open, next)
 	}
 }
@@ -461,8 +514,9 @@ func TestDecisionCardDeltaBytesIsExactWithinBudgetAndStopsAtIt(t *testing.T) {
 	}
 }
 
-// A burst past half a frame is not a delta: the client is reset to a snapshot.
-func TestDecisionCardBurstFramesAsAReset(t *testing.T) {
+// A burst past half a frame stays a delta, with the rest of what changed,
+// and only defers its cards: no cursor or other change is thrown away.
+func TestDecisionCardBurstFramesAsADeltaThatDefersItsCards(t *testing.T) {
 	history := runtimeHistory{incarnation: "burst"}
 	var before, after client.RuntimeProjection
 	for _, change := range decisionCardChanges(150, 60*1024) {
@@ -481,7 +535,188 @@ func TestDecisionCardBurstFramesAsAReset(t *testing.T) {
 	}
 	requested := history.cursor()
 	requested.Sequence = 1
-	if frame := history.frameForSubagentParents(&requested, nil); frame.Kind != client.RuntimeFrameResetRequired {
-		t.Fatalf("a burst of cards framed as kind %d, want a reset", frame.Kind)
+	frame := history.frameForSubagentParents(&requested, nil)
+	if frame.Kind != client.RuntimeFrameDelta || !frame.Changes.DecisionCardsDeferred || len(frame.Changes.DecisionCards) != 0 {
+		t.Fatalf("a burst of cards framed as %+v, want a delta that defers them", frame)
 	}
+	cursor := history.cursor()
+	if changes, ok := history.decisionCardChanges(&requested, &cursor); !ok || len(changes) != 150 {
+		t.Fatalf("the changes between the two cursors: %d, held %v", len(changes), ok)
+	}
+	if changes, ok := history.decisionCardChanges(nil, &cursor); !ok || len(changes) != 150 {
+		t.Fatalf("every card at the cursor: %d, held %v", len(changes), ok)
+	}
+	evicted := requested
+	evicted.Sequence = 99
+	if _, ok := history.decisionCardChanges(&evicted, &cursor); ok {
+		t.Fatal("a from cursor the history does not hold was answered")
+	}
+	other := requested
+	other.Incarnation = "another-daemon"
+	if _, ok := history.decisionCardChanges(&other, &cursor); ok {
+		t.Fatal("a from cursor of another incarnation was answered")
+	}
+}
+
+// A capture reads the cards written since the last one, by the store's card
+// change sequence, and the cards of the sessions whose state changed: no
+// other card is read again or replaced.
+func TestOpenDecisionCardsAreReadIncrementallyFromTheStoreSequence(t *testing.T) {
+	const child = "MJ_TEST_DECISION_INCREMENTAL"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "decision-incremental").Env("MJ_JEV_DISABLED", "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("incremental")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]core.SessionRecord{}
+	for _, name := range []string{"lead", "other"} {
+		record := runtimeTestSession("decision-"+name, workspace.ID, core.SessionStateRunning)
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		sessions[name] = record
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx := t.Context()
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	propose := func(name, request string) {
+		t.Helper()
+		if _, err := state.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: sessions[name].ID, RequestID: request, Proposal: proposal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cards := func() core.SnapshotMap[string, core.DecisionCard] {
+		t.Helper()
+		if _, err := state.captureRuntime(); err != nil {
+			t.Fatal(err)
+		}
+		history := state.feed.Lock()
+		defer state.feed.Unlock()
+		return history.full.DecisionCards
+	}
+	for _, request := range []string{"l1", "l2"} {
+		propose("lead", request)
+	}
+	for _, request := range []string{"o1", "o2"} {
+		propose("other", request)
+	}
+	held := cards()
+	pointers := func(m core.SnapshotMap[string, core.DecisionCard], ids ...string) map[string]*core.DecisionCard {
+		out := map[string]*core.DecisionCard{}
+		for _, id := range ids {
+			out[id] = m.GetShared(id)
+			if out[id] == nil {
+				t.Fatalf("card %s is not open: %v", id, core.SortedDecisionCards(m))
+			}
+		}
+		return out
+	}
+	// sameAs: the cards named kept their entries; the others are not asked.
+	sameAs := func(what string, m core.SnapshotMap[string, core.DecisionCard], was map[string]*core.DecisionCard, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if m.GetShared(id) != was[id] {
+				t.Fatalf("%s replaced the unchanged card %s", what, id)
+			}
+		}
+	}
+	was := pointers(held, "dec_l1", "dec_l2", "dec_o1", "dec_o2")
+
+	// A card changed behind the daemon's back is only seen by a full read, so
+	// that it stays unseen shows that no capture below read every card.
+	movesRawExec(t, "UPDATE decision_cards SET headline='read again' WHERE decision_id='dec_o2'")
+
+	propose("lead", "l3")
+	held = cards()
+	sameAs("a proposal", held, was, "dec_l1", "dec_l2", "dec_o1", "dec_o2")
+	if held.GetShared("dec_l3") == nil || held.GetShared("dec_o2").Headline == "read again" {
+		t.Fatalf("the proposal was not read, or every card was: %v", core.SortedDecisionCards(held))
+	}
+
+	appendInput := core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Because"}}}
+	if _, err := state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: sessions["lead"].ID, DecisionID: "dec_l1", RequestID: "append", Append: appendInput}); err != nil {
+		t.Fatal(err)
+	}
+	held = cards()
+	if got := held.GetShared("dec_l1"); got == was["dec_l1"] || len(got.ContextQA) != 1 {
+		t.Fatalf("the appended card was not replaced: %#v", got)
+	}
+	sameAs("an append", held, was, "dec_l2", "dec_o1", "dec_o2")
+
+	if _, err := state.RespondDecision(ctx, store.RespondDecisionInput{SessionID: sessions["other"].ID, DecisionID: "dec_o1", Kind: core.DecisionResponseKindOption, OptionID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.WithdrawDecision(ctx, sessions["lead"].ID, "dec_l2"); err != nil {
+		t.Fatal(err)
+	}
+	held = cards()
+	if held.ContainsKey("dec_o1") || held.ContainsKey("dec_l2") {
+		t.Fatalf("closed cards are still open: %v", core.SortedDecisionCards(held))
+	}
+	sameAs("an answer and a withdrawal", held, was, "dec_o2")
+
+	// A session that stops, archives or goes away changes only its own cards.
+	setSession := func(name string, edit func(*core.SessionRecord)) {
+		t.Helper()
+		record := sessions[name]
+		edit(&record)
+		sessions[name] = record
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.editSessions(func(m *core.SnapshotMap[string, core.SessionRecord]) any {
+				m.Insert(record.ID, record)
+				return nil
+			})
+			return struct{}{}
+		})
+	}
+	before := pointers(held, "dec_l1", "dec_l3", "dec_o2")
+	setSession("lead", func(r *core.SessionRecord) { r.State = core.SessionStateStopped })
+	held = cards()
+	if !held.GetShared("dec_l1").Suspended || !held.GetShared("dec_l3").Suspended || held.GetShared("dec_o2").Suspended {
+		t.Fatalf("suspending the session did not suspend exactly its cards: %v", core.SortedDecisionCards(held))
+	}
+	sameAs("suspending another session", held, before, "dec_o2")
+	setSession("lead", func(r *core.SessionRecord) { r.State = core.SessionStateRunning })
+	held = cards()
+	if held.GetShared("dec_l1").Suspended {
+		t.Fatal("resuming the session left its cards suspended")
+	}
+	sameAs("resuming another session", held, before, "dec_o2")
+	setSession("lead", func(r *core.SessionRecord) { r.Archived = true })
+	held = cards()
+	if held.ContainsKey("dec_l1") || held.ContainsKey("dec_l3") || !held.ContainsKey("dec_o2") {
+		t.Fatalf("archiving the session did not hide exactly its cards: %v", core.SortedDecisionCards(held))
+	}
+	sameAs("archiving another session", held, before, "dec_o2")
+	setSession("lead", func(r *core.SessionRecord) { r.Archived = false })
+	held = cards()
+	if !held.ContainsKey("dec_l1") || !held.ContainsKey("dec_l3") {
+		t.Fatal("restoring the session did not bring its cards back")
+	}
+	sameAs("restoring another session", held, before, "dec_o2")
+	if held.GetShared("dec_o2").Headline == "read again" {
+		t.Fatal("a capture read every open card")
+	}
+
+	before = pointers(held, "dec_l1", "dec_l3")
+	movesRawExec(t, "DELETE FROM sessions WHERE session_id=?1", sessions["other"].ID)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(m *core.SnapshotMap[string, core.SessionRecord]) any {
+			m.Remove(sessions["other"].ID)
+			return nil
+		})
+		return struct{}{}
+	})
+	held = cards()
+	if held.ContainsKey("dec_o2") || !held.ContainsKey("dec_l1") || !held.ContainsKey("dec_l3") {
+		t.Fatalf("deleting a session did not remove exactly its cards: %v", core.SortedDecisionCards(held))
+	}
+	sameAs("deleting another session", held, before, "dec_l1", "dec_l3")
 }

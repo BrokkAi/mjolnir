@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -789,5 +790,139 @@ func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 				t.Fatalf("the accepted response queued %d mailbox events: %v", queued, err)
 			}
 		})
+	}
+}
+
+func decisionDeltaIDs(delta DecisionCardDelta) []string {
+	var ids []string
+	for _, change := range delta.Changes {
+		id := change.DecisionID
+		if !change.Visible {
+			id += "-closed"
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// The card change sequence is the one place that says which cards were
+// written: a reader that holds a sequence reads exactly the cards written
+// since, only those, and replays and deletions cannot confuse it.
+func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	for _, id := range []string{"lead", "other"} {
+		r := session(id, "project")
+		if err := SaveSessionTo(path, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running'"); err != nil {
+		t.Fatal(err)
+	}
+	propose := func(session, request string) {
+		t.Helper()
+		_, err := proposeDecisionWith(conn, ProposeDecisionInput{SessionID: session, RequestID: request, Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	delta := func(after int64, sessions ...string) DecisionCardDelta {
+		t.Helper()
+		got, err := decisionCardDeltaWith(conn, after, sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	expect := func(after int64, want ...string) DecisionCardDelta {
+		t.Helper()
+		got := delta(after)
+		if !reflect.DeepEqual(decisionDeltaIDs(got), want) {
+			t.Fatalf("written since %d: %v, want %v", after, decisionDeltaIDs(got), want)
+		}
+		return got
+	}
+
+	propose("lead", "c1")
+	propose("lead", "c2")
+	got := expect(0, "dec_c1", "dec_c2")
+	seq := got.Seq
+	propose("lead", "c3")
+	propose("lead", "c3") // a replay writes nothing
+	got = expect(seq, "dec_c3")
+	seq = got.Seq
+
+	appendInput := AppendDecisionContextInput{SessionID: "lead", DecisionID: "dec_c1", RequestID: "a1", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "q", Answer: "a"}}}}
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	got = expect(seq, "dec_c1")
+	if got.Changes[0].Card == nil || len(got.Changes[0].Card.ContextQA) != 1 {
+		t.Fatalf("the appended card was not read whole: %#v", got.Changes[0].Card)
+	}
+	seq = got.Seq
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	expect(seq)
+
+	answer := RespondDecisionInput{SessionID: "lead", DecisionID: "dec_c2", Kind: core.DecisionResponseKindOption, OptionID: "a"}
+	if _, err = respondDecisionWith(conn, answer); err != nil {
+		t.Fatal(err)
+	}
+	got = expect(seq, "dec_c2-closed")
+	if got.Changes[0].Card != nil {
+		t.Fatal("a closed card was read")
+	}
+	seq = got.Seq
+	if out, err := respondDecisionWith(conn, answer); err != nil || !out.Duplicate {
+		t.Fatalf("replay: %v %v", out.Duplicate, err)
+	}
+	expect(seq)
+	if _, err = withdrawDecisionWith(conn, "lead", "dec_c3"); err != nil {
+		t.Fatal(err)
+	}
+	got = expect(seq, "dec_c3-closed")
+	seq = got.Seq
+	if _, err = withdrawDecisionWith(conn, "lead", "dec_c3"); err != nil {
+		t.Fatal(err)
+	}
+	expect(seq)
+
+	// Deleting the newest card with its session does not free its number.
+	propose("other", "c4")
+	got = expect(seq, "dec_c4")
+	newest := got.Seq
+	if _, err = conn.Exec("DELETE FROM sessions WHERE session_id='other'"); err != nil {
+		t.Fatal(err)
+	}
+	propose("lead", "c5")
+	var c5 int64
+	if err = conn.QueryRow("SELECT change_seq FROM decision_cards WHERE decision_id='dec_c5'").Scan(&c5); err != nil || c5 <= newest {
+		t.Fatalf("a card written after the newest was deleted took number %d, not above %d: %v", c5, newest, err)
+	}
+
+	// A session whose cards changed without a write is read whole, alone.
+	got = delta(c5, "lead")
+	if len(got.Changes) != 0 || got.NeedFullReload {
+		t.Fatalf("nothing was written since %d: %#v", c5, got)
+	}
+	var cards []string
+	for _, visible := range got.SessionCards {
+		cards = append(cards, visible.Card.DecisionID)
+	}
+	if !reflect.DeepEqual(cards, []string{"dec_c5", "dec_c1"}) && !reflect.DeepEqual(cards, []string{"dec_c1", "dec_c5"}) {
+		t.Fatalf("the open cards of the changed session: %v", cards)
+	}
+	if got = delta(c5, "other"); len(got.SessionCards) != 0 {
+		t.Fatalf("a deleted session has open cards: %v", got.SessionCards)
+	}
+	if got = delta(c5 + 100); !got.NeedFullReload {
+		t.Fatal("a store older than the reader's sequence was read as a delta")
 	}
 }

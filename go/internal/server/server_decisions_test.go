@@ -169,6 +169,39 @@ func TestDecisionActionRefusesAResponseTooLargeForTheWorkerMailbox(t *testing.T)
 	}
 }
 
+// With a from cursor the stream is the changes between two cursors, a card
+// line for each card that appeared or changed and a removed line for each that
+// closed, and a from cursor the daemon dropped is one reset line.
+func TestDecisionCardsStreamFromACursorSendsChangesAndRemovals(t *testing.T) {
+	cards := decisionCardsOf(1, 8)
+	changes := append(decisionCardChangesOf(cards), client.KeyChange[core.DecisionCard]{ID: "dec_closed"})
+	var asked *client.RuntimeCursor
+	for _, tc := range []struct {
+		name string
+		ok   bool
+		want []string
+	}{
+		{"held", true, []string{`{"card":`, `{"removed":"dec_closed"}`, `{"done":true}`}},
+		{"evicted", false, []string{`{"reset_required":true}`}},
+	} {
+		backend := &FakeBackend{dashboardBackend: decisionCardsBackend{changes: changes, ok: tc.ok, asked: &asked}}
+		server := apiOptionsWithClientState(t, backend, nil, absentPreferencesPath(t), nil)
+		server.options.SetLoopbackToken("terminal-token")
+		app := serve(server.options)
+		headers := map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}
+		response := request(app, http.MethodPost, "/api/v1/decision-cards/stream", headers, `{"from":{"incarnation":"test","sequence":2},"cursor":{"incarnation":"test","sequence":5}}`)
+		lines := strings.Split(strings.TrimSuffix(response.Body.String(), "\n"), "\n")
+		if response.Code != http.StatusOK || len(lines) != len(tc.want) || asked == nil || asked.Sequence != 2 {
+			t.Fatalf("%s: %d %q from %v", tc.name, response.Code, lines, asked)
+		}
+		for i, want := range tc.want {
+			if !strings.HasPrefix(lines[i], want) {
+				t.Fatalf("%s line %d = %q, want prefix %q", tc.name, i, lines[i], want)
+			}
+		}
+	}
+}
+
 func decisionCardsOf(count, bytes int) []core.DecisionCard {
 	cards := make([]core.DecisionCard, count)
 	for i := range cards {
@@ -195,12 +228,25 @@ func decisionSnapshotMap(cards ...core.DecisionCard) core.SnapshotMap[string, co
 
 type decisionCardsBackend struct {
 	DashboardBackend
-	cards []core.DecisionCard
-	ok    bool
+	changes client.KeyChanges[core.DecisionCard]
+	ok      bool
+	// asked is the from cursor of the last request.
+	asked **client.RuntimeCursor
 }
 
-func (b decisionCardsBackend) DecisionCardsAt(context.Context, client.RuntimeCursor) ([]core.DecisionCard, bool, error) {
-	return b.cards, b.ok, nil
+func (b decisionCardsBackend) DecisionCardsAt(_ context.Context, from *client.RuntimeCursor, _ client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error) {
+	if b.asked != nil {
+		*b.asked = from
+	}
+	return b.changes, b.ok, nil
+}
+
+func decisionCardChangesOf(cards []core.DecisionCard) client.KeyChanges[core.DecisionCard] {
+	var changes client.KeyChanges[core.DecisionCard]
+	for i := range cards {
+		changes = append(changes, client.KeyChange[core.DecisionCard]{ID: cards[i].DecisionID, Value: &cards[i]})
+	}
+	return changes
 }
 
 // Every open card is its own line, however many there are: more cards than
@@ -211,7 +257,7 @@ func TestDecisionCardsStreamSendsEachCardAsItsOwnLine(t *testing.T) {
 		name string
 		ok   bool
 	}{{"held", true}, {"evicted", false}} {
-		backend := &FakeBackend{dashboardBackend: decisionCardsBackend{cards: cards, ok: tc.ok}}
+		backend := &FakeBackend{dashboardBackend: decisionCardsBackend{changes: decisionCardChangesOf(cards), ok: tc.ok}}
 		server := apiOptionsWithClientState(t, backend, nil, absentPreferencesPath(t), nil)
 		server.options.SetLoopbackToken("terminal-token")
 		app := serve(server.options)

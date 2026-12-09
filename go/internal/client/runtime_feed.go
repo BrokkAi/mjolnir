@@ -1814,6 +1814,10 @@ type RuntimeDelta struct {
 	Transcripts       []KeyedTranscriptChange             `json:"transcripts,omitempty"`
 	// DecisionCards is the open cards that appeared, changed or closed.
 	DecisionCards KeyChanges[core.DecisionCard] `json:"decision_cards,omitempty"`
+	// DecisionCardsDeferred: the card changes were too many to send in this
+	// delta, so DecisionCards is empty and the receiver reads them, from the
+	// cursor this delta is from to the one it brings it to, as a stream.
+	DecisionCardsDeferred bool `json:"decision_cards_deferred,omitempty"`
 }
 
 func (d RuntimeDelta) MarshalJSON() ([]byte, error) {
@@ -1989,7 +1993,7 @@ func (d *RuntimeDelta) IsEmpty() bool {
 	return d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
 		len(d.Subagents) == 0 && len(d.Sessions) == 0 && len(d.Verdicts) == 0 &&
 		len(d.Moves) == 0 && len(d.NativeAgents) == 0 && len(d.SessionCPU) == 0 &&
-		d.Metadata == nil && len(d.Transcripts) == 0 && len(d.DecisionCards) == 0
+		d.Metadata == nil && len(d.Transcripts) == 0 && len(d.DecisionCards) == 0 && !d.DecisionCardsDeferred
 }
 
 func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
@@ -2056,6 +2060,10 @@ type RuntimeReplica struct {
 	// the cards are streamed at the cursor, not carried by the frame, and
 	// deltas only follow them once they are held.
 	DecisionCardsSynced bool
+	// DecisionCardsDeltaFrom is, while the cards are not synced, the cursor
+	// they are held at: the changes since then are read, not the whole set.
+	// Nil means the whole set is read.
+	DecisionCardsDeltaFrom *RuntimeCursor
 	// PublishedAlertSequence is the alert frontier the consumer has been
 	// handed: it moves only when a publication is taken, so alerts a
 	// snapshot carried stay owed until then, however often the cursor is
@@ -2105,6 +2113,7 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 		acknowledged := r.AlertFrontier()
 		r.Projection = *frame.Projection
 		r.DecisionCardsSynced = false
+		r.DecisionCardsDeltaFrom = nil
 		retainAlerts(acknowledged, frame.Cursor.AlertSequence)
 		cursor := frame.Cursor
 		r.Cursor = &cursor
@@ -2124,6 +2133,13 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 		}
 		r.Projection.Metadata.AlertEvents = nil
 		frame.Changes.apply(&r.Projection)
+		if frame.Changes.DecisionCardsDeferred && r.DecisionCardsSynced {
+			// The cards held are at the cursor this delta is from; a replica
+			// already waiting for cards keeps the earlier cursor it holds.
+			base := from
+			r.DecisionCardsDeltaFrom = &base
+			r.DecisionCardsSynced = false
+		}
 		retainAlerts(from.AlertSequence, cursor.AlertSequence)
 		r.Cursor = &cursor
 		return true, nil
@@ -2131,6 +2147,7 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 		r.Projection.Metadata.AlertEvents = nil
 		r.Cursor = nil
 		r.DecisionCardsSynced = false
+		r.DecisionCardsDeltaFrom = nil
 		return false, nil
 	}
 	panic(fmt.Sprintf("unclassified RuntimeFrame kind %d", int(frame.Kind)))

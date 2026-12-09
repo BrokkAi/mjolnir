@@ -115,18 +115,21 @@ type DecisionCard struct {
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
 }
 
-// SortDecisionCards orders cards for display, in place: newest first, then by
-// decision ID.
-func SortDecisionCards(cards []DecisionCard) {
-	slices.SortFunc(cards, func(a, b DecisionCard) int {
-		if a.CreatedAtMs != b.CreatedAtMs {
-			if a.CreatedAtMs > b.CreatedAtMs {
-				return -1
-			}
-			return 1
+// CompareDecisionCards is the display order of two cards: newest first, then
+// by decision ID.
+func CompareDecisionCards(a, b DecisionCard) int {
+	if a.CreatedAtMs != b.CreatedAtMs {
+		if a.CreatedAtMs > b.CreatedAtMs {
+			return -1
 		}
-		return strings.Compare(a.DecisionID, b.DecisionID)
-	})
+		return 1
+	}
+	return strings.Compare(a.DecisionID, b.DecisionID)
+}
+
+// SortDecisionCards orders cards for display, in place.
+func SortDecisionCards(cards []DecisionCard) {
+	slices.SortFunc(cards, CompareDecisionCards)
 }
 
 // SortedDecisionCards is the cards of m in display order.

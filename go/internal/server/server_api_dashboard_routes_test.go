@@ -70,7 +70,7 @@ func (b *dashboardRecorder) SessionTail(ctx context.Context, sessionID string, c
 	return client.SessionTailReply{Kind: client.SessionTailReplyNoTail}, nil
 }
 
-func (b *dashboardRecorder) DecisionCardsAt(ctx context.Context, cursor client.RuntimeCursor) ([]core.DecisionCard, bool, error) {
+func (b *dashboardRecorder) DecisionCardsAt(ctx context.Context, from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error) {
 	b.note("decision_cards_at(%s,%d)", cursor.Incarnation, cursor.Sequence)
 	return nil, true, nil
 }

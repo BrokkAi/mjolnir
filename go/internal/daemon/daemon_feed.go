@@ -45,14 +45,20 @@ type runtimeHistory struct {
 	bytes        int
 	nativeOwners nativeOwners
 	full         client.RuntimeProjection
-	// The open cards in full were read from this store at this revision of
-	// its decision writes, so while neither moves, and no session changes
-	// state or archival, the same cards are still the open cards.
-	decisionCardsLoaded   bool
-	decisionCardsStoreRev uint64
-	decisionCardsDBPath   string
-	attentionSource       client.RuntimeProjection
-	committed             *store.CommittedState
+	// The open cards in full were read from this store at this card change
+	// sequence. While no decision write commits (decisionCardsStoreRev) and
+	// no session changes state or archival, they are still the open cards;
+	// after either, only the cards written since the sequence, and the
+	// cards of the sessions that changed, are read again.
+	decisionCardsLoaded    bool
+	decisionCardsStoreRev  uint64
+	decisionCardsDBPath    string
+	decisionCardsChangeSeq int64
+	// decisionCardsBySession is the open card IDs of each session in full,
+	// so a session's cards are found without scanning the others.
+	decisionCardsBySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
+	attentionSource        client.RuntimeProjection
+	committed              *store.CommittedState
 	// Family-scoped views recently served, oldest first. A terminal's next
 	// poll finds its base here and scopes only the changes since.
 	scopedField []struct {
@@ -214,18 +220,44 @@ func (r *runtimeHistory) sessionTail(cursor *client.RuntimeCursor, sessionID str
 	return client.SessionTailReplyOf(tail)
 }
 
-// The open Decision Cards as they were at `cursor`, in display order; false
-// when the daemon no longer holds that cursor. Like a tail, they are read at
-// the client's own version so the deltas after `cursor` apply to them.
-func (r *runtimeHistory) decisionCards(cursor *client.RuntimeCursor) ([]core.DecisionCard, bool) {
+// The open Decision Cards as they were at `cursor`, newest first, or when
+// `from` is given the cards that changed or closed between the two cursors;
+// false when the daemon holds neither. Like a tail, they are read at the
+// client's own versions so the deltas after `cursor` apply to them. The cards
+// are the shared entries of the retained publications, not copies.
+func (r *runtimeHistory) decisionCardChanges(from, cursor *client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool) {
 	if cursor.Incarnation != r.incarnation {
 		return nil, false
 	}
-	projection := r.snapshot(cursor.Sequence)
-	if projection == nil {
+	after := r.snapshot(cursor.Sequence)
+	if after == nil {
 		return nil, false
 	}
-	return core.SortedDecisionCards(projection.DecisionCards), true
+	var changes client.KeyChanges[core.DecisionCard]
+	if from == nil {
+		cards := make([]*core.DecisionCard, 0, after.DecisionCards.Len())
+		for _, card := range after.DecisionCards.All() {
+			cards = append(cards, card)
+		}
+		slices.SortFunc(cards, func(a, b *core.DecisionCard) int {
+			return core.CompareDecisionCards(*a, *b)
+		})
+		for _, card := range cards {
+			changes = append(changes, client.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: card})
+		}
+		return changes, true
+	}
+	if from.Incarnation != r.incarnation {
+		return nil, false
+	}
+	before := r.snapshot(from.Sequence)
+	if before == nil {
+		return nil, false
+	}
+	for id, card := range before.DecisionCards.Changes(after.DecisionCards, server.DecisionCardWireEqual) {
+		changes = append(changes, client.KeyChange[core.DecisionCard]{ID: id, Value: card})
+	}
+	return changes, true
 }
 
 func (r *runtimeHistory) index(sequence uint64) (int, bool) {
@@ -379,11 +411,16 @@ func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor
 		from.SubagentParents = maps.Clone(requested.SubagentParents)
 		changes := client.RuntimeDeltaBetween(&before.Projection, &current.Projection)
 		if len(changes.DecisionCards) > 0 {
-			// A burst of card changes is not sent as one frame: the client
-			// resets to a snapshot and streams the cards at that cursor.
+			// A burst of card changes is not sent in one frame: the delta
+			// says so, and the client streams the changes between the two
+			// cursors, keeping the cards it holds.
 			exceeded, _, err := decisionCardDeltaBytes(changes.DecisionCards, core.MaxFrameBytes/2)
-			if err != nil || exceeded {
+			if err != nil {
 				return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
+			}
+			if exceeded {
+				changes.DecisionCards = nil
+				changes.DecisionCardsDeferred = true
 			}
 		}
 		return client.RuntimeFrame{Kind: client.RuntimeFrameDelta, From: from, Cursor: cursor, Changes: &changes}
@@ -540,40 +577,11 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
 	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
-	if history.decisionCardsLoaded && history.decisionCardsStoreRev == storeRev && history.decisionCardsDBPath == dbPath &&
-		!sessionDecisionVisibilityChanged(history.full.Records, full.Records) {
-		full.DecisionCards = history.full.DecisionCards
-	} else {
-		visibleCards, err := store.LoadOpenDecisionCards()
-		if err != nil {
-			return client.RuntimeCursor{}, err
-		}
-		// Start from the cards already held: an unchanged card keeps its
-		// shared entry, so retained publications do not each hold a copy.
-		openCards := history.full.DecisionCards
-		if history.decisionCardsDBPath != dbPath {
-			openCards = core.SnapshotMap[string, core.DecisionCard]{}
-		}
-		seen := make(map[string]struct{}, len(visibleCards))
-		for _, visible := range visibleCards {
-			card := visible.Card
-			card.Suspended = visible.Suspended
-			seen[card.DecisionID] = struct{}{}
-			if held := openCards.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
-				openCards.Insert(card.DecisionID, card)
-			}
-		}
-		var closed []string
-		for id := range openCards.All() {
-			if _, open := seen[id]; !open {
-				closed = append(closed, id)
-			}
-		}
-		for _, id := range closed {
-			openCards.Remove(id)
-		}
-		full.DecisionCards = openCards
+	openCards, err := history.readOpenDecisionCards(full.Records, storeRev, dbPath)
+	if err != nil {
+		return client.RuntimeCursor{}, err
 	}
+	full.DecisionCards = openCards.cards
 
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -742,19 +750,138 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	history.decisionCardsLoaded = true
 	history.decisionCardsStoreRev = storeRev
 	history.decisionCardsDBPath = dbPath
+	history.decisionCardsChangeSeq = openCards.changeSeq
+	history.decisionCardsBySession = openCards.bySession
 	return history.cursor(), nil
 }
 
-// sessionDecisionVisibilityChanged is whether a session was added or removed
-// or changed state or archival: what decides whether an open card is shown
-// and whether it is suspended.
-func sessionDecisionVisibilityChanged(before, after core.SnapshotMap[string, core.SessionRecord]) bool {
-	for range before.Changes(after, func(a, b *core.SessionRecord) bool {
+// sessionDecisionVisibilityChanges is the sessions that were added or
+// removed or changed state or archival: what decides whether their open
+// cards are shown and whether they are suspended.
+func sessionDecisionVisibilityChanges(before, after core.SnapshotMap[string, core.SessionRecord]) []string {
+	var changed []string
+	for id := range before.Changes(after, func(a, b *core.SessionRecord) bool {
 		return a.State == b.State && a.Archived == b.Archived
 	}) {
-		return true
+		changed = append(changed, id)
 	}
-	return false
+	return changed
+}
+
+// decisionCardIndex is the open cards with what finds them again: the
+// sessions they belong to, and the card change sequence they are read at.
+type decisionCardIndex struct {
+	cards     core.SnapshotMap[string, core.DecisionCard]
+	bySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
+	changeSeq int64
+}
+
+// put makes card the open card with its ID, keeping the entry already held
+// when it is the same to every client.
+func (i *decisionCardIndex) put(card core.DecisionCard) {
+	if held := i.cards.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
+		i.cards.Insert(card.DecisionID, card)
+	}
+	ids, _ := i.bySession.Get(card.SessionID)
+	ids.Insert(card.DecisionID, struct{}{})
+	i.bySession.Insert(card.SessionID, ids)
+}
+
+// drop makes the card with this ID not open.
+func (i *decisionCardIndex) drop(id, session string) {
+	i.cards.Remove(id)
+	ids, found := i.bySession.Get(session)
+	if !found {
+		return
+	}
+	ids.Remove(id)
+	if ids.Len() == 0 {
+		i.bySession.Remove(session)
+	} else {
+		i.bySession.Insert(session, ids)
+	}
+}
+
+func visibleCardOf(visible store.VisibleDecisionCard) core.DecisionCard {
+	card := visible.Card
+	card.Suspended = visible.Suspended
+	return card
+}
+
+// readOpenDecisionCards is the open cards for the capture being made. The
+// cards held are reused whole while nothing that decides them has moved;
+// otherwise only the cards written since the sequence they were read at, and
+// the cards of the sessions whose state changed, are read, and every other
+// card keeps its shared entry.
+func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, core.SessionRecord], storeRev uint64, dbPath string) (decisionCardIndex, error) {
+	held := decisionCardIndex{cards: r.full.DecisionCards, bySession: r.decisionCardsBySession, changeSeq: r.decisionCardsChangeSeq}
+	if r.decisionCardsLoaded && r.decisionCardsDBPath == dbPath {
+		changedSessions := sessionDecisionVisibilityChanges(r.full.Records, records)
+		if r.decisionCardsStoreRev == storeRev && len(changedSessions) == 0 {
+			return held, nil
+		}
+		delta, err := store.LoadDecisionCardDelta(r.decisionCardsChangeSeq, changedSessions)
+		if err != nil {
+			return decisionCardIndex{}, err
+		}
+		if !delta.NeedFullReload && delta.Seq >= r.decisionCardsChangeSeq {
+			for _, change := range delta.Changes {
+				if change.Visible {
+					card := *change.Card
+					card.Suspended = change.Suspended
+					held.put(card)
+				} else {
+					held.drop(change.DecisionID, change.SessionID)
+				}
+			}
+			for _, session := range changedSessions {
+				open := map[string]struct{}{}
+				for _, visible := range delta.SessionCards {
+					if visible.Card.SessionID == session {
+						open[visible.Card.DecisionID] = struct{}{}
+						held.put(visibleCardOf(visible))
+					}
+				}
+				ids, _ := held.bySession.Get(session)
+				var closed []string
+				for id := range ids.Keys() {
+					if _, stillOpen := open[id]; !stillOpen {
+						closed = append(closed, id)
+					}
+				}
+				for _, id := range closed {
+					held.drop(id, session)
+				}
+			}
+			held.changeSeq = delta.Seq
+			return held, nil
+		}
+	}
+	// First read, another store, or one older than the sequence held: read
+	// every open card, still keeping the entries that did not change.
+	visibleCards, seq, err := store.LoadOpenDecisionCardsSnapshot()
+	if err != nil {
+		return decisionCardIndex{}, err
+	}
+	fresh := decisionCardIndex{changeSeq: seq}
+	if r.decisionCardsDBPath == dbPath {
+		fresh.cards = r.full.DecisionCards
+	}
+	open := make(map[string]struct{}, len(visibleCards))
+	for _, visible := range visibleCards {
+		open[visible.Card.DecisionID] = struct{}{}
+		fresh.put(visibleCardOf(visible))
+	}
+	var closed []string
+	for id := range fresh.cards.All() {
+		if _, stillOpen := open[id]; !stillOpen {
+			closed = append(closed, id)
+		}
+	}
+	for _, id := range closed {
+		fresh.cards.Remove(id)
+	}
+	return fresh, nil
 }
 
 func (r *RuntimeState) sessionTail(sessionID string, cursor *client.RuntimeCursor) client.SessionTailReply {
@@ -763,10 +890,10 @@ func (r *RuntimeState) sessionTail(sessionID string, cursor *client.RuntimeCurso
 	return history.sessionTail(cursor, sessionID)
 }
 
-func (r *RuntimeState) decisionCardsAt(cursor *client.RuntimeCursor) ([]core.DecisionCard, bool) {
+func (r *RuntimeState) decisionCardsAt(from, cursor *client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool) {
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
-	return history.decisionCards(cursor)
+	return history.decisionCardChanges(from, cursor)
 }
 
 func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cursor *client.RuntimeCursor, wait bool, subagentParents map[string]struct{}) (client.RuntimeFrame, error) {

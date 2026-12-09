@@ -381,7 +381,7 @@ func (b *profileBackend) SessionTail(ctx context.Context, sessionID string, curs
 	panic("not implemented")
 }
 
-func (b *profileBackend) DecisionCardsAt(ctx context.Context, cursor client.RuntimeCursor) ([]core.DecisionCard, bool, error) {
+func (b *profileBackend) DecisionCardsAt(ctx context.Context, from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error) {
 	panic("not implemented")
 }
 

@@ -5642,11 +5642,17 @@ PRAGMA user_version=171;`); err != nil {
 			_, err = tx.Exec(fmt.Sprintf(`
 CREATE TABLE decision_cards (
  decision_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
- status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved_at_ms INTEGER, proposed_away_period INTEGER,
+ status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, change_seq INTEGER NOT NULL, resolved_at_ms INTEGER, proposed_away_period INTEGER,
  response_kind TEXT NOT NULL DEFAULT '', chosen_option_id TEXT NOT NULL DEFAULT '', response_note TEXT NOT NULL DEFAULT '',
  headline TEXT NOT NULL, recommendation TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
  options_json TEXT NOT NULL, evidence_json TEXT NOT NULL DEFAULT '[]', context_qa_json TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX idx_decision_cards_open_session ON decision_cards(session_id, created_at_ms DESC) WHERE status = 'open';
+CREATE INDEX idx_decision_cards_change_seq ON decision_cards(change_seq);
+-- One row, only ever raised: a card written takes the next number, so a reader
+-- holding the last one it saw reads exactly the cards written since, and
+-- deleting the newest card cannot make a number come round again.
+CREATE TABLE decision_card_sequence (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), seq INTEGER NOT NULL);
+INSERT INTO decision_card_sequence (singleton, seq) VALUES (1, 0);
 CREATE TABLE decision_card_appends (
  decision_id TEXT NOT NULL REFERENCES decision_cards(decision_id) ON DELETE CASCADE, request_id TEXT NOT NULL,
  session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE, created_at_ms INTEGER NOT NULL, append_seq INTEGER NOT NULL,

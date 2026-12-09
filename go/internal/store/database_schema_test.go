@@ -210,7 +210,7 @@ func restorePre189DecisionCards(t testing.TB, connection *Connection) {
 		return
 	}
 	schemaTestExec(t, connection, `DROP TRIGGER IF EXISTS session_rows_deleted; DROP TRIGGER IF EXISTS session_rows_destroyed;
- DROP TABLE decision_card_appends; DROP TABLE decision_cards;`)
+ DROP TABLE decision_card_appends; DROP TABLE decision_cards; DROP TABLE IF EXISTS decision_card_sequence;`)
 	schemaTestExec(t, connection, "CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN "+goneSessionRowsV188SQL("OLD")+" END;"+"CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN "+goneSessionRowsV188SQL("NEW")+" END;")
 }
 

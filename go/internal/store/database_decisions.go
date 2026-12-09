@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -185,7 +186,11 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 			if err = core.ValidateDecisionCardSize(out.Card); err != nil {
 				return out, err
 			}
-			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,?8,?9,?10)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod)
+			seq, err := nextDecisionChangeSeq(tx)
+			if err != nil {
+				return out, err
+			}
+			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period) VALUES (?1,?2,'open',?3,?11,?4,?5,?6,?7,?8,?9,?10)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq)
 			if err != nil {
 				return out, err
 			}
@@ -243,9 +248,16 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if err = core.ValidateDecisionCardSize(c); err != nil {
 			return c, err
 		}
-		_, err = tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)
+		inserted, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)
 		if err != nil {
 			return c, err
+		}
+		if rows, err := inserted.RowsAffected(); err != nil {
+			return c, err
+		} else if rows > 0 {
+			if err := stampDecisionChange(tx, in.DecisionID); err != nil {
+				return c, err
+			}
 		}
 		return readDecision(tx, in.SessionID, in.DecisionID)
 	})
@@ -268,7 +280,11 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 		}
 		if c.Status == core.DecisionCardStatusOpen {
 			now := core.EpochMillis()
-			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1 WHERE decision_id=?2", now, id)
+			seq, err := nextDecisionChangeSeq(tx)
+			if err != nil {
+				return out, err
+			}
+			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?3 WHERE decision_id=?2", now, id, seq)
 			if err != nil {
 				return out, err
 			}
@@ -333,7 +349,11 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 		if err != nil {
 			return out, err
 		}
-		_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID)
+		seq, err := nextDecisionChangeSeq(tx)
+		if err != nil {
+			return out, err
+		}
+		_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4,change_seq=?6 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID, seq)
 		if err != nil {
 			return out, err
 		}
@@ -349,32 +369,204 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 		return RespondDecisionOutcome{Card: c}, nil
 	})
 }
+
+// decisionHiddenStates are the session states whose open cards are not shown.
+var decisionHiddenStates = []string{"closing", "destroying", "destroyed-with-data-loss", "lost", "error", "startup-cleanup"}
+
+// decisionSessionVisibleSQL is the join condition, on a session aliased s,
+// under which a session's open cards are shown.
+var decisionSessionVisibleSQL = "s.archived=0 AND s.state NOT IN ('" + strings.Join(decisionHiddenStates, "','") + "')"
+
+// decisionSessionVisible is decisionSessionVisibleSQL for one session row.
+func decisionSessionVisible(state string, archived bool) bool {
+	return !archived && !slices.Contains(decisionHiddenStates, state)
+}
+
+// nextDecisionChangeSeq is the number the card being written takes. It is
+// taken inside the write's transaction, so numbers commit in order.
+func nextDecisionChangeSeq(tx *Transaction) (int64, error) {
+	var seq int64
+	if err := tx.QueryRow("UPDATE decision_card_sequence SET seq = seq + 1 WHERE singleton = 1 RETURNING seq").Scan(&seq); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+// stampDecisionChange marks a card as written now.
+func stampDecisionChange(tx *Transaction, decisionID string) error {
+	seq, err := nextDecisionChangeSeq(tx)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE decision_cards SET change_seq=?1 WHERE decision_id=?2", seq, decisionID)
+	return err
+}
+
+// LoadOpenDecisionCards is the open cards shown now.
 func LoadOpenDecisionCards() ([]VisibleDecisionCard, error) {
+	cards, _, err := LoadOpenDecisionCardsSnapshot()
+	return cards, err
+}
+
+// LoadOpenDecisionCardsSnapshot is the open cards shown, with the card change
+// sequence they were read at: one read snapshot, so a later
+// LoadDecisionCardDelta from that sequence is exactly what changed since.
+func LoadOpenDecisionCardsSnapshot() ([]VisibleDecisionCard, int64, error) {
 	path := DatabasePath()
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	conn, err := openReader(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer conn.Close()
 	tx, err := conn.BeginWith(TransactionDeferred)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer tx.Rollback()
+	seq, err := decisionChangeSeq(tx)
+	if err != nil {
+		return nil, 0, err
+	}
 	cards, err := loadOpenDecisionCardsWith(tx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return cards, nil
+	return cards, seq, nil
 }
+
+func decisionChangeSeq(q Queryer) (int64, error) {
+	var seq int64
+	err := q.QueryRow("SELECT seq FROM decision_card_sequence WHERE singleton=1").Scan(&seq)
+	return seq, err
+}
+
+// DecisionCardChange is one card written since a sequence: shown now, with
+// its body, or not shown (answered, withdrawn or in a hidden session).
+type DecisionCardChange struct {
+	DecisionID string
+	SessionID  string
+	Visible    bool
+	Suspended  bool
+	Card       *core.DecisionCard
+}
+
+// DecisionCardDelta is what changed in the open cards since a sequence.
+type DecisionCardDelta struct {
+	// Seq is the sequence this delta brings a reader to.
+	Seq int64
+	// NeedFullReload: the store is older than the sequence the reader holds
+	// (a different database file at the same path), so nothing can be said
+	// about what changed.
+	NeedFullReload bool
+	// Changes is each card written since the sequence, oldest write first.
+	Changes []DecisionCardChange
+	// SessionCards is the open cards shown now of the sessions asked about,
+	// for sessions whose cards changed without a card being written (their
+	// state, archival or existence changed).
+	SessionCards []VisibleDecisionCard
+}
+
+// LoadDecisionCardDelta reads, at one snapshot, the cards written after
+// afterSeq and the open cards of changedSessions.
+func LoadDecisionCardDelta(afterSeq int64, changedSessions []string) (DecisionCardDelta, error) {
+	path := DatabasePath()
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return DecisionCardDelta{}, nil
+	}
+	conn, err := openReader(path)
+	if err != nil {
+		return DecisionCardDelta{}, err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginWith(TransactionDeferred)
+	if err != nil {
+		return DecisionCardDelta{}, err
+	}
+	defer tx.Rollback()
+	delta, err := decisionCardDeltaWith(tx, afterSeq, changedSessions)
+	if err != nil {
+		return DecisionCardDelta{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return DecisionCardDelta{}, err
+	}
+	return delta, nil
+}
+
+func decisionCardDeltaWith(tx Queryer, afterSeq int64, changedSessions []string) (DecisionCardDelta, error) {
+	seq, err := decisionChangeSeq(tx)
+	if err != nil {
+		return DecisionCardDelta{}, err
+	}
+	if seq < afterSeq {
+		return DecisionCardDelta{NeedFullReload: true}, nil
+	}
+	delta := DecisionCardDelta{Seq: seq}
+	if seq > afterSeq {
+		type written struct {
+			session, id, status, state string
+			archived                   bool
+		}
+		rows, err := tx.Query("SELECT d.session_id,d.decision_id,d.status,s.state,s.archived FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id WHERE d.change_seq>?1 ORDER BY d.change_seq ASC", afterSeq)
+		if err != nil {
+			return DecisionCardDelta{}, err
+		}
+		var all []written
+		for rows.Next() {
+			var w written
+			if err := rows.Scan(&w.session, &w.id, &w.status, &w.state, &w.archived); err != nil {
+				rows.Close()
+				return DecisionCardDelta{}, err
+			}
+			all = append(all, w)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return DecisionCardDelta{}, err
+		}
+		for _, w := range all {
+			change := DecisionCardChange{DecisionID: w.id, SessionID: w.session}
+			if w.status == string(core.DecisionCardStatusOpen) && decisionSessionVisible(w.state, w.archived) {
+				card, err := readDecision(tx, w.session, w.id)
+				if err != nil {
+					return DecisionCardDelta{}, err
+				}
+				change.Visible, change.Suspended, change.Card = true, w.state == "stopped", &card
+			}
+			delta.Changes = append(delta.Changes, change)
+		}
+	}
+	for _, session := range changedSessions {
+		cards, err := loadSessionOpenDecisionCardsWith(tx, session)
+		if err != nil {
+			return DecisionCardDelta{}, err
+		}
+		delta.SessionCards = append(delta.SessionCards, cards...)
+	}
+	return delta, nil
+}
+
 func loadOpenDecisionCardsWith(conn Queryer) ([]VisibleDecisionCard, error) {
-	rows, err := conn.Query(`SELECT d.session_id,d.decision_id,s.state FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id WHERE d.status='open' AND s.archived=0 AND s.state NOT IN ('closing','destroying','destroyed-with-data-loss','lost','error','startup-cleanup') ORDER BY d.created_at_ms DESC,d.decision_id ASC`)
+	return loadSessionOpenDecisionCardsWith(conn, "")
+}
+
+// loadSessionOpenDecisionCardsWith is the open cards shown, of one session
+// when session is not empty.
+func loadSessionOpenDecisionCardsWith(conn Queryer, session string) ([]VisibleDecisionCard, error) {
+	query := `SELECT d.session_id,d.decision_id,s.state FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id WHERE d.status='open' AND ` + decisionSessionVisibleSQL
+	var args []any
+	if session != "" {
+		query += " AND d.session_id=?1"
+		args = append(args, session)
+	}
+	rows, err := conn.Query(query+" ORDER BY d.created_at_ms DESC,d.decision_id ASC", args...)
 	if err != nil {
 		return nil, err
 	}

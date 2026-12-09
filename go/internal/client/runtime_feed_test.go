@@ -791,3 +791,42 @@ func TestDecisionCardDeltaAppliesOneCardAndScopeKeepsItsSession(t *testing.T) {
 		t.Fatal("advancing did not follow the card")
 	}
 }
+
+// A delta that defers its cards is still a delta: its other changes apply,
+// and the replica reads the cards between the two cursors, keeping the ones it
+// holds. A replica already waiting for cards keeps the earlier base.
+func TestDeferredDecisionCardsKeepTheReplicaOnItsDeltaAndNameTheBase(t *testing.T) {
+	deferred := &RuntimeDelta{DecisionCardsDeferred: true}
+	if deferred.IsEmpty() {
+		t.Fatal("a delta that defers its cards is empty")
+	}
+	var revision uint64 = 7
+	deferred.Revision = &revision
+	base := RuntimeCursor{Incarnation: "runtime", Sequence: 1}
+	next := RuntimeCursor{Incarnation: "runtime", Sequence: 2}
+	last := RuntimeCursor{Incarnation: "runtime", Sequence: 3}
+
+	replica := RuntimeBootstrap{Cursor: base}.IntoReplica()
+	replica.DecisionCardsSynced = true
+	replica.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held"})
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: base, Cursor: next, Changes: deferred}); err != nil {
+		t.Fatal(err)
+	}
+	if replica.Projection.Revision != 7 || replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(base) {
+		t.Fatalf("revision %d, synced %v, from %v", replica.Projection.Revision, replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom)
+	}
+	if !replica.Projection.DecisionCards.ContainsKey("dec_held") {
+		t.Fatal("the cards held were dropped before the stream read")
+	}
+	// Still waiting: a later deferral keeps the earlier base.
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: next, Cursor: last, Changes: deferred}); err != nil {
+		t.Fatal(err)
+	}
+	if replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(base) {
+		t.Fatalf("the base moved to %v", replica.DecisionCardsDeltaFrom)
+	}
+	// A snapshot or a reset starts from nothing.
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: last, Projection: &RuntimeProjection{}}); err != nil || replica.DecisionCardsDeltaFrom != nil {
+		t.Fatalf("a snapshot kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
+	}
+}
