@@ -338,7 +338,8 @@ func waitForExit(t failer, c *child, master *os.File, output *ptyOutput, reason 
 }
 
 // dashboardPty is a dashboard running on a PTY: Rust's DashboardPty, whose
-// drop order (the child, then the storage) is the order the cleanups run.
+// drop order (the terminal, the child, then the storage) is the order drop
+// works in.
 type dashboardPty struct {
 	t               testing.TB
 	pty             *xpty.UnixPty
@@ -366,11 +367,15 @@ func (d *dashboardPty) drop() {
 		return
 	}
 	d.dropped = true
+	// Rust's struct declares the master and the slave before the child, so
+	// they close first. On macOS a killed dashboard with terminal output
+	// nobody read cannot finish exiting while the master is open, and
+	// waiting for it first never returns.
+	_ = d.pty.Close()
 	if d.child != nil {
 		d.child.kill()
 	}
 	d.storage.close()
-	_ = d.pty.Close()
 }
 
 func spawnDashboardPty(t *testing.T) *dashboardPty {
