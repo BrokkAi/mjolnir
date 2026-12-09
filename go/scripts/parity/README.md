@@ -34,3 +34,16 @@ store-row compatibility between the two builds are therefore out of scope:
 the artifacts check lists migration SQL without judging it, and the serde
 check reports types stored only in SQLite only when Go fails to save or read a
 field.
+
+## Limits
+
+These are one-off audit aids, expected to run at most once more, so their
+gates were left simple rather than complete. `--check` surfaces new leads after
+a sync; passing it does not prove nothing was missed. Known gaps:
+
+- tests: an exact test name found in a different Go package counts as ported.
+- serde: for a type with hand-written JSON methods, a Go struct field of the
+  same name counts as the wire key, and the type of such a key is not
+  compared. A Go file that fails to parse is skipped with a warning.
+- strings: migration SQL literals still take part in the gate; under the
+  flag-day decision a failure on a migration row can be ignored.
