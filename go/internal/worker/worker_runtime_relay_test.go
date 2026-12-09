@@ -6033,6 +6033,10 @@ func runtimeRelayDescriptorsOf(t *testing.T, path string) []*os.File {
 	t.Helper()
 	target, err := os.Stat(path)
 	runtimeRelayMust(t, err)
+	wanted, ok := target.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("no file identity for %s", path)
+	}
 	entries, err := os.ReadDir("/dev/fd")
 	runtimeRelayMust(t, err)
 	var files []*os.File
@@ -6041,8 +6045,10 @@ func runtimeRelayDescriptorsOf(t *testing.T, path string) []*os.File {
 		if _, err := fmt.Sscanf(entry.Name(), "%d", &fd); err != nil {
 			continue
 		}
-		info, err := os.Stat(fmt.Sprintf("/dev/fd/%d", fd))
-		if err != nil || !os.SameFile(info, target) {
+		// fstat of the descriptor itself: stat of its /dev/fd entry
+		// describes the entry on macOS, not the file it is open on.
+		var info syscall.Stat_t
+		if err := syscall.Fstat(fd, &info); err != nil || uint64(info.Dev) != uint64(wanted.Dev) || info.Ino != wanted.Ino {
 			continue
 		}
 		duplicate, err := syscall.Dup(fd)
@@ -6180,7 +6186,7 @@ func TestAcpBridgeKeepsTheConfiguredGithubWrapperAndDropsInheritedTokens(t *test
 // Opening the relay recovers its journal in place, so a second daemon has
 // to detect the live one before it can rewrite files the first is using.
 func TestALiveWorkerStopsASecondDaemonBeforeItTouchesDurableState(t *testing.T) {
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	root := temp
 	relay := runtimeRelayOpen(t, root, "1.0.0")
 	_, err := relay.RecordObservation(core.RelayObservationWarning{Message: "recorded by the live worker"})
@@ -8077,7 +8083,7 @@ func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
 	for _, c := range []struct{ brokenOutput, leaderExits bool }{{false, false}, {true, false}, {false, true}} {
 		brokenOutput, leaderExits := c.brokenOutput, c.leaderExits
 		func() {
-			root := t.TempDir()
+			root := core.ShortTempDir(t)
 			marker := filepath.Join(root, "descendant-writes")
 			readyPath := filepath.Join(root, "ready.sock")
 			ready, err := net.ListenUnix("unix", &net.UnixAddr{Name: readyPath, Net: "unix"})
@@ -8432,7 +8438,7 @@ func TestASessionWithoutReviewCaptureBindsItsSocketInATreeThatCannotBeStaged(t *
 // #1192: the worker answers the daemon during harness preparation, and the
 // status response names the step currently owned by the preparation task.
 func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)
 	// Selecting a built-in Codex bridge probes its version before ACP starts.

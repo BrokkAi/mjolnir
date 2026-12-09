@@ -91,7 +91,7 @@ func recoverNativeSessionFrom(t *testing.T, origin relayOrigin, harness string, 
 	if missingError != nil {
 		ready = "replacement"
 	}
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	log := filepath.Join(temp, "bridge.log")
 	script := filepath.Join(temp, "bridge.py")
@@ -544,7 +544,7 @@ for line in sys.stdin:
 
 // Hard-won: #1786: a worker closed its control connections before writing the exit record that explained why.
 func TestAClientThatSeesTheWorkerCloseFindsItsExitRecordAlreadyWritten(t *testing.T) {
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	home := filepath.Join(temp, "harness-home")
 	if err := os.Mkdir(home, 0o777); err != nil {

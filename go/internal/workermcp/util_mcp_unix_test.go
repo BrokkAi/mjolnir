@@ -62,7 +62,7 @@ func utilMCPExchangeWithGithub(t *testing.T, socket string, harness core.Harness
 }
 
 func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "util.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "util.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestUtilMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 }
 
 func TestUtilMcpStdioRoundTripsWorkerResultsAndRefusesDisabledTools(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "claude.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "claude.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)

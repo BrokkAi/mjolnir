@@ -94,7 +94,7 @@ func acceptWithin(t *testing.T, listener *net.UnixListener, wait time.Duration, 
 func TestAProxyExitsWhenItsWorkerDiesWhileItsClientHoldsStdinOpen(t *testing.T) {
 	const acceptWait = 10 * time.Second
 	const exitWait = 10 * time.Second
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "control.sock"), Net: "unix"})
 	if err != nil {
 		t.Fatalf("bind a fake control socket: %v", err)
@@ -151,7 +151,7 @@ func TestAProxyExitsWhenItsWorkerDiesWhileItsClientHoldsStdinOpen(t *testing.T) 
 func TestProxyStdinEofHalfClosesWorkerSocket(t *testing.T) {
 	const acceptWait = 10 * time.Second
 	const exitWait = 10 * time.Second
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "control.sock"), Net: "unix"})
 	if err != nil {
 		t.Fatal(err)

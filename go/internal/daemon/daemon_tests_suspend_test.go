@@ -921,7 +921,7 @@ func TestCloseOfParkedOwningChildRollsBackAfterCheckpointOnlyStartFails(t *testi
 	parentSession := runtimeTestSession(parent, workspace.ID, core.SessionStateRunning)
 	resumeSaveSession(t, &parentSession)
 	record := runtimeTestSession(child, workspace.ID, core.SessionStateParked)
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	workerRoot := filepath.Join(root, child)
 	if err := os.Mkdir(workerRoot, 0o777); err != nil {
 		t.Fatal(err)

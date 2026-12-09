@@ -83,7 +83,7 @@ func mailboxHookTimingRecord(t *testing.T, root string) map[string]any {
 }
 
 func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -125,7 +125,7 @@ func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
 }
 
 func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -172,7 +172,7 @@ func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
 }
 
 func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -233,7 +233,7 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 }
 
 func TestMailboxHookSlowInputAndOutputDoNotConsumeRPCDeadlines(t *testing.T) {
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	socket := filepath.Join(root, "control.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -341,7 +341,7 @@ func (s *slowOutput) Write(buffer []byte) (int, error) {
 
 // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
 func TestMailboxHookAntigravityStopObservesMainConversationAndStaysPassive(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "control.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "control.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
