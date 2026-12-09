@@ -812,7 +812,12 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 		}
 		collection := slices.Clone(typed.Path)
 		if slices.Equal(typed.Path, []string{"review"}) {
-			settingsSet(draft, []any{}, "review", "reviewers")
+			review, ok := settingsGet(*draft, "review").(jsonvalue.Object)
+			if !ok {
+				return EditResult{}, settingsError("This list no longer exists.")
+			}
+			review.Set("reviewers", []any{})
+			settingsPointerMut(draft, "/review", func(value *any) { *value = review })
 			collection = []string{"review", "reviewers"}
 		}
 		next, err := EditAddEntry(draft, collection, typed.Name)

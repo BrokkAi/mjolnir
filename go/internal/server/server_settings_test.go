@@ -523,6 +523,8 @@ func TestSettingsRejectsIncompleteDrafts(t *testing.T) {
 		{"/api/v1/settings/page", `{"draft":{},"path":["interface"]}`, 400},
 		{"/api/v1/settings/page", `{"draft":{"subagents":{}},"path":["subagents"]}`, 400},
 		{"/api/v1/settings/page", `{"draft":{"advanced":{},"profiles":123},"path":[]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{"subagents":1},"path":[]}`, 400},
+		{"/api/v1/settings/edit", `{"draft":{"subagents":"bad"},"page":[],"edit":{"kind":"toggle","path":["x"]}}`, 400},
 		{"/api/v1/settings/page", `{"draft":{"subagents":null},"path":["subagents"]}`, 400},
 		{"/api/v1/settings/page", `{"draft":{},"path":["profiles"]}`, 404},
 		{"/api/v1/settings/edit", `{"draft":{},"page":[],"edit":{"kind":"toggle","path":["x"]}}`, 400},
@@ -538,6 +540,34 @@ func TestSettingsRejectsIncompleteDrafts(t *testing.T) {
 	}
 	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
 	opened := mustParse(t, body)
+	for _, bad := range []any{float64(1), "bad", []any{}} {
+		draft := cloneValue(valueMember(opened, "draft"))
+		setValueMember(&draft, "subagents", bad)
+		for _, tc := range []struct {
+			path   []any
+			status int
+		}{
+			{[]any{}, 400}, {[]any{"subagents"}, 400}, {[]any{"advanced"}, 200}, {[]any{"profiles"}, 200},
+		} {
+			request := mustMarshal(t, jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "path", Value: tc.path}})
+			status, body := settingsRequest(app, cookie, "/api/v1/settings/page", &request)
+			if status != tc.status {
+				t.Errorf("page %s: got %d %s, want %d", request, status, body, tc.status)
+			}
+		}
+		for _, tc := range []struct {
+			page   []any
+			status int
+		}{
+			{[]any{}, 400}, {[]any{"advanced"}, 200}, {[]any{"profiles"}, 200},
+		} {
+			request := mustMarshal(t, jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "page", Value: tc.page}, {Key: "edit", Value: mustParse(t, `{"kind":"toggle","path":["x"]}`)}})
+			status, body := settingsRequest(app, cookie, "/api/v1/settings/edit", &request)
+			if status != tc.status {
+				t.Errorf("edit %s: got %d %s, want %d", request, status, body, tc.status)
+			}
+		}
+	}
 	malformed := mustMarshal(t, jsonvalue.Object{{Key: "original", Value: mustParse(t, `{"profiles":123}`)}, {Key: "draft", Value: valueMember(opened, "draft")}, {Key: "page", Value: []any{}}})
 	status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &malformed)
 	if status != 400 {

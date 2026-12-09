@@ -466,7 +466,11 @@ pub fn apply(
                 return Err("Entries cannot be added here.".into());
             }
             let collection = if path == ["review"] {
-                draft["review"]["reviewers"] = serde_json::json!([]);
+                draft
+                    .get_mut("review")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("This list no longer exists.")?
+                    .insert("reviewers".into(), serde_json::json!([]));
                 vec!["review".to_owned(), "reviewers".to_owned()]
             } else {
                 path.clone()

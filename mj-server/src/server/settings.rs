@@ -494,12 +494,16 @@ async fn autoconfigure_settings(
         ));
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
-    if !draft.get("review").is_some_and(Value::is_object) {
-        return Err(ApiError::bad_request("a settings draft is incomplete"));
-    }
-    draft["review"]["reviewers"] = serde_json::to_value(reviewers).map_err(unreadable)?;
+    let review = draft
+        .get_mut("review")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| ApiError::bad_request("a settings draft is incomplete"))?;
+    review.insert(
+        "reviewers".into(),
+        serde_json::to_value(reviewers).map_err(unreadable)?,
+    );
     for key in ["count", "profile", "effort"] {
-        draft["review"].as_object_mut().unwrap().remove(key);
+        review.remove(key);
     }
     hidden::rehide_restored(&mut draft, &incoming);
     let snapshot = capabilities(&state);

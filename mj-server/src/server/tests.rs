@@ -6004,6 +6004,16 @@ async fn settings_rejects_incomplete_drafts() {
         ),
         (
             "/api/v1/settings/page",
+            serde_json::json!({"draft":{"subagents":1},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{"subagents":"bad"},"page":[],"edit":{"kind":"toggle","path":["x"]}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
             serde_json::json!({"draft":{"subagents":null},"path":["subagents"]}),
             400,
         ),
@@ -6034,6 +6044,35 @@ async fn settings_rejects_incomplete_drafts() {
     }
     let (_, body) = settings_request(&app, &cookie, "/api/v1/settings", None).await;
     let opened: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for bad in [
+        serde_json::json!(1),
+        serde_json::json!("bad"),
+        serde_json::json!([]),
+    ] {
+        let mut draft = opened["draft"].clone();
+        draft["subagents"] = bad.clone();
+        for (path, expected) in [
+            (vec![], 400),
+            (vec!["subagents"], 400),
+            (vec!["advanced"], 200),
+            (vec!["profiles"], 200),
+        ] {
+            let request = serde_json::json!({"draft":draft,"path":path});
+            let (status, body) =
+                settings_request(&app, &cookie, "/api/v1/settings/page", Some(&request)).await;
+            assert_eq!(status.as_u16(), expected, "page {request}: {body}");
+        }
+        for (page, expected) in [
+            (vec![], 400),
+            (vec!["advanced"], 200),
+            (vec!["profiles"], 200),
+        ] {
+            let request = serde_json::json!({"draft":draft,"page":page,"edit":{"kind":"toggle","path":["x"]}});
+            let (status, body) =
+                settings_request(&app, &cookie, "/api/v1/settings/edit", Some(&request)).await;
+            assert_eq!(status.as_u16(), expected, "edit {request}: {body}");
+        }
+    }
     let malformed =
         serde_json::json!({"original":{"profiles":123}, "draft":opened["draft"], "page":[]});
     let (status, _) =
