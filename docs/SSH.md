@@ -336,9 +336,11 @@ revision as the controller. `MJ_WORKER_DIR` accepts
 `mj-worker-aarch64-apple-darwin` or `mj-worker-x86_64-apple-darwin`; the older
 combined `mj-worker-universal-apple-darwin` is still accepted as a fallback for
 bundles that predate the per-architecture split. Build an architecture-specific
-worker on a Mac with `cargo build -p brokk-mj-worker --bin mj-worker`; copy it
-under the matching name in that directory. A release controller and a worker
-from another revision cannot be mixed.
+worker on any host, in the same checkout as the controller, with
+`GOOS=darwin GOARCH=arm64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT=<dir> go/scripts/build.sh`
+(`GOARCH=amd64` for an Intel Mac); copy `<dir>/mj-worker` under the matching
+name into that directory. A release controller and a worker from another
+revision cannot be mixed.
 
 ### How a remote bare project is prepared
 

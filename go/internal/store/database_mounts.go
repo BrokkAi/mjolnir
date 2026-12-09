@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -60,7 +59,7 @@ func writeMountHistory(tx *Transaction, host string, sources []string) error {
 	}
 	var written []string
 	for _, source := range sources[:min(len(sources), 20)] {
-		if slices.ContainsFunc(written, func(existing string) bool { return mountsPathEqual(existing, source) }) {
+		if slices.ContainsFunc(written, func(existing string) bool { return core.HostPathEqual(existing, source) }) {
 			continue
 		}
 		if _, err := tx.Exec("INSERT INTO mount_history(host, source, ordinal) VALUES (?1, ?2, ?3)",
@@ -101,27 +100,6 @@ func RememberProjectDirectory(host string, directory string) error {
 	return err
 }
 
-// mountsPathEqual is PathBuf equality: the paths' components match, so
-// repeated and trailing separators and inner `.` components do not count.
-func mountsPathEqual(left, right string) bool {
-	return slices.Equal(mountsPathComponents(left), mountsPathComponents(right))
-}
-
-func mountsPathComponents(path string) []string {
-	separator := func(r rune) bool { return r == '/' || (runtime.GOOS == "windows" && r == '\\') }
-	var components []string
-	if path != "" && separator(rune(path[0])) {
-		components = append(components, "/")
-	}
-	for index, part := range strings.FieldsFunc(path, separator) {
-		if part == "." && !(index == 0 && components == nil && strings.HasPrefix(path, ".")) {
-			continue
-		}
-		components = append(components, part)
-	}
-	return components
-}
-
 func rememberSources(path, host string, newSources []string) error {
 	connection, err := open(path)
 	if err != nil {
@@ -154,7 +132,7 @@ func rememberSources(path, host string, newSources []string) error {
 	}
 	for index := len(newSources) - 1; index >= 0; index-- {
 		source := newSources[index]
-		sources = slices.DeleteFunc(sources, func(existing string) bool { return mountsPathEqual(existing, source) })
+		sources = slices.DeleteFunc(sources, func(existing string) bool { return core.HostPathEqual(existing, source) })
 		sources = slices.Insert(sources, 0, source)
 	}
 	sources = sources[:min(len(sources), 20)]

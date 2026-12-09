@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import proxy from "../src/index.ts";
-import questions from "../../../mj-core/src/activity/eot_glide_questions.json" with { type: "json" };
+import questions from "../../../go/internal/core/data/activity/eot_glide_questions.json" with { type: "json" };
 // Captured by relay::verdict::tests::glide_worker_projection_capture_and_large_history_bound.
 import state from "./fixtures/eot-glide-worker.json" with { type: "json" };
 

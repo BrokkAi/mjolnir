@@ -1,4 +1,5 @@
-// Integrity of the compiled SPA that mj-server embeds: mj-server/src/web/dist.
+// Integrity of the compiled SPA that the daemon embeds:
+// go/internal/server/data/web/dist.
 //
 // These checks run with zero dependencies beyond Node itself so the CI
 // `web-viewer` job (which never installs web/node_modules) still proves the
@@ -14,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const dist = path.resolve(here, '../../../mj-server/src/web/dist');
+const dist = path.resolve(here, '../../../go/internal/server/data/web/dist');
 
 function readDist(name) {
   return fs.readFileSync(path.join(dist, name), 'utf8');

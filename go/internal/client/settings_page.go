@@ -373,17 +373,25 @@ func (RowKindField) isRowKind()    {}
 // entries, and every entry opens its own page, even one that holds a single
 // value.
 func RowKindOf(draft any, page []string, path []string) RowKind {
-	value, found := settingsPointer(draft, Pointer(path))
-	if !found {
+	result, ok := TryRowKindOf(draft, page, path)
+	if !ok {
 		panic("a listed setting exists")
 	}
+	return result
+}
+
+func TryRowKindOf(draft any, page []string, path []string) (RowKind, bool) {
+	value, found := settingsPointer(draft, Pointer(path))
+	if !found || len(path) == 0 {
+		return nil, false
+	}
 	if slices.Equal(path, []string{"jev", "fastino_key"}) {
-		return RowKindField{}
+		return RowKindField{}, true
 	}
 	current, pageFound := settingsPointer(draft, Pointer(page))
 	collection := pageFound && IsCollection(page, current)
 	if settingsIsObject(value) || settingsIsArray(value) || collection {
-		return RowKindPage{}
+		return RowKindPage{}, true
 	}
 	var choices []any
 	if IsBuildCacheField(path, "enabled") {
@@ -392,18 +400,21 @@ func RowKindOf(draft any, page []string, path []string) RowKind {
 		choices = Choices(StoragePath(path), draft)
 	}
 	parent := path[:len(path)-1]
-	parentValue, _ := settingsPointer(draft, Pointer(parent))
+	parentValue, found := settingsPointer(draft, Pointer(parent))
+	if !found {
+		return nil, false
+	}
 	defaults := Defaults(StoragePath(parent), parentValue)
 	if len(choices) > 0 && settingsHasNull(defaults, path[len(path)-1]) && !settingsContains(choices, nil) {
 		choices = append([]any{nil}, choices...)
 	}
 	switch {
 	case len(choices) > 0:
-		return RowKindChoices{Value: choices}
+		return RowKindChoices{Value: choices}, true
 	case isBool(value):
-		return RowKindCheckbox{}
+		return RowKindCheckbox{}, true
 	}
-	return RowKindField{}
+	return RowKindField{}, true
 }
 
 func isBool(value any) bool { _, ok := value.(bool); return ok }

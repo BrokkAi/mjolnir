@@ -1,11 +1,12 @@
-import question from "../../../mj-core/src/activity/question_locator.json" with { type: "json" };
+import question from "../../../go/internal/core/data/activity/question_locator.json" with { type: "json" };
 import { questionLocatorRequest, type QuestionLocatorRequest } from "./question-locator.ts";
 
 // The GLiDE route accepts the Jev route's state shape and limits.
 export { questionLocatorRequest, type QuestionLocatorRequest };
 
 /// The frozen V0 question: the shared instructions with plain-string criteria.
-/// `mj-core` builds the same object (`question_locator::questions`).
+/// The worker builds the same object (`QuestionLocatorQuestions` in
+/// go/internal/core/activity_question_locator.go).
 export function questionLocatorGlideQuestions(state: QuestionLocatorRequest) {
   const criteria: Record<string, string> = {};
   state.replies.forEach((_, index) => {

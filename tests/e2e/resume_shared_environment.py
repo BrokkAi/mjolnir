@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Exercise resume with retained environments and OriginDelta checkpoints.
 
-Uses the container-upgrade lab's deterministic ACP fixture. Build mj with
---features test-hooks; pass a compatible portable worker and a local image.
+Uses the container-upgrade lab's deterministic ACP fixture. Build mj with the
+test hooks (`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`);
+pass its Linux worker (go/bin/mj-worker) and a local image.
 All daemon operations use --instance and private configuration/data directories.
 """
 import argparse

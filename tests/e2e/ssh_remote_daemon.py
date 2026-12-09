@@ -227,8 +227,9 @@ with tempfile.TemporaryDirectory(prefix="mj-ssh-discovery-") as d:
             )
             if options.scenario == "control":
                 subprocess.run(
-                    ["cargo", "test", "-p", "brokk-mj-client",
-                     "real_ssh_endpoint_discovery", "--", "--ignored", "--nocapture"],
+                    [str(pathlib.Path(__file__).resolve().parents[2] / "go/scripts/go-dev"),
+                     "test", "./internal/client", "-run", "^TestRealSshEndpointDiscovery$",
+                     "-count=1", "-v"],
                     env=dict(client_env, MJ_SSH_ENDPOINT_OVERRIDE=str(p / "endpoint-override"), MJ_SSH_DISCOVERY_PLACEMENT=str(
                         p / "client-config" / "config.toml")),
                     check=True,

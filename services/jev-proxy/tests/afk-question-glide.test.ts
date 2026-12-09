@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import proxy from "../src/index.ts";
-import questions from "../../../mj-worker/src/acp/afk_question_glide.json" with { type: "json" };
+import questions from "../src/afk_question_glide.json" with { type: "json" };
 
 const state = {
   current_question: { message: "Who owns #11482 and who owns #10941?",
@@ -27,7 +27,7 @@ function upstream(t: TestContext, handler: typeof fetch) {
 
 test("AFK GLiDE question is the frozen research file", () => {
   // SHA256SUMS in /mnt/optane/tmp/glide-afk-locator-20261113/afk/glide/FROZEN-v2/
-  const bytes = readFileSync(new URL("../../../mj-worker/src/acp/afk_question_glide.json", import.meta.url));
+  const bytes = readFileSync(new URL("../src/afk_question_glide.json", import.meta.url));
   assert.equal(createHash("sha256").update(bytes).digest("hex"),
     "82a99d261302bb1013e79896a9faf57dfce3f607382d65994f52f785a29e9a4b");
 });

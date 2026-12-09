@@ -3,8 +3,8 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
-// The compiled app is checked into mj-server/src/web/dist and embedded by the
-// Rust crate, so `cargo build` never needs Node. The server's CSP is
+// The compiled app is checked into go/internal/server/data/web/dist and
+// embedded by that package, so building mj never needs Node. The server's CSP is
 // `script-src 'self'; style-src 'self'; font-src 'self'`, so nothing may be
 // inlined: every asset is a hashed file under /assets/.
 export default defineConfig({
@@ -13,7 +13,7 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   build: {
-    outDir: '../mj-server/src/web/dist',
+    outDir: '../go/internal/server/data/web/dist',
     emptyOutDir: true,
     assetsDir: 'assets',
     // data: URIs are not allowed for fonts, and inlining would defeat caching.

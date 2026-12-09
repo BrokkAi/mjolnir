@@ -59,26 +59,31 @@ pub fn open(config: &Config) -> (Value, Value) {
 }
 
 pub fn config_from_draft(mut draft: Value) -> Result<Config, serde_json::Error> {
-    draft.as_object_mut().unwrap().remove("__guardian_gpus");
-    draft.as_object_mut().unwrap().remove("_subagent_options");
-    draft.as_object_mut().unwrap().remove("_reviewer_options");
-    draft
-        .as_object_mut()
-        .unwrap()
-        .remove("_review_action_reason");
-    for task in ["primary", "straightforward", "subtle", "oracle"] {
-        if let Some(entries) = draft["subagents"][task].as_array_mut() {
-            entries.retain(|entry| {
-                entry["model"]
-                    .as_str()
-                    .is_some_and(|m| !m.trim().is_empty())
-            });
+    if let Some(root) = draft.as_object_mut() {
+        for key in [
+            "__guardian_gpus",
+            "_subagent_options",
+            "_reviewer_options",
+            "_review_action_reason",
+        ] {
+            root.remove(key);
+        }
+        if let Some(subagents) = root.get_mut("subagents").and_then(Value::as_object_mut) {
+            for task in ["primary", "straightforward", "subtle", "oracle"] {
+                if let Some(entries) = subagents.get_mut(task).and_then(Value::as_array_mut) {
+                    entries.retain(|entry| {
+                        entry["model"]
+                            .as_str()
+                            .is_some_and(|m| !m.trim().is_empty())
+                    });
+                }
+            }
         }
     }
     // The Machines page always shows this machine. Until it carries a setting
     // of its own it is the implied machine, not an entry, so it does not turn
     // an untouched draft into a change.
-    if let Some(machines) = draft["machines"].as_object_mut()
+    if let Some(machines) = draft.get_mut("machines").and_then(Value::as_object_mut)
         && machines
             .get(mj_core::config::LOCAL_MACHINE_ID)
             .and_then(|local| local["build_cache"].as_object())
@@ -89,13 +94,13 @@ pub fn config_from_draft(mut draft: Value) -> Result<Config, serde_json::Error> 
     // A cleared number that has a default of its own is left out, so the
     // configuration's default applies instead of a null it cannot read.
     for (section, key) in [("notify", "delay_seconds"), ("subagents", "max_concurrent")] {
-        if draft[section][key].is_null()
-            && let Some(entries) = draft[section].as_object_mut()
+        if let Some(entries) = draft.get_mut(section).and_then(Value::as_object_mut)
+            && entries.get(key).is_some_and(Value::is_null)
         {
             entries.remove(key);
         }
     }
-    if let Some(targets) = draft["targets"].as_object_mut() {
+    if let Some(targets) = draft.get_mut("targets").and_then(Value::as_object_mut) {
         for target in targets.values_mut() {
             let default = target["kind"]
                 .as_str()

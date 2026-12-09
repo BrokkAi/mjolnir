@@ -141,12 +141,12 @@ Prefer additive code changes followed by subtractions that keep tests passing. P
 
     ## Interfaces and Dependencies
 
-    Be prescriptive. Name the libraries, modules, and services to use and why. Specify the types, traits/interfaces, and function signatures that must exist at the end of the milestone. Prefer stable names and paths such as `crate::module::function` or `package.submodule.Interface`. E.g.:
+    Be prescriptive. Name the libraries, modules, and services to use and why. Specify the types, traits/interfaces, and function signatures that must exist at the end of the milestone. Prefer stable names and paths such as `package.Function` or `package.submodule.Interface`. E.g.:
 
-    In crates/foo/planner.rs, define:
+    In go/internal/foo/planner.go, define:
 
-        pub trait Planner {
-            fn plan(&self, observed: &Observed) -> Vec<Action>;
+        type Planner interface {
+            Plan(observed *Observed) []Action
         }
 
 If you follow the guidance above, a single, stateless agent -- or a human novice -- can read your ExecPlan from top to bottom and produce a working, observable result. That is the bar: SELF-CONTAINED, SELF-SUFFICIENT, NOVICE-GUIDING, OUTCOME-FOCUSED.

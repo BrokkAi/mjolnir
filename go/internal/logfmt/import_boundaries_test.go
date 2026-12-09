@@ -4,11 +4,14 @@
 package logfmt
 
 import (
+	"errors"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -245,5 +248,116 @@ func TestWorkerBuildInputsCoverEveryPackageTheWorkerImports(t *testing.T) {
 			t.Errorf("worker dependency %s is missing from worker-build-inputs.txt\n\t%s",
 				pkg, strings.Join(shortestImportChain(graph, worker, pkg), " -> "))
 		}
+	}
+}
+
+// The identity helper decides whether a daemon keeps its running workers
+// across an upgrade, so its digest must follow the listed paths and nothing
+// else. In a throwaway repository holding the real path list: a commit outside
+// the list leaves the identity alone and a commit inside it changes it;
+// MJ_WORKER_INPUTS_ID overrides the digest; and a tree without Git gets the
+// fallback revision.
+func TestWorkerIdentityHelperFollowsTheListedInputsOnly(t *testing.T) {
+	helper, err := filepath.Abs(filepath.Join("..", "..", "scripts", "worker_build_inputs.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	python := "python3"
+	if runtime.GOOS == "windows" {
+		python = "python"
+	}
+	scratch, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither the caller's override, nor a repository its Git variables name,
+	// nor one above the temporary directory may decide the answer.
+	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "MJ_WORKER_INPUTS_ID=") || strings.HasPrefix(entry, "GIT_")
+	})
+	environment = append(environment, "GIT_CEILING_DIRECTORIES="+scratch)
+	run := func(directory string, extra []string, name string, args ...string) string {
+		t.Helper()
+		command := exec.Command(name, args...)
+		command.Dir = directory
+		command.Env = append(slices.Clone(environment), extra...)
+		output, err := command.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, exit.Stderr)
+			}
+			t.Fatalf("%s %s: %v", name, strings.Join(args, " "), err)
+		}
+		return strings.TrimSpace(string(output))
+	}
+
+	repository := filepath.Join(scratch, "repository")
+	write := func(relative, text string) {
+		t.Helper()
+		path := filepath.Join(repository, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := os.ReadFile(filepath.Join("..", "..", "worker-build-inputs.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("go/worker-build-inputs.txt", string(list))
+	for _, input := range workerBuildInputs(t) {
+		write(input+"/input.txt", "initial worker input")
+	}
+	write("README.md", "documentation\n")
+	git := func(args ...string) {
+		t.Helper()
+		run(repository, nil, "git", args...)
+	}
+	commit := func(message string) {
+		t.Helper()
+		git("add", "--all")
+		git("commit", "--quiet", "-m", message)
+	}
+	git("init", "--quiet")
+	git("config", "user.name", "Worker identity test")
+	git("config", "user.email", "worker-identity@example.invalid")
+	git("config", "commit.gpgsign", "false")
+	commit("initial worker inputs")
+
+	fallback := strings.Repeat("a", 40)
+	identity := func(packageRoot string, extra ...string) string {
+		t.Helper()
+		return run(scratch, extra, python, helper, "--package-root", packageRoot, "--fallback-revision", fallback)
+	}
+	packageRoot := filepath.Join(repository, "go")
+	initial := identity(packageRoot)
+	if len(initial) != 40 || initial == fallback {
+		t.Fatalf("the identity of a repository is %q, not a digest of its inputs", initial)
+	}
+	write("README.md", "documentation changed\n")
+	commit("documentation only")
+	if got := identity(packageRoot); got != initial {
+		t.Errorf("a commit outside the listed paths changed the identity from %s to %s", initial, got)
+	}
+	write("go/cmd/mj-worker/input.txt", "worker input changed")
+	commit("worker input changed")
+	if got := identity(packageRoot); got == initial {
+		t.Errorf("a commit to a listed path left the identity at %s", initial)
+	}
+
+	override := strings.Repeat("b", 40)
+	if got := identity(packageRoot, "MJ_WORKER_INPUTS_ID="+override); got != override {
+		t.Errorf("with MJ_WORKER_INPUTS_ID=%s the identity is %s", override, got)
+	}
+
+	withoutGit := filepath.Join(scratch, "without-git")
+	if err := os.Mkdir(withoutGit, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got := identity(withoutGit); got != fallback {
+		t.Errorf("a tree without Git has the identity %s, not the fallback revision %s", got, fallback)
 	}
 }

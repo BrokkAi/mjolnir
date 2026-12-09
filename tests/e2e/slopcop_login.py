@@ -6,11 +6,12 @@ fixture. The host must already be signed in to slopcop: the session's wrapper
 must then answer `slopcop whoami` with the host's service, account, workspace
 and plan. `whoami` only reads the account; no check runs and nothing is billed.
 
-Build mj with --features test-hooks and the portable worker
-(scripts/build-linux-worker.sh), then use an image that has slopcop:
+Build mj and its Linux worker with the test hooks
+(`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`), then use an image
+that has slopcop:
 
-    python3 tests/e2e/slopcop_login.py --mj target/debug/mj \
-        --worker target/worker/x86_64-unknown-linux-musl/debug/mj-worker \
+    python3 tests/e2e/slopcop_login.py --mj go/bin/mj \
+        --worker go/bin/mj-worker \
         --image ghcr.io/brokkai/mjolnir/session-base:latest --instance slopcop-login
 """
 

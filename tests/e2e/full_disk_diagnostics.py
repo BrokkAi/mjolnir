@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise diagnostic ENOSPC in real, isolated worker/daemon processes on Linux.
 
-Run after cargo build: python3 tests/e2e/full_disk_diagnostics.py --worker
- target/debug/mj-worker --mj target/debug/mj --evidence /path/to/evidence.
+Run after go/scripts/build.sh: python3 tests/e2e/full_disk_diagnostics.py --worker
+ go/bin/mj-worker --mj go/bin/mj --evidence /path/to/evidence.
 Only /dev/full receives failed writes. No live instance or real disk is filled.
 """
 

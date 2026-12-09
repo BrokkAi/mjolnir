@@ -515,7 +515,10 @@ type DurableRelay struct {
 	authenticationLoginPath *string
 	loginIdentity           *ClaudeLoginIdentity
 	repliedVerdict          RepliedVerdictState
-	recoversChildQuota      bool
+	// announcedRetry is the command id of the armed provider retry whose
+	// conversation notice this process has written (noticeArmedRetry).
+	announcedRetry     string
+	recoversChildQuota bool
 	// airTasks are adapter-owned tasks, keyed by their owning session and
 	// task identity (airTaskKey).
 	airTasks map[string]*AirTaskEntry

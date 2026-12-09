@@ -110,8 +110,10 @@ commit:
   race detector, on Linux;
 - `go-macos.yml` and `go-windows.yml`: the Go build's tests on a Mac and on
   Windows, and the Windows installer's tests;
-- `checks.yml`: the tests of the release, image and installer scripts and of
-  npm packaging, and the web viewer's tests;
+- `checks.yml`: the tests of the release, image, installer and source-checkout
+  scripts and of npm packaging, the web viewer's tests, and the reliability
+  smoke, which drives a built `mj` and then installs one with
+  `scripts/install.sh`;
 - the three build jobs and the daemon image build; and
 - the move from Rust, below.
 
@@ -224,8 +226,9 @@ launch in System Settings, and it does not update itself.
 
 The scheduled run of `.github/workflows/nightly.yml` (05:41 UTC) runs the Go
 build's macOS and Windows lanes (`go-macos.yml`, `go-windows.yml`) on master.
-It releases master when both pass, `go.yml` passed on the same commit, and the
-latest release does not already contain it: it runs `scripts/bump-version.sh
+It releases master when both pass, the check-in workflows `go.yml` and
+`checks.yml` passed for that commit, and the latest release does not already
+contain it: it runs `scripts/bump-version.sh
 minor` on exactly the commit the lanes tested, commits the result as
 "Release X.Y.Z", tags it, updates master with the version commit (merging it
 if master moved in the meantime), and starts `release.yml` on the tag, so the

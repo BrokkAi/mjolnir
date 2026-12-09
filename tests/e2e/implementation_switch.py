@@ -40,7 +40,7 @@ from reliability_lab import TIMEOUT, TIMEOUT_SCALE, Lab, ScenarioFailure, proces
 
 # The daemon's upgrade coordinator looks at quiet sessions every second and
 # gives one worker swap at most WORKER_UPGRADE_TIMEOUT, 15 minutes
-# (mj-daemon/src/worker_upgrade.rs); past that the daemon itself reports the
+# (go/internal/daemon/worker_upgrade.go); past that the daemon itself reports the
 # swap failed. A swap takes seconds when it works.
 WORKER_SWAP_TIMEOUT = 15 * 60 + TIMEOUT
 WORKER_TRIPLES = {"x86_64": "x86_64-unknown-linux-musl", "aarch64": "aarch64-unknown-linux-musl"}

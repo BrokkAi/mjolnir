@@ -34,10 +34,10 @@ quota probe forces them: `codex app-server --stdio`, `account/read` with
     python3 tests/e2e/codex_linked_login.py [--bundle <managed codex install>]
 
 The bundle defaults to the managed harness cache entry for the pin in
-mj-core/src/harness_runtime.rs; any mj session or doctor run with the Codex
+go/internal/core/harness_runtime.go; any mj session or doctor run with the Codex
 harness installs it. When that default is absent the script prints a skip
 message and exits 0; an explicit --bundle that is unusable is an error. It refuses a bundle whose package versions differ from
-mj-harness-install/assets/harnesses/codex/package.json.
+go/internal/harnessinstall/assets/harnesses/codex/package.json.
 """
 
 import argparse
@@ -97,12 +97,12 @@ def enter_private_network():
 
 def pinned_codex(explicit):
     """The pinned `codex` launcher, or None when the managed bundle is not installed."""
-    expected = json.loads((REPO / "mj-harness-install/assets/harnesses/codex/package.json").read_text())["dependencies"]
+    expected = json.loads((REPO / "go/internal/harnessinstall/assets/harnesses/codex/package.json").read_text())["dependencies"]
     if explicit:
         root = Path(explicit).resolve()
     else:
         install_id = re.search(r'"(brokkai-codex-acp-[\d.]+_codex-[\d.]+_pkg\d+)"',
-                               (REPO / "mj-core/src/harness_runtime.rs").read_text()).group(1)
+                               (REPO / "go/internal/core/harness_runtime.go").read_text()).group(1)
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         root = cache / "mjolnir/harnesses/codex" / install_id
     modules = root / "node_modules"
@@ -121,7 +121,7 @@ def pinned_codex(explicit):
 
 
 NODE_BIN = None  # directory prepended to PATH for every Codex launch, when Mjolnir's managed Node is used
-NODE_MINIMUM = (22, 0)  # NODE_MINIMUM_VERSION in mj-core/src/harness_runtime.rs, the Codex bridge's floor
+NODE_MINIMUM = (22, 0)  # NodeMinimumVersion in go/internal/core/harness_runtime.go, the Codex bridge's floor
 
 
 def node_version(node_dir):
@@ -137,11 +137,11 @@ def node_version(node_dir):
 def resolve_node():
     """Mjolnir's managed Node when installed (the launch puts it first on PATH), else a compatible system Node.
 
-    The managed install is `<cache>/mjolnir/node/node-v<NODE_VERSION>-<target>` (mj-core
-    harness_runtime.rs, mj-harness-install/assets/node/runtime.json); the codex launcher is a
+    The managed install is `<cache>/mjolnir/node/node-v<NODE_VERSION>-<target>` (go/internal/core
+    harness_runtime.go, go/internal/harnessinstall/assets/node/runtime.json); the codex launcher is a
     `#!/usr/bin/env node` script, so hosts without a compatible system Node need it on PATH.
     """
-    runtime = json.loads((REPO / "mj-harness-install/assets/node/runtime.json").read_text())
+    runtime = json.loads((REPO / "go/internal/harnessinstall/assets/node/runtime.json").read_text())
     system = {"darwin": "macos"}.get(platform.system().lower(), platform.system().lower())
     machine = {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine().lower(), platform.machine().lower())
     target = runtime["platforms"].get(f"{system}-{machine}", {}).get("target")

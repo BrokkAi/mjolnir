@@ -2,15 +2,15 @@
 """Pin check: Mjolnir's DSH home patch disables the pinned DSH's native sub-agent rows.
 
 Mjolnir writes `<dsh-home>/cordis.patch.yml` for every dsh-acp session
-(`configure_dsh_native_subagents` in mj-worker/src/worker_runtime/subagents.rs) with
-the text of `dsh_native_subagents_patch` (mj-core/src/harness_runtime.rs): the
-`DSH_NATIVE_SUBAGENT_PLUGIN_ROWS` disabled for a session that must not delegate
+(`configureDshNativeSubagents` in go/internal/worker/worker_runtime_subagents.go)
+with the text of `DshNativeSubagentsPatch` (go/internal/core/harness_runtime.go):
+the `DshNativeSubagentPluginRows` disabled for a session that must not delegate
 natively, or `[]` for one that may. The home patch is DSH's supported
 deployment seam and applies after every bundle layer of the `sdk` profile
 dsh-acp boots. This script checks against the pinned dsh-acp and its pinned
 DSH runtime that
 
-  1. every id in DSH_NATIVE_SUBAGENT_PLUGIN_ROWS exists as a row in the
+  1. every id in DshNativeSubagentPluginRows exists as a row in the
      composed `sdk` profile (`dsh --profile sdk --dump-config`);
   2. with the exact patch text Mjolnir writes, every row ends up
      `disabled: true`, the dump credits the home file with the change, and DSH
@@ -21,8 +21,8 @@ DSH runtime that
      send_message/list_agents/wait_agent/subagent/subagent_fork/workflow
      tools, while the `[]` session carries the identity and the tools.
 
-The row ids and the patch text come from mj-core/src/harness_runtime.rs, not
-from a copy here, so a Rust-side edit fails this check. No login, quota, or
+The row ids and the patch text come from go/internal/core/harness_runtime.go,
+not from a copy here, so an edit there fails this check. No login, quota, or
 network: `DEEPSEEK_BASE_URL` points at a local fake Messages API that records
 each request and answers one text block, so the composition under test is
 DSH's alone. Opt-in, like the other tests/e2e scripts; run it whenever the
@@ -46,7 +46,7 @@ import threading
 import time
 
 REPO = Path(__file__).resolve().parents[2]
-RUNTIME_RS = REPO / "mj-core/src/harness_runtime.rs"
+RUNTIME_GO = REPO / "go/internal/core/harness_runtime.go"
 
 # The delegation tool names the disabled rows register: send_message,
 # list_agents and wait_agent come from tool-subagent-control, subagent from
@@ -57,59 +57,64 @@ NATIVE_TOOL_NAMES = {"send_message", "list_agents", "wait_agent", "subagent", "s
 ROOT_IDENTITY = 'You are the root agent. Your name is "lead".'
 
 
-def rust_source() -> str:
-    return RUNTIME_RS.read_text()
+def pin_source() -> str:
+    return RUNTIME_GO.read_text()
 
 
 def pinned_dsh_acp_version(source: str) -> str:
-    match = re.search(r'pub const DSH_ACP_VERSION: &str = "([^"]+)";', source)
+    match = re.search(r'^\s*DshACPVersion\s*=\s*"([^"]+)"$', source, re.M)
     if not match:
-        raise SystemExit(f"DSH_ACP_VERSION not found in {RUNTIME_RS}")
+        raise SystemExit(f"DshACPVersion not found in {RUNTIME_GO}")
     return match.group(1)
 
 
 def pinned_dsh_acp_install_id(source: str) -> str:
-    harness = re.search(r"HarnessKind::Dsh\s*=>\s*HarnessPin\s*\{(.*?)\n\s*\}",
-                        source, re.S)
+    harness = re.search(r"case HarnessKindDsh:\s*return HarnessPin\{(.*?)\}\n", source, re.S)
     if not harness:
-        raise SystemExit(f"HarnessKind::Dsh pin not found in {RUNTIME_RS}")
-    match = re.search(r'install_id:\s*"([^"]+)"', harness.group(1))
+        raise SystemExit(f"HarnessKindDsh pin not found in {RUNTIME_GO}")
+    match = re.search(r'InstallID:\s*"([^"]+)"', harness.group(1))
     if not match:
-        raise SystemExit(f"DSH install_id not found in {RUNTIME_RS}")
+        raise SystemExit(f"DSH InstallID not found in {RUNTIME_GO}")
     return match.group(1)
 
 
 def native_subagent_rows(source: str) -> list[str]:
-    match = re.search(
-        r"pub const DSH_NATIVE_SUBAGENT_PLUGIN_ROWS: &\[&str\] = &\[(.*?)\];",
-        source, re.S)
+    match = re.search(r"var DshNativeSubagentPluginRows = \[\]string\{(.*?)\n\}", source, re.S)
     if not match:
-        raise SystemExit(f"DSH_NATIVE_SUBAGENT_PLUGIN_ROWS not found in {RUNTIME_RS}")
+        raise SystemExit(f"DshNativeSubagentPluginRows not found in {RUNTIME_GO}")
     rows = re.findall(r'"([^"]+)"', match.group(1))
     if not rows:
-        raise SystemExit("DSH_NATIVE_SUBAGENT_PLUGIN_ROWS parsed empty")
+        raise SystemExit("DshNativeSubagentPluginRows parsed empty")
     return rows
 
 
-def unescape_rust_string(literal: str) -> str:
-    literal = re.sub(r"\\\n\s*", "", literal)  # line continuation
+# One interpreted Go string literal; the group is its text between the quotes.
+GO_STRING = r'"((?:[^"\\\n]|\\.)*)"'
+
+
+def unescape_go_string(literal: str) -> str:
     return literal.replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
 
 
 def mjolnir_patch(source: str, rows: list[str], suppress: bool) -> str:
-    """The text `dsh_native_subagents_patch` builds, from the same source."""
+    """The text `DshNativeSubagentsPatch` builds, from the same source."""
+    function = re.search(r"\nfunc DshNativeSubagentsPatch\(.*?\n\}\n", source, re.S)
+    if not function:
+        raise SystemExit(f"DshNativeSubagentsPatch not found in {RUNTIME_GO}")
+    body = function.group(0)
     if not suppress:
-        match = re.search(r'if !suppress_native_subagents \{\s*return "(.*?)"\.to_owned\(\);', source)
+        match = re.search(r"if !suppressNativeSubagents \{\s*return " + GO_STRING + r"\n", body)
         if not match:
-            raise SystemExit("the empty-patch return in dsh_native_subagents_patch was not found")
-        return unescape_rust_string(match.group(1))
-    match = re.search(r'let mut patch = String::from\(\s*"(.*?)",\s*\);', source, re.S)
-    if not match:
-        raise SystemExit("the patch header in dsh_native_subagents_patch was not found")
-    header = unescape_rust_string(match.group(1))
-    format_match = re.search(r'patch\.push_str\(&format!\("(.*?)"\)\);', source)
-    if not format_match or format_match.group(1) != "- id: {id}\\n  disabled: true\\n":
-        raise SystemExit("the row format in dsh_native_subagents_patch changed")
+            raise SystemExit("the empty-patch return in DshNativeSubagentsPatch was not found")
+        return unescape_go_string(match.group(1))
+    # The header is one string literal or several joined with `+`.
+    match = re.search(r"patch\.WriteString\((.*?)\)\n", body, re.S)
+    if not match or not re.fullmatch(rf"\s*{GO_STRING}(\s*\+\s*{GO_STRING})*\s*", match.group(1)):
+        raise SystemExit("the patch header in DshNativeSubagentsPatch was not found")
+    header = "".join(unescape_go_string(part) for part in re.findall(GO_STRING, match.group(1)))
+    format_match = re.search(rf"fmt\.Fprintf\(&patch, {GO_STRING}, id\)", body)
+    if not format_match or format_match.group(1) != "- id: %s\\n  disabled: true\\n":
+        raise SystemExit("the row format in DshNativeSubagentsPatch changed")
     return header + "".join(f"- id: {row}\n  disabled: true\n" for row in rows)
 
 
@@ -401,7 +406,7 @@ def main() -> None:
     node = shutil.which("node")
     if node is None:
         raise SystemExit("dsh-acp needs Node.js on PATH")
-    source = rust_source()
+    source = pin_source()
     pin = pinned_dsh_acp_version(source)
     install_id = pinned_dsh_acp_install_id(source)
     rows = native_subagent_rows(source)
@@ -430,7 +435,7 @@ def main() -> None:
         enabled = run_dump(node, dsh_js, empty_home)
     missing = [row for row in rows if row not in enabled]
     assert not missing, f"rows missing from the pinned sdk composition: {missing}"
-    print(f"all {len(rows)} DSH_NATIVE_SUBAGENT_PLUGIN_ROWS ids exist in the pinned sdk composition")
+    print(f"all {len(rows)} DshNativeSubagentPluginRows ids exist in the pinned sdk composition")
     still_enabled = [row for row in rows if enabled[row].disabled]
     assert not still_enabled, f"rows already disabled without suppression: {still_enabled}"
     print("with `[]`, every native sub-agent row loads enabled")

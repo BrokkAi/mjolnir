@@ -21,14 +21,16 @@ command -v timeout >/dev/null
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 # The constant may be defined as another named constant, so follow the names
 # until one is a number.
-relay_protocol=RELAY_PROTOCOL_VERSION
+relay_protocol=RelayProtocolVersion
 for _ in 1 2 3 4 5; do
   [[ $relay_protocol =~ ^[0-9]+$ ]] && break
-  relay_protocol=$(sed -n "s/^pub const $relay_protocol: u32 = \([A-Z0-9_]*\);\$/\1/p" "$repo_root/mj-core/src/relay.rs")
+  # A constant's line is `<tab>Name uint32 = <number or name>`, with an
+  # optional comment after it.
+  relay_protocol=$(sed -n -E "s/^[[:space:]]*${relay_protocol}[[:space:]]+uint32[[:space:]]*=[[:space:]]*([A-Za-z0-9_]+)([[:space:]].*)?\$/\1/p" "$repo_root/go/internal/core/relay.go")
   [[ -n $relay_protocol ]] || break
 done
 [[ $relay_protocol =~ ^[0-9]+$ ]] || relay_protocol=
-[[ -n $relay_protocol ]] || { echo "could not read RELAY_PROTOCOL_VERSION" >&2; exit 2; }
+[[ -n $relay_protocol ]] || { echo "could not read RelayProtocolVersion" >&2; exit 2; }
 
 chaos_root=$(mktemp -d)
 artifact_dir=${MJ_CHAOS_ARTIFACT_DIR:-}

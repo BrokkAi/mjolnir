@@ -1,5 +1,14 @@
 name: Reliability
 
+# The long reliability scenarios, on the Go build: crash hooks and process
+# deaths, the real web viewer beside a dashboard, and a seeded soak. They take
+# too long for a check-in; checks.yml runs the one-scenario smoke there.
+#
+# Every job builds the development build of go/scripts/build.sh. A Linux
+# worker is built without cgo and is static, so it is also the worker `mj`
+# uploads to a container, which `mj` looks for beside itself under the
+# target's name.
+
 on:
   schedule:
   - cron: '23 7 * * *'
@@ -22,6 +31,7 @@ permissions:
 
 env:
   RELIABILITY_SEED: ${{ inputs.seed || '700001' }}
+  MJ_GO_PACKAGES: ./cmd/mj ./cmd/mj-worker
 
 jobs:
   crash-matrix:
@@ -32,37 +42,38 @@ jobs:
     - uses: actions/checkout@v6
       with:
         persist-credentials: false
-    - uses: dtolnay/rust-toolchain@1.99.1
+    - uses: actions/setup-go@v7
       with:
-        targets: x86_64-unknown-linux-musl
-    - name: Install Linux musl tools
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+    # The crash hooks are compiled in by build tags: `mjtesthooks` for mj and
+    # `testhooks` for the worker.
+    - name: Build mj and its worker with the crash hooks
+      env:
+        GOFLAGS: -tags=mjtesthooks,testhooks
       run: |
-        sudo apt-get update
-        sudo apt-get install --no-install-recommends --assume-yes musl-tools
-    - name: Build feature-gated crash hooks
-      run: |
-        cargo build --locked -p brokk-mjolnir --features test-hooks
-        cargo build --locked --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker --features test-hooks
+        go/scripts/build.sh
+        ln -f go/bin/mj-worker go/bin/mj-worker-x86_64-unknown-linux-musl
     - name: Run named durability boundaries
-      run: MJ_CHAOS_ISOLATED=1 tests/e2e/run-test-hook-chaos.sh ./target/debug/mj --seed "$RELIABILITY_SEED"
+      run: MJ_CHAOS_ISOLATED=1 tests/e2e/run-test-hook-chaos.sh go/bin/mj --seed "$RELIABILITY_SEED"
     - name: Run worker topology deaths
-      run: MJ_CHAOS_ISOLATED=1 MJ_CHAOS_ARTIFACT_DIR=target/reliability-artifacts/worker-topology tests/e2e/session_restart_chaos.sh ./target/worker/x86_64-unknown-linux-musl/debug/mj-worker
+      run: MJ_CHAOS_ISOLATED=1 MJ_CHAOS_ARTIFACT_DIR=target/reliability-artifacts/worker-topology tests/e2e/session_restart_chaos.sh go/bin/mj-worker
     - name: Stop and recover an active turn without a barrier wait
-      run: tests/e2e/run-reliability.sh --scenario active-stop --seed "$RELIABILITY_SEED" ./target/debug/mj
+      run: tests/e2e/run-reliability.sh --scenario active-stop --seed "$RELIABILITY_SEED" go/bin/mj
     - name: Restart with an unconfirmed steering hold
-      run: tests/e2e/run-reliability.sh --scenario uncertain-steer --seed "$RELIABILITY_SEED" ./target/debug/mj
+      run: tests/e2e/run-reliability.sh --scenario uncertain-steer --seed "$RELIABILITY_SEED" go/bin/mj
     - name: Run top-level quota automove with GLiDE unavailable
       run: >-
         python3 tests/e2e/delegation.py
-        --mj ./target/debug/mj
-        --worker ./target/worker/x86_64-unknown-linux-musl/debug/mj-worker
+        --mj go/bin/mj
+        --worker go/bin/mj-worker
         --instance reliability-top-level-quota
         --top-level-quota-only
     - name: Run child quota automove
       run: >-
         python3 tests/e2e/delegation.py
-        --mj ./target/debug/mj
-        --worker ./target/worker/x86_64-unknown-linux-musl/debug/mj-worker
+        --mj go/bin/mj
+        --worker go/bin/mj-worker
         --instance reliability-child-quota
         --child-quota-only
     - name: Upload crash evidence
@@ -82,26 +93,25 @@ jobs:
     - uses: actions/checkout@v6
       with:
         persist-credentials: false
-    - uses: dtolnay/rust-toolchain@1.99.1
+    - uses: actions/setup-go@v7
       with:
-        targets: x86_64-unknown-linux-musl
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
     - uses: actions/setup-node@v6
       with:
         node-version: 24
         cache: npm
         cache-dependency-path: tests/e2e/web/package-lock.json
-    - name: Install Linux build and browser dependencies
+    - name: Install browser dependencies
       run: |
-        sudo apt-get update
-        sudo apt-get install --no-install-recommends --assume-yes musl-tools
         npm ci --prefix tests/e2e/web
         npx --prefix tests/e2e/web playwright install --with-deps chromium
-    - name: Build Mjolnir and portable worker
+    - name: Build mj and its worker
       run: |
-        cargo build --locked -p brokk-mjolnir
-        cargo build --locked --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker
+        go/scripts/build.sh
+        ln -f go/bin/mj-worker go/bin/mj-worker-x86_64-unknown-linux-musl
     - name: Run real viewer against a concurrent TUI
-      run: tests/e2e/run-browser-reliability.sh --seed "$RELIABILITY_SEED" ./target/debug/mj
+      run: tests/e2e/run-browser-reliability.sh --seed "$RELIABILITY_SEED" go/bin/mj
     - name: Upload browser evidence
       if: always()
       uses: actions/upload-artifact@v7
@@ -113,47 +123,6 @@ jobs:
         if-no-files-found: warn
         retention-days: 30
 
-  test-modes:
-    name: Tests (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    # No fixed cap: the suite takes as long as it takes on one thread, and a
-    # guessed 30 minutes cancelled the serialized run once the suite outgrew
-    # it. GitHub's own 360-minute job limit still applies.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - name: serialized
-          threads: '1'
-        - name: highly-parallel
-          threads: '16'
-    steps:
-    - uses: actions/checkout@v6
-      with:
-        persist-credentials: false
-    - uses: dtolnay/rust-toolchain@1.99.1
-      with:
-        targets: x86_64-unknown-linux-musl
-    - name: Install Linux musl tools
-      run: |
-        sudo apt-get update
-        sudo apt-get install --no-install-recommends --assume-yes musl-tools
-    - name: Run the full suite with fixed scheduling pressure
-      env:
-        PROPTEST_CASES: '256'
-        PROPTEST_RNG_SEED: ${{ env.RELIABILITY_SEED }}
-      run: cargo test --locked -- --test-threads=${{ matrix.threads }}
-    - name: Upload generated regressions and diagnostics
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: reliability-tests-${{ matrix.name }}
-        path: |
-          target/reliability-artifacts/
-          **/*.proptest-regressions
-        if-no-files-found: warn
-        retention-days: 30
-
   soak:
     name: Seeded multi-client soak
     runs-on: ubuntu-latest
@@ -162,21 +131,18 @@ jobs:
     - uses: actions/checkout@v6
       with:
         persist-credentials: false
-    - uses: dtolnay/rust-toolchain@1.99.1
+    - uses: actions/setup-go@v7
       with:
-        targets: x86_64-unknown-linux-musl
-    - name: Install Linux musl tools
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+    - name: Build mj and its worker
       run: |
-        sudo apt-get update
-        sudo apt-get install --no-install-recommends --assume-yes musl-tools
-    - name: Build Mjolnir and portable worker
-      run: |
-        cargo build --locked -p brokk-mjolnir
-        cargo build --locked --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker
+        go/scripts/build.sh
+        ln -f go/bin/mj-worker go/bin/mj-worker-x86_64-unknown-linux-musl
     - name: Run bounded replayable soak
       env:
         SOAK_MINUTES: ${{ inputs.soak_minutes || '30' }}
-      run: tests/e2e/run-reliability-soak.sh --minutes "$SOAK_MINUTES" --seed "$RELIABILITY_SEED" ./target/debug/mj
+      run: tests/e2e/run-reliability-soak.sh --minutes "$SOAK_MINUTES" --seed "$RELIABILITY_SEED" go/bin/mj
     - name: Upload every soak iteration
       if: always()
       uses: actions/upload-artifact@v7

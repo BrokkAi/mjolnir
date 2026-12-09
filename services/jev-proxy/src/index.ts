@@ -1,6 +1,6 @@
-import eotQuestions from "../../../mj-core/src/activity/eot_glide_questions.json" with { type: "json" };
+import eotQuestions from "../../../go/internal/core/data/activity/eot_glide_questions.json" with { type: "json" };
 import { glide } from "./glide.ts";
-import handbackQuestions from "../../../mj-core/src/activity/handback_questions.json" with { type: "json" };
+import handbackQuestions from "./handback_questions.json" with { type: "json" };
 import { continuationRequestV2, continuationAnswersV2, continuationQuestionsV2, continuationRequest, continuationAnswers, continuationQuestions, type ContinuationEvidence } from "./continuation.ts";
 import questionsV1 from "./verdict_questions_v1.json" with { type: "json" };
 import questionsV2 from "./verdict_questions_v2.json" with { type: "json" };

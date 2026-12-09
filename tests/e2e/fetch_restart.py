@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stream large CLI and MCP fetches across restart in a private named instance.
 
-Build mj and mj-worker with --features test-hooks. No host instance is touched.
+Build mj and mj-worker with the test hooks
+(`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`). No host instance is touched.
 """
 import argparse
 import hashlib

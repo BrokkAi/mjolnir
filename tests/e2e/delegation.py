@@ -55,8 +55,8 @@ KIMI_SELF_TURN_MARKER = "kimi-self-turn-token="
 # compiler's pin, so derive it from that source instead of repeating a version
 # that silently stops matching when the pin moves.
 KIMI_INSTALL_ID = re.search(
-    r'HarnessKind::Kimi => HarnessPin \{\s*install_id: "([^"]+)"',
-    (Path(__file__).resolve().parents[2] / "mj-core/src/harness_runtime.rs").read_text(),
+    r'case HarnessKindKimi:\s*return HarnessPin\{InstallID: "([^"]+)"',
+    (Path(__file__).resolve().parents[2] / "go/internal/core/harness_runtime.go").read_text(),
 ).group(1)
 
 
@@ -327,7 +327,8 @@ def main():
     if args.instance == "default":
         parser.error("use a separate named test instance")
     if args.top_level_quota_only:
-        # The worker consumes this endpoint variable only in test-hooks builds.
+        # The worker consumes this endpoint variable only in a build with the
+        # `testhooks` tag.
         # Check the executable before starting anything that could call GLiDE.
         try:
             with args.worker.open("rb") as executable, mmap.mmap(
@@ -337,7 +338,8 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(f"cannot inspect the worker executable: {error}")
         if not supports_glide_override:
-            parser.error("--top-level-quota-only requires mj-worker built with --features test-hooks")
+            parser.error("--top-level-quota-only requires mj-worker built with the testhooks tag "
+                         "(GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh)")
     lab = reliability_lab.Lab(args.mj, "delegation", 1171)
     quota_only = args.child_quota_only or args.top_level_quota_only
     catalog_proxy = None

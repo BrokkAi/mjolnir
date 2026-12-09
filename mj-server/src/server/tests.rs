@@ -5967,3 +5967,161 @@ async fn settings_guardian_page_injects_detected_gpus() {
             .any(|choice| choice["label"] == "GPU 2: Test GPU")
     );
 }
+
+// Hard-won: malformed viewer drafts previously panicked during settings rendering.
+#[tokio::test]
+async fn settings_rejects_incomplete_drafts() {
+    if !in_isolated_store("settings_rejects_incomplete_drafts") {
+        return;
+    }
+    let (app, ..) = app();
+    let cookie = login_cookie(&app).await;
+    for (uri, request, expected) in [
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"profiles":{}},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{},"path":["interface"]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"subagents":{}},"path":["subagents"]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"advanced":{},"profiles":123},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"subagents":1},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{"subagents":"bad"},"page":[],"edit":{"kind":"toggle","path":["x"]}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"subagents":null},"path":["subagents"]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{},"path":["profiles"]}),
+            404,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{},"page":[],"edit":{"kind":"toggle","path":["x"]}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{},"page":["review"],"edit":{"kind":"action","id":"review.autoconfigure"}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{"review":1},"page":["review"],"edit":{"kind":"action","id":"review.autoconfigure"}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{},"page":[],"edit":{"kind":"action","id":"unknown"}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/save",
+            serde_json::json!({"original":{},"draft":{},"page":[]}),
+            400,
+        ),
+    ] {
+        let (status, body) = settings_request(&app, &cookie, uri, Some(&request)).await;
+        assert_eq!(status.as_u16(), expected, "{uri}: {body}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&body)
+                .unwrap()
+                .get("error")
+                .is_some()
+        );
+    }
+    let request = serde_json::json!({"draft":{},"page":[],"edit":{"kind":"action","id":"unknown"}});
+    let (status, body) =
+        settings_request(&app, &cookie, "/api/v1/settings/edit", Some(&request)).await;
+    assert_eq!(status.as_u16(), 400);
+    assert!(body.contains("This action is unavailable here."), "{body}");
+    let (_, body) = settings_request(&app, &cookie, "/api/v1/settings", None).await;
+    let opened: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for bad in [
+        serde_json::json!(1),
+        serde_json::json!("bad"),
+        serde_json::json!([]),
+    ] {
+        let mut draft = opened["draft"].clone();
+        draft["subagents"] = bad.clone();
+        for (path, expected) in [
+            (vec![], 400),
+            (vec!["subagents"], 400),
+            (vec!["advanced"], 200),
+            (vec!["profiles"], 200),
+        ] {
+            let request = serde_json::json!({"draft":draft,"path":path});
+            let (status, body) =
+                settings_request(&app, &cookie, "/api/v1/settings/page", Some(&request)).await;
+            assert_eq!(status.as_u16(), expected, "page {request}: {body}");
+        }
+        for (page, expected) in [
+            (vec![], 400),
+            (vec!["advanced"], 200),
+            (vec!["profiles"], 200),
+        ] {
+            let request = serde_json::json!({"draft":draft,"page":page,"edit":{"kind":"toggle","path":["x"]}});
+            let (status, body) =
+                settings_request(&app, &cookie, "/api/v1/settings/edit", Some(&request)).await;
+            assert_eq!(status.as_u16(), expected, "edit {request}: {body}");
+        }
+    }
+    let malformed =
+        serde_json::json!({"original":{"profiles":123}, "draft":opened["draft"], "page":[]});
+    let (status, _) =
+        settings_request(&app, &cookie, "/api/v1/settings/save", Some(&malformed)).await;
+    assert_eq!(status.as_u16(), 400);
+}
+
+#[tokio::test]
+async fn settings_save_accepts_omitted_defaulted_section() {
+    if !in_isolated_store("settings_save_accepts_omitted_defaulted_section") {
+        return;
+    }
+    let path = mj_core::config::config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!("version = {}\n", mj_core::config::CONFIG_VERSION),
+    )
+    .unwrap();
+    let (app, ..) = app();
+    let cookie = login_cookie(&app).await;
+    let (_, body) = settings_request(&app, &cookie, "/api/v1/settings", None).await;
+    let opened: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut draft = opened["draft"].clone();
+    draft.as_object_mut().unwrap().remove("advanced");
+    draft["phone"]["enabled"] = serde_json::json!(false);
+    let request = serde_json::json!({"original": opened["original"], "draft": draft, "page": []});
+    let (status, body) =
+        settings_request(&app, &cookie, "/api/v1/settings/save", Some(&request)).await;
+    assert_eq!(status.as_u16(), 200, "{body}");
+    assert!(!Config::load_from(&path).unwrap().phone.enabled);
+}

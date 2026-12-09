@@ -5,6 +5,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -490,12 +491,32 @@ func TestGlideWorkerProjectionCaptureAndLargeHistoryBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := verdictNormalized(t, projected)
-	// The fixture is the jev-proxy's copy of this capture
-	// (services/jev-proxy/tests/fixtures/eot-glide-worker.json); Rust
-	// refreshes it with MJ_UPDATE_GLIDE_FIXTURE, Go only compares.
-	fixture, err := os.ReadFile(filepath.Join("testdata", "relay_verdict", "eot-glide-worker.json"))
+	// The capture is kept twice: here, and as the fixture the jev-proxy's
+	// own tests replay. MJ_UPDATE_GLIDE_FIXTURE rewrites both from this
+	// projection; without it both must already hold it.
+	own := filepath.Join("testdata", "relay_verdict", "eot-glide-worker.json")
+	proxy := filepath.Join("..", "..", "..", "services", "jev-proxy", "tests", "fixtures", "eot-glide-worker.json")
+	if _, update := os.LookupEnv("MJ_UPDATE_GLIDE_FIXTURE"); update {
+		pretty, err := workerRuntimeMarshalPretty(projected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{own, proxy} {
+			if err := os.WriteFile(path, append(pretty, '\n'), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fixture, err := os.ReadFile(own)
 	if err != nil {
 		t.Fatal(err)
+	}
+	proxyFixture, err := os.ReadFile(proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fixture, proxyFixture) {
+		t.Fatalf("%s differs from %s; set MJ_UPDATE_GLIDE_FIXTURE=1 to rewrite both", proxy, own)
 	}
 	var captured map[string]any
 	if err := json.Unmarshal(fixture, &captured); err != nil {

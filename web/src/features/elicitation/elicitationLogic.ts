@@ -1,6 +1,6 @@
 // Everything the elicitation UI decides about an answer.
 //
-// The rules mirror `mj-core/src/elicitation.rs` exactly:
+// The rules mirror `go/internal/core/elicitation.go` exactly:
 // - A select's companion is the FIRST text field whose `custom_answer_for`
 //   names it (`ElicitationRequest::companion`).
 // - `custom_answer_option` absent means Alternative (the text answers in place
@@ -86,7 +86,7 @@ export function defaultValueFor(field: ElicitationField): DraftValue | undefined
     case 'text':
       return field.default ?? '';
     case 'single_select':
-      // The Rust parser fills a select's default from the recommended option,
+      // The server's parser fills a select's default from the recommended option,
       // else the first one; a required select therefore always has an answer.
       return field.default ?? (field.required ? field.options[0]?.value : undefined);
     case 'multi_select':

@@ -543,10 +543,28 @@ func notices(path []string) []string {
 	return nil
 }
 
-func row(draft any, pagePath []string, parent any, key string, path []string) SettingsRow {
+type SettingsRenderError struct {
+	InvalidDraft bool
+	Message      string
+}
+
+func (e *SettingsRenderError) Error() string { return e.Message }
+func invalidDraft() error {
+	return &SettingsRenderError{InvalidDraft: true, Message: "a settings draft is incomplete"}
+}
+
+func sectionHasWrongType(path []string, value any) bool {
+	if len(path) != 1 {
+		return false
+	}
+	defaultValue, found := settingsObjectGet(Defaults(nil, nil), path[0])
+	return found && settingsIsObject(defaultValue) && !settingsIsObject(value)
+}
+
+func row(draft any, pagePath []string, parent any, key string, path []string) (SettingsRow, error) {
 	value, found := settingsPointer(draft, Pointer(path))
-	if !found {
-		panic("a listed setting exists")
+	if !found || sectionHasWrongType(path, value) {
+		return SettingsRow{}, invalidDraft()
 	}
 	fieldParentPath := RowPage(path)
 	fieldParent, found := settingsPointer(draft, Pointer(fieldParentPath))
@@ -573,7 +591,10 @@ func row(draft any, pagePath []string, parent any, key string, path []string) Se
 		}
 		control = SettingsControlPage{Summary: summary}
 	default:
-		kind := RowKindOf(draft, pagePath, path)
+		kind, ok := TryRowKindOf(draft, pagePath, path)
+		if !ok {
+			return SettingsRow{}, invalidDraft()
+		}
 		if _, isPage := kind.(RowKindPage); isPage {
 			summary, ok := MachineBuildCacheSummary(path, value)
 			if !ok {
@@ -608,14 +629,20 @@ func row(draft any, pagePath []string, parent any, key string, path []string) Se
 			}
 		}
 	}
-	return SettingsRow{Path: path, Label: label, Help: help, Control: control}
+	return SettingsRow{Path: path, Label: label, Help: help, Control: control}, nil
 }
 
 // RenderPage renders the page at path of draft.
 func RenderPage(draft any, path []string) (SettingsPage, error) {
+	if !settingsIsObject(draft) {
+		return SettingsPage{}, &SettingsRenderError{InvalidDraft: true, Message: "a settings draft must be an object"}
+	}
 	current, found := settingsPointer(draft, Pointer(path))
 	if !found {
-		return SettingsPage{}, settingsError("This settings page no longer exists.")
+		return SettingsPage{}, &SettingsRenderError{Message: "This settings page no longer exists."}
+	}
+	if sectionHasWrongType(path, current) {
+		return SettingsPage{}, invalidDraft()
 	}
 	isFastinoKey := slices.Equal(path, []string{"jev", "fastino_key"})
 	var groups []SettingsGroup
@@ -641,7 +668,11 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 				if !found {
 					parent = current
 				}
-				group.Rows = append(group.Rows, row(draft, path, parent, key, slices.Clone(child)))
+				item, err := row(draft, path, parent, key, slices.Clone(child))
+				if err != nil {
+					return SettingsPage{}, err
+				}
+				group.Rows = append(group.Rows, item)
 			}
 		}
 	} else if len(path) > 0 {
@@ -650,9 +681,12 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 		key, parentPath := path[len(path)-1], path[:len(path)-1]
 		parent, found := settingsPointer(draft, Pointer(parentPath))
 		if !found {
-			panic("a page's parent exists")
+			return SettingsPage{}, invalidDraft()
 		}
-		single := row(draft, path, parent, key, slices.Clone(path))
+		single, err := row(draft, path, parent, key, slices.Clone(path))
+		if err != nil {
+			return SettingsPage{}, err
+		}
 		single.Label = RowLabel(parentPath, parent, key, current)
 		groups = append(groups, SettingsGroup{Rows: []SettingsRow{single}})
 	}
@@ -778,7 +812,12 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 		}
 		collection := slices.Clone(typed.Path)
 		if slices.Equal(typed.Path, []string{"review"}) {
-			settingsSet(draft, []any{}, "review", "reviewers")
+			review, ok := settingsGet(*draft, "review").(jsonvalue.Object)
+			if !ok {
+				return EditResult{}, settingsError("This list no longer exists.")
+			}
+			review.Set("reviewers", []any{})
+			settingsPointerMut(draft, "/review", func(value *any) { *value = review })
 			collection = []string{"review", "reviewers"}
 		}
 		next, err := EditAddEntry(draft, collection, typed.Name)
