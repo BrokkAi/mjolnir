@@ -223,28 +223,6 @@ func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
 	}
 }
 
-// noticeTestLock serializes the tests that touch the process-wide notice
-// router (Rust's NOTICE_TEST_LOCK).
-var noticeTestLock sync.Mutex
-
-// captureNoticeStderr collects what the router would write to stderr.
-func captureNoticeStderr() {
-	terminalNotices.mu.Lock()
-	defer terminalNotices.mu.Unlock()
-	captured := []string{}
-	terminalNotices.stderr = &captured
-}
-
-// takeNoticeStderr is what the router would have written to stderr since
-// captureNoticeStderr, and stops collecting it.
-func takeNoticeStderr() []string {
-	terminalNotices.mu.Lock()
-	defer terminalNotices.mu.Unlock()
-	taken := *terminalNotices.stderr
-	terminalNotices.stderr = nil
-	return taken
-}
-
 func TestTerminalNoticeRoutesFollowOwnershipAndSplashLifetime(t *testing.T) {
 	noticeTestLock.Lock()
 	defer noticeTestLock.Unlock()

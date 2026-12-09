@@ -15,31 +15,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
-
-// testRuntimeStateLoadingTheStore is `test_runtime_state_loading_the_store`: a
-// runtime whose controller comes from the real store, for the tests that
-// exercise a daemon operation end to end in an isolated data directory.
-func testRuntimeStateLoadingTheStore(t *testing.T) *RuntimeState {
-	t.Helper()
-	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(remote.Shutdown.Close)
-	recovery := remote.Control.SessionGate
-	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
-	loaded, err := controller.ControllerLoad()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
-}
 
 // Review cleanup keeps the conversations left by suspend-only close while
 // removing newer finished reviewers and preserving their usage accounting.

@@ -81,6 +81,18 @@ jobs:
       env:
         CGO_ENABLED: "0"
       run: go vet ./...
+    # The cross-compile step below builds only the two commands. Vetting
+    # type-checks every package and its tests for the platforms no check-in
+    # lane runs, so a test that calls a helper from a Unix-only file, or a
+    # file whose name ends in _windows_test.go by accident, fails here.
+    - name: go vet for macOS and Windows
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        for os in darwin windows; do
+          echo "vetting for $os"
+          GOOS="$os" go vet ./...
+        done
     # Rust's match is exhaustive at compile time; this checks the port's
     # switches the same way (see go/scripts/sumcheck/main.go).
     - name: exhaustiveness check
