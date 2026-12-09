@@ -751,9 +751,10 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 //
 // The answer lists every recipient's result in the order given, each the
 // single-recipient answer with `recipient` set to the ID as the caller wrote
-// it. It is a tool error only when no recipient took the message: after a
-// partial success, an error would invite a retry that sends the message
-// again to the recipients that already have it.
+// it. It is a tool error only when no recipient took the message, counting
+// an accepted request with an unknown outcome as taken: after a partial
+// success, an error would invite a retry that sends the message again to
+// the recipients that already have it.
 func sendMessageToEach(socket string, recipients []string, message string, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (any, bool, error) {
 	if err := checkRecipients(recipients); err != nil {
 		return nil, false, err
@@ -817,7 +818,10 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 			}
 			entry.Set("error", text)
 		}
-		if outcome.err == nil && !outcome.isError {
+		// An error that says Mjolnir accepted the request (the daemon
+		// claimed it, then stopped) has an unknown outcome: the message may
+		// have gone out, so it counts as taken.
+		if accepted, _ := entry.Get("accepted"); outcome.err == nil && (!outcome.isError || accepted == true) {
 			noneTook = false
 		}
 		results = append(results, entry)
