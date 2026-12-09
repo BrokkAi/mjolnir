@@ -124,11 +124,12 @@ const (
 
 // standInPeerConfig is what a proxied connection asks of the stand-in relay
 // daemon: the environment its parent test set for the stand-in, sent as the
-// handshake header of the connection. MaxProtocol is Rust's Option<u32>,
-// which latchMaxProtocol always fills.
+// handshake header of the connection. MaxProtocol is Rust's Option<u32>: nil
+// is written as null, and a peer that sends null speaks the request's own
+// version.
 type standInPeerConfig struct {
 	CheckpointOnly          bool    `json:"checkpoint_only"`
-	MaxProtocol             uint32  `json:"max_protocol"`
+	MaxProtocol             *uint32 `json:"max_protocol"`
 	StartupDelayMs          uint64  `json:"startup_delay_ms"`
 	RejectRelease           bool    `json:"reject_release"`
 	LateWrite               *string `json:"late_write"`
@@ -161,9 +162,10 @@ func standInPeerConfigFromEnv() standInPeerConfig {
 	_, answerPrompts := os.LookupEnv(core.LatchRelayAnswerPrompts)
 	_, recordSubagentAdmission := os.LookupEnv(core.LatchRecordSubagentAdmission)
 	_, dropAdmissionCloseReply := os.LookupEnv(core.LatchDropAdmissionCloseReply)
+	maxProtocol := latchMaxProtocol()
 	return standInPeerConfig{
 		CheckpointOnly:          checkpointOnly,
-		MaxProtocol:             latchMaxProtocol(),
+		MaxProtocol:             &maxProtocol,
 		StartupDelayMs:          delayMs,
 		RejectRelease:           rejectRelease,
 		LateWrite:               standInOptionalEnv(core.LatchRelayJournalsBeforeClose),
@@ -229,7 +231,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		s.configured = false
 	}
 	if reserve, ok := request.Request.(core.RelayRequestReserveIdle); ok && standInExists(filepath.Join(root, "upgrade-goal-peer")) &&
-		maxProtocol < core.RelayIdleGoalIntentProtocol {
+		maxProtocol != nil && *maxProtocol < core.RelayIdleGoalIntentProtocol {
 		accepted := false
 		if s.relay != nil {
 			barrier := s.relay.relay.OperationalState().CheckpointBarrier
@@ -379,7 +381,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		// journal and then either lose the reply with the transport or
 		// report Internal after the commit, as a failed snapshot persist
 		// does.
-		protocolVersion := min(maxProtocol, core.RelayProtocolVersion)
+		protocolVersion := capProtocol(maxProtocol, request.ProtocolVersion)
 		reject := filepath.Join(root, "reject-in-place-hold")
 		if standInExists(reject) {
 			standInMust(os.Remove(reject), "remove the hold rejection marker")
@@ -488,7 +490,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		}
 		response = core.RelayResponseEnvelope{
 			RequestID:       request.RequestID,
-			ProtocolVersion: min(maxProtocol, core.RelayProtocolVersion),
+			ProtocolVersion: capProtocol(maxProtocol, request.ProtocolVersion),
 			Body:            body,
 		}
 	default:
@@ -499,9 +501,13 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		// Run the current durable relay's behavior while speaking the
 		// older version negotiated by this test worker.
 		envelope := *request
-		envelope.ProtocolVersion = core.RelayProtocolVersion
+		if maxProtocol != nil {
+			envelope.ProtocolVersion = core.RelayProtocolVersion
+		}
 		response = relay.Handle(envelope)
-		response.ProtocolVersion = min(maxProtocol, core.RelayProtocolVersion)
+		if maxProtocol != nil {
+			response.ProtocolVersion = min(*maxProtocol, core.RelayProtocolVersion)
+		}
 	}
 	disconnected := core.WriteRelayFrame(writer, response) != nil
 	bufferedTurn := filepath.Join(root, "idle-suspend-buffered-turn")
@@ -567,6 +573,15 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		return latchFrameBreak
 	}
 	return latchFrameContinue
+}
+
+// capProtocol is `max_protocol.map(|limit| limit.min(RELAY_PROTOCOL_VERSION))
+// .unwrap_or(requested)`.
+func capProtocol(maxProtocol *uint32, requested uint32) uint32 {
+	if maxProtocol == nil {
+		return requested
+	}
+	return min(*maxProtocol, core.RelayProtocolVersion)
 }
 
 // latchMaxProtocol is the newest relay protocol the stand-in speaks.

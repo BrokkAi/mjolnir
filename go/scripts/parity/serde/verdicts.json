@@ -133,10 +133,6 @@
    "verdict": "false-positive",
    "note": "Local untagged helper; Go decodeClosingConsent (database_sessions.go:1819). Store-only."
   },
-  "mj-worker/src/stand_in_relay.rs::StandInPeerConfig::option-vs-value::key=max_protocol; rust_type=Option<u32>; go_type=uint32": {
-   "verdict": "confirmed",
-   "note": "Minor. Rust `max_protocol: Option<u32>` is a Go `uint32` (stand_in_relay.go:131), so None is written as 0 where Rust writes null. Test-hook configuration read back by the same binary; no cross-implementation reader known."
-  },
   "mj-worker/src/worker_runtime/subagents.rs::SocketRequest::missing-type": {
    "verdict": "false-positive",
    "note": "Local untagged request; Go reads `acknowledge_result` (worker_runtime_subagents.go:4157)."
