@@ -682,15 +682,15 @@ func TestDaemonStopRejectsStaleWaiters(t *testing.T) {
 			"--launch-id", token, "--", "/bin/sh", "-c", `touch "$1"`, "test", marker)
 		return runClientWithDeadline(t, command, filepath.Join(storage.path(), log))
 	}
-	status, output := runClientWithDeadline(t, upgradeCommand(t, storage, "daemon", "stop"),
+	status, stopOutput := runClientWithDeadline(t, upgradeCommand(t, storage, "daemon", "stop"),
 		filepath.Join(storage.path(), "stop-client.log"))
 	if !status.Success() {
-		t.Fatal(output)
+		t.Fatal(stopOutput)
 	}
 	if client.ProcessIsAlive(daemon.Pid) {
 		t.Fatal("the daemon is still alive after stop")
 	}
-	status, output = runWaiter("stale-waiter.log")
+	status, output := runWaiter("stale-waiter.log")
 	if !status.Success() {
 		t.Fatal(output)
 	}
@@ -698,7 +698,11 @@ func TestDaemonStopRejectsStaleWaiters(t *testing.T) {
 		t.Fatal("a stale waiter started a daemon")
 	}
 	if exists(filepath.Join(data, "daemon-exits")) {
-		t.Fatal("a stale waiter wrote an exit record")
+		// The stale waiter's command exits 0, so a record here is the
+		// original waiter's report of an abnormal daemon exit; the record and
+		// the daemon's stderr say which.
+		t.Fatalf("a stale waiter wrote an exit record\n%s\nstop client:\n%s\nstale waiter:\n%s",
+			exitRecordsAndDaemonStderr(data), stopOutput, output)
 	}
 	if exists(marker) {
 		t.Fatal("a stale waiter ran its command")
@@ -732,6 +736,34 @@ func TestDaemonStopRejectsStaleWaiters(t *testing.T) {
 	}
 }
 
+// exitRecordsAndDaemonStderr shows the exit records in data's daemon-exits
+// and the daemon's stderr (daemon.log, where a panic or a fatal runtime
+// error lands), for a test that found a record it did not expect.
+func exitRecordsAndDaemonStderr(data string) string {
+	var text strings.Builder
+	directory := core.DaemonExitsDir(data)
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		fmt.Fprintf(&text, "read %s: %v\n", directory, err)
+	}
+	for _, entry := range entries {
+		record, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		if err != nil {
+			fmt.Fprintf(&text, "read exit record %s: %v\n", entry.Name(), err)
+			continue
+		}
+		fmt.Fprintf(&text, "exit record %s: %s\n", entry.Name(), record)
+	}
+	stderrPath := core.DataLayoutAt(data).DaemonLog()
+	stderr, err := os.ReadFile(stderrPath)
+	if err != nil {
+		fmt.Fprintf(&text, "read daemon stderr %s: %v\n", stderrPath, err)
+	} else {
+		fmt.Fprintf(&text, "daemon stderr %s:\n%s\n", stderrPath, stderr)
+	}
+	return text.String()
+}
+
 func TestCleanDaemonStopWritesNoExitRecordOrSuccessorWarning(t *testing.T) {
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
@@ -739,7 +771,7 @@ func TestCleanDaemonStopWritesNoExitRecordOrSuccessorWarning(t *testing.T) {
 	waiterPID := daemonWaiterPID(t, previous.Pid)
 	assertStopWaitsForWaiter(t, storage, previous.Pid, waiterPID)
 	if exists(core.DaemonExitsDir(data)) {
-		t.Fatal("a clean stop wrote an exit record")
+		t.Fatalf("a clean stop wrote an exit record\n%s", exitRecordsAndDaemonStderr(data))
 	}
 	successor := startHostDaemon(t, storage)
 	logText, err := os.ReadFile(daemonDiagnosticLog(t, data, successor.Pid))
