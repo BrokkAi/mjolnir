@@ -71,7 +71,7 @@ func agyShow(t testing.TB, conn *store.Connection, sid string) *Session {
 }
 
 func TestRealIndexScopesStoresPreservesNotesAndKeepsLiveDataOnReadErrors(t *testing.T) {
-	dir := t.TempDir()
+	dir := onDiskTempDir(t)
 	home := filepath.Join(dir, "gemini")
 	cli := agyWriteSample(t, home, "antigravity-cli", "same-id")
 	agyWriteSample(t, home, "antigravity", "same-id")
